@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::results::Starts;
 use super::work::Ctx;
 use super::{Next, Serve, calls};
-use crate::sync::register::{Change, Register, epoch_s};
+use crate::sync::register::Register;
 use crate::sync::{guard, results as store};
 
 /// The scratch of closed attempts: the names in each attempt's folder ([`super::attempts::scratch`]).
@@ -28,6 +28,8 @@ pub(super) struct Gone {
     kept: Scratch,
     /// A file error kept a folder: no event says that it is over.
     failed: bool,
+    /// A removal left sizes to read, or took the last one ([`super::disk::resized`]).
+    resized: bool,
 }
 
 impl Ctx {
@@ -58,6 +60,7 @@ impl Ctx {
         out.failed = !out.kept.is_empty();
         match Register::open(b, &self.cfg.root) {
             Ok(mut reg) => {
+                let before = reg.unread();
                 out.folders += guard::empty_aside(b, &mut reg);
                 for swept in [
                     store::sweep(b, &mut reg),
@@ -68,6 +71,7 @@ impl Ctx {
                         .extend(swept.held.into_iter().map(|(_, lock)| lock));
                     out.failed |= swept.failed;
                 }
+                out.resized = super::disk::resized(&before, &reg.unread());
             }
             Err(e) => {
                 annall::eline!("sleipnir serve: the ended folders stay: {e}");
@@ -82,21 +86,14 @@ impl Ctx {
     /// The register reads the sizes of the job folders DIRS again: they were read at the job's end, with the scratch there.
     /// A `serve` that ends before this owes the same scratch at its next start, and marks them then.
     fn size_again(&self, b: &saman::Blocking, dirs: &[PathBuf]) {
-        if dirs.is_empty() {
+        let rels = dirs
+            .iter()
+            .filter_map(|d| d.strip_prefix(&self.cfg.root).ok());
+        let ids: Vec<String> = rels.map(|rel| rel.display().to_string()).collect();
+        if ids.is_empty() {
             return;
         }
-        let marked = Register::open(b, &self.cfg.root).and_then(|mut reg| {
-            for dir in dirs {
-                let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
-                    continue;
-                };
-                let id = rel.display().to_string();
-                if reg.get(&id).is_some() {
-                    reg.transition(b, &id, Change::Measuring, epoch_s())?;
-                }
-            }
-            Ok(())
-        });
+        let marked = Register::open(b, &self.cfg.root).and_then(|mut reg| reg.wrote(b, &ids));
         super::note("the disk register", marked);
     }
 }
@@ -162,6 +159,7 @@ impl<W: io::Write + 'static> Serve<W> {
                         gone.folders
                     );
                 }
+                self.disk.event_owed |= gone.resized;
                 self.scratch_owed.extend(gone.kept);
                 if gone.failed {
                     self.look_later();

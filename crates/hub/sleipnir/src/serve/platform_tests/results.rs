@@ -413,6 +413,182 @@ fn the_hub_hears_that_a_disk_pass_removed_a_result() {
     .unwrap();
 }
 
+/// [D] (the user, 2026-12-28) The hub's setting `disk.stack-max` reaches the runner's books: the result of that many parts is
+/// one folder after its build ended, and the report that follows has the size of that folder. Nothing else has to happen.
+#[test]
+fn a_result_of_the_set_depth_is_joined_after_its_build() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        let set = forseti::disk::policy::RawPolicy {
+            stack_max: Some(2),
+            ..Default::default()
+        };
+        let role = forseti::MachineRole::Dedicated;
+        let policy = forseti::disk::policy::resolve(1000 * GB, role, &set, Default::default()).0;
+        let mut reg = Register::open(b, &c.root()).unwrap();
+        reg.set_policy(b, &policy).unwrap();
+        drop(reg);
+        c.start("b1", &build("k1"));
+        c.end("b1", "Pass", "");
+        c.start("b2", &build("k2"));
+        let (_, frames) = c.end("b2", "Pass", "");
+        let Some(State::Ready { parts, .. }) = c.state("b2") else {
+            panic!("{:?}", c.state("b2"));
+        };
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        // where nothing stacks, a build works in a copy: it has one part from its start
+        if crate::sync::share::probe(b, &c.root()).facts.overlay {
+            assert_eq!(parts[0].0, "b2.1.target.flat1");
+            let last = frames.iter().rev().find_map(|f| match f {
+                Frame::Disk(r) => Some(r),
+                _ => None,
+            });
+            let items = &last.expect("a report after the join").items;
+            let flat = items.iter().find(|i| i.id == "part:b2.1.target.flat1");
+            let flat = flat.expect("the report has the folder");
+            assert!(flat.sizing.settled(), "{flat:?}");
+        }
+    })
+    .unwrap();
+}
+
+/// [D] (review of the flat folder, 2026-12-28: a join that failed each time was a line in a log only) The report says of a
+/// result that did not become one folder that no build starts from it, by itself; when the result is gone, it says so no more.
+#[test]
+fn a_result_that_stays_on_its_parts_is_in_the_report() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        let set = forseti::disk::policy::RawPolicy {
+            stack_max: Some(2),
+            ..Default::default()
+        };
+        let role = forseti::MachineRole::Dedicated;
+        let policy = forseti::disk::policy::resolve(1000 * GB, role, &set, Default::default()).0;
+        let mut reg = Register::open(b, &c.root()).unwrap();
+        reg.set_policy(b, &policy).unwrap();
+        drop(reg);
+        if !crate::sync::share::probe(b, &c.root()).facts.overlay {
+            return;
+        }
+        let stuck = |frames: &[Frame]| {
+            let reports = frames.iter().rev().find_map(|f| match f {
+                Frame::Disk(r) => Some(r.stuck.clone()),
+                _ => None,
+            });
+            reports.expect("a report")
+        };
+        c.start("b1", &build("k1"));
+        let (_, frames) = c.end("b1", "Pass", "");
+        assert_eq!(stuck(&frames), Vec::<String>::new());
+        // the rule of its units cannot be read, so its join fails
+        let mut spec = build("k2");
+        spec.derived.outputs[0].trim.prune = Some(forseti::PruneDecl {
+            used: "used-units".into(),
+            key: "(".into(),
+            dirs: vec!["deps".into()],
+        });
+        c.start("b2", &spec);
+        let files = c.root().join("parts/b2.1.target/files");
+        eitri::fs::write(b, files.join("used-units"), "u\n").unwrap();
+        let (_, frames) = c.end("b2", "Pass", "");
+        let Some(State::Ready { parts, .. }) = c.state("b2") else {
+            panic!("{:?}", c.state("b2"));
+        };
+        assert_eq!(parts.len(), 2, "the row can fail: {parts:?}");
+        let said = stuck(&frames);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("b2/target: "), "{said:?}");
+        let part = forseti::disk::plan::Evict {
+            id: "part:b2.1.target".into(),
+            step: 0,
+            why: forseti::disk::plan::Why::Ordered("the test".into()),
+            score: None,
+            rule: "parts".into(),
+        };
+        let why = forseti::disk::pass::Why::Order { number: 1 };
+        assert!(c.s.guard_pass(Some((1, vec![part])), why) == Next::Go);
+        assert_eq!(stuck(&c.out.take()), Vec::<String>::new());
+    })
+    .unwrap();
+}
+
+/// [D] (the user, 2026-12-28: 143 GB that each job needed read as idle) The report says of a part that a job needs what holds
+/// it, and of the same part without a need that it is kept.
+#[test]
+fn a_part_that_a_job_needs_is_reported_as_held() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        c.start("b1", &build("b1"));
+        c.end("b1", "Pass", "");
+        let mut reason = |needed: Vec<Name>| {
+            c.s.handle(b, Frame::Results { needed });
+            c.out.take();
+            assert!(c.s.disk_report() == Next::Go);
+            let frames = c.out.take();
+            let report = frames.iter().find_map(|f| match f {
+                Frame::Disk(r) => Some(r),
+                _ => None,
+            });
+            report.expect("a report").states["part:b1.1.target"].reason()
+        };
+        let held = reason(vec![Name::new("b1", "target")]);
+        assert_eq!(held, "held by a job that runs or waits");
+        assert_eq!(reason(vec![]), "in budget");
+    })
+    .unwrap();
+}
+
+/// [D] A result is joined while a job reads the parts it had: no needed result names these parts then, but the job does. The
+/// disk pass must not plan them (it would count bytes that no removal frees, and take nothing else for the limit), and the
+/// report says what holds them. After the job's end they are free.
+#[test]
+fn the_parts_that_a_running_job_reads_are_held_after_a_join() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        for id in ["b1", "b2"] {
+            c.start(id, &build(id));
+            c.end(id, "Pass", "");
+        }
+        c.start("t1", &tests("b2", "b2"));
+        let set = forseti::disk::policy::RawPolicy {
+            stack_max: Some(2),
+            ..Default::default()
+        };
+        let role = forseti::MachineRole::Dedicated;
+        let policy = forseti::disk::policy::resolve(1000 * GB, role, &set, Default::default()).0;
+        let mut reg = Register::open(b, &c.root()).unwrap();
+        reg.set_policy(b, &policy).unwrap();
+        drop(reg);
+        c.out.take();
+        assert!(c.s.results_kept() == Next::Go);
+        // where nothing stacks, each job works in a copy and reads no other part
+        if !crate::sync::share::probe(b, &c.root()).facts.overlay {
+            return;
+        }
+        let old = "part:b1.1.target";
+        let Some(State::Ready { parts, .. }) = c.state("b2") else {
+            panic!("{:?}", c.state("b2"));
+        };
+        assert_eq!(parts.len(), 1, "joined while the job runs: {parts:?}");
+        let held = |c: &Case<'_>| c.s.live_held().contains(old);
+        assert!(held(&c), "{:?}", c.s.live_held());
+        // no job ended here: the join itself is the event that reads the sizes and tells the hub
+        let frames = c.out.take();
+        let report = frames.iter().rev().find_map(|f| match f {
+            Frame::Disk(r) => Some(r),
+            _ => None,
+        });
+        let report = report.expect("a report of the join");
+        assert_eq!(
+            report.states[old].reason(),
+            "held by a job that runs or waits"
+        );
+        c.end("t1", "Pass", "");
+        assert!(!held(&c), "{:?}", c.s.live_held());
+    })
+    .unwrap();
+}
+
 /// The loop's events by hand (a pump and an owed look before each, as a tick does) until DONE; ten seconds with no
 /// event, or 500 events, fail the test with WHAT.
 fn drive(

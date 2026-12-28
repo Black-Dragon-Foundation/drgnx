@@ -146,3 +146,40 @@ fn the_links_walk_counts_a_file_by_its_names() {
     })
     .unwrap();
 }
+
+// [D] A file with a name in two trees, and with two names in one of them: with one record of what was counted, the walks of
+// both kinds count it one time, in the tree that comes first. A file with one name counts where it is.
+#[test]
+fn a_file_of_many_names_counts_once_in_the_first_tree() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, then) = (dir.path().join("first"), dir.path().join("then"));
+        for (d, own) in [(&first, 1u8), (&then, 2)] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("own"), vec![own; 1 << 20]).unwrap();
+        }
+        std::fs::write(first.join("both"), vec![3u8; 1 << 20]).unwrap();
+        std::fs::hard_link(first.join("both"), first.join("again")).unwrap();
+        std::fs::hard_link(first.join("both"), then.join("both")).unwrap();
+        let own = |d: &std::path::Path| blocks(d) + blocks(&d.join("own"));
+        let mut seen = eitri::FilesSeen::default();
+        let mut walk = |d: &std::path::Path| {
+            let size = eitri::tree_blocks_once(b, d, &|| false, &mut seen).unwrap();
+            assert!(size.complete);
+            size.bytes
+        };
+        assert_eq!(walk(&first), own(&first) + blocks(&first.join("both")));
+        assert_eq!(walk(&then), own(&then));
+        let mut seen = eitri::FilesSeen::default();
+        let [one, two] = [&first, &then].map(|d| {
+            let e = eitri::tree_extents_once(d, 1000, &|| false, &mut seen).unwrap();
+            (e.mapped, e.exclusive + e.shared)
+        });
+        // a file system with no extent map says so, and the caller counts the blocks
+        if one.0 && two.0 {
+            assert!((2 << 20..3 << 20).contains(&one.1), "{one:?}");
+            assert!((1 << 20..2 << 20).contains(&two.1), "{two:?}");
+        }
+    })
+    .unwrap();
+}

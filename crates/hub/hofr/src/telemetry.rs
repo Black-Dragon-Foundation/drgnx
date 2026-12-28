@@ -137,13 +137,38 @@ pub struct Range {
     /// The width of a point; 0: the stored width.
     #[serde(default)]
     pub step_ms: u64,
+    /// The most bytes of the answer's line, for a reader that hands on less than one line holds; 0: the bound of the wire.
+    #[serde(default)]
+    pub room_bytes: u64,
+    /// The most points of one series in the answer; 0: as many as its room holds.
+    #[serde(default)]
+    pub points: u64,
+    /// Where the answer before this one stopped in the stored files ([`Ranged::place`]); none: they are read from their start.
+    #[serde(default)]
+    pub place: Option<Place>,
 }
 
-/// The history a range found.
+/// A place in a runner's stored history: the byte OFFSET of the file of DAY (days since 1970-01-01).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Place {
+    pub day: u64,
+    pub offset: u64,
+}
+
+/// The history a range found, as much of it as one line of the wire holds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ranged {
     pub series: Vec<Series>,
     pub markers: Vec<Marker>,
+    /// Where the answer stopped (epoch milliseconds): nothing from here on is in it. None: it is whole.
+    #[serde(default)]
+    pub next: Option<u64>,
+    /// The first stored record that is later than the answer: the question that goes on after it starts to read there.
+    #[serde(default)]
+    pub place: Option<Place>,
+    /// The day files of the range that could not be read to their end.
+    #[serde(default)]
+    pub missing: Vec<String>,
 }
 
 #[cfg(test)]

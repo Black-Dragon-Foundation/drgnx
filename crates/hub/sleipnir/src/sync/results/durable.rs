@@ -1,11 +1,12 @@
 //! The sync of the parts of ended builds: their files and the names of them on the disk, then the record. It writes only
 //! those parts, never the whole file system, and no job waits for it: a result can be read before.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use forseti::results::{Event, Part};
 
-use super::files::{Seen, seen};
+use super::files::{Seen, closed, seen};
 use super::{dir_of, lose_part};
 use crate::artifact::blobs::flush_all;
 use crate::sync::register::{PARTS, Register};
@@ -71,4 +72,12 @@ pub fn sync(b: &saman::Blocking, root: &Path) -> villa::Result<Option<Synced>> {
     })?;
     annall::eline!("sleipnir serve: the results of builds: {done}");
     Ok(Some(done))
+}
+
+/// The parts of REG that no sync can make durable: the runner could not read all of their files when they were closed.
+pub fn blind(b: &saman::Blocking, reg: &Register) -> BTreeSet<Part> {
+    let owed = reg.results().owed_sync().into_iter();
+    owed.filter(|p| closed(b, &dir_of(reg.root(), p)).is_ok_and(|c| c.stamp.is_none()))
+        .cloned()
+        .collect()
 }

@@ -665,8 +665,7 @@ impl Queue {
         &self,
         runner: &str,
         range: hofr::telemetry::Range,
-    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
-    {
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<super::telemetry::Answered>> {
         let runner = runner.to_string();
         self.hand(move |_, q, st| q.telemetry_range_in(st, &runner, range))
     }

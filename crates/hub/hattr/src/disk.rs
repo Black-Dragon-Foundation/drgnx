@@ -47,6 +47,8 @@ enum Shape {
     Style,
     /// A whole number of at least one.
     Count,
+    /// A whole number of at least two.
+    Layers,
     /// A number of at least zero.
     Number,
     /// `auto`, `events` or a time.
@@ -110,6 +112,12 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         Role::Parent,
         Shape::Size { auto: false },
         "Where the file system neither clones nor overlays, a new output folder is a plain copy only up to this size; a bigger one starts empty (default 2 GiB).",
+    ),
+    (
+        "stack-max",
+        Role::Parent,
+        Shape::Layers,
+        "The most layers of a build's result; a result of this many is joined into one flat folder of links, so the layers of older builds can go (default 8, 2 or more; the file system may allow fewer).",
     ),
     (
         "report-paths",
@@ -378,6 +386,7 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         ["total"] => raw.total = auto(v)?,
         ["reserve"] => raw.reserve = auto(v)?,
         ["share-copy-cap"] => raw.share_copy_cap = Some(size(v)?),
+        ["stack-max"] => raw.stack_max = v.as_u64().and_then(|n| u32::try_from(n).ok()),
         ["max-removals"] => raw.max_removals = v.as_u64().and_then(|n| u32::try_from(n).ok()),
         ["max-pass"] => raw.max_pass_s = Some(secs(v)?),
         ["pace-io"] => raw.pace_io_pct = Some(pct_of(text(v)?)?),
@@ -478,6 +487,12 @@ fn check(shape: Shape, v: &Value) -> villa::Result<()> {
         Shape::Count => match v.as_u64() {
             Some(n) if n >= 1 && u32::try_from(n).is_ok() => Ok(()),
             _ => Err(bad("write a whole number, 1 or more")),
+        },
+        Shape::Layers => match v.as_u64() {
+            Some(n) if n >= 2 && u32::try_from(n).is_ok() => Ok(()),
+            _ => Err(bad(
+                "write a whole number, 2 or more: one layer is flat already",
+            )),
         },
         Shape::Number => match v.as_f64() {
             Some(n) if n >= 0.0 && n.is_finite() => Ok(()),
@@ -683,6 +698,23 @@ mod tests {
             assert!(check(key.shape, &good).is_ok(), "{} {good}", key.name);
             assert!(check(key.shape, &bad).is_err(), "{} {bad}", key.name);
         }
+    }
+
+    // one layer is flat already: a depth of 1 has no layer for the next build, and 0 says nothing
+    #[test]
+    fn the_depth_of_a_result_is_two_or_more() {
+        let key = keys().iter().find(|k| k.name == "disk.stack-max").unwrap();
+        for good in [2, 8, 64] {
+            assert!(check(key.shape, &json!(good)).is_ok(), "{good}");
+        }
+        for bad in [json!(1), json!(0), json!(-8), json!(2.5), json!("8")] {
+            let said = check(key.shape, &bad).map_err(|e| e.to_string());
+            let refused = said.as_ref().is_err_and(|e| e.contains("2 or more"));
+            assert!(refused, "{bad}: {said:?}");
+        }
+        let mut raw = RawPolicy::default();
+        apply(&mut raw, "stack-max", &json!(4)).unwrap();
+        assert_eq!(raw.stack_max, Some(4));
     }
 
     // an agent's `settings_change` may not set what a repository may not: the disk budget is the user's

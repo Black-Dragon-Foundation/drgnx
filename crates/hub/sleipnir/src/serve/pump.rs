@@ -395,9 +395,7 @@ impl Ctx {
         });
         let returned = timed(&who, "give back", || self.give_back(b2, dir, &meta.spec));
         // what it took on the disk, for the hub's history (§4.8: the job's disk need learned)
-        let disk_gib = timed(&who, "measure", || {
-            self.measured_gib(b2, dir, meta.slot.as_deref())
-        });
+        let disk_gib = timed(&who, "measure", || self.measured_gib(b2, dir, meta));
         // what the runner did for its outputs (the folders it lent, warm or cold, or why it built in its own): the
         // attempt's fact, so a cold build has its reason
         let lend: Option<serde_json::Value> =

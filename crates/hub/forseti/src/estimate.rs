@@ -29,7 +29,8 @@ pub struct KeyEstimate {
     /// The `need` p95; none: the key has no rows at all, of any basis.
     pub mem_p95_mib: Option<u64>,
     /// The usual `need`: the figure that three of four runs stay under (the design, 5.2.1). None: too few runs measured
-    /// it, or the job can't be frozen (it has keys, or it is protected), or it ran out of memory before.
+    /// it, also with those of the stage's trees of a near size ([`usual_beside`]), or the job can't be frozen (it has
+    /// keys, or it is protected), or it ran out of memory before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_usual_mib: Option<u64>,
     pub wall_p50_s: Option<f64>,
@@ -193,9 +194,7 @@ fn mem_of(rows: &[&HistRow], n: usize) -> Option<Need> {
             usual: None,
         });
     }
-    let (lower, clean): (Vec<&HistRow>, Vec<&HistRow>) = read.into_iter().partition(|r| bounds(r));
-    let clean: Vec<u64> = clean.iter().map(|r| r.mem_peak_mib).collect();
-    let lower: Vec<u64> = lower.iter().map(|r| bound_of(r)).collect();
+    let (clean, lower) = split(read);
     let most = lower.iter().copied().max().unwrap_or(0);
     let p95 = rank(clean.clone(), 95).max(most);
     Some(Need {
@@ -204,17 +203,92 @@ fn mem_of(rows: &[&HistRow], n: usize) -> Option<Need> {
     })
 }
 
-/// The usual need: the nearest-rank [`USUAL_PCT`] of the CLEAN peaks and of each bound in LOWER that is over the figure of
-/// the clean ones (a bound under it says nothing: that run was stopped or paused before it was large). None: fewer than
-/// [`USUAL_RUNS`] values, or no clean peak.
+/// The peaks of READ that measured their run, and the bounds ([`bound_of`]) of its other rows.
+fn split(read: Vec<&HistRow>) -> (Vec<u64>, Vec<u64>) {
+    let (lower, clean): (Vec<&HistRow>, Vec<&HistRow>) = read.into_iter().partition(|r| bounds(r));
+    (
+        clean.iter().map(|r| r.mem_peak_mib).collect(),
+        lower.iter().map(|r| bound_of(r)).collect(),
+    )
+}
+
+/// The runs that a usual need was read from, for the words of `jobs why`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UsualFrom {
+    /// The key's own.
+    #[default]
+    Own,
+    /// The key's own and those of the same stage on trees of a near size.
+    Near,
+    /// Half of the key's own: that figure is over the one of all the near runs together.
+    Half,
+    /// Those of another key of the stage only: another tree size or selection.
+    Other,
+}
+
+/// The usual need of a key that has too few runs of its own for one ([`KeyEstimate::mem_usual_mib`]), and what it was
+/// read from: the figure of its runs in MODE (OWN, its rows) together with those of the same stage on trees of a near
+/// size (NEAR: the rows of each key, the nearest size first), so that one large run is one run among many and never the
+/// normal case. A key of NEAR joins whole, and only while the runs are fewer than [`USUAL_RUNS`]. When the key has two runs
+/// or more, the figure is at least the one that half of them stay under: a tree that truly needs more is not hidden by its
+/// smaller neighbours. None: too few runs, also with the neighbours'. Rows of the other mode and of an older basis do not
+/// count.
+pub fn usual_beside(
+    own: &[HistRow],
+    near: &[&[HistRow]],
+    mode: RunMode,
+    c: &crate::history::Counts,
+) -> Option<(u64, UsualFrom)> {
+    let of_mode = |rows: &[HistRow]| {
+        let all: Vec<&HistRow> = rows.iter().collect();
+        let in_mode: Vec<&HistRow> = all
+            .iter()
+            .copied()
+            .filter(|r| is_warm(r) == (mode == RunMode::Warm))
+            .collect();
+        match mem_rows(&bounding(&in_mode, &all, c.window), c.window) {
+            (read, true) => split(read),
+            (_, false) => (vec![], vec![]),
+        }
+    };
+    let (mut clean, mut lower) = of_mode(own);
+    let mine = peaks(clean.clone(), &lower);
+    let half = if mine.len() < 2 { 0 } else { rank(mine, 50) };
+    let mut from = UsualFrom::Own;
+    for rows in near {
+        if peaks(clean.clone(), &lower).len() >= USUAL_RUNS {
+            break;
+        }
+        let (c, l) = of_mode(rows);
+        clean.extend(c);
+        lower.extend(l);
+        from = UsualFrom::Near;
+    }
+    let usual = usual_of(clean, &lower)?;
+    Some(if half > usual {
+        (half, UsualFrom::Half)
+    } else {
+        (usual, from)
+    })
+}
+
+/// The usual need: the nearest-rank [`USUAL_PCT`] of the [`peaks`]. None: fewer than [`USUAL_RUNS`] of them, or no clean
+/// peak.
 fn usual_of(clean: Vec<u64>, lower: &[u64]) -> Option<u64> {
     if clean.is_empty() {
         return None;
     }
+    let values = peaks(clean, lower);
+    (values.len() >= USUAL_RUNS).then(|| rank(values, USUAL_PCT))
+}
+
+/// The peaks that the usual need reads: the CLEAN ones, and each bound in LOWER that is over their [`USUAL_PCT`] (a bound
+/// under it says nothing: that run was stopped or paused before it was large).
+fn peaks(clean: Vec<u64>, lower: &[u64]) -> Vec<u64> {
     let floor = rank(clean.clone(), USUAL_PCT);
     let mut values = clean;
     values.extend(lower.iter().copied().filter(|b| *b > floor));
-    (values.len() >= USUAL_RUNS).then(|| rank(values, USUAL_PCT))
+    values
 }
 
 /// The rows of ROWS that [`mem_of`] reads: the newest N that say something of memory and are of the current

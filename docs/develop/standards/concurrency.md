@@ -267,7 +267,7 @@ async task has none:
 **The control plane** (`saman::plane`, prevention B, 2026-12-21). A thread that answers the runners and the user (the
 hub's queue owner `runners-queue`, `serve`'s loop `serve-loop`) marks itself with `saman::plane::enter(NAME)` for the
 time it answers. The owner crates' primitives that wait ask `saman::plane::check(WHAT)` first: `draugr::run` and its
-kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks`, the atomic writes `eitri::replace_file` (and `_mode`,
+kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks` (and `_links`, `_once`), the atomic writes `eitri::replace_file` (and `_mode`,
 `replace_via`: each syncs, and a sync waits behind every other write of the disk; desktop 2026-12-22, a `result.json`
 write on `serve`'s loop stood still 52 s behind a pool release and the link was lost), and `stund::sleep_blocking`
 through a hook that the first

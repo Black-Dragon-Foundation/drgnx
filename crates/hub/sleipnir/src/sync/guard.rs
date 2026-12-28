@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use forseti::disk::freed::ours;
+use forseti::disk::freed::{all_read, ours};
 use forseti::disk::pace as fpace;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
@@ -70,10 +70,12 @@ pub fn plan_pass_noted(
 ) -> (Vec<fplan::Evict>, Option<fplan::Shortfall>) {
     let items = rates.entries(reg.kept());
     let at_rest: Vec<DiskItem> = items.iter().map(|e| e.item.clone()).collect();
-    let all = ours(&rates.items(reg.items()));
+    let counted = reg.items();
+    let all = ours(&rates.items(counted.clone()));
     let pins = &PlanPins {
         estimate: rates.estimate(),
         held_bytes: all.saturating_sub(ours(&at_rest)),
+        unread: !all_read(&counted),
         ..pins.clone()
     };
     let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy);
@@ -405,8 +407,9 @@ pub fn remove_one(
     remove_one_sliced(b, reg, id, evict, rm_image, &mut Slicing::whole())
 }
 
-/// How a tree removal is cut: each slice frees SLICE bytes (and one entry more), and BETWEEN runs after each slice that
-/// leaves more to do (the disk guard waits for IO pressure there).
+/// How a tree removal is cut: each slice frees SLICE bytes (and one entry more), or removes the number of entries that
+/// `eitri::remove_tree_slice` sets for them, and BETWEEN runs after each slice that leaves more to do (the disk guard waits for
+/// IO pressure there).
 pub struct Slicing<'a> {
     pub slice: u64,
     pub between: Option<&'a mut dyn FnMut()>,
@@ -437,7 +440,7 @@ pub fn remove_one_sliced(
             format!("{id} is not in the disk register"),
         ));
     };
-    // a part of a result: a job that needs the result keeps it
+    // a part of a result: a job that needs the result keeps it, and so does a process that reads the part
     if let Err(e) = super::results::let_go(b, reg, id) {
         refuse(b, reg, id, evict, &e.to_string());
         return Err(io::Error::other(e));
@@ -692,11 +695,28 @@ fn movable(b: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> io::Result<()
     Ok(())
 }
 
-/// Each of PATHS (under ROOT) renamed into `ROOT/TRASH/<i>`, in order; one no longer there is already moved. A link
-/// at a path or in its parents is refused (`eitri::rename_dir`, `rename_file`), so nothing outside the folder moves. A
-/// `<i>` that is taken (a trash name a register from before the fix gave twice: another removal's files are there) gives
-/// `<i>-<k>`: the whole trash folder is emptied, whatever its names.
-fn move_into(b: &saman::Blocking, root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
+/// Each of PATHS of item ID (under the runner folder) renamed into `ROOT/TRASH/<i>`, in order; one no longer there is already
+/// moved. A link at a path or in its parents is refused (`eitri::rename_dir`, `rename_file`), so nothing outside the folder
+/// moves. A `<i>` that is taken (a trash name a register from before the fix gave twice: another removal's files are there)
+/// gives `<i>-<k>`: the whole trash folder is emptied, whatever its names. A read of the item's size may have found no files
+/// while they moved, so such a size does not stay ([`Register::moved`]), also when the move fails. BETWEEN runs right before
+/// the first rename (a test hook; a removal passes a no-op).
+fn move_into(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    (id, paths): (&str, &[PathBuf]),
+    trash: &str,
+    between: &mut dyn FnMut(),
+) -> io::Result<()> {
+    let before = reg.settled(id);
+    between();
+    let done = rename_into(b, reg.root(), paths, trash);
+    reg.moved(b, id, before).map_err(io::Error::other)?;
+    done
+}
+
+/// The renames of [`move_into`].
+fn rename_into(b: &saman::Blocking, root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
     let into = root.join(trash);
     eitri::fs::create_dir_all(b, &into)?;
     for (i, rel) in paths.iter().enumerate() {
@@ -730,6 +750,17 @@ pub fn trash(
     reg: &mut Register,
     id: &str,
     evict: &fplan::Evict,
+) -> io::Result<String> {
+    trash_between(b, reg, id, evict, &mut || ())
+}
+
+/// [`trash`] with BETWEEN between the record and the move ([`move_into`]).
+pub(super) fn trash_between(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    evict: &fplan::Evict,
+    between: &mut dyn FnMut(),
 ) -> io::Result<String> {
     let Some((item, rel)) = reg.get(id) else {
         return Err(io::Error::new(
@@ -767,7 +798,7 @@ pub fn trash(
         epoch_s(),
     )
     .map_err(io::Error::other)?;
-    move_into(b, reg.root(), &paths, &name)?;
+    move_into(b, reg, (id, &paths), &name, between)?;
     Ok(name)
 }
 
@@ -980,8 +1011,19 @@ fn drop_made(
 
 /// The folder of item ID set aside: one rename to a trash folder of its own frees its name at once, and its files go later
 /// ([`empty_aside`]), so a thread that starts jobs never removes a tree. The trash folder is an item of its own, `Making`
-/// from before the rename: a crash at any point leaves an item that the restart removes.
+/// from before the rename: a crash at any point leaves an item that the restart removes. A size of it that was read before the
+/// rename is that of no folder, so it is read again after it.
 pub fn set_aside(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
+    set_aside_between(b, reg, id, &mut || ())
+}
+
+/// [`set_aside`] with BETWEEN between the record and the rename (a test hook).
+pub(super) fn set_aside_between(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    between: &mut dyn FnMut(),
+) -> io::Result<()> {
     let Some((item, rel)) = reg.get(id) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -1001,10 +1043,12 @@ pub fn set_aside(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Resul
     };
     reg.transition(b, &aside, add, epoch_s())
         .map_err(io::Error::other)?;
+    between();
     if let Err(e) = eitri::rename_dir(b, &reg.root().join(&rel), &reg.root().join(&aside)) {
         reg.remove(b, &aside).map_err(io::Error::other)?;
         return Err(io::Error::from(e));
     }
+    reg.wrote(b, &[aside]).map_err(io::Error::other)?;
     reg.remove(b, id).map_err(io::Error::other)
 }
 
@@ -1035,7 +1079,8 @@ fn finish(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
     else {
         return Err(io::Error::other(format!("{id} is not in the trash")));
     };
-    move_into(b, reg.root(), &paths_of(&item, &rel)?, &trash)?;
+    let paths = paths_of(&item, &rel)?;
+    move_into(b, reg, (id, &paths), &trash, &mut || ())?;
     empty(b, reg, id)
 }
 
