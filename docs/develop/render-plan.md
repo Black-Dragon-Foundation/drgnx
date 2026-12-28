@@ -107,6 +107,14 @@ primitives of the window's layers) and asks `Plan::decide`:
   `Gpu::drop_due` while it is `Ready`, and calls `Gpu::tick` when that time comes. Without a device it waits for frames
   only.
 
+### What a picture costs
+
+Each compose counts its work (`glitnir::prim::Work`): the pixels composed, the colours worked out for shapes, the
+primitives drawn, the masks asked of the atlases, and the bytes of the picture copied. `prim::compose` and
+`Backing::compose_layers` answer it, the raster puts it with its copy in `raster::Composed::work`, and `run::present` says
+the bytes that went into the window's buffer. The tests hold these counts (`crates/ui/glitnir/tests/shapes.rs`), so a
+slower way to draw fails on any machine; the times are measured by the timing rows of `app/tests/perf.rs` only.
+
 ## Seeing the decisions
 
 `render.flash-damage` tints each damaged rectangle by its unit: CPU `mot::Token::Info`, compositor `Token::Ok`, GPU

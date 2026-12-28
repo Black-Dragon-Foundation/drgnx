@@ -151,7 +151,7 @@ fn scene_px(b: &saman::Blocking, m: u32) -> Vec<u32> {
     drgnx::scene::render(b, "window-dark", m, None).unwrap().px
 }
 
-mod live_frame_path {
+pub(crate) mod live_frame_path {
     use super::*;
     use std::ffi::OsStr;
     use std::io::{BufRead, BufReader, Write};
@@ -163,13 +163,13 @@ mod live_frame_path {
     const HANG: Duration = Duration::from_secs(60);
 
     /// A recorder (nh-recorder) on a manual clock with one output of `w` x `h` device px at `scale120`.
-    struct Recorder {
+    pub(crate) struct Recorder {
         _child: raun::proc::TestChild,
         dir: tempfile::TempDir,
     }
 
     impl Recorder {
-        fn start(w: i32, h: i32, scale120: u32) -> Recorder {
+        pub(crate) fn start(w: i32, h: i32, scale120: u32) -> Recorder {
             let bin = stig::var_os("NH_RECORDER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
@@ -201,7 +201,7 @@ mod live_frame_path {
             Recorder { _child: child, dir }
         }
 
-        fn control(&self, b: &saman::Blocking, req: &str) -> String {
+        pub(crate) fn control(&self, b: &saman::Blocking, req: &str) -> String {
             let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
             writeln!(s, "{req}").unwrap();
             let mut line = String::new();
@@ -239,8 +239,13 @@ mod live_frame_path {
             );
         }
 
+        /// Where the display's socket is.
+        pub(crate) fn display(&self) -> PathBuf {
+            self.dir.path().join("wl")
+        }
+
         /// One request and its reply line, whatever the reply says.
-        fn ask(&self, b: &saman::Blocking, req: &str) -> String {
+        pub(crate) fn ask(&self, b: &saman::Blocking, req: &str) -> String {
             let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
             writeln!(s, "{req}").unwrap();
             let mut line = String::new();
@@ -301,7 +306,7 @@ mod live_frame_path {
         let (w, h) = (1440 * m as i32, 900 * m as i32);
         let rec = Recorder::start(w, h, 120 * m);
         let home = tempfile::tempdir().unwrap();
-        let display = rec.dir.path().join("wl");
+        let display = rec.display();
         let env: [(&str, &OsStr); 2] = [
             (stig::HOME_VAR, home.path().as_os_str()),
             ("WAYLAND_DISPLAY", display.as_os_str()),

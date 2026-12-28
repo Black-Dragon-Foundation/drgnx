@@ -44,13 +44,26 @@ enum Shape {
     Nested,
     /// One folder of 100,000 files: the worst case of one listing.
     Flat,
+    /// One source file of 100,000 lines, open in the text pane.
+    Text,
 }
 
-/// The fixture project in DIR: files of no content, named so that the listing sorts the same each time.
+/// The file of [`Shape::Text`], in the project's root.
+const TEXT_FILE: &str = "long.rs";
+
+/// The fixture project in DIR: files of no content, named so that the listing sorts the same each time, or the one file
+/// of text.
 fn fixture(b: &saman::Blocking, dir: &Path, shape: Shape) -> std::io::Result<()> {
     let (folders, files) = match shape {
         Shape::Nested => (100, 1_000),
         Shape::Flat => (1, 100_000),
+        Shape::Text => {
+            let text: String = (0..100_000)
+                .map(|i| format!("    let value_{i} = call(\"text\", {i}); // a comment\n"))
+                .collect();
+            eitri::fs::write(b, dir.join(TEXT_FILE), text)?;
+            return Ok(());
+        }
     };
     for d in 0..folders {
         let folder = dir.join(format!("d{d:03}"));
@@ -280,9 +293,14 @@ fn run_scene(
     let wayland = run_dir.join(socket_name);
     env.push(("WAYLAND_DISPLAY", wayland.as_os_str()));
     let project = p("proj");
+    // a file as the argument opens its folder as the project, and the file in the text pane
+    let opened = match shape {
+        Shape::Nested | Shape::Flat => project,
+        Shape::Text => project.join(TEXT_FILE),
+    };
     let editor = TestChild::start(
         Path::new(env!("CARGO_BIN_EXE_drgnx-editor")),
-        &[project.as_os_str()],
+        &[opened.as_os_str()],
         &env,
     )?;
 
@@ -324,7 +342,11 @@ fn main() -> ExitCode {
             .filter(|a| !a.starts_with('-'))
             .collect();
         // the scenes and the fixture each needs
-        let all = [("ui_idle", Shape::Nested), ("ui_scroll_120", Shape::Flat)];
+        let all = [
+            ("ui_idle", Shape::Nested),
+            ("ui_scroll_120", Shape::Flat),
+            ("ui_scroll_text_120", Shape::Text),
+        ];
         let mut ok = true;
         for (name, shape) in all {
             if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {

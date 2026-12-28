@@ -1,15 +1,29 @@
 //! The text pane's timing rows (K-perf). They are `#[ignore]`: they run on a quiet desktop in the manager's timing batch
-//! (`docs/develop/testing.md`), never in a gate.
+//! (`docs/develop/testing.md`), never in a gate. A scroll row goes the whole way of a picture: the command, the frame, the
+//! raster, the copy into the window's buffer and the commit, on a `ritari` display (`NH_RECORDER`).
 //! test-pattern: time one call with the real clock and hold it to the bar.
 
+use std::ffi::CString;
 use std::io::Write as _;
+use std::os::fd::BorrowedFd;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use drgnx::frame::{App, Changed};
+use drgnx::raster::{Compose as _, Scenes};
+use drgnx::run::present;
+use glitnir::backing::Backings;
+use glitnir::layer::LayerKind;
+use glitnir::prim::Work;
+use skel::api::{NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, WindowDesc};
+use skel::event::ShellEvent;
+use skel::shell::{Native, Shell as _};
+use skel::wayland::WaylandShell;
 
 use crate::common;
-use crate::explorer::{Wire, app_at, pool, woken};
+use crate::explorer::{Wire, app_at, app_without_window, pool, woken};
+use crate::first_frame::live_frame_path::Recorder;
 
 /// The last line of the huge file.
 const END: &str = "the end";
@@ -106,8 +120,154 @@ fn rss_after_opening_2gb_under_100mb() {
     .unwrap();
 }
 
-/// The times of 500 frames that each scroll a long source file by one line in a 4K window, sorted.
-fn scroll_frames(b: &saman::Blocking) -> Vec<Duration> {
+/// One vblank at 120 Hz: a picture that takes longer misses it.
+const VBLANK: Duration = Duration::from_micros(8_333);
+
+/// What one picture took, from the command to the commit.
+#[derive(Clone, Copy)]
+struct Took {
+    /// The UI thread: the command and the frame's layers.
+    build: Duration,
+    /// The raster: the compose and its copy of the picture.
+    raster: Duration,
+    /// The UI thread again: the copy into the window's buffer and the commit.
+    show: Duration,
+}
+
+impl Took {
+    fn whole(&self) -> Duration {
+        self.build + self.raster + self.show
+    }
+
+    fn ui(&self) -> Duration {
+        self.build + self.show
+    }
+}
+
+/// A window on a recorder's display, driven as the run loop drives it, but with the raster on this thread: each part of
+/// a picture is timed by itself, and nothing else runs meanwhile.
+struct Screen {
+    rec: Recorder,
+    shell: Native,
+    scenes: Scenes,
+    backings: Backings,
+    id: u64,
+}
+
+impl Screen {
+    /// A window of SIZE (device px, scale 1) for APP, its first picture shown.
+    fn open(b: &saman::Blocking, app: &mut App, (w, h): (i32, i32)) -> Screen {
+        let rec = Recorder::start(w, h, 120);
+        let display = CString::new(rec.display().as_os_str().as_bytes()).unwrap();
+        let shell = WaylandShell::open_with(b, Some(&display), false).unwrap();
+        let mut shell = Native::new(shell);
+        let id = shell
+            .window(&WindowDesc {
+                w,
+                h,
+                title: "perf".into(),
+                app_id: "drgnx".into(),
+                flags: 0,
+            })
+            .unwrap();
+        shell
+            .window_mut(id)
+            .unwrap()
+            .layer(LayerKind::Root, None)
+            .unwrap();
+        app.add_window(id, (w, h), 120);
+        let gap = mot::Theme::builtin()[0].colour(mot::Token::Gap).to_argb();
+        let mut screen = Screen {
+            rec,
+            shell,
+            scenes: Scenes::new(gap),
+            backings: Backings::default(),
+            id,
+        };
+        // the first configure asks for the first picture
+        while screen.picture(b, app, stund::Instant::now()).is_none() {
+            screen.wait(&[]);
+            screen.pump(app);
+        }
+        assert_eq!(app.size_px(id), Some((w, h)), "the window's size");
+        screen
+    }
+
+    /// Wait for the shell, or for one of OTHERS.
+    fn wait(&self, others: &[BorrowedFd<'_>]) {
+        // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
+        let mut fds = vec![unsafe { BorrowedFd::borrow_raw(self.shell.wake_fd()) }];
+        fds.extend(others);
+        saman::ui::wait_readable(&fds).unwrap();
+    }
+
+    /// The shell's events into APP, as the run loop passes them on.
+    fn pump(&mut self, app: &mut App) {
+        while let Some(rec) = self.shell.next_event() {
+            if matches!(rec.event, ShellEvent::FrameReady) {
+                let bits = self.shell.backend().window_ready(rec.window).unwrap();
+                if bits & NHSHELL_READY_OWED != 0 {
+                    self.shell.backend().present_bare(rec.window).unwrap();
+                }
+                if bits & NHSHELL_READY_CONTENT == 0 {
+                    continue;
+                }
+            }
+            assert_ne!(app.step(rec).unwrap(), Changed::Quit);
+        }
+    }
+
+    /// APP's next picture, when it has one: composed, copied and committed, then shown by the compositor. The time of
+    /// the UI thread's part counts from START; the wait for the compositor is in none of the times.
+    fn picture(
+        &mut self,
+        b: &saman::Blocking,
+        app: &mut App,
+        start: stund::Instant,
+    ) -> Option<(Took, Work)> {
+        let frame = app.commit(b)?;
+        let size = app.size_px(frame.window).unwrap();
+        let build = start.elapsed();
+        let t = stund::Instant::now();
+        let pic = self.scenes.compose(b, &mut self.backings, &frame, size);
+        let raster = t.elapsed();
+        let t = stund::Instant::now();
+        let shown = present(&mut self.shell, app, &pic)
+            .unwrap()
+            .expect("a buffer is free");
+        let show = t.elapsed();
+        let mut work = pic.work;
+        work.copied_bytes += shown.copied_bytes;
+        if shown.asked {
+            // the commit is there once its frame callback waits: only then does the vblank answer it
+            let waits = self.rec.ask(b, r#"{"cmd":"wait","for":"frames","n":1}"#);
+            assert!(waits.contains("\"ok\":true"), "{waits}");
+            self.rec
+                .control(b, r#"{"cmd":"present","advance_ns":8333333}"#);
+            while app.frame_in_flight(self.id) {
+                self.wait(&[]);
+                self.pump(app);
+            }
+        }
+        let took = Took {
+            build,
+            raster,
+            show,
+        };
+        Some((took, work))
+    }
+}
+
+/// The middle and the 99th percentile of what OF says of each of TIMES.
+fn middle_and_p99(times: &[Took], of: impl Fn(&Took) -> Duration) -> (Duration, Duration) {
+    let mut all: Vec<Duration> = times.iter().map(of).collect();
+    all.sort();
+    (all[all.len() / 2], all[all.len() * 99 / 100])
+}
+
+/// The times of 500 pictures that each scroll a long source file by one line in a 4K window; the numbers are said on
+/// stdout, with the work of the last picture.
+fn scroll_frames(b: &saman::Blocking) -> Vec<Took> {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("long.rs");
@@ -115,19 +275,53 @@ fn scroll_frames(b: &saman::Blocking) -> Vec<Duration> {
         .map(|i| format!("    let value_{i} = call(\"text\", {i}); // a comment\n"))
         .collect();
     eitri::fs::write(b, &file, &text).unwrap();
-    let (stub, mut app) = editor(b, &rt, dir.path(), (3840, 2160));
-    open(b, &mut app, &file);
-    rt.drive(until(b, &mut app, |app| !app.window_rows(1).is_empty()));
-    let mut times: Vec<Duration> = (0..500)
+    let stub = Wire::start(&rt);
+    stub.hold("explorer/list");
+    let mut app = app_without_window(b, &rt, dir.path(), stub.socket());
+    let mut screen = Screen::open(b, &mut app, (3840, 2160));
+    let id = screen.id;
+    app.open_now(b, &file).unwrap();
+    app.open_named_file(id).unwrap();
+    loop {
+        while screen.picture(b, &mut app, stund::Instant::now()).is_some() {}
+        if !app.window_rows(id).is_empty() {
+            break;
+        }
+        screen.wait(&[app.inbox_fd()]);
+        screen.pump(&mut app);
+        app.poll_hub(b).unwrap();
+    }
+    let mut work = Work::default();
+    let times: Vec<Took> = (0..500)
         .map(|_| {
-            let t = stund::Instant::now();
-            app.run_id(b, 1, "view.scroll-down", serde_json::Value::Null);
-            common::draw(&mut app, b, 1);
-            t.elapsed()
+            let start = stund::Instant::now();
+            app.run_id(b, id, "view.scroll-down", serde_json::Value::Null);
+            let (took, cost) = screen
+                .picture(b, &mut app, start)
+                .expect("a scroll draws a picture");
+            work = cost;
+            took
         })
         .collect();
-    times.sort();
-    drop((stub, app));
+    let missed = times.iter().filter(|t| t.whole() > VBLANK).count();
+    for (name, (middle, p99)) in [
+        ("picture", middle_and_p99(&times, Took::whole)),
+        ("build", middle_and_p99(&times, |t| t.build)),
+        ("raster", middle_and_p99(&times, |t| t.raster)),
+        ("show", middle_and_p99(&times, |t| t.show)),
+    ] {
+        annall::cli_out(&format!(
+            "scroll at 4K: {name}: middle {middle:?}, p99 {p99:?}"
+        ))
+        .unwrap();
+    }
+    annall::cli_out(&format!(
+        "scroll at 4K: {missed} of {} pictures miss a vblank at 120 Hz; the last one: {work:?}",
+        times.len()
+    ))
+    .unwrap();
+    screen.shell.backend().close();
+    drop((screen, stub, app));
     times
 }
 
@@ -135,8 +329,7 @@ fn scroll_frames(b: &saman::Blocking) -> Vec<Duration> {
 #[ignore = "timing: a quiet desktop"]
 fn scroll_p99_under_8_3ms_at_4k() {
     saman::entry(|b| {
-        let times = scroll_frames(b);
-        let p99 = times[times.len() * 99 / 100];
+        let (_, p99) = middle_and_p99(&scroll_frames(b), Took::whole);
         assert!(p99 < Duration::from_micros(8_300), "{p99:?}");
     })
     .unwrap();
@@ -146,9 +339,8 @@ fn scroll_p99_under_8_3ms_at_4k() {
 #[ignore = "timing: a quiet desktop"]
 fn ui_thread_work_per_scroll_frame_under_2ms() {
     saman::entry(|b| {
-        let times = scroll_frames(b);
-        let median = times[times.len() / 2];
-        assert!(median < Duration::from_millis(2), "{median:?}");
+        let (middle, _) = middle_and_p99(&scroll_frames(b), Took::ui);
+        assert!(middle < Duration::from_millis(2), "{middle:?}");
     })
     .unwrap();
 }

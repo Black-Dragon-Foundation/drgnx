@@ -437,7 +437,13 @@ from `app/benches/ui/scenes/`. A line of a scene is a `ritari` control command (
 of four steps of the driver: `{"wait_frames": N}`, `{"repeat": N, "every_frames": 1, "do": [...]}`,
 `{"measure": "wakeups", "secs": S}` and `{"expect": {"measure": "wakeups", "at_most": N}}`. A line that starts with `#` is a
 note. `ui_idle` holds the editor's wakeups at 0 while it is focused, unfocused and hidden; `ui_scroll_120` scrolls the
-Explorer of a 100,000-file project for 600 frames. The driver counts frames from `ritari`'s commit log and never sleeps.
+Explorer of a 100,000-file project for 600 frames; `ui_scroll_text_120` scrolls the text of a 100,000-line source file for
+600 frames. The driver counts frames from `ritari`'s commit log and never sleeps.
+
+The time of one picture is in the rows `perf::scroll_p99_under_8_3ms_at_4k` and `perf::ui_thread_work_per_scroll_frame_under_2ms`
+(`app/tests/perf.rs`, `#[ignore]`: a quiet desktop). They go the whole way: the command, the frame, the raster, the copy
+into the window's buffer and the commit on a `ritari` display. Each prints the middle and the 99th percentile of each part,
+the pictures that miss a vblank at 120 Hz, and the counts of the last picture (`glitnir::prim::Work`).
 
 ## The document host
 

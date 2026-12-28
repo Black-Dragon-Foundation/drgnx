@@ -173,8 +173,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             // while its picture was composed
             let mut free = false;
             for pic in raster.composed() {
-                if let Some(asked) = present(&mut shell, &mut app, &pic)? {
-                    free |= !asked;
+                if let Some(shown) = present(&mut shell, &mut app, &pic)? {
+                    free |= !shown.asked;
                     say_open(&mut announce, args.detach_output);
                 }
                 idle_said = false;
@@ -361,9 +361,21 @@ fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
     }
 }
 
-/// Put the raster's picture PIC into its window's root buffer and show it. `None`: nothing was committed; else whether
-/// the commit asked for a frame callback.
-fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<Option<bool>> {
+/// What showing a picture did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Presented {
+    /// The commit asked for a frame callback: the window waits for it.
+    pub asked: bool,
+    /// The bytes of the picture that went into the window's buffer.
+    pub copied_bytes: u64,
+}
+
+/// Put the raster's picture PIC into its window's root buffer and show it. `None`: nothing was committed.
+pub fn present(
+    shell: &mut Native,
+    app: &mut App,
+    pic: &Composed,
+) -> villa::Result<Option<Presented>> {
     let id = pic.window;
     let (w, h) = pic.size;
     if app.window(id).is_none() {
@@ -390,20 +402,24 @@ fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<O
     // a buffer that shows the last frame takes the damage; any other (new, or older) takes the whole picture
     let whole = [Rect::new(Px(0), Px(0), Px(w), Px(h))];
     let fill: &[Rect] = if buf.age == 1 { &pic.damage } else { &whole };
-    copy(&buf, pic, fill);
+    let copied_bytes = copy(&buf, pic, fill);
     win.set_buffer(ROOT, b, &pic.damage)?;
     let asked = win.commit()?;
     app.committed(id, asked);
-    Ok(Some(asked))
+    Ok(Some(Presented {
+        asked,
+        copied_bytes,
+    }))
 }
 
-/// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF.
-fn copy(buf: &NhShellBuffer, pic: &Composed, rects: &[Rect]) {
+/// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF; the bytes copied.
+fn copy(buf: &NhShellBuffer, pic: &Composed, rects: &[Rect]) -> u64 {
     let (Ok(stride), Ok(h)) = (usize::try_from(buf.stride), usize::try_from(buf.h)) else {
-        return;
+        return 0;
     };
     let (pw, ph) = pic.size;
     let src_stride = pw.max(0) as usize;
+    let mut copied = 0;
     // SAFETY: the shell hands out `stride * h` writable bytes, which nothing else touches until the commit.
     let bytes = unsafe { std::slice::from_raw_parts_mut(buf.pixels, stride * h) };
     for r in rects {
@@ -413,6 +429,7 @@ fn copy(buf: &NhShellBuffer, pic: &Composed, rects: &[Rect]) {
         let y1 = r.y.saturating_add(r.h).clamp(0, buf.h.min(ph)) as usize;
         for (y, row) in bytes.chunks_exact_mut(stride).enumerate().take(y1).skip(y0) {
             let src = &pic.pixels[y * src_stride + x0..y * src_stride + x1];
+            copied += std::mem::size_of_val(src) as u64;
             for (p, s) in row[x0 * 4..x1 * 4]
                 .as_chunks_mut::<4>()
                 .0
@@ -423,4 +440,5 @@ fn copy(buf: &NhShellBuffer, pic: &Composed, rects: &[Rect]) {
             }
         }
     }
+    copied
 }

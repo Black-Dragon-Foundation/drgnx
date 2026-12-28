@@ -197,6 +197,32 @@ pub struct Target<'a> {
     pub origin: (i32, i32),
 }
 
+/// What a compose cost: counts, never times, so that a test can hold them on any machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Pixels of the damage that were composed.
+    pub composed_px: u64,
+    /// Colours worked out for a shape (a coverage, a shadow's strength, a gradient's stop); a pixel that a row fill
+    /// covers is none.
+    pub shape_px: u64,
+    /// Primitives that were drawn, each once per damaged rectangle.
+    pub items: u64,
+    /// Masks asked of the atlases: glyphs and icons.
+    pub glyphs: u64,
+    /// Bytes of the picture copied on its way to the screen.
+    pub copied_bytes: u64,
+}
+
+impl std::ops::AddAssign for Work {
+    fn add_assign(&mut self, o: Work) {
+        self.composed_px += o.composed_px;
+        self.shape_px += o.shape_px;
+        self.items += o.items;
+        self.glyphs += o.glyphs;
+        self.copied_bytes += o.copied_bytes;
+    }
+}
+
 /// Source-over of premultiplied SRC scaled by COV (0..=255) onto DST.
 #[inline]
 pub fn over(dst: u32, src: u32, cov: u32) -> u32 {
@@ -253,12 +279,13 @@ fn rrect_cov(r: Rect, rad: f32, grow: f32, px: f32, py: f32) -> f32 {
 }
 
 /// Compose PRIMS into T in order, every primitive clipped to CLIP (the strip's or band's rect) and to the clips open
-/// around it (a [`Prim::Clip`] narrows the clip until its [`Prim::Unclip`]).
-pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target) {
+/// around it (a [`Prim::Clip`] narrows the clip until its [`Prim::Unclip`]). The answer is what it cost.
+pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target) -> Work {
+    let mut work = Work::default();
     let view = Rect::new(Px(t.origin.0), Px(t.origin.1), Px(t.w), Px(t.h));
     let base = clip.intersect(&view);
     if base.is_empty() {
-        return;
+        return work;
     }
     let mut stack: Vec<Rect> = Vec::new();
     let mut clip = base;
@@ -276,10 +303,11 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
             _ if clip.is_empty() => continue,
             _ => {}
         }
+        work.items += 1;
         match p {
             Prim::Quad {
                 rect, radius, fill, ..
-            } => fill_shape(t, clip, *rect, |x, y| {
+            } => fill_shape(t, clip, *rect, &mut work, |x, y| {
                 let c = rrect_cov(*rect, *radius, 0.0, x, y);
                 tint(*fill, (c * 255.0).round() as u32)
             }),
@@ -289,7 +317,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                 axis,
                 stops,
                 ..
-            } => fill_shape(t, clip, *rect, |x, y| {
+            } => fill_shape(t, clip, *rect, &mut work, |x, y| {
                 let c = rrect_cov(*rect, *radius, 0.0, x, y);
                 let f = match axis {
                     Axis::H => (x - rect.x as f32) / rect.w.max(1) as f32,
@@ -314,7 +342,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                 width,
                 argb,
                 ..
-            } => fill_shape(t, clip, *rect, |x, y| {
+            } => fill_shape(t, clip, *rect, &mut work, |x, y| {
                 let outer = rrect_cov(*rect, *radius, 0.0, x, y);
                 let inner = rrect_cov(*rect, *radius, -(*width as f32), x, y);
                 tint(*argb, ((outer - inner).max(0.0) * 255.0).round() as u32)
@@ -337,7 +365,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                     Px(r.w + 2 * reach),
                     Px(r.h + 2 * reach),
                 );
-                fill_shape(t, clip, grown, |x, y| {
+                fill_shape(t, clip, grown, &mut work, |x, y| {
                     // a Gaussian's edge (σ) over the distance to the spread shape (logistic approximation of erfc)
                     let d = rrect_dist(r, *radius, *spread, x, y);
                     let v = 1.0 / (1.0 + (1.702 * d / sigma).exp());
@@ -348,6 +376,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                 at, key, tint: c, ..
             } => {
                 // an icon's mask is Glitnir's own raster, made on its first use (`icon`)
+                work.glyphs += 1;
                 crate::icon::ensure(atlases, key);
                 if let Some(s) = atlases.a8.get(key) {
                     let r = Rect::new(Px(at.0), Px(at.1), Px(s.w as i32), Px(s.h as i32));
@@ -358,7 +387,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                     });
                 }
             }
-            Prim::Text { run, .. } => draw_run(run, atlases, clip, t),
+            Prim::Text { run, .. } => draw_run(run, atlases, clip, t, &mut work),
             Prim::Path { path, fill, .. } => {
                 let r = crate::path::bounds(path).intersect(&clip);
                 if r.is_empty() {
@@ -373,6 +402,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
             Prim::Clip { .. } | Prim::Unclip { .. } => {}
         }
     }
+    work
 }
 
 /// Visit each pixel of R inside CLIP and the target: (target, index, x, y) in prim coordinates.
@@ -387,16 +417,24 @@ fn each_px(t: &mut Target, clip: Rect, r: Rect, mut f: impl FnMut(&mut Target, u
 }
 
 /// Paint R (clipped) with the premultiplied colour SHADE gives each pixel centre.
-fn fill_shape(t: &mut Target, clip: Rect, r: Rect, shade: impl Fn(f32, f32) -> u32) {
+fn fill_shape(
+    t: &mut Target,
+    clip: Rect,
+    r: Rect,
+    work: &mut Work,
+    shade: impl Fn(f32, f32) -> u32,
+) {
+    work.shape_px += r.intersect(&clip).area();
     each_px(t, clip, r, |t, i, x, y| {
         let c = shade(x as f32 + 0.5, y as f32 + 0.5);
         t.px[i] = over(t.px[i], c, 255);
     });
 }
 
-fn draw_run(run: &TextRun, atlases: &mut Atlases, clip: Rect, t: &mut Target) {
+fn draw_run(run: &TextRun, atlases: &mut Atlases, clip: Rect, t: &mut Target, work: &mut Work) {
     let clip = clip.intersect(&run.clip);
     for g in run.visible() {
+        work.glyphs += 1;
         let slot = match g.kind {
             AtlasKind::A8 => atlases.a8.get(&g.key),
             AtlasKind::Bgra => atlases.bgra.get(&g.key),
