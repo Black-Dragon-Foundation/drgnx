@@ -247,7 +247,9 @@ start.
 c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp, elisp), or of the packs named, with the pack job (git,
 the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
 `<config>/drgnx.lock.toml`. The lock's other grammars and its packs stay; a lock that does not read is refused and left
-as it is, before anything is built. With no `drgnx.lock.toml` it starts from an empty lock. When it ends it calls `search/packs-reload` on a running
+as it is, before anything is built. The lock is read again just before the write, under a file lock
+(`drgnx.lock.toml.lock`), so two installs at the same time keep the grammars of both. A library is copied under a
+temporary name and then renamed, so a running drgnx keeps the bytes of the library that it has open. With no `drgnx.lock.toml` it starts from an empty lock. When it ends it calls `search/packs-reload` on a running
 hub, which reads the lock, `active.toml` and the libraries again and takes the new parser set (nothing watches them; the
 reload is explicit). Until it has run, code files read as text. A pack in the
 lock's `removed_packs` is skipped by a plain `install`, and `drgnx doctor` says `pack X removed by you; ratatoskr

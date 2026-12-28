@@ -356,7 +356,8 @@ fn build_builtin(
     laid
 }
 
-/// Each library of STAGED copied to `GRAMMARS/NAME/COMMIT/`. The answer is the lock's grammar rows.
+/// Each library of STAGED copied to `GRAMMARS/NAME/COMMIT/`: to a temporary name first, then renamed, so a running
+/// drgnx that has the old library mapped keeps its bytes. The answer is the lock's grammar rows.
 fn lay_out(
     b: &saman::Blocking,
     grammars: &Path,
@@ -371,8 +372,17 @@ fn lay_out(
             .lib
             .file_name()
             .ok_or_else(|| villa::Error::invalid("a library with no name"))?;
-        eitri::fs::copy(b, &s.lib, dir.join(name))
-            .map_err(|e| villa::Error::io(format!("{}: {e}", s.lib.display())))?;
+        let new = dir.join(format!(
+            ".{}.new-{}",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        eitri::fs::copy(b, &s.lib, &new)
+            .and_then(|_| eitri::fs::rename(b, &new, dir.join(name)))
+            .map_err(|e| {
+                annall::done(eitri::fs::remove_file(b, &new), "remove_file");
+                villa::Error::io(format!("{}: {e}", s.lib.display()))
+            })?;
         rows.push(skald::lock::LockGrammar {
             name: s.name.clone(),
             commit: s.commit.clone(),
@@ -408,7 +418,8 @@ fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) ->
 }
 
 /// The lock of the folder CONFIG with the grammar rows that BUILD gives for the packs PACKS. BUILD gets the pack names.
-/// The answer is the number of grammars and the lock file.
+/// BUILD runs for minutes, so the lock is read again after it, under a file lock: a row that another install wrote
+/// meanwhile stays. The answer is the number of grammars and the lock file.
 fn install_into(
     b: &saman::Blocking,
     config: &Path,
@@ -429,10 +440,13 @@ fn install_into(
     };
     let rows = build(&names)?;
     let n = rows.len();
-    let lock = merged_lock(old, rows, packs);
     eitri::fs::create_dir_all(b, config)
         .map_err(|e| villa::Error::io(format!("{}: {e}", config.display())))?;
+    let held = eitri::claim::hold(b, &config.join(format!("{}.lock", skald::lock::FILE)))
+        .map_err(|e| villa::Error::io(format!("the lock of {}: {e}", lock_file.display())))?;
+    let lock = merged_lock(old_lock(b, &lock_file)?, rows, packs);
     skald::lock::write(b, &lock_file, &lock)?;
+    drop(held);
     Ok((n, lock_file))
 }
 
