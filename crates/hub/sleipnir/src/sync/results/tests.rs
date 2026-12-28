@@ -184,9 +184,11 @@ impl<'a> Case<'a> {
 
     fn synced(&self) {
         while sync(self.b, self.root.path()).unwrap().is_some() {}
-        fn join(&self, most: usize, skip: &BTreeSet<Name>) -> Option<Tried> {
-            flatten(self.b, self.root.path(), most, skip).unwrap()
-        }
+    }
+
+    /// One call of [`flatten`].
+    fn join(&self, most: usize, skip: &BTreeSet<Name>) -> Option<Tried> {
+        flatten(self.b, self.root.path(), most, skip).unwrap()
     }
 
     fn sweep(&self) -> Swept {
