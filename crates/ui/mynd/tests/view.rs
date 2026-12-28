@@ -734,9 +734,11 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
             .filter(|r| r.0 == subtle)
             .map(|r| r.1 + r.2)
             .collect();
-        assert_eq!(numbers, [35, 35], "{runs:?}");
+        // the text can be typed in, so the empty line after the last newline is a line
+        assert_eq!(numbers, [35, 35, 35], "{runs:?}");
         let text: Vec<i32> = runs.iter().filter(|r| r.0 == fg).map(|r| r.1).collect();
         assert_eq!(text, [53, 53], "{runs:?}");
+        assert_eq!(docs.view_rows(view_block(&docs, i)), ["ab", "cd", ""]);
     })
     .unwrap();
 }
@@ -756,7 +758,7 @@ async fn a_turn() {
 }
 
 #[test]
-fn a_highlighted_view_draws_a_keyword_in_its_colour_until_an_edit_makes_the_parse_old() {
+fn a_highlighted_view_keeps_a_keyword_in_its_colour_while_the_text_after_an_edit_is_parsed() {
     saman::entry(|b2| {
         let (sb, mut e) = engine();
         let mut w = win("dark");
@@ -801,8 +803,17 @@ fn a_highlighted_view_draws_a_keyword_in_its_colour_until_an_edit_makes_the_pars
                 },
             )
             .expect("the edit");
+            // the parse is of the text before the edit: its colours stay on their words until the next one ends
+            let word = |runs: &[(u32, i32, i32)]| {
+                let run = runs.iter().find(|r| r.0 == kw);
+                run.map(|r| (r.1, r.2))
+            };
             let old = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
-            assert!(!old.is_empty() && old.iter().all(|r| r.0 != kw), "{old:?}");
+            let (was, is) = (word(&coloured), word(&old));
+            assert!(
+                was.zip(is).is_some_and(|(a, b)| b.0 > a.0 && b.1 == a.1),
+                "the keyword is not where it moved to: {coloured:?} {old:?}"
+            );
         });
     })
     .unwrap();

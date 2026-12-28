@@ -345,6 +345,8 @@ fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: Request) -
     None
 }
 
+/// How long another program has to give the text of the clipboard, once it is asked: nothing says that it never will.
+const PASTE_WAIT_MS: u32 = 1000;
 /// The desktop of the run loop: the shell, and the place where a request of the file chooser waits to be asked.
 struct ShellDesk<'a> {
     shell: &'a mut Native,
@@ -375,6 +377,26 @@ impl Desktop for ShellDesk<'_> {
 
     fn choose(&mut self, request: Request) {
         self.dialog.insert(request.window, request);
+    }
+
+    fn paste(&mut self) -> villa::Result<Option<String>> {
+        const TEXT: &str = "text/plain;charset=utf-8";
+        let clipboard = skel::api::NHSHELL_SEL_CLIPBOARD;
+        let backend = self.shell.backend();
+        let read = |e| skel::shell::error(e, "read the clipboard");
+        let types = backend.selection_types(clipboard).map_err(read)?;
+        let Some(mime) = [TEXT, "UTF8_STRING", "text/plain"]
+            .into_iter()
+            .find(|m| types.iter().any(|t| t == m))
+        else {
+            return Ok(None);
+        };
+        let bytes = backend
+            .selection_read(clipboard, mime, PASTE_WAIT_MS)
+            .map_err(read)?;
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| villa::Error::invalid("The text on the clipboard is not UTF-8."))
     }
 
     fn text(&mut self, id: u32) -> Option<String> {

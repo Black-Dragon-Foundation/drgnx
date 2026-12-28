@@ -135,6 +135,8 @@ struct Asked {
     acts: Vec<(u64, WindowAct)>,
     asked: Vec<Request>,
     copy_fails: bool,
+    /// The text on the clipboard.
+    clip: Option<String>,
     /// The input method's texts the app has not taken, by their ids; the last id given out.
     composed: Vec<(u32, String)>,
     named: u32,
@@ -158,7 +160,19 @@ impl Desktop for Recording {
         {
             return Err(villa::Error::refused("the clipboard is taken"));
         }
+        if let WindowAct::Copy(text) | WindowAct::CopyText(text) = act {
+            set_clipboard(text);
+        }
         Ok(())
+    }
+
+    fn paste(&mut self) -> villa::Result<Option<String>> {
+        ASKED.with_borrow(|r| {
+            if r.copy_fails {
+                return Err(villa::Error::refused("the clipboard is taken"));
+            }
+            Ok(r.clip.clone())
+        })
     }
 
     fn choose(&mut self, request: Request) {
@@ -275,6 +289,10 @@ pub fn break_clipboard() {
     ASKED.with_borrow_mut(|r| r.copy_fails = true);
 }
 
+/// Another program puts TEXT on the clipboard.
+pub fn set_clipboard(text: &str) {
+    ASKED.with_borrow_mut(|r| r.clip = Some(text.to_owned()));
+}
 /// The oldest file chooser request the desktop got and no test took.
 pub fn chooser() -> Option<Request> {
     ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))

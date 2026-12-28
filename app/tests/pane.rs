@@ -240,9 +240,13 @@ fn a_view_command_acts_on_the_file_of_its_own_window(b) {
     use smidja::{FocusTarget, Origin, Region};
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let lines = |word: &str| (0..200).map(|i| format!("{word} {i}\n")).collect::<String>();
-    let (stub, mut app, file) =
-        started(b, &rt, dir.path(), ("one.txt", lines("one").as_bytes(), false));
+    // a file that is not UTF-8 is read only
+    let lines = |word: &str| {
+        let mut text: Vec<u8> = (0..200).flat_map(|i| format!("{word} {i}\n").into_bytes()).collect();
+        text.extend(b"\xe9\n");
+        text
+    };
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("one.txt", &lines("one"), false));
     read_done(b, &rt, &mut app, &file);
     let two = file.with_file_name("two.txt");
     eitri::fs::write(b, &two, lines("two")).unwrap();
@@ -583,7 +587,8 @@ fn the_emacs_top_and_bottom_keys_work_as_the_shell_gives_them(b) {
 fn an_edit_key_in_a_view_says_that_the_file_is_read_only_once(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n", false));
+    let (stub, mut app, file) =
+        started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n// \xe9\n", false));
     read_done(b, &rt, &mut app, &file);
     common::click(&mut app, b, 1, (700.0, 300.0));
     common::draw(&mut app, b, 1);
@@ -596,7 +601,7 @@ fn an_edit_key_in_a_view_says_that_the_file_is_read_only_once(b) {
         .filter(|e| e.notice.title == "This file is read only")
         .count();
     assert_eq!(read_only, 1, "{said:?}");
-    assert_eq!(app.window_rows(1), ["fn a() {}"]);
+    assert_eq!(app.window_rows(1)[0], "fn a() {}");
     (stub, app, rt)
 }
 
@@ -625,13 +630,13 @@ fn ctrl_g_asks_for_a_line_and_enter_goes_to_it(b) {
     common::key(&mut app, b, 1, enter);
     common::draw(&mut app, b, 1);
     assert!(app.window_text(1).contains("Ln 150, Col 1"), "{}", app.window_text(1));
-    // past the end it is the last line
+    // past the end it is the last line, the empty one after the last newline
     ask(&mut app);
     common::type_keys(&mut app, b, 1, "9999");
     common::draw(&mut app, b, 1);
     common::key(&mut app, b, 1, enter);
     common::draw(&mut app, b, 1);
-    assert!(app.window_text(1).contains("Ln 200, Col 1"), "{}", app.window_text(1));
+    assert!(app.window_text(1).contains("Ln 201, Col 1"), "{}", app.window_text(1));
     // no number, no row
     ask(&mut app);
     common::type_keys(&mut app, b, 1, "0");
@@ -1648,7 +1653,7 @@ fn a_drop_over_the_text_with_the_keys_gives_them_to_the_tab_that_covers_it(b) {
 }
 
 /// The notices on the list, newest first: each one's title and text.
-fn notices(app: &App) -> Vec<(String, String)> {
+pub(crate) fn notices(app: &App) -> Vec<(String, String)> {
     app.notices()
         .window(0, 50)
         .entries
@@ -1706,7 +1711,7 @@ fn said(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, text: &str) {
 
 /// Turn the app at each of its wakes until DONE says so, ten seconds for each wake at most. It draws as the run loop
 /// does: on a thread that is in no runtime.
-fn until_app(
+pub(crate) fn until_app(
     b: &saman::Blocking,
     rt: &saman::Executor,
     app: &mut App,

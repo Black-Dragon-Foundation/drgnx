@@ -36,6 +36,7 @@ pub mod settings;
 pub mod start;
 pub mod trace;
 pub mod turn;
+pub mod unsaved;
 pub mod views;
 pub mod workbench;
 pub mod zoom;

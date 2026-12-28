@@ -37,5 +37,6 @@ mod scene;
 mod settings;
 mod start;
 mod thumb;
+mod typing;
 mod ui_scene_file;
 mod windows;
