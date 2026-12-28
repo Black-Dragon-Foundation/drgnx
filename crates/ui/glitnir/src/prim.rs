@@ -293,8 +293,10 @@ pub struct Work {
     pub missing: u64,
     /// Bytes of the picture copied on its way to the screen.
     pub copied_bytes: u64,
-    /// Pixels that a scroll moved to their new place in the picture: they were not composed.
     pub moved_px: u64,
+    /// Pixels in the areas of the primitives that were drawn, and of the fill below them: more than `composed_px` by what
+    /// lies over something else.
+    pub laid_px: u64,
 }
 
 impl std::ops::AddAssign for Work {
@@ -306,6 +308,7 @@ impl std::ops::AddAssign for Work {
         self.missing += o.missing;
         self.copied_bytes += o.copied_bytes;
         self.moved_px += o.moved_px;
+        self.laid_px += o.laid_px;
     }
 }
 
@@ -372,6 +375,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
             continue;
         }
         work.items += 1;
+        work.laid_px += area.area();
         match p {
             Prim::Quad {
                 rect, radius, fill, ..

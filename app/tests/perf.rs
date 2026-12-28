@@ -17,13 +17,14 @@ use glitnir::backing::Backings;
 use glitnir::layer::LayerKind;
 use glitnir::prim::Work;
 use skel::api::{NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, WindowDesc};
-use skel::event::ShellEvent;
+use skel::event::{NHSHELL_BUTTON_PRESSED, Record, ShellEvent};
 use skel::shell::{Native, Shell as _};
 use skel::wayland::WaylandShell;
 
 use crate::common;
 use crate::explorer::{Wire, app_at, app_without_window, pool, woken};
 use crate::first_frame::live_frame_path::Recorder;
+use crate::moved::{keys, pointer_at, views_of};
 
 /// The last line of the huge file.
 const END: &str = "the end";
@@ -385,6 +386,68 @@ fn a_picture_takes_no_new_memory() {
             pages.iter().all(|p| *p < 1000),
             "new pages for each picture, by window: {pages:?}"
         );
+    })
+    .unwrap();
+}
+
+/// What a picture costs at 4K, in counts: a scroll of one line, a jump of the scroll bar and a step of the cursor, each
+/// after others of its kind, so that every buffer of the window is in use. No picture is copied on its way to the screen:
+/// the bytes that are copied are only what the buffer of the picture had missed.
+#[test]
+fn what_a_picture_costs_at_4k() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), (3840, 2160));
+        let id = screen.id;
+        let mut costs = Vec::new();
+        let mut last = Work::default();
+        for _ in 0..4 {
+            app.run_id(b, id, "view.scroll-down", serde_json::Value::Null);
+            last = screen.next(b, &mut app).expect("a scroll draws a picture");
+        }
+        costs.push(("a scroll of one line", last));
+        let pane = views_of(&mut app, id)[0];
+        let bar = |y: f32, state| {
+            let at = (pane.x.0 + pane.w.0 - 6.0, pane.y.0 + y * pane.h.0);
+            pointer_at(at, 1.0, state)
+        };
+        let mut step = |app: &mut App, ev| {
+            app.step(Record::new(ev, id, 0)).unwrap();
+            common::turn_only(app, b);
+        };
+        // the first press on the thumb, and then the pointer pulls it
+        step(&mut app, ShellEvent::PointerMotion(bar(0.002, 0)));
+        step(
+            &mut app,
+            ShellEvent::Button(bar(0.002, NHSHELL_BUTTON_PRESSED)),
+        );
+        for i in 1..5 {
+            step(
+                &mut app,
+                ShellEvent::PointerMotion(bar(0.1 * i as f32, NHSHELL_BUTTON_PRESSED)),
+            );
+            last = screen.next(b, &mut app).expect("a jump draws a picture");
+        }
+        costs.push(("a jump of the scroll bar", last));
+        step(&mut app, ShellEvent::Button(bar(0.4, 0)));
+        for _ in 0..6 {
+            keys(&mut app, b, id, "down");
+            last = screen.next(b, &mut app).expect("a step draws a picture");
+        }
+        costs.push(("a step of the cursor", last));
+        let picture = 3840 * 2160 * 4;
+        let mut said = String::new();
+        for (what, work) in &costs {
+            said.push_str(&format!("{what}: {work:?}\n"));
+        }
+        annall::cli_out(&said).unwrap();
+        assert!(
+            costs.iter().all(|(_, w)| w.copied_bytes < picture / 20),
+            "a picture was copied:\n{said}"
+        );
+        screen.close();
+        drop((stub, app, rt));
     })
     .unwrap();
 }

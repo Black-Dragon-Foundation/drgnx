@@ -179,7 +179,7 @@ fn same(got: &[u32], want: &[u32], w: i32, what: &str) {
 }
 
 /// The rectangles of the files' views of window ID, left to right (logical px).
-fn views_of(app: &mut App, id: u64) -> Vec<LpRect> {
+pub(crate) fn views_of(app: &mut App, id: u64) -> Vec<LpRect> {
     let mut out: Vec<_> = app
         .window_boxes(id)
         .into_iter()
@@ -190,7 +190,7 @@ fn views_of(app: &mut App, id: u64) -> Vec<LpRect> {
     out
 }
 
-fn pointer_at(at: (f32, f32), scale: f64, state: u32) -> PointerEv {
+pub(crate) fn pointer_at(at: (f32, f32), scale: f64, state: u32) -> PointerEv {
     PointerEv {
         x: kvardi::device_f64(at.0.into(), scale),
         y: kvardi::device_f64(at.1.into(), scale),
@@ -225,7 +225,7 @@ fn click(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), scale: f64
     common::turn_only(app, b);
 }
 
-fn keys(app: &mut App, b: &saman::Blocking, id: u64, chord: &str) {
+pub(crate) fn keys(app: &mut App, b: &saman::Blocking, id: u64, chord: &str) {
     app.queue_key(id, lykill::parse_chord(chord).expect("a chord")[0]);
     common::turn_only(app, b);
 }

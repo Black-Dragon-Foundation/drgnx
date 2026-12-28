@@ -107,8 +107,10 @@ impl Backing {
         mut gpu: Option<&mut GpuDraw<'_>>,
     ) -> Work {
         let clips = disjoint(std::mem::take(&mut self.damage));
+        let area = clips.iter().map(Rect::area).sum();
         let mut work = Work {
-            composed_px: clips.iter().map(Rect::area).sum(),
+            composed_px: area,
+            laid_px: area,
             ..Work::default()
         };
         let stride = self.w as usize;
