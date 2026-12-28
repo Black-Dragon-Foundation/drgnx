@@ -331,6 +331,7 @@ mod live_frame_path {
         path: Option<&Path>,
         ready: impl Fn(&[u32]) -> bool,
     ) -> (serde_json::Value, Vec<u32>) {
+        let (w, h) = (1440 * m as i32, 900 * m as i32);
         let rec = Recorder::start(w, h, 120 * m);
         let home = tempfile::tempdir().unwrap();
         let display = rec.dir.path().join("wl");
