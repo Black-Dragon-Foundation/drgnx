@@ -329,6 +329,71 @@ fn backups_held_after_a_no_are_offered_again() {
     .unwrap();
 }
 
+/// The older folders of the hub's stores are searched at a revoke too; each hit is named, with when its folder goes,
+/// until the file is gone; no request removes it.
+#[test]
+fn a_revoke_names_the_older_store_folders_until_they_are_gone() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let hub = race.dir.path().join("hub");
+            race.w.db.set_hub_folder(hub.clone());
+            let r = race.reading(b).to_string_lossy().into_owned();
+            let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
+                {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
+                 "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
+                                "data": {"path": r, "line": 1}}]}
+            ]}))
+            .unwrap();
+            put_parsed(&race.w, &race.coord, p).await.unwrap();
+            let older = hub.join("stores/jobs.1/jobs.db");
+            eitri::fs::create_dir_all_async(older.parent().unwrap())
+                .await
+                .unwrap();
+            eitri::fs::write_async(&older, format!("row {CANARY} end"))
+                .await
+                .unwrap();
+            let ask = |delete: Value| {
+                let (w, coord) = (race.w.clone(), race.coord.clone());
+                async move {
+                    let mut p = json!({"reload": true});
+                    if !delete.is_null() {
+                        p["delete_copies"] = delete;
+                    }
+                    privacy(&w, &coord, None, serde_json::from_value(p).unwrap())
+                        .await
+                        .unwrap()
+                }
+            };
+            race.allow(&[]).await;
+            let named = json!([older.to_string_lossy()]);
+            let a = ask(Value::Null).await;
+            assert_eq!(a["older_holding"], named, "{a}");
+            assert!(
+                a["older_goes"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("drgnx update")),
+                "{a}"
+            );
+            assert!(
+                a["notice"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("older store folders still hold removed text")),
+                "{a}"
+            );
+            let a = ask(named.clone()).await;
+            assert_eq!(a["older_holding"], named, "{a}");
+            assert_eq!(a["backups_removed"], json!([]), "{a}");
+            assert!(eitri::fs::present_async(&older).await);
+            eitri::fs::remove_file(b, &older).unwrap();
+            let a = ask(Value::Null).await;
+            assert_eq!(a["older_holding"], json!([]), "{a}");
+            assert_eq!(a["older_goes"], Value::Null, "{a}");
+        })
+    })
+    .unwrap();
+}
+
 /// `graph/privacy {reload}` with a new deny entry for an adopted file takes its records and ends its mirror; the file
 /// keeps its text, and the answer says so to the client that asked.
 #[test]
@@ -1230,11 +1295,8 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
             "{a}"
         );
         let older = _dir.path().join("hub/stores/jobs.1/jobs.db");
-        assert_eq!(
-            a["backups_holding"],
-            json!([older.to_string_lossy()]),
-            "{a}"
-        );
+        assert_eq!(a["backups_holding"], json!([]), "{a}");
+        assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
         assert!(eitri::fs::present_async(&older).await);
         assert_eq!(
             a["transcripts_redacted"],
@@ -1256,9 +1318,11 @@ fn the_excise_leaves_the_copies_alone_unless_asked() {
         let older = dir.path().join("hub/stores/jobs.1/jobs.db");
         assert_eq!(
             a["backups_holding"],
-            json!([backup.to_string_lossy(), older.to_string_lossy()]),
+            json!([backup.to_string_lossy()]),
             "{a}"
         );
+        assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
+        assert!(a["older_goes"].is_string(), "{a}");
         assert_eq!(a["backups_removed"], json!([]), "{a}");
         assert_eq!(
             a["transcripts_holding"],

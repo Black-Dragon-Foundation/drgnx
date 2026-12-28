@@ -1794,7 +1794,8 @@ mod tests {
                 yes: true,
             },
             &json!({"tx": 9, "entities": 1, "versions": 3, "txs_blanked": 2, "blanked": 0,
-                    "wal_truncated": false, "blocked_by": "readers", "backups_holding": ["/d/backup/work-1.db"]}),
+                    "wal_truncated": false, "blocked_by": "readers", "backups_holding": ["/d/backup/work-1.db"],
+                    "older_holding": ["/s/hub/stores/jobs.1/jobs.db"], "older_goes": "it goes later"}),
         );
         assert!(ok);
         assert!(
@@ -1802,6 +1803,10 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("work-1.db: still holds"), "{t}");
+        assert!(
+            t.contains("jobs.1/jobs.db: still holds the text\n") && t.contains("it goes later"),
+            "{t}"
+        );
         let (_, ok) = render(
             &Sub::Revert {
                 tx: Some(1),
