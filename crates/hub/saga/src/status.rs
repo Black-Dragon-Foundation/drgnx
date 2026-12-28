@@ -80,13 +80,15 @@ pub fn unknown_status_words(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// RAW with its status line set to WORD and REASON, or removed (`None`).  A new line goes right under the heading.
+/// RAW with its status line set to WORD and REASON, or removed (`None`).  A new line goes right under the heading,
+/// and ends as RAW's lines end.
 pub(crate) fn with_line(raw: &str, to: Option<(&str, &str)>) -> String {
+    let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     let text = to.map(|(w, r)| {
         if r.is_empty() {
-            format!("{LABEL} {w}\n")
+            format!("{LABEL} {w}{eol}")
         } else {
-            format!("{LABEL} {w} — {r}\n")
+            format!("{LABEL} {w} — {r}{eol}")
         }
     });
     match (status_line(raw), text) {
@@ -95,11 +97,11 @@ pub(crate) fn with_line(raw: &str, to: Option<(&str, &str)>) -> String {
         (None, Some(t)) => {
             let at = raw.find('\n').map_or(raw.len(), |i| i + 1);
             let (head, tail) = raw.split_at(at);
-            let nl = if head.ends_with('\n') { "" } else { "\n" };
-            let gap = if tail.is_empty() || tail.starts_with('\n') {
+            let nl = if head.ends_with('\n') { "" } else { eol };
+            let gap = if tail.is_empty() || tail.starts_with('\n') || tail.starts_with("\r\n") {
                 ""
             } else {
-                "\n"
+                eol
             };
             format!("{head}{nl}{t}{gap}{tail}")
         }
@@ -117,7 +119,10 @@ fn reason_end(raw: &str, l: &Line) -> usize {
         .split_inclusive('\n')
         .take_while(|x| {
             let x = x.trim_start();
-            let starts = ["**", "- ", "* ", "+ ", "#", "```", "~~~", "|", ">"];
+            // of the numbered lists, only one that starts at 1 can end a paragraph
+            let starts = [
+                "**", "- ", "* ", "+ ", "1. ", "1) ", "#", "```", "~~~", "|", ">",
+            ];
             !x.is_empty() && !starts.iter().any(|s| x.starts_with(s))
         })
         .map(str::len)
@@ -125,10 +130,24 @@ fn reason_end(raw: &str, l: &Line) -> usize {
     l.end + more
 }
 
+/// The words of the status line L when they are no state and words after it: the first is no status and no dash parts
+/// it from the rest (`not started`).  All of them are then the reason.
+fn phrase<'a>(raw: &'a str, l: &Line) -> Option<&'a str> {
+    let rest = raw[l.start + LABEL.len()..l.end].trim();
+    let (word, more) = rest.split_once(char::is_whitespace)?;
+    let dashed = more.trim_start().starts_with(['—', '–', '-']);
+    (adopt_status(word).is_err() && !dashed).then_some(rest)
+}
+
+/// What a rewrite of the status line L keeps as its reason (its first line).
+fn kept_reason(raw: &str, l: &Line) -> String {
+    phrase(raw, l).map_or_else(|| l.reason.clone(), str::to_owned)
+}
+
 /// The whole reason of the status line of the task piece RAW, its wrapped lines joined; `None` when it has none.
 pub fn full_reason(raw: &str) -> Option<String> {
     let l = status_line(raw)?;
-    let mut out = l.reason.clone();
+    let mut out = kept_reason(raw, &l);
     for more in raw[l.end..reason_end(raw, &l)].lines() {
         out.push(' ');
         out.push_str(more.trim());
@@ -142,6 +161,13 @@ fn reworded(raw: &str, word: &str, reason: &str) -> String {
     let Some(l) = status_line(raw) else {
         return with_line(raw, Some((word, reason)));
     };
+    // words that begin with no state stay, and the state goes before them
+    if phrase(raw, &l) == Some(reason)
+        && let Some(at) = raw[l.start..l.end].find(reason)
+    {
+        let at = l.start + at;
+        return format!("{}{word} — {}", &raw[..at], raw.split_at(at).1);
+    }
     if l.reason == reason && !l.word.is_empty() {
         let after = l.start + LABEL.len();
         if let Some(at) = raw[after..l.end].find(&l.word) {
@@ -160,20 +186,31 @@ fn boxes(raw: &str) -> impl Iterator<Item = (&str, Option<bool>)> {
         .map(|(line, plain)| (line, is_step_line(plain)))
 }
 
-/// RAW with every step ticked (DONE) or unticked.
+/// Where the task's own text ends in the task piece RAW: the sections after it are in its record, and none of their
+/// boxes is the task's.
+fn own_end(raw: &str) -> usize {
+    crate::plan::parse(raw)
+        .tasks
+        .first()
+        .map_or(raw.len(), |t| t.body_span.end)
+}
+
+/// RAW with every step of the task's own text ticked (DONE) or unticked.
 fn with_ticks(raw: &str, done: bool) -> String {
-    boxes(raw)
+    let (own, after) = raw.split_at(own_end(raw));
+    let mut out: String = boxes(own)
         .map(|(l, step)| match step {
             Some(d) if d != done => {
-                if done {
-                    l.replacen("[ ]", "[x]", 1)
-                } else {
-                    l.replacen("[x]", "[ ]", 1).replacen("[X]", "[ ]", 1)
-                }
+                // the byte in the box: a step line's first `[` is its box
+                let at = l.find('[').map_or(0, |i| i + 1);
+                let mark = if done { 'x' } else { ' ' };
+                format!("{}{mark}{}", &l[..at], &l[at + 1..])
             }
             _ => l.to_string(),
         })
-        .collect()
+        .collect();
+    out.push_str(after);
+    out
 }
 
 /// A word a file uses that is no status of the graph's and no synonym of one.
@@ -326,7 +363,9 @@ pub fn status_of(kind: &str, role: &str, body: &str) -> Option<String> {
             {
                 return Some(s.to_owned());
             }
-            let steps: Vec<bool> = boxes(body).filter_map(|(_, step)| step).collect();
+            let steps: Vec<bool> = boxes(&body[..own_end(body)])
+                .filter_map(|(_, step)| step)
+                .collect();
             Some(if !steps.is_empty() && steps.iter().all(|d| *d) {
                 "done".into()
             } else {
@@ -358,9 +397,11 @@ pub fn task_with_status(raw: &str, status: &str, reason: Option<&str>) -> Option
     {
         return None;
     }
-    let old = status_line(raw).map(|l| l.reason).unwrap_or_default();
+    let old = status_line(raw).map_or_else(String::new, |l| kept_reason(raw, &l));
     let reason = reason.unwrap_or(&old);
-    let steps: Vec<bool> = boxes(raw).filter_map(|(_, step)| step).collect();
+    let steps: Vec<bool> = boxes(raw.split_at(own_end(raw)).0)
+        .filter_map(|(_, step)| step)
+        .collect();
     let out = match status {
         // a line with a reason keeps it: a word that is no state is rewritten to the state it means
         "open" if !reason.is_empty() => reworded(raw, "open", reason),

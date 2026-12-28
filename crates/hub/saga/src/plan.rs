@@ -304,10 +304,9 @@ fn common(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
     out
 }
 
-/// The lines of the step (DONE, TEXT), written in place of the lines OLD (empty: a new step).  A line of TEXT that OLD
-/// has keeps OLD's indent.
-fn step_text(old: &str, (done, text): &(bool, String)) -> String {
-    let eol = if old.ends_with("\r\n") { "\r\n" } else { "\n" };
+/// The lines of the step (DONE, TEXT), written in place of the lines OLD (empty: a new step) with EOL between them.
+/// A line of TEXT that OLD has keeps OLD's indent.
+fn step_text(old: &str, eol: &str, (done, text): &(bool, String)) -> String {
     let mut lines = text.split('\n');
     let mark = if *done { "x" } else { " " };
     let mut out = vec![format!("- [{mark}] {}", lines.next().unwrap_or(""))];
@@ -326,19 +325,21 @@ fn step_text(old: &str, (done, text): &(bool, String)) -> String {
 
 /// BODY with its steps made NEW: see [`TaskRewrite::steps`].
 fn with_steps(body: &str, new: &[(bool, String)]) -> String {
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
     let old = fields(body).3;
     if old.is_empty() {
         if new.is_empty() {
             return body.to_owned();
         }
-        let list: String = new.iter().map(|s| step_text("", s)).collect();
+        let list: String = new.iter().map(|s| step_text("", eol, s)).collect();
         let content = body.trim_end_matches(['\n', '\r']);
         let tail = &body[content.len()..];
         return if content.is_empty() {
-            format!("\n{list}{}", tail.get(1..).unwrap_or(""))
+            format!("{eol}{list}{}", tail.strip_prefix(eol).unwrap_or(""))
         } else {
-            let tail = if tail.is_empty() { "\n" } else { tail };
-            format!("{content}\n\n{}{tail}", list.trim_end_matches('\n'))
+            let tail = if tail.is_empty() { eol } else { tail };
+            let list = list.trim_end_matches(['\r', '\n']);
+            format!("{content}{eol}{eol}{list}{tail}")
         };
     }
     let was: Vec<String> = old.iter().map(|(_, s)| compared(&s.text)).collect();
@@ -356,7 +357,7 @@ fn with_steps(body: &str, new: &[(bool, String)]) -> String {
             if i < pi && j < pj {
                 let span = old[i].0.clone();
                 at = span.end;
-                edits.push((span.clone(), step_text(&body[span], &new[j])));
+                edits.push((span.clone(), step_text(&body[span], eol, &new[j])));
                 (i, j) = (i + 1, j + 1);
             } else if i < pi {
                 let span = old[i].0.clone();
@@ -364,9 +365,9 @@ fn with_steps(body: &str, new: &[(bool, String)]) -> String {
                 edits.push((span, String::new()));
                 i += 1;
             } else {
-                let mut text = step_text("", &new[j]);
+                let mut text = step_text("", eol, &new[j]);
                 if at > 0 && !body[..at].ends_with('\n') {
-                    text = format!("\n{}", text.trim_end_matches('\n'));
+                    text = format!("{eol}{}", text.trim_end_matches(['\r', '\n']));
                 }
                 edits.push((at..at, text));
                 j += 1;

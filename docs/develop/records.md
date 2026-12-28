@@ -159,14 +159,17 @@ doors of the work graph"); while the user's deny file has a problem the import i
   `parked` is the user's own choice to put work off (the matrix refuses it to every agent, grant or not), `superseded`
   needs a `supersedes` link from the task that replaced it. A plan task says its status in `**Status:** <state> —
   <reason>`, the first non-blank line under its heading; the line wins over the ticks, and with no line the ticks
-  decide (all steps ticked is `done`). A sync writes the graph's status into the line when a tick cannot say it
-  (anything but `open`, and `done` for a task with no steps). `open` and `done` with steps go back to the ticks: a
+  decide (all steps ticked is `done`). The ticks are those of the task's own text: a task's record also holds the
+  sections after it, and no box there is ticked or counted. A sync writes the graph's status into the line when a
+  tick cannot say it (anything but `open`, and `done` for a task with no steps). `open` and `done` with steps go
+  back to the ticks: a
   line with no reason goes. **A line with a reason is never removed**: only its word changes (`open — <reason>`,
   `done — <reason>`), and a reason that wraps onto more lines stays as written. Only a new reason replaces the old
   one, all its lines; `plans/write` then keeps the old reason as a `progress` note of the task. A word that is
   not a state is rewritten to the state it means: in an adopted mirror `in-progress — on the desktop` (a held word,
   open, since a lease is an agent's: `norn::lifecycle::task::of_file`) becomes `open — on the desktop`; no second
-  copy of the word is kept. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
+  copy of the word is kept. Words that begin with no state and have no dash after the first (`not started`) all
+  stay, and the state goes before them (`done — not started`). A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
   word is read with `saga::status::adopt_status`: a status as itself, a synonym as its status (`review` is
   `in-review`, `wip` is `running`, `merged` is `done`: `normalize`'s words); any other word is an error, never `open`.
   For the walker a word that is no status stays in the file as text, the ticks decide, and `records/import` lists it
