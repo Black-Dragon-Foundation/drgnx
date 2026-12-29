@@ -29,6 +29,28 @@ three times to select a line. `ctrl+a` selects all, and `ctrl+c` copies the sele
 
 These are the keys of the VS Code profile. The Emacs profile has its own keys ([text pane](../develop/text-pane.md)).
 
+## Colours
+
+A file has syntax colours when the pack of its language is installed. `drgnx packs install` installs the usual ones: the
+languages that the code search knows, and TOML, YAML, JSON, Markdown and Dockerfile. The colours come at once, with no
+restart.
+
+When you open a file whose pack is not installed, a strip over the text asks "Install Markdown support?" (or the name of
+another language). Nothing is downloaded before you answer.
+
+| Button | What it does |
+|---|---|
+| Install | drgnx downloads the grammar from github.com and builds it. The strip says that it works, then the colours come. |
+| Not for this project | the strip does not ask again for this language in this project. It is the setting `packs.do-not-ask`. For a file outside the project the answer counts until you close drgnx. |
+| the close sign ("Not now") | the strip goes. It asks again the next time that you start drgnx. |
+
+The buttons have no key while the text has the keys. To use them with the keyboard, run "Go to the strip", press `Tab` to
+the button and press `Enter`.
+
+The install builds the grammar on your computer, so it needs a C compiler (and git and the network). If it fails, the
+strip says what is missing and has "Try again"; the log of drgnx has the full reason. To install after a No, run "Install
+the language support of this file" in the palette. The strip does not ask about a pack that you removed, for a file too
+large for colours, or while the hub is not running.
 ## What you see in special cases
 
 | What you see | Why |

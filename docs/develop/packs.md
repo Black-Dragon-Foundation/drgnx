@@ -215,6 +215,25 @@ A shipped pack with no grammar is installed from the start. A removal of a shipp
 `removed_packs` and drops the rows of its grammars, except of a grammar that another installed pack has too; the libraries
 stay on the disk.
 
+## The editor
+
+The editor reads the grammars itself, from the lock and the folder of libraries, on a thread of its own
+(`App::load_grammars`). It follows the bus store `packs` (`app/src/packs.rs`): after each change or resync it reads them
+again, and only the newest read counts. When the set of grammars changed (a name, or the hash of a library), the views
+have the new set, and a text keeps its colours unless its own grammars changed (`Highlighter::same_grammars`).
+`drgnx packs install` ends with `search/packs-reload`, and the hub then tells the store `packs` of each shipped pack
+(`Packs::disk_moved`), so the colours come without a restart.
+
+**The question of the strip.** `packs::strip_of` makes it from the hub's row of the pack of the file's language, the
+setting `packs.do-not-ask` of the open project (read with `settings/get`, as the editor reads no project file) and the
+size limit `view.highlight-above`. It shows only for a shipped pack that has a grammar and is absent or failed, and only
+when the file asks nothing by itself. With no hub there is no row, so no question. The words are in
+`app/chrome/strip.luau`. `pack.install` calls `packs/install`; `pack.refuse` writes the setting in the project's own file
+(`project-local`), or, for a file outside the project, keeps the answer for the session. The bus does not tell a change
+of a project's own file, so the editor reads the setting again after its own write. `pack.later` (the close sign, "Not
+now") keeps the language in memory until the editor ends. The hub's reason of a failed install goes to the editor's log,
+and the strip says what is missing (`packs::why_words`).
+
 ## Migrating the build before packs
 
 `drgnx update` ends with `drgnx packs migrate`: the grammars the old build left in `<data>/tree-sitter/` become the

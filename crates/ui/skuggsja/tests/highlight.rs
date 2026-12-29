@@ -227,6 +227,16 @@ async fn a_reload_keeps_the_colours_of_the_second_layer(tok) {
     assert_eq!(colour(&h, &again, "code"), Some(Token::Str), "moved with its text");
 }
 
+async fn a_text_keeps_its_colours_only_under_the_same_grammars(tok) {
+    let g = grammars(tok);
+    let b = Buffer::from_bytes(b"some `code` here\n");
+    let h = Highlighter::start(&b, "markdown", &g, &pool(), LIMIT);
+    let without = Highlighter::start(&b, "markdown", &Grammars::default(), &pool(), LIMIT);
+    assert!(h.same_grammars(&g));
+    assert!(!h.same_grammars(&Grammars::default()), "the grammar went");
+    assert!(!without.same_grammars(&g), "the grammar came");
+    assert!(without.same_grammars(&Grammars::default()));
+}
 async fn a_markdown_text_above_four_mebibytes_has_the_block_colours_only(tok) {
     let mut text = String::from("# Title\n\nsome `code` here\n\n");
     while text.len() <= 4 << 20 {

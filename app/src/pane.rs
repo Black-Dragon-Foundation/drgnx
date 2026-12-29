@@ -957,9 +957,23 @@ impl App {
     /// Load the grammars that ENV's folders name, on a thread of their own: the views have their colours from the frame
     /// after they came.
     pub fn load_grammars(&mut self, env: &runstav::paths::Env) -> villa::Result<()> {
+        let (lock, grammars) = grammar_paths(env);
+        self.load_grammars_from(lock, grammars)
+    }
+
+    /// [`App::load_grammars`] from the lock LOCK and the libraries under GRAMMARS; a test names its own.
+    #[doc(hidden)]
+    pub fn load_grammars_from(&mut self, lock: PathBuf, grammars: PathBuf) -> villa::Result<()> {
         self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
-        self.panes.grammar_files = Some(grammar_paths(env));
+        self.panes.grammar_files = Some((lock, grammars));
         self.read_grammars()
+    }
+
+    /// The grammars that colour now, once one read ended: for a test.
+    #[doc(hidden)]
+    pub fn grammar_names(&self) -> Option<Vec<String>> {
+        let h = self.panes.highlighting.as_ref()?;
+        Some(set_of(&h.grammars).into_iter().map(|(n, _)| n).collect())
     }
 
     /// Read the grammars again, off this thread, as a pack may have changed (the hub's bus says so, `app::packs`).
@@ -2454,6 +2468,28 @@ mod tests {
     fn a_read_that_took_long_is_followed_by_a_long_pause() {
         assert_eq!(pause_after(Duration::ZERO), GAP);
         assert_eq!(pause_after(Duration::from_secs(7)), Duration::from_secs(7));
+    }
+
+    #[test]
+    fn the_newest_read_of_the_grammars_wins() {
+        saman::entry(|b| {
+            let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+            let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+            let g = Grammars::load_lock(b, Path::new(&lock), Path::new(&dir)).expect("grammars");
+            let mut app = App::new(b).expect("an app");
+            app.colour_now(g, 1).expect("colours");
+            let now = app.grammar_names();
+            app.panes.loads = 2;
+            let old = Read::Grammars(1, Box::default());
+            saman::delivered(app.panes.tx.send(old), "the old read");
+            app.take_read();
+            assert_eq!(app.grammar_names(), now, "an older read is dropped");
+            let new = Read::Grammars(2, Box::default());
+            saman::delivered(app.panes.tx.send(new), "the new read");
+            app.take_read();
+            assert_eq!(app.grammar_names(), Some(Vec::new()));
+        })
+        .expect("the test's thread");
     }
 
     /// A value that says on which thread it is dropped.

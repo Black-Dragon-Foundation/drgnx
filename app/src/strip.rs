@@ -371,17 +371,24 @@ impl App {
         docs.text_doc(doc, |d| ask_of(d.state())).ok().flatten()
     }
 
-    /// The strip of the file PATH, whose document is DOC.
+    /// The strip of the file PATH, whose document is DOC: what happened to the file, else the question about the pack
+    /// of its language.
     fn strip_for(&self, path: &Path, doc: DocId) -> Strip {
         let name = name_of(path);
         if let Some((choice, why)) = self.warned(doc) {
             return lose_strip(name, choice, why);
         }
         let docs = self.docs.docs();
-        docs.text_doc(doc, |d| {
-            strip_of(d.state(), &name, d.head(), d.keeps_whole())
-        })
-        .unwrap_or_default()
+        let of_file = docs
+            .text_doc(doc, |d| {
+                strip_of(d.state(), &name, d.head(), d.keeps_whole())
+            })
+            .unwrap_or_default();
+        if of_file.ask.is_empty() {
+            self.pack_strip(path, doc).unwrap_or_default()
+        } else {
+            of_file
+        }
     }
 
     /// The choice that the strip of DOC asks about once more, and why no copy would be kept.
@@ -542,6 +549,11 @@ impl App {
             return Ok(self.all_dirty());
         }
         let back = id == "file.go-back" && self.warned(doc).is_some();
+        // the question about a pack is a strip too: the keys go to it the same way
+        if id == "strip.focus" && ask.is_none() && self.pack_strip(&path, doc).is_some() {
+            self.keys_to_strip(os, tab);
+            return Ok(self.all_dirty());
+        }
         let ask = ask
             .filter(|ask| back || id == "strip.focus" || ask.answers().contains(&id))
             .ok_or_else(|| villa::Error::invalid("The editor does not ask this of the file."))?;

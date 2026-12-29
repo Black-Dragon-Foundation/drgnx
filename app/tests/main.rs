@@ -31,6 +31,7 @@ mod memory_rows;
 mod models;
 mod moved;
 mod no_c_abi;
+mod packs;
 mod palette;
 mod pane;
 mod pasting;

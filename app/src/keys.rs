@@ -615,6 +615,7 @@ impl App {
             | "file.close-changed" | "file.look-again" | "file.go-back" => {
                 self.strip_command(os, id, None)
             }
+            "pack.install" | "pack.later" | "pack.refuse" => self.pack_command(os, id, None),
             "focus.next" | "focus.previous" => {
                 let docs = self.docs.documents();
                 docs.walk_focus(os, id == "focus.previous");

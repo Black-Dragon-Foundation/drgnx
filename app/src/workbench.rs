@@ -843,6 +843,12 @@ impl App {
                 let done = self.strip_command(os, id, tab);
                 done.unwrap_or_else(|e| self.command_failed(id, &e))
             }
+            // the buttons of the question about a language pack
+            "pack.install" | "pack.later" | "pack.refuse" => {
+                let tab = arg.and_then(|a| self.tab_of_strip(a));
+                let done = self.pack_command(os, id, tab);
+                done.unwrap_or_else(|e| self.command_failed(id, &e))
+            }
             "file.open-changed" => {
                 let done = self.open_changed(os);
                 done.unwrap_or_else(|e| self.command_failed(id, &e))

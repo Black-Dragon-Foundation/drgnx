@@ -209,6 +209,8 @@ pub struct App {
     pub(crate) opens: crate::open::Opens,
     /// The threads of the opens and the file reads.
     pub(crate) asks: crate::looks::Looks,
+    /// What the editor knows of the language packs, for the question of the strip ([`crate::packs`]).
+    pub(crate) offers: crate::packs::Offers,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
@@ -494,6 +496,7 @@ impl App {
             chooser: crate::chooser::Chooser::default(),
             opens: Default::default(),
             asks: Default::default(),
+            offers: Default::default(),
             welcome,
             palette,
             quick: Default::default(),
@@ -844,8 +847,10 @@ impl App {
         let mut shown = self.docs.reload(b, &mut self.engine);
         for m in &told {
             match m {
-                // the settings' own watch says what changed, and `App::due` looks at the notices
-                Msg::Settings | Msg::Notice => {}
+                // the settings' own watch says what changed, and `App::due` looks at the notices; the setting of the
+                // packs is read from the hub, which reads the project's files too
+                Msg::Settings => self.read_packs(),
+                Msg::Notice => {}
                 Msg::Saved => {
                     self.save_ended();
                     shown = true;
@@ -921,6 +926,7 @@ impl App {
                     self.ask_copies();
                     self.forget_typing();
                     self.past.hub_changed();
+                    self.read_packs();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -937,7 +943,10 @@ impl App {
                     if let Err(e) = self.read_grammars() {
                         tracing::warn!("the grammars were not read again: {e}");
                     }
+                    self.read_packs();
                 }
+                Msg::PackRows(number, rows) => shown |= self.rows_came(*number, rows),
+                Msg::Refused(number, value) => shown |= self.refused_came(*number, value),
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);

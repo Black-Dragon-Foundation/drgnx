@@ -6,6 +6,7 @@ use crate::frame::App;
 use crate::index::View;
 use crate::project::{Project, Wanted};
 use runstav::methods::hub::{EmbedderState, EmbedderStatus};
+use runstav::methods::packs::{PackRow, PackState};
 use runstav::methods::search::{Device, IndexState, PauseWhy};
 use std::path::PathBuf;
 
@@ -49,6 +50,7 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
         if let Some(state) = file_state(name) {
             show_state(app, state)?;
         }
+        documents(app, name)?;
     }
     if let Some(path) = opening(name) {
         app.hold_made_open(super::WINDOW, Wanted::Path(path.into()));
@@ -256,6 +258,50 @@ pub(super) fn moves(name: &str) -> Vec<&'static str> {
     } else {
         Vec::new()
     }
+}
+
+/// The text of the `file-markdown` and `file-pack` scenes.
+const GUIDE: &str = "# Aurora\n\nA *small* gateway with **one** reply for each request. Run `aurora serve`.\n\n## Start\n\n\
+- copy `aurora.toml`\n- read the [guide](docs/start.md)\n\n```sh\naurora serve --port 8080\n```\n";
+
+/// The text of the `file-dockerfile` scenes.
+const DOCKERFILE: &str = "# The build of the gateway.\nFROM rust:1 AS build\nWORKDIR /src\nCOPY . .\n\
+RUN cargo build --release\n\nFROM debian:stable-slim\nENV PORT=8080\nCOPY --from=build /src/target/release/aurora /bin/\n\
+ENTRYPOINT [\"/bin/aurora\", \"serve\"]\n";
+
+/// The file in front of a `file-markdown`, `file-dockerfile` or `file-pack` scene NAME, and the hub's row of the
+/// Markdown pack of a `file-pack` one.
+fn documents(app: &mut App, name: &str) -> villa::Result<()> {
+    let file = match name.split('-').nth(1) {
+        Some("markdown" | "pack") => ("docs/guide.md", GUIDE),
+        Some("dockerfile") => ("Dockerfile", DOCKERFILE),
+        _ => return Ok(()),
+    };
+    open(app, file.0, file.1, smidja::How::Pin)?;
+    if name.starts_with("file-pack") {
+        let (state, step, reason) = match name.split('-').nth(2) {
+            Some("works") => (PackState::Working, Some("build"), None),
+            Some("failed") => (
+                PackState::Failed,
+                None,
+                Some(
+                    "markdown: no C compiler in /usr/bin or /bin: install one (failed to find tool)",
+                ),
+            ),
+            _ => (PackState::Absent, None, None),
+        };
+        let row = PackRow {
+            name: "markdown".into(),
+            shipped: true,
+            state,
+            step: step.map(str::to_owned),
+            version: None,
+            offer: None,
+            reason: reason.map(str::to_owned),
+        };
+        app.offers.rows = Some([(row.name.clone(), row)].into());
+    }
+    Ok(())
 }
 
 /// The state of a file that the scene NAME shows, when it is one of the states' scenes (`file-<state>-<theme>`).

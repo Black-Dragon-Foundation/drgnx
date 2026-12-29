@@ -53,7 +53,9 @@ use std::sync::{Arc, mpsc};
 /// its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 318] = [
+/// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
+/// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
+pub const SCENES: [(&str, &str); 336] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -270,6 +272,24 @@ pub const SCENES: [(&str, &str); 318] = [
     ("file-beside-dark", "dark"),
     ("file-beside-light", "light"),
     ("file-beside-hc", "high-contrast"),
+    ("file-markdown-dark", "dark"),
+    ("file-markdown-light", "light"),
+    ("file-markdown-hc", "high-contrast"),
+    ("file-dockerfile-dark", "dark"),
+    ("file-dockerfile-light", "light"),
+    ("file-dockerfile-hc", "high-contrast"),
+    ("file-pack-asks-dark", "dark"),
+    ("file-pack-asks-light", "light"),
+    ("file-pack-asks-hc", "high-contrast"),
+    ("file-pack-works-dark", "dark"),
+    ("file-pack-works-light", "light"),
+    ("file-pack-works-hc", "high-contrast"),
+    ("file-pack-failed-dark", "dark"),
+    ("file-pack-failed-light", "light"),
+    ("file-pack-failed-hc", "high-contrast"),
+    ("file-pack-narrow-dark", "dark"),
+    ("file-pack-narrow-light", "light"),
+    ("file-pack-narrow-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
     ("clipboard-dark", "dark"),
     ("clipboard-light", "light"),
@@ -616,11 +636,11 @@ pub fn render(
     {
         made::state(b, &mut app, name)?;
     }
-    // the states with no text have nothing to colour
+    // the states with no text have nothing to colour, and a file whose pack is asked about has no grammar yet
     let no_text = matches!(
         made::file_state(name),
         Some("binary" | "unreadable" | "empty" | "loading")
-    );
+    ) || name.starts_with("file-pack");
     if name.starts_with("file") && !no_text || name.starts_with("goto-line") {
         colour(b, &mut app, &theme)?;
     }
