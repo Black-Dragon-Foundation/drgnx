@@ -304,21 +304,28 @@ impl InTree {
         self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
             let s = st.stream_for(b, task, &branch)?;
             for (rel, word) in left {
-                let rel = rel.display();
-                let told = match word {
-                    Privacy::NotKnown => format!(
-                        "The history keeps no copy of {rel}: the hub cannot ask now whether it is private, so it \
-                         cannot undo a change of it."
-                    ),
-                    _ => format!(
-                        "The history keeps no copy of {rel} (a secret or ignored file), so it cannot undo a change of \
-                         it."
-                    ),
-                };
-                st.notice(s, &format!("no-copy:{rel}"), &told)?;
+                st.notice(
+                    s,
+                    &format!("no-copy:{}", rel.display()),
+                    &no_copy(word, &rel),
+                )?;
             }
             Ok(())
         })?
+    }
+}
+
+/// What a stream says of the file at REL whose text the history does not take, for the word WORD of it.
+pub(super) fn no_copy(word: Privacy, rel: &Path) -> String {
+    let rel = rel.display();
+    match word {
+        Privacy::NotKnown => format!(
+            "The history keeps no copy of {rel}: the hub cannot ask now whether it is private, so it cannot undo a \
+             change of it."
+        ),
+        _ => format!(
+            "The history keeps no copy of {rel} (a secret or ignored file), so it cannot undo a change of it."
+        ),
     }
 }
 

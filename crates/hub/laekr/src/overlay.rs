@@ -32,6 +32,7 @@ use hefill::handle::Checkout;
 use hrafn::aside::Body;
 use hrafn::chunk::ParserSet;
 use hrafn::resolve::{ResolveView, Site};
+use runstav::methods::files::Privacy;
 use serde_json::json;
 use skra::{Event, StreamId};
 use spor::overlay::{ABSENT, OverlayEvent, OverlayState, text_hash};
@@ -150,6 +151,26 @@ async fn read_text(abs: &Path) -> villa::Result<Option<String>> {
         Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// What each path of a call is, by the hub's one rule, asked before the overlay reads a file or keeps a text of it.
+type Words = BTreeMap<String, Privacy>;
+
+/// An error when the overlay must keep no text of the file at PATH: it is secret or ignored, or nobody can say now.
+fn may_keep(words: &Words, path: &str) -> villa::Result<()> {
+    let why = match words.get(path).copied().unwrap_or(Privacy::NotKnown) {
+        Privacy::Normal => return Ok(()),
+        Privacy::NotKnown => {
+            "the hub cannot ask now whether this file is private, so it keeps no draft of it. Try again"
+        }
+        _ => {
+            "a secret or ignored file. The hub keeps no copy of its text, so the change tool does not work on it: \
+             use your own edit tool"
+        }
+    };
+    Err(villa::Error::refused(format!(
+        "{path}: {why}. Nothing is changed"
+    )))
 }
 
 /// The files that a commit or a rebase found changed on the disk.
@@ -544,6 +565,7 @@ fn edit_in<T>(
     seat: &Seat,
     changes_of: impl FnOnce(&BTreeMap<String, String>) -> villa::Result<(Vec<Change>, T)>,
     disk: &BTreeMap<String, Option<String>>,
+    words: &Words,
     now: u64,
     handles: Handles,
 ) -> villa::Result<(Vec<Outcome>, T)> {
@@ -572,6 +594,12 @@ fn edit_in<T>(
     let out = hefill::apply::apply_as(&mut texts, &changes, &|_| None, handles == Handles::Shown);
     if out.iter().any(|o| matches!(o, Outcome::Refused { .. })) {
         return Ok((out, extra));
+    }
+    // before the first text of a file goes into the fork: all or nothing
+    for (path, after) in &texts {
+        if before.get(path) != Some(after) {
+            may_keep(words, path)?;
+        }
     }
     let cause = Cause {
         session: Some(seat.key.clone()),
@@ -739,13 +767,18 @@ impl Service {
         seat: &Seat,
         changes: Vec<Change>,
     ) -> villa::Result<Vec<Outcome>> {
+        let paths: BTreeSet<String> = changes
+            .iter()
+            .map(|c| target_path(&c.at))
+            .filter(|p| !outside(p))
+            .map(str::to_owned)
+            .collect();
+        let words = self.words_of(&seat.root, paths.iter().cloned()).await?;
         let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
-        for c in &changes {
-            let path = target_path(&c.at);
-            if outside(path) || disk.contains_key(path) {
-                continue;
-            }
-            disk.insert(path.to_owned(), read_text(&seat.root.join(path)).await?);
+        for path in paths {
+            may_keep(&words, &path)?;
+            let text = read_text(&seat.root.join(&path)).await?;
+            disk.insert(path, text);
         }
         let (seat, now) = (seat.clone(), now_ms());
         self.call(move |b, st| {
@@ -755,12 +788,27 @@ impl Service {
                 &seat,
                 |_| Ok((changes, ())),
                 &disk,
+                &words,
                 now,
                 Handles::Shown,
             )
             .map(|(out, ())| out)
         })
         .await?
+    }
+
+    /// What each of PATHS (below ROOT) is. Asked here and not on the store's thread: the answer can wait for the deny
+    /// list. With no answer every file is one that nobody can say of.
+    async fn words_of(
+        &self,
+        root: &Path,
+        paths: impl IntoIterator<Item = String>,
+    ) -> villa::Result<Words> {
+        let paths: Vec<String> = paths.into_iter().collect();
+        let at: Vec<PathBuf> = paths.iter().map(|p| root.join(p)).collect();
+        let hooks = self.hooks();
+        let words = crate::clock::blocking(move |_| (hooks.private)(at)).await?;
+        Ok(paths.into_iter().zip(words.unwrap_or_default()).collect())
     }
 
     /// `change patch` over the overlay of SEAT: the hunks are placed in the texts that the edit changes, and each file
@@ -770,11 +818,11 @@ impl Service {
         seat: &Seat,
         patch: hefill::apply::Patch,
     ) -> villa::Result<(Vec<Outcome>, Vec<Change>)> {
+        let paths: BTreeSet<String> = patch.paths().into_iter().filter(|p| !outside(p)).collect();
+        let words = self.words_of(&seat.root, paths.iter().cloned()).await?;
         let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
-        for path in patch.paths() {
-            if outside(&path) || disk.contains_key(&path) {
-                continue;
-            }
+        for path in paths {
+            may_keep(&words, &path)?;
             // a file that cannot be read is not one that is absent: an added file must not go over it
             let text = read_text(&seat.root.join(&path)).await?;
             disk.insert(path, text);
@@ -785,7 +833,7 @@ impl Service {
                 let changes = patch.changes(texts)?;
                 Ok((changes.clone(), changes))
             };
-            edit_in(b, st, &seat, place, &disk, now, Handles::Shown)
+            edit_in(b, st, &seat, place, &disk, &words, now, Handles::Shown)
         })
         .await?
     }
@@ -802,8 +850,20 @@ impl Service {
         let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
         // the files of a glob that are no text to change: binary, or over the limit
         let mut unreadable: BTreeSet<String> = BTreeSet::new();
+        let paths = replace.places.iter().map(|p| p.path.clone());
+        let words = self
+            .words_of(&seat.root, paths.filter(|p| !outside(p)))
+            .await?;
         for place in &replace.places {
             if outside(&place.path) || disk.contains_key(&place.path) {
+                continue;
+            }
+            if let Err(e) = may_keep(&words, &place.path) {
+                // a file that only a glob named is left, as one that is no text to change
+                if !replace.globbed.contains(&place.path) {
+                    return Err(e);
+                }
+                unreadable.insert(place.path.clone());
                 continue;
             }
             match read_text(&seat.root.join(&place.path)).await {
@@ -827,6 +887,7 @@ impl Service {
                     &seat,
                     |texts| replace::plan(texts, &replace, &set, &seen, &seat.checkout),
                     &disk,
+                    &words,
                     now,
                     Handles::Dropped,
                 )
@@ -864,6 +925,7 @@ impl Service {
         set: Arc<ParserSet>,
         files: Vec<String>,
     ) -> villa::Result<imports::Imported> {
+        let words = self.words_of(&seat.root, files.iter().cloned()).await?;
         let (seat, now) = (seat.clone(), now_ms());
         self.call(move |b, st| -> villa::Result<imports::Imported> {
             let changed = files_in(b, st, &seat)?;
@@ -903,6 +965,7 @@ impl Service {
                     &seat,
                     |_| Ok((changes, ())),
                     &disk,
+                    &words,
                     now,
                     Handles::Dropped,
                 )?
@@ -924,6 +987,7 @@ impl Service {
         seen: Vec<hefill::ledger::Sent>,
         files: Vec<String>,
     ) -> villa::Result<signature::Signed> {
+        let words = self.words_of(&seat.root, files.iter().cloned()).await?;
         let (seat, now) = (seat.clone(), now_ms());
         self.call(move |b, st| -> villa::Result<signature::Signed> {
             let texts = check::texts_of(&files_in(b, st, &seat)?);
@@ -949,6 +1013,7 @@ impl Service {
                     &seat,
                     |_| Ok((changes, ())),
                     &disk,
+                    &words,
                     now,
                     Handles::Dropped,
                 )?
@@ -970,6 +1035,7 @@ impl Service {
         seen: Vec<hefill::ledger::Sent>,
         files: Vec<String>,
     ) -> villa::Result<moving::Done> {
+        let words = self.words_of(&seat.root, files.iter().cloned()).await?;
         let (seat, now) = (seat.clone(), now_ms());
         self.call(move |b, st| -> villa::Result<moving::Done> {
             let texts = check::texts_of(&files_in(b, st, &seat)?);
@@ -1000,6 +1066,7 @@ impl Service {
                     &seat,
                     |_| Ok((changes, ())),
                     &disk,
+                    &words,
                     now,
                     Handles::Dropped,
                 )?
@@ -1022,6 +1089,7 @@ impl Service {
         files: Vec<String>,
         approved: Option<BTreeSet<String>>,
     ) -> villa::Result<rename::Renamed> {
+        let words = self.words_of(&seat.root, files.iter().cloned()).await?;
         let (seat, now) = (seat.clone(), now_ms());
         self.call(move |b, st| -> villa::Result<rename::Renamed> {
             let texts = check::texts_of(&files_in(b, st, &seat)?);
@@ -1068,6 +1136,7 @@ impl Service {
                     &seat,
                     |_| Ok((changes, ())),
                     &disk,
+                    &words,
                     now,
                     Handles::Dropped,
                 )?

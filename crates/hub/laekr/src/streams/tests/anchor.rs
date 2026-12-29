@@ -699,16 +699,15 @@ case!(a_returned_patch_takes_the_disk_first, b, {
     let p = proj("v0\n", b).await;
     p.tool_text("v0\n").await;
     p.write(b, "v0\nX\n");
-    let (dir, s) = (p.dir.clone(), p.trunk);
-    p.svc
-        .call(move |b, st| {
-            let key = crate::streams::sessions::repo_branch(b, &dir, "main");
-            let writes = [("a.txt".to_owned(), Some(b"v0\nX\nA\n".to_vec()))];
-            crate::streams::returned::record_returned(b, st, &key, &dir, &writes, None, "desk")
-                .unwrap();
-        })
-        .await
-        .unwrap();
+    let (svc, dir, s) = (p.svc.clone(), p.dir.clone(), p.trunk);
+    crate::clock::blocking(move |b| {
+        let key = crate::streams::sessions::repo_branch(b, &dir, "main");
+        let writes = [("a.txt".to_owned(), Some(b"v0\nX\nA\n".to_vec()))];
+        svc.record_returned(b, &key, &dir, &writes, None, "desk")
+            .unwrap();
+    })
+    .await
+    .unwrap();
     let disk = p.disk_events().await;
     let has = |c: char| {
         disk.iter()
@@ -1522,6 +1521,26 @@ impl Proj {
             .map_err(|e| e.message().to_owned())
     }
 }
+
+// a runner's patch of a private file is applied, and the stream takes no text of it, neither old nor new
+case!(a_returned_patch_of_a_private_file_is_not_taken, b, {
+    for word in [Privacy::Denied, Privacy::Ignored, Privacy::NotKnown] {
+        let p = proj("v0\n", b).await;
+        p.answers(&Arc::new(std::sync::Mutex::new(word)));
+        p.write(b, "made-up before\n");
+        let (svc, dir) = (p.svc.clone(), p.dir.clone());
+        crate::clock::blocking(move |b| {
+            let key = crate::streams::sessions::repo_branch(b, &dir, "main");
+            let writes = [("a.txt".to_owned(), Some(b"made-up after\n".to_vec()))];
+            svc.record_returned(b, &key, &dir, &writes, None, "desk")
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let held = p.held().await;
+        assert!(!held.contains("made-up"), "{word:?}: {held}");
+    }
+});
 
 case!(an_agent_gets_no_secret_that_is_read_from_the_disk, b, {
     let mut p = proj("v0\n", b).await;

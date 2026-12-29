@@ -82,6 +82,41 @@ async fn set() -> Arc<ParserSet> {
         .unwrap()
 }
 
+/// The overlay takes no text of a secret or ignored file, nor of one that nobody can say of: the whole call is refused.
+#[test]
+fn an_edit_of_a_private_file_leaves_no_text_in_the_overlay() {
+    use runstav::methods::files::Privacy;
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        svc.set_hooks(crate::streams::Hooks {
+            private: Arc::new(|paths: Vec<PathBuf>| {
+                let word = |at: &PathBuf| match at.file_name().and_then(|n| n.to_str()) {
+                    Some("ignored.rs") => Privacy::Ignored,
+                    Some("unasked.rs") => Privacy::NotKnown,
+                    _ => Privacy::Normal,
+                };
+                Ok(paths.iter().map(word).collect())
+            }),
+            ..crate::streams::Hooks::default()
+        });
+        let root = d.path().join("w");
+        for name in ["a.rs", "ignored.rs", "unasked.rs"] {
+            disk(&root, name, A).await;
+        }
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        for name in ["ignored.rs", "unasked.rs"] {
+            let both = vec![line("a.rs", 1, "ONE\n"), line(name, 1, "ONE\n")];
+            let refused = svc.overlay_edit(&s, both).await;
+            assert!(
+                matches!(&refused, Err(e) if e.message().contains(name)),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(svc.overlay_files(&s).await.unwrap(), []);
+    });
+}
+
 /// An edit is in the overlay's text, in the state's base, and not on the disk.
 #[test]
 fn an_edit_goes_into_the_fork_and_not_to_the_disk() {

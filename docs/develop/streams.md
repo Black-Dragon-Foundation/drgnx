@@ -451,7 +451,9 @@ take is named by the list index of its first event.
   version (the length of the event list) and the lines each author wrote. `history/register`, `history/batch`,
   `history/resync` and `history/unregister` are gone.
 - **A runner's returned patch** is one take of the stream by `outside:disk` (`streams::returned`); a git merge is one take
-  by `outside:git` (`streams::merged`).
+  by `outside:git` (`streams::merged`). A patch's secret or ignored file, and one that nobody can say of, is not read
+  and not taken: the stream gets one `no-copy` notice for it (`Service::record_returned` asks `Hooks::private` first).
+- **The overlay asks the same question** before it reads a file or keeps a text of it, and refuses the whole call.
 - **Conflict prediction** and the revert's three-way merge use `spor::coarse` (`line_conflicts`, `merge_clean`).
 - **Backups:** the graph's backup copies `work.db` only; the streams' log is its own store.
 
