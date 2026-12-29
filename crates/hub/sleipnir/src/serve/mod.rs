@@ -364,6 +364,10 @@ struct Live {
     /// `act.rs` changes it (`HeldControl`'s field is private there), through `set_control`, called only by `acted` once
     /// the act took (act, check, then record); a `serve` that starts again reads the file.
     control: act::HeldControl,
+    /// Its job-exec started at this time or before it, on the monotonic clock: its launch, or, for one that an earlier
+    /// `serve` started, when this `serve` took it up. In memory only: a reading of this clock says nothing to another
+    /// process. So a restart counts the time box anew, and a job-exec that hangs is ended later, never a healthy one sooner.
+    runs_from: stund::Pace,
 }
 
 impl Live {
@@ -453,6 +457,7 @@ impl Live {
             look_failed: false,
             parallel: Default::default(),
             control: act::HeldControl::default(),
+            runs_from: stund::Pace::sent_at(stund::Instant::now()),
         }
     }
 }
@@ -1760,16 +1765,42 @@ impl<W: Write + 'static> Serve<W> {
         Next::Go
     }
 
+    /// Attempt R is live here and the hub attached at OFFSET. The hub also attaches to ask for a word of an attempt that was
+    /// silent for its whole time box, and ends the attempt with none: a started one that has not ended is answered with
+    /// `active`, which says no CPU use. An attempt whose box ended long ago has a job-exec that hangs ([`act::past_box`]):
+    /// its end is made here, and the hub hears `finished`.
     fn attached(&mut self, r: &JobRef, offset: u64) -> Next {
-        match self.live.get_mut(&(r.job.clone(), r.attempt)) {
-            Some(l) if l.meta.r == *r => {
-                // the hub's copy ends at OFFSET: what it holds, and where the credit window starts
-                l.pump = Some(offset);
-                l.acked = offset;
-            }
-            _ => annall::eline!("sleipnir serve: attach with another nonce: {r:?}"),
+        let key = (r.job.clone(), r.attempt);
+        let Some(l) = self.live.get_mut(&key).filter(|l| l.meta.r == *r) else {
+            annall::eline!("sleipnir serve: attach with another nonce: {r:?}");
+            return Next::Go;
+        };
+        // the hub's copy ends at OFFSET: what it holds, and where the credit window starts
+        l.pump = Some(offset);
+        l.acked = offset;
+        if l.ended() || l.meta.started().is_none() {
+            return Next::Go;
         }
-        Next::Go
+        if !act::past_box(l, jobexec::wall_ms()) {
+            return self.send(&Frame::Active {
+                r: r.clone(),
+                cpu: false,
+            });
+        }
+        let (dir, meta) = (l.dir.clone(), l.meta.clone());
+        let ctx = self.ctx();
+        self.call(
+            &calls::CONTROL,
+            "end-hung",
+            Some(key.clone()),
+            move |b| ctx.end_hung(b, &dir, &meta),
+            move |_, _b, done| {
+                if let Err(e) = done {
+                    annall::eline!("sleipnir serve: the end of {}: {e}", key.0);
+                }
+                Next::Go
+            },
+        )
     }
 
     /// The hub's cancel of attempt R: its record says so, then a started one is killed (its end says `cancelled`), one

@@ -13,7 +13,7 @@ use skjal::{
     CameLines, Conflict, DocState, Document, Found, NewStep, OnDisk, Slot, Took, Undone,
     Unreadable, give_back_in, keep_mine_in, take_in,
 };
-use skra::{KeptText, WhyKept, WriterId};
+use skra::{Caret, KeptText, Made, WhyKept, WriterId};
 use vefr::Edit;
 
 const ME: WriterId = WriterId([1; 16]);
@@ -443,6 +443,55 @@ fn a_change_on_other_lines_comes_in_and_my_undo_leaves_it() {
             "1 one\ntwo\nTHREE\n3b\n4\n"
         );
         assert_eq!(d.came_lines(), []);
+    })
+    .unwrap();
+}
+
+// Proves: lines that another program took away, and those that go with "Keep mine", are no deletions of the user; the
+// user's own one stays in the list over them, and goes and comes with an undo and a redo.
+#[test]
+fn what_goes_on_the_disk_is_no_deletion_of_the_user() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+        let (mut d, path) = on_main(b, &sb, lines);
+        let caret = |anchor, head| vec![Caret { anchor, head }];
+        let four = Edit {
+            at: 14,
+            del: 5,
+            ins: String::new(),
+        };
+        let step = NewStep {
+            user: true,
+            made: Made::Deleted,
+            before: caret(14, 19),
+            after: caret(14, 14),
+            ..NewStep::by(ME, vec![four])
+        };
+        d.step(b, step).expect("a deletion");
+        let gone = |d: &Document| -> Vec<String> {
+            let all = d.deletions();
+            all.map(|x| x.parts.concat()).collect()
+        };
+        write(b, &path, &lines.replace("two\n", ""));
+        d = look(b, d, &path);
+        assert_eq!(text(&d), "one\nthree\nfive\nsix\nseven\neight\n");
+        assert_eq!(gone(&d), ["four\n"]);
+        assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+        assert_eq!(text(&d), lines.replace("two\n", ""));
+        assert_eq!(gone(&d), [""; 0]);
+        d.undo(b, ME, true, true, Vec::new()).expect("a redo");
+        assert_eq!(gone(&d), ["four\n"]);
+        typed(&mut d, b, 3, "!");
+        write(b, &path, "ONE\nthree\nfour\nfive\nsix\nseven\n");
+        d = look(b, d, &path);
+        d = keep_mine(b, d);
+        assert_eq!(text(&d), "one!\nthree\nfive\nsix\nseven\n");
+        assert_eq!(gone(&d), ["four\n"]);
+        assert!(matches!(undo(&mut d, b), Undone::Done(_)));
+        assert!(matches!(why(&d), Conflict::DiskChanged { .. }));
+        assert_eq!(text(&d), "one!\nthree\nfive\nsix\nseven\neight\n");
+        assert_eq!(gone(&d), ["four\n"]);
     })
     .unwrap();
 }

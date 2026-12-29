@@ -7,6 +7,7 @@
 //! - `step`: what one key press does at every cursor, as one record of the journal.
 //! - `kept`: the texts that left their window, one file for each, beside the journals.
 //! - `checkpoint` and `open`: a checkpoint every 128 events of a document, so an open replays at most 127.
+//! - [`pieces`]: what was copied, cut and killed, with a log of its own (`docs/develop/clipboard.md`).
 //!
 //! Depends on no SQLite and no hub crate, so the UI side may use it. Docs: `docs/develop/streams.md`.
 
@@ -16,6 +17,7 @@ mod frame;
 mod journal;
 mod kept;
 mod open;
+pub mod pieces;
 mod segment;
 mod step;
 mod syncer;

@@ -1,0 +1,898 @@
+//! What the Clipboard view draws: its models and its layout (docs/guide/clipboard.md). [`super::view`] is the one writer of
+//! the models; nothing here decides anything but where a part stands.
+//!
+//! The parts change with the room of the tile: from [`COLUMNS`] wide and [`INLINE`] high the text of the piece stands below
+//! the list; else it takes the place of the list when the user asks for it. The filters and the projects are in one row,
+//! in two, or behind one button.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use kvardi::Lp;
+use mot::Token as T;
+use mynd::kit::size;
+use mynd::view::{Deco, Ranged, TextPos, ViewModel};
+use mynd::{Obj, Pad, Role, Size, Style, Ui};
+use tafl::{List, Rd, State};
+
+use super::rows::Filter;
+use crate::models::Keep;
+
+/// From here on the filters are not behind a button.
+const CHOICES: f32 = 420.0;
+/// From here on the filters and the projects are in one row.
+const ONE_ROW: f32 = 480.0;
+/// From here on the rows have columns, and there is room for the text of the piece below the list.
+const COLUMNS: f32 = 720.0;
+/// The height that the text of the piece needs beside a list that is of use.
+const INLINE: f32 = 420.0;
+
+/// The width of the column of the lines, of the origin, of an origin where there are no columns, and of the time.
+const LINES: f32 = 52.0;
+const ORIGIN: f32 = 176.0;
+const ORIGIN_MOST: f32 = 118.0;
+const TIME: f32 = 34.0;
+/// The room at the sides of the parts under the list, the height of a heading, of the foot, and the width of the switch's
+/// words.
+const SIDE: f32 = 14.0;
+const HEADING: f32 = 28.0;
+const FOOT: f32 = 46.0;
+const SWITCH: f32 = 530.0;
+/// The room of a blank in a small text.
+const WORD_GAP: f32 = 3.0;
+
+/// The key that a button shows for Enter.
+pub(super) const ENTER: &str = "\u{21b5}";
+
+tafl::model! {
+    /// A row as it is drawn.
+    pub struct PieceRow {
+        /// The words over it, when it is the first of a group.
+        pub heading: String,
+        pub icon: &'static str,
+        /// Its text is a name or a word of the editor, not a code.
+        pub named: bool,
+        /// The user deleted it, and it can come back.
+        pub gone: bool,
+        pub text: String,
+        /// What the search found in the text, as bytes from and to.
+        pub marks: Keep<Vec<(usize, usize)>>,
+        pub lines: String,
+        pub origin: String,
+        /// The origin is cut where there are no columns.
+        pub long: bool,
+        pub time: String,
+        /// What a screen reader says for it.
+        pub says: String,
+    }
+}
+
+tafl::model! {
+    /// What the view shows beside the rows.
+    pub struct Page {
+        /// There is no piece at all.
+        pub empty: bool,
+        /// Why the list has no row (empty: it has rows), and what the user can know about that.
+        pub none: String,
+        pub none_more: String,
+        /// The place of the filter in [`Filter::ALL`], and whether only this project shows.
+        pub filter: u64,
+        pub here: bool,
+        /// What is not kept now and why (empty: nothing is wrong), and whether the user can end that.
+        pub strip: String,
+        pub paused: bool,
+        /// The text of the piece: another number is another text, 0 is none; its lines that show; the number of its first
+        /// line in its file.
+        pub text_no: u64,
+        pub text_rows: u64,
+        /// The height of one line, in hundredths of a logical px.
+        pub line_high: u64,
+        pub first_line: u64,
+        /// Where the piece is from and when, and whether that place can be shown.
+        pub from: String,
+        pub when: String,
+        pub place: bool,
+        /// What the user has to know about the piece before a paste.
+        pub note: String,
+        /// The button that does the first thing: its words, its command, and whether it does nothing now.
+        pub act: String,
+        pub act_cmd: &'static str,
+        pub act_off: bool,
+        pub delete_off: bool,
+        /// The question before a pinned piece goes (empty: there is none).
+        pub asks: String,
+        /// The newest copy of other programs is taken when the user comes back.
+        pub outside: bool,
+        /// What the desktop lets drgnx see.
+        pub desktop: String,
+        /// The filters show, though the tile is narrow; the text shows in the place of the list; the other acts show.
+        pub filters_open: bool,
+        pub text_open: bool,
+        pub more_open: bool,
+        /// What a screen reader says now; it is on no picture.
+        pub said: String,
+        /// The keys that the buttons show.
+        pub place_key: String,
+        pub delete_key: String,
+        pub back_key: String,
+    }
+}
+
+tafl::model! {
+    /// A place in the text of the piece that the search found.
+    pub struct Mark {
+        pub from: TextPos,
+        pub to: TextPos,
+    }
+}
+
+impl Ranged for Mark {
+    fn range(it: Obj<Self>, r: &Rd) -> (TextPos, TextPos) {
+        (it.from(r), it.to(r))
+    }
+}
+
+impl mynd::Present for PieceRow {
+    fn present(ui: &mut Ui, it: Obj<Self>) {
+        piece_row(ui, it, false);
+    }
+
+    fn commands(c: &mut mynd::Commands<Self>) {
+        // no agent and no extension reads a piece
+        c.user_only();
+    }
+}
+
+/// The models of one view. They stay when the view closes, for the next one.
+#[derive(Clone)]
+pub(super) struct Core {
+    pub page: Obj<Page>,
+    pub rows: List<PieceRow>,
+    pub marks: List<Mark>,
+    /// The text of the search field.
+    pub words: State<String>,
+    /// The view of the text of the piece.
+    pub text: Rc<Cell<Option<Obj<ViewModel>>>>,
+}
+
+/// What the search and the filters of the view of tab TAB are called, and the group of its field and its list.
+pub(super) fn tag(tab: u64) -> String {
+    format!("clipboard:{tab}")
+}
+
+/// The tag of the list.
+pub(super) fn list(tab: u64) -> String {
+    format!("clipboard:{tab}:list")
+}
+
+/// The tag of the list when the text of the piece is not below it.
+pub(super) fn alone(tab: u64) -> String {
+    format!("clipboard:{tab}:alone")
+}
+
+/// The tag of the buttons of the foot.
+pub(super) fn button(tab: u64) -> String {
+    format!("clipboard:{tab}:button")
+}
+
+/// The view of tab TAB, as the document NAME.
+pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &Core) {
+    let core = core.clone();
+    docs.register(name, move |ui, _| {
+        let core = core.clone();
+        ui.room(&[CHOICES, ONE_ROW, COLUMNS], &[INLINE], move |ui, now| {
+            let p = core.page;
+            let (words, group) = (core.words, tag(tab));
+            ui.switch(
+                move |r| (now.get(r).0, p.filters_open(r)),
+                move |ui, (wide, open)| head(ui, p, words, &group, (*wide, *open)),
+            );
+            strip(ui, p, tag(tab));
+            middle(ui, &core, tab, now);
+            ui.when(
+                move |r| !p.note(r).is_empty(),
+                move |ui| {
+                    ui.row(move |ui| {
+                        ui.text(move |r| p.note(r))
+                            .style(Style::Small)
+                            .role(Role::Status)
+                            .width(Size::Fill(1.0))
+                            .wrap();
+                    })
+                    .pad(Pad::xy(SIDE, size::S1))
+                    .width(Size::Fill(1.0));
+                },
+            );
+            ui.when(
+                move |r| !p.empty(r),
+                move |ui| {
+                    rule(ui);
+                    ui.switch(
+                        move |r| {
+                            let narrow = now.get(r).0 == 0;
+                            (narrow, p.more_open(r), p.asks(r), p.back_key(r))
+                        },
+                        move |ui, (narrow, more, asks, back)| {
+                            foot(ui, p, &button(tab), (*narrow, *more), (asks, back));
+                        },
+                    );
+                },
+            );
+            ui.text(move |r| p.said(r))
+                .role(Role::Status)
+                .width(Lp(0.0))
+                .height(Lp(0.0));
+        })
+        .width(Size::Fill(1.0))
+        .height(Size::Fill(1.0))
+        .user_only();
+        Ok(())
+    });
+}
+
+fn rule(ui: &mut Ui) {
+    ui.row(|_| {})
+        .width(Size::Fill(1.0))
+        .height(Lp(1.0))
+        .fill(T::BorderSubtle);
+}
+
+/// The search, the filters and the projects. WIDE is how many steps of width the tile has; OPEN: the user opened the
+/// filters of a narrow one.
+fn head(ui: &mut Ui, p: Obj<Page>, words: State<String>, group: &str, (wide, open): (usize, bool)) {
+    let group = group.to_owned();
+    ui.column(move |ui| {
+        let tag = group.clone();
+        ui.row(move |ui| {
+            let of = tag.clone();
+            ui.field_box(move |ui| {
+                ui.icon(|_| mynd::Icon("search"))
+                    .width(Lp(size::CHEVRON))
+                    .colour(T::Subtle);
+                let hint = if wide == 0 {
+                    "Search"
+                } else {
+                    "Search text, name, file or project"
+                };
+                ui.input(words)
+                    .label("Search the clipboard")
+                    .hint(hint)
+                    .group(&of)
+                    .tag(&of)
+                    .plain()
+                    .width(Size::Fill(1.0));
+            })
+            .width(Size::Fill(1.0));
+            if wide == 0 {
+                filter_button(ui, p, &tag);
+            }
+        })
+        .gap(Lp(size::S2))
+        .centre();
+        let tag = group.as_str();
+        match wide {
+            0 if !open => {}
+            0 | 1 => {
+                ui.row(|ui| filters(ui, p, tag));
+                ui.row(|ui| projects(ui, p, tag));
+            }
+            _ => {
+                ui.row(|ui| {
+                    filters(ui, p, tag);
+                    ui.spacer();
+                    projects(ui, p, tag);
+                });
+            }
+        }
+    })
+    .pad(Pad {
+        left: size::S2,
+        top: size::S2,
+        right: size::S2,
+        bottom: 6.0,
+    })
+    .gap(Lp(size::S2))
+    .width(Size::Fill(1.0));
+}
+
+/// The word of FILTER on its part.
+fn word(filter: Filter) -> &'static str {
+    match filter {
+        Filter::All => "All",
+        Filter::Copied => "Copied",
+        Filter::Deleted => "Deleted",
+        Filter::Outside => "From outside",
+    }
+}
+
+fn filters(ui: &mut Ui, p: Obj<Page>, tag: &str) {
+    let parts = [
+        ("clipboard.filter-all", word(Filter::All)),
+        ("clipboard.filter-copied", word(Filter::Copied)),
+        ("clipboard.filter-deleted", word(Filter::Deleted)),
+        ("clipboard.filter-outside", word(Filter::Outside)),
+    ];
+    ui.choice("Filter", &parts, move |r| p.filter(r) as usize)
+        .tag(tag);
+}
+
+fn projects(ui: &mut Ui, p: Obj<Page>, tag: &str) {
+    let parts = [
+        ("clipboard.all-projects", "All projects"),
+        ("clipboard.this-project", "This project"),
+    ];
+    ui.choice("Projects", &parts, move |r| usize::from(p.here(r)))
+        .tag(tag);
+}
+
+/// The filters of a narrow tile: the words of what is on. It looks pressed while they show.
+fn filter_button(ui: &mut Ui, p: Obj<Page>, tag: &str) {
+    let tag = tag.to_owned();
+    ui.switch(
+        move |r| (p.filter(r), p.here(r), p.filters_open(r)),
+        move |ui, (at, here, open)| {
+            let on = word(Filter::ALL[*at as usize % Filter::ALL.len()]);
+            let on = if *here {
+                format!("{on}, this project")
+            } else {
+                on.to_owned()
+            };
+            let (surface, ring) = if *open {
+                (T::Sel, T::Focus)
+            } else {
+                (T::Control, T::Border)
+            };
+            ui.row(move |ui| {
+                ui.label(&on).style(Style::Control);
+                ui.icon(|_| mynd::Icon("chevron-down"))
+                    .width(Lp(size::CHEVRON))
+                    .colour(T::Muted);
+            })
+            .pad(Pad {
+                left: 10.0,
+                top: 0.0,
+                right: size::S2,
+                bottom: 0.0,
+            })
+            .gap(Lp(size::S2))
+            .height(Lp(size::FIELD))
+            .centre()
+            .fill(surface)
+            .ring(ring)
+            .round(T::RBtn)
+            .label("Filters")
+            .tag(&tag)
+            .press("clipboard.filters", None);
+        },
+    );
+}
+
+/// What is not kept now, and why.
+fn strip(ui: &mut Ui, p: Obj<Page>, tag: String) {
+    ui.switch(
+        move |r| (!p.strip(r).is_empty(), p.paused(r)),
+        move |ui, (shows, paused)| {
+            if !shows {
+                return;
+            }
+            let (paused, tag) = (*paused, tag.clone());
+            ui.row(move |ui| {
+                ui.icon(|_| mynd::Icon("info"))
+                    .width(Lp(size::CHEVRON))
+                    .colour(T::Info);
+                ui.text(move |r| p.strip(r))
+                    .style(Style::LabelStrong)
+                    .role(Role::Status)
+                    .width(Size::Fill(1.0))
+                    .wrap();
+                if paused {
+                    ui.command_button("history.pause")
+                        .words("Keep again")
+                        .small()
+                        .tag(&tag);
+                }
+            })
+            .pad(Pad::xy(size::S3, if paused { 6.0 } else { size::S2 }))
+            .gap(Lp(size::S2))
+            .centre()
+            .width(Size::Fill(1.0))
+            .rule_below(T::BorderSubtle);
+        },
+    );
+}
+
+/// The list with the text of the piece, or what stands there when there is none.
+fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum Shows {
+        Empty,
+        None,
+        /// The text of the piece in the place of the list.
+        Text,
+        /// The list, with columns, and with the text below it.
+        List(bool, bool),
+    }
+    let (p, core) = (core.page, core.clone());
+    ui.switch(
+        move |r| {
+            let (wide, high) = now.get(r);
+            let columns = wide == 3;
+            let below = columns && high == 1;
+            if p.empty(r) {
+                Shows::Empty
+            } else if !p.none(r).is_empty() {
+                Shows::None
+            } else if !below && p.text_open(r) {
+                Shows::Text
+            } else {
+                Shows::List(columns, below)
+            }
+        },
+        move |ui, shows| match *shows {
+            Shows::Empty => empty(ui, p, now),
+            Shows::None => none(ui, p),
+            Shows::Text => {
+                ui.row(move |ui| {
+                    ui.row(move |ui| {
+                        ui.icon(|_| mynd::Icon("chevron-left"))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Muted);
+                        ui.label("Back to the list").style(Style::Control);
+                        ui.when(
+                            move |r| !p.back_key(r).is_empty(),
+                            move |ui| {
+                                ui.keycap_of(move |r| p.back_key(r));
+                            },
+                        );
+                    })
+                    .pad(Pad::xy(size::S1, 0.0))
+                    .gap(Lp(size::S2))
+                    .height(Lp(size::FIELD))
+                    .centre()
+                    .round(T::RBtn)
+                    .press("clipboard.text-back", None);
+                })
+                .pad(Pad::xy(size::S2, 0.0));
+                text(ui, &core, false);
+            }
+            Shows::List(columns, below) => {
+                let (group, tag) = (tag(tab), if below { list(tab) } else { alone(tab) });
+                let rows = core.rows;
+                ui.column(move |ui| {
+                    ui.list(rows, move |ui, it| piece_row(ui, it, columns))
+                        .label("Pieces")
+                        .group(&group)
+                        .tag(&tag)
+                        .letters_to_field()
+                        .width(Size::Fill(1.0))
+                        .height(Size::Fill(1.0));
+                })
+                .pad(Pad {
+                    left: 0.0,
+                    top: if columns { 2.0 } else { 6.0 },
+                    right: 0.0,
+                    bottom: 6.0,
+                })
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0));
+                if below {
+                    text(ui, &core, true);
+                }
+            }
+        },
+    );
+}
+
+/// The row IT, with the heading of its group over it when it is the first of one.
+fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
+    ui.column(move |ui| {
+        ui.when(
+            move |r| !it.heading(r).is_empty(),
+            move |ui| {
+                ui.row(move |ui| {
+                    ui.text(move |r| it.heading(r)).style(Style::Group);
+                })
+                .pad(Pad::xy(SIDE, 0.0))
+                .height(Lp(HEADING))
+                .centre();
+            },
+        );
+        ui.row(move |ui| {
+            ui.item_row(
+                move |r| it.says(r),
+                move |ui| {
+                    ui.switch(
+                        move |r| (it.icon(r), it.named(r), it.gone(r), it.marks(r).0),
+                        move |ui, (icon, named, gone, marks)| {
+                            let icon = *icon;
+                            ui.icon(move |_| mynd::Icon(icon))
+                                .width(Lp(size::CHEVRON))
+                                .colour(T::Subtle)
+                                .strong_selected();
+                            let mut text = ui.text(move |r| it.text(r));
+                            text.width(Size::Fill(1.0)).cut().marks(marks);
+                            if !named {
+                                text.style(Style::ListCode);
+                            }
+                            if *gone {
+                                text.colour(T::Muted).strong_selected();
+                                ui.label("Bring back")
+                                    .style(Style::Link)
+                                    .press("clipboard.bring-back", Some(it.erase()));
+                            }
+                        },
+                    );
+                    ui.when(move |r| !it.gone(r), move |ui| ends(ui, it, columns));
+                },
+            )
+            .width(Size::Fill(1.0))
+            .height(Lp(size::TREE_ROW))
+            .press("clipboard.choose", Some(it.erase()));
+        })
+        .pad(Pad::xy(6.0, 0.0))
+        .width(Size::Fill(1.0));
+    })
+    .width(Size::Fill(1.0));
+}
+
+/// How many lines, from where and when. Without columns, what is empty takes no room.
+fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
+    let origin = move |ui: &mut Ui, width: Option<f32>| {
+        let mut b = ui.text(move |r| it.origin(r));
+        b.style(Style::Small).strong_selected().cut();
+        if let Some(w) = width {
+            b.width(Lp(w));
+        }
+    };
+    let time = move |ui: &mut Ui| {
+        ui.row(move |ui| {
+            ui.spacer();
+            ui.text(move |r| it.time(r))
+                .style(Style::Digits)
+                .colour(T::Subtle)
+                .strong_selected();
+        })
+        .width(Lp(TIME));
+    };
+    if columns {
+        ui.text(move |r| it.lines(r))
+            .style(Style::Small)
+            .strong_selected()
+            .width(Lp(LINES));
+        origin(ui, Some(ORIGIN));
+        time(ui);
+    } else {
+        ui.switch(
+            move |r| (!it.origin(r).is_empty(), it.long(r)),
+            move |ui, (shows, long)| {
+                if *shows {
+                    origin(ui, long.then_some(ORIGIN_MOST));
+                }
+            },
+        );
+        ui.when(move |r| !it.time(r).is_empty(), time);
+    }
+}
+
+/// The text of the piece and where it is from. BELOW the list it is as high as its lines, else it takes what there is.
+fn text(ui: &mut Ui, core: &Core, below: bool) {
+    let (p, marks, view) = (core.page, core.marks, core.text.clone());
+    ui.switch(
+        move |r| {
+            (
+                p.text_no(r),
+                p.text_rows(r),
+                p.line_high(r),
+                p.first_line(r),
+            )
+        },
+        move |ui, (no, rows, line, first)| {
+            let view = view.get().filter(|_| *no != 0);
+            if below && view.is_some() {
+                rule(ui);
+            }
+            let high = if below {
+                Size::Fixed(Lp((*rows * *line) as f32 / 100.0))
+            } else {
+                Size::Fill(1.0)
+            };
+            let first = *first as usize;
+            if let Some(v) = view {
+                let text = move |ui: &mut Ui| {
+                    ui.view(v)
+                        .read_only()
+                        .line_numbers_from(first)
+                        .decorate(marks, Deco::Match)
+                        .label("Text of the piece")
+                        .width(Size::Fill(1.0))
+                        .height(high);
+                };
+                let mut b = ui.column(move |ui| {
+                    if below {
+                        text(ui);
+                        return;
+                    }
+                    // alone on the page, the text shows by its ring that it has the keys
+                    ui.column(text)
+                        .pad(Pad::xy(2.0, 2.0))
+                        .ring(T::BorderSubtle)
+                        .round(T::RBtn)
+                        .focus_within()
+                        .width(Size::Fill(1.0))
+                        .height(Size::Fill(1.0));
+                });
+                let side = if below { 0.0 } else { size::S2 };
+                b.pad(Pad {
+                    left: side,
+                    top: size::S2,
+                    right: side,
+                    bottom: size::S1,
+                })
+                .width(Size::Fill(1.0))
+                .height(if below { Size::Fit } else { high });
+            } else if !below {
+                ui.row(|_| {}).height(high);
+            }
+        },
+    );
+    ui.when(
+        move |r| !p.from(r).is_empty(),
+        move |ui| {
+            ui.row(move |ui| {
+                ui.text(move |r| p.from(r)).style(Style::Small).cut();
+                ui.text(move |r| p.when(r)).style(Style::Small);
+                ui.when(
+                    move |r| p.place(r),
+                    move |ui| {
+                        ui.row(move |ui| {
+                            ui.label("Show the place")
+                                .style(Style::LinkSmall)
+                                .press("clipboard.show-place", None);
+                            ui.when(
+                                move |r| !p.place_key(r).is_empty(),
+                                move |ui| {
+                                    ui.keycap_of(move |r| p.place_key(r));
+                                },
+                            );
+                        })
+                        .pad(Pad {
+                            left: size::S3 - WORD_GAP,
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: 0.0,
+                        })
+                        .gap(Lp(size::S3))
+                        .centre();
+                    },
+                );
+            })
+            .pad(Pad {
+                left: SIDE,
+                top: size::S1,
+                right: SIDE,
+                bottom: 10.0,
+            })
+            .gap(Lp(WORD_GAP))
+            .centre()
+            .width(Size::Fill(1.0));
+        },
+    );
+}
+
+/// The list has no row for what the user asked.
+fn none(ui: &mut Ui, p: Obj<Page>) {
+    ui.column(move |ui| {
+        ui.spacer();
+        for more in [false, true] {
+            ui.row(move |ui| {
+                ui.spacer();
+                ui.text(move |r| if more { p.none_more(r) } else { p.none(r) })
+                    .style(Style::Label)
+                    .colour(if more { T::Subtle } else { T::Muted })
+                    .role(Role::Status)
+                    .cut();
+                ui.spacer();
+            })
+            .pad(Pad::xy(SIDE, 0.0))
+            .width(Size::Fill(1.0));
+        }
+        ui.spacer();
+    })
+    .gap(Lp(size::S1))
+    .width(Size::Fill(1.0))
+    .height(Size::Fill(1.0));
+}
+
+/// There is no piece yet.
+fn empty(ui: &mut Ui, p: Obj<Page>, now: State<(usize, usize)>) {
+    ui.column(move |ui| {
+        ui.spacer();
+        ui.row(|ui| {
+            ui.spacer();
+            ui.icon(|_| mynd::Icon("clipboard"))
+                .width(Lp(size::STATE_ICON))
+                .height(Lp(size::STATE_ICON))
+                .colour(T::Subtle);
+            ui.spacer();
+        })
+        .pad(Pad {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 6.0,
+        });
+        ui.row(|ui| {
+            ui.spacer();
+            ui.label("Nothing here yet").style(Style::State);
+            ui.spacer();
+        });
+        ui.row(|ui| {
+            ui.spacer();
+            ui.label("What you copy, cut or delete comes here.")
+                .style(Style::Label)
+                .colour(T::Muted)
+                .cut();
+            ui.spacer();
+        });
+        ui.switch(
+            move |r| now.get(r).0 == 3,
+            move |ui, wide| {
+                let wide = *wide;
+                ui.row(move |ui| {
+                    ui.spacer();
+                    let mut b = ui.column(|ui| outside(ui, p));
+                    if wide {
+                        b.width(Lp(SWITCH));
+                    } else {
+                        b.width(Size::Fill(1.0));
+                    }
+                    ui.spacer();
+                })
+                .pad(Pad {
+                    left: SIDE,
+                    top: 26.0,
+                    right: SIDE,
+                    bottom: 0.0,
+                })
+                .width(Size::Fill(1.0));
+            },
+        );
+        ui.spacer();
+    })
+    .gap(Lp(size::S1))
+    .width(Size::Fill(1.0))
+    .height(Size::Fill(1.0));
+}
+
+/// The switch for the copies of other programs.
+fn outside(ui: &mut Ui, p: Obj<Page>) {
+    const WORDS: &str = "Also keep the newest copy of other programs when you come back to drgnx";
+    rule(ui);
+    ui.row(move |ui| {
+        ui.toggle(WORDS, "clipboard.outside-switch", move |r| p.outside(r));
+        ui.column(move |ui| {
+            ui.label(WORDS)
+                .style(Style::Medium)
+                .width(Size::Fill(1.0))
+                .wrap();
+            ui.text(move |r| p.desktop(r))
+                .style(Style::Label)
+                .colour(T::Muted)
+                .width(Size::Fill(1.0))
+                .wrap();
+        })
+        .width(Size::Fill(1.0));
+    })
+    .pad(Pad {
+        left: 0.0,
+        top: 18.0,
+        right: 0.0,
+        bottom: 0.0,
+    })
+    .gap(Lp(SIDE));
+}
+
+/// The buttons, or the question ASKS with its answers; BACK is the key that answers no.
+fn foot(
+    ui: &mut Ui,
+    p: Obj<Page>,
+    tag: &str,
+    (narrow, more): (bool, bool),
+    (asks, back): (&str, &str),
+) {
+    if !asks.is_empty() {
+        let (asks, back, tag) = (asks.to_owned(), back.to_owned(), tag.to_owned());
+        foot_row(ui, SIDE, move |ui| {
+            ui.label(&asks)
+                .role(Role::Alert)
+                .width(Size::Fill(1.0))
+                .cut();
+            let mut keep = ui.command_button("clipboard.delete-no");
+            keep.words("Keep it").tag(&tag).autofocus();
+            if !back.is_empty() {
+                keep.key_hint(&back);
+            }
+            ui.command_button("clipboard.delete-yes")
+                .words("Delete")
+                .tag(&tag);
+        });
+        return;
+    }
+    if narrow && more {
+        let tag = tag.to_owned();
+        foot_row(ui, size::S2, move |ui| {
+            ui.command_button("clipboard.copy")
+                .words("Copy")
+                .flat()
+                .tag(&tag);
+            let of = tag.clone();
+            ui.when(
+                move |r| p.place(r),
+                move |ui| {
+                    ui.command_button("clipboard.show-place")
+                        .words("Show the place")
+                        .flat()
+                        .tag(&of);
+                },
+            );
+            delete(ui, p, &tag, false);
+            ui.spacer();
+        });
+    }
+    let tag = tag.to_owned();
+    foot_row(ui, size::S2, move |ui| {
+        if narrow {
+            ui.spacer();
+            let mut b = ui.icon_button(mynd::Icon("ellipsis"), "More", "clipboard.more");
+            b.tag(&tag);
+            if more {
+                b.fill(T::Sel).ring(T::Focus).round(T::RBtn).colour(T::Fg);
+            }
+        } else {
+            delete(ui, p, &tag, true);
+            ui.spacer();
+        }
+        ui.switch(
+            move |r| (p.act(r), p.act_cmd(r), p.act_off(r)),
+            move |ui, (words, cmd, off)| {
+                let mut b = ui.command_button(cmd);
+                b.words(words).primary().cut().key_hint(ENTER).tag(&tag);
+                if *off {
+                    b.disabled();
+                }
+            },
+        );
+    });
+}
+
+/// The row of the foot. LEFT is its room at the left: a flat button there has room of its own.
+fn foot_row(ui: &mut Ui, left: f32, f: impl FnOnce(&mut Ui)) {
+    ui.row(f)
+        .pad(Pad {
+            left,
+            top: 0.0,
+            right: SIDE,
+            bottom: 0.0,
+        })
+        .gap(Lp(size::S2))
+        .height(Lp(FOOT))
+        .centre()
+        .width(Size::Fill(1.0));
+}
+
+fn delete(ui: &mut Ui, p: Obj<Page>, tag: &str, key: bool) {
+    let tag = tag.to_owned();
+    ui.switch(
+        move |r| (p.delete_off(r), p.delete_key(r)),
+        move |ui, (off, keys)| {
+            let mut b = ui.command_button("clipboard.delete");
+            b.words("Delete").flat().tag(&tag);
+            if key && !keys.is_empty() {
+                b.key_hint(keys);
+            }
+            if *off {
+                b.disabled();
+            }
+        },
+    );
+}

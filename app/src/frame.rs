@@ -4,6 +4,7 @@
 
 use crate::background::Background;
 use crate::chrome::{ChromeDocs, Mode};
+use crate::clipboard::owner::{Act, Pieces};
 use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox, Post};
@@ -254,6 +255,12 @@ pub struct App {
     pub(crate) later: crate::held::Held,
     /// The look through a large file that runs (`app::matches`).
     pub(crate) matches: crate::matches::Matches,
+    /// The clipboard's pieces (`app::clipboard`).
+    pub(crate) pieces: Pieces,
+    /// The Clipboard views, and the text that each window works in (`app::clipboard::view`).
+    pub(crate) clip: crate::clipboard::view::Views,
+    /// How copies and kills reach the pieces, and what the next paste takes (`app::clipboard::copies`).
+    pub(crate) copies: crate::clipboard::copies::Copies,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -265,8 +272,14 @@ pub enum WindowAct {
     Maximise(bool),
     /// Put this text, a path, on the clipboard.
     Copy(String),
-    /// Put the text that the user selected in a file's view on the clipboard. A failure has the name of `edit.copy`.
-    CopyText(String),
+    /// Put the text that the user selected in a file's view, or a piece, on the clipboard; a `secret` one with the mark that
+    /// tells other programs not to keep it. A failure has the name of `edit.copy`.
+    CopyText {
+        text: Arc<str>,
+        secret: bool,
+    },
+    /// The clipboard has nothing, if it has what this editor put there.
+    Uncopy,
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -299,6 +312,7 @@ impl App {
             (inbox, post),
             Recent::none(),
             None,
+            None,
         )
     }
 
@@ -319,6 +333,7 @@ impl App {
             (inbox, post),
             Recent::none(),
             Some(link),
+            None,
         )
     }
 
@@ -345,6 +360,7 @@ impl App {
             (inbox, post),
             Recent::at(files.recent.clone()),
             Some(link),
+            files.pieces.clone(),
         )?;
         app.keep_texts_in(&files.streams);
         Ok(app)
@@ -357,6 +373,7 @@ impl App {
         (inbox, post): (Inbox<Msg>, Post<Msg>),
         recent: Recent,
         link: Option<Link>,
+        pieces: Option<PathBuf>,
     ) -> villa::Result<App> {
         // the watch comes before the first read, so that no change falls between them
         let changes = settings.skipan().watch();
@@ -434,6 +451,12 @@ impl App {
         if let Some(l) = link.as_ref().filter(|_| ready) {
             crate::embedder::read(l);
         }
+        let pieces = Pieces::start(
+            b,
+            pieces,
+            crate::clipboard::owner::limits(settings.skipan())?,
+            post.clone(),
+        )?;
         let mut app = App {
             engine,
             held,
@@ -502,6 +525,9 @@ impl App {
             pastes: Default::default(),
             later: Default::default(),
             matches: Default::default(),
+            pieces,
+            clip: Default::default(),
+            copies: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -811,10 +837,14 @@ impl App {
                 Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
                 Msg::Private(told) => self.private_told(told),
                 Msg::Loses(doc, word) => shown |= self.loses_told(*doc, *word),
+                Msg::Copied(told) => self.copies_told(told),
+                Msg::Offered(number) => self.offer_came(*number),
                 Msg::Closed(path) => self.journals_left([path.clone()]),
                 Msg::Probed(doc, probe) => self.docs.documents().probed(*doc, *probe),
                 Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
                 Msg::Matched(number) => shown |= self.matches_came(*number) != Changed::Nothing,
+                Msg::Pieces => self.pieces.answers(),
+                Msg::Clipboard => shown |= self.take_clip_finds(),
                 Msg::LookEnded(look) => {
                     shown |= self.look_ended(*look);
                 }
@@ -870,6 +900,7 @@ impl App {
                     shown |= self.explorer_hub();
                     self.quick_hub();
                     self.ask_private();
+                    self.ask_copies();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -960,23 +991,38 @@ impl App {
         if a.level == Level::App {
             let cur: f64 = self.settings.skipan().get(SETTING)?;
             let new = f64::from(a.next(cur as f32));
-            return match self.settings.change(b, SETTING, serde_json::json!(new))? {
-                // the hub writes it and announces it: it shows when the bus says so
-                Applied::Sent => Ok(Changed::Nothing),
-                Applied::InMemory => self.poll_settings(),
-            };
+            return self.change_setting(b, SETTING, serde_json::json!(new));
         }
         let changes = self.displays.zoom(window, a);
         Ok(self.scaled(&changes))
     }
 
+    /// The setting KEY gets VALUE.
+    pub(crate) fn change_setting(
+        &mut self,
+        b: &saman::Blocking,
+        key: &str,
+        value: serde_json::Value,
+    ) -> villa::Result<Changed> {
+        match self.settings.change(b, key, value)? {
+            // the hub writes it and announces it: it shows when the bus says so
+            Applied::Sent => Ok(Changed::Nothing),
+            Applied::InMemory => self.poll_settings(),
+        }
+    }
+
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
-        let (mut zoomed, mut font_changed) = (false, false);
+        let (mut zoomed, mut font_changed, mut limited) = (false, false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
+            limited |= c.key.starts_with(crate::clipboard::owner::PREFIX);
             font_changed |=
                 c.key.starts_with(fonts::PREFIX) || c.key.starts_with(fonts::TEXT_PREFIX);
+        }
+        if limited {
+            let limits = crate::clipboard::owner::limits(self.settings.skipan())?;
+            self.pieces.take(Act::Limits(limits));
         }
         let mut out = Changed::Nothing;
         if zoomed {
@@ -1058,6 +1104,7 @@ impl App {
         self.end_chooser(id);
         self.end_open(id);
         self.end_composition(id);
+        self.close_clipboards(id);
         self.end_view_drag(id);
         self.presses.remove(&id);
         if self.palette.at == Some(id) {
@@ -1107,6 +1154,12 @@ impl App {
                 w.ack = None;
                 w.drawn_ack = None;
             }
+        }
+        // the clipboard is no window's: the turn asks the desktop what it has now
+        if let ShellEvent::Selection(s) = ev.event
+            && s.kind == skel::api::NHSHELL_SEL_CLIPBOARD
+        {
+            self.copies.moved = true;
         }
         // outputs are no window's: the displays hear every record
         let changes = self.displays.on_event(&ev);

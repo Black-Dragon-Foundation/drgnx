@@ -4,6 +4,7 @@
 
 use super::disk_pins::frames_heard;
 use super::*;
+use crate::runners::attempts::{ASK_WAIT_S, AttemptState, Effect};
 use crate::runners::job::phase::FrozenWhy;
 
 /// What a runner's load says when its last `state` named no person at the machine (the tests' `state` frames do not). The
@@ -262,4 +263,48 @@ fn a_thawed_frame_runs_the_job_again_and_grows_its_box() {
         })
     })
     .unwrap();
+}
+
+// [D] pure: a job that its user paused says nothing for longer than its time box. The hub asks its runner once, and the
+// runner's `active` with no CPU use is the word that keeps the attempt; with no word the hub ends it
+#[test]
+fn a_paused_job_that_its_runner_answers_for_is_kept() {
+    for answered in [true, false] {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let r = x1_on_r1(&q);
+                let f = Frame::Froze {
+                    r: r.clone(),
+                    need_mib: 0,
+                    signal: None,
+                    pct: 0,
+                    since_ms: 0,
+                    box_left_s: 3000,
+                    by: Some("you".into()),
+                    for_prio: None,
+                    disk_mbs: None,
+                };
+                frame(&q, "r1", f, 105);
+                let box_s = q.core(|st| st.attempts.attempt("x1", 1).map_or(0, |a| a.box_s));
+                assert!(box_s > 0, "the offer kept its box");
+                let ask = 105 + box_s + 1;
+                let told = q.core(move |st| st.attempts.step(ask, AEvent::Tick));
+                assert!(
+                    told.iter()
+                        .any(|e| matches!(e, Effect::ResumeLog { job, .. } if job == "x1")),
+                    "{told:?}"
+                );
+                if answered {
+                    frame(&q, "r1", Frame::Active { r, cpu: false }, ask + 1);
+                }
+                q.core(move |st| st.attempts.step(ask + ASK_WAIT_S, AEvent::Tick));
+                let state = q.core(|st| st.attempts.attempt("x1", 1).map(|a| a.state));
+                let runs = state == Some(AttemptState::Running);
+                assert_eq!(runs, answered, "{state:?}");
+            })
+        })
+        .unwrap();
+    }
 }

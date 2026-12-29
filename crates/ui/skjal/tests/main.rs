@@ -2,6 +2,7 @@
 //! `<file>::<test>`). Each `tests/<name>.rs` is a module below, so the crate links once, not once per file
 //! (docs/develop/testing.md, "One test program per crate").
 
+mod deleted;
 mod disk;
 mod document;
 mod excerpt;

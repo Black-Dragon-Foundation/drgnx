@@ -272,7 +272,6 @@ fn unit_req(name: &str, s: &JobExec, dir: &Path) -> unit::UnitReq {
         id: s.id.clone(),
         attempt: 1,
         slice: s.slice.clone(),
-        runtime_max_s: 600,
         log: s.log.clone(),
         env: vec![],
         argv: vec![

@@ -31,6 +31,8 @@ pub struct Calls {
     pub launched: Vec<(String, PathBuf)>,
     /// The attempts killed.
     pub killed: Vec<String>,
+    /// The attempts ended with their job-exec.
+    pub ended: Vec<String>,
     /// The memory every running attempt uses, MiB, as the fake reads it (none: 10).
     pub used_mib: Option<u64>,
     /// The processes named `rustc` the fake counts in every job's cgroup.
@@ -598,6 +600,15 @@ impl Platform for Fake {
             c.frozen.remove(id);
         }
         self.at(b, "kill");
+        Ok(())
+    }
+    fn end(&self, _b: &saman::Blocking, _dir: &Path, id: &str) -> villa::Result<()> {
+        let mut c = saman::lock(&self.calls);
+        c.ended.push(id.to_string());
+        c.frozen.remove(id);
+        if let Some((job, _)) = hofr::run_id_parts(id) {
+            saman::lock(&self.up).remove(&format!("fake-{job}"));
+        }
         Ok(())
     }
     fn pause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {

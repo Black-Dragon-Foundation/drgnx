@@ -16,6 +16,7 @@ use glitnir::layer::LayerKind;
 use glitnir::prim::Prim;
 use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
+use mot::Token;
 use mynd::view::{Deco, Ranged, TextPos, ViewModel};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
@@ -32,7 +33,12 @@ const BOB: WriterId = WriterId([3; 16]);
 const CAROL: WriterId = WriterId([4; 16]);
 
 /// A document over a file NAME of TEXT in the sandbox's HOME.
-fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> Document {
+pub(crate) fn document(
+    b: &saman::Blocking,
+    sb: &raun::Sandbox,
+    name: &str,
+    text: &str,
+) -> Document {
     let p = sb.home().join(name);
     eitri::replace_file(b, &p, text.as_bytes()).expect("write the file");
     let mut d = Document::open_file(b, &p, false).expect("open the file");
@@ -44,12 +50,12 @@ fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> 
 }
 
 /// N lines, `line 0` …
-fn lines(n: usize) -> String {
+pub(crate) fn lines(n: usize) -> String {
     (0..n).map(|i| format!("line {i}\n")).collect()
 }
 
 /// Document DOC opened in a view, shown by a document `editor` that fills a W×H pane; the instance and the view.
-fn editor(
+pub(crate) fn editor(
     docs: &mut Documents,
     e: &mut Engine,
     doc: DocId,
@@ -83,7 +89,7 @@ fn view_block(docs: &Documents, i: InstanceId) -> BlockId {
 }
 
 /// The code role's line height at scale 1, device px.
-fn line_h(b: &saman::Blocking, w: &common::Win) -> i32 {
+pub(crate) fn line_h(b: &saman::Blocking, w: &common::Win) -> i32 {
     w.fonts
         .metrics(b, stafr::Role::Code, &scale(1.0))
         .line_height
@@ -98,7 +104,7 @@ fn line_start(docs: &Documents, doc: DocId, n: usize) -> usize {
         .start
 }
 
-fn text_of(docs: &Documents, doc: DocId) -> String {
+pub(crate) fn text_of(docs: &Documents, doc: DocId) -> String {
     docs.text_doc(doc, |d| d.buffer().slice(0..d.buffer().len_chars()))
         .expect("the document")
 }
@@ -365,6 +371,51 @@ fn an_edit_above_moves_decorations_by_anchor() {
     .unwrap();
 }
 
+// Proves: a match has the accent's hairline round it, and in high contrast a line under its letters and no hairline.
+#[test]
+fn a_match_has_a_hairline_or_in_high_contrast_a_line_under_it() {
+    for theme in ["dark", "high-contrast"] {
+        saman::entry(|b2| {
+            let (sb, mut e) = engine();
+            let mut w = win(theme);
+            let mut docs = Documents::new();
+            let doc = docs.open_text(document(b2, &sb, "deco.txt", &lines(9)));
+            let s = line_start(&docs, doc, 2);
+            let marks = list_of(&mut e, vec![mark(&docs, doc, s, s + 4)]);
+            let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
+                ui.view(v)
+                    .width(Lp(800.0))
+                    .height(Lp(600.0))
+                    .decorate(marks, Deco::Match);
+            });
+            let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            let c = |t: Token| w.theme.colour(t).to_argb();
+            let wide = docs.view_decorations(view_block(&docs, i))[0].1.w.0 as i32;
+            // the corners of a match in a text of the kit: 2 px, and the hairline outside of it
+            for p in &prims {
+                match p {
+                    Prim::Quad { radius, fill, .. } if *fill == c(Token::AccentTint) => {
+                        assert_eq!(*radius, 2.0, "{theme}");
+                    }
+                    Prim::Ring { radius, argb, .. } if *argb == c(Token::Accent) => {
+                        assert_eq!(*radius, 3.0, "{theme}");
+                    }
+                    _ => {}
+                }
+            }
+            let ring = prims
+                .iter()
+                .any(|p| matches!(p, Prim::Ring { argb, .. } if *argb == c(Token::Accent)));
+            let line = prims.iter().any(|p| {
+                matches!(p, Prim::Quad { rect, fill, .. }
+                    if *fill == c(Token::Fg) && (rect.w, rect.h) == (wide, 2))
+            });
+            let hc = theme == "high-contrast";
+            assert_eq!((ring, line), (!hc, hc), "{theme}");
+        })
+        .unwrap();
+    }
+}
 #[test]
 fn preedit_is_display_only_and_commits_one_edit() {
     saman::entry(|b2| {
@@ -736,7 +787,7 @@ fn a_selection_highlight_is_inset_and_rounded() {
 }
 
 /// The text items of COMMITS: (colour, x, width).
-fn text_runs(commits: &[glitnir::layer::LayerCommit]) -> Vec<(u32, i32, i32)> {
+pub(crate) fn text_runs(commits: &[glitnir::layer::LayerCommit]) -> Vec<(u32, i32, i32)> {
     content_prims(commits)
         .into_iter()
         .filter_map(|p| match p {
@@ -778,8 +829,100 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
     .unwrap();
 }
 
+// Proves: the text of a part of a file has the file's numbers, and no cursor and no strong number while its view has not
+// the focus.
+#[test]
+fn a_part_of_a_file_has_the_numbers_of_the_file() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "ab\ncd"));
+        let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v)
+                .line_numbers_from(99_998)
+                .read_only()
+                .width(Lp(800.0))
+                .height(Lp(600.0));
+        });
+        let runs = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let (fg, subtle) = (
+            w.theme.colour(mot::Token::Fg).to_argb(),
+            w.theme.colour(mot::Token::Subtle).to_argb(),
+        );
+        let wide =
+            |ink: u32| -> Vec<i32> { runs.iter().filter(|r| r.0 == ink).map(|r| r.2).collect() };
+        let (numbers, text) = (wide(subtle), wide(fg));
+        assert_eq!((numbers.len(), text.len()), (2, 2), "{runs:?}");
+        // a number of five digits, and a text of two characters
+        assert!(numbers.iter().all(|w| *w * 2 > text[0] * 4), "{runs:?}");
+        let at_text = runs.iter().find(|r| r.0 == fg).map(|r| r.1);
+        assert!(at_text > Some(53), "the gutter did not grow: {runs:?}");
+    })
+    .unwrap();
+}
+
+// Proves: the text of a part of a file has the smaller letters of the code in a list on the lines of a file, and a line
+// that does not fit ends in three dots with no letter cut and its beginning there, also one from right to left. The text
+// of a file has neither.
+#[test]
+fn a_part_of_a_file_has_smaller_letters_and_ends_a_long_line_in_dots() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627} ".repeat(40);
+        let text = format!("xx\n{}\n{arabic}", "x".repeat(200));
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &text));
+        let mut drawn = |part: bool| {
+            let (i, _) = editor(&mut docs, &mut e, doc, 300.0, 600.0, move |ui, v| {
+                let view = ui.view(v).width(Lp(300.0)).height(Lp(600.0));
+                if part {
+                    view.line_numbers_from(1).read_only();
+                } else {
+                    view.line_numbers();
+                }
+            });
+            let fg = w.theme.colour(Token::Fg).to_argb();
+            let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            let runs = prims.into_iter().filter_map(|p| match p {
+                Prim::Text { run, .. } if run.color == fg => Some(run),
+                _ => None,
+            });
+            runs.collect::<Vec<_>>()
+        };
+        let (file, part) = (drawn(false), drawn(true));
+        assert_eq!((file.len(), part.len()), (3, 3));
+        // the text goes from 53 to the strip of the scroll bar
+        let edge = 300 - 12;
+        let end = |r: &glitnir::text::TextRun| r.x + r.width();
+        assert!(end(&file[1]) > edge, "the line of a file is not cut");
+        let sizes = |r: &glitnir::text::TextRun| r.glyphs[0].key.size_px;
+        assert!(sizes(&part[0]) < sizes(&file[0]), "the letters");
+        assert_eq!(
+            part[1].baseline - part[0].baseline,
+            file[1].baseline - file[0].baseline,
+            "the height of a line"
+        );
+        for r in &part[1..] {
+            assert!(end(r) <= edge, "a letter is cut at {}", end(r));
+            assert!(end(r) > edge - 20, "it is too short: {}", end(r));
+            assert!(r.glyphs.iter().any(|g| g.cluster == 0), "no beginning");
+        }
+        // the last sign of the text is no letter of its words, which are there again and again; the dots of an Arabic text
+        // can have another font, so the glyph's number alone says nothing
+        for r in &part[1..] {
+            let glyph = |g: &glitnir::text::PlacedGlyph| stafr::glyph_of(&g.key);
+            let last = r.glyphs.iter().max_by_key(|g| g.cluster).expect("a glyph");
+            let same = r.glyphs.iter().filter(|g| glyph(g) == glyph(last)).count();
+            assert_eq!(same, 1, "no dots at the end");
+        }
+    })
+    .unwrap();
+}
+
 /// One turn of the current runtime: a task that waits runs before this returns.
-async fn a_turn() {
+pub(crate) async fn a_turn() {
     let mut turned = false;
     std::future::poll_fn(|cx| {
         if turned {

@@ -112,8 +112,16 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Label => (TextRole::Label, mot::Token::Fg),
         Style::LabelStrong => (TextRole::LabelStrong, mot::Token::Fg),
         Style::Small => (TextRole::Small, mot::Token::Muted),
+        Style::Digits => (TextRole::Digits, mot::Token::Muted),
         Style::Section => (TextRole::Section, mot::Token::Subtle),
         Style::Mark => (TextRole::Mark, mot::Token::Fg),
+        Style::ListCode => (TextRole::ListCode, mot::Token::Fg),
+        Style::Link => (TextRole::Button, mot::Token::Accent),
+        Style::LinkSmall => (TextRole::ButtonSmall, mot::Token::Accent),
+        Style::Group => (TextRole::Group, mot::Token::Muted),
+        Style::State => (TextRole::State, mot::Token::Fg),
+        Style::Medium => (TextRole::UiMedium, mot::Token::Fg),
+        Style::Control => (TextRole::Button, mot::Token::Fg),
     }
 }
 
@@ -159,6 +167,8 @@ pub(crate) struct Pass<'a> {
     content: HashMap<BlockId, String>,
     /// The lists whose rows in view moved: (the list, its first row, how many).
     pub windows: Vec<(BlockId, usize, usize)>,
+    /// The columns whose room is another one now ([`crate::Ui::room`]).
+    pub rooms: Vec<(BlockId, (usize, usize))>,
 }
 
 impl<'a> Pass<'a> {
@@ -181,6 +191,7 @@ impl<'a> Pass<'a> {
             descend: HashSet::new(),
             content: HashMap::new(),
             windows: Vec::new(),
+            rooms: Vec::new(),
         }
     }
 
@@ -444,6 +455,20 @@ impl<'a> Pass<'a> {
             Kind::Each { windowed: true, .. } => self.list(b2, b, c),
             _ => self.column(b2, b, c),
         };
+        if let Some(room) = &n.mods.room {
+            // a side that is not given is only measured: it says nothing about the place
+            let was = self.e.peek(room.now);
+            let reached = |steps: &[f32], given: Option<f32>, was: usize| {
+                given.map_or(was, |g| steps.iter().filter(|s| **s <= g).count())
+            };
+            let now = (
+                reached(&room.widths, c.w, was.0),
+                reached(&room.heights, c.h, was.1),
+            );
+            if now != was {
+                self.rooms.push((b, now));
+            }
+        }
         let size = out.size;
         self.relayout.remove(&b);
         self.lay.cache.insert(
@@ -500,22 +525,18 @@ impl<'a> Pass<'a> {
                 Out::leaf((c.w.unwrap_or(ICON + PAD), c.h.unwrap_or(ICON + PAD)))
             }
             Kind::Button { .. } => {
-                let small = tree.get(b).is_some_and(|n| n.mods.small);
-                let (role, pad) = crate::kit::button_text(small);
-                let h = if small {
+                let (role, pad) = crate::kit::button_text(&n.mods);
+                let h = if n.mods.small {
                     crate::kit::size::BUTTON_SMALL
                 } else {
                     crate::kit::size::BUTTON
                 };
-                let cap = match tree.get(b).and_then(|n| n.mods.cap.as_deref()) {
-                    Some(key) => {
-                        crate::kit::size::CAP_GAP
-                            + self.measure(b2, TextRole::Caption, key)
-                            + 2.0 * crate::kit::size::KEY_PAD
-                    }
-                    None => 0.0,
-                };
-                let w = self.measure(b2, role, &text) + cap + 2.0 * pad;
+                let key = n.mods.keycap.as_deref().map_or(0.0, |key| {
+                    self.measure(b2, TextRole::Caption, key)
+                        + 2.0 * crate::kit::size::KEY_PAD
+                        + crate::kit::size::BUTTON_KEY_GAP
+                });
+                let w = self.measure(b2, role, &text) + key + 2.0 * pad;
                 Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(h)))
             }
             Kind::Input { .. } => {

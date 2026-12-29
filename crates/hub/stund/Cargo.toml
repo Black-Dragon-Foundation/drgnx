@@ -18,7 +18,7 @@ test-hooks = ["runtime"]
 tokio = { workspace = true, optional = true }
 # real::thread_cpu: the calling thread's CPU clock (clock_gettime), a budget of CPU work
 rustix = { workspace = true, features = ["time"] }
-# local: the machine's time zone (localtime_r)
+# local: the time zone of this machine (localtime_r)
 libc.workspace = true
 
 [dev-dependencies]

@@ -20,29 +20,13 @@ pub enum UnitState {
 /// out of memory the kernel takes a container first and job-exec lives to write the verdict (at an equal score the kernel picks by size, and has taken job-exec first).
 pub const JOB_EXEC_OOM_SCORE: u32 = 900;
 
-/// A unit's `RuntimeMaxSec` past the job's timeout: job-exec's own timeout writes the verdict first.
+/// How long after a job's time box something else than the box's owner ends the job, seconds: the owner ends it first and
+/// writes the verdict.
 pub const UNIT_SLACK_S: u64 = 60;
 
-/// Tells systemd that this process's own unit may run FOR more, past its `RuntimeMaxSec` (`EXTEND_TIMEOUT_USEC`,
-/// sd_notify(3)): frozen time is not run time. The unit has `NotifyAccess=main`, so only job-exec's word counts, and the
-/// job never sees the socket (its environment is a list of names, `tool::tool_env`). With no socket nothing is sent.
-pub fn extend(more: std::time::Duration) {
-    let Some(at) = stig::var("NOTIFY_SOCKET").filter(|s| s.starts_with('/')) else {
-        return;
-    };
-    let msg = extend_msg(more);
-    let sent = std::os::unix::net::UnixDatagram::unbound()
-        .and_then(|s| s.send_to(msg.as_bytes(), std::path::Path::new(&at)));
-    if let Err(e) = sent {
-        annall::eline!("sleipnir job-exec: systemd did not get {msg}: {e}");
-    }
-}
-
-fn extend_msg(more: std::time::Duration) -> String {
-    format!("EXTEND_TIMEOUT_USEC={}", more.as_micros())
-}
-
-/// One attempt to start.
+/// One attempt to start. It has no time limit here: job-exec alone owns the job's time, because only it knows how long the job
+/// was paused. systemd counts that time as run time, and a reload of its manager forgets a limit that was made longer (the
+/// desktop, 2026-12-28: a paused build was ended so).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitReq {
     /// The unit's name without `.service` (`drgnx-run-<id>-<attempt>`).
@@ -51,8 +35,6 @@ pub struct UnitReq {
     pub attempt: u32,
     /// The job's slice ([`super::slices::job_slice`]).
     pub slice: String,
-    /// `RuntimeMaxSec`: systemd stops the attempt past it, whatever became of its starter.
-    pub runtime_max_s: u64,
     /// The attempt's log: stdout and stderr appended.
     pub log: PathBuf,
     pub env: Vec<(String, String)>,
@@ -104,11 +86,6 @@ pub fn run_args(r: &UnitReq) -> villa::Result<Vec<String>> {
         &format!("OOMScoreAdjust={JOB_EXEC_OOM_SCORE}"),
         "--property",
         "OOMPolicy=kill",
-        "--property",
-        &format!("RuntimeMaxSec={}", r.runtime_max_s.max(1)),
-        // job-exec moves that limit when its job was frozen ([`extend`])
-        "--property",
-        "NotifyAccess=main",
         "--property",
         &format!("StandardOutput=append:{log}"),
         "--property",
@@ -254,7 +231,6 @@ mod tests {
             id: "a3f".into(),
             attempt: 1,
             slice: "drgnx-runner-work-a3f.slice".into(),
-            runtime_max_s: 660,
             log: "/r/jobs/a3f.1/a3f.1.log".into(),
             env: vec![("DRGNX_JOB".into(), "a3f".into())],
             argv: vec![
@@ -267,8 +243,8 @@ mod tests {
         }
     }
 
-    /// [D] The unit's properties: its slice, job-exec's OOM score, the kill policy, no swap for a keyed job, the time
-    /// limit and the log; the command after `--`. A job with no keys may swap (approved by the user 2026-12-21).
+    /// [D] The unit's properties: its slice, job-exec's OOM score, the kill policy, no swap for a keyed job, the log and no
+    /// time limit; the command after `--`. A job with no keys may swap (approved by the user 2026-12-21).
     #[test]
     fn a_unit_has_the_jobs_properties() {
         let free = run_args(&UnitReq {
@@ -288,13 +264,15 @@ mod tests {
             "OOMScoreAdjust=900",
             "OOMPolicy=kill",
             "MemorySwapMax=0",
-            "RuntimeMaxSec=660",
-            "NotifyAccess=main",
             "StandardOutput=append:/r/jobs/a3f.1/a3f.1.log",
             "StandardError=append:/r/jobs/a3f.1/a3f.1.log",
             "--setenv=DRGNX_JOB=a3f",
         ] {
             assert!(a.iter().any(|s| s == want), "{want}: {a:?}");
+        }
+        // systemd counts the time that a job is paused, and forgets a longer limit at its reload: it gets none
+        for no in ["RuntimeMaxSec", "NotifyAccess"] {
+            assert!(!a.iter().any(|s| s.starts_with(no)), "{no}: {a:?}");
         }
         let dash = a.iter().position(|s| s == "--").unwrap();
         assert_eq!(

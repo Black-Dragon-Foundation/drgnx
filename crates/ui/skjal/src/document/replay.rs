@@ -75,7 +75,7 @@ pub(super) fn taken_text(unsaved: &Unsaved, n: usize) -> villa::Result<Option<Fi
 fn nothing(unsaved: &Unsaved) -> bool {
     let mut history = History::default();
     each(unsaved, |step| match step {
-        Ok(step) => take(&mut history, step),
+        Ok(step) => take(&mut history, step, None),
         Err(ev) => history.others(&Delta::of_op(&ev.op)),
     });
     unsaved.aside.is_empty()
@@ -94,12 +94,12 @@ fn is_disk_text(unsaved: &Unsaved) -> bool {
         && skra::content_hash_of(buffer.rope().chunks()) == disk.file
 }
 
-/// A step of the journal goes into `history`: one that the disk made is nobody's to take back.
-fn take(history: &mut History, step: &skra::Step) {
+/// A step of the journal goes into `history`: one that the disk made is nobody's to take back. `text`: the text after it.
+fn take(history: &mut History, step: &skra::Step, text: Option<&Buffer>) {
     if step.made == skra::Made::Disk {
         history.others(&Delta::of_step(&step.edits));
     } else {
-        history.record(step, None);
+        history.record(step, None, text);
     }
 }
 
@@ -284,7 +284,7 @@ impl Document {
             }
             done = match step {
                 Ok(step) => self.apply_step(step).map(|()| {
-                    take(&mut self.history, step);
+                    take(&mut self.history, step, Some(&self.buffer));
                     self.version = Version(vec![step.last()]);
                     self.carets.clone_from(&step.after);
                 }),

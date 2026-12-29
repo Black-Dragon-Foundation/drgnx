@@ -724,4 +724,11 @@ impl Documents {
             e.write(Origin::User, |w| view.set(w, (first, count)));
         }
     }
+
+    /// Column B has the room NOW ([`crate::Ui::room`]; the layout writes it).
+    pub(crate) fn set_room(&mut self, e: &mut Engine, b: BlockId, now: (usize, usize)) {
+        if let Some(room) = self.tree.get(b).and_then(|n| n.mods.room.clone()) {
+            e.write(Origin::User, |w| room.now.set(w, now));
+        }
+    }
 }

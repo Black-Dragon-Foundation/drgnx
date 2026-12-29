@@ -920,7 +920,7 @@ impl Document {
         if let Some(step) = &s.step {
             self.apply_step(step)?;
             if choice {
-                self.history.record(step, None);
+                self.history.record(step, None, None);
             } else {
                 self.history.others(&Delta::of_step(&step.edits));
             }

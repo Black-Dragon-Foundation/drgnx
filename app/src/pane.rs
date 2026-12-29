@@ -827,6 +827,7 @@ impl App {
             .iter()
             .find(|(_, t)| t.view.get() == Some(view))
             .map(|(id, _)| TabId(*id))
+            .or_else(|| self.tab_of_piece(view))
     }
 
     /// The file that view VIEW shows.
@@ -1239,8 +1240,22 @@ impl App {
         for id in gone {
             self.unbind_tab(id);
         }
+        for id in self.clipboards() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_clipboard(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for (id, os, path) in shown {
-            self.bind_tab(id, os, path);
+            let page = parts.tabs.get(&TabId(id)).map(|t| &t.r);
+            match page {
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::clipboard::act::PAGE => {
+                    if self.windows.contains_key(&os) {
+                        self.bind_clipboard(id, os, &source_name(id));
+                    }
+                }
+                _ => self.bind_tab(id, os, path),
+            }
         }
     }
 
@@ -1264,6 +1279,17 @@ impl App {
         }
     }
 
+    /// The window and the file of tab TAB, for a tab of a file.
+    pub(crate) fn file_of_tab(&self, tab: TabId) -> Option<(u64, &Path)> {
+        let t = self.panes.tabs.get(&tab.0)?;
+        Some((t.os, t.path.as_deref()?))
+    }
+
+    /// WHAT is dropped on another thread: the end of a large text takes time.
+    pub(crate) fn drop_later(&self, what: Box<dyn std::any::Any + Send>) {
+        (self.panes.closer)(what);
+    }
+
     /// Every place is let go: the documents were made again, and the views of the old ones are gone with them. The texts
     /// are not, so their files stay; one with no text is read again.
     pub(crate) fn reset_panes(&mut self) {
@@ -1281,6 +1307,7 @@ impl App {
         if let Some(h) = self.panes.highlighting.clone() {
             self.docs.documents().set_highlighting(h);
         }
+        self.clipboard_again(source_name);
     }
 
     /// The files that no tab shows and that have nothing to keep are let go: a save ended, or the places were made again.
@@ -1385,6 +1412,9 @@ impl App {
             }
             self.clear_place(model);
         }
+        if let Shows::Text(doc) = &file.shows {
+            self.leave_deletions(&path, *doc);
+        }
         let doc = match file.shows {
             Shows::Text(doc) => self.docs.documents().close_text(doc),
             Shows::Nothing | Shows::Why(_) => None,
@@ -1417,6 +1447,7 @@ impl App {
             self.clear_place(model);
         }
         if let Shows::Text(doc) = old {
+            self.leave_deletions(path, doc);
             let doc = self.docs.documents().close_text(doc);
             (self.panes.closer)(Box::new(doc));
         }
@@ -2013,6 +2044,9 @@ impl App {
                     file.tries = 0;
                 }
                 let size = doc.buffer().len_bytes();
+                if let Some(id) = old {
+                    self.leave_deletions(&path, id);
+                }
                 let docs = self.docs.documents();
                 let (id, cut) = match old {
                     Some(id) => {

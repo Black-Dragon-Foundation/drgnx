@@ -13,7 +13,7 @@ use std::path::PathBuf;
 pub(super) const ROOT: &str = "/projects/aurora";
 
 /// A hub that answers, with no detail a scene shows.
-fn ready() -> villa::Result<erindi::State> {
+pub(super) fn ready() -> villa::Result<erindi::State> {
     let hello = serde_json::from_value(serde_json::json!({"proto": 1, "proto_min": 1}))
         .map_err(|e| villa::Error::internal("The scene's hello is not one.").with_source(e))?;
     Ok(erindi::State::Ready {
@@ -153,8 +153,8 @@ pub(super) fn to_first_group(app: &mut App) -> villa::Result<()> {
 pub(super) const NAMES: &str = "// Names of the settings.\nconst TITLE: &str = \"\";\nconst SHORT: &str = \"\";\n\
 const LONG: &str = \"The  page\";\n\nconst NEXT: &str = \"\u{5E9}\u{5DC}\u{5D5}\u{5DD} \";\n";
 
-/// The file NAME of the project, which takes edits, in a tab of its own: TEXT was read, and then the user typed at the line
-/// and the column (from 0) of TYPED.
+/// The file NAME of the project (or the whole path of a file of another one), which takes edits, in a tab of its own: TEXT
+/// was read, and then the user typed at the line and the column (from 0) of TYPED.
 pub(super) fn open_typed(
     b: &saman::Blocking,
     app: &mut App,

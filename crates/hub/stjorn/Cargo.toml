@@ -48,7 +48,6 @@ bytes = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
-libc.workspace = true
 saman.workspace = true
 villa.workspace = true
 annall.workspace = true
@@ -66,6 +65,7 @@ ring = { version = "0.17", default-features = false, features = ["alloc"] }
 tempfile = { workspace = true, optional = true }  # test-support: the records' fixture folder
 
 [dev-dependencies]
+libc.workspace = true  # a pipe in a work tree (runner::git)
 vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # the openers that take a folder
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests

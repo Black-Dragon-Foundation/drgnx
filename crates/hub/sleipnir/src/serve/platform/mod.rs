@@ -372,6 +372,9 @@ pub trait Platform: Send + Sync {
         id: &str,
         w: &jord::linux::resize::KillWrites,
     ) -> villa::Result<()>;
+    /// Ends everything of job ID, whose attempt's folder is DIR: its command and its job-exec, which [`Platform::kill`]
+    /// leaves to write the verdict. For a job-exec that hangs; the caller writes the verdict before.
+    fn end(&self, b: &saman::Blocking, dir: &Path, id: &str) -> villa::Result<()>;
     /// Freezes job ID (the cgroup freezer): the controller's freeze, and the user's `jobs pause`.
     fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Lets a frozen job ID go on.

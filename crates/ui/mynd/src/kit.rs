@@ -29,8 +29,7 @@ pub mod size {
     pub const BUTTON_SMALL: f32 = 22.0;
     /// The cap of a key in a small button: a focus ring of 2 px, its line and a px more stay free above and below it.
     pub const KEY_SMALL: f32 = 14.0;
-    /// The room between a button's words and the cap of its key, and a strip's room above and below its two lines.
-    pub const CAP_GAP: f32 = 10.0;
+    /// A strip's room above and below its two lines.
     pub const STRIP_PAD: f32 = 6.0;
     /// The dot of a file that is not saved, and the ring of a closed folder that holds one.
     pub const DOT: f32 = 7.0;
@@ -39,9 +38,9 @@ pub mod size {
     pub const TREE_GAP: f32 = 6.0;
     pub const INDENT: f32 = 16.0;
     pub const CHEVRON: f32 = 14.0;
-    /// The room a key cap has at its ends, a menu row's and a tree list's gap, a notice's room above and below, and an
-    /// empty state's icon.
-    pub const KEY_PAD: f32 = 5.0;
+    /// The room a key cap has at its ends (the look's 5, and its line of 1), a menu row's and a tree list's gap, a notice's
+    /// room above and below, and an empty state's icon.
+    pub const KEY_PAD: f32 = 6.0;
     pub const MENU_GAP: f32 = 10.0;
     pub const NOTICE_PAD: f32 = 7.0;
     pub const NOTICE_SIDE: f32 = 9.0;
@@ -51,17 +50,36 @@ pub mod size {
     pub const GIT_MARK: f32 = 12.0;
     /// The dot of a folder that holds changes.
     pub const GIT_DOT: f32 = 5.0;
-    /// A chip, a field inside a card, and an empty state's room at its sides and above.
+    /// A chip, and the room between its icon and its word; a field inside a card, and an empty state's room at its sides
+    /// and above.
     pub const CHIP: f32 = 20.0;
+    pub const CHIP_GAP: f32 = 5.0;
     pub const FIELD: f32 = 28.0;
     pub const EMPTY_SIDE: f32 = 18.0;
     pub const EMPTY_TOP: f32 = 40.0;
+    /// A choice of several: the room around its parts and between them, a part's height and the room at its sides.
+    pub const CHOICE_GAP: f32 = 2.0;
+    pub const CHOICE_PART: f32 = 24.0;
+    pub const CHOICE_PAD: f32 = 10.0;
+    /// The corners of a choice and of its parts (logical px).
+    pub const CHOICE_ROUND: f32 = 7.0;
+    pub const CHOICE_PART_ROUND: f32 = 5.0;
+    /// A switch, as wide and as high; its knob, with its room to the edge; its ring.
+    pub const SWITCH: (f32, f32) = (30.0, 18.0);
+    pub const KNOB: f32 = 10.0;
+    pub const KNOB_ROOM: f32 = 4.0;
+    pub const SWITCH_RING: f32 = 1.5;
+    /// The room between the words of a button and its key.
+    pub const BUTTON_KEY_GAP: f32 = 10.0;
 }
 
-/// The text of a button and its room at each side; SMALL for the one of a notice or a strip.
-pub(crate) fn button_text(small: bool) -> (stafr::Role, f32) {
-    if small {
+/// The text of a button and its room at each side: less for the small one of a notice or a strip, and for a flat one
+/// with its key (the foot of a view).
+pub(crate) fn button_text(mods: &crate::block::Mods) -> (stafr::Role, f32) {
+    if mods.small {
         (stafr::Role::ButtonSmall, size::S2)
+    } else if mods.flat && mods.keycap.is_some() {
+        (stafr::Role::Button, size::TREE_PAD)
     } else {
         (stafr::Role::Button, size::S3)
     }
@@ -291,7 +309,7 @@ impl Ui<'_> {
             ui.label(&text).style(Style::Small).colour(colour);
         });
         b.pad(Pad::xy(size::NOTICE_PAD, 0.0))
-            .gap(Lp(size::KEY_PAD))
+            .gap(Lp(size::CHIP_GAP))
             .height(Lp(size::CHIP))
             .centre()
             .fill(tint)

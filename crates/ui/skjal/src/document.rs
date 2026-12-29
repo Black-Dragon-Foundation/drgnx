@@ -1265,7 +1265,7 @@ impl Document {
         let Staged { step, grow, kept } = staged;
         self.apply_step(&step)?;
         self.unkept |= !kept && self.journal_root.is_some();
-        self.history.record(&step, grow);
+        self.history.record(&step, grow, Some(&self.buffer));
         let last = step.last();
         self.version = Version(vec![last]);
         self.last_journaled = Some(last);
@@ -1482,6 +1482,13 @@ impl Document {
     /// The next step of `by` is an undo step of its own: the cursors moved, or a command ran.
     pub fn seal(&mut self, by: WriterId, user: bool) {
         self.history.seal(Whose::of(by, user));
+    }
+
+    /// What the person at this editor deleted in this text and did not take back, the newest first: selections, whole lines
+    /// and 20 characters or more, also those that a paste replaced. Secret texts are not in it. After a restart it has the
+    /// deletions that were not saved.
+    pub fn deletions(&self) -> impl Iterator<Item = crate::history::Deletion<'_>> {
+        self.history.deletions()
     }
 }
 

@@ -311,7 +311,7 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                 }
             }
             "cap" => {
-                b.cap(&s()?);
+                b.key_hint(&s()?);
             }
             "small" => {
                 if truthy(&v) {

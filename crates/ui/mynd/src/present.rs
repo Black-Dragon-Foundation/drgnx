@@ -28,6 +28,7 @@ pub trait Present: Model {
 pub struct Commands<T> {
     pub(crate) list: Vec<CommandId>,
     pub(crate) default: Option<CommandId>,
+    pub(crate) user_only: bool,
     _t: PhantomData<fn() -> T>,
 }
 
@@ -37,6 +38,7 @@ impl<T: Model> Commands<T> {
         Commands {
             list: Vec::new(),
             default: None,
+            user_only: false,
             _t: PhantomData,
         }
     }
@@ -53,6 +55,12 @@ impl<T: Model> Commands<T> {
         self.list.push(CommandId::from(c));
         self
     }
+
+    /// No agent can name an object of the type: for a type whose objects hold what only the user may see.
+    pub fn user_only(&mut self) -> &mut Self {
+        self.user_only = true;
+        self
+    }
 }
 
 /// What builds an object in one of its type's forms.
@@ -64,6 +72,7 @@ pub(crate) struct Entry {
     pub form: FormFn,
     pub menu: Vec<CommandId>,
     pub default: Option<CommandId>,
+    pub user_only: bool,
 }
 
 /// The presentations by type name.
@@ -89,6 +98,7 @@ impl Table {
                 form: f,
                 menu: c.list,
                 default: c.default,
+                user_only: c.user_only,
             },
         );
     }

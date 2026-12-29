@@ -10,7 +10,7 @@ use forseti::Priority;
 use jord::linux::probe::JobRead;
 
 /// The test's clock, with a time of day of its own: how long a job runs is read from that.
-fn on_clock() -> stund::Manual {
+pub(super) fn on_clock() -> stund::Manual {
     stund::Manual::with_wall(UNIX_EPOCH + Duration::from_secs(1_800_000_000))
 }
 
@@ -24,7 +24,7 @@ fn second() -> JobRef {
 }
 
 /// Job R of PRIORITY, whose stage reads its rows with PARSER, admitted and started; its folder.
-fn starts(
+pub(super) fn starts(
     b: &saman::Blocking,
     (s, out): (&mut Serve<Out>, &Out),
     r: &JobRef,

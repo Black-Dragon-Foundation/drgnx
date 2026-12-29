@@ -77,7 +77,7 @@ fn copied(app: &mut App, b: &saman::Blocking, chord: &str) -> Vec<String> {
     common::acts()
         .into_iter()
         .filter_map(|(_, act)| match act {
-            WindowAct::CopyText(text) => Some(text),
+            WindowAct::CopyText { text, .. } => Some(text.to_string()),
             _ => None,
         })
         .collect()

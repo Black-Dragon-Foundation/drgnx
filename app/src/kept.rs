@@ -7,7 +7,7 @@ use smidja::How;
 use stund::Local;
 
 use crate::explorer::file_icon;
-use crate::frame::{App, Changed, WindowAct};
+use crate::frame::{App, Changed};
 use crate::palette::{Entry, Mode};
 
 /// The names of the months, as a row says the day of an older text.
@@ -160,7 +160,8 @@ impl App {
         Changed::Nothing
     }
 
-    /// The selected text of the list over window OS goes to the clipboard. The list stays open.
+    /// The selected text of the list over window OS goes to the clipboard, as a copy from its file does. The list stays
+    /// open.
     pub(crate) fn copy_kept(&mut self, os: u64) -> Changed {
         let docs = self.docs.docs();
         let row = docs.chosen_item(&mut self.engine, os, "palette");
@@ -169,7 +170,7 @@ impl App {
             self.with_kept(&id, move |app, kept| {
                 let text = String::from_utf8(kept.text)
                     .map_err(|_| villa::Error::invalid("The kept text is no text."))?;
-                app.shell_act(os, WindowAct::CopyText(text));
+                app.copied_text(os, &kept.what.path, text);
                 Ok(())
             });
         }

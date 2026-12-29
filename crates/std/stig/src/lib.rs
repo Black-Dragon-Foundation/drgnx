@@ -170,6 +170,9 @@ pub const DIR_VARS: &[&str] = &[
     "XDG_DATA_HOME",
     SYSTEM_RUNTIME_VAR,
 ];
+/// The name of the variable that names the desktop of this login (`XDG_CURRENT_DESKTOP`): one or more names with `:`
+/// between them, the general one last (`ubuntu:GNOME`).
+pub const DESKTOP_VAR: &str = "XDG_CURRENT_DESKTOP";
 
 /// The system's runtime directory (see [`SYSTEM_RUNTIME_VAR`]), when the environment gives an absolute one.
 pub fn system_runtime_dir() -> Option<PathBuf> {

@@ -391,3 +391,33 @@ when = "fileText"
 command = "cursor.single"
 keys = "escape"
 when = "fileText"
+
+# The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
+[[bind]]
+command = "clipboard.open"
+keys = "ctrl+alt+v"
+
+[[bind]]
+command = "clipboard.paste-stay"
+keys = "shift+enter"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.copy"
+keys = "ctrl+c"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.show-place"
+keys = "f12"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.delete"
+keys = "shift+delete"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.back"
+keys = "escape"
+when = "clipboard"

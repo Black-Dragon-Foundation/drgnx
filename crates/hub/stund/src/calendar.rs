@@ -32,26 +32,35 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
-/// A day and a minute in the machine's time zone, for words that a user reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The UTC day of SECS since the Unix epoch as `2026-11-06`.
+pub fn day(secs: u64) -> String {
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// A time on the clock of this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Local {
-    /// The days since 1970-01-01 ([`civil_from_days`]).
+    /// The civil day, as days since 1970-01-01 ([`civil_from_days`]).
     pub day: i64,
-    /// The minutes since midnight.
+    /// The minute of that day, from 0.
     pub minute: u32,
 }
 
-/// SECS since the Unix epoch in the machine's time zone; UTC when the system cannot say it.
+/// SECS since the Unix epoch in the time zone of this machine; in UTC when the system cannot say.
 pub fn local(secs: u64) -> Local {
-    let t = secs as libc::time_t;
-    // SAFETY: `tm` is plain data, zeroed is a valid value; localtime_r writes only into it.
+    let utc = Local {
+        day: (secs / 86_400) as i64,
+        minute: (secs % 86_400 / 60) as u32,
+    };
+    let Ok(t) = libc::time_t::try_from(secs) else {
+        return utc;
+    };
+    // SAFETY: `tm` is plain data, for which zeroed is a valid value; localtime_r writes only into it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
-    if !ok {
-        return Local {
-            day: (secs / 86_400) as i64,
-            minute: (secs % 86_400 / 60) as u32,
-        };
+    // SAFETY: both pointers are to values of this frame, which live through the call.
+    if unsafe { libc::localtime_r(&t, &mut tm).is_null() } {
+        return utc;
     }
     Local {
         day: days_from_civil(
@@ -61,11 +70,6 @@ pub fn local(secs: u64) -> Local {
         ),
         minute: (tm.tm_hour * 60 + tm.tm_min) as u32,
     }
-}
-/// The UTC day of SECS since the Unix epoch as `2026-11-06`.
-pub fn day(secs: u64) -> String {
-    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
-    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// SECS since the Unix epoch as `2026-11-06T00:00:00Z` (UTC, whole seconds).

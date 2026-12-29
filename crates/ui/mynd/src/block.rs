@@ -82,10 +82,26 @@ pub enum Style {
     LabelStrong,
     /// A path or the status bar (12 px, muted).
     Small,
+    /// [`Style::Small`] with digits of one width: a time in a column.
+    Digits,
     /// A section's title (11.5 px, 600, subtle).
     Section,
     /// A git letter (code font, 11 px, 600).
     Mark,
+    /// Code in a list's row (12.5 px).
+    ListCode,
+    /// Words in a row that a click runs something on (12.5 px, 500, the accent), and the smaller ones in a line of
+    /// [`Style::Small`] (12 px).
+    Link,
+    LinkSmall,
+    /// The heading of a group of rows in a list (12 px, 600, muted).
+    Group,
+    /// The title of a page that has nothing to show (14 px, 600).
+    State,
+    /// The words of a setting in a page (13 px, 500).
+    Medium,
+    /// The words of a control that is no command button (12.5 px, 500).
+    Control,
 }
 
 /// A track's padding, logical px.
@@ -292,8 +308,12 @@ pub(crate) struct Mods {
     pub gradient: Option<mot::Token>,
     /// A line through a text: what it names is gone.
     pub struck: bool,
+    /// The parts of a text that a search found ([`crate::BlockRef::marks`]).
+    pub marks: Vec<(usize, usize)>,
     /// The colour of a text or an icon, instead of its style's.
     pub colour: Option<mot::Token>,
+    /// On a selection's surface the text or the icon has the colour of the text, not its own.
+    pub strong_selected: bool,
     /// A button with no surface of its own (the chrome's icon buttons: only the glyph, and a hover surface).
     pub flat: bool,
     /// A text that a row may make narrower than its words; it then ends in an ellipsis.
@@ -314,8 +334,6 @@ pub(crate) struct Mods {
     pub small: bool,
     /// A small button beside the one that comes first: no surface and no ring of its own, and muted words.
     pub quiet: bool,
-    /// The key that presses a button, as a cap after its words.
-    pub cap: Option<String>,
     /// A row of an icon, words and buttons that puts the buttons below the words when it is too narrow.
     pub strip: bool,
     /// An icon button that is a dot until the pointer is on it or on what holds it.
@@ -343,6 +361,25 @@ pub(crate) struct Mods {
     pub unseen: bool,
     /// The block's ring takes the focus colour while the focus is in the block.
     pub focus_within: bool,
+    /// The kit draws the block whole, with its states: the marks of a row are not drawn on it.
+    pub control: Option<crate::control::Control>,
+    /// The key that runs a button too: a cap after its words.
+    pub keycap: Option<String>,
+    /// A list whose typed letters go to the field of its group.
+    pub letters_to_field: bool,
+    /// The column says how much room it has ([`crate::Ui::room`]).
+    pub room: Option<Rc<RoomSteps>>,
+    /// The block is the row of its list's item ([`crate::Ui::item_row`]): what the item is called.
+    pub item_row: Option<Val<String>>,
+    /// No agent can read the block or what it holds.
+    pub user_only: bool,
+}
+
+/// The steps of a [`crate::Ui::room`], and how many of each the column has reached.
+pub(crate) struct RoomSteps {
+    pub widths: Vec<f32>,
+    pub heights: Vec<f32>,
+    pub now: State<(usize, usize)>,
 }
 
 /// One block.

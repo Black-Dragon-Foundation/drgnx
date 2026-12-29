@@ -109,6 +109,57 @@ fn widths_flow_down_heights_flow_up() {
     .unwrap();
 }
 
+// Proves: a column with steps has the blocks of the room that it is given, in the first frame and after each change of
+// the place, and no frame is needed in between.
+#[test]
+fn a_room_shows_the_blocks_of_the_size_that_it_is_given() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("tile", |ui, _| {
+            ui.room(&[420.0, 720.0], &[300.0], |ui, room| {
+                ui.when(
+                    move |r| room.get(r).0 == 0,
+                    |ui| {
+                        ui.label("narrow");
+                    },
+                );
+                ui.when(
+                    move |r| room.get(r).0 == 2,
+                    |ui| {
+                        ui.label("wide");
+                    },
+                );
+                ui.when(
+                    move |r| room.get(r).1 == 1,
+                    |ui| {
+                        ui.label("high");
+                    },
+                );
+            })
+            .width(Size::Fill(1.0))
+            .height(Size::Fill(1.0));
+            Ok(())
+        });
+        for (width, height, says) in [
+            (800.0, 600.0, "wide high"),
+            (720.0, 299.0, "wide"),
+            (719.0, 300.0, "high"),
+            (400.0, 300.0, "narrow high"),
+        ] {
+            let i = docs
+                .open(&mut e, "tile", Args::new(), at(width, height))
+                .expect("open");
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let root = docs.root(i).expect("a root");
+            assert_eq!(docs.text(&mut e, root), says, "at {width} by {height}");
+            docs.close(&mut e, i);
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_when_in_a_row_lays_its_blocks_along_the_row() {
     saman::entry(|b| {

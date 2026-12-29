@@ -9,6 +9,7 @@
 mod agent;
 mod block;
 mod commands;
+mod control;
 mod damage;
 mod drag;
 mod field;
@@ -59,6 +60,6 @@ pub use ui::{BlockRef, Field, ListBlock, Track, Ui};
 pub use value::Icon;
 pub use view::{
     Erase, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked, Motion, PASTE_MAX,
-    PastePlace, Press, Scan, Scanned, ScrollBy, TooMany, cursors_word, indent_of, thousands,
+    PastePlace, Press, Scan, Scanned, ScrollBy, Taken, TooMany, cursors_word, indent_of, thousands,
 };
 pub use why::{Why, WhyLine};

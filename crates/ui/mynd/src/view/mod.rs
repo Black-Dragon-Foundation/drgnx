@@ -22,6 +22,7 @@ mod many;
 mod motion;
 mod nav;
 mod paste;
+mod preview;
 mod rows;
 
 use std::collections::{BTreeSet, HashMap};
@@ -41,7 +42,7 @@ pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
-pub use motion::{Grip, Motion, Press};
+pub use motion::{Grip, Motion, Press, Taken};
 pub use nav::ScrollBy;
 pub use paste::{PASTE_MAX, PastePlace};
 pub(crate) use rows::ViewIn;
@@ -94,6 +95,10 @@ pub(crate) struct Pane {
     pub many: many::Many,
     /// How many times the user's cursors were put somewhere: an edit is not counted.
     pub placed: u64,
+    /// What the view shows at its cursors before it is in the text.
+    pub preview: Option<preview::Preview>,
+    /// The copy of the text that the last frame drew, when it drew a preview: what a press reads.
+    pub through: Option<preview::Through>,
 }
 
 /// What a view's last frame drew, logical px.
@@ -135,6 +140,8 @@ pub(crate) struct Drawn {
     pub caret: Option<LpRect>,
     pub carets: Vec<LpRect>,
     pub marks: Vec<LpRect>,
+    /// The rows of a preview.
+    pub preview: Vec<LpRect>,
     /// The blocks of lines that came in from the disk, a bar where lines went away, and their marks on the scroll bar.
     pub came: Vec<LpRect>,
     pub came_marks: Vec<LpRect>,
@@ -172,7 +179,7 @@ pub(crate) struct Texts {
     /// The models of closed views, for the next ones: the engine keeps a model for its life.
     pub spare: Vec<Obj<ViewModel>>,
     /// What the last copy took from several cursors: a paste of the same text gives each cursor its part.
-    pub copied: Option<motion::Copied>,
+    pub copied: Option<Taken>,
 }
 
 /// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
@@ -222,12 +229,33 @@ pub(crate) enum Source {
 /// A decoration set as the block holds it: its kind and its ranges, read from the set's items.
 pub(crate) type DecoSet = (Deco, Formula<Vec<deco::Range>>);
 
+/// What stands left of a view's text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gutter {
+    None,
+    /// The number of each line, from 1.
+    File,
+    /// The numbers from `first` on, of a text that was taken out of a file.
+    Part {
+        first: usize,
+    },
+}
+
+impl Gutter {
+    /// The number of the first line.
+    fn first(self) -> usize {
+        match self {
+            Gutter::Part { first } => first,
+            Gutter::None | Gutter::File => 1,
+        }
+    }
+}
+
 /// A view block's own data.
 pub(crate) struct ViewKind {
     pub src: Source,
     pub read_only: bool,
-    /// A gutter with each line's number stands left of the text.
-    pub numbers: bool,
+    pub gutter: Gutter,
     pub decos: Vec<DecoSet>,
     /// Whether the view has its window's focus (the frame writes it).
     pub focus: State<bool>,
@@ -283,7 +311,16 @@ impl ViewBlock<'_> {
     /// A gutter with each line's number stands left of the text.
     pub fn line_numbers(mut self) -> Self {
         if let Some(v) = self.kind() {
-            v.numbers = true;
+            v.gutter = Gutter::File;
+        }
+        self
+    }
+
+    /// The text is a part of a file, whose first line has the number FIRST there: the gutter of [`Self::line_numbers`]
+    /// with the file's numbers. Its cursor shows only while the view has the focus, because nothing is typed there.
+    pub fn line_numbers_from(mut self, first: usize) -> Self {
+        if let Some(v) = self.kind() {
+            v.gutter = Gutter::Part { first };
         }
         self
     }
@@ -348,6 +385,14 @@ impl Documents {
     pub fn set_highlighting(&mut self, h: Highlighting) {
         self.text.highlights.clear();
         self.text.colour = Some(h);
+    }
+
+    /// Whether the colours of a text or of a preview are still on their way: the wake of [`Highlighting`] says when they
+    /// are there, and the next frame draws them.
+    pub fn colours_wait(&self) -> bool {
+        let mut previews = self.text.panes.values().filter_map(|p| p.preview.as_ref());
+        self.text.highlights.values().any(Highlighter::waits)
+            || previews.any(preview::Preview::waits)
     }
 
     /// View V is gone.
@@ -415,6 +460,8 @@ impl Documents {
                 mark: false,
                 many: many::Many::default(),
                 placed: 0,
+                preview: None,
+                through: None,
             },
         );
         Ok(obj)
@@ -743,7 +790,7 @@ impl<'a> Ui<'a> {
             Kind::View(ViewKind {
                 src,
                 read_only: false,
-                numbers: false,
+                gutter: Gutter::None,
                 decos: Vec::new(),
                 focus,
                 blink,

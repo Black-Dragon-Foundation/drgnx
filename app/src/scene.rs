@@ -6,6 +6,7 @@
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
 //! statement about the live window. [`SCENES`] names them.
 
+mod clipboard;
 mod disk;
 mod kit;
 mod made;
@@ -22,6 +23,7 @@ use smidja::{FocusTarget, Origin, Region};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc;
 
 /// The scenes, each with the theme it shows. A `window` scene is the editor with no project and a hub that is not there; a
 /// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
@@ -44,8 +46,9 @@ use std::process::ExitCode;
 /// and `file-several` the notice of files that do not show, `file-asks` their list, `file-kept` the list of kept texts, and
 /// `file-beside` the notice of a text that a save set aside. `file-lose` is a strip that asks once more before a private
 /// file's text goes (`file-lose-secret`: a text with a secret inside). `file-unkept-narrow` and `file-notsaved-narrow`
-/// are the same states in a narrow window. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 220] = [
+/// are the same states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md
+/// names its states). A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 263] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -263,6 +266,49 @@ pub const SCENES: [(&str, &str); 220] = [
     ("file-beside-light", "light"),
     ("file-beside-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
+    ("clipboard-dark", "dark"),
+    ("clipboard-light", "light"),
+    ("clipboard-hc", "high-contrast"),
+    ("clipboard-narrow-dark", "dark"),
+    ("clipboard-narrow-light", "light"),
+    ("clipboard-narrow-hc", "high-contrast"),
+    ("clipboard-empty-dark", "dark"),
+    ("clipboard-empty-light", "light"),
+    ("clipboard-empty-hc", "high-contrast"),
+    ("clipboard-deleted-dark", "dark"),
+    ("clipboard-deleted-light", "light"),
+    ("clipboard-deleted-hc", "high-contrast"),
+    ("clipboard-search-light", "light"),
+    ("clipboard-text-dark", "dark"),
+    ("clipboard-nohit-dark", "dark"),
+    ("clipboard-secret-dark", "dark"),
+    ("clipboard-large-dark", "dark"),
+    ("clipboard-asked-dark", "dark"),
+    ("clipboard-failed-dark", "dark"),
+    ("clipboard-asks-dark", "dark"),
+    ("clipboard-full-dark", "dark"),
+    ("clipboard-other-dark", "dark"),
+    ("clipboard-alone-dark", "dark"),
+    ("clipboard-many-dark", "dark"),
+    ("clipboard-on-dark", "dark"),
+    ("clipboard-nodeleted-dark", "dark"),
+    ("clipboard-newer-dark", "dark"),
+    ("clipboard-ignored-dark", "dark"),
+    ("clipboard-open-dark", "dark"),
+    ("clipboard-medium-dark", "dark"),
+    ("clipboard-bottom-dark", "dark"),
+    ("clipboard-low-dark", "dark"),
+    ("clipboard-deletednohit-dark", "dark"),
+    ("clipboard-nocopied-dark", "dark"),
+    ("clipboard-nooutside-dark", "dark"),
+    ("clipboard-nohere-dark", "dark"),
+    ("clipboard-heredeleted-dark", "dark"),
+    ("clipboard-undo-dark", "dark"),
+    ("clipboard-long-dark", "dark"),
+    ("clipboard-readonly-dark", "dark"),
+    ("clipboard-name-dark", "dark"),
+    ("clipboard-rtl-dark", "dark"),
+    ("clipboard-here-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -398,6 +444,23 @@ fn boxes(app: &mut App) -> Vec<Value> {
         .collect()
 }
 
+/// The scene of NAME and the theme, when it ends with one.
+fn state_and_theme(name: &str) -> Option<(&str, &str)> {
+    let (state, theme) = name.rsplit_once('-')?;
+    matches!(theme, "dark" | "light" | "hc").then_some((state, theme))
+}
+
+/// The theme that the scene NAME shows; none when there is no such scene. A scene whose name ends with a theme is there in
+/// the other themes too: `clipboard-nohit-light` is `clipboard-nohit-dark` in the light theme.
+fn theme_of(name: &str) -> Option<&str> {
+    if let Some(scene) = SCENES.iter().find(|s| s.0 == name) {
+        return Some(scene.1);
+    }
+    let (state, theme) = state_and_theme(name)?;
+    let mut all = SCENES.iter().filter_map(|s| state_and_theme(s.0));
+    all.any(|s| s.0 == state).then_some(theme)
+}
+
 /// How long the first dial of a scene's link may take. It ends at once by itself: the bound only ends a scene that would hang.
 const FIRST_DIAL: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -435,7 +498,7 @@ pub fn render(
     theme: Option<&str>,
 ) -> villa::Result<Rendered> {
     let scale: f64 = scale.into();
-    let Some((_, own)) = SCENES.iter().find(|(n, _)| *n == name) else {
+    let Some(own) = theme_of(name) else {
         let names: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
         return Err(villa::Error::invalid(format!(
             "There is no scene {name}: the scenes are {}.",
@@ -455,7 +518,7 @@ pub fn render(
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let made_up = ["start", "explorer", "file", "goto-line", "kit"]
+    let made_up = ["start", "explorer", "file", "goto-line", "clipboard", "kit"]
         .iter()
         .any(|p| name.starts_with(p));
     let mut app = if made_up {
@@ -488,6 +551,9 @@ pub fn render(
     );
     if name.starts_with("file") && !no_text || name.starts_with("goto-line") {
         colour(b, &mut app, &theme)?;
+    }
+    if name.starts_with("clipboard") {
+        clipboard::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {
@@ -652,29 +718,44 @@ pub fn render(
     Ok(Rendered { size, px, facts })
 }
 
-/// The colours of a `file` scene: the grammars are loaded, a frame starts the parse of each text that shows, and the
-/// parses are waited for (5 s at most). With no grammars the text stays plain.
-fn colour(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
+/// The colours of a `file` or `clipboard` scene: the grammars are loaded, and the frames are drawn until the colours of
+/// each text are there. The next parses are told there. With no grammars the text stays plain.
+fn colour(
+    b: &saman::Blocking,
+    app: &mut App,
+    theme: &Theme,
+) -> villa::Result<Option<mpsc::Receiver<()>>> {
     let env = stig::Env::process().with_profile(stig::profile());
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let wake = std::sync::Arc::new(move || {
         saman::delivered(tx.send(()), "the parse of a scene");
     });
-    if app.load_grammars_now(b, &env, wake)? {
+    if !app.load_grammars_now(b, &env, wake)? {
+        return Ok(None);
+    }
+    coloured(b, app, theme, &rx)?;
+    Ok(Some(rx))
+}
+
+/// Draws frames until no text and no preview waits for its colours; PARSES says that one came (5 s at most).
+fn coloured(
+    b: &saman::Blocking,
+    app: &mut App,
+    theme: &Theme,
+    parses: &mpsc::Receiver<()>,
+) -> villa::Result<()> {
+    let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        // a frame takes what came, also when nothing else changed
+        app.docs.documents().repaint(WINDOW);
         app.scene_frame(b, WINDOW, theme)?;
-        let snap = app.workbench.snapshot(&mut app.engine);
-        let groups = snap.parts().groups.values();
-        let shown = groups.filter_map(|g| app.path_of_tab(g.active?));
-        let mut parses = shown.collect::<std::collections::BTreeSet<_>>().len();
-        let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
-        while parses > 0 && stund::Instant::now() < deadline {
-            match rx.try_recv() {
-                Ok(()) => parses -= 1,
-                Err(_) => stund::sleep_blocking(std::time::Duration::from_millis(10)),
-            }
+        if !app.docs.docs().colours_wait() || stund::Instant::now() >= deadline {
+            return Ok(());
+        }
+        while parses.try_recv().is_err() && stund::Instant::now() < deadline {
+            stund::sleep_blocking(std::time::Duration::from_millis(10));
         }
     }
-    Ok(())
 }
 
 /// The scene as a PNG.

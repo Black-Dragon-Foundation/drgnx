@@ -243,6 +243,11 @@ is worked out from the steps in the journal alone, live and at a restart by the 
 - Each step has the cursors before and after it, so an undo puts the cursor back.
 - The undo steps of a writer take at most 64 MiB of memory in a document, and the redo steps too (`UNDO_BYTES`). Above that
   the oldest steps go first. The newest step always stays. The text and the journal are not touched by this.
+- `Document::deletions` reads the texts that the user deleted out of these steps, for a list of deleted texts. No copy is
+  kept. A step that was taken back is not in it, and a restart gives the same list. Deletes that touch each other are one
+  text, also when an undo takes them back word by word. A text is in the list when it was selected, when a paste took its
+  place, when it is a whole line, or when it has 20 characters or more. A secret text, a text of blanks only, and what a
+  command, an undo or another writer took away are not in it.
 
 ## Event numbers
 

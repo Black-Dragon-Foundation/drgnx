@@ -821,7 +821,6 @@ impl Platform for LinuxPlatform {
                 id: id.clone(),
                 attempt: meta.r.attempt,
                 slice,
-                runtime_max_s: meta.spec.timeout_s + unit::UNIT_SLACK_S,
                 log,
                 env: vec![],
                 argv: vec![
@@ -919,6 +918,11 @@ impl Platform for LinuxPlatform {
         )
         .map(|_| ())
         .map_err(|e| villa::Error::unavailable(format!("podman kill {name}: {e}")))
+    }
+
+    fn end(&self, b: &saman::Blocking, _dir: &Path, id: &str) -> villa::Result<()> {
+        // the slice has job-exec's unit and the scopes of the job's containers
+        slices::stop(b, &self.slice_of(b, id)?)
     }
 
     fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {

@@ -9,9 +9,7 @@ use kvardi::WindowPos;
 use mynd::view::ViewModel;
 use mynd::{Grip, Obj};
 use skel::event::{NHSHELL_MOD_ALT, NHSHELL_MOD_META, NHSHELL_MOD_SHIFT};
-use smidja::{
-    Card, CardId, Cards, Drag, DropCommand, FocusTarget, GroupId, Origin, Over, Region, TabId, Zone,
-};
+use smidja::{Card, CardId, Cards, Drag, DropCommand, GroupId, Origin, Over, Region, TabId, Zone};
 
 use crate::frame::{App, Changed};
 use crate::models::workbench::{Group, Tab};
@@ -46,11 +44,18 @@ enum Held {
     },
 }
 
-/// The last press on a file's text in a window: what tells a double or a triple press.
+/// The last press on a file's text or on a piece in a window: what tells a double or a triple press.
 pub(crate) struct Press {
     time_ns: u64,
     at: WindowPos,
     count: u32,
+}
+
+impl Press {
+    /// 1, 2 or 3.
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
 }
 
 /// Two presses this close in time and place (the window's logical px) are one gesture.
@@ -197,7 +202,14 @@ impl App {
                 Held::Thumb { view, n, grab }
             }
             // a control that lies in the text takes its own click
-            None if self.docs.docs().press_at(os, lp).is_some() => return None,
+            None if self.docs.docs().press_at(os, lp).is_some() => {
+                let press = self.docs.docs().press_at(os, lp);
+                // a double click on a piece pastes it
+                if press.is_some_and(|(cmd, _)| cmd.0 == "clipboard.choose") {
+                    self.press_count(os, at, time_ns);
+                }
+                return None;
+            }
             None => {
                 let count = self.press_count(os, at, time_ns);
                 let press = (count, press_of(self.mods));
@@ -243,10 +255,7 @@ impl App {
         let Some(tab) = self.tab_of_view(view) else {
             return;
         };
-        let to = FocusTarget::Tab(tab);
-        if let Err(r) = self.intent(os, |d, w| d.focus(w, to, Origin::User).map(|_| ())) {
-            tracing::debug!("the group of a view was not chosen: {r}");
-        }
+        self.work_in_tab(os, tab);
     }
 
     /// What window OS holds of a file's view is let go: the pointer left (the release never comes then), or the window

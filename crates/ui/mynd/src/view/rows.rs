@@ -20,16 +20,19 @@ use skuggsja::{
 };
 use stafr::{Fonts, LineCache, Role};
 use tafl::AnyObj;
+use unicode_segmentation::UnicodeSegmentation;
 use vefr::Buffer;
 
 use super::columns::{self, CARET_WIDE, Rows};
 use super::deco::Range;
 use super::many::cursors_word;
 use super::nav;
-use super::{Deco, Drawn, Pane, Seen, Source, Texts};
+use super::preview;
+use super::{Deco, Drawn, Gutter, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
 use crate::items::{Emit, Placed};
 use crate::layout::LpRect;
+use crate::layout::text::{ELLIPSIS, ellipsize};
 
 /// The other writers' tag anchors, and each anchor's name and colour by its sprite key.
 struct TagSet<'a> {
@@ -65,7 +68,7 @@ pub(crate) fn row_id(name: BlockName, row: u64, sub: u64) -> u64 {
 
 /// [`row_id`] for piece PIECE of a row: a row's text is drawn as one item for each colour, and its number is the piece
 /// [`NUMBER`]. A row's number is kept modulo 2^21, far more than the rows of one window.
-fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
+pub(super) fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
     (1 << 63)
         | ((u64::from(name.instance.0) & 0xffff) << 47)
         | ((u64::from(name.part) & 0xffff) << 31)
@@ -84,9 +87,17 @@ const GOES_ON: u64 = 0xfc;
 const FOLD: u64 = 0xfb;
 const FOLD_COUNT: u64 = 0xfa;
 const FOLD_CHEVRON: u64 = 0xf9;
+/// The tint and the bar of a preview, and the word on it.
+pub(super) const PREVIEW: u64 = 0xf8;
+pub(super) const PREVIEW_CHIP: u64 = 0xf7;
+/// The hairline round what a search found, and the corner of its tint, logical px.
+const MATCH: u64 = 0xf6;
+const MATCH_RADIUS: f32 = 2.0;
+/// The edges of the row of a preview that is in the round corner of its card.
+pub(super) const PREVIEW_CORNER: u64 = 0xf5;
 /// The surface of the lines that came in from the disk (its sides in high contrast), and the bar where lines went away.
-const CAME: u64 = 0xf8;
-const WENT: u64 = 0xf7;
+const CAME: u64 = 0xf4;
+const WENT: u64 = 0xf3;
 
 /// The bar where lines went away on the disk, logical px (`typing.css`, `.ln.out3`): its width, and its height over the
 /// border of two rows.
@@ -151,6 +162,8 @@ struct Back {
 struct Shaped {
     pieces: Vec<(Arc<TextRun>, i32, Token)>,
     columns: columns::Row,
+    /// It has the letters of the code in a list.
+    small: bool,
 }
 
 /// The mark of a closed fold as it is drawn: its left and right edge and where the text that closes the fold starts and
@@ -178,23 +191,46 @@ fn on_selection(colour: Token, strong: bool) -> Token {
     }
 }
 
-/// The role of text in the colour COLOUR: the look writes a comment in italic.
-fn role_of(colour: Token) -> Role {
-    if colour == Token::Comment {
-        Role::CodeItalic
-    } else {
-        Role::Code
+/// The role of text in the colour COLOUR: the look writes a comment in italic, also in a preview, where its colour is the
+/// stronger one. SMALL: the letters of the code in a list.
+fn role_of(colour: Token, small: bool) -> Role {
+    match (matches!(colour, Token::Comment | Token::Faded), small) {
+        (false, false) => Role::Code,
+        (true, false) => Role::CodeItalic,
+        (false, true) => Role::ListCode,
+        (true, true) => Role::ListCodeItalic,
     }
 }
 
-/// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it. The pieces go
-/// as far as a view WIDTH px wide with column LEFT at its edge can show. A row has at most [`NUMBER`] pieces; the rest
-/// of a longer one is one piece in the text's colour.
+/// Where TEXT, which starts at column FROM, has the room of GAPS (at which column, how much): before which of its chars.
+fn gaps_in(text: &str, from: u32, gaps: &[(u32, i32)]) -> Vec<(usize, i32)> {
+    let mut out = Vec::with_capacity(gaps.len());
+    if gaps.is_empty() {
+        return out;
+    }
+    let (mut col, mut at) = (from, 0);
+    for g in text.graphemes(true) {
+        let room: i32 = gaps.iter().filter(|x| x.0 == col).map(|x| x.1).sum();
+        if room > 0 {
+            out.push((at, room));
+        }
+        col += skuggsja::tabs::width(g);
+        at += g.chars().count();
+    }
+    out
+}
+
+/// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it, with the room of
+/// GAPS (at which column, how many px) between them. The pieces go as far as a view WIDTH px wide with column LEFT at its
+/// edge can show. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour. SMALL: it
+/// has the letters of the code in a list. CUT: a row that does not fit ends in dots.
 fn shape_row(
     b: &saman::Blocking,
     (fonts, cache, scale): (&Fonts, &mut LineCache, &Scale),
     (line, from, cell): (&skuggsja::DisplayLine, u32, f32),
+    gaps: &[(u32, i32)],
     (left, width): (u32, i32),
+    (small, cut): (bool, bool),
 ) -> Shaped {
     let text = line.text.as_str();
     let chars: Vec<usize> = text
@@ -203,6 +239,17 @@ fn shape_row(
         .chain([text.len()])
         .collect();
     let mut pieces = segments(&line.spans, chars.len() - 1);
+    let gaps = gaps_in(text, from, gaps);
+    for (at, _) in &gaps {
+        if let Some(i) = pieces
+            .iter()
+            .position(|(r, _)| r.start < *at && *at < r.end)
+        {
+            let (r, token) = pieces[i].clone();
+            pieces[i].0.end = *at;
+            pieces.insert(i + 1, (*at..r.end, token));
+        }
+    }
     let last = NUMBER as usize - 1;
     if pieces.len() > last + 1 {
         let end = chars.len() - 1;
@@ -210,9 +257,16 @@ fn shape_row(
         let from = pieces.last().map_or(0, |p| p.0.end);
         pieces.push((from..end, None));
     }
+    let dots = role_of(Token::Fg, small);
+    let dots = if cut {
+        cache.get(b, fonts, dots, ELLIPSIS, None, scale).width()
+    } else {
+        0
+    };
     let mut shaped = Shaped {
         pieces: Vec::with_capacity(pieces.len()),
         columns: columns::Row::new(from, cell),
+        small,
     };
     for (r, token) in pieces {
         let piece = &text[chars[r.start]..chars[r.end]];
@@ -220,8 +274,28 @@ fn shape_row(
             continue;
         }
         let token = token.unwrap_or(Token::Fg);
-        let run = cache.get(b, fonts, role_of(token), piece, None, scale);
-        let x = shaped.columns.end().1;
+        let role = role_of(token, small);
+        let run = cache.get(b, fonts, role, piece, None, scale);
+        let room = gaps.iter().find(|g| g.0 == r.start).map_or(0, |g| g.1);
+        let x = shaped.columns.end().1 + room;
+        if cut {
+            let mut with = shaped.columns.clone();
+            with.piece(piece, x, &run);
+            let room = width.saturating_sub(x.saturating_sub(with.edge_of(left)));
+            // the last one can have the room of the dots
+            let rest = &text[chars[r.start]..];
+            if run.width() > room - dots
+                && cache.get(b, fonts, role, rest, None, scale).width() > room
+            {
+                let words = ellipsize(b, fonts, role, rest, room, scale);
+                if !words.is_empty() {
+                    let run = cache.get(b, fonts, role, &words, None, scale);
+                    shaped.columns.piece(&words, x, &run);
+                    shaped.pieces.push((run, x, token));
+                }
+                break;
+            }
+        }
         shaped.columns.piece(piece, x, &run);
         shaped.pieces.push((run, x, token));
         let (col, end) = shaped.columns.end();
@@ -248,7 +322,7 @@ impl Emit<'_> {
         let Kind::View(vk) = &n.kind else {
             return Ok(());
         };
-        let (name, src, numbers) = (n.key, vk.src, vk.numbers);
+        let (name, src, gutter) = (n.key, vk.src, vk.gutter);
         let empty = ViewIn::default();
         let views = self.views;
         let vin = views.get(&b).unwrap_or(&empty);
@@ -260,10 +334,16 @@ impl Emit<'_> {
                 self.floats.len() - 1
             }
         };
+        // the card that the view is in, for its corners
+        let up = |x: &BlockId| tree.get(*x).and_then(|n| n.parent);
+        let is_card = |x: &BlockId| matches!(tree.get(*x).map(|n| &n.kind), Some(Kind::Card(_)));
+        let card = std::iter::successors(n.parent, up).find(is_card);
+        let card = card.and_then(|x| self.lay.placed.get(&x));
+        let card = card.map(|p| p.rect.to_px(self.scale));
         let drawn = match src {
             Source::View(v) => {
                 let at = Placed { r, clip };
-                self.view_rows(b2, (name, numbers), v.key(), at, vin, float)?
+                self.view_rows(b2, (name, gutter, card), v.key(), at, vin, float)?
             }
             Source::Excerpts(x) => self.excerpt_rows(b2, name, x.key(), r, clip)?,
         };
@@ -280,12 +360,13 @@ impl Emit<'_> {
             .max(1)
     }
 
-    /// Row text TEXT as item ID in its row ROW_R (device px), clipped to CLIP, in the colour COLOUR; the x after it.
+    /// Row text TEXT (SMALL: in the letters of the code in a list) as item ID in its row ROW_R (device px), clipped to CLIP,
+    /// in the colour COLOUR; the x after it.
     fn row_text(
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        text: &str,
+        (text, small): (&str, bool),
         row_r: Rect,
         clip: Rect,
         colour: Token,
@@ -293,28 +374,30 @@ impl Emit<'_> {
         if text.is_empty() {
             return Ok(row_r.x);
         }
-        let run = self
-            .cache
-            .get(b, self.fonts, role_of(colour), text, None, self.scale);
-        self.place_run(b, id, &run, row_r, clip, colour)?;
+        let role = role_of(colour, small);
+        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
+        self.place_run(b, id, (&run, small), row_r, clip, colour)?;
         Ok(row_r.x + run.width())
     }
 
-    /// The shaped text RUN as item ID from the start of ROW_R, clipped to it and to CLIP, in the colour COLOUR.
+    /// The shaped text RUN (SMALL: in the letters of the code in a list) as item ID from the start of ROW_R, clipped to it
+    /// and to CLIP, in the colour COLOUR.
     fn place_run(
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        run: &TextRun,
+        (run, small): (&TextRun, bool),
         row_r: Rect,
         clip: Rect,
         colour: Token,
     ) -> villa::Result<()> {
-        self.place_role(b, id, (run, Role::Code), row_r, clip, colour)
+        // one base line for the letters of a row, also where some of them are italic
+        let role = role_of(Token::Fg, small);
+        self.place_role(b, id, (run, role), row_r, clip, colour)
     }
 
     /// [`Emit::place_run`] for a RUN of the role ROLE: it stands in the middle of ROW_R by the height of its own letters.
-    fn place_role(
+    pub(super) fn place_role(
         &mut self,
         b: &saman::Blocking,
         id: u64,
@@ -356,6 +439,7 @@ impl Emit<'_> {
             }
             let at = Rect::new(Px(x), Px(row_r.y), Px(right - x), Px(row_r.h));
             let end = x.saturating_add(run.width());
+            let run = (&**run, shaped.small);
             let ink = on_selection(*token, strong);
             let over = &selected[selected.partition_point(|s| s.1 <= x)..];
             let over = &over[..over.partition_point(|s| s.0 < end)];
@@ -460,7 +544,7 @@ impl Emit<'_> {
     }
 
     /// Item P into the layer the walk is in (the view's rows are in its parent's layer).
-    fn push_content(&mut self, p: Prim) {
+    pub(super) fn push_content(&mut self, p: Prim) {
         match self.into.and_then(|i| self.floats.get_mut(i)) {
             Some((_, f, (ox, oy))) => {
                 let (ox, oy) = (*ox, *oy);
@@ -478,11 +562,12 @@ impl Emit<'_> {
         }
     }
 
-    /// A view of the pane with key PANE: its rows, its backgrounds, and its overlay into float FLOAT.
+    /// A view of the pane with key PANE: its rows, its backgrounds, and its overlay into float FLOAT. CARD is where the card
+    /// that it is in stands.
     fn view_rows(
         &mut self,
         b: &saman::Blocking,
-        (name, numbers): (BlockName, bool),
+        (name, gutter_of, card): (BlockName, Gutter, Option<Rect>),
         pane: tafl::Key,
         Placed { r, clip }: Placed,
         vin: &ViewIn,
@@ -491,8 +576,11 @@ impl Emit<'_> {
         let s = self.scale;
         let eff = s.effective();
         let lh = self.code_lh(b);
+        // a part of a file has the letters of the code in a list, on the lines of a file
+        let small = matches!(gutter_of, Gutter::Part { .. });
+        let letters = role_of(Token::Fg, small);
         // the advance of one column, as the shaper gives it (not rounded to a px: columns add it up)
-        let cell_px = stafr::advance(b, self.fonts, Role::Code, "0", None, s);
+        let cell_px = stafr::advance(b, self.fonts, letters, "0", None, s);
         // one read of the store for the whole view: its buffer and its cursors (no IO, nothing waits under it)
         let store = self.text.store.clone();
         let st = store.state();
@@ -510,6 +598,7 @@ impl Emit<'_> {
         let view = st.view(p.n)?;
         let doc = st.docs.get(view.doc)?;
         let buf = doc.buffer();
+        let numbers = gutter_of != Gutter::None;
         // the gutter is as wide as the look's, or as the last line's number needs; with a closed fold it has a chevron
         let folds = numbers && !view.folds.ranges(buf)?.is_empty();
         let (number_gap, number_least, chevrons) = if folds {
@@ -518,7 +607,8 @@ impl Emit<'_> {
             (NUMBER_GAP, NUMBER_WIDTH, 0.0)
         };
         let gutter = if numbers {
-            let digits = buf.lines().to_string().len() as f32;
+            let last = buf.lines() + gutter_of.first() - 1;
+            let digits = last.to_string().len() as f32;
             let number = (digits * cell_px).ceil() as i32 + Lp(number_gap).to_px(s).0;
             let before = Lp(GUTTER_BAR + chevrons).to_px(s).0;
             (before + number.max(Lp(number_least).to_px(s).0)).min(r.w)
@@ -598,6 +688,33 @@ impl Emit<'_> {
         let (n, reveal) = (p.n, p.reveal.take());
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
+        };
+        // what the view shows before it is in the text: from here on it is drawn from a copy that has it
+        let through = match &mut p.preview {
+            Some(preview) => preview.through(buf, (map, view), fit),
+            None => None,
+        };
+        let text = buf;
+        let colours = match (&through, &p.preview) {
+            (Some(t), Some(preview)) => Some(preview.colours(t, hl)),
+            _ => None,
+        };
+        let hl: &dyn Highlights = match &colours {
+            Some(c) => c,
+            None => hl,
+        };
+        let (buf, map, own) = match &through {
+            Some(t) => {
+                let own = view.cursors.get(me, &t.buf).unwrap_or_default();
+                (&t.buf, &t.map, t.cursors(own))
+            }
+            None => (buf, map, own),
+        };
+        let caret = own.first().map(|s| s.head);
+        let gaps_of = |row: u64| -> Vec<(u32, i32)> {
+            let gaps = through.as_ref().map(|t| t.room_in(row));
+            let gaps = gaps.unwrap_or_default().into_iter();
+            gaps.map(|(col, room)| (col, Lp(room).to_px(s).0)).collect()
         };
         let win = Window {
             scroll: &view.scroll,
@@ -680,7 +797,11 @@ impl Emit<'_> {
         }
         // the line of the user's main caret has a surface, across the gutter too
         let current = caret
-            .filter(|_| numbers)
+            .filter(|_| match gutter_of {
+                Gutter::None => false,
+                Gutter::File => true,
+                Gutter::Part { .. } => vin.focused,
+            })
             .map(|head| map.to_display(buf, head).row)
             .filter(|row| shown(*row));
         let at_left = view.scroll.left_col;
@@ -705,21 +826,42 @@ impl Emit<'_> {
                     b,
                     (self.fonts, &mut *self.cache, s),
                     (line, from_of(line), cell_px),
+                    &gaps_of(line.row),
                     (at.col, r.w),
+                    (small, false),
                 );
                 let was = u32::try_from(was).unwrap_or(u32::MAX);
                 left = shaped.columns.side(at.col, was, r.w, measure.caret());
             }
         }
-        // the lines that came in from the disk and that the user has not been to: those that show
+        // the first row of a preview ends in dots before the word on it
+        let first_row = through.as_ref().map(|t| {
+            let fonts = (self.fonts, &mut *self.cache, s);
+            let end = preview::first_row_end(b, fonts, whole) - r.x;
+            (t, end.clamp(0, r.w.max(0)))
+        });
+        // the lines that came in from the disk and that the user has not been to: those that show. A preview moves those
+        // after it down
+        let rows_now = |rows: std::ops::Range<usize>| match &through {
+            Some(t) => t.lines_now(text, &rows),
+            None => rows,
+        };
         let came = {
             let mut lines = vis.lines.iter().map(|l| &l.0).filter(|l| shown(l.row));
-            let first = lines.next().map(|l| l.buffer_line);
-            let last = lines.next_back().map(|l| l.buffer_line).or(first);
-            match (first.filter(|_| numbers), last) {
-                (Some(first), Some(last)) => doc.came_at(first..last + 1),
+            let first = lines.next().map(|l| l.chars.start);
+            let last = lines.next_back().map(|l| l.chars.start).or(first);
+            let line = |c: usize| {
+                let c = through.as_ref().map_or(c, |t| t.base_of(c));
+                text.line_of_char(c.min(text.len_chars()))
+            };
+            let mut came = match (first.filter(|_| numbers), last) {
+                (Some(first), Some(last)) => doc.came_at(line(first)..line(last) + 1),
                 _ => Vec::new(),
+            };
+            for c in &mut came {
+                c.rows = rows_now(c.rows.clone());
             }
+            came
         };
         let is_from_disk = |line: usize| {
             let next = came.partition_point(|c| c.rows.end <= line);
@@ -731,11 +873,15 @@ impl Emit<'_> {
             // the rows that show, and one more on each side: a drag beyond the view goes there next
             let near = [line.row.saturating_sub(1), line.row, line.row + 1];
             if near.into_iter().any(shown) {
+                let end = first_row.filter(|(t, _)| t.starts_in(line.row));
+                let end = end.map(|(_, end)| end);
                 let mut shaped = shape_row(
                     b,
                     (self.fonts, &mut *self.cache, s),
                     (line, from_of(line), cell_px),
-                    (left, r.w),
+                    &gaps_of(line.row),
+                    (left, end.unwrap_or(r.w)),
+                    (small, small || end.is_some()),
                 );
                 // a comment is too weak on the ground of these lines
                 if !self.theme.current_rings() && is_from_disk(line.buffer_line) {
@@ -799,7 +945,14 @@ impl Emit<'_> {
             };
             let closing = skuggsja::coloured(map, buf, closing, hl);
             let fonts = (self.fonts, &mut *self.cache, s);
-            let tail = shape_row(b, fonts, (&closing, 0, cell_px), (0, r.w));
+            let tail = shape_row(
+                b,
+                fonts,
+                (&closing, 0, cell_px),
+                &[],
+                (0, r.w),
+                (small, false),
+            );
             let over =
                 |k: &Back| k.deco == Deco::Selection && k.from <= line.chars.end && k.to >= f.to;
             let mark = FoldMark {
@@ -964,6 +1117,12 @@ impl Emit<'_> {
                     let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
                     drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
                     let fill = self.theme.colour(bk.colour).to_argb();
+                    // the corners of a match are those of a match in a text of the kit
+                    let radius = if bk.deco == Deco::Match {
+                        Lp(MATCH_RADIUS).to_px_f32(s)
+                    } else {
+                        radius
+                    };
                     let q = if bk.deco == Deco::Presented {
                         let line = Lp(1.0).to_px(s).0.max(1);
                         Prim::Quad {
@@ -1003,6 +1162,40 @@ impl Emit<'_> {
                         _ => row_r,
                     });
                     quads.push(q);
+                    // what a search found has a hairline round its tint; high contrast has a line under the letters, as
+                    // in a text of the kit
+                    if bk.deco == Deco::Match {
+                        let line = HAIRLINE.to_px(s).0.max(1);
+                        let id = piece_id(name, row, MATCH, 0);
+                        quads.push(if self.theme.current_rings() {
+                            Prim::Quad {
+                                id,
+                                rect: Rect::new(
+                                    Px(row_r.x),
+                                    Px(row_r.y + row_r.h - inset - 2 * line),
+                                    Px(row_r.w),
+                                    Px(2 * line),
+                                )
+                                .intersect(&clip),
+                                radius: 0.0,
+                                fill: self.theme.colour(Token::Fg).to_argb(),
+                            }
+                        } else {
+                            Prim::Ring {
+                                id,
+                                rect: Rect::new(
+                                    Px(row_r.x - line),
+                                    Px(row_r.y + inset - line),
+                                    Px(row_r.w + 2 * line),
+                                    Px(row_r.h - 2 * inset + 2 * line),
+                                )
+                                .intersect(&clip),
+                                radius: radius + line as f32,
+                                width: u32::try_from(line).unwrap_or(1),
+                                argb: self.theme.colour(Token::Accent).to_argb(),
+                            }
+                        });
+                    }
                     if let Some(rect) = on {
                         quads.push(Prim::Quad {
                             id: piece_id(name, row, GOES_ON, 0),
@@ -1024,7 +1217,11 @@ impl Emit<'_> {
         let others: Vec<WriterId> = writers.iter().copied().filter(|w| *w != me).collect();
         let bar_w = Lp(CARET_WIDE).to_px(s).0.max(1);
         // they blink together; in a file without the focus they stay, so that its place is seen
-        let lit = if vin.focused { vin.blink } else { numbers };
+        let lit = if vin.focused {
+            vin.blink
+        } else {
+            gutter_of == Gutter::File
+        };
         for (w, head) in &carets {
             if *w == me && map.row_of_char(buf, *head).is_none() {
                 // the mark of the fold says that it is there
@@ -1093,7 +1290,7 @@ impl Emit<'_> {
             let end = map.to_display(buf, head);
             let from = end.col.saturating_sub(skuggsja::tabs::cols(text, TAB));
             if shown(end.row) {
-                let m = self.fonts.metrics(b, Role::Code, s);
+                let m = self.fonts.metrics(b, letters, s);
                 let base = y_of(end.row) + (lh + m.ascent.0 - m.descent.0) / 2;
                 for (i, (x0, x1)) in (0..).zip(parts_of(end.row, from, end.col)) {
                     overlay.push(Prim::Quad {
@@ -1118,13 +1315,18 @@ impl Emit<'_> {
                 continue;
             }
             let row_r = Rect::new(Px(r.x), Px(y_of(line.row)), Px(r.w), Px(lh));
-            let number = (numbers && map.row_of_line(line.buffer_line) == line.row)
-                .then(|| (line.buffer_line + 1).to_string());
+            let number = match &through {
+                _ if !numbers || map.row_of_line(line.buffer_line) != line.row => None,
+                Some(t) => t.number(text, line.buffer_line),
+                None => Some(line.buffer_line + gutter_of.first()),
+            };
+            let number = number.map(|n| n.to_string());
             texts.push((line, row_r, number));
         }
         // where the display row ROW is on the bar, for a mark HIGH px high
+        let in_all = map.display_lines().max(1) as f64;
         let on_bar = |row: u64, high: i32| {
-            let middle = ((row as f64 + 0.5) / total as f64 * f64::from(r.h)) as i32;
+            let middle = ((row as f64 + 0.5) / in_all * f64::from(r.h)) as i32;
             (middle - high / 2).clamp(0, (r.h - high).max(0))
         };
         // where the cursors are in the whole text, on the scroll bar: one line for those that would be on one another
@@ -1140,12 +1342,26 @@ impl Emit<'_> {
             marks.sort_unstable();
             marks.dedup();
         }
+        let end_of = |row: u64| x_of(row, columns.row(row).end().0);
+        let bands = through
+            .as_ref()
+            .map(|t| t.bands(&shown, &x_of, &end_of))
+            .unwrap_or_default();
+        let at_rows = preview::Rows {
+            x: r.x,
+            whole,
+            clip: whole.intersect(&clip),
+            high: lh,
+            y_of: &y_of,
+            card,
+        };
         // one mark for each block of lines from the disk
         let mut came_marks: Vec<i32> = Vec::new();
         if bar > 0 && total > fit {
             let high = Lp(CAME_MARK.1).to_px(s).0.max(1);
             for c in doc.came_some(usize::try_from(r.h / high).unwrap_or(0)) {
-                let line = c.rows.start + c.rows.len() / 2;
+                let rows = rows_now(c.rows);
+                let line = rows.start + rows.len() / 2;
                 let row = map.row_of_line(line.min(buf.lines().saturating_sub(1)));
                 came_marks.push(on_bar(row, high));
             }
@@ -1155,11 +1371,12 @@ impl Emit<'_> {
         for q in quads {
             self.push_content(q);
         }
+        self.preview_tint(name, &bands, &at_rows, &mut drawn);
         for (line, row_r, number) in &texts {
             if let Some(number) = number {
                 let w = self
                     .cache
-                    .get(b, self.fonts, Role::Code, number, None, s)
+                    .get(b, self.fonts, letters, number, None, s)
                     .width();
                 let right = whole.x + gutter - Lp(number_gap).to_px(s).0;
                 let at = Rect::new(Px(right - w), Px(row_r.y), Px(w), Px(lh));
@@ -1172,7 +1389,8 @@ impl Emit<'_> {
                 } else {
                     Token::Subtle
                 };
-                self.row_text(b, id, number, at, whole.intersect(&clip), ink)?;
+                let words = (number.as_str(), small);
+                self.row_text(b, id, words, at, whole.intersect(&clip), ink)?;
             }
             let selected = picked.get(&line.row).map_or(&[][..], Vec::as_slice);
             let inside = r.intersect(&clip);
@@ -1202,6 +1420,7 @@ impl Emit<'_> {
                 && line.chars.is_empty()
                 && line.chars.start == buf.len_chars();
         }
+        self.preview_word(b, name, &bands, &at_rows)?;
         if bar > 0 && total > fit {
             let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
             let high = thumb_high(track.h, Lp(THUMB_LEAST).to_px(s).0, fit, total);
@@ -1263,6 +1482,9 @@ impl Emit<'_> {
             tag_of: &tag_of,
         };
         self.tags(b, name, r, tags, float, &mut drawn)?;
+        if let Some(p) = self.text.panes.get_mut(&pane) {
+            p.through = through;
+        }
         // the move to the side that shows the cursor: written when nothing reads the store any more
         if usize::try_from(left).unwrap_or(usize::MAX) != at_left {
             drop(st);
@@ -1436,7 +1658,7 @@ impl Emit<'_> {
             self.row_text(
                 b,
                 row_id(name, row as u64, 1),
-                &text,
+                (&text, false),
                 row_r,
                 r.intersect(&clip),
                 Token::Fg,
@@ -1491,7 +1713,7 @@ pub(super) fn sync_map(
 }
 
 /// R (device px) in logical px at EFF.
-fn self_lp(r: Rect, eff: f32) -> LpRect {
+pub(super) fn self_lp(r: Rect, eff: f32) -> LpRect {
     LpRect::new(
         Lp(r.x as f32 / eff),
         Lp(r.y as f32 / eff),

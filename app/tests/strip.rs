@@ -231,7 +231,10 @@ run!(
             copied.borrow_mut().extend(common::acts());
             !copied.borrow().is_empty()
         });
-        let want = WindowAct::CopyText("my one\ntwo".to_owned());
+        let want = WindowAct::CopyText {
+            text: "my one\ntwo".into(),
+            secret: false,
+        };
         assert_eq!(copied.into_inner(), [(1, want)]);
         assert!(app.palette_mode(1).is_some());
         // Enter compares it with the file

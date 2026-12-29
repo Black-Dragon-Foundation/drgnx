@@ -88,6 +88,12 @@ ui.present("StatusBar", function(ui, s)
         ui.text(function() return s.not_kept end, { style = "small", colour = "fg" })
       end)
     end)
+    -- the user stopped the keeping of texts: a click starts it again
+    ui.when(function() return s.paused ~= "" end, function(ui)
+      seg(ui, { drop = 13, role = "status", press = "history.pause" }, function(ui)
+        ui.text(function() return s.paused end, { style = "small" })
+      end)
+    end)
     -- a paste that has no text yet, and what may wait for it: it is the last word to go
     ui.when(function() return s.pasting ~= "" end, function(ui)
       seg(ui, { drop = 14, role = "status" }, function(ui)

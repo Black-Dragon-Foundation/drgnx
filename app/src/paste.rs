@@ -2,25 +2,36 @@
 //! a thread of its own, and what is typed goes on: the text goes in where the cursors were at the key, when it comes. The
 //! status bar says that a paste waits. What ends the wait is an event: the text, the end of its program or of its offer, Esc,
 //! an undo with nothing typed since, a reload of the file, or the end of the tab. A command that changes the text waits for the
-//! pastes before it ([`crate::held`]).
+//! pastes before it ([`crate::held`]). A kill that is newer than the clipboard goes in in its place
+//! ([`crate::clipboard::copies`]).
 
 use std::any::Any;
-use std::sync::mpsc;
+use std::path::Path;
+use std::sync::{Arc, mpsc};
 
 use mynd::view::ViewModel;
-use mynd::{Obj, PastePlace};
+use mynd::{Obj, PastePlace, Taken};
 use skra::DocId;
-use std::path::Path;
 use tidindi::{DedupTag, Level, Notice};
 
+use crate::clipboard::copies::{Before, hash};
 use crate::frame::{App, Changed};
 use crate::link::Msg;
 
 /// Reads the text that another program gives, on a thread that may wait.
 pub type ReadText = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<String> + Send>;
 
-/// The text of the clipboard ([`crate::turn::Desktop::paste`]).
-pub enum Pasted {
+/// What is on the clipboard ([`crate::turn::Desktop::paste`]).
+pub struct Pasted {
+    pub clip: Clip,
+    /// Its program marked it as a secret: no program may keep it.
+    pub secret: bool,
+    /// This editor put it there.
+    pub ours: bool,
+}
+
+/// The text of the clipboard.
+pub enum Clip {
     Now(String),
     /// Another program was asked for it.
     Later {
@@ -30,12 +41,26 @@ pub enum Pasted {
     },
 }
 
+/// What came for a paste.
+enum Came {
+    /// The text of another program (`secret`: it has the mark), and the kill that it is newer than.
+    Text {
+        text: String,
+        secret: bool,
+        older: Option<Arc<Taken>>,
+    },
+    /// The program still has the text that it had at the last kill: the kill is newer.
+    Kill(Arc<Taken>),
+}
+
+type ReadCame = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<Came> + Send>;
+
 /// A paste whose text has not come.
 struct Waiting {
     number: u64,
     os: u64,
     place: PastePlace,
-    got: mpsc::Receiver<villa::Result<String>>,
+    got: mpsc::Receiver<villa::Result<Came>>,
     _stop: Box<dyn Any>,
 }
 
@@ -46,9 +71,16 @@ pub(crate) struct Pastes {
     last: u64,
 }
 
+impl Pastes {
+    /// The places of the pastes that wait, which a text that comes in moves.
+    pub(crate) fn places(&mut self) -> Vec<&mut PastePlace> {
+        self.waiting.iter_mut().map(|w| &mut w.place).collect()
+    }
+}
+
 impl App {
     /// GOT from the clipboard goes in at the cursors of view VIEW in window OS, as one step, or its place waits for it; a
-    /// clipboard with no text changes nothing.
+    /// clipboard with no text changes nothing. When the last kill is newer than what the clipboard has, the kill goes in.
     pub(crate) fn paste_from(
         &mut self,
         b: &saman::Blocking,
@@ -56,30 +88,105 @@ impl App {
         view: Obj<ViewModel>,
         got: villa::Result<Option<Pasted>>,
     ) -> Changed {
-        let done = got.and_then(|got| match got {
-            None => Ok(Changed::Nothing),
-            Some(Pasted::Now(text)) if text.is_empty() => Ok(Changed::Nothing),
-            Some(Pasted::Now(text)) => {
-                let docs = self.docs.documents();
-                let place = docs.paste_place(view)?;
-                let mut later = self.later.places();
-                docs.paste_at(b, &mut self.engine, &place, &text, &mut later)?;
-                Ok(self.edited(os, view))
-            }
-            // the tab closes in this turn: nobody would see the text come
-            Some(Pasted::Later { .. }) if self.later.closes(view) => Ok(Changed::Nothing),
-            Some(Pasted::Later { read, stop }) => self.wait_for_text(os, view, read, stop),
-        });
+        let done = got.and_then(|got| self.paste_got(b, os, view, got));
         self.held_go_on(view);
         done.unwrap_or_else(|e| self.command_failed("edit.paste", &e))
     }
 
-    /// The text of READ goes in later where the cursors of view VIEW in window OS are now ([`Msg::Pasted`]).
+    fn paste_got(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        got: Option<Pasted>,
+    ) -> villa::Result<Changed> {
+        let kill = self.copies.last_kill();
+        let Some(Pasted { clip, secret, ours }) = got else {
+            return match kill {
+                Some((kill, _)) => self.put_kill(b, os, view, &kill),
+                None => Ok(Changed::Nothing),
+            };
+        };
+        match clip {
+            Clip::Now(text) => {
+                let same = |before: &Before| before.get() == Some(&Some(hash(&text)));
+                if let Some((kill, before)) = &kill
+                    && (ours || same(before))
+                {
+                    return self.put_kill(b, os, view, kill);
+                }
+                if text.is_empty() {
+                    return Ok(Changed::Nothing);
+                }
+                if self.put_text(b, view, (&text, None))? && !ours {
+                    self.came_in(view, &text, secret, kill.as_ref().map(|k| &k.0));
+                }
+                Ok(self.edited(os, view))
+            }
+            // the tab closes in this turn: nobody would see the text come
+            Clip::Later { .. } if self.later.closes(view) => Ok(Changed::Nothing),
+            Clip::Later { read, stop } => {
+                let read = move |b: &saman::Blocking| {
+                    let text = read(b)?;
+                    // the read of what was there at the kill ends in each case: with that text, or with its offer
+                    let before = kill.as_ref().and_then(|(_, before)| *before.wait());
+                    Ok(match kill {
+                        Some((kill, _)) if before == Some(hash(&text)) => Came::Kill(kill),
+                        kill => Came::Text {
+                            text,
+                            secret,
+                            older: kill.map(|k| k.0),
+                        },
+                    })
+                };
+                self.wait_for_text(os, view, Box::new(read), stop)
+            }
+        }
+    }
+
+    /// The text of KILL goes in at the cursors of view VIEW in window OS.
+    pub(crate) fn paste_kill(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        kill: &Taken,
+    ) -> Changed {
+        let done = self.put_kill(b, os, view, kill);
+        self.held_go_on(view);
+        done.unwrap_or_else(|e| self.command_failed("edit.paste", &e))
+    }
+
+    fn put_kill(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        kill: &Taken,
+    ) -> villa::Result<Changed> {
+        self.put_text(b, view, (&kill.text, kill.parts()))?;
+        Ok(self.edited(os, view))
+    }
+
+    /// A text, with its parts when it is of several cursors, goes in at the cursors of view VIEW; whether it did.
+    fn put_text(
+        &mut self,
+        b: &saman::Blocking,
+        view: Obj<ViewModel>,
+        text: (&str, Option<&[String]>),
+    ) -> villa::Result<bool> {
+        let docs = self.docs.documents();
+        let place = docs.paste_place(view)?;
+        let mut later = self.later.places();
+        docs.paste_parts(b, &mut self.engine, &place, text, &mut later)
+    }
+
+    /// What READ gives goes in later where the cursors of view VIEW in window OS are now ([`Msg::Pasted`]).
     fn wait_for_text(
         &mut self,
         os: u64,
         view: Obj<ViewModel>,
-        read: ReadText,
+        read: ReadCame,
         stop: Box<dyn Any>,
     ) -> villa::Result<Changed> {
         let docs = self.docs.documents();
@@ -118,21 +225,35 @@ impl App {
         };
         let w = waiting.remove(i);
         let docs = self.docs.documents();
-        if let Some(text) = w.got.try_recv().ok().filter(|_| docs.paste_open(&w.place)) {
-            let went_in = text.and_then(|text| {
-                if text.is_empty() {
-                    return Ok(false);
+        if let Some(came) = w.got.try_recv().ok().filter(|_| docs.paste_open(&w.place)) {
+            let view = w.place.view();
+            let went_in = came.and_then(|came| {
+                let text = match &came {
+                    Came::Text { text, .. } => (text.as_str(), None),
+                    Came::Kill(kill) => (kill.text.as_str(), kill.parts()),
+                };
+                if text.0.is_empty() {
+                    return Ok(None);
                 }
                 let mut later: Vec<&mut PastePlace> =
                     waiting[i..].iter_mut().map(|w| &mut w.place).collect();
                 later.extend(self.later.places());
-                docs.paste_at(b, &mut self.engine, &w.place, &text, &mut later)
+                let done = docs.paste_parts(b, &mut self.engine, &w.place, text, &mut later)?;
+                Ok(done.then_some(came))
             });
             match went_in {
-                Ok(true) => {
-                    self.edited(w.os, w.place.view());
+                Ok(Some(came)) => {
+                    if let Came::Text {
+                        text,
+                        secret,
+                        older,
+                    } = came
+                    {
+                        self.came_in(view, &text, secret, older.as_ref());
+                    }
+                    self.edited(w.os, view);
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(e) => {
                     self.command_failed("edit.paste", &e);
                 }

@@ -6580,7 +6580,6 @@ dependencies = [
  "kall",
  "kanna",
  "las",
- "libc",
  "mimir",
  "norn",
  "regex",

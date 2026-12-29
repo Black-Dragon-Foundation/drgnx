@@ -29,11 +29,52 @@ const CLUSTER: usize = 128;
 /// them when a paste comes.
 pub(super) const COPY_MAX: usize = 8 << 20;
 
-/// What the user copied from several cursors: the text as the clipboard has it, and the part of each cursor in the order
-/// of the text. A paste of the same text at as many cursors gives one part to each.
-pub(crate) struct Copied {
+/// What a copy, a cut or a kill took. It has no `Debug`: a text of the user must not get into a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Taken {
+    /// The text as the clipboard has it: a new line between two parts.
     pub text: String,
-    pub parts: Vec<String>,
+    /// What each cursor gave, in the order of the text; empty for one cursor.
+    parts: Vec<String>,
+    /// The line (from 0) of its first character.
+    pub line: usize,
+}
+
+impl Taken {
+    /// What the cursors gave (PARTS, in the order of the text); the first one starts in LINE.
+    pub fn of(parts: Vec<String>, line: usize) -> Taken {
+        Taken {
+            text: parts.join("\n"),
+            parts: if parts.len() > 1 { parts } else { Vec::new() },
+            line,
+        }
+    }
+
+    /// The parts of several cursors.
+    pub fn parts(&self) -> Option<&[String]> {
+        (!self.parts.is_empty()).then_some(self.parts.as_slice())
+    }
+
+    /// The bytes of each part; empty for one cursor.
+    pub fn sizes(&self) -> Vec<u64> {
+        self.parts.iter().map(|p| p.len() as u64).collect()
+    }
+
+    fn each(&self) -> Vec<&str> {
+        match self.parts() {
+            Some(parts) => parts.iter().map(String::as_str).collect(),
+            None => vec![self.text.as_str()],
+        }
+    }
+
+    /// This and NEXT as one text: a kill took NEXT at the same places just after this. BEFORE: it stood before this. None
+    /// when they are not of as many cursors.
+    pub fn joined(&self, next: &Taken, before: bool) -> Option<Taken> {
+        let (first, second) = if before { (next, self) } else { (self, next) };
+        let (a, z) = (first.each(), second.each());
+        let parts = a.iter().zip(&z).map(|(a, z)| format!("{a}{z}")).collect();
+        (a.len() == z.len()).then(|| Taken::of(parts, first.line))
+    }
 }
 
 /// Where a cursor goes.
@@ -576,7 +617,7 @@ impl Documents {
     /// The text that the user selected in view V, for the clipboard; none with nothing selected. Several cursors give one
     /// part each, in the order of the text, with a new line between two. The mark ends. A selection of more than
     /// [`COPY_MAX`] bytes is refused, and its text is not made.
-    pub fn copy_selection(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<String>> {
+    pub fn copy_selection(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<Taken>> {
         let read = self.on_text(v, |t| {
             let mut parts: Vec<Range<usize>> = t.sels.iter().map(Sel::range).collect();
             parts.sort_by_key(|r| (r.start, r.end));
@@ -585,34 +626,35 @@ impl Documents {
             if size > COPY_MAX {
                 return Err(size);
             }
-            Ok(if size == 0 {
-                Vec::new()
-            } else {
-                parts.into_iter().map(|r| t.buf.slice(r)).collect()
-            })
+            let line = parts.first().map_or(0, |r| t.buf.line_of_char(r.start));
+            Ok((size > 0).then(|| {
+                let parts = parts.into_iter().map(|r| t.buf.slice(r)).collect();
+                Taken::of(parts, line)
+            }))
         });
         let Some(read) = read else {
             return Ok(None);
         };
-        let parts: Vec<String> = read.map_err(|size| {
+        let taken = read.map_err(|size| {
             villa::Error::refused(format!(
                 "The selection is {} MiB. A copy takes at most {} MiB.",
                 size.div_ceil(1 << 20),
                 COPY_MAX >> 20
             ))
         })?;
-        if parts.is_empty() {
+        let Some(taken) = taken else {
             return Ok(None);
-        }
+        };
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.mark = false;
         }
-        let text = parts.join("\n");
-        self.text.copied = (parts.len() > 1).then(|| Copied {
-            text: text.clone(),
-            parts,
-        });
-        Ok(Some(text))
+        self.on_clipboard(&taken);
+        Ok(Some(taken))
+    }
+
+    /// The clipboard gets TAKEN: a paste of the same text at as many cursors gives one part to each.
+    pub fn on_clipboard(&mut self, taken: &Taken) {
+        self.text.copied = taken.parts().is_some().then(|| taken.clone());
     }
 
     /// The view block that takes the focus at AT in window WINDOW, when it is a view's.

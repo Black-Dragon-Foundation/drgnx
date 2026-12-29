@@ -474,10 +474,15 @@ impl Platform for DarwinPlatform {
     fn kill(
         &self,
         b: &saman::Blocking,
-        _dir: &Path,
+        dir: &Path,
         id: &str,
         _w: &jord::linux::resize::KillWrites,
     ) -> villa::Result<()> {
+        self.end(b, dir, id)
+    }
+
+    /// The signal goes to the process group, which job-exec is in too.
+    fn end(&self, b: &saman::Blocking, _dir: &Path, id: &str) -> villa::Result<()> {
         for d in self.dirs_of(b, id) {
             attempt::kill(b, &d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;

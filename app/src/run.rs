@@ -11,7 +11,7 @@ use crate::args::Args;
 use crate::chooser::Request;
 use crate::chrome::Mode;
 use crate::frame::{App, Changed, WindowAct};
-use crate::paste::Pasted;
+use crate::paste::{Clip, Pasted};
 use crate::raster::{Composed, Raster, Scenes};
 use crate::settings::Files;
 use crate::trace::{Trace, start_step, trace};
@@ -214,6 +214,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     if let Err(e) = app.keep_unsaved(b) {
         annall::log_error(&e);
     }
+    app.end_pieces(b);
     raster.end();
     shell.backend().close();
     if app.saves_pending() > 0 {
@@ -383,22 +384,21 @@ struct ShellDesk<'a> {
 
 impl Desktop for ShellDesk<'_> {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
+        let clipboard = skel::api::NHSHELL_SEL_CLIPBOARD;
+        let ours = self.owns_clipboard();
         let backend = self.shell.backend();
         let done = match act {
             WindowAct::Close => backend.window_destroy(window),
             WindowAct::Minimise => backend.minimize(window),
             WindowAct::Maximise(on) => backend.set_maximized(window, *on),
-            WindowAct::Copy(text) | WindowAct::CopyText(text) => {
-                let bytes = text.as_bytes();
-                backend.selection_own(
-                    skel::api::NHSHELL_SEL_CLIPBOARD,
-                    &[
-                        ("text/plain;charset=utf-8", bytes),
-                        ("text/plain", bytes),
-                        ("UTF8_STRING", bytes),
-                    ],
-                )
+            WindowAct::Copy(text) => {
+                backend.selection_own(clipboard, &skel::pasteboard::text_items(text, false))
             }
+            WindowAct::CopyText { text, secret } => {
+                backend.selection_own(clipboard, &skel::pasteboard::text_items(text, *secret))
+            }
+            WindowAct::Uncopy if ours => backend.selection_disown(clipboard),
+            WindowAct::Uncopy => Ok(()),
         };
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }
@@ -410,6 +410,7 @@ impl Desktop for ShellDesk<'_> {
     fn paste(&mut self) -> villa::Result<Option<Pasted>> {
         const TEXT: &str = "text/plain;charset=utf-8";
         let clipboard = skel::api::NHSHELL_SEL_CLIPBOARD;
+        let ours = self.owns_clipboard();
         let backend = self.shell.backend();
         let read = |e| skel::shell::error(e, "read the clipboard");
         let types = backend.selection_types(clipboard).map_err(read)?;
@@ -419,19 +420,29 @@ impl Desktop for ShellDesk<'_> {
         else {
             return Ok(None);
         };
-        Ok(Some(
-            match backend.selection_ask(clipboard, mime).map_err(read)? {
-                Asked::Now(bytes) => Pasted::Now(clip_text(bytes)?),
-                Asked::Later { read, stop } => Pasted::Later {
-                    read: Box::new(move |b| {
-                        read(b, mynd::PASTE_MAX)
-                            .map_err(no_text)
-                            .and_then(clip_text)
-                    }),
-                    stop,
-                },
+        let clip = match backend.selection_ask(clipboard, mime).map_err(read)? {
+            Asked::Now(bytes) => Clip::Now(clip_text(bytes)?),
+            Asked::Later { read, stop } => Clip::Later {
+                read: Box::new(move |b| {
+                    read(b, mynd::PASTE_MAX)
+                        .map_err(no_text)
+                        .and_then(clip_text)
+                }),
+                stop,
             },
-        ))
+        };
+        Ok(Some(Pasted {
+            clip,
+            secret: skel::pasteboard::is_secret(&types),
+            ours,
+        }))
+    }
+
+    fn owns_clipboard(&mut self) -> bool {
+        let backend = self.shell.backend();
+        backend
+            .selection_owned(skel::api::NHSHELL_SEL_CLIPBOARD)
+            .unwrap_or(false)
     }
 
     fn text(&mut self, id: u32) -> Option<String> {

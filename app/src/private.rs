@@ -3,7 +3,8 @@
 //!
 //! Only the hub knows which file is private, so it is asked (`files/private`) at each save, at each new connection, when a
 //! text is the file's again with no save, when a file closes, and once for the journals of a start. Its word is used once and
-//! never kept: the lists change. With no word nothing is removed, and the file is asked for again at the next of these.
+//! never kept for what the disk may have, because the lists change ([`crate::clipboard::copies`] has the last one, for the
+//! mark of a copy). With no word nothing is removed, and the file is asked for again at the next of these.
 //! Nothing here waits: not a key, and not the save.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,7 +73,7 @@ pub(crate) async fn word_of(link: &Link, path: PathBuf) -> Option<Privacy> {
 }
 
 /// The hub's words for FILES, and how far it has read the journals of the project ROOT when one of them is a normal file.
-async fn answered(link: &Link, files: Vec<PathBuf>, root: Option<PathBuf>) -> Answered {
+pub(crate) async fn answered(link: &Link, files: Vec<PathBuf>, root: Option<PathBuf>) -> Answered {
     let mut said = Vec::with_capacity(files.len());
     for part in files.chunks(PATHS_MAX) {
         let paths: Vec<String> = part.iter().map(path_text::encode).collect();
@@ -165,6 +166,7 @@ impl App {
 
     /// The hub answered: the journal of each file keeps what it may.
     pub(crate) fn private_told(&mut self, told: &Answered) {
+        self.hub_said(told);
         self.private.asked = None;
         let again = std::mem::take(&mut self.private.again);
         for (path, word) in &told.files {

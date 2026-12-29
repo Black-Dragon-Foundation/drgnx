@@ -7,10 +7,11 @@ use std::path::Path;
 use mynd::view::ViewModel;
 use mynd::{Erase, LineOp, Obj, TextEv};
 use serde_json::json;
+use skra::pieces::How;
 use smidja::Origin;
 use tidindi::{DedupTag, Level, Notice};
 
-use crate::frame::{App, Changed, WindowAct};
+use crate::frame::{App, Changed};
 
 impl App {
     /// The view that an edit in window OS is for: the one that has the keys, also before a frame shows it.
@@ -84,10 +85,13 @@ impl App {
             "edit.delete-word-backward" => docs.erase(b, e, view, Erase::WordBack)?,
             "edit.delete-word-forward" => docs.erase(b, e, view, Erase::WordForward)?,
             "edit.delete-to-line-end" => docs.erase(b, e, view, Erase::LineEnd)?,
+            "edit.kill-word-backward" => self.kill_in(b, os, view, Erase::WordBack)?,
+            "edit.kill-word-forward" => self.kill_in(b, os, view, Erase::WordForward)?,
+            "edit.kill-to-line-end" => self.kill_in(b, os, view, Erase::LineEnd)?,
             "edit.newline" => docs.new_line(b, e, view)?,
             "edit.cut" => {
-                if let Some(text) = docs.cut_selection(b, e, view)? {
-                    self.shell_acts.push((os, WindowAct::CopyText(text)));
+                if let Some(taken) = docs.cut_selection(b, e, view)? {
+                    self.copied(os, view, How::Cut, &taken);
                 }
             }
             // the turn asks the desktop for the text ([`App::turn`])
@@ -144,6 +148,9 @@ impl App {
     /// `file.save` in window OS: a refusal and a failure are notices of the save itself. It waits for the pastes before it.
     pub(crate) fn save_command(&mut self, os: u64) -> villa::Result<Changed> {
         let view = self.edited_view(os)?;
+        if self.is_piece(view) {
+            return Ok(Changed::Nothing);
+        }
         match self.hold_command(os, view, "file.save")? {
             Some(done) => Ok(done),
             None => self.save_in(os, view),
@@ -275,6 +282,21 @@ edit_command!(
     "edit.delete-to-line-end",
     "Delete to the end of the line",
     "Delete the selection; with nothing selected, the rest of the line, or at its end the end of the line."
+);
+edit_command!(
+    "edit.kill-word-backward",
+    "Kill the word before the cursor",
+    "Delete as `edit.delete-word-backward` does, and let the next paste put the text in again. The clipboard of the desktop does not change. Kills one after the other are one text."
+);
+edit_command!(
+    "edit.kill-word-forward",
+    "Kill the word after the cursor",
+    "Delete as `edit.delete-word-forward` does, and let the next paste put the text in again. The clipboard of the desktop does not change. Kills one after the other are one text."
+);
+edit_command!(
+    "edit.kill-to-line-end",
+    "Kill to the end of the line",
+    "Delete as `edit.delete-to-line-end` does, and let the next paste put the text in again. The clipboard of the desktop does not change. Kills one after the other are one text."
 );
 edit_command!(
     "edit.tab",

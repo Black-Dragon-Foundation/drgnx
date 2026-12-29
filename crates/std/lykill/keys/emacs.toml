@@ -296,28 +296,29 @@ command = "edit.paste"
 keys = "C-y"
 when = "fileText"
 
+# these kill: `C-y` puts the text in again, and the clipboard of the desktop does not change
 [[bind]]
-command = "edit.delete-word-backward"
+command = "edit.kill-word-backward"
 keys = "M-backspace"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-word-backward"
+command = "edit.kill-word-backward"
 keys = "C-backspace"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-word-forward"
+command = "edit.kill-word-forward"
 keys = "M-d"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-word-forward"
+command = "edit.kill-word-forward"
 keys = "C-delete"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-to-line-end"
+command = "edit.kill-to-line-end"
 keys = "C-k"
 when = "fileText"
 
@@ -440,3 +441,62 @@ when = "fileText"
 command = "cursor.single"
 keys = "escape"
 when = "fileText"
+
+# The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
+[[bind]]
+command = "clipboard.open"
+keys = "C-c v"
+
+[[bind]]
+command = "clipboard.open"
+keys = "C-M-v"
+
+[[bind]]
+command = "clipboard.paste-stay"
+keys = "S-RET"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.copy"
+keys = "M-w"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.show-place"
+keys = "M-."
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.delete"
+keys = "S-delete"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.back"
+keys = "C-g"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.back"
+keys = "escape"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.next"
+keys = "C-n"
+when = "clipboard && !fileText"
+
+[[bind]]
+command = "clipboard.next"
+keys = "M-n"
+when = "clipboard && !fileText"
+
+[[bind]]
+command = "clipboard.previous"
+keys = "C-p"
+when = "clipboard && !fileText"
+
+[[bind]]
+command = "clipboard.previous"
+keys = "M-p"
+when = "clipboard && !fileText"

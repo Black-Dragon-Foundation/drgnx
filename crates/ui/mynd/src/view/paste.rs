@@ -78,14 +78,44 @@ impl PastePlace {
         self.doc
     }
 
+    /// How many cursors it has.
+    pub(super) fn len(&self) -> usize {
+        self.at.len()
+    }
+
+    /// Whether an edit since the place was taken, or since it was last put in the text ([`PastePlace::stand`]), was at one
+    /// of its cursors or in one of its selections. More edits than can be looked at count as one that was.
+    pub(super) fn touched(&self, buf: &Buffer) -> bool {
+        const LOOKS: usize = 1 << 20;
+        let Some(version) = self.at.first().map(|p| p.end.version) else {
+            return false;
+        };
+        let edits = match buf.edits_since(version) {
+            Ok(edits) if edits.len().saturating_mul(self.at.len()) <= LOOKS => edits,
+            _ => return true,
+        };
+        self.at.iter().any(|p| {
+            let (mut start, mut end) = (p.start.at, p.end.at);
+            for m in &edits {
+                if m.at + m.del < start {
+                    start = start + m.ins - m.del;
+                    end = end + m.ins - m.del;
+                } else if m.at <= end {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
     /// The places in BUF as it is now; none when it changed too much since the key.
-    fn now(&self, buf: &Buffer) -> Option<Vec<Sel>> {
+    pub(super) fn now(&self, buf: &Buffer) -> Option<Vec<Sel>> {
         self.at.iter().map(|p| p.now(buf)).collect()
     }
 
     /// The places stand in BUF as it is now. One that is in the text that a paste takes the place of (COVERED) stands after
     /// what comes in there.
-    fn stand(&mut self, buf: &Buffer, covered: impl Fn(Range<usize>) -> bool) {
+    pub(super) fn stand(&mut self, buf: &Buffer, covered: impl Fn(Range<usize>) -> bool) {
         for p in &mut self.at {
             // one that BUF does not know any more stays so: the paste says it
             let Some(s) = p.now(buf) else {
@@ -179,6 +209,22 @@ impl Documents {
         now.is_ok_and(|now| place.at.iter().all(|p| p.end.version == now))
     }
 
+    /// What each of N cursors gets of TEXT: its part, when the text was copied from as many cursors (PARTS, or those of the
+    /// last copy), or its line, when the text has as many lines. None when each gets all of it.
+    pub(super) fn split(
+        &self,
+        text: &str,
+        parts: Option<&[String]>,
+        n: usize,
+    ) -> Option<Vec<String>> {
+        let copied = self.text.copied.as_ref().filter(|c| c.text == text);
+        parts
+            .or(copied.and_then(|c| c.parts()))
+            .filter(|p| p.len() == n)
+            .map(<[String]>::to_vec)
+            .or_else(|| one_line_each(text, n))
+    }
+
     /// TEXT comes in from the clipboard at PLACE, as one undo step. Each cursor of the place gets its part of it when the
     /// text was copied from as many cursors, or when it has as many lines; else each gets all of it. The places of the
     /// pastes and the held keys after it (LATER) stay behind it; one from before it needs nothing, as its text goes before.
@@ -191,15 +237,24 @@ impl Documents {
         text: &str,
         later: &mut [&mut PastePlace],
     ) -> villa::Result<bool> {
+        self.paste_parts(b, e, place, (text, None), later)
+    }
+
+    /// [`Documents::paste_at`] for a text that says what went into it at each cursor (PARTS), when it was copied from
+    /// several.
+    pub fn paste_parts(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        place: &PastePlace,
+        (text, parts): (&str, Option<&[String]>),
+        later: &mut [&mut PastePlace],
+    ) -> villa::Result<bool> {
         if !self.paste_open(place) {
             return Ok(false);
         }
         let n = place.at.len();
-        let copied = self.text.copied.as_ref().filter(|c| c.text == text);
-        let parts = copied
-            .map(|c| c.parts.clone())
-            .filter(|p| p.len() == n)
-            .or_else(|| one_line_each(text, n));
+        let parts = self.split(text, parts, n);
         let all = text.len().saturating_mul(n);
         if parts.is_none() && all > PASTE_MAX {
             return Err(villa::Error::refused(format!(

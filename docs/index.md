@@ -31,7 +31,7 @@ One Cargo workspace:
 
 | Path | What it holds |
 |---|---|
-| `crates/core` | text and models: the row and patch format (`rodd`), the line model (`hlidskjalf`), the editor's text (`vefr`, [develop/text.md](develop/text.md)), the event record and the editor's journal (`skra`, [develop/streams.md](develop/streams.md)) |
+| `crates/core` | text and models: the row and patch format (`rodd`), the line model (`hlidskjalf`), the editor's text (`vefr`, [develop/text.md](develop/text.md)), the event record and the editor's journal (`skra`, [develop/streams.md](develop/streams.md)), and the log of what was copied and cut (`skra::pieces`, [develop/clipboard.md](develop/clipboard.md)) |
 | `crates/ui` | drawing and the native shell: the compositor library (`glitnir`; its per-frame choice of compositor, CPU or GPU: [develop/render-plan.md](develop/render-plan.md)), the transient GPU path (`logi`), the Wayland and macOS shell (`skel`), the view model (`sja`), the reactive engine (`tafl`, [develop/engine.md](develop/engine.md)), the workbench model (`smidja`), documents and views (`skjal`, [develop/documents.md](develop/documents.md)), the UI's documents over models (`mynd`, [develop/ui.md](develop/ui.md)), the accessibility tree (`greidi`), a recording test compositor (`recorder`) |
 | `crates/hub` | the hub (`ratatoskr`) and its services: the sandbox (`gleipnir`), code search (`hrafn`), the model gateway (`bifrost`), the MCP server (`mimir`), the ACP client (`hermod`), the runners (`sleipnir`), storage (`urdr`), and the rest |
 | `crates/ext` | the extension API (WIT) and its hosts (to come) |
@@ -61,6 +61,7 @@ grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the down
 [the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
 [read a file](guide/reading-files.md) (open, scroll, go to a line, what a pane with no text says);
 [type in a file](guide/typing.md) (the keys, undo, save, what is not saved and how it is kept);
+[the Clipboard](guide/clipboard.md) (what you copied, cut and deleted: find it, paste it, delete it, pause it);
 [large files](guide/large-files.md) (what opens at once, what reads again);
 [the text pane](develop/text-pane.md) (what a file's tab shows: who reads the file, who owns what, colours);
 [customising the window](guide/customising.md) (the title row, tabs, status bar and notices as Luau parts you may override; `chrome.reset`, `--default-chrome`; how it works: [develop/workbench.md](develop/workbench.md));

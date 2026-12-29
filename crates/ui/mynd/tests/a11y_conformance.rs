@@ -145,3 +145,42 @@ fn the_focused_row_carries_its_name_and_its_place_in_the_set() {
     })
     .unwrap();
 }
+
+#[test]
+fn an_item_is_called_what_its_row_says() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (l, objs) = many(&mut e, 5);
+        let list = Rc::new(Cell::new(None::<BlockId>));
+        let out = list.clone();
+        docs.register("list", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            let rows = ui.list(l, |ui, f| {
+                ui.label("Today");
+                ui.item_row(
+                    move |r| format!("The file {}", f.name(r)),
+                    |ui| {
+                        ui.label("a row");
+                    },
+                );
+            });
+            out.set(Some(rows.id()));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let list = list.get().expect("the list");
+        assert!(docs.set_focus(1, list), "the list takes no focus");
+        docs.select(list, objs[1].key());
+        let mut t = greidi::Tree::detached(1, true);
+        docs.meaning(&mut e, &mut t);
+        let n = t.focused_node().expect("no node has the focus");
+        assert_eq!(n.label(), Some("The file file-1.rs"));
+        assert_eq!((n.position_in_set(), n.size_of_set()), (Some(2), Some(5)));
+    })
+    .unwrap();
+}

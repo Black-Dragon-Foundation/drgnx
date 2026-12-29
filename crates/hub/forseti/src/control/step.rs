@@ -33,6 +33,10 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
     n.disk_window = None;
     n.slowed.retain(|j| f.running.iter().any(|r| r.job == *j));
     n.unended.retain(|j| f.running.iter().any(|r| r.job == *j));
+    n.refused.retain(|j| {
+        let cools = |r: &super::Running| r.job == *j && r.cool_until_ms > f.now_ms;
+        f.running.iter().any(cools)
+    });
     if matches!(e, Event::ReRead) {
         n.reread_at_ms = None;
     }
@@ -52,6 +56,9 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
             // record's, written by `serve` on the `Cool`), so the room's next stage takes another candidate, and no
             // state names it frozen (`keep_freeze_state`)
             acts.push(freeze::cool(f, j));
+            if !n.refused.contains(j) {
+                n.refused.push(j.clone());
+            }
             cx.evaluate(c, &mut n, &mut acts, window);
         }
         Event::ThawFailed(j) => {

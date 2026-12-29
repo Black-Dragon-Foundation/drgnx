@@ -83,12 +83,13 @@ impl App {
         self.docs.documents().focused_view(os).is_some()
     }
 
-    /// The view of the file that shows in window OS.
+    /// The view of the file that shows in window OS, or of the text of the piece in its Clipboard.
     pub(crate) fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
         let win = *self.wins.get(&os)?;
         let snap = self.workbench.snapshot(&mut self.engine);
         let tab = shown_tab(snap.parts(), win)?;
-        Some((tab, self.view_of_tab(tab)?))
+        let view = self.view_of_tab(tab).or_else(|| self.piece_view(tab))?;
+        Some((tab, view))
     }
 
     /// What the status bar says of the file of tab TAB; nothing for a tab with no view.
@@ -174,6 +175,10 @@ impl App {
     /// none when it takes one.
     pub(crate) fn refuse_edit(&mut self, view: Obj<ViewModel>) -> Option<Changed> {
         let why = self.docs.docs().editable(view).err()?;
+        // the text of a piece in the Clipboard: nobody takes it for a file
+        if self.is_piece(view) {
+            return Some(Changed::Nothing);
+        }
         let tab = self.tab_of_view(view).map_or(0, |t| t.0);
         self.notices.post(Notice {
             source: "view".into(),

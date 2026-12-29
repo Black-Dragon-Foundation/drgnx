@@ -14,15 +14,14 @@ use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, BlockName, Cut, Kind, Size, Tree};
+use crate::block::{BlockId, Cut, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
 use crate::layout::text::{ellipsize, ellipsize_folder, ellipsize_middle};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
-/// The strength of the cap of a key in a button, of its colour's 255 (the look's `.btn .k`).
-const CAP_ALPHA: u8 = 179;
+mod control;
 
 /// One placing walk: it fills the layout's places and gives the items.
 pub(crate) struct Emit<'a> {
@@ -341,12 +340,15 @@ impl Emit<'_> {
             // a selection's surface is stronger than hover, so a selected block has no hover surface
             None => ((self.hover == Some(b)).then_some(Token::Hover), false),
         });
-        let (surface, ring) = if button {
+        let (surface, ring) = if button || n.mods.control.is_some() {
             (None, false)
         } else {
             (surface, ring)
         };
         let off = self.disabled(b);
+        if let Some(what) = n.mods.control {
+            self.control(b, name, what, r, off);
+        }
         let selected = self.selected_under(b);
         let hc = t.current_rings();
         // on a selection, high contrast has one ink (the selection's own), for a dimmed text too
@@ -355,7 +357,7 @@ impl Emit<'_> {
         // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
             _ if off => Token::Disabled,
-            _ if selected && hc => Token::Fg,
+            _ if selected && (hc || n.mods.strong_selected) => Token::Fg,
             Token::Subtle if selected && matches!(n.kind, Kind::Text { .. }) => Token::Muted,
             c => c,
         };
@@ -386,27 +388,32 @@ impl Emit<'_> {
             let width = n.mods.ring_width.map_or(hairline(s), |w| {
                 u32::try_from(Lp(w).to_px(s).0.max(1)).unwrap_or(1)
             });
-            self.push(Prim::Ring {
-                id: name.item(4),
-                rect: r,
-                radius,
-                width,
-                argb: t.colour(if within { Token::Focus } else { ring }).to_argb(),
+            let argb = t.colour(if within { Token::Focus } else { ring }).to_argb();
+            self.push(if n.mods.lifted {
+                control::cap_line(name.item(4), r, radius, width, argb)
+            } else {
+                Prim::Ring {
+                    id: name.item(4),
+                    rect: r,
+                    radius,
+                    width,
+                    argb,
+                }
             });
-            if n.mods.lifted {
-                // the lower hairline, a px above the ring's own
-                let line = hairline(s) as i32;
-                let corner = radius.round() as i32;
-                self.push(Prim::Quad {
-                    id: name.item(11),
+            // the look's soft line outside a field that has the keys; high contrast has the ring alone
+            if within && !hc {
+                let wide = Lp(2.0).to_px(s).0;
+                self.push(Prim::Ring {
+                    id: name.item(10),
                     rect: Rect::new(
-                        Px(r.x + corner),
-                        Px(r.y + r.h - 2 * line),
-                        Px((r.w - 2 * corner).max(0)),
-                        Px(line),
+                        Px(r.x - wide),
+                        Px(r.y - wide),
+                        Px(r.w + 2 * wide),
+                        Px(r.h + 2 * wide),
                     ),
-                    radius: 0.0,
-                    fill: t.colour(ring).to_argb(),
+                    radius: radius + wide as f32,
+                    width: u32::try_from(wide).unwrap_or(1),
+                    argb: t.colour(Token::AccentTint).to_argb(),
                 });
             }
         }
@@ -544,8 +551,10 @@ impl Emit<'_> {
                         Cut::Folder => ellipsize_folder,
                     };
                     let words = cut(b2, self.fonts, role, text, r.w, s);
+                    self.marks(b2, b, role, &words, r);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
                 } else {
+                    self.marks(b2, b, role, text, r);
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
                 }
                 if n.mods.struck {
@@ -580,25 +589,34 @@ impl Emit<'_> {
                 let focused =
                     self.focus == Some(b) || n.mods.shows == Some(crate::kit::State::Focus);
                 let primary = n.mods.primary && !off;
+                // the main button that is off has no surface: a quiet ring and words that can still be read
+                let main_off = n.mods.primary && off;
                 let quiet = n.mods.quiet;
                 let bare = icon.is_some() || n.mods.flat || quiet;
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
+                } else if main_off && hc {
+                    // the subtle words of high contrast are near its full ones, and its disabled ones can be read
+                    (None, Token::Disabled)
+                } else if main_off {
+                    (None, Token::Subtle)
                 } else if hovered {
                     (Some(Token::Hover), Token::Fg)
                 } else if bare {
                     let fg = if icon.is_some() {
                         Token::Subtle
-                    } else if quiet {
-                        Token::Muted
                     } else {
-                        Token::Fg
+                        Token::Muted
                     };
                     (None, fg)
                 } else {
                     (Some(Token::Control), Token::Fg)
                 };
-                let fg = ink(n.mods.colour.unwrap_or(fg));
+                let fg = if main_off {
+                    fg
+                } else {
+                    ink(n.mods.colour.unwrap_or(fg))
+                };
                 let radius = t.metric(Token::RBtn).to_px_f32(s);
                 if let Some(surface) = surface {
                     self.push(Prim::Quad {
@@ -612,6 +630,8 @@ impl Emit<'_> {
                 if (hovered && !quiet) || (!primary && !bare) {
                     let ring = if hovered {
                         Token::BorderStrong
+                    } else if main_off && hc {
+                        Token::BorderSubtle
                     } else {
                         Token::Border
                     };
@@ -659,27 +679,7 @@ impl Emit<'_> {
                         let side = n.mods.glyph.unwrap_or(ICON);
                         self.icon(name.item(1), i.0, side, r, fg);
                     }
-                    None => {
-                        let (role, pad) = crate::kit::button_text(n.mods.small);
-                        self.text(
-                            b2,
-                            name.item(1),
-                            (role, fg),
-                            text,
-                            Placed { r, clip },
-                            Lp(pad).to_px(s).0,
-                        )?;
-                        if let Some(key) = &n.mods.cap {
-                            use crate::kit::size;
-                            let high = if n.mods.small {
-                                size::KEY_SMALL
-                            } else {
-                                size::KEY
-                            };
-                            let room = (Lp(pad).to_px(s).0, Lp(high).to_px(s).0);
-                            self.cap(b2, name, key, fg, Placed { r, clip }, room)?;
-                        }
-                    }
+                    None => self.button_words(b2, n, fg, text, Placed { r, clip })?,
                 }
             }
             Kind::Input { .. } => {
@@ -701,7 +701,13 @@ impl Emit<'_> {
                             .to_argb(),
                     });
                 }
-                let pad = Lp(PAD / 2.0).to_px(s).0;
+                // the box around a plain field has the room
+                let pad = if boxed && n.mods.plain {
+                    0.0
+                } else {
+                    PAD / 2.0
+                };
+                let pad = Lp(pad).to_px(s).0;
                 // the value, and after it the text that the input method still composes
                 let composed = self.preedit;
                 let preedit = composed.get(&b).map(|(text, _)| text);
@@ -737,8 +743,8 @@ impl Emit<'_> {
                 };
                 match n.mods.hint.as_deref() {
                     Some(hint) if shown.is_empty() => {
-                        let muted = (TextRole::Ui, Token::Muted);
-                        self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
+                        let hinted = (TextRole::Ui, Token::Subtle);
+                        self.text(b2, name.item(1), hinted, hint, Placed { r, clip }, pad)?;
                     }
                     _ => self.text(b2, name.item(1), (TextRole::Ui, Token::Fg), &shown, at, pad)?,
                 }
@@ -922,6 +928,62 @@ impl Emit<'_> {
         Ok(())
     }
 
+    /// The marked parts of B's text ([`crate::BlockRef::marks`]) under it, where WORDS, what is drawn of the text, has
+    /// them. High contrast has no tint: there a mark is a line under the letters.
+    fn marks(&mut self, b2: &saman::Blocking, b: BlockId, role: TextRole, words: &str, r: Rect) {
+        let tree = self.tree;
+        let Some(n) = tree.get(b).filter(|n| !n.mods.marks.is_empty()) else {
+            return;
+        };
+        let (t, s) = (self.theme, self.scale);
+        let line = hairline(s) as i32;
+        let run = self.cache.get(b2, self.fonts, role, words, None, s);
+        let m = self.fonts.metrics(b2, role, s);
+        let high = m.ascent.0 + m.descent.0 + 2 * line;
+        let y = r.y + (r.h - high) / 2;
+        // the sub ids 16.. are the lines' of a wrapped text, which has no marks
+        for (i, &(from, to)) in (0u8..100).zip(&n.mods.marks) {
+            let on = |g: &&glitnir::text::PlacedGlyph| (from..to).contains(&(g.cluster as usize));
+            let ends = run.glyphs.iter().filter(on).map(|g| (g.x, g.x + g.adv));
+            let Some((x0, x1)) = ends.reduce(|a, g| (a.0.min(g.0), a.1.max(g.1))) else {
+                continue;
+            };
+            if t.current_rings() {
+                self.push(Prim::Quad {
+                    id: n.key.item(16 + 2 * i),
+                    rect: Rect::new(
+                        Px(r.x + x0),
+                        Px(y + high - 2 * line),
+                        Px(x1 - x0),
+                        Px(2 * line),
+                    ),
+                    radius: 0.0,
+                    fill: t.colour(Token::Fg).to_argb(),
+                });
+                continue;
+            }
+            let radius = Lp(2.0).to_px_f32(s);
+            self.push(Prim::Quad {
+                id: n.key.item(16 + 2 * i),
+                rect: Rect::new(Px(r.x + x0), Px(y), Px(x1 - x0), Px(high)),
+                radius,
+                fill: t.colour(Token::AccentTint).to_argb(),
+            });
+            self.push(Prim::Ring {
+                id: n.key.item(17 + 2 * i),
+                rect: Rect::new(
+                    Px(r.x + x0 - line),
+                    Px(y - line),
+                    Px(x1 - x0 + 2 * line),
+                    Px(high + 2 * line),
+                ),
+                radius: radius + line as f32,
+                width: hairline(s),
+                argb: t.colour(Token::Accent).to_argb(),
+            });
+        }
+    }
+
     /// The item [`Emit::text`] pushes, none for no text.
     fn text_prim(
         &mut self,
@@ -944,62 +1006,6 @@ impl Emit<'_> {
         run.color = self.ink(colour);
         run.clip = r.intersect(&clip);
         Ok(Some(Prim::Text { id, run }))
-    }
-
-    /// The cap of the key KEY at the right end of button NAME, which is at R with ROOM px at its sides, HIGH px high: the
-    /// button's own colour FG at 70 % (the look's `.btn .k`).
-    fn cap(
-        &mut self,
-        b: &saman::Blocking,
-        name: BlockName,
-        key: &str,
-        fg: Token,
-        Placed { r, clip }: Placed,
-        (room, high): (i32, i32),
-    ) -> villa::Result<()> {
-        let s = self.scale;
-        let role = TextRole::Caption;
-        let mut ink = self.theme.colour(fg);
-        ink.a = CAP_ALPHA;
-        let ink = ink.to_argb();
-        let pad = Lp(crate::kit::size::KEY_PAD).to_px(s).0;
-        let wide = self.cache.get(b, self.fonts, role, key, None, s).width() + 2 * pad;
-        let rect = Rect::new(
-            Px(r.x + r.w - room - wide),
-            Px(r.y + (r.h - high) / 2),
-            Px(wide),
-            Px(high),
-        );
-        let radius = self.theme.metric(Token::RChip).to_px_f32(s);
-        self.push(Prim::Ring {
-            id: name.item(16),
-            rect,
-            radius,
-            width: hairline(s),
-            argb: ink,
-        });
-        // the lower hairline, a px above the ring's own
-        let line = hairline(s) as i32;
-        let corner = radius.round() as i32;
-        self.push(Prim::Quad {
-            id: name.item(17),
-            rect: Rect::new(
-                Px(rect.x + corner),
-                Px(rect.y + rect.h - 2 * line),
-                Px((rect.w - 2 * corner).max(0)),
-                Px(line),
-            ),
-            radius: 0.0,
-            fill: ink,
-        });
-        let at = Placed { r: rect, clip };
-        if let Some(Prim::Text { id, mut run }) =
-            self.text_prim(b, name.item(18), (role, fg), key, at, pad)?
-        {
-            run.color = ink;
-            self.push(Prim::Text { id, run });
-        }
-        Ok(())
     }
 
     /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.
@@ -1031,12 +1037,16 @@ impl Emit<'_> {
         if !self.stale {
             return ink;
         }
-        // the colour is premultiplied: each channel takes the part, the alpha too
         let part = self.theme.colour(Token::Stale).to_argb() >> 24;
-        [24u32, 16, 8, 0].into_iter().fold(0, |out, shift| {
-            out | ((((ink >> shift) & 0xff) * part + 127) / 255) << shift
-        })
+        weaker(ink, part)
     }
+}
+
+/// The part PART of 255 of the premultiplied colour ARGB: each channel takes it, the alpha too.
+fn weaker(argb: u32, part: u32) -> u32 {
+    [24u32, 16, 8, 0].into_iter().fold(0, |out, shift| {
+        out | ((((argb >> shift) & 0xff) * part + 127) / 255) << shift
+    })
 }
 
 /// A hairline at S: one logical px, at least one device px.

@@ -6,10 +6,15 @@
 //! ([`crate::delta::Delta::cross`]). A run of typing or of deletes ([`Grow`]) is one undo step for each word: the first
 //! character after a blank starts the next one. [`History::seal`] ends a run.
 
+mod deleted;
+
 use std::collections::BTreeMap;
 
 use skra::{Caret, EventId, Step, StepEdit, StepKind, WriterId};
+use vefr::Buffer;
 
+pub use self::deleted::Deletion;
+use self::deleted::Took;
 use crate::delta::Delta;
 
 /// Whose undo steps: those of the person at this editor (over restarts, where the person has another writer id), or those
@@ -93,6 +98,8 @@ struct Group {
     to: u64,
     /// Whether a text that it took away, and one that it put in, was a secret.
     secret: (bool, bool),
+    /// What it took away as a deletion of the user; none when it is no deletion.
+    took: Option<Took>,
 }
 
 #[derive(Clone, Debug)]
@@ -291,8 +298,9 @@ impl History {
         self.node
     }
 
-    /// The text took `step`. `grow`: a run it may be the start or the next part of.
-    pub(crate) fn record(&mut self, step: &Step, grow: Option<Grow>) {
+    /// The text took `step`. `grow`: a run it may be the start or the next part of. `text`: the text after it, for the
+    /// place of a deletion in its line.
+    pub(crate) fn record(&mut self, step: &Step, grow: Option<Grow>, text: Option<&Buffer>) {
         let whose = Whose::of(step.first.writer, step.user);
         self.others_than(Some(whose), &Delta::of_step(&step.edits));
         let back = Delta::back_of_step(&step.edits);
@@ -300,6 +308,7 @@ impl History {
             step.edits.iter().any(|e| e.secret.0),
             step.edits.iter().any(|e| e.secret.1),
         );
+        let took = Took::of(step, text);
         let was = self.node;
         let mut stack = self.stacks.remove(&whose).unwrap_or_default();
         match step.kind {
@@ -312,6 +321,7 @@ impl History {
                         g.after.clone_from(&step.after);
                         g.to = to;
                         g.secret = (g.secret.0 | secret.0, g.secret.1 | secret.1);
+                        g.took = g.took.zip(took).map(|(run, last)| run.grown(last));
                         stack.undo.push(Item::Own(g));
                     }
                     top => {
@@ -326,6 +336,7 @@ impl History {
                             from: was,
                             to,
                             secret,
+                            took,
                         }));
                     }
                 }
@@ -354,9 +365,9 @@ impl History {
                     }
                     _ => self.fresh(),
                 };
-                let (before, after) = match taken {
-                    Some((g, _)) => (g.after, g.before),
-                    None => (step.before.clone(), step.after.clone()),
+                let (before, after, took) = match taken {
+                    Some((g, _)) => (g.after, g.before, g.took),
+                    None => (step.before.clone(), step.after.clone(), None),
                 };
                 to_side.push(Item::Own(Group {
                     id: of,
@@ -366,6 +377,7 @@ impl History {
                     from: was,
                     to,
                     secret,
+                    took,
                 }));
                 stack.open = None;
             }
@@ -485,9 +497,9 @@ mod tests {
             ..History::default()
         };
         for i in 0..500 {
-            h.record(&typed(1, i, 0, "x".repeat(1_000)), None);
+            h.record(&typed(1, i, 0, "x".repeat(1_000)), None, None);
             // what another writer does between them counts too
-            h.record(&typed(2, i, 0, "y".repeat(100)), None);
+            h.record(&typed(2, i, 0, "y".repeat(100)), None, None);
             let undo = &h.stacks[&Whose::User].undo;
             assert!(undo.bytes <= 100_000, "{} bytes", undo.bytes);
             assert_eq!(undo.bytes, held(&h), "the sum is the items'");
@@ -513,8 +525,8 @@ mod tests {
             most: 1_000,
             ..History::default()
         };
-        h.record(&typed(1, 0, 0, "a".to_owned()), None);
-        h.record(&typed(1, 1, 0, "b".repeat(5_000)), None);
+        h.record(&typed(1, 0, 0, "a".to_owned()), None, None);
+        h.record(&typed(1, 1, 0, "b".repeat(5_000)), None, None);
         assert!(matches!(h.way(Whose::User, false), Way::Do { of, .. } if of.seq == 1));
         assert_eq!(h.stacks[&Whose::User].undo.items.len(), 1);
     }

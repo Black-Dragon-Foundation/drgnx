@@ -3,6 +3,7 @@
 //! test drives the path that the user drives.
 
 use crate::chooser::Request;
+use crate::clipboard::owner::Act;
 use crate::frame::{App, Changed, WindowAct};
 use crate::paste::Pasted;
 
@@ -14,6 +15,8 @@ pub trait Desktop {
     fn choose(&mut self, request: Request);
     /// The text on the clipboard; none when it holds no text. It never waits for another program.
     fn paste(&mut self) -> villa::Result<Option<Pasted>>;
+    /// Whether the clipboard has what this editor put there.
+    fn owns_clipboard(&mut self) -> bool;
     /// The text that the shell names ID (a preedit or a commit of an input method), taken once; none when it has none.
     fn text(&mut self, id: u32) -> Option<String>;
     /// Let an input method compose in window WINDOW (ON), or not.
@@ -29,10 +32,13 @@ impl App {
     /// The turn after the events: [`Changed::Quit`] when the last window closed.
     pub fn turn(&mut self, b: &saman::Blocking, desk: &mut dyn Desktop) -> villa::Result<Changed> {
         self.read_composed(desk);
+        self.note_offer(desk);
         let mut out = Changed::Nothing;
         loop {
             let mut did = vec![
                 self.run_held(b),
+                // a click came before the keys of this turn
+                self.run_clipboard(b),
                 self.run_keys(b)?,
                 self.run_palette(b),
                 self.run_start()?,
@@ -52,9 +58,11 @@ impl App {
                 }
                 match done {
                     Err(e) if matches!(act, WindowAct::Copy(_)) => {
+                        self.pieces.take(Act::ClipboardLost);
                         did.push(self.command_failed("file.copy-path", &e));
                     }
-                    Err(e) if matches!(act, WindowAct::CopyText(_)) => {
+                    Err(e) if matches!(act, WindowAct::CopyText { .. }) => {
+                        self.pieces.take(Act::ClipboardLost);
                         did.push(self.command_failed("edit.copy", &e));
                     }
                     Err(e) => tracing::warn!("the window {window} could not do {act:?}: {e}"),
@@ -64,7 +72,7 @@ impl App {
             // a paste takes the clipboard after what was copied before it, and its place before the keys after it
             let pasted = self.paste.take();
             if let Some((window, view)) = pasted {
-                did.push(self.paste_from(b, window, view, desk.paste()));
+                did.push(self.paste_newest(b, window, view, desk));
             }
             for more in did {
                 if more != Changed::Nothing && out != Changed::Quit {
@@ -77,6 +85,15 @@ impl App {
         }
         while let Some(request) = self.take_chooser() {
             desk.choose(request);
+        }
+        self.read_offers(desk);
+        // the Clipboard shows what all of this left, and where a paste of it goes in
+        self.note_targets();
+        if self.sync_clipboard(b) {
+            let drawn = self.all_dirty();
+            if out == Changed::Nothing {
+                out = drawn;
+            }
         }
         // last: the turn may have moved the focus
         self.sync_text_input(desk);

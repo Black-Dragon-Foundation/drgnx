@@ -35,6 +35,16 @@ impl Buffer {
         Buffer::from_rope(self.rope.clone())
     }
 
+    /// A copy that goes on from this one: it shares the text, it knows the anchors of this buffer, and an edit of it is
+    /// none of this one. For a change that is only shown.
+    pub fn fork(&self) -> Buffer {
+        Buffer {
+            rope: self.rope.clone(),
+            version: self.version,
+            window: self.window.clone(),
+        }
+    }
+
     pub(crate) fn window(&self) -> &Window {
         &self.window
     }

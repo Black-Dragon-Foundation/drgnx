@@ -43,6 +43,39 @@ fn the_display_role_is_the_looks_page_title() {
     assert!(Role::ALL.contains(&Role::Display));
 }
 
+// Proves: the sizes of the Clipboard's picture, each a setting of its own; and the italic of the code in a list follows its
+// setting, as the one of the code in a file does.
+#[test]
+fn the_roles_of_the_clipboard_have_the_sizes_of_its_picture() {
+    let mut f = FontSettings::default();
+    for (role, name, want) in [
+        (Role::Group, "group", (12.0, 600, 16.0)),
+        (Role::Tag, "tag", (10.5, 600, 16.0)),
+        (Role::State, "state", (14.0, 600, 20.0)),
+        (Role::UiMedium, "ui-medium", (13.0, 500, 18.0)),
+    ] {
+        let got = f.get(role);
+        let got = (got.size.0, got.weight, got.line_height.0);
+        assert_eq!((role.name(), got), (name, want));
+        assert!(Role::ALL.contains(&role), "{name} has no setting");
+    }
+    let code = f.get(Role::Code).clone();
+    f.set(
+        Role::ListCode,
+        RoleFont::new("DejaVu Sans Mono", 11.0, 500, 17.0),
+    );
+    let want = RoleFont {
+        italic: true,
+        ..f.get(Role::ListCode).clone()
+    };
+    assert_eq!(f.get(Role::ListCodeItalic), &want);
+    let want = RoleFont {
+        italic: true,
+        ..code
+    };
+    assert_eq!(f.get(Role::CodeItalic), &want);
+}
+
 #[test]
 fn no_notdef_over_the_2000_codepoint_set() {
     saman::entry(|b| {
@@ -178,6 +211,43 @@ fn the_lines_of_a_compare_view_join_no_signs() {
         assert_eq!(ids(Role::Compare, "//"), [one, one]);
         let role = f.settings().get(Role::Compare);
         assert_eq!((role.size.0, role.line_height.0), (12.5, 21.0));
+    })
+    .unwrap();
+}
+
+#[test]
+fn code_draws_the_two_characters_of_an_arrow() {
+    saman::entry(|b| {
+        let mut set = FontSettings::default();
+        // the code font in a role that joins letters: the test sees that the font has the arrow
+        set.set(Role::Ui, set.get(Role::ListCode).clone());
+        let f = Fonts::open(&set).unwrap();
+        let ids = |r: Role, text: &str| -> Vec<u32> {
+            let run = shape(b, &f, r, text, None, &scale(1.0));
+            run.glyphs.iter().map(|g| glyph_of(&g.key)).collect()
+        };
+        let two = [ids(Role::Ui, "-"), ids(Role::Ui, ">")].concat();
+        assert_ne!(ids(Role::Ui, "->"), two, "the font joins no arrow");
+        for r in [Role::Code, Role::ListCode] {
+            assert_eq!(ids(r, "->"), two, "{r:?}");
+        }
+    })
+    .unwrap();
+}
+
+// Proves: times below one another are as wide as each other, in the font of the small text, which has other digits.
+#[test]
+fn the_digits_of_a_column_have_one_width() {
+    saman::entry(|b| {
+        let mut set = FontSettings::default();
+        let f = Fonts::open(&set).unwrap();
+        let wide = |r: Role, text: &str| advance(b, &f, r, text, None, &scale(1.0));
+        assert_ne!(wide(Role::Small, "14:11"), wide(Role::Small, "20:08"));
+        assert_eq!(wide(Role::Digits, "14:11"), wide(Role::Digits, "20:08"));
+        // it follows the setting of the small text
+        let font = RoleFont::new("DejaVu Sans", 9.0, 400, 12.0);
+        set.set(Role::Small, font.clone());
+        assert_eq!(set.get(Role::Digits), &font);
     })
     .unwrap();
 }

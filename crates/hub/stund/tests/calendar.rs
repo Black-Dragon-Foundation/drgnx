@@ -116,6 +116,15 @@ fn a_duration_prints_largest_unit_first_and_skips_zeros() {
 }
 
 proptest! {
+    /// A zone is whole quarters of an hour from UTC, 14 hours at the most (all zones since 1980).
+    #[test]
+    fn the_time_of_this_machine_is_that_of_a_zone(secs in 315_532_800u64..=4_102_444_800) {
+        let l = stund::local(secs);
+        prop_assert!(l.minute < 24 * 60);
+        let off = l.day * 24 * 60 + i64::from(l.minute) - (secs / 60) as i64;
+        prop_assert!(off.abs() <= 14 * 60 && off % 15 == 0, "{off} minutes from UTC");
+    }
+
     #[test]
     fn rfc3339_round_trips(secs in 0u64..=253_402_300_799) {
         prop_assert_eq!(stund::parse_rfc3339(&stund::rfc3339(secs)), Some(secs));

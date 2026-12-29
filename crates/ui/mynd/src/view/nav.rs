@@ -368,7 +368,9 @@ impl Documents {
     /// The row and the column of view V at AT (window logical px), also past the end of the row's text.
     pub(super) fn view_point(&self, v: Obj<ViewModel>, at: (Lp, Lp)) -> Option<DisplayPoint> {
         let p = self.text.panes.get(&v.key())?;
-        let (seen, map) = (p.seen?, p.map.as_ref()?);
+        let seen = p.seen?;
+        // a preview: the rows on the screen are those of its copy
+        let map = p.through.as_ref().map(|t| &t.map).or(p.map.as_ref())?;
         let st = self.text.store.state();
         let view = st.view(p.n).ok()?;
         let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
@@ -382,7 +384,13 @@ impl Documents {
             origin.saturating_add(x),
             origin.saturating_add(width - p.rows.caret()),
         );
-        Some(DisplayPoint { row, col })
+        let point = DisplayPoint { row, col };
+        let Some(t) = &p.through else {
+            return Some(point);
+        };
+        let buf = st.docs.get(view.doc).ok()?.buffer();
+        let char = t.base_of(t.map.to_buffer(&t.buf, point));
+        Some(p.map.as_ref()?.to_display(buf, char))
     }
 
     /// A primary press at AT on view block B: on its scroll bar the thumb comes under the pointer, else the cursor goes

@@ -10,7 +10,7 @@ use tafl::{Engine, Obj, Origin};
 use vefr::{Buffer, Edit};
 
 use super::ViewModel;
-use super::motion::Body;
+use super::motion::{Body, Taken};
 use crate::host::Documents;
 use crate::store::Typed;
 
@@ -84,6 +84,18 @@ pub(super) fn with_endings(buf: &Buffer, text: &str) -> String {
     }
 }
 
+/// The step that takes away each of SELS in D, and at one with nothing selected what WHAT says; none when nothing goes.
+fn erased(d: &Document, sels: &[Sel], what: Erase, how: How) -> Option<Typed> {
+    let body = Body::of(d);
+    at_each(sels, how, |_, s| {
+        let range = if s.is_empty() {
+            body.erased(s.head, what)
+        } else {
+            s.range()
+        };
+        (range, String::new())
+    })
+}
 impl Documents {
     /// One step of the user in view V, as MAKE gives it; then the view shows the cursor.
     pub(super) fn step_view(
@@ -153,22 +165,13 @@ impl Documents {
         what: Erase,
     ) -> villa::Result<()> {
         self.step_view(b, e, v, |d, sels| {
-            let body = Body::of(d);
             let how = match what {
                 _ if sels.iter().any(|s| !s.is_empty()) => How::Make,
                 Erase::Back => How::Grow(Grow::DeleteBack),
                 Erase::Forward => How::Grow(Grow::DeleteForward),
                 _ => How::Make,
             };
-            let typed = at_each(sels, how, |_, s| {
-                let range = if s.is_empty() {
-                    body.erased(s.head, what)
-                } else {
-                    s.range()
-                };
-                (range, String::new())
-            });
-            Some(typed?.made_as(Made::Deleted))
+            Some(erased(d, sels, what, how)?.made_as(Made::Deleted))
         })
     }
 
@@ -189,6 +192,27 @@ impl Documents {
         })
     }
 
+    /// [`Documents::erase`] as an undo step of its own, and the text that went is given: a kill, which no clipboard gets.
+    /// None when nothing went.
+    pub fn kill(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        what: Erase,
+    ) -> villa::Result<Option<Taken>> {
+        let mut taken = None;
+        self.step_view(b, e, v, |d, sels| {
+            let buf = d.buffer();
+            let typed = erased(d, sels, what, How::Make)?;
+            let parts = typed.edits.iter().map(|x| buf.slice(x.at..x.at + x.del));
+            let line = typed.edits.first().map_or(0, |x| buf.line_of_char(x.at));
+            taken = Some(Taken::of(parts.collect(), line));
+            Some(typed.made_as(Made::Cut))
+        })?;
+        Ok(taken)
+    }
+
     /// The selections of view V go, and their text is given for the clipboard; none with nothing selected. A cursor with
     /// nothing selected deletes nothing.
     pub fn cut_selection(
@@ -196,16 +220,16 @@ impl Documents {
         b: &saman::Blocking,
         e: &mut Engine,
         v: Obj<ViewModel>,
-    ) -> villa::Result<Option<String>> {
+    ) -> villa::Result<Option<Taken>> {
         self.editable(v)?;
-        let text = self.copy_selection(v)?;
-        if text.is_some() {
+        let taken = self.copy_selection(v)?;
+        if taken.is_some() {
             self.step_view(b, e, v, |_, sels| {
                 let cut = at_each(sels, How::Make, |_, s| (s.range(), String::new()));
                 Some(cut?.made_as(Made::Cut))
             })?;
         }
-        Ok(text)
+        Ok(taken)
     }
 
     /// Takes back the user's last step in the text of view V, or with REDO brings back the last one that was taken back.

@@ -38,7 +38,7 @@ pub use document::{
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};
-pub use history::Grow;
+pub use history::{Deletion, Grow};
 pub use port::StreamPort;
 pub use projection::{Output, TextProjection};
 pub use scope::{PaneId, STREAM_VERSION_KEY, load_stream_level, scope_of};

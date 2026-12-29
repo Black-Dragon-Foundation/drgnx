@@ -92,6 +92,7 @@ commands of the title-row document.
 are `window-dark`, `window-light` and `window-hc`: the frames and the title text of a window with no project (`drgnx`),
 drawn by the live window's own `draw::window_scene`. The `palette-dark`, `palette-light` and `palette-hc` scenes are the
 same window with the palette open over it and `open` typed in its field.
+A scene whose name ends with a theme can be drawn in the other two by the name alone (`clipboard-nohit-light`).
 
 The `start-ready`, `start-waiting` and `start-no-gpu` scenes are the start page of a hub that answers, with recent
 projects and what indexing runs on. The `explorer-ready`, `explorer-at-work` and `explorer-paused` scenes are a project

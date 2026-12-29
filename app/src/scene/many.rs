@@ -3,7 +3,7 @@
 
 use super::made::{MAIN, NAMES, ROOT, open, open_typed, to_first_group};
 use crate::frame::App;
-use crate::paste::Pasted;
+use crate::paste::{Clip, Pasted};
 use mynd::TooMany;
 use smidja::How;
 use std::path::Path;
@@ -173,9 +173,13 @@ pub(super) fn done(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Res
                 "The read ended: {ended}."
             )))
         };
-        let later = Pasted::Later {
-            read: Box::new(read),
-            stop: Box::new(stop),
+        let later = Pasted {
+            clip: Clip::Later {
+                read: Box::new(read),
+                stop: Box::new(stop),
+            },
+            secret: false,
+            ours: false,
         };
         app.paste_from(b, super::WINDOW, view, Ok(Some(later)));
     }

@@ -334,6 +334,32 @@ fn the_text_of_a_private_file_is_asked_for_once_more_and_is_kept_nowhere() {
     .unwrap();
 }
 
+/// The question before a text goes has its keys also with the Clipboard open beside the file.
+#[test]
+fn the_question_before_a_text_goes_keeps_its_keys_beside_the_clipboard() {
+    const GONE: &str = "You cannot get it back.";
+    saman::entry(|b| {
+        let temp = tempfile::tempdir().unwrap();
+        let rt = pool();
+        let (stub, mut app, file) = in_file(b, &rt, temp.path(), "TOKEN=abc");
+        stub.answer(ASKS, says("denied"));
+        put(b, &mut app, "mine");
+        eitri::fs::write(b, &file, "TOKEN=def").unwrap();
+        says_in_strip(b, &rt, &mut app, "See both");
+        app.run_id(b, 1, "clipboard.open", Value::Null);
+        says_in_strip(b, &rt, &mut app, "Clipboard");
+        app.run_id(b, 1, "file.keep-disk", Value::Null);
+        says_in_strip(b, &rt, &mut app, GONE);
+        keys(&mut app, b, &["enter"]);
+        says_in_strip(b, &rt, &mut app, "See both");
+        assert!(!app.window_text(1).contains(GONE));
+        assert_eq!(app.window_rows(1), ["mineTOKEN=abc"]);
+        assert_eq!(app.pieces().rows().len(), 0, "a private text is no piece");
+        drop((stub, app, rt, file));
+    })
+    .unwrap();
+}
+
 /// With no word of the hub nobody knows whether the file is private: the same is asked, also before its tab closes.
 #[test]
 fn a_file_that_nobody_can_judge_is_asked_for_before_its_tab_closes() {

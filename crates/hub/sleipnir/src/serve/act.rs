@@ -733,13 +733,30 @@ impl<W: Write + 'static> Serve<W> {
     }
 }
 
-/// What is left of attempt L's time box at NOW_MS, seconds, with its frozen time left out.
+/// How long started attempt L runs, its pauses with it, on the clock that its job-exec counts the time box on: a suspend of
+/// the machine and a step of the wall clock are no run time. Never more than job-exec counts ([`Live::runs_from`]).
+fn ran(l: &Live) -> std::time::Duration {
+    match l.meta.started() {
+        Some(_) => l.runs_from.since(stund::Instant::now()),
+        None => std::time::Duration::ZERO,
+    }
+}
+
+/// What is left of attempt L's time box at NOW_MS (the wall clock, which its record's pauses are on), seconds, with its frozen
+/// time left out.
 fn box_left_s(l: &Live, now_ms: u64) -> u64 {
-    let started_ms = l.meta.started().map_or(now_ms, |s| s * 1000);
     jobexec::time_box(l.meta.spec.timeout_s, &l.control, now_ms)
+        .saturating_sub(ran(l))
         .as_secs()
-        .saturating_sub(now_ms.saturating_sub(started_ms) / 1000)
         .max(1)
+}
+
+/// Whether the time box of started attempt L, with its pauses up to NOW_MS (the wall clock), ended so long ago that its
+/// job-exec, which ends the job at the box, must hang. A paused job is never there: its box grows with the pause.
+pub(super) fn past_box(l: &Live, now_ms: u64) -> bool {
+    let limit = jobexec::time_box(l.meta.spec.timeout_s, &l.control, now_ms)
+        + std::time::Duration::from_secs(jord::linux::unit::UNIT_SLACK_S);
+    ran(l) > limit
 }
 
 /// Says a step of an act that failed and that the act does without.

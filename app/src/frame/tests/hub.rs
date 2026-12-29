@@ -111,7 +111,8 @@ fn a_font_that_changes_while_the_editor_starts_is_shown() {
                 .unwrap();
         });
         let inbox = inbox::inbox().unwrap();
-        let mut app = App::with(b, settings, notices, inbox, Recent::none(), None).unwrap();
+        let recent = Recent::none();
+        let mut app = App::with(b, settings, notices, inbox, recent, None, None).unwrap();
         app.poll_settings().unwrap();
         assert_eq!(app.fonts().settings().get(stafr::Role::Code).size.0, 16.0);
     })
