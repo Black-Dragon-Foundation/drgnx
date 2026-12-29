@@ -208,13 +208,15 @@ that drgnx runs): commit or discard first.
   them alone. A check of a part
   judges the disk with those files only, so a name that only another file of the overlay defines is reported.
   - **What it checks.** The parser (tree-sitter) reads each changed file of a language whose grammar is installed: Rust,
-    C, C++, shell, Python, JavaScript, TypeScript, TSX, Go, Java, C# and Emacs Lisp. It lists every parse error of the
-    file, at any line: for a bracket too few or too many, the parser often stops far from your edit. An error that the
-    text had before your change ends with `(there before this change)`. A Rust file that the language's own parser
-    reads has no parse error. That parser calls itself for each level of nesting, so a file that nests over 800 levels
-    of the syntax tree is not given to it: its parse errors are then the grammar's alone, and the answer says
-    `not confirmed by the Rust parser: … (nested too deeply)`. In the other languages, a grammar that does not know a
-    new syntax can report a valid file. In Rust it lists also a call of a name with no definition in sight, on the
+    C, C++, shell, Python, JavaScript, TypeScript, TSX, Go, Java, C# and Emacs Lisp. It lists the parse errors that
+    the grammar reports, at any line: for a bracket too few or too many, the parser often stops far from your edit. An
+    error that the text had before your change ends with `(there before this change)`. Below an error that the text had,
+    the grammar shows no more errors: in Rust, a new bracket with no partner is still named (`` `{` has no partner``),
+    and other new errors there are not listed. A Rust file that the language's own parser reads has no parse error.
+    That parser calls itself for each level of nesting, so it is not given a file that nests over 800 levels of the
+    syntax tree, or whose errors cover that much text while the brackets pair: the grammar's errors stand alone, and
+    the answer says `not confirmed by the Rust parser: … (too deep or too broken to confirm)`. In the other languages,
+    a grammar that does not know a new syntax can report a valid file. In Rust it lists also a call of a name with no definition in sight, on the
     changed lines only (not in a file with a glob import). It does not check types: your compiler does that.
   - **What it does not check.** A file of another type (TOML, Luau, Markdown, JSON), a deleted file, or a language
     whose grammar is not installed is `not checked: … (why)`. The last line is `no problems` only when every file was

@@ -901,11 +901,22 @@ pub struct ParseFault {
 /// The faults of the tree of one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Faults {
-    /// In the order of the tree.
+    /// The faults of the tree, in its order.
     pub list: Vec<ParseFault>,
+    /// The Rust parser reads the whole text: `list` is only what the grammar does not know.
+    pub accepted: bool,
+    /// The first bracket of a Rust text that has no partner, its line (from 1) and itself; none: they all pair.
+    pub unbalanced: Option<(u32, char)>,
     /// Why the Rust parser did not say whether `list` is only what the grammar does not know; none: it said so, or it
     /// had nothing to say.
     pub unconfirmed: Option<&'static str>,
+}
+
+impl Faults {
+    /// The faults that are errors of the text.
+    pub fn errors(&self) -> &[ParseFault] {
+        if self.accepted { &[] } else { &self.list }
+    }
 }
 
 /// The deepest [`nesting`] of a file that `syn` is given. `syn` calls itself once per level. Measured on 2026-12-29 over
@@ -934,6 +945,45 @@ fn nesting(root: Node<'_>) -> usize {
                 return deepest + flat;
             }
             level -= 1;
+        }
+    }
+}
+
+/// The first bracket under ROOT that has no partner. Only the grammar's bracket tokens count, so one in a string or a
+/// comment is none. A loop: a file can nest deeper than a stack holds.
+fn unbalanced(root: Node<'_>) -> Option<(u32, char)> {
+    let mut cursor = root.walk();
+    let mut open: Vec<(u32, char)> = Vec::new();
+    loop {
+        let n = cursor.node();
+        if cursor.goto_first_child() {
+            continue;
+        }
+        if !n.is_missing() {
+            let line = n.start_position().row as u32 + 1;
+            let closes = match n.kind() {
+                "(" => Err('('),
+                "[" => Err('['),
+                "{" => Err('{'),
+                ")" => Ok(('(', ')')),
+                "]" => Ok(('[', ']')),
+                "}" => Ok(('{', '}')),
+                _ => Ok((' ', ' ')),
+            };
+            match closes {
+                Err(opener) => open.push((line, opener)),
+                Ok((' ', _)) => {}
+                Ok((opener, closer)) => match open.pop() {
+                    Some((_, o)) if o == opener => {}
+                    // the opener that another bracket closes has no partner
+                    other => return Some(other.unwrap_or((line, closer))),
+                },
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return open.pop();
+            }
         }
     }
 }
@@ -996,19 +1046,19 @@ pub fn parse_faults(
     let tree = parser.parse(text, None)?;
     let root = tree.root_node();
     let mut unconfirmed = None;
+    let mut accepted = false;
+    let mut bracket = None;
     // The grammar does not know all of Rust (`&raw.field`, `unsafe extern`): a text that the language's own parser reads
-    // has no parse error. A bracket too few or too many never passes that parser.
+    // has no parse error. A bracket too few or too many never passes that parser, so such a text is not given to it.
     if lang == Lang::Rust && root.has_error() {
-        if nesting(root) > SYN_NESTING_MAX {
-            unconfirmed = Some("nested too deeply");
+        bracket = unbalanced(root);
+        if bracket.is_some() {
+            // an error of the text, whatever else the grammar says
+        } else if nesting(root) > SYN_NESTING_MAX {
+            unconfirmed = Some("too deep or too broken to confirm");
         } else {
             match rust_reads(b, text) {
-                Some(true) => {
-                    return Some(Faults {
-                        list: Vec::new(),
-                        unconfirmed: None,
-                    });
-                }
+                Some(true) => accepted = true,
                 Some(false) => {}
                 None => unconfirmed = Some("it did not run"),
             }
@@ -1016,6 +1066,8 @@ pub fn parse_faults(
     }
     Some(Faults {
         list: faults_of(root),
+        accepted,
+        unbalanced: bracket,
         unconfirmed,
     })
 }

@@ -245,7 +245,7 @@ pub(super) fn plan(
             };
         }
         let errors = |text: &str| {
-            parse_faults(b, set, hrafn::files::Lang::Rust, text).map_or(0, |f| f.list.len())
+            parse_faults(b, set, hrafn::files::Lang::Rust, text).map_or(0, |f| f.errors().len())
         };
         if errors(&after) > errors(before) {
             return Err(bad(format!(
