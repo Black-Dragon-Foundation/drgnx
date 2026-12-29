@@ -750,7 +750,7 @@ impl App {
     pub(super) fn words_for_history(&self, v: &View) -> Option<String> {
         let asked = v.asked.as_ref().filter(|q| q.searches())?;
         let none = v.listed.is_empty() && !v.waits() && v.edit.is_none();
-        let there = self.project.is_some() && self.history.is_some();
+        let there = self.project.is_some() && self.has_history();
         (none && there).then(|| asked.words.trim().to_owned())
     }
 

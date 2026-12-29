@@ -79,9 +79,11 @@ and `ui.keycap`.
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
-| `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command |
+| `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |
 | `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
 | `mark_box` | 14; a marked one 16 in the same place | The box of a row that can be marked: an empty ring, or the number of the mark on the accent. A click on it runs a command on the row |
+| `check_box` | 14 | The box of a row that is chosen or not: an empty ring, or a check on the accent |
+| `initial` | 16 | The sign of one of several writers: the first letter of its name in a round spot of its colour |
 | `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface, and the cap of a key in a button leaves the focus ring free |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`

@@ -163,7 +163,7 @@ impl App {
         if docs.text_focused(os) && docs.keys_view(os).is_none() {
             return Ok(self.say(os, "This field has no history."));
         }
-        if self.history.is_none() {
+        if !self.has_history() {
             return Err(villa::Error::unavailable(NONE_KEPT));
         }
         let Some((tab, file, view)) = self.current_file(os) else {
@@ -183,7 +183,7 @@ impl App {
 
     /// `history.open-project`: the page with the changes of all files of the project, in window OS, which looks for WORDS.
     pub(crate) fn open_past_page(&mut self, os: u64, words: &str) -> villa::Result<Changed> {
-        if self.history.is_none() {
+        if !self.has_history() {
             return Err(villa::Error::unavailable(NONE_KEPT));
         }
         if self.project.is_none() {
@@ -664,7 +664,7 @@ impl App {
     /// The history of the file of window OS, or of its project (WHOLE), is deleted after one question in the foot of its
     /// view.
     fn ask_forget(&mut self, os: u64, whole: bool) -> villa::Result<Changed> {
-        if self.history.is_none() {
+        if !self.has_history() {
             return Err(villa::Error::unavailable(NONE_KEPT));
         }
         let here = self.past_at(os);
@@ -796,8 +796,8 @@ impl App {
         view: Obj<ViewModel>,
         tries: u32,
     ) -> villa::Result<Changed> {
-        let history = self.history.clone();
-        let history = history.ok_or_else(|| villa::Error::unavailable(NONE_KEPT))?;
+        let source = self.past_source();
+        let source = source.ok_or_else(|| villa::Error::unavailable(NONE_KEPT))?;
         let path = self.file_of_view(view);
         let path = path.ok_or_else(|| villa::Error::invalid(NO_FILE))?;
         let part = self.selected_in(view).filter(|(from, to)| from != to);
@@ -822,8 +822,7 @@ impl App {
         let job = Job {
             want,
             rope: Some(rope),
-            history,
-            docs: docs.store(),
+            source,
             taken,
             hub: std::sync::Arc::default(),
             before: None,

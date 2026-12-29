@@ -99,6 +99,10 @@ close the file and drgnx. A file with a secret name, on your private list or ign
 With Emacs keys, `C-k`, `C-S-backspace`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and-indents): the text is in the
 list too, and `C-y` puts it in again.
 
+**Paste the last deleted text** (`edit.paste-deleted` in the palette) puts the newest deletion in at the cursor, without the
+list. When a search in the Clipboard finds nothing, **Look in History** looks for the same words in the
+[older changes](history.md#look-at-the-older-changes) of the project.
+
 ## Delete a piece
 
 `Shift+Delete` takes the piece out of the list and out of the files of drgnx. When its text is on the clipboard and drgnx put

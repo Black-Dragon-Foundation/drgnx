@@ -4,6 +4,66 @@ drgnx keeps what you typed, pasted and deleted in your files for 90 days, on thi
 save, a close and a restart ([type in a file](typing.md)). A private file has no history: one on your deny list, one with
 the name of a secret file, and one that git ignores.
 
+## Look at the older changes
+
+`Ctrl+Alt+Z` (Emacs keys: `C-c h`), or **Open History** in the palette, shows the changes of the file in the place of its text.
+The newest one is at the top of the list. The text beside the list shows what is different: a line with `−` is in the text of
+now and goes, a line with `+` comes back. Your file does not change while you look. `Esc` goes back to the text.
+
+The list has your changes and those of agents and other programs, and between them the moments: a save, a commit, tests that
+ran, another branch. What you typed in one place is one row; the right arrow shows its single changes. A change that you
+undid is there too: `undone: you typed 3 lines`.
+
+- **Selection**, **File**, **Project** say whose changes the list has. With lines selected, the History starts with the changes
+  of these lines only.
+- **Open the History of the project** (`history.open-project`) shows the newest changes of all files, also of deleted ones, in a
+  tab. On a deleted file, `Enter` makes it again with its last text. On another change it opens the History of the file.
+- Type to search a text that came in or went. `@14:30`, `@10m`, `@2h` and `@yesterday` go to a time.
+
+Three words under the text say what to do with the selected change:
+
+| | What you see | What `Enter` does |
+|---|---|---|
+| **Go back** | the text as it was before the change | gives this text |
+| **Take out** | the text without this one change, with all later ones | takes only this change out |
+| **Compare** | what is different between then and now | nothing |
+
+With lines of the older text selected, `Enter` takes only these lines. All of it is one step: one undo takes it back.
+
+**Take out** asks at a place that a later change touched too. **Leave this place** keeps the text of now there, **Take the old
+text** gives the one from before. It writes nothing before each place has an answer. drgnx finds the lines of an agent or of
+another program by a comparison of the texts, so look at each place.
+
+When the text changes while you look, at a place that the picture shows, the first `Enter` only shows the new state.
+
+| To | VS Code | Emacs |
+|---|---|---|
+| open the History; again: the next older change | `ctrl+alt+z` | `C-c h`, `C-M-z` |
+| the next older or newer change | `down`, `up`, `ctrl+z`, `ctrl+shift+z` | `C-n`, `C-p`, `C-/` |
+| the next older or newer moment (a save, a commit, tests) | `alt+down`, `alt+up` | `M-n`, `M-p` |
+| the next or the previous place that is different | `f7`, `shift+f7` | `f7`, `S-f7` |
+| show or hide the single changes of a row | `right`, `left` | `right`, `left` |
+| choose Go back, Take out or Compare | `shift+right`, `shift+left` | `S-right`, `S-left` |
+| do it | `enter` | `RET` |
+| search, then close | `escape` | `C-g`, `escape` |
+
+In a narrow tile one row over the text has the change, and `…` shows the rest.
+
+Two more commands work on the text without the list:
+
+- **Go back to the last save** (`history.last-save`) gives the text of the last save.
+- **Undo in the selection** (`edit.undo-in-selection`; Emacs keys: `C-/` with a region) takes your newest change in the selected
+  lines back, and leaves all other text. The key again goes further back.
+
+## Where the history has a hole
+
+The list says when nothing was kept: a pause, a time when the history was off, a change that was too large. The text from before
+such a time is not known. You see only what each older change took out and put in, and you can copy it. A secret that was not
+kept shows as dots.
+
+**Delete the history of this file** (`history.forget-file`) and **of this project** (`history.forget-project`) delete the older
+changes after one question. The files and their unsaved text stay.
+
 ## Delete a text everywhere
 
 You pasted a key into a file and deleted it again. It is still in the history of the file, and perhaps among the pieces of

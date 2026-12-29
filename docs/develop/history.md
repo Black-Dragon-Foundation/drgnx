@@ -137,6 +137,34 @@ the change, and the places of the change move along. Changes that were undone go
 that a later change touched is a question: it is written only with the user's answer. Of what another program wrote, only the
 texts are known, so whole lines are judged there and the user is told so.
 
+## The views
+
+`app/src/history/` has the views. A view stands in the tab of its file, in the place of the text, or it is the page of the
+project (kind `history`).
+
+- `view.rs` has the state of each view (`Pasts`, by tab). What a view asks is one value, `Want`. Each frame compares it with
+  what was asked last, and one job runs at a time. The old picture stays until the new one is here.
+- `job.rs` runs on a thread of its own: it reads the timeline, makes the rows and the picture. A part of the answer before
+  that was made for the same question is taken as it is.
+- `source.rs` says where the job reads: the history that the editor keeps, or a made-up one for a picture.
+- `act.rs` has the commands and the keys. An older text goes in with `Documents::change_text`, which refuses when the text is
+  not the version that the picture was made for.
+- `page.rs` draws. From 720 px on the list stands beside the text; below that a strip stands over it.
+- `words.rs` has what the view says. Nothing in it reads a clock.
+
+When the text of the file changes, the job makes the picture again. When the change is at another place, the result moves along.
+At the same place the view says `The text changed here. Look again.`, and the next `Enter` only accepts that.
+
+The commits, the tests and the names of agents come from the hub (`history/marks`, `agents/list`). With no hub the list has the
+changes only and says so.
+
+**The scenes** (`drgnx scene`, `app/src/scene/history.rs`) make the steps by hand (`App::hold_past`) and give the view real keys.
+The end of a name is the theme. `history-back-` and `-out-` are the approved pictures of Go back and Take out, `-tile-` the narrow
+tile, `-more-` its other rows. `-compare-`, `-selection-`, `-search-`, `-nohit-`, `-empty-` and `-asks-` (the question before a
+delete) say it by their name. `-gap-` is a change from before a pause, `-gone-` a list whose oldest changes are gone, with tests
+that failed. `-project-` is the page of the project and `-deleted-` a deleted file in it. `-again-` is a text that changed
+meanwhile, `-secret-` one with a secret that was not kept, and `-undone-` an undone change that cannot be taken out.
+
 ## Limits
 
 | Setting | Start | What goes first |

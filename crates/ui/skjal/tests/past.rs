@@ -360,6 +360,29 @@ fn a_text_that_was_moved_says_where_it_came_in() {
     assert_eq!(out.same, Some(2));
 }
 
+// Proves: the text of a file that is gone comes from its changes when the first one was made in an empty text, and not when
+// the start is not known or something was not kept.
+#[test]
+fn the_last_text_is_known_only_from_an_empty_start_on() {
+    let mut h = Hand::new("");
+    typed(&mut h, 0, "one\ntwo\n");
+    h.mine("two", "TWO");
+    assert_eq!(h.list().last_text(), None, "the start is not known");
+    let start = Entry::Base {
+        time_ms: 500,
+        hash: skra::content_hash(b""),
+        branch: None,
+    };
+    h.entries.insert(0, start);
+    assert_eq!(h.list().last_text().as_deref(), Some("one\nTWO\n"));
+    let gap = Entry::Gap {
+        time_ms: h.time - 1,
+        why: Why::Paused,
+    };
+    h.entries.insert(2, gap);
+    assert_eq!(h.list().last_text(), None, "a part is not known");
+}
+
 // Proves: the undo in a selection goes from one own change to the one before it, and leaves those of others.
 #[test]
 fn the_newest_own_change_of_a_part_goes_one_after_the_other() {

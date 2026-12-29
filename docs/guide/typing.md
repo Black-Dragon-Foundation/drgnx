@@ -94,6 +94,8 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
 - Undo works after a save, a close and a restart too. The status bar says when an older change is from another day.
 - An undo stops where the history has a hole, and the status bar says why: a change of the file that another program
   made while it was closed, a pause, a change that was too large, a secret text, another branch of git, or the limit.
+- `edit.undo-in-selection` (Emacs keys: `C-/` with a region) takes back your newest change in the selected lines only.
+  The [History](history.md#look-at-the-older-changes) (`ctrl+alt+z`, `C-c h`) shows all older changes, also those of others.
 - When the undo steps of a file take more than 64 MB of memory, the oldest ones go from memory. Your text stays.
 - drgnx keeps the changes of your files for 90 days and at most 256 MB (settings `history.days`, `history.limit-mib`).
   `history.keep` off keeps nothing new. `history.leave-out` names files and folders, by their full path, that keep no

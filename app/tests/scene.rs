@@ -813,6 +813,85 @@ fn the_scenes_of_the_clipboard_show_their_states() {
     .unwrap();
 }
 
+/// Each state of the History has its scene, and the scene shows the state.
+#[test]
+fn the_scenes_of_the_history_show_their_states() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("history-back-dark", "as it was before 14:31"),
+            ("history-back-dark", "11 lines in 2 places"),
+            ("history-back-dark", "213 tests green"),
+            ("history-back-dark", "commit 7310cfb"),
+            ("history-back-light", "Go back to before this change"),
+            ("history-back-hc", "undone: you typed 3 lines"),
+            (
+                "history-out-light",
+                "without Claude\u{2019}s change of 14:05",
+            ),
+            ("history-out-dark", "was changed again at 14:22, by you."),
+            ("history-out-hc", "Leave this place"),
+            ("history-tile-dark", "you deleted 9 lines"),
+            ("history-more-dark", "Take out"),
+            ("history-compare-dark", "from before 14:31 to now"),
+            ("history-selection-dark", "Claude changed 6 lines"),
+            ("history-gap-dark", "Nothing was kept from 14:12 to 14:16."),
+            ("history-gone-dark", "Older changes are gone: 90 days."),
+            ("history-gone-dark", "2 of 213 tests failed"),
+            ("history-search-dark", "you deleted 9 lines"),
+            ("history-nohit-dark", "No change has this text."),
+            ("history-empty-dark", "No change is kept for this file yet."),
+            ("history-project-dark", "retry.rs \u{b7} deleted"),
+            ("history-deleted-dark", "Make retry.rs again"),
+            ("history-asks-dark", "Delete the history of gateway.rs?"),
+            ("history-again-dark", "The text changed here. Look again."),
+            (
+                "history-secret-dark",
+                "This change has a secret text that is not kept.",
+            ),
+            ("history-undone-dark", "This change is undone already."),
+            ("clipboard-nohit-dark", "Look in History"),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            let text = facts["text"].as_str().expect("the text");
+            assert!(text.contains(said), "{name} has no {said}: {text}");
+        }
+    })
+    .unwrap();
+}
+
+/// The History beside the text: each part where the approved picture (`p7`) has it, in a window of 1440 by 900.
+#[test]
+fn the_history_has_its_parts_where_the_picture_has_them() {
+    saman::entry(|b| {
+        let all = boxes(b, "history-back-dark");
+        let of = |words: &str| {
+            let found = all.iter().find(|x| x.text == words);
+            found.unwrap_or_else(|| panic!("no {words}"))
+        };
+        for (words, middle) in [
+            ("File", 94.0),
+            ("14:39", 163.0),
+            ("14:31", 189.0),
+            ("13:40", 371.0),
+            ("Yesterday", 397.0),
+            ("16:45", 425.0),
+            ("Compare", 853.0),
+        ] {
+            let line = of(words);
+            near(words, line.y + line.h / 2.0, middle);
+        }
+        for (words, left) in [
+            ("14:39", 1129.0),
+            ("you deleted 9 lines", 1193.0),
+            ("commit 7310cfb", 1193.0),
+            ("Yesterday", 1129.0),
+        ] {
+            near(words, of(words).x, left);
+        }
+    })
+    .unwrap();
+}
+
 /// The tab strip is 34 px high and its tabs, 30 px high, stand on its lower edge (the look's `.tabs`).
 #[test]
 fn the_tabs_stand_on_the_lower_edge_of_their_strip() {

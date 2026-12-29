@@ -18,10 +18,11 @@ use super::{WINDOW, colour, coloured};
 use crate::clipboard::owner::{Made, NotKept};
 use crate::clipboard::rows::Row;
 use crate::frame::App;
+use crate::history::source::Held;
 use crate::project::Project;
 
 /// The project of these scenes, and another one that a piece is from. They are names only.
-const ROOT: &str = "/projects/drgnx";
+pub(super) const ROOT: &str = "/projects/drgnx";
 const OTHER: &str = "/projects/notes-app";
 
 /// The file beside the Clipboard, from line 100 on: a function was deleted at line 118.
@@ -69,7 +70,7 @@ fn jitter() -> Duration {
 "#;
 
 /// The function that was deleted.
-const RETRY: &str = r#"fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+pub(super) const RETRY: &str = r#"fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let value = headers.get("retry-after")?.to_str().ok()?;
     let seconds: u64 = value.trim().parse().ok()?;
     if seconds == 0 {
@@ -91,10 +92,11 @@ const GREETING: &str =
     "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}";
 
 /// The name of a file that is too long for a button.
-const LONG_NAME: &str = "reconnect-after-the-server-was-busy-and-said-when-to-come-again.rs";
+pub(super) const LONG_NAME: &str =
+    "reconnect-after-the-server-was-busy-and-said-when-to-come-again.rs";
 
 /// The whole file: 99 lines, and [`GATEWAY`].
-fn gateway() -> String {
+pub(super) fn gateway() -> String {
     let mut text = "//! The gateway\n".to_owned();
     for n in 2..99 {
         text.push_str(&format!("// Rule {n} of the gateway.\n"));
@@ -104,10 +106,10 @@ fn gateway() -> String {
 }
 
 /// The time of a day: so many days before now, the hour and the minute.
-type Time = (u64, u64, u64);
+pub(super) type Time = (u64, u64, u64);
 
 /// TIME in milliseconds since 1970, on the clock of this machine.
-fn at((days, hour, minute): Time) -> u64 {
+pub(super) fn at((days, hour, minute): Time) -> u64 {
     let now = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -392,7 +394,7 @@ fn show(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> 
     Ok(())
 }
 
-fn refused(why: smidja::Refusal) -> villa::Error {
+pub(super) fn refused(why: smidja::Refusal) -> villa::Error {
     villa::Error::refused(why.to_string())
 }
 
@@ -415,6 +417,10 @@ pub(super) fn draw(
     app.pieces.hold_made(made(scene));
     app.clip.closed.hold(closed(scene));
     app.clip.desktop = "GNOME".to_owned();
+    if scene == "nohit" {
+        // the older changes can have what no piece has
+        app.hold_past(Held::default());
+    }
     if scene == "on" {
         // for this picture only: no file and no hub has it
         let on = serde_json::json!(true);

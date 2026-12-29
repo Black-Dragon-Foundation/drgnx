@@ -159,6 +159,25 @@ fn controls(ui: &mut Ui) {
         ui.row(|ui| {
             ui.choice("Show", &SHOW, |_| 2).shows(State::Focus);
         });
+        ui.section_title("Choice: small, over the whole width");
+        ui.row(|ui| {
+            ui.small_choice("Show", &SHOW[..3], |_| 1);
+        });
+        ui.row(|ui| {
+            ui.wide_choice("Show", &SHOW[..3], |_| 1);
+        })
+        .width(kvardi::Lp(300.0));
+        ui.section_title("Box that is chosen or not, signs of writers");
+        ui.row(|ui| {
+            for on in [false, true] {
+                ui.check_box(on, "Delete this one", "kit.check", None);
+            }
+            for (name, colour) in [("Claude", T::A2), ("gemini", T::A3), ("an agent", T::A4)] {
+                ui.initial(name, colour);
+            }
+        })
+        .centre()
+        .gap(kvardi::Lp(size::S4));
         ui.section_title("Switch: off, on");
         ui.row(|ui| {
             ui.toggle("Off", "kit.switch", |_| false);

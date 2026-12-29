@@ -4,6 +4,7 @@
 pub(crate) mod act;
 mod job;
 pub(crate) mod page;
+pub(crate) mod source;
 pub(crate) mod view;
 mod words;
 

@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use skjal::history::{Cannot, Change, Did, MarkKind, Picture, Row, TakeOut, Timeline, moved_along};
-use skra::history::{History, MASK};
+use skra::history::MASK;
 use skra::{DocId, EventId, Made, WriterId};
 use vefr::Rope;
 
+use super::source::Source;
 use super::words::{self, Mode, Of, Who};
 use crate::parts::plural;
 use crate::strip::name_of;
@@ -310,8 +311,7 @@ pub(super) struct Job {
     pub want: Want,
     /// The text of now of an open file.
     pub rope: Option<Rope>,
-    pub history: History,
-    pub docs: mynd::DocStore,
+    pub source: Source,
     pub taken: Vec<Taken>,
     pub hub: Arc<HubMarks>,
     pub before: Option<Arc<Done>>,
@@ -584,7 +584,7 @@ impl Job {
                 None
             }
             (Text::Project { root, open }, None) => {
-                self.catch_up(b)?;
+                self.source.catch_up(b)?;
                 let old = before.as_ref().filter(|d| d.want.again == self.want.again);
                 let old = old.map(|d| Arc::clone(&d.files)).unwrap_or_default();
                 files = Arc::new(self.project(b, root, open, &old));
@@ -675,15 +675,9 @@ impl Job {
         (Arc::new(items), cut)
     }
 
-    /// The disk has all that the open texts did.
-    fn catch_up(&self, b: &saman::Blocking) -> villa::Result<()> {
-        self.docs.sync_journals(b)?;
-        self.history.caught_up(b)
-    }
-
     fn read(&self, b: &saman::Blocking, path: &Path) -> villa::Result<Read> {
-        self.catch_up(b)?;
-        let mut line = Timeline::read(b, &self.history, path)?;
+        self.source.catch_up(b)?;
+        let mut line = self.source.timeline(b, path)?;
         for taken in &self.taken {
             let step = line.changes.iter().rev().find(|c| {
                 c.made == Made::TakenOut
@@ -712,12 +706,12 @@ impl Job {
     ) -> Files {
         let mut out = Files::new();
         let mut held = 0;
-        for path in self.history.files(b) {
+        for path in self.source.files(b) {
             if !path.starts_with(root) {
                 continue;
             }
             let version = open.get(&path).copied();
-            let there = version.is_some() || eitri::fs::exists(b, &path).unwrap_or(true);
+            let there = version.is_some() || self.source.is_there(b, &path);
             let known = old.get(&path).filter(|f| f.open == version);
             let known = known.filter(|f| f.is_gone() != there);
             let file = match known {
@@ -748,7 +742,7 @@ impl Job {
         open: Option<(DocId, u64)>,
         there: bool,
     ) -> villa::Result<FileRows> {
-        let line = Timeline::read(b, &self.history, path)?;
+        let line = self.source.timeline(b, path)?;
         let of = Rows::new(&line, path, &self.hub.names, self.now_ms);
         let name = name_of(path);
         let mut rows = Vec::new();
@@ -793,11 +787,11 @@ impl Job {
     fn look_at_file(&self, b: &saman::Blocking, item: &Item) -> villa::Result<Look> {
         let path = &item.key.path;
         let name = name_of(path);
-        let line = Timeline::read(b, &self.history, path)?;
+        let line = self.source.timeline(b, path)?;
         let key = Some(item.key.clone());
         let when = words::when(item.time_ms, self.now_ms);
         if item.key.what == What::Deleted {
-            let text = self.history.last_text(b, path)?;
+            let text = self.source.last_text(b, path)?;
             let text = text.and_then(|t| String::from_utf8(t).ok());
             let Some(text) = text.or_else(|| line.last_text()) else {
                 let look = Look::new(key, self.want.mode, Picture::default());

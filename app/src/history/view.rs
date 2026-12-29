@@ -25,6 +25,7 @@ use super::job::{
     Done, HubKind, HubMark, HubMarks, Item, Job, Look, RowId, Sign, Taken, Text, Want,
 };
 use super::page::{self, Core, HistoryRow, Page};
+use super::source::Held;
 use super::words::{self, Mode};
 use crate::edit::now_ms;
 use crate::explorer::DEADLINE;
@@ -87,6 +88,8 @@ pub(crate) struct Pasts {
     /// An undo in the selection runs, and so many more keys came for it.
     pub(super) undo: Option<u32>,
     pub(super) pending: Option<(TabId, Pending)>,
+    /// The made-up history of a picture.
+    pub(super) held: Option<Arc<Held>>,
 }
 
 pub(super) struct View {
@@ -765,7 +768,7 @@ impl App {
     /// A job looks for WANT, on a thread of its own.
     fn start_past(&mut self, tab: u64, v: &mut View, want: Want, rope: Option<Rope>) {
         v.asked = Some(want.clone());
-        let Some(history) = self.history.clone() else {
+        let Some(source) = self.past_source() else {
             v.error = Some("This editor keeps no history.".to_owned());
             return;
         };
@@ -775,8 +778,7 @@ impl App {
         let job = Job {
             want,
             rope,
-            history,
-            docs: self.docs.docs().store(),
+            source,
             taken: taken.cloned().unwrap_or_default(),
             hub: Arc::clone(&v.hub),
             before: v.done.clone(),
@@ -850,6 +852,12 @@ impl App {
         let Some(path) = v.file.clone() else {
             return;
         };
+        if let Some(held) = &self.past.held {
+            if v.hub_no == 0 {
+                (v.hub, v.hub_no) = (Arc::new(held.marks.clone()), 1);
+            }
+            return;
+        }
         let doc = self.doc_of_tab(TabId(tab));
         let disk = doc.and_then(|doc| self.docs.docs().text_doc(doc, |d| d.disk()).ok());
         let Some(disk) = disk.filter(|disk| v.hub_for.as_ref() != Some(disk)) else {
@@ -897,6 +905,7 @@ impl App {
             ));
         }
         let away = self.link.as_ref().is_none_or(|l| l.connection().is_none());
+        let away = away && self.past.held.is_none();
         if away && v.span != Span::Project {
             out.push("Agents, commits and tests are not shown: the hub does not run.".to_owned());
         }

@@ -9,6 +9,7 @@
 mod clipboard;
 mod disk;
 mod forget;
+mod history;
 mod kit;
 mod made;
 mod many;
@@ -48,10 +49,11 @@ use std::sync::mpsc;
 /// `file-beside` the notice of a text that a save set aside. `file-lose` is a strip that asks once more before a private
 /// file's text goes (`file-lose-secret`: a text with a secret inside). `file-unkept-narrow` and `file-notsaved-narrow`
 /// are the same states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md
-/// names its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
+/// names its states). A `history` scene is the History of a file, or the page of its project (docs/develop/history.md names
+/// its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 297] = [
+pub const SCENES: [(&str, &str); 318] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -346,6 +348,27 @@ pub const SCENES: [(&str, &str); 297] = [
     ("forget-failed-dark", "dark"),
     ("forget-done-dark", "dark"),
     ("forget-set-dark", "dark"),
+    ("history-back-dark", "dark"),
+    ("history-back-light", "light"),
+    ("history-back-hc", "high-contrast"),
+    ("history-out-dark", "dark"),
+    ("history-out-light", "light"),
+    ("history-out-hc", "high-contrast"),
+    ("history-tile-dark", "dark"),
+    ("history-more-dark", "dark"),
+    ("history-compare-dark", "dark"),
+    ("history-selection-dark", "dark"),
+    ("history-gap-dark", "dark"),
+    ("history-gone-dark", "dark"),
+    ("history-search-dark", "dark"),
+    ("history-nohit-dark", "dark"),
+    ("history-empty-dark", "dark"),
+    ("history-project-dark", "dark"),
+    ("history-deleted-dark", "dark"),
+    ("history-asks-dark", "dark"),
+    ("history-again-dark", "dark"),
+    ("history-secret-dark", "dark"),
+    ("history-undone-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -565,6 +588,7 @@ pub fn render(
         "goto-line",
         "clipboard",
         "forget",
+        "history",
         "kit",
     ]
     .iter()
@@ -602,6 +626,9 @@ pub fn render(
     }
     if name.starts_with("clipboard") {
         clipboard::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("history") {
+        history::draw(b, &mut app, &theme, name)?;
     }
     if name.starts_with("forget") {
         forget::draw(b, &mut app, &theme, name)?;
