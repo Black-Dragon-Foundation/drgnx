@@ -17,7 +17,7 @@ files that they cover.
 
 | You want | Use |
 |---|---|
-| edit lines that `code` showed | `change op=edit args={changes: [{handle, lines: "A-B", new}]}`; `lines` is a part of the handle's range in the file's line numbers, and `{handle, new}` replaces it all. No read between: every hit ends with its handle |
+| edit lines that `code` showed | `change op=edit args={changes: [{handle, lines: "A-B", new}]}`; `lines` is a part of the handle's range in the file's line numbers, and `{handle, new}` replaces it all. A `read` ends with its handle; `search`, `symbols`, `outline` and `usages` give handles with `handles: true` |
 | new lines at a place | `{handle, after: N, new}` (N a line of the handle's range), `{path, after: 0, new}` at the start, or `{path, create: true, new}` |
 | one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:all` or `crates/**/*.rs:all` |
 | rename a Rust definition and its uses | `change op=rename args={def: "path:line@hash", to}` |

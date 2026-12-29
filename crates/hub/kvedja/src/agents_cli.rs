@@ -911,7 +911,8 @@ fn handle_with(
             if out.is_some() {
                 let files = hook::command_files(cmd, cwd, &cx);
                 cx.unheld = unheld_of(b, c, &cx, &files);
-                if !cx.unheld.is_empty() {
+                cx.dirs = folders_of(b, &files);
+                if !(cx.unheld.is_empty() && cx.dirs.is_empty()) {
                     (v, out) = hook::decide(input, &cx);
                 }
             }
@@ -1169,7 +1170,8 @@ fn handle_with(
             if out.is_some() {
                 let files = hook::grep_files(input, &cx);
                 cx.unheld = unheld_of(b, c, &cx, &files);
-                if !cx.unheld.is_empty() {
+                cx.dirs = folders_of(b, &files);
+                if !(cx.unheld.is_empty() && cx.dirs.is_empty()) {
                     (v, out) = hook::decide_grep(input, &cx);
                 }
             }
@@ -1319,6 +1321,7 @@ fn context(
         served,
         exempt: Exempt::new(&globs)?,
         unheld: Vec::new(),
+        dirs: Vec::new(),
         writes: None,
         edit_free: false,
         mirror: None,
@@ -1331,9 +1334,10 @@ fn context(
 }
 
 /// The files of FILES that Hrafn does not hold, by its open index (`search/why` with `held`: the verdict `ignored`; an
-/// index that is not ready says `unknown`, and `agents/can-answer` then judges the refusal). A folder is
-/// held (the index serves the tree), and a hub that answers with something else holds the file too: the refusal then
-/// stands. A hub that fails the question is no Hrafn to call, so the file counts as not held and the call is allowed.
+/// index that is not ready says `unknown`, and `agents/can-answer` then judges the refusal). A folder is not held when
+/// the list of the files names none below it (git ignores it). A hub that answers with something else holds the file or
+/// folder: the refusal then stands. A hub that fails the question about a file is no Hrafn to call, so the file counts
+/// as not held and the call is allowed.
 fn unheld_of(
     b: &saman::Blocking,
     c: &mut dyn Calls,
@@ -1349,6 +1353,9 @@ fn unheld_of(
             continue;
         };
         if eitri::fs::is_dir(b, f) {
+            if !rel.as_os_str().is_empty() && folder_unheld(c, &root, rel) {
+                out.push(f.clone());
+            }
             continue;
         }
         let params = json!({"root": root, "path": rel, "held": true});
@@ -1360,6 +1367,28 @@ fn unheld_of(
         }
     }
     out
+}
+
+/// Whether the hub lists files of ROOT and none of them is below the folder REL.
+fn folder_unheld(c: &mut dyn Calls, root: &Path, rel: &Path) -> bool {
+    let below = format!("{}/", rel.display());
+    let params = json!({"root": root, "query": below, "n": 200});
+    c.call("search/files", params, HOOK_SLICE).is_ok_and(|v| {
+        v["files"].as_array().is_some_and(|files| {
+            !files
+                .iter()
+                .any(|f| f.as_str().is_some_and(|f| f.starts_with(&below)))
+        })
+    })
+}
+
+/// The folders among FILES.
+fn folders_of(b: &saman::Blocking, files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| eitri::fs::is_dir(b, f))
+        .cloned()
+        .collect()
 }
 
 /// The roots the hub serves (`search/list`).

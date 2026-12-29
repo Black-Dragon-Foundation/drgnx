@@ -27,10 +27,22 @@ The method is `agents/hook-session`, which only the hook calls. It never starts 
 
 A **handle** names a range of a file's text: `H:src/a.rs:3-42@0123456789ab` (a range), or
 `H:src/a.rs#alpha:3-42@0123456789ab` (a definition). The numbers are the first and the last line, and the last part is
-the first 12 hex characters of the SHA-256 of the range's bytes, then `.K.` and 16 hex characters of the range's window.
-Every hit of a `code` answer (`search`, `symbols`, `outline`, `usages`) ends with its handle, and
-`code op=read args={handle}` reads that range.
+the first 12 hex characters of the SHA-256 of the range's bytes, then `.K.` and the hex characters of the range's window
+(16 of them; 8 when K is 3, where the two halves of the window are the same number).
+The answer of `code op=read` ends with the handle of its range, and `code op=read args={handle}` reads it. The rows of
+`search`, `symbols`, `outline` and `usages` end with their handles only with `handles: true`.
 
+**What each part of a handle protects:** the path and the line numbers say the place that was shown; the hash of the
+range says that its lines still hold the text that was seen; `.K.WINDOW` says that it is the same place among equal
+texts, and finds it when lines above it moved it; `~TAG` (a linked worktree) says the checkout, so a handle of one
+worktree changes no other.
+
+**A large read is folded.** A range of more than 12,000 bytes that does not lie inside one definition answers the
+signatures, the first doc line, the small items, and one line for each long body (its lines and size). A document
+(Markdown, Org) answers its headings and the first line of each section. Such an answer has **no handle**, so no change
+can name lines that the agent did not see: read a body by `lines` or `symbol` for one. `full: true` sends every line.
+A range inside one definition is never folded; past 24,000 bytes it is cut, and `more: lines A-B` names the rest.
+Only the lines that were sent are recorded as seen.
 **A handle names the place that was shown, not a text at a line number.** The window is the range with K lines on each
 side of it (fewer at the start and end of the file): at least three, and as many as make it stand in one place of the
 file. A change takes a handle as follows:
@@ -112,9 +124,9 @@ that drgnx runs): commit or discard first.
   `path:line@hash` as a search answer gives it, or `path:all` for a
   whole file. A path with `*` and `:all` (`crates/**/*.rs:all`) names each file of the worktree that the glob matches:
   no file on the deny-list (the answer says how many it left out), at most 500 files, and a file with no match is not an error. A glob with no `/` matches at any
-  depth. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
-  When the line has another text now, `replace` refuses the place: search again. A ranked hit ends in a handle, which
-  does the same for all its lines. Give `old` and
+  depth. An exact line of a `code search` answer to an agent with `handles: true` reads `path:line@hash: text`; the hash
+  is of that line. When the line has another text now, `replace` refuses the place: search again. A ranked hit of such
+  an answer ends in a handle, which does the same for all its lines. Give `old` and
   `new` (literal text; with `word`, only whole words), or a structural `pattern` and its `rewrite` (only for a language
   with a grammar; a match belongs to a place when it begins in its lines).
   - All places are found on the text before the call. So a place that adds lines does not move the next one. Two places
@@ -163,12 +175,14 @@ that drgnx runs): commit or discard first.
   name the file uses). An added import joins the declaration of its module when there is one. `prune: true` removes the
   unused imports of the files that the overlay has changed.
   - A removal of an import that is not there changes nothing at all.
-  - `pub use`, a glob, `as _` and a declaration with an attribute are never pruned.
-  - A trait is used through its methods, with no mention of its name, and the tool reads no types. So an unused import
-    is removed only when it is surely no trait: a module, a function, a macro or a constant by its name, or a type that
-    the workspace declares. The answer lists each other one; put it in `remove` when you know that it is no trait.
-- **`change signature`** changes the parameters of one Rust function and the arguments of every call that the resolver
-  proves. `def` is the place of the function; `edits` is a list, applied in order, of `{"add": {"at", "decl", "value"}}`,
+**A large read is folded.** A range of more than 12,000 bytes that covers several definitions answers the signatures,
+the first doc line, the small items, and one line for each long body and each further run of doc lines (its lines and
+size). A document (Markdown, Org) answers its headings and the first line of each section. Such an answer has **no
+handle**, so no change can name lines that the agent did not see: read a body by `lines` or `symbol` for one.
+`full: true` sends every line. A range inside one definition (with the doc lines above it) or inside one section is
+never folded; past 24,000 bytes it is cut, and `more: lines A-B` names the rest. Each range that a folded answer names
+leads to its text. Only the lines that were sent are recorded as seen.
+
   `{"remove": {"at"}}` and `{"move": {"from", "to"}}`. Positions count from 0 and leave out `self`. Every call gets
   `value` for an added parameter.
   - A use that is not proven refuses the call, and `include` and `skip` answer it, as for `rename`. A use as a function
@@ -280,8 +294,8 @@ its key. So use one writing agent for each worktree: give each agent that edits 
 - Your own `drgnx change` and `tx` compare the tag of a handle with the checkout of `--root`, so you can give them a
   handle from an agent's answer.
 - In a folder where git cannot say which checkout it is (a broken or pruned `.git`, a bare repository named by `.git`,
-  a repository of another owner, no `git` on the PATH), `code` answers with no handles and ends with one line
-  `no handles:` and git's words; `code read` by path works, and by a handle whose proof names the text of its lines.
+  a repository of another owner, no `git` on the PATH), `code` answers with no handles, and a `read` or a call with
+  `handles: true` ends with one line `no handles:` and git's words; `code read` by path works, and by a handle whose proof names the text of its lines.
   `change`, `tx check`, `tx commit` and `tx rebase` refuse with git's words; `tx status` and `tx discard` work, so you
   see and drop an overlay that was made before.
 

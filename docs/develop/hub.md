@@ -223,8 +223,13 @@ reads the two traits and refuses any other call.
 - **The entity embedder stays in the hub**, beside `work.db`. It asks the search for the vectors of a local model by the
   model's name (`Index::embed`); another model is an error, never vectors under the wrong name.
 - **`search/read` is the hub's** (`holl/src/front/index/read.rs`): it judges a read by the seen ledger in `runtime.db` and
-  holds no line back as sent, because a session and its subagents ask under one key. It asks the search only where a
-  symbol is defined.
+  holds no line back as sent, because a session and its subagents ask under one key. With `fold` (the `code` tool sends
+  it unless the call says `full: true`), a range over `hefill::fold::FOLD_BYTES` is folded by `hefill::fold::shape`
+  from the file's definitions, parsed in the hub: signatures and one line for each long body, with no handle. It asks
+  the search only where a symbol is defined.
+- **The text of the `code` tool's answers** is made in `kvedja::mcp` (and `kvedja/src/mcp/short.rs`): handles only
+  with `handles: true`; an outline's fields as counts; footers only when the view lags or the vectors are not current.
+  The user's `drgnx search` prints the long forms (`render`, `render_outline`, and so on).
 
 ## The hub and its jobs
 

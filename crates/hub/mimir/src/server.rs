@@ -27,8 +27,8 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What `initialize` tells an agent about the server: when to use its tools and how.
 pub const INSTRUCTIONS: &str = "drgnx's `code` tool answers questions about this project's code, docs, notes and plans from an index, in one call, with line ranges. \
 Use it before grep, find or reading a whole file. It takes {op, args}. Find a definition: `symbols`. A file's sections (a doc's headings, a TOML file's tables): `outline`. \
-Where something lives, or an exact string or error text: `search` (mode text lists every exact match). Who uses a name: `usages`. Then Read only the line range the answer gives, with offset and limit. \
-When you work in a git worktree, pass its absolute path as `worktree` in args on every call. Shell grep stays right for docs, notes, git-ignored local files, counts and file lists (`grep -c`, `-l`). \
+Where something lives, or an exact string or error text: `search` (mode text lists every exact match; `any: [..]` asks several words, `answer: \"files\"` or `\"count\"` gives names and counts). Who uses a name: `usages`. Then Read only the line range the answer gives, with offset and limit. \
+When you work in a git worktree, pass its absolute path as `worktree` in args on every call. Shell grep stays right for docs, notes and git-ignored local files. \
 If a call says a file is not in the index, `why` tells the rule.";
 
 /// The `_meta` key of an argument error in a tool result (design §4.6 item 7).

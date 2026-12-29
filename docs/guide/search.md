@@ -17,7 +17,9 @@ take `worktree` too: they answer for that worktree's project.
 
 Before an answer, Hrafn reads the git state of the base and of your worktree as it is now (the commit HEAD names and
 the index file's status) and brings the index up to it. No event has to arrive first, and no quiet period applies to a
-query. The answer's view line then says what it was made from and whether it is exact:
+query. An agent's normal answer says nothing about it. When the view lags, answers in place of your worktree, or has a
+text in the editor that no one can read, the answer ends with its view line, which says what it was made from. A match
+in text that you have not saved is marked `[not saved]`. The view line reads like this:
 
 - `worktree standards at 9f863b6: 298 files differ from the base at a96363f (main checkout, with uncommitted files);
   exact`: the rows are of that commit, and nothing lags. The base is the files of the main checkout, not the commit: a
@@ -215,6 +217,26 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 `word: true` matches whole words only. `include_ignored: true` searches dot paths (`.github/`) and gitignored files too;
 a file that is a secret is never in an agent's answer (see "What the index holds" below), and a file on your
 deny-list (`personal-notes-deny.json`) is never in any answer.
+
+**Several words, names only, counts.** A `code op=search` in mode `text` or `regex` takes `any: [..]` (1 to 20 words,
+each with its own matches under `== word`) in place of `query`, and `answer`: `"lines"` (the default), `"files"`
+(`path:N`, N matching lines) or `"count"` (`N lines in M files`). A match in text that is not the disk's keeps its
+`[not saved]` or `[overlay]` mark, and an answer that is not complete says so. Such a call searches every file, tests
+and docs included, unless `scope` says otherwise. These are the forms for what `grep -l`, `-c` and `-n` were used for.
+
+**Short answers.** An agent's answers carry only what it asked for:
+
+- The rows of `search`, `symbols`, `outline` and `usages` end with no handle. `handles: true` adds them, and on the
+  exact lines of `search` the `@hash` that `change replace` takes.
+- `outline` names the path once. Fields, variants and imports are counts in the row of their type (`5 fields`);
+  `members: true` lists them. A doc line is cut at 80 characters. In an outline of more than 150 rows, what is in an
+  impl, a trait or a module is counted only; `within: "NAME"` opens one.
+- A `read` of a large range is folded ([handles and the seen ledger](workbench.md#handles-and-the-seen-ledger)).
+- A footer is there only when something is not normal: the view lags, the vectors are not current, files wait to be
+  indexed.
+
+Your own `drgnx search` prints every row, the whole doc lines and the view line.
+
 
 **A file that you add to the deny-list later** goes from the answers at once, with no restart, also when its project is
 open: the hub looks at your list for each question, so the first question after your save has it. If a disk hangs, the hub
