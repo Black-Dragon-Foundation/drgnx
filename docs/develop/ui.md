@@ -85,7 +85,7 @@ and `ui.keycap`.
 | `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
 | `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |
 | `dot` | 8 | The state of a thing: `Runs` (with a halo), `Done`, `NeedsYou`, `Waits`, `Failed`, `Off` (a ring). The words beside it say the same |
-| `disc` | 18; 22 with two letters | One or two letters on a colour |
+| `disc` | 16; 22 wide with two letters | One or two letters on a colour |
 | `.badge(words)` on an icon button | 14 | A small number on its upper corner; none for an empty one |
 | `.danger()` on a button | | It ends or deletes something for good |
 | `.lead(icon)` on a button | 14 | A picture before its words |
