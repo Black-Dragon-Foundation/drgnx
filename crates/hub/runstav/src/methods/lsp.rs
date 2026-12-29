@@ -47,7 +47,13 @@ pub struct ReferencesParams {
 pub struct ResolveParams {
     pub root: AbsPath,
     pub path: AbsPath,
-    pub item: serde_json::Value,
+    /// The server's item as it came: the hub passes it back and does not read it.
+    #[schemars(schema_with = "an_object")]
+    pub item: serde_json::Map<String, serde_json::Value>,
+}
+
+fn an_object(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "object"})
 }
 
 /// `lsp/format`'s params.

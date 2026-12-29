@@ -60,6 +60,7 @@ pub const COMMANDS: &[&str] = &[
     "machines",
     "runner",
     "packs",
+    "servers",
     "plugins",
     "services",
     "search",

@@ -121,7 +121,7 @@ mod tests {
         };
         assert_eq!(
             layers("pack:python"),
-            ["grammar", "mode", "format", "search", "debug"]
+            ["grammar", "mode", "server", "format", "search", "debug"]
         );
         assert_eq!(layers("pack:terraform"), ["mode", "format"]);
         assert_eq!(

@@ -1039,7 +1039,7 @@ mod tests {
 
     #[test]
     fn the_folder_and_the_project_code_go_into_the_settings_only_as_the_user_allows() {
-        let (_, entry) = server("rust-analyzer").expect("the pack");
+        let entry = server_for("rust").expect("the pack");
         let off = configuration(entry, false, "/own");
         let on = configuration(entry, true, "/own");
         assert_ne!(off, on);

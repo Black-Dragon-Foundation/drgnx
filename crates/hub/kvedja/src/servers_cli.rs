@@ -227,12 +227,12 @@ mod tests {
             p(&["allow", "--yes"]).unwrap().sub,
             Sub::Allow { yes: true }
         );
-        let stop = p(&["stop", "w", "rust-analyzer"]).unwrap();
+        let stop = p(&["stop", "w", "the-server"]).unwrap();
         assert_eq!(
             stop.call(Path::new("/r")),
             Some((
                 "servers/stop",
-                json!({"root": "/r/w", "server": "rust-analyzer"})
+                json!({"root": "/r/w", "server": "the-server"})
             ))
         );
         for bad in [
