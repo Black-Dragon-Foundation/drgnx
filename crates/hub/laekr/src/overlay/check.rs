@@ -5,8 +5,9 @@
 //! names and the command that `workbench.file-rules-command` names; a command with no setting says "not set" in the
 //! verdict. It runs no compiler.
 //!
-//! Every parse error of a changed file is listed, one that was there before the change with that mark: the parser reports
-//! a brace fault far from the edit. An unresolved name and a format difference are listed on the changed lines and one
+//! Every parse error that the grammar reports in a changed file is listed, one that was there before the change with that
+//! mark: the parser reports a brace fault far from the edit. Below an error that was there, the grammar shows no more;
+//! in Rust a new bracket with no partner is still named. An unresolved name and a format difference are listed on the changed lines and one
 //! line on each side only. A file that no parser read is "not checked" with the reason, and still counts in the token.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +42,12 @@ pub enum Problem {
         missing: Option<String>,
         /// The text before the change had it too.
         old: bool,
+    },
+    /// A new bracket of a Rust file that has no partner, where the grammar's errors do not show a new one.
+    Bracket {
+        path: String,
+        line: u32,
+        bracket: char,
     },
     Unresolved {
         path: String,
@@ -110,6 +117,7 @@ impl Problem {
     fn key(&self) -> (&str, u32) {
         match self {
             Problem::Parse { path, line, .. }
+            | Problem::Bracket { path, line, .. }
             | Problem::Unresolved { path, line, .. }
             | Problem::Format { path, line }
             | Problem::Rule { path, line, .. } => (path, *line),
@@ -135,6 +143,9 @@ impl Problem {
                 };
                 format!("{path}:{line}: parse error{missing}{old}")
             }
+            Problem::Bracket { bracket, .. } => {
+                format!("{path}:{line}: parse error: `{bracket}` has no partner")
+            }
             Problem::Unresolved { name, .. } => format!("{path}:{line}: unresolved `{name}`"),
             Problem::Format { .. } => format!("{path}:{line}: not formatted"),
             Problem::Rule { rule, .. } => format!("{path}:{line}: rule {rule}"),
@@ -143,46 +154,80 @@ impl Problem {
 }
 
 /// One line in NOTES for each reason of FILES (a path and why): WHAT, the files of that reason (their count when the
-/// names are long) and the reason.
-fn by_reason(notes: &mut String, what: &str, files: &[(String, String)]) {
+/// names are long, or COUNTED says so) and the reason.
+fn by_reason(notes: &mut String, what: &str, files: &[(String, String)], counted: bool) {
     let mut reasons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (path, why) in files {
         reasons.entry(why).or_default().push(path);
     }
     for (why, paths) in reasons {
         let mut names = paths.join(", ");
-        if names.len() > UNCHECKED_NAMES_MAX {
+        if counted || names.len() > UNCHECKED_NAMES_MAX {
             names = format!("{} files", paths.len());
         }
         notes.push_str(&format!("{what}: {names} ({why})\n"));
     }
 }
+
+/// How long a verdict writes everything that is not a problem: a problem is never cut to keep a longer form.
+#[derive(Clone, Copy)]
+enum Form {
+    /// The files by name.
+    Named,
+    /// The files by count.
+    Counted,
+    /// Only what the reader must not miss: that not every file was checked, and that a commit writes nothing.
+    Brief,
+}
+
 impl Verdict {
+    /// The lines before the problems, in FORM.
+    fn head(&self, form: Form) -> String {
+        let counted = !matches!(form, Form::Named);
+        let mut names = self.files.join(", ");
+        if counted || names.len() > NAMES_MAX {
+            names = format!("{} files (`tx status` names them)", self.files.len());
+        }
+        let mut out = format!("token: {}\nfiles: {names}\n", self.token);
+        if let Form::Brief = form {
+            if !self.not_checked.is_empty() || !self.unconfirmed.is_empty() {
+                out.push_str("not every file was checked\n");
+            }
+        } else {
+            by_reason(&mut out, "not checked", &self.not_checked, counted);
+            for part in &self.not_set {
+                out.push_str(&format!("{part}: not set\n"));
+            }
+            let what = "not confirmed by the Rust parser";
+            by_reason(&mut out, what, &self.unconfirmed, counted);
+        }
+        if !self.unsaved.is_empty() {
+            let mut unsaved = self.unsaved.join(", ");
+            if counted || unsaved.len() > UNCHECKED_NAMES_MAX {
+                unsaved = format!("{} files", self.unsaved.len());
+            }
+            out.push_str(&format!(
+                "unsaved in the editor: {unsaved} (tx commit writes nothing while it is so)\n"
+            ));
+        }
+        out
+    }
+
     /// The verdict as the agent reads it: at most [`VERDICT_MAX`] bytes; more problems end with their count. "no problems"
     /// stands only when a parser or a command read every file and none found a fault.
     pub fn text(&self) -> String {
-        let mut notes = String::new();
-        by_reason(&mut notes, "not checked", &self.not_checked);
-        for part in &self.not_set {
-            notes.push_str(&format!("{part}: not set\n"));
-        }
-        let what = "not confirmed by the Rust parser";
-        by_reason(&mut notes, what, &self.unconfirmed);
-        // the notes come first, so that the last line is the count of the problems left out
-        if !self.unsaved.is_empty() {
-            notes.push_str(&format!(
-                "unsaved in the editor: {} (tx commit writes nothing while it is so)\n",
-                self.unsaved.join(", ")
-            ));
-        }
         if self.files.is_empty() {
             return "nothing to check: the overlay is empty\n".to_owned();
         }
-        let mut names = self.files.join(", ");
-        if names.len() > NAMES_MAX {
-            names = format!("{} files (`tx status` names them)", self.files.len());
-        }
-        let mut out = format!("token: {}\nfiles: {names}\n{notes}", self.token);
+        let lines: Vec<String> = self.problems.iter().map(Problem::line).collect();
+        // the room of the problems, or of the last line when there is none
+        let body = lines.iter().map(|l| l.len() + 1).sum::<usize>().max(60);
+        // the longest form that leaves room for every problem
+        let mut out = [Form::Named, Form::Counted]
+            .into_iter()
+            .map(|form| self.head(form))
+            .find(|head| head.len() + body <= VERDICT_MAX)
+            .unwrap_or_else(|| self.head(Form::Brief));
         if self.problems.is_empty() {
             out.push_str(if !self.ran {
                 "no check ran\n"
@@ -192,19 +237,22 @@ impl Verdict {
                 "no problems found, but not every file was checked\n"
             });
         }
-        // the notes and the last line (the count) keep their room
-        let room = VERDICT_MAX.saturating_sub(notes.len() + 48);
+        // the last line (the count) keeps its room
+        let room = if out.len() + body <= VERDICT_MAX {
+            VERDICT_MAX
+        } else {
+            VERDICT_MAX - 48
+        };
         let mut shown = 0;
-        for p in &self.problems {
-            let line = p.line();
+        for line in &lines {
             if out.len() + line.len() + 1 > room {
                 break;
             }
-            out.push_str(&line);
+            out.push_str(line);
             out.push('\n');
             shown += 1;
         }
-        let left = self.problems.len() - shown;
+        let left = lines.len() - shown;
         if left > 0 {
             out.push_str(&format!("… and {left} more problems\n"));
         }
@@ -281,9 +329,22 @@ fn parse_problems(
 ) -> Option<(Vec<Problem>, Option<&'static str>)> {
     let faults = parse_faults(b, set, lang, after)?;
     let mut old = Vec::new();
+    let mut old_bracket = None;
+    let mut was_valid = false;
     if let Some(before) = c.before.as_deref() {
-        old = parse_faults(b, set, lang, before)?.list;
+        // the grammar's own faults, also those that the Rust parser did not count: a gap of the grammar was there before
+        let was = parse_faults(b, set, lang, before)?;
+        was_valid = was.accepted;
+        old = was.list;
         move_faults(&mut old, before, after);
+        old_bracket = was.unbalanced.map(|(line, bracket)| {
+            let mut at = [ParseFault {
+                line,
+                missing: None,
+            }];
+            move_faults(&mut at, before, after);
+            (at[0].line, bracket)
+        });
     }
     let problem = |(fault, old): (ParseFault, bool)| Problem::Parse {
         path: c.path.clone(),
@@ -291,13 +352,39 @@ fn parse_problems(
         missing: fault.missing,
         old,
     };
-    let problems = paired(faults.list, old).into_iter().map(problem).collect();
+    let mut problems: Vec<Problem> = paired(faults.errors().to_vec(), old)
+        .into_iter()
+        .map(problem)
+        .collect();
+    if problems.iter().all(Problem::old) {
+        if let Some((line, bracket)) = faults.unbalanced
+            && faults.unbalanced != old_bracket
+        {
+            problems.push(Problem::Bracket {
+                path: c.path.clone(),
+                line,
+                bracket,
+            });
+        } else if was_valid && !faults.accepted && faults.unconfirmed.is_none() {
+            // the Rust parser read the text before and refuses this one, so an error here is new, and the grammar
+            // cannot say which: none of them is called old
+            for p in &mut problems {
+                if let Problem::Parse { old, .. } = p {
+                    *old = false;
+                }
+            }
+        }
+    }
     Some((problems, faults.unconfirmed))
 }
 
-/// Why no parser read a file of LANG.
-fn no_parser_for(lang: Lang) -> String {
+/// Why no parser read a file of LANG; PACK: the fetched pack that claims the file, when one does.
+fn no_parser_for(lang: Lang, pack: Option<&str>) -> String {
     match lang {
+        Lang::Text if pack.is_some() => format!(
+            "its grammar is the fetched pack `{}`, which this check does not use",
+            pack.unwrap_or_default()
+        ),
         Lang::Org | Lang::Markdown | Lang::Notebook | Lang::Text => {
             "drgnx has no grammar for this file type".to_owned()
         }
@@ -324,7 +411,8 @@ pub fn check(
         };
         let (lang, _) = hrafn::files::classify(&c.path, after.as_bytes());
         let Some((parse, why)) = parse_problems(b, set, lang, c, after) else {
-            not_checked.push((c.path.clone(), no_parser_for(lang)));
+            let pack = set.claims(&c.path).map(|p| p.pack());
+            not_checked.push((c.path.clone(), no_parser_for(lang, pack)));
             continue;
         };
         ran = true;
