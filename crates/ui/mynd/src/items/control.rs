@@ -12,7 +12,7 @@ use stafr::Role as TextRole;
 
 use super::{Emit, Placed, hairline, weaker};
 use crate::block::{BlockId, BlockName, Node};
-use crate::control::Control;
+use crate::control::{Control, Dot};
 use crate::kit::{State, size};
 use crate::layout::text::ellipsize;
 
@@ -99,7 +99,72 @@ impl Emit<'_> {
                     self.edge(name.item(10), r, round, 2 * line, Token::Focus);
                 }
             }
+            Control::Disc(colour) => {
+                self.surface(name.item(3), r, r.h as f32 / 2.0, colour);
+            }
+            Control::Dot(dot) => {
+                let round = r.h as f32 / 2.0;
+                let fill = match dot {
+                    Dot::Runs => Token::Accent,
+                    Dot::Done => Token::Ok,
+                    Dot::NeedsYou => Token::Attention,
+                    Dot::Waits => Token::Subtle,
+                    Dot::Failed => Token::Error,
+                    Dot::Off => {
+                        let wide = Lp(size::SWITCH_RING).to_px(s).0.max(1);
+                        let wide = u32::try_from(wide).unwrap_or(1);
+                        self.edge(name.item(4), r, round, wide, Token::Subtle);
+                        return;
+                    }
+                };
+                if dot == Dot::Runs {
+                    let halo = Lp(size::HALO).to_px(s).0;
+                    let out = Rect::new(
+                        Px(r.x - halo),
+                        Px(r.y - halo),
+                        Px(r.w + 2 * halo),
+                        Px(r.h + 2 * halo),
+                    );
+                    let wide = u32::try_from(halo).unwrap_or(1);
+                    self.edge(
+                        name.item(10),
+                        out,
+                        round + halo as f32,
+                        wide,
+                        Token::AccentTint,
+                    );
+                }
+                self.surface(name.item(3), r, round, fill);
+            }
         }
+    }
+
+    /// The number WORDS on the upper corner of the icon button named NAME at R.
+    pub(super) fn badge(
+        &mut self,
+        b: &saman::Blocking,
+        name: BlockName,
+        words: &str,
+        at: Placed,
+    ) -> villa::Result<()> {
+        let s = self.scale;
+        let px = |lp: f32| Lp(lp).to_px(s).0;
+        let text = self
+            .cache
+            .get(b, self.fonts, TextRole::Sign, words, None, s)
+            .width();
+        let (high, out) = (px(size::BADGE), px(size::BADGE_OUT));
+        let wide = (text + 2 * px(size::BADGE_PAD)).max(high);
+        let r = Rect::new(
+            Px(at.r.x + at.r.w + out - wide),
+            Px(at.r.y - out),
+            Px(wide),
+            Px(high),
+        );
+        self.surface(name.item(11), r, high as f32 / 2.0, Token::Attention);
+        let place = Placed { r, clip: at.clip };
+        let style = (TextRole::Sign, Token::Editor);
+        self.text(b, name.item(17), style, words, place, (wide - text) / 2)
     }
 
     /// The surface of the part that is on: a small card in its choice.

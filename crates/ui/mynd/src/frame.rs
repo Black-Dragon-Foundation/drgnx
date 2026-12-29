@@ -180,6 +180,10 @@ impl Documents {
                     continue;
                 };
                 let group = self.tree.get(b).and_then(|n| n.mods.group.clone());
+                // a list that is only read has no selected row
+                if self.tree.get(b).is_some_and(|n| n.mods.reader) {
+                    continue;
+                }
                 let has = focus == Some(b) || (group.is_some() && group == focus_group);
                 // a list that has the focus and no selection shows its first row as the selected one: Enter runs that row
                 // ([`Documents::activate`])

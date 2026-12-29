@@ -15,7 +15,7 @@ use tafl::Engine;
 
 use super::text::wrap_lines;
 use super::{Anchor, Heights, Layout, LpRect};
-use crate::block::{Axis, BlockId, Kind, Size, Style, Tree};
+use crate::block::{Axis, BlockId, Flow, Kind, Size, Style, Tree};
 
 /// A row's or a field's padding, and an icon's size (logical px).
 pub(crate) const PAD: f32 = 8.0;
@@ -91,6 +91,8 @@ struct Sizing {
     share: Option<f32>,
     /// The most width that a block of a row has when it has no width of its own.
     at_most: Option<f32>,
+    /// A list that gives way when its column has too little height.
+    shrink: bool,
 }
 
 /// The text role and colour of a text in STYLE (HEADING: a heading's text).
@@ -122,6 +124,9 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::State => (TextRole::State, mot::Token::Fg),
         Style::Medium => (TextRole::UiMedium, mot::Token::Fg),
         Style::Control => (TextRole::Button, mot::Token::Fg),
+        Style::SmallCode => (TextRole::SmallCode, mot::Token::Fg),
+        Style::Time => (TextRole::Time, mot::Token::Subtle),
+        Style::Sign => (TextRole::Sign, mot::Token::Editor),
     }
 }
 
@@ -287,6 +292,7 @@ impl<'a> Pass<'a> {
             cut: n.is_some_and(|n| n.mods.cut),
             share: n.and_then(|n| n.mods.share),
             at_most: n.and_then(|n| n.mods.at_most).map(|l| l.0),
+            shrink: n.is_some_and(|n| n.mods.shrink),
         };
         // a branch (a `when`, a `switch`) with one block takes that block's sizes: a fill inside it fills the parent's room
         if n.is_some_and(|n| matches!(n.kind, Kind::Branch { .. }))
@@ -444,6 +450,7 @@ impl<'a> Pass<'a> {
             | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b2, b, c),
             Kind::Track(Axis::Row) if n.mods.strip => self.strip(b2, b, c),
+            Kind::Track(Axis::Row) if n.mods.flow.is_some() => self.flow(b2, b, c),
             Kind::Track(Axis::Row) => self.row(b2, b, c),
             Kind::Branch { .. }
             | Kind::Show { .. }
@@ -772,6 +779,70 @@ impl<'a> Pass<'a> {
         )
     }
 
+    /// A row that goes on in more lines: each block as wide as its content, and at most as wide as the row; one that does
+    /// not fit beside the ones before it starts a new line. The blocks of a line stand in its middle.
+    fn flow(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
+        let p = pad_of(self.tree, b);
+        let room = inner(outer, p).w;
+        let gap = pad_gap(self.tree, b).map_or(0.0, |g| g.0);
+        let end = self.tree.get(b).and_then(|n| n.mods.flow) == Some(Flow::End);
+        let kids = self.laid(b);
+        let mut lines: Vec<Vec<(BlockId, (f32, f32))>> = vec![Vec::new()];
+        let mut x = 0.0f32;
+        let mut hidden = Vec::new();
+        for k in kids {
+            let mut s = self.lay(b2, k, Cons { w: None, h: None });
+            if s == (0.0, 0.0) {
+                hidden.push((k, None));
+                continue;
+            }
+            if let Some(room) = room.filter(|room| s.0 > *room) {
+                let w = Some(room);
+                s = self.lay(b2, k, Cons { w, h: None });
+            }
+            let line_is_new = lines.last().is_none_or(Vec::is_empty);
+            if !line_is_new && room.is_some_and(|room| x + gap + s.0 > room) {
+                lines.push(Vec::new());
+                x = 0.0;
+            } else if !line_is_new {
+                x += gap;
+            }
+            x += s.0;
+            if let Some(line) = lines.last_mut() {
+                line.push((k, s));
+            }
+        }
+        let mut out = hidden;
+        let (mut y, mut wide) = (0.0f32, 0.0f32);
+        for (i, line) in lines.iter().filter(|l| !l.is_empty()).enumerate() {
+            if i > 0 {
+                y += gap;
+            }
+            let tall = line.iter().map(|(_, s)| s.1).fold(0.0f32, f32::max);
+            let long = line.iter().map(|(_, s)| s.0).sum::<f32>()
+                + gap * line.len().saturating_sub(1) as f32;
+            wide = wide.max(long);
+            let mut x = match room {
+                Some(room) if end => (room - long).max(0.0),
+                _ => 0.0,
+            };
+            for (k, s) in line {
+                let at = (p.left + x, p.top + y + (tall - s.1) / 2.0);
+                out.push((*k, Some(at)));
+                x += s.0 + gap;
+            }
+            y += tall;
+        }
+        // the blocks in their own order: the next pass compares them with it
+        let order = self.laid(b);
+        out.sort_by_key(|(k, _)| order.iter().position(|x| x == k));
+        let size = (
+            outer.w.unwrap_or(wide + p.left + p.right),
+            outer.h.unwrap_or(y + p.top + p.bottom),
+        );
+        Out::of(size, out)
+    }
+
     /// A split: its two sides share its width half and half and take its height (each scrolls inside it).
     fn split(&mut self, b2: &saman::Blocking, b: BlockId, c: Cons) -> Out {
         let kids = self.tree.children(b);
@@ -879,6 +950,18 @@ impl<'a> Pass<'a> {
             .collect();
         let gaps = gap * (empty.iter().filter(|e| !**e).count()).saturating_sub(1) as f32;
         let used: f32 = size.iter().map(|s| s.1).sum::<f32>() + gaps;
+        // a list that may shrink gives up what is over, and is laid out in the height that it has then
+        let mut over = c.h.map_or(0.0, |h| (used - h).max(0.0));
+        for (i, k) in kids.iter().enumerate() {
+            if !sizings[i].shrink || c.h.is_none() || empty[i] {
+                continue;
+            }
+            let h = (size[i].1 - over).max(0.0);
+            over -= size[i].1 - h;
+            let w = width(&sizings[i]);
+            size[i] = self.lay(b2, *k, Cons { w, h: Some(h) });
+        }
+        let used: f32 = size.iter().map(|s| s.1).sum::<f32>() + gaps;
         let free = c.h.map(|h| (h - used).max(0.0));
         let weights: f32 = fill.iter().flatten().sum();
         for (i, k) in kids.iter().enumerate() {
@@ -979,7 +1062,10 @@ impl<'a> Pass<'a> {
         let est = heights.estimate().0;
         let height = c.h.unwrap_or_else(|| match n.mods.max_rows {
             Some(m) => est * m.min(len) as f32,
-            None => heights.total(len).0,
+            None => {
+                let all = heights.total(len).0;
+                n.mods.max_height.map_or(all, |most| all.min(most))
+            }
         });
         self.lay.heights.insert(b, heights);
         let mut anchor = self.lay.anchors.get(&b).copied();
@@ -1008,7 +1094,8 @@ impl<'a> Pass<'a> {
         // the one limit of a list's position, whatever moved it (a key, a filter, a resize, the wheel): no room is left
         // above the first row, nor below the last while rows stand above the view. A list that was given no height is
         // only measured: its position stays.
-        if len > 0 && (c.h.is_some() || n.mods.max_rows.is_some()) {
+        let bounded = n.mods.max_rows.is_some() || n.mods.max_height.is_some();
+        if len > 0 && (c.h.is_some() || bounded) {
             let was = (a, off);
             let under = height - (off + sum(a, len));
             if under > 0.0 {
@@ -1044,6 +1131,8 @@ impl<'a> Pass<'a> {
             }
             (top, end - top)
         };
+        // the last time that the list is laid out in a pass says which rows are in view
+        self.windows.retain(|(x, ..)| *x != b);
         if want != (first, count) {
             self.windows.push((b, want.0, want.1));
         }

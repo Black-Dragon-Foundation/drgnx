@@ -357,6 +357,7 @@ impl Emit<'_> {
         // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
             _ if off => Token::Disabled,
+            c if n.mods.own_ink => c,
             _ if selected && (hc || n.mods.strong_selected) => Token::Fg,
             Token::Subtle if selected && matches!(n.kind, Kind::Text { .. }) => Token::Muted,
             c => c,
@@ -381,10 +382,11 @@ impl Emit<'_> {
             });
         }
         // a block's ring lies over its state surface: a surface drawn later would cover it (a button draws its own ring)
-        if let Some(ring) = n.mods.ring.filter(|_| own && top.is_none()) {
-            // a field's box shows the focus of the field in it
-            let within =
-                n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
+        // a field's box shows the focus of the field in it, also a box that has no ring at rest
+        let within =
+            n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
+        let rest = n.mods.ring.or(within.then_some(Token::Focus));
+        if let Some(ring) = rest.filter(|_| own && top.is_none()) {
             let width = n.mods.ring_width.map_or(hairline(s), |w| {
                 u32::try_from(Lp(w).to_px(s).0.max(1)).unwrap_or(1)
             });
@@ -595,6 +597,8 @@ impl Emit<'_> {
                 let bare = icon.is_some() || n.mods.flat || quiet;
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
+                } else if n.mods.danger && !off {
+                    (Some(Token::Error), Token::Editor)
                 } else if main_off && hc {
                     // the subtle words of high contrast are near its full ones, and its disabled ones can be read
                     (None, Token::Disabled)
@@ -627,7 +631,7 @@ impl Emit<'_> {
                     });
                 }
                 // the hover's surface is near the button's own in a dark theme: a strong ring says where the pointer is
-                if (hovered && !quiet) || (!primary && !bare) {
+                if (hovered && !quiet) || (!primary && !bare && !n.mods.danger) {
                     let ring = if hovered {
                         Token::BorderStrong
                     } else if main_off && hc {
@@ -678,6 +682,9 @@ impl Emit<'_> {
                     Some(i) => {
                         let side = n.mods.glyph.unwrap_or(ICON);
                         self.icon(name.item(1), i.0, side, r, fg);
+                        if let Some(words) = n.mods.badge.as_deref() {
+                            self.badge(b2, name, words, Placed { r, clip })?;
+                        }
                     }
                     None => self.button_words(b2, n, fg, text, Placed { r, clip })?,
                 }

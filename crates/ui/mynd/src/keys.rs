@@ -186,6 +186,9 @@ impl Documents {
     /// A list key on list block B: down, up, home, end, page down and page up move the selection now; a row out of
     /// view becomes the list's anchor.
     fn list_key(&mut self, e: &mut Engine, b: BlockId, k: Named) -> bool {
+        if self.tree.get(b).is_some_and(|n| n.mods.reader) {
+            return self.read_key(e, b, k);
+        }
         let Some(Kind::Each {
             list,
             windowed: true,

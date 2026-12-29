@@ -71,6 +71,34 @@ pub mod size {
     pub const SWITCH_RING: f32 = 1.5;
     /// The room between the words of a button and its key.
     pub const BUTTON_KEY_GAP: f32 = 10.0;
+    /// The dot of a state, and the halo around the one of a thing that runs.
+    pub const STATE_DOT: f32 = 8.0;
+    pub const HALO: f32 = 3.0;
+    /// A disc with a letter, and as wide as it is with two.
+    pub const DISC: f32 = 18.0;
+    pub const DISC_WIDE: f32 = 22.0;
+    /// The number on an icon button: its height, how far it stands out of the corner, and the room at its sides.
+    pub const BADGE: f32 = 14.0;
+    pub const BADGE_OUT: f32 = 1.0;
+    pub const BADGE_PAD: f32 = 3.0;
+    /// A narrow strip in a dock's place, and the side of its buttons.
+    pub const NARROW: f32 = 44.0;
+    pub const NARROW_BUTTON: f32 = 32.0;
+    /// A line of small code, and the most of a long command that is seen at once.
+    pub const CODE_LINE: f32 = 18.0;
+    pub const CODE_MOST: f32 = 180.0;
+    /// A question over a pane: its width, and how far it stands under the top.
+    pub const DIALOG: f32 = 400.0;
+    pub const DIALOG_TOP: f32 = 96.0;
+    /// A menu of a row.
+    pub const MENU: f32 = 190.0;
+    /// A box that asks the user, and the line after it.
+    pub const ASK_PAD: f32 = 10.0;
+    /// The start of what stands under the words of a notice.
+    pub const NOTICE_LEAD: f32 = 24.0;
+    /// A line of what a thing said last, and one at the foot of a pane.
+    pub const STEP: f32 = 24.0;
+    pub const FOOT: f32 = 34.0;
 }
 
 /// The text of a button and its room at each side: less for the small one of a notice or a strip, and for a flat one
@@ -233,6 +261,51 @@ impl Ui<'_> {
         b
     }
 
+    /// The line over a group of a list's rows that opens and closes: WORDS name the group, LINK says what a click does.
+    pub fn group_line(
+        &mut self,
+        words: impl Fn(&Rd) -> String + 'static,
+        link: impl Fn(&Rd) -> String + 'static,
+    ) -> BlockRef<'_> {
+        let mut b = self.row(move |ui| {
+            ui.text(words)
+                .style(Style::Section)
+                .width(Size::Fill(1.0))
+                .cut();
+            ui.text(link).style(Style::Time).colour(Token::Accent);
+        });
+        b.pad(Pad {
+            left: size::S2,
+            top: size::S2,
+            right: size::S2,
+            bottom: size::S1,
+        })
+        .gap(Lp(size::TREE_GAP))
+        .round(Token::RBtn);
+        b
+    }
+
+    /// A menu that floats over a pane: F puts its rows, each a [`Ui::pop_row`].
+    pub fn pop_menu(&mut self, tag: &str, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.card(crate::Level::Overlay, f);
+        b.pad(Pad::all(size::S1))
+            .width(Lp(size::MENU))
+            .round(Token::RPop)
+            .tag(tag);
+        b
+    }
+
+    /// A row of a [`Ui::pop_menu`].
+    pub fn pop_row(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.row(f);
+        b.pad(Pad::xy(size::CHOICE_PAD, 0.0))
+            .gap(Lp(size::S2))
+            .height(Lp(size::FIELD))
+            .centre()
+            .round(Token::RBtn);
+        b
+    }
+
     /// A line in a tinted box: what is so and why, in TONE's colour; the icon stands at the first line.
     pub fn notice(
         &mut self,
@@ -275,7 +348,46 @@ impl Ui<'_> {
         tone: Tone,
         body: impl FnOnce(&mut Ui),
     ) -> BlockRef<'_> {
-        let (colour, tint) = tone.colours();
+        self.box_of(icon, Some(tone), body)
+    }
+
+    /// What is so with the thing that the pane shows, at its foot, and what the user can do about it: ACTIONS stand under
+    /// the words, at their start. With no TONE nothing is wrong: the box has no tint.
+    pub fn note(
+        &mut self,
+        icon: &'static str,
+        tone: Option<Tone>,
+        text: impl Fn(&Rd) -> String + 'static,
+        actions: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        self.box_of(icon, tone, move |ui| {
+            ui.column(move |ui| {
+                ui.text(text)
+                    .style(Style::Label)
+                    .width(Size::Fill(1.0))
+                    .wrap();
+                ui.row(actions)
+                    .gap(Lp(size::S2))
+                    .pad(Pad {
+                        // the icon's column and its gap are before the words
+                        left: size::NOTICE_LEAD - size::CHEVRON - size::S2,
+                        ..Pad::default()
+                    })
+                    .flow();
+            })
+            .width(Size::Fill(1.0))
+            .gap(Lp(size::S2));
+        })
+    }
+
+    fn box_of(
+        &mut self,
+        icon: &'static str,
+        tone: Option<Tone>,
+        body: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let colours = tone.map(Tone::colours);
+        let colour = colours.map_or(Token::Muted, |c| c.0);
         let mut b = self.row(move |ui| {
             ui.icon(move |_| Icon(icon))
                 .width(Lp(size::CHEVRON))
@@ -285,10 +397,135 @@ impl Ui<'_> {
         });
         b.pad(Pad::xy(size::NOTICE_SIDE, size::NOTICE_PAD))
             .gap(Lp(size::S2))
-            .fill(tint)
+            .ring_current()
+            .round(Token::RBtn);
+        if let Some((_, tint)) = colours {
+            b.fill(tint);
+        }
+        b
+    }
+
+    /// What a program said, line by line, in a box of small code.
+    pub fn code_box(&mut self, lines: impl Fn(&Rd) -> Vec<String> + 'static) -> BlockRef<'_> {
+        let mut b = self.column(move |ui| {
+            ui.switch(lines, |ui, lines| {
+                for line in lines {
+                    ui.label(line)
+                        .style(Style::SmallCode)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                }
+            });
+        });
+        b.pad(Pad::xy(size::S2, size::TREE_PAD))
+            .fill(Token::Control)
             .ring_current()
             .round(Token::RBtn);
         b
+    }
+
+    /// The box of a question that waits for the user's answer: the ring says that it has the keys.
+    pub fn ask_box(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.column(f);
+        b.pad(Pad::all(size::ASK_PAD))
+            .fill(Token::AttentionTint)
+            .ring_current()
+            .colour(Token::Attention)
+            .focus_within()
+            .round(Token::RBtn);
+        b
+    }
+
+    /// A row of buttons at the foot of a pane, that goes on in more lines when the pane is narrow.
+    pub fn foot_buttons(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.row(f);
+        b.gap(Lp(size::S2))
+            .pad(Pad {
+                left: size::S2,
+                top: 0.0,
+                right: size::S2,
+                bottom: size::S2,
+            })
+            .flow();
+        b
+    }
+
+    /// A line at the foot of a pane with a rule over it: what is so in another place, and a button that goes there.
+    pub fn foot_line(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.column(move |ui| {
+            ui.row(|_| {})
+                .width(Size::Fill(1.0))
+                .height(Lp(1.0))
+                .fill(Token::BorderSubtle);
+            ui.row(f)
+                .pad(Pad::xy(size::CHEVRON, 0.0))
+                .gap(Lp(size::S2))
+                .height(Lp(size::FOOT - 1.0))
+                .width(Size::Fill(1.0))
+                .centre();
+        });
+        b.width(Size::Fill(1.0));
+        b
+    }
+
+    /// A question over a pane, with the pane still there around it: TITLE, what it is about, and its buttons at the end
+    /// edge. It is in a [`Ui::stack`] over the pane's own column.
+    pub fn dialog(
+        &mut self,
+        tag: &str,
+        title: &str,
+        body: impl Fn(&mut Ui) + 'static,
+        buttons: impl Fn(&mut Ui) + 'static,
+    ) {
+        let (tag, title) = (tag.to_owned(), title.to_owned());
+        let parts = std::rc::Rc::new((body, buttons));
+        self.room(&[size::DIALOG + 2.0 * size::S4], &[], move |ui, now| {
+            ui.switch(
+                move |r| now.get(r).0,
+                move |ui, wide| {
+                    let width = if *wide > 0 {
+                        Size::Fixed(Lp(size::DIALOG))
+                    } else {
+                        Size::Fill(1.0)
+                    };
+                    let (parts, title) = (parts.clone(), title.clone());
+                    let tag = tag.clone();
+                    ui.row(move |ui| {
+                        if width != Size::Fill(1.0) {
+                            ui.spacer();
+                        }
+                        ui.card(crate::Level::Modal, move |ui| {
+                            ui.label(&title)
+                                .style(Style::State)
+                                .width(Size::Fill(1.0))
+                                .wrap();
+                            (parts.0)(ui);
+                            ui.row(|ui| (parts.1)(ui))
+                                .gap(Lp(size::S2))
+                                .pad(Pad {
+                                    top: size::S4,
+                                    ..Pad::default()
+                                })
+                                .flow_end();
+                        })
+                        .pad(Pad::all(size::S4))
+                        .width(width)
+                        .role(crate::Role::Alert)
+                        .label("Question")
+                        .tag(&tag);
+                        if width != Size::Fill(1.0) {
+                            ui.spacer();
+                        }
+                    });
+                },
+            );
+        })
+        .pad(Pad {
+            left: size::S4,
+            top: size::DIALOG_TOP,
+            right: size::S4,
+            bottom: 0.0,
+        });
     }
 
     /// A chip: a short word on a tint (the look's `.chip`); TONE `None` is the quiet one.

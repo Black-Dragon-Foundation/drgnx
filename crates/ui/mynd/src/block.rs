@@ -102,6 +102,12 @@ pub enum Style {
     Medium,
     /// The words of a control that is no command button (12.5 px, 500).
     Control,
+    /// A command or a program's output in a sentence of the UI (code font, 12 px).
+    SmallCode,
+    /// How long ago, at the end of a row (11.5 px, digits of one width, subtle).
+    Time,
+    /// Letters in a disc or on a badge (9 px, 700, the editor's colour).
+    Sign,
 }
 
 /// A track's padding, logical px.
@@ -266,6 +272,13 @@ pub(crate) enum Cut {
     Folder,
 }
 
+/// A row that goes on in more lines when it is too narrow, and the edge that its lines stand at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Flow {
+    Start,
+    End,
+}
+
 /// A block's modifiers.
 #[derive(Clone, Default)]
 pub(crate) struct Mods {
@@ -330,6 +343,20 @@ pub(crate) struct Mods {
     pub wrap: bool,
     /// A button that is the one action of its view: the accent's surface.
     pub primary: bool,
+    /// A button that ends or deletes something for good: the error's surface.
+    pub danger: bool,
+    /// A row whose blocks go on in more lines when it is too narrow.
+    pub flow: Option<Flow>,
+    /// A list in a column that is as high as its rows, and less high when the column has not that much room.
+    pub shrink: bool,
+    /// The most height (logical px) of a list that is given none; it scrolls then.
+    pub max_height: Option<f32>,
+    /// A list that is only read: no row is selected, and the keys scroll it.
+    pub reader: bool,
+    /// A small number on the upper corner of an icon button.
+    pub badge: Option<String>,
+    /// The text keeps its own colour on a selection too (it stands on a surface of its own).
+    pub own_ink: bool,
     /// The small button of a notice or a strip.
     pub small: bool,
     /// A small button beside the one that comes first: no surface and no ring of its own, and muted words.

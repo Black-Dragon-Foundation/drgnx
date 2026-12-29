@@ -53,6 +53,8 @@ fn the_roles_of_the_clipboard_have_the_sizes_of_its_picture() {
         (Role::Tag, "tag", (10.5, 600, 16.0)),
         (Role::State, "state", (14.0, 600, 20.0)),
         (Role::UiMedium, "ui-medium", (13.0, 500, 18.0)),
+        (Role::Time, "time", (11.5, 400, 16.0)),
+        (Role::Sign, "sign", (9.0, 700, 12.0)),
     ] {
         let got = f.get(role);
         let got = (got.size.0, got.weight, got.line_height.0);

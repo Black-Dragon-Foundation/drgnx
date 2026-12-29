@@ -21,9 +21,60 @@ pub(crate) enum Control {
     Part(bool),
     /// A switch, and whether it is on.
     Switch(bool),
+    /// The dot of a state.
+    Dot(Dot),
+    /// A disc in this colour under a letter or two.
+    Disc(Token),
+}
+
+/// The dot of a state, one meaning for each: it never says what a word beside it does not say.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Dot {
+    /// It runs now: a halo is around the dot.
+    Runs,
+    /// It is done.
+    Done,
+    /// It needs the user.
+    NeedsYou,
+    /// It starts, or it waits.
+    Waits,
+    Failed,
+    /// It is stopped, it ended, or nobody knows: a ring.
+    #[default]
+    Off,
 }
 
 impl Ui<'_> {
+    /// The dot of the state that STATE computes.
+    pub fn dot(&mut self, state: impl Fn(&Rd) -> Dot + 'static) {
+        self.switch(state, |ui, dot| {
+            ui.row(|_| {})
+                .width(Lp(size::STATE_DOT))
+                .height(Lp(size::STATE_DOT))
+                .control(Control::Dot(*dot));
+        });
+    }
+
+    /// A disc in COLOUR with a SIGN of one letter; two letters make it wider.
+    pub fn disc(&mut self, sign: &str, colour: Token) -> BlockRef<'_> {
+        let wide = if sign.chars().count() > 1 {
+            size::DISC_WIDE
+        } else {
+            size::DISC
+        };
+        let sign = sign.to_owned();
+        let mut b = self.row(move |ui| {
+            ui.spacer();
+            ui.label(&sign).style(Style::Sign).own_ink();
+            ui.spacer();
+        });
+        b.width(Lp(wide))
+            .height(Lp(size::DISC))
+            .centre()
+            .control(Control::Disc(colour));
+        b
+    }
+
     /// A choice of several, named NAME: PARTS are each a command and its word, and ON computes which one is on.
     pub fn choice(
         &mut self,
