@@ -487,10 +487,13 @@ impl Session {
                 self.flush_transcript();
                 self.changed();
             }
-            match &mut words {
-                Some(words) if words.changed().await.is_ok() => {}
-                // nothing can bring an answer: nothing is sent
-                _ => std::future::pending().await,
+            let word = match words.as_mut() {
+                Some(words) => words.changed().await.is_ok(),
+                None => false,
+            };
+            // nothing can bring an answer: nothing is sent
+            if !word {
+                std::future::pending::<()>().await;
             }
         }
     }

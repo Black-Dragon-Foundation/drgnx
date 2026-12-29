@@ -782,10 +782,15 @@ fn a_prompt_waits_while_the_list_cannot_be_asked_and_goes_at_its_word() {
         let seen = s.clone();
         crate::clock::blocking(move |_b| {
             skuld::wait_until("the conversation says that the prompt waits", 60, || {
-                let entries = seen.snapshot().entries;
+                let entries = seen.transcript().entries;
                 entries
                     .iter()
-                    .any(|e| e.text.contains("The prompt waits"))
+                    .any(|e| {
+                        e.rest
+                            .get("text")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|t| t.contains("The prompt waits"))
+                    })
                     .then_some(())
             })
         })
