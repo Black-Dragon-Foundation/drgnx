@@ -303,15 +303,60 @@ async fn a_very_deep_list(tok) {
 }
 
 async fn many_open_stars(tok) {
-    survives(&grammars(tok), "markdown", &long("*a ")).await;
+    block_colours_only(&grammars(tok), &long("*a ")).await;
+}
+
+async fn many_open_underscores(tok) {
+    block_colours_only(&grammars(tok), &long("_a ")).await;
 }
 
 async fn many_open_brackets(tok) {
-    survives(&grammars(tok), "markdown", &long("[")).await;
+    block_colours_only(&grammars(tok), &long("[")).await;
 }
 
 async fn many_backticks(tok) {
-    survives(&grammars(tok), "markdown", &long("`")).await;
+    block_colours_only(&grammars(tok), &long("`")).await;
+}
+
+async fn many_open_tildes(tok) {
+    block_colours_only(&grammars(tok), &long("~~a ")).await;
+}
+
+async fn many_open_images(tok) {
+    block_colours_only(&grammars(tok), &long("![*_[")).await;
+}
+
+async fn a_paragraph_of_2048_bytes_has_its_marks_and_a_longer_one_does_not(tok) {
+    let g = grammars(tok);
+    let paragraph = |bytes: usize| format!("**bold** {}", "a".repeat(bytes - 9));
+    for (bytes, marked) in [(2048, Some(Token::Const)), (2049, None)] {
+        let text = format!("# Title\n\n{}\n\nthe `code` after it\n", paragraph(bytes));
+        let b = Buffer::from_bytes(text.as_bytes());
+        let mut h = Highlighter::start(&b, "markdown", &g, &pool(), LIMIT);
+        settle(&mut h, &b, "the parse of the long paragraph").await;
+        assert_eq!(colour(&h, &b, "bold"), marked, "{bytes} bytes");
+        assert_eq!(colour(&h, &b, "Title"), Some(Token::Kw), "{bytes} bytes");
+        assert_eq!(colour(&h, &b, "code"), Some(Token::Str), "the next paragraph");
+    }
+}
+
+async fn many_open_marks_just_under_the_bound(tok) {
+    let g = grammars(tok);
+    for unit in ["*a ", "_a ", "[", "`", "~~a ", "![*_["] {
+        survives(&g, "markdown", &unit.repeat(2048 / unit.len())).await;
+    }
+}
+
+// Not here: `[` under json and yaml, and `{` under yaml. Their colours take more than linear time with the depth of the
+// tree (minutes at this size).
+async fn many_open_brackets_in_the_config_files(tok) {
+    let g = grammars(tok);
+    for pack in ["toml", "dockerfile"] {
+        for unit in ["[", "{"] {
+            survives(&g, pack, &long(unit)).await;
+        }
+    }
+    survives(&g, "json", &long("{")).await;
 }
 
 async fn a_very_long_table_row(tok) {
@@ -334,6 +379,20 @@ async fn survives(g: &Grammars, pack: &str, text: &str) {
     let mut h = Highlighter::start(&b, pack, g, &pool(), LIMIT);
     settle(&mut h, &b, &format!("{pack}: {} bytes", text.len())).await;
     h.spans(0..b.len_chars().min(4096));
+}
+
+/// A Markdown file of a title and then the one long paragraph TEXT: the title has its colour, and the paragraph, above
+/// the bound of the second grammar, has no mark coloured.
+async fn block_colours_only(g: &Grammars, text: &str) {
+    let b = Buffer::from_bytes(format!("# Title\n\nend {text}\n").as_bytes());
+    let mut h = Highlighter::start(&b, "markdown", g, &pool(), LIMIT);
+    settle(&mut h, &b, &format!("markdown: {} bytes", text.len())).await;
+    assert_eq!(colour(&h, &b, "Title"), Some(Token::Kw), "the block layer");
+    let paragraph = 9..b.len_chars();
+    assert!(
+        h.spans(paragraph).is_empty(),
+        "no layer colours the paragraph"
+    );
 }
 
 tests! {

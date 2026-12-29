@@ -9,7 +9,11 @@
 //! part.
 //!
 //! Markdown has a second layer: after the block tree, one tree of the inline grammar over each paragraph and table cell,
-//! whose spans paint over the block spans. A text above [`CARRIED`] bytes has the block colours only.
+//! whose spans paint over the block spans. A text above [`CARRIED`] bytes has the block colours only, and so has a
+//! paragraph above [`INLINE_MOST`] bytes.
+//!
+//! A parse that nobody waits for ends: dropping the [`Pending`] that would take its result (a newer version, a text read
+//! again, the document closed) cancels it.
 //!
 //! Spans are tokens, not colours: another theme gives the same spans other colours, with no new parse.
 
@@ -18,10 +22,12 @@ use mot::Token;
 use skald::registry::{Grammars, Loaded};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 use tokio::sync::oneshot;
-use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{
+    InputEdit, ParseOptions, ParseState, Parser, Point, Query, QueryCursor, StreamingIterator, Tree,
+};
 use vefr::{Buffer, Moved, Rope};
 
 /// Why a document shows no colour.
@@ -124,6 +130,13 @@ struct Live {
 /// has the second layer of Markdown.
 const CARRIED: usize = 4 << 20;
 
+/// The second grammar of Markdown reads a paragraph or a table cell of at most this many bytes; a longer one has the
+/// block colours only. Marks that stay open cost this grammar more than linear time and deeper recursion with each byte
+/// (200,000 bytes of them overflow the stack of the pool's thread, 2 MiB). Measured on the runners with the parser's
+/// runtime not optimized, so the product is faster: the worst marks (`![*_[` repeated) take 26 ms for 1 KiB, 53 ms for
+/// 2 KiB, 120 ms for 4 KiB and 196 ms for 8 KiB; plain marked prose takes 33 ms for 8 KiB. 8 KiB of each kind of mark,
+/// and 16 KiB of stars, parse on a stack of 512 KiB, a quarter of that thread's. The hub does not run this grammar.
+const INLINE_MOST: usize = 2 << 10;
 /// What a parse on the pool hands back.
 struct Done {
     tree: Tree,
@@ -134,11 +147,18 @@ struct Done {
     compiled: Arc<Compiled>,
 }
 
-/// The parse that runs now. Dropping it cancels the task.
+/// The parse that runs now. Dropping it cancels the parse and its task.
 struct Pending {
     version: u64,
     rx: oneshot::Receiver<Result<Done, String>>,
+    stop: saman::Cancel,
     _task: saman::Task<()>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
 }
 
 /// What a finished parse calls, from the pool: the owner's wake, so that a frame is drawn with the colours.
@@ -375,9 +395,12 @@ impl Highlighter {
         let (compiled, source) = (self.compiled.clone(), self.source);
         let inline = self.inline.clone();
         let wake = self.wake.clone();
+        let stop = saman::Cancel::new();
+        let stopped = stop.clone();
         let task = self.pool.spawn("highlight:parse", async move {
-            // the parse runs on the pool's own worker, in one poll: dropping the task before it runs cancels it
-            let result = parse_job(&grammar, inline, compiled, source, old, rope, version);
+            // the parse runs on the pool's own worker, in one poll: the parser asks STOPPED between its steps
+            let text = (rope, version);
+            let result = parse_job(&grammar, inline, compiled, source, old, text, &stopped);
             saman::delivered(tx.send(result), "the highlight parse");
             if let Some(wake) = wake {
                 wake();
@@ -386,6 +409,7 @@ impl Highlighter {
         self.pending = Some(Pending {
             version,
             rx,
+            stop,
             _task: task,
         });
     }
@@ -412,15 +436,15 @@ impl Highlighter {
 }
 
 /// The parse of ROPE (the text of VERSION): the query compiled first where it is not yet, the old tree reused when there
-/// is one.
+/// is one. It ends with an error when STOP is cancelled; then nobody reads the result.
 fn parse_job(
     grammar: &Loaded,
     second: Option<Inline>,
     compiled: Option<Arc<Compiled>>,
     source: &str,
     old: Option<(Tree, Rope)>,
-    rope: Rope,
-    version: u64,
+    (rope, version): (Rope, u64),
+    stop: &saman::Cancel,
 ) -> Result<Done, String> {
     let bytes = rope.to_vec().map_err(|e| e.to_string())?;
     let mut parser = Parser::new();
@@ -435,11 +459,10 @@ fn parse_job(
         }
         None => (None, false),
     };
-    let tree = parser
-        .parse(&bytes, old_tree.as_ref())
+    let tree = parse_until(&mut parser, &bytes, old_tree.as_ref(), stop)
         .ok_or_else(|| "The parser gave no tree.".to_string())?;
     let inline = match &second {
-        Some(s) if bytes.len() <= CARRIED => inline_trees(&tree, &bytes, &s.grammar)?,
+        Some(s) if bytes.len() <= CARRIED => inline_trees(&tree, &bytes, &s.grammar, stop)?,
         _ => Vec::new(),
     };
     let compiled = match compiled {
@@ -532,9 +555,39 @@ fn cut(node: tree_sitter::Node<'_>) -> Vec<tree_sitter::Range> {
     out
 }
 
-/// One tree of GRAMMAR for each `inline` and `pipe_table_cell` node of BLOCK, in the order of the text. One per node, so
-/// that a mark left open in one paragraph does not reach the next. The walk calls itself nowhere: a text may nest deeply.
-fn inline_trees(block: &Tree, bytes: &[u8], grammar: &Loaded) -> Result<Vec<Tree>, String> {
+/// The tree of BYTES, or none when STOP is cancelled: the parser asks between its steps.
+fn parse_until(
+    parser: &mut Parser,
+    bytes: &[u8],
+    old: Option<&Tree>,
+    stop: &saman::Cancel,
+) -> Option<Tree> {
+    if stop.is_cancelled() {
+        return None;
+    }
+    let mut ask = |_: &ParseState| {
+        if stop.is_cancelled() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    parser.parse_with_options(
+        &mut |at, _| bytes.get(at..).unwrap_or_default(),
+        old,
+        Some(ParseOptions::new().progress_callback(&mut ask)),
+    )
+}
+
+/// One tree of GRAMMAR for each `inline` and `pipe_table_cell` node of BLOCK of at most [`INLINE_MOST`] bytes, in the
+/// order of the text. One per node, so that a mark left open in one paragraph does not reach the next. The walk calls
+/// itself nowhere: a text may nest deeply.
+fn inline_trees(
+    block: &Tree,
+    bytes: &[u8],
+    grammar: &Loaded,
+    stop: &saman::Cancel,
+) -> Result<Vec<Tree>, String> {
     let mut parser = Parser::new();
     parser
         .set_language(grammar.language())
@@ -546,11 +599,14 @@ fn inline_trees(block: &Tree, bytes: &[u8], grammar: &Loaded) -> Result<Vec<Tree
         if matches!(node.kind(), "inline" | "pipe_table_cell") {
             let ranges = cut(node);
             // no range at all would mean the whole text to the parser
-            if !ranges.is_empty() {
+            if !ranges.is_empty() && node.byte_range().len() <= INLINE_MOST {
                 parser
                     .set_included_ranges(&ranges)
                     .map_err(|e| format!("The ranges of a paragraph are wrong: {e}"))?;
-                out.extend(parser.parse(bytes, None));
+                // a short paragraph ends before the parser asks: this also asks between them
+                let tree = parse_until(&mut parser, bytes, None, stop)
+                    .ok_or_else(|| "The parser gave no tree.".to_string())?;
+                out.push(tree);
             }
         } else if cursor.goto_first_child() {
             continue;
@@ -768,5 +824,64 @@ pub fn inline_of(pack: &str) -> Option<(&'static str, &'static str)> {
             include_str!("../../../../packs/markdown/queries/highlights-inline.scm"),
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn grammars(b: &saman::Blocking) -> Grammars {
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+        let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+        Grammars::load_lock(b, Path::new(&lock), Path::new(&dir)).expect("the pack job's grammars")
+    }
+
+    /// The text takes this grammar minutes, and then more stack than the thread has: it ends only by the cancel.
+    #[test]
+    fn a_parse_that_is_cancelled_ends() {
+        saman::entry(|b| {
+            let g = grammars(b);
+            let loaded = g
+                .get("markdown-inline")
+                .expect("the second grammar is built");
+            let stop = saman::Cancel::new();
+            let stopped = stop.clone();
+            let (begins, begun) = std::sync::mpsc::channel();
+            let parse = saman::spawn_thread("parse", move |_| {
+                let mut parser = Parser::new();
+                parser
+                    .set_language(loaded.language())
+                    .expect("the language");
+                let text = "*a ".repeat(70_000);
+                saman::delivered(begins.send(()), "the parse begins");
+                parse_until(&mut parser, text.as_bytes(), None, &stopped).is_none()
+            })
+            .expect("a thread");
+            saman::recv(b, &begun).expect("the parse begins");
+            stop.cancel();
+            assert!(
+                saman::join(b, parse).expect("the parse"),
+                "no tree of a cancelled parse"
+            );
+        })
+        .expect("the thread");
+    }
+
+    #[test]
+    fn dropping_the_highlighter_cancels_its_parse() {
+        saman::entry(|tok| {
+            saman::block_on_current(async {
+                let b = Buffer::from_bytes(b"fn main() {}\n");
+                let pool = saman::Handle::current().expect("the test's runtime is the pool");
+                let h = Highlighter::start(&b, "rust", &grammars(tok), &pool, 1 << 20);
+                let stop = h.pending.as_ref().expect("a parse waits").stop.clone();
+                assert!(!stop.is_cancelled());
+                drop(h);
+                assert!(stop.is_cancelled());
+            })
+        })
+        .expect("the thread");
     }
 }
