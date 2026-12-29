@@ -62,7 +62,7 @@ such a time is not known. You see only what each older change took out and put i
 kept shows as dots.
 
 **Delete the history of this file** (`history.forget-file`) and **of this project** (`history.forget-project`) delete the older
-changes after one question. The files and their unsaved text stay.
+changes after one question, which says how many go. There is no way back. The files and their unsaved text stay.
 
 ## Delete a text everywhere
 
@@ -75,12 +75,13 @@ the [Clipboard](clipboard.md). The command **Delete a text everywhere** (`histor
 
 The page shows each place that has the text, before it deletes anything:
 
-- **drgnx deletes it here**: the Clipboard, the history of each file, the parts of a text that were set aside, a history that
-  is damaged, and what the hub has. A kept text and a copy from before a save are here too. They are whole texts, so they
-  are not selected at first.
+- **drgnx deletes it here**: the Clipboard, the history of each file, and what the hub has. Only the changes with the text go.
+  Some places go only as a whole: the text of a file that was set aside, a damaged history, a kept text, and a copy from before
+  a save. Their rows say so (`the whole text goes`), and they are not selected at first, because more is lost there than the
+  text that you look for.
 - **It stays here**: a text that is not saved yet (delete it in the window), the file itself (with the line), a commit of
   git, the work of an agent, and the backups that drgnx made before an update. **Delete the whole set** deletes such a
-  backup. drgnx does not look into them.
+  backup after a question: all that drgnx kept before that update goes. drgnx does not look into them.
 
 | To | VS Code | Emacs |
 |---|---|---|
@@ -91,8 +92,8 @@ The page shows each place that has the text, before it deletes anything:
 | go back | `escape` | `C-g` |
 
 There is no way back. After the delete, drgnx looks at all places again and shows what is left. When one place fails, the
-page names it, and you can delete again. The undo of a file does not give the text back: its steps that had the text are gone,
-and so are all steps before them.
+page names the places that were cleaned and the ones that were not, and you can delete again. The undo of a file does not give
+the text back: its steps that had the text are gone, and so are all steps before them.
 
 Other programs and the backups of this computer can also have the text. If it is a key or a password, change it.
 

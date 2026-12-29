@@ -7,7 +7,7 @@ use mynd::kit::size;
 use mynd::{Obj, Pad, Role, Size, Style, Ui};
 use tafl::{List, State};
 
-use crate::parts::{ENTER, SIDE, foot_row, heading, out, rule};
+use crate::parts::{ENTER, SIDE, Says, foot_says, heading, out, rule};
 
 /// The list is no wider than this, so that the words at the right stay near the names.
 const LIST: f32 = 640.0;
@@ -44,9 +44,9 @@ tafl::model! {
         pub count: String,
         /// Why there is no row (empty: there are rows).
         pub none: String,
-        /// The words at the left of the foot, and the question that takes their place (empty: none).
-        pub foot: String,
-        pub question: String,
+        /// What the foot says, and the question that takes its place (nothing: there is none).
+        pub foot: Says,
+        pub question: Says,
         /// The button that deletes (empty: there is none), and whether it does nothing now.
         pub act: String,
         pub act_off: bool,
@@ -100,8 +100,8 @@ pub(super) fn blank_page() -> Page {
         title: String::new(),
         count: String::new(),
         none: String::new(),
-        foot: String::new(),
-        question: String::new(),
+        foot: Says::default(),
+        question: Says::default(),
         act: String::new(),
         act_off: true,
         act_key: String::new(),
@@ -168,7 +168,7 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: Co
                 },
             );
             rule(ui);
-            foot(ui, p, button(tab));
+            foot(ui, p, button(tab), now);
             ui.text(move |r| p.said(r))
                 .role(Role::Status)
                 .width(Lp(0.0))
@@ -354,44 +354,39 @@ fn warning(ui: &mut Ui) {
     .width(Size::Fill(1.0));
 }
 
-/// The foot: that there is no way back, or the question before a whole set goes, and the buttons.
-fn foot(ui: &mut Ui, p: Obj<Page>, tag: String) {
+/// The foot: what the page says, or the question before a whole set goes, and the buttons.
+fn foot(ui: &mut Ui, p: Obj<Page>, tag: String, now: State<(usize, usize)>) {
     ui.switch(
         move |r| {
             (
-                p.question(r),
+                (p.foot(r), p.question(r), now.get(r).0 == 0),
                 (p.back(r), p.back_key(r)),
                 (p.act(r), p.act_off(r), p.act_key(r)),
             )
         },
-        move |ui, (question, (back, back_key), (act, off, act_key))| {
-            let (question, tag) = (question.clone(), tag.clone());
+        move |ui, ((says, question, narrow), (back, back_key), (act, off, act_key))| {
+            let tag = tag.clone();
             let (back, back_key) = (back.clone(), back_key.clone());
-            let (act, off, act_key) = (act.clone(), *off, act_key.clone());
-            foot_row(ui, SIDE, move |ui| {
-                if !question.is_empty() {
-                    ui.label(&question)
-                        .role(Role::Alert)
-                        .width(Size::Fill(1.0))
-                        .cut();
+            if !question.is_nothing() {
+                foot_says(ui, *narrow, question, move |ui| {
                     out(ui, "forget.back", "Keep them", &back_key, &tag).autofocus();
                     ui.command_button("forget.set-yes")
                         .words("Delete")
                         .tag(&tag);
-                    return;
-                }
-                ui.text(move |r| p.foot(r))
-                    .style(Style::LabelStrong)
-                    .role(Role::Status)
-                    .width(Size::Fill(1.0))
-                    .cut();
+                });
+                return;
+            }
+            let (act, off, act_key) = (act.clone(), *off, act_key.clone());
+            foot_says(ui, *narrow, says, move |ui| {
                 out(ui, "forget.back", &back, &back_key, &tag).flat();
                 if !act.is_empty() {
                     let key = if act_key.is_empty() { ENTER } else { &act_key };
                     let mut b = ui.command_button("forget.yes");
-                    b.words(&act).primary().cut().key_hint(key).tag(&tag);
+                    b.words(&act).primary().cut().tag(&tag);
                     if off {
                         b.disabled();
+                    } else {
+                        b.key_hint(key);
                     }
                 }
             });

@@ -347,7 +347,11 @@ pub const SCENES: [(&str, &str); 318] = [
     ("forget-many-dark", "dark"),
     ("forget-failed-dark", "dark"),
     ("forget-done-dark", "dark"),
+    ("forget-some-dark", "dark"),
+    ("forget-whole-dark", "dark"),
+    ("forget-whole-narrow-dark", "dark"),
     ("forget-set-dark", "dark"),
+    ("forget-set-narrow-dark", "dark"),
     ("history-back-dark", "dark"),
     ("history-back-light", "light"),
     ("history-back-hc", "high-contrast"),
@@ -399,12 +403,12 @@ pub const SIZE: (i32, i32) = (1440, 900);
 /// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, and the page
 /// that deletes a text is drawn in a small window.
 fn size_of(name: &str) -> (i32, i32) {
-    if name.split('-').nth(2) == Some("narrow") {
-        (640, SIZE.1)
-    } else if name.starts_with("forget") {
-        (900, 700)
-    } else {
-        SIZE
+    let narrow = name.split('-').nth(2) == Some("narrow");
+    match name.starts_with("forget") {
+        true if narrow => (420, 700),
+        true => (900, 700),
+        false if narrow => (640, SIZE.1),
+        false => SIZE,
     }
 }
 

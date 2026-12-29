@@ -81,6 +81,8 @@ fn renders_at_s1_and_s2(n: usize) {
                 // the question about a forgotten text has a small window in its picture
                 let (wide, high) = if narrow {
                     (640, 900)
+                } else if name.starts_with("forget") && name.contains("-narrow") {
+                    (420, 700)
                 } else if name.starts_with("forget") {
                     (900, 700)
                 } else {
@@ -830,6 +832,48 @@ fn the_scenes_of_the_clipboard_show_their_states() {
                 .any(|rows| rows.iter().all(|row| row[x] == ink))
         };
         assert!((0..card[0].len()).any(line), "no cursor");
+    })
+    .unwrap();
+}
+
+// Proves: each state of the page that deletes a text says what goes, what went and that there is no way back; no word of a
+// question is cut, and a place that goes as a whole says so in a narrow page too.
+#[test]
+fn the_scenes_of_the_delete_say_what_is_lost() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("forget-dark", "There is no way back."),
+            ("forget-many-dark", "the whole text goes"),
+            ("forget-many-dark", "the whole history goes"),
+            ("forget-many-dark", "Delete in 3 places"),
+            (
+                "forget-whole-dark",
+                "At 2 places the whole text goes, not only what you look for.",
+            ),
+            ("forget-whole-narrow-dark", "the whole text goes"),
+            ("forget-whole-narrow-dark", "the whole history goes"),
+            ("forget-whole-narrow-dark", "There is no way back."),
+            (
+                "forget-failed-dark",
+                "Not deleted: History of config.rs. Try again.",
+            ),
+            (
+                "forget-failed-dark",
+                "Deleted: Clipboard, The hub. There is no way back.",
+            ),
+            ("forget-some-dark", "Deleted in 3 places."),
+            ("forget-some-dark", "It can still be at the"),
+            ("forget-set-dark", "Delete the whole set of backups?"),
+            (
+                "forget-set-dark",
+                "not only this text. There is no way back.",
+            ),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            let text = facts["text"].as_str().expect("the text");
+            assert!(text.contains(said), "{name} has no {said}: {text}");
+            assert!(!text.contains("pre-9"), "{name}: a folder is no name");
+        }
     })
     .unwrap();
 }
