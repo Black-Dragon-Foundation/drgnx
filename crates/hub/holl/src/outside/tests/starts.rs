@@ -80,6 +80,19 @@ async fn cards(w: &World) -> Vec<String> {
         .unwrap()
 }
 
+/// The runner makes a step and the start asks again: it waits for an answer. A start that ended asks no more, and the
+/// test says so here.
+async fn asks_again(host: &Arc<dyn Host>, deaths: &mut watch::Receiver<u32>) {
+    let before = *deaths.borrow_and_update();
+    let runs = host.runs();
+    runs.stepped();
+    tokio::select! {
+        biased;
+        () = runs.settled(JOB) => panic!("the start ended: it does not wait for an answer"),
+        more = deaths.wait_for(|n| *n > before) => { more.unwrap(); }
+    }
+}
+
 /// Fault: `tick::start` that ends the worker, or makes the card, for `Asked::NotNow` as for `Asked::No`.
 #[test]
 fn a_start_that_cannot_be_judged_now_waits_and_its_worker_lives() {
@@ -114,12 +127,13 @@ fn a_start_that_cannot_be_judged_now_waits_and_its_worker_lives() {
             deaths.wait_for(|n| *n > 0).await.unwrap();
             assert!(host.agents().snapshots().is_empty(), "a worker started");
             assert_eq!(cards(&w).await, Vec::<String>::new());
+            asks_again(&host, &mut deaths).await;
 
             // it goes on at the next step; now nobody can say it of the worker's prompt
             answers.store(UNTIL_A_WORKER, Ordering::SeqCst);
-            let before = *deaths.borrow_and_update();
-            host.runs().stepped();
-            deaths.wait_for(|n| *n > before).await.unwrap();
+            asks_again(&host, &mut deaths).await;
+            // the worker is there, and its start still waits
+            asks_again(&host, &mut deaths).await;
             assert_eq!(cards(&w).await, Vec::<String>::new());
 
             answers.store(ALWAYS, Ordering::SeqCst);
