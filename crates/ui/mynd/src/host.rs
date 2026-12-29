@@ -731,4 +731,11 @@ impl Documents {
             e.write(Origin::User, |w| room.now.set(w, now));
         }
     }
+
+    /// List B has NOW below its view ([`crate::Ui::code_reader`]; the layout writes it).
+    pub(crate) fn set_rest(&mut self, e: &mut Engine, b: BlockId, now: (usize, bool)) {
+        if let Some(rest) = self.tree.get(b).and_then(|n| n.mods.rest) {
+            e.write(Origin::User, |w| rest.now.set(w, now));
+        }
+    }
 }

@@ -388,7 +388,10 @@ impl Emit<'_> {
             n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
         let rest = n.mods.ring.or(within.then_some(Token::Focus));
         if let Some(ring) = rest.filter(|_| own && top.is_none()) {
-            let width = n.mods.ring_width.map_or(hairline(s), |w| {
+            // a box that has a ring at rest too, in a theme with rings only: another colour alone is too weak a sign
+            let strong = within && hc && n.mods.ring_current;
+            let width = n.mods.ring_width.or(strong.then_some(2.0));
+            let width = width.map_or(hairline(s), |w| {
                 u32::try_from(Lp(w).to_px(s).0.max(1)).unwrap_or(1)
             });
             let argb = t.colour(if within { Token::Focus } else { ring }).to_argb();

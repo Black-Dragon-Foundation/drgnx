@@ -297,16 +297,31 @@ fn an_outside_agent_is_not_counted() {
     assert_eq!(counts(&in_order(&rows[..1]), false), "");
 }
 
-// Proves: the time of a row is short, and the next change of it is the only moment that the panel has to wake at.
+// Proves: the time of a row is short, the next change of it is the only moment that the panel has to wake at, and a time
+// that is not known is not there: not as a great number of days either.
 #[test]
 fn a_time_changes_at_the_next_minute_or_hour() {
-    assert_eq!(ago(100.0, 130.0), "now");
-    assert_eq!(ago(100.0, 160.0), "1m");
-    assert_eq!(ago(100.0, 100.0 + 7200.0), "2h");
-    assert_eq!(ago(0.0, 100.0), "");
-    assert_eq!(next_words(100.0, 130.0), Some(30.0));
-    assert_eq!(next_words(100.0, 100.0 + 5400.0), Some(1800.0));
-    assert_eq!(next_words(0.0, 100.0), None);
+    let at = 1_800_000_000.0;
+    assert_eq!(ago(at, at + 30.0), "now");
+    assert_eq!(ago(at, at + 60.0), "1m");
+    assert_eq!(ago(at, at + 7200.0), "2h");
+    assert_eq!(next_words(at, at + 30.0), Some(30.0));
+    assert_eq!(next_words(at, at + 5400.0), Some(1800.0));
+    for unknown in [0.0, 1.5] {
+        assert_eq!(ago(unknown, at), "");
+        assert_eq!(clock(unknown), "");
+        assert_eq!(next_words(unknown, at), None);
+    }
+}
+
+// Proves: when nothing can be raised from here, the words promise nothing.
+#[test]
+fn a_budget_with_no_limit_to_raise_promises_nothing() {
+    let hold = json!({ "hold": "budget", "pausing": false, "limits": [] });
+    let row = made("s", holds(hold));
+    let got = notes(&row, &row_state(&row), None);
+    assert_eq!(got[0].act, None);
+    assert!(!got[0].words.contains("raise"), "{}", got[0].words);
 }
 
 // Proves: a question has the buttons that the agent offers and no other one.
@@ -358,7 +373,8 @@ fn a_question_with_its_own_answers_says_nothing_of_a_grant() {
     assert_eq!(ask_reason("Claude", &row.requests[0]), "");
 }
 
-// Proves: a command of several lines keeps them, and a file that its title names is not there twice.
+// Proves: a command of several lines keeps them, a file that its title names is not there twice, and only a command and a
+// path are code: a question in words is prose.
 #[test]
 fn a_question_shows_the_whole_command() {
     let row = made(
@@ -367,11 +383,16 @@ fn a_question_shows_the_whole_command() {
             { "id": 1, "title": "`a \\\n  --b`", "options": [] },
             { "id": 2, "title": "Edit src/a.rs", "detail": "src/a.rs", "options": [] },
             { "id": 3, "title": "Edit", "detail": "src/a.rs", "options": [] },
+            { "id": 4, "title": "make all", "kind": "execute", "options": [] },
         ] }),
     );
-    assert_eq!(ask_lines(&row.requests[0]), ["a \\", "  --b"]);
-    assert_eq!(ask_lines(&row.requests[1]), ["Edit src/a.rs"]);
-    assert_eq!(ask_lines(&row.requests[2]), ["Edit", "src/a.rs"]);
+    let lines = |at: usize| ask_lines(&row.requests[at]);
+    let code = |t: &str| (t.to_owned(), false);
+    let prose = |t: &str| (t.to_owned(), true);
+    assert_eq!(lines(0), [code("a \\"), code("  --b")]);
+    assert_eq!(lines(1), [prose("Edit src/a.rs")]);
+    assert_eq!(lines(2), [prose("Edit"), code("src/a.rs")]);
+    assert_eq!(lines(3), [code("make all")]);
 }
 
 // Proves: the question before a raise says the limit and what is used in the unit of the limit, and offers two times it.

@@ -69,13 +69,15 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                 }
             })
             .gap(Lp(size::S2));
-            ui.list(core.code, list::code_line)
-                .label("What the agent asks for")
-                .group(&list::card(os))
-                .tag(&list::card(os))
-                .width(Size::Fill(1.0))
-                .max_height(size::CODE_MOST)
-                .reader();
+            let card = list::card(os);
+            ui.code_reader(
+                core.code,
+                size::CODE_MOST,
+                ("What the agent asks for", &card),
+                ("agent.show-more", "Page Down"),
+                move |r| p.ask_keys(r),
+                list::code_line,
+            );
             if !c.reason.is_empty() {
                 ui.row(|ui| {
                     ui.icon(|_| mynd::Icon("shield"))
@@ -104,12 +106,7 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                         let keys = [yes.clone(), no.clone()];
                         ui.row(move |ui| {
                             for (key, words) in keys.into_iter().flatten() {
-                                ui.row(move |ui| {
-                                    ui.keycap(&key);
-                                    ui.label(&words).style(Style::Label).colour(T::Muted);
-                                })
-                                .gap(Lp(size::S1))
-                                .centre();
+                                ui.key_words(&key, &words);
                             }
                         })
                         .gap(Lp(size::CHOICE_PAD))
@@ -168,13 +165,16 @@ fn choice(ui: &mut Ui, it: Obj<Choice>) {
     );
 }
 
-/// The question DIALOG over the panel; TAG is on it and on its buttons.
-pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str) {
+/// The question DIALOG over the panel; TAG is on it and on its buttons. LOW: the list has two rows or more.
+pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str, low: bool) {
     let (title, no, yes, command) = match dialog {
-        Dialog::End(_) => (
+        Dialog::End(items) => (
             "End this chat?",
             "Keep it running",
-            "Stop them and end".to_owned(),
+            match items.len() {
+                1 => "Stop it and end".to_owned(),
+                _ => "Stop them and end".to_owned(),
+            },
             "agent.end-yes",
         ),
         Dialog::Raise { yes, .. } => (
@@ -189,11 +189,19 @@ pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str) {
     ui.dialog(
         tag,
         title,
+        if low {
+            size::DIALOG_LOW
+        } else {
+            size::DIALOG_TOP
+        },
         move |ui| match &body {
             Dialog::End(items) => {
                 says(
                     ui,
-                    "These are still running and will stop when the chat ends:",
+                    match items.len() {
+                        1 => "This is still running and will stop when the chat ends:",
+                        _ => "These are still running and will stop when the chat ends:",
+                    },
                 );
                 for item in items {
                     runs(ui, item.clone());

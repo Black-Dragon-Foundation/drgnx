@@ -30,6 +30,7 @@ fn agent(name: &str, minutes: u32, more: Value) -> villa::Result<AgentRow> {
         "Codex" => ("X", 4),
         "Claude 5" => ("C5", 4),
         "Claude 2" => ("C2", 5),
+        long if long.starts_with("Claude of") => ("C", 2),
         _ => ("K", 6),
     };
     let mut all = json!({
@@ -81,6 +82,19 @@ fn asks(name: &str, minutes: u32, commands: &[&str]) -> villa::Result<AgentRow> 
     agent(name, minutes, more)
 }
 
+/// The agent NAME asks QUESTION, with answers of its own.
+fn asks_own(name: &str, minutes: u32, question: &str) -> villa::Result<AgentRow> {
+    let own = json!({ "id": 1, "title": question, "options": [
+        { "id": "a", "name": "ledger_entry", "kind": "" },
+        { "id": "b", "name": "ledger_row", "kind": "" },
+    ] });
+    agent(
+        name,
+        minutes,
+        json!({ "needs_you": true, "requests": [own] }),
+    )
+}
+
 /// The agent NAME waits: the budget of its task is used up.
 fn out_of_budget(name: &str, minutes: u32) -> villa::Result<AgentRow> {
     let limit = json!({
@@ -96,8 +110,8 @@ const MIGRATE_LONG: &str = "aurora migrate --to 14 --store /srv/aurora/store";
 /// More than ten agents: the list has groups.
 fn many() -> villa::Result<Vec<AgentRow>> {
     let mut out = vec![
-        asks("Claude 2", 1, &["run the migration?"])?,
-        asks("Claude 5", 2, &["which name?"])?,
+        asks("Claude 2", 1, &[MIGRATE])?,
+        asks_own("Claude 5", 2, "which name?")?,
         out_of_budget("Codex 3", 4)?,
     ];
     let more = |n: u32, kind: &str, row: villa::Result<AgentRow>| {
@@ -130,7 +144,8 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
         ],
         "states" => vec![
             agent("Antigravity", 0, json!({ "life": { "state": "starting" } }))?,
-            agent("Kimi", 2, json!({ "outside": true }))?,
+            // the hub knows no time of an agent of another program
+            agent("Kimi", 0, json!({ "outside": true, "since": 0.0 }))?,
             agent("Claude", 9, json!({ "waiting_on": "tests" }))?,
             held("Codex", 14, json!({ "hold": "stopped", "pausing": false }))?,
             agent(
@@ -146,16 +161,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
         ],
         "gone" => vec![works("Claude", 0, "Running aurora migrate")?, codex?],
         // an agent that offers answers of its own
-        "own" => vec![agent(
-            "Kimi",
-            1,
-            json!({ "needs_you": true, "requests": [{
-                "id": 1, "title": "Which name shall the table have?", "options": [
-                    { "id": "a", "name": "ledger_entry", "kind": "" },
-                    { "id": "b", "name": "ledger_row", "kind": "" },
-                ],
-            }] }),
-        )?],
+        "own" => vec![asks_own("Kimi", 1, "Which name shall the table have?")?],
         "budget" | "raise" => vec![out_of_budget("Claude", 2)?, codex?],
         "took" => {
             let mut by_claude = held(
@@ -204,9 +210,28 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
         ],
         "end" => vec![works("Codex", 6, "Running tests")?],
         "forty" => {
-            let some = (0..40).map(|n| {
-                works("Codex", n + 1, "Running tests").map(|r| AgentRow {
+            const PROGRAMS: [(&str, &str); 5] = [
+                ("Codex", "X"),
+                ("Claude", "C"),
+                ("Antigravity", "A"),
+                ("opencode", "O"),
+                ("Kimi", "K"),
+            ];
+            let some = (0..40u32).map(|n| {
+                let (name, sign) = PROGRAMS[n as usize % PROGRAMS.len()];
+                // the first one of a program has no number in its name
+                let of = match n as usize / PROGRAMS.len() {
+                    0 => (name.to_owned(), sign.to_owned()),
+                    more => (
+                        format!("{name} {}", more + 1),
+                        format!("{sign}{}", more + 1),
+                    ),
+                };
+                works(name, n + 1, "Running tests").map(|r| AgentRow {
                     id: format!("run-{n:02}"),
+                    name: of.0,
+                    sign: of.1,
+                    number: n + 1,
                     ..r
                 })
             });
@@ -294,10 +319,18 @@ pub(super) fn draw(
     name: &str,
 ) -> villa::Result<()> {
     let scene = name.split('-').nth(1).unwrap_or_default();
-    let hub = ready()?;
+    let away = scene == "away";
+    let hub = if away {
+        erindi::State::GaveUp {
+            why: erindi::DialFailure::NoSocket,
+        }
+    } else {
+        ready()?
+    };
     app.hub_state.set(&mut app.engine, hub);
     app.project = Some(Project::unread(PathBuf::from(ROOT)));
-    let width = if scene == "thin" { 300 } else { 392 };
+    // the dock is not narrower than 320
+    let width = if scene == "thin" { 320 } else { 392 };
     app.intent(WINDOW, |d, w| {
         d.side(w, Region::Left, Vis::Hide, smidja::Origin::User)?;
         // in a narrow window this opens the drawer, and the strip is the dock that nobody opened
@@ -320,7 +353,6 @@ pub(super) fn draw(
         let asked = answer("ask")?;
         app.hold_made_agents(PathBuf::from(ROOT), asked, NOW, false);
     }
-    let away = scene == "away";
     app.hold_made_agents(PathBuf::from(ROOT), answer(scene)?, NOW, away);
     let picked = match scene {
         "need" | "states" | "took" | "drawer" => "Codex",

@@ -27,13 +27,17 @@ these the newest change is first. The selected agent stays selected when the ord
 With more than 10 agents (setting `agents.panel.group-after`) the list has groups. "Need you" is always open. Click
 another heading, or press `Enter` on it, to open or close the group.
 
-When an agent of another project needs you, a line at the foot names the project. "Show" opens it. When no window shows
-the panel, a notice says that an agent needs you.
+When an agent of another project needs you, a line at the foot names the project, and says how many more projects have
+such an agent. "Show" opens the one that it names. When no window shows the panel, a notice says that an agent needs you.
 
 ## A question of an agent
 
-Select the agent, or run "Go to the next agent that needs you" (`agent.next-needs-you`). The card under the list shows all
-of the command, and the answers that this agent offers.
+Select the agent, or run "Go to the next agent that needs you" (`agent.next-needs-you`). The card under the list shows
+the command, and the answers that this agent offers.
+
+A command that is longer than the card has a line under it that says how many lines follow. Read them before you allow the
+command: click "Show more", turn the wheel, or press `Page Down` while the card has the keys. At the end the line says
+"All lines shown".
 
 - **Allow once** allows it this time. `Ctrl Enter` does the same.
 - **Allow in this chat** also allows the same again in this chat.
@@ -65,6 +69,8 @@ When the program of an agent ends by itself, the panel shows the last lines that
 The agent waits, and a note names the budget. "Raise the budget…" asks first: it says the limit and how much is used, and
 the button raises the limit to two times its value. If the limit changed in the meantime, nothing is raised and you are
 told.
+
+When drgnx does not know which limit was reached, the note has no button.
 
 ## When the hub is away
 

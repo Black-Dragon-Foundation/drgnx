@@ -111,6 +111,9 @@ another one had answered first, the line says how, and there is no notice.
 frame is on the screen that is the one the user saw (`Win::ask_seen`). An answer to another one, or from a key that repeats,
 does nothing. `budget/raise` sends the limit that the question named as `seen`.
 
+**A command is never cut without a sign.** The card draws it with the kit's `code_reader`: the layout counts the lines below
+the view, and the line under it says the number.
+
 **Events only.** The one timer is a single wait for the next minute at which a time in a visible row changes. There is none
 when no panel shows.
 
@@ -120,7 +123,7 @@ it is `user_only`: no agent and no extension reads it.
 **The scenes** `agents-…` (`app/src/scene/agents.rs`), each in three themes: `need` (one needs you), `quiet` (none does,
 another project has one), `states`, `ask` and `askkeys` (a question, without and with the keys), `own` (answers of the
 agent's own), `gone` (after an answer), `budget`, `raise`, `took` (you took over), `broken` (a program ended), `many` and
-`menu` (groups), `end`, `away`, `empty`, `forty`, `name` and `command` (long ones), `thin` (the narrowest dock), `strip` and
+`menu` (groups), `end`, `away`, `empty`, `forty`, `name` and `command` (long ones), `thin` (the narrowest dock, 320), `strip` and
 `drawer` (a narrow window).
 
 ### Not there yet

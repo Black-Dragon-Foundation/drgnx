@@ -90,6 +90,8 @@ pub mod size {
     /// A question over a pane: its width, and how far it stands under the top.
     pub const DIALOG: f32 = 400.0;
     pub const DIALOG_TOP: f32 = 96.0;
+    /// The same over a list of two rows or more: under the second one, so that no row is cut.
+    pub const DIALOG_LOW: f32 = 108.0;
     /// A menu of a row.
     pub const MENU: f32 = 190.0;
     /// A box that asks the user, and the line after it.
@@ -425,6 +427,72 @@ impl Ui<'_> {
         b
     }
 
+    /// The lines LINES of small code, which are only read: as high as they are, and at most MOST high. When there are more,
+    /// a line under them says how many, with a button that runs MORE to go on, and its KEY while KEYS says that the list
+    /// has them. NAME is what an assistive technology calls the list, and GROUP its group and its tag.
+    pub fn code_reader<T: tafl::Model>(
+        &mut self,
+        lines: tafl::List<T>,
+        most: f32,
+        (name, group): (&str, &str),
+        (more, key): (&'static str, &'static str),
+        keys: impl Fn(&Rd) -> bool + 'static,
+        f: impl Fn(&mut Ui, tafl::Obj<T>) + 'static,
+    ) {
+        let (mut list, rest) = self.list_with_rest(lines, size::CODE_LINE, f);
+        list.label(name)
+            .group(group)
+            .tag(group)
+            .width(Size::Fill(1.0))
+            .max_height(most)
+            .reader();
+        let keys = std::rc::Rc::new(keys);
+        self.when(
+            move |r| rest.get(r).1,
+            move |ui| {
+                let keys = keys.clone();
+                ui.row(move |ui| {
+                    ui.text(move |r| match rest.get(r).0 {
+                        0 => "All lines shown".to_owned(),
+                        1 => "1 more line".to_owned(),
+                        n => format!("{n} more lines"),
+                    })
+                    .style(Style::LabelMedium)
+                    .role(crate::Role::Status)
+                    .width(Size::Fill(1.0))
+                    .cut();
+                    ui.switch(
+                        move |r| (rest.get(r).0 > 0, keys(r)),
+                        move |ui, (on, keys)| {
+                            if *on {
+                                let mut b = ui.command_button(more);
+                                b.words("Show more").small();
+                                if *keys {
+                                    b.key_hint(key);
+                                }
+                            }
+                        },
+                    );
+                })
+                .gap(Lp(size::S2))
+                .height(Lp(size::BUTTON_SMALL))
+                .width(Size::Fill(1.0))
+                .centre();
+            },
+        );
+    }
+
+    /// A key as its cap with what it does after it, in a box with a tint of its own.
+    pub fn key_words(&mut self, key: &str, words: &str) -> BlockRef<'_> {
+        let (key, words) = (key.to_owned(), words.to_owned());
+        let mut b = self.row(move |ui| {
+            ui.keycap_in(Token::Muted, move |_| key.clone());
+            ui.label(&words).style(Style::Label).colour(Token::Muted);
+        });
+        b.gap(Lp(size::S1)).centre();
+        b
+    }
+
     /// The box of a question that waits for the user's answer: the ring says that it has the keys.
     pub fn ask_box(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let mut b = self.column(f);
@@ -469,12 +537,13 @@ impl Ui<'_> {
         b
     }
 
-    /// A question over a pane, with the pane still there around it: TITLE, what it is about, and its buttons at the end
-    /// edge. It is in a [`Ui::stack`] over the pane's own column.
+    /// A question over a pane, with the pane still there around it, TOP under its top: TITLE, what it is about, and its
+    /// buttons at the end edge. It is in a [`Ui::stack`] over the pane's own column.
     pub fn dialog(
         &mut self,
         tag: &str,
         title: &str,
+        top: f32,
         body: impl Fn(&mut Ui) + 'static,
         buttons: impl Fn(&mut Ui) + 'static,
     ) {
@@ -523,7 +592,7 @@ impl Ui<'_> {
         })
         .pad(Pad {
             left: size::S4,
-            top: size::DIALOG_TOP,
+            top,
             right: size::S4,
             bottom: 0.0,
         });
