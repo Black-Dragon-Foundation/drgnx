@@ -78,6 +78,7 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                     may_swap: true,
                     test_job: false,
                     shares_lock: false,
+                    read_mib: 0,
                     held: false,
                 }
             })

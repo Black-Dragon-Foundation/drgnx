@@ -79,6 +79,7 @@ fn job(name: &str, p: Priority, need: u64, current: u64, p95: u64, elapsed: f64)
         may_swap: true,
         test_job: false,
         shares_lock: false,
+        read_mib: 0,
         held: false,
     }
 }
@@ -2006,6 +2007,7 @@ fn room_frame(ceiling: u64, margin: u64, free: i64, need: u64) -> StateFrame {
         backfill: None,
         above: None,
         pause_swap_mib: 0,
+        when_empty: None,
     }
 }
 

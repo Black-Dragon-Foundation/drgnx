@@ -414,6 +414,7 @@ mod tests {
             backfill: None,
             above: None,
             pause_swap_mib: 0,
+            when_empty: None,
         }
     }
 

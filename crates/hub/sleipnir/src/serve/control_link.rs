@@ -471,6 +471,7 @@ impl<W: Write + 'static> Serve<W> {
                     may_swap: l.meta.spec.keys.is_empty(),
                     test_job: l.meta.test_job,
                     shares_lock: self.shares_lock(l),
+                    read_mib: 0,
                     held: l.control.by_user.is_some(),
                 }
             })
@@ -763,6 +764,7 @@ impl<W: Write + 'static> Serve<W> {
             backfill: None,
             above: None,
             pause_swap_mib: 0,
+            when_empty: None,
         };
         self.send_state(&frame, &Last::default())
     }

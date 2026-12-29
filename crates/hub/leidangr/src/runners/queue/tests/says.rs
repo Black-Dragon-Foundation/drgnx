@@ -84,6 +84,7 @@ pub(super) fn state_frame_at(
             backfill: None,
             above: None,
             pause_swap_mib: 0,
+            when_empty: None,
         },
         running,
         slots: said.slots.clone(),

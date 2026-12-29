@@ -346,6 +346,7 @@ impl World {
                     may_swap: !l.plan.keyed,
                     test_job: l.plan.test,
                     shares_lock: l.plan.lock && locks > 1,
+                    read_mib: l.held(),
                     held: false,
                 })
                 .collect(),

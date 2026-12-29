@@ -398,6 +398,7 @@ impl Cx<'_> {
             backfill,
             above: None,
             pause_swap_mib: super::pause_swap_mib(self.f),
+            when_empty: None,
         }
     }
 

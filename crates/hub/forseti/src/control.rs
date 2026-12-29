@@ -265,6 +265,8 @@ pub struct Running {
     pub shares_lock: bool,
     /// The user paused it: it stands still already, and only the user lets it go on.
     pub held: bool,
+    /// The memory that a look measured for it, MiB; 0: none read it yet, or this platform measures no job.
+    pub read_mib: u64,
 }
 
 impl Running {
@@ -468,6 +470,19 @@ pub struct StateFrame {
     /// usual need, not with its `mem_p95` ([`KeyEstimate::counted_mib`]). 0: this machine freezes no job for memory.
     #[serde(default)]
     pub pause_swap_mib: u64,
+    /// What the runner would have for jobs with none of ours on it, from this look; none: a frame that says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_empty: Option<WhenEmpty>,
+}
+
+/// What a runner would have for jobs with none of ours on it: the hub reads it to know whether a job can ever start
+/// there ([`crate::room`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhenEmpty {
+    /// `free memory - floor - reserve + the memory that a look measured for each job there`, MiB.
+    pub free_mib: i64,
+    /// No job was there for a whole window.
+    pub settled: bool,
 }
 
 /// The backfill window of a runner that drains for a head (the allocator design, 5.2; approved by the user 2026-12-21).
@@ -705,6 +720,27 @@ fn est_in(est: &KeyEstimate, mode: Mode, ceiling_mib: u64, pause_swap_mib: u64) 
 /// formula ([`fits`]) admits a job with it, and a pause asks by it whether a job took more than it was given (`rank::to_pause`).
 fn start_need(est_mib: u64, cache_margin_mib: u64) -> u64 {
     est_mib + est_mib.div_ceil(10).max(cache_margin_mib)
+}
+
+/// What a job takes of a runner: its estimate and what its start asks for (the estimate with its cache margin).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub est_mib: u64,
+    pub need_mib: u64,
+}
+
+/// The [`Claim`] of a job with estimate EST, which declares at least MIN_MIB, on the runner that said FRAME.
+pub fn claim(est: &KeyEstimate, min_mib: u64, frame: &StateFrame) -> Claim {
+    let mode = if frame.role == MachineRole::Dedicated {
+        Mode::Away
+    } else {
+        frame.mode
+    };
+    let e = est_in(est, mode, frame.ceiling_mib, frame.pause_swap_mib).max(min_mib);
+    Claim {
+        est_mib: e,
+        need_mib: start_need(e, frame.cache_margin_mib),
+    }
 }
 
 /// The one room formula (the manager's call, 2026-12-20): whether a job with estimate EST, which declares at least

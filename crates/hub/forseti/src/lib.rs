@@ -36,6 +36,7 @@ pub mod priority;
 pub mod recorded;
 pub mod rerun;
 pub mod results;
+pub mod room;
 pub mod row;
 pub mod safety;
 pub mod share;

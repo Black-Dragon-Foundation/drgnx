@@ -340,6 +340,7 @@ impl World {
                     may_swap: true,
                     test_job: j.row.0 == "nextest",
                     shares_lock: false,
+                    read_mib: 0,
                     held: false,
                 })
                 .collect(),

@@ -382,6 +382,7 @@ mod tests {
                     backfill: None,
                     above: Some(Priority::P4),
                     pause_swap_mib: 24_000,
+                    when_empty: None,
                 },
                 running: vec![r()],
                 slots: vec!["s1".into()],
