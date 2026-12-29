@@ -14,10 +14,10 @@ use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, Cut, Kind, Size, Tree};
+use crate::block::{BlockId, Cut, Ink, Kind, Size, Tree};
 use crate::form::Level;
-use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::text::{ellipsize, ellipsize_folder, ellipsize_middle};
+use crate::layout::pass::{CODE_PAD, ICON, PAD, ink_style, text_style};
+use crate::layout::text::{Piece, ellipsize, ellipsize_folder, ellipsize_middle};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
@@ -102,7 +102,7 @@ impl Emit<'_> {
             return Ok(());
         };
         let (size, kids, baseline) = (en.size, en.kids.clone(), en.baseline);
-        let (content, lines) = (en.content.clone(), en.lines.clone());
+        let (content, lines, pieces) = (en.content.clone(), en.lines.clone(), en.pieces.clone());
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
@@ -129,7 +129,11 @@ impl Emit<'_> {
             _ => {}
         }
         if !px.intersect(&clip).is_empty() {
-            let shown = (content.as_deref().unwrap_or(""), lines.as_slice());
+            let shown = (
+                content.as_deref().unwrap_or(""),
+                lines.as_slice(),
+                pieces.as_slice(),
+            );
             self.items(b2, b, px, clip, shown)?;
         }
         let inner = match kind {
@@ -223,14 +227,14 @@ impl Emit<'_> {
     }
 
     /// Block B's items at R (device px), inside CLIP; TEXT is what it shows, and LINES that text as the layout broke it,
-    /// when it wraps.
+    /// when it wraps; PIECES is the same for a text of several looks.
     fn items(
         &mut self,
         b2: &saman::Blocking,
         b: BlockId,
         r: Rect,
         clip: Rect,
-        (text, lines): (&str, &[String]),
+        (text, lines, pieces): (&str, &[String], &[Vec<Piece>]),
     ) -> villa::Result<()> {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
@@ -534,6 +538,14 @@ impl Emit<'_> {
                         argb: t.colour(own_ring).to_argb(),
                     });
                 }
+            }
+            Kind::Text { .. } if n.mods.rich.is_some() => {
+                let looks = |look| {
+                    let (role, colour) = ink_style(n.mods.style, look);
+                    let own = n.mods.colour.filter(|_| look == Ink::Plain);
+                    (role, ink(own.unwrap_or(colour)))
+                };
+                self.rich(b2, name, Placed { r, clip }, pieces, looks)?;
             }
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
@@ -932,9 +944,62 @@ impl Emit<'_> {
         }))
     }
 
+    /// The LINES of a text of several looks as the items of block NAME, each piece in what LOOKS gives for its look. Code
+    /// has a surface of its own under it.
+    fn rich(
+        &mut self,
+        b: &saman::Blocking,
+        name: crate::block::BlockName,
+        Placed { r, clip }: Placed,
+        lines: &[Vec<Piece>],
+        looks: impl Fn(Ink) -> (TextRole, Token),
+    ) -> villa::Result<()> {
+        let (t, s) = (self.theme, self.scale);
+        let line = self.fonts.metrics(b, looks(Ink::Plain).0, s).line_height.0;
+        let pad = Lp(CODE_PAD).to_px(s).0;
+        for (row, pieces) in (0u64..).zip(lines) {
+            let y = r.y + i32::try_from(row).unwrap_or(i32::MAX / line.max(1)) * line;
+            if y + line <= clip.y || y >= clip.y + clip.h {
+                continue;
+            }
+            for (i, piece) in (0u64..).zip(pieces) {
+                let id = |sub| crate::view::piece_id(name, row, i, sub);
+                let x = r.x + piece.x.round() as i32;
+                let wide = piece.w.ceil() as i32;
+                let at = Rect::new(Px(x), Px(y), Px(wide), Px(line));
+                let mut inset = 0;
+                if piece.ink == Ink::Code {
+                    inset = pad;
+                    let m = self.fonts.metrics(b, TextRole::SmallCode, s);
+                    let high = m.ascent.0 + m.descent.0 + Lp(2.0).to_px(s).0;
+                    self.push(Prim::Quad {
+                        id: id(1),
+                        rect: Rect::new(Px(x), Px(y + (line - high) / 2), Px(wide), Px(high)),
+                        radius: t.metric(Token::RChip).to_px_f32(s),
+                        fill: t.colour(Token::Control).to_argb(),
+                    });
+                }
+                // the edge of the last letter is not cut where its width was rounded
+                let r = Rect {
+                    w: at.w + hairline(s) as i32,
+                    ..at
+                };
+                self.text(
+                    b,
+                    id(0),
+                    looks(piece.ink),
+                    &piece.text,
+                    Placed { r, clip },
+                    inset,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// TEXT in ROLE and COLOUR as item ID: from INSET past R's left edge, centred in R's height by the font's ascent
     /// and descent, clipped to R inside CLIP. Its glyphs go into the atlases.
-    fn text(
+    pub(crate) fn text(
         &mut self,
         b: &saman::Blocking,
         id: u64,

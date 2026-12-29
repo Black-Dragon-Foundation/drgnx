@@ -69,7 +69,7 @@ pub(crate) fn row_id(name: BlockName, row: u64, sub: u64) -> u64 {
 
 /// [`row_id`] for piece PIECE of a row: a row's text is drawn as one item for each colour, and its number is the piece
 /// [`NUMBER`]. A row's number is kept modulo 2^21, far more than the rows of one window.
-pub(super) fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
+pub(crate) fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
     (1 << 63)
         | ((u64::from(name.instance.0) & 0xffff) << 47)
         | ((u64::from(name.part) & 0xffff) << 31)
@@ -107,6 +107,8 @@ const WENT_BAR: (f32, f32) = (46.0, 2.0);
 /// The ground, the bar and the lines under the text of a picture, and its signs and words.
 pub(super) const PICTURE: u64 = 0xf2;
 pub(super) const PICTURE_WORD: u64 = 0xf1;
+/// What an empty view of words says.
+const HINT: u64 = 0xf0;
 
 /// The row that the scroll bar's thumb is filed under: no text has this many rows. The marks of the cursors are its
 /// piece 1, those of the lines from the disk its piece 2, and those of a picture its piece 3.
@@ -363,6 +365,22 @@ impl Emit<'_> {
             }
             Source::Excerpts(x) => self.excerpt_rows(b2, name, x.key(), r, clip)?,
         };
+        // the words that stand in an empty view until something is typed
+        if let (Some(hint), Source::View(v)) = (n.mods.hint.as_deref(), src)
+            && self.text.is_blank(v)
+        {
+            let line = Lp(super::words::LINE).to_px(self.scale).0;
+            let r = Rect { h: line, ..r };
+            let style = (Role::Ui, Token::Subtle);
+            self.text(
+                b2,
+                piece_id(name, 0, HINT, 0),
+                style,
+                hint,
+                Placed { r, clip },
+                0,
+            )?;
+        }
         self.text.drawn.insert(b, drawn);
         Ok(())
     }

@@ -254,6 +254,10 @@ impl BlockRef<'_> {
     pub fn shows(&mut self, state: crate::kit::State) -> &mut Self {
         self.mods(|m| m.shows = Some(state))
     }
+    /// In a stack, the block has its content's size and stands in the middle over the stack's lower edge.
+    pub fn foot(&mut self) -> &mut Self {
+        self.mods(|m| m.foot = true)
+    }
     /// A row centres its blocks on its cross axis.
     pub fn centre(&mut self) -> &mut Self {
         self.mods(|m| m.centre = true)
@@ -499,6 +503,15 @@ impl<'a> Ui<'a> {
             v: Val::Static(s.to_string()),
             heading: false,
         })
+    }
+
+    /// Static words of several looks, in lines that break at its width: RUNS in their order, each with its look. A newline
+    /// starts a line.
+    pub fn rich(&mut self, runs: &[(crate::Ink, String)]) -> BlockRef<'_> {
+        let words: String = runs.iter().map(|(_, words)| words.as_str()).collect();
+        let mut b = self.label(&words);
+        b.mods(|m| m.rich = Some(runs.into()));
+        b
     }
 
     /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, one line in `border-strong` around it
@@ -770,7 +783,25 @@ impl<'a> Ui<'a> {
     ) -> (BlockRef<'_>, State<(usize, bool)>) {
         let now = self.e.state(self.slab, (0, false));
         let mut b = self.list(l, f);
+        let line = Some(line);
         b.mods(|m| m.rest = Some(crate::block::Rest { line, now }));
+        (b, now)
+    }
+
+    /// The list L as [`Ui::list`] makes it, for a talk: it is only read, and it stands on its end while more comes, until
+    /// the user scrolls it away. The state says how many rows are below its view, and whether it is away from its end.
+    pub fn talk_list<T: Model>(
+        &mut self,
+        l: List<T>,
+        f: impl Fn(&mut Ui, Obj<T>) + 'static,
+    ) -> (BlockRef<'_>, State<(usize, bool)>) {
+        let now = self.e.state(self.slab, (0, false));
+        let mut b = self.list(l, f);
+        b.mods(|m| {
+            m.rest = Some(crate::block::Rest { line: None, now });
+            m.follow = true;
+            m.reader = true;
+        });
         (b, now)
     }
 

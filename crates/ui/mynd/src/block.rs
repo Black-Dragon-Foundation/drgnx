@@ -410,6 +410,12 @@ pub(crate) struct Mods {
     pub item_row: Option<Val<String>>,
     /// No agent can read the block or what it holds.
     pub user_only: bool,
+    /// The text's words with the look of each ([`crate::Ui::rich`]).
+    pub rich: Option<Rc<[(Ink, String)]>>,
+    /// A list that stands on its end until the user scrolls it ([`crate::Ui::talk_list`]).
+    pub follow: bool,
+    /// In a stack, the block stands in the middle over the lower edge.
+    pub foot: bool,
 }
 
 /// The steps of a [`crate::Ui::room`], and how many of each the column has reached.
@@ -420,11 +426,26 @@ pub(crate) struct RoomSteps {
 }
 
 /// What a list that scrolls says of itself: NOW is how many lines, each LINE high (logical px), are below its view, and
-/// whether it is higher than its view at all. The layout writes it.
+/// whether it is higher than its view at all; with no LINE, how many of its rows are below its view, and whether it is
+/// away from its end. The layout writes it.
 #[derive(Clone, Copy)]
 pub(crate) struct Rest {
-    pub line: f32,
+    pub line: Option<f32>,
     pub now: State<(usize, bool)>,
+}
+
+/// The look of some words in a text of several ([`crate::Ui::rich`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Ink {
+    Plain,
+    Strong,
+    Italic,
+    /// Code: small code letters on a surface of their own.
+    Code,
+    Link,
+    /// How many lines came, and how many went.
+    Added,
+    Gone,
 }
 
 /// One block.

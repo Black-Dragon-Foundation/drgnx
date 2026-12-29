@@ -247,12 +247,7 @@ impl Documents {
                         .map_or(est, |k| heights.get(k).0)
                         .max(1.0)
                 };
-                let (a, off) = self
-                    .lay
-                    .anchors
-                    .get(&b)
-                    .and_then(|x| list.index_now(e, x.key).map(|a| (a, x.offset.0)))
-                    .unwrap_or((0, 0.0));
+                let (a, off) = self.lay.held(e, b, list);
                 let top = if i >= a {
                     off + (a..i).map(h).sum::<f32>()
                 } else {

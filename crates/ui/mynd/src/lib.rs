@@ -41,7 +41,7 @@ pub mod view;
 mod why;
 
 pub use agent::{Address, Event, Grants, Mark, ObjRef, PaneInfo, Projection, SubId};
-pub use block::{Axis, BlockId, BlockName, InstanceId, Pad, Role, Size, Style};
+pub use block::{Axis, BlockId, BlockName, Ink, InstanceId, Pad, Role, Size, Style};
 pub use control::Dot;
 pub use drag::{Drag, ShapeDrag};
 pub use form::{Form, Level};

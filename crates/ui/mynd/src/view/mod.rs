@@ -48,7 +48,7 @@ pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, th
 pub use motion::{Grip, Motion, Press, Taken};
 pub use nav::ScrollBy;
 pub use paste::{PASTE_MAX, PastePlace};
-pub(crate) use rows::ViewIn;
+pub(crate) use rows::{ViewIn, piece_id};
 
 use crate::block::{BlockId, Kind, Size, Tree};
 use crate::host::Documents;
@@ -352,6 +352,18 @@ impl ViewBlock<'_> {
             v.gutter = Gutter::Words;
         }
         self.mods(|m| m.max_rows = Some(most))
+    }
+
+    /// What a view of [`Self::words`] says while it is empty.
+    pub fn hint(self, h: &str) -> Self {
+        let h = h.to_string();
+        self.mods(|m| m.hint = Some(h))
+    }
+
+    /// What the view is to its host ([`Documents::tag`]).
+    pub fn tag(self, t: &str) -> Self {
+        let t = t.to_string();
+        self.mods(|m| m.tag = Some(t))
     }
 
     /// Decorate the view with SET's ranges as KIND: each item's range comes from its type's [`Ranged`], and a

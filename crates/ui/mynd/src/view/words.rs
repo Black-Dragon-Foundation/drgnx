@@ -65,6 +65,16 @@ impl Texts {
         Some(buf.slice(0..buf.len_chars()))
     }
 
+    /// Whether view V has no text, also none that is still composed.
+    pub(super) fn is_blank(&self, v: Obj<ViewModel>) -> bool {
+        let st = self.store.state();
+        let empty = |p: &Pane| {
+            let doc = st.docs.get(st.view(p.n).ok()?.doc).ok()?;
+            Some(p.preedit.is_none() && doc.buffer().len_chars() == 0)
+        };
+        self.panes.get(&v.key()).and_then(empty).unwrap_or(false)
+    }
+
     fn words_pane(&self, kind: &Kind) -> Option<&Pane> {
         match kind {
             Kind::View(v) if v.gutter == Gutter::Words => match v.src {

@@ -32,6 +32,14 @@ pub struct DisplayCfg {
     pub words: Option<wrap::Words>,
 }
 
+impl DisplayCfg {
+    /// Whether the rows for OTHER are those for this one: only the widths differ, and by less than a px or two.
+    pub fn near(&self, other: &DisplayCfg) -> bool {
+        let width = self.width;
+        (width.0 - other.width.0).abs() < 1.5 && DisplayCfg { width, ..*other } == *self
+    }
+}
+
 /// A position in the display: a row, and a column counted in cells (a wide char is two, a tab up to its stop).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayPoint {

@@ -1,6 +1,8 @@
 //! The kit: the parts a view is made of, and the one table of their sizes. A view puts parts together; it sets no row
 //! height, padding or indent of its own.
 
+mod talk;
+
 use kvardi::Lp;
 use mot::Token;
 use tafl::Rd;
@@ -112,6 +114,9 @@ pub mod size {
     /// A line of what a thing said last, and one at the foot of a pane.
     pub const STEP: f32 = 24.0;
     pub const FOOT: f32 = 34.0;
+    /// The most width of what the user said, and the most rows of the field of a talk: it scrolls then.
+    pub const SAID: f32 = 300.0;
+    pub const COMPOSER_ROWS: usize = 8;
 }
 
 /// The text of a button and its room at each side: less for the small one of a notice or a strip, and for a flat one

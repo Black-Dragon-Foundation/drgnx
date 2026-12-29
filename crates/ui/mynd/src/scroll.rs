@@ -227,6 +227,30 @@ impl Documents {
             .is_some_and(|b| self.read_key(e, b, lykill::Named::PageDown))
     }
 
+    /// The list of group GROUP in window WINDOW, which follows its end, goes to it and stays there.
+    pub fn go_to_end(&mut self, window: u64, group: &str) {
+        if let Some(b) = self.list_in_window(window, group) {
+            self.lay.loose.remove(&b);
+            self.lay.shows.remove(&b);
+            self.lay.anchors.remove(&b);
+        }
+    }
+
+    /// Where the list of group GROUP in window WINDOW stands, when the user moved it away from the end that it follows.
+    pub fn place_in_list(&self, window: u64, group: &str) -> Option<Anchor> {
+        let b = self.list_in_window(window, group)?;
+        self.lay.loose.contains(&b).then(|| self.anchor(b))?
+    }
+
+    /// The list of group GROUP in window WINDOW stands at A ([`Documents::place_in_list`]); whether there is such a list.
+    pub fn put_list_at(&mut self, window: u64, group: &str, a: Anchor) -> bool {
+        let Some(b) = self.list_in_window(window, group) else {
+            return false;
+        };
+        self.scroll_to(b, a);
+        true
+    }
+
     /// Move the rows LIST of list block B by BY; whether they moved.
     fn scroll_list(&mut self, e: &mut Engine, b: BlockId, list: tafl::AnyList, by: Wheel) -> bool {
         list.pull(e);
@@ -258,12 +282,7 @@ impl Documents {
             }
             (a, off)
         };
-        let held = self
-            .lay
-            .anchors
-            .get(&b)
-            .and_then(|a| list.index_now(e, a.key).map(|i| (i, a.offset.0)))
-            .unwrap_or((0, 0.0));
+        let held = self.lay.held(e, b, list);
         let was = at_top(held.0, held.1);
         let dy = match by {
             Wheel::Px(px) => px,
