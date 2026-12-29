@@ -651,6 +651,7 @@ fn the_small_list_stands_over_the_row_of_the_cursor() {
             ("All", 18.0, 18.0),
             ("Deleted", 51.0, 18.0),
             ("store_path", 36.0, 74.0),
+            ("9 lines", 234.0, 100.0),
             ("Paste", 14.0, 266.0),
         ] {
             near(words, of(words).0, left);
@@ -891,6 +892,9 @@ fn the_history_has_its_parts_where_the_picture_has_them() {
             ("you deleted 9 lines", 1193.0),
             ("commit 7310cfb", 1193.0),
             ("Yesterday", 1129.0),
+            ("13:58", 1145.0),
+            ("undone: you typed 3 lines", 1209.0),
+            ("Compare", 176.0),
         ] {
             near(words, of(words).x, left);
         }

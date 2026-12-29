@@ -140,7 +140,7 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64) {
             } else if *none {
                 page::none(ui, p);
             } else {
-                ui.list(rows, |ui, it| page::piece_row(ui, it, false))
+                ui.list(rows, |ui, it| page::piece_row(ui, it, page::Ends::Lines))
                     .label("Pieces")
                     .group(&page::tag(tab))
                     .tag(&page::list(tab))

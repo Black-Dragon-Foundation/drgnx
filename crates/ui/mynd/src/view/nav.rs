@@ -247,7 +247,7 @@ impl Documents {
     /// The jump of view V that waits for its text ends.
     pub(super) fn end_target(&mut self, v: Obj<ViewModel>) {
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
-            p.target = None;
+            (p.target, p.first) = (None, None);
         }
     }
 
@@ -304,7 +304,8 @@ impl Documents {
 
     /// The user's cursor of view V goes to line LINE and column COL (from 0; past the end is the end), and the line
     /// comes into the middle of the view when it is not in it. A line that a text which is still read does not have yet
-    /// is kept: the cursor goes to the last line now, and to LINE when the text has it ([`Documents::reload_text`]).
+    /// is kept: the cursor goes to the last line now, and to LINE when the text has it ([`Documents::reload_text`]). A view
+    /// that no frame drew yet goes there with its first one.
     pub fn goto_line(&mut self, e: &mut Engine, v: Obj<ViewModel>, line: usize, col: usize) {
         self.end_target(v);
         let Some(at) = self.view_line_char(v, line, col) else {
@@ -319,6 +320,9 @@ impl Documents {
         }
         let rows = self.on_text(v, |t| (t.map.row_of_line(at.1), t.top_row(), t.seen.rows));
         let Some((row, top, rows)) = rows else {
+            if let Some(p) = self.text.panes.get_mut(&v.key()) {
+                p.first = Some(at.1);
+            }
             return;
         };
         if row < top || row >= top + rows {

@@ -17,9 +17,10 @@ use crate::parts::{ENTER, SIDE, foot_row, heading, out, rule};
 /// From this width on the list stands beside the text (`history.css`, `.hl`).
 const WIDE: f32 = 720.0;
 const LIST: f32 = 320.0;
-/// The time of a row, the step to the right of a row that is undone or a part of the one above.
+/// The time of a row, and the block that puts a row one step to the right (16 px with the gap after it): it is undone or a
+/// part of the one above.
 const TIME: f32 = 34.0;
-const STEP: f32 = 16.0;
+const STEP: f32 = 8.0;
 /// The strip of a narrow pane, the breadcrumb, and the question under a place that waits.
 const STRIP: f32 = 34.0;
 const CRUMBS: f32 = 26.0;
@@ -565,18 +566,30 @@ fn change_row(ui: &mut Ui, it: Obj<HistoryRow>) {
                                 .strong_selected()
                                 .width(Lp(TIME));
                             sign(ui, icon, agent, *colour as usize);
-                            let mut words = ui.text(move |r| it.words(r));
-                            words.cut();
-                            if *quiet {
-                                words.colour(T::Muted).strong_selected();
+                            let quiet = *quiet;
+                            let words = move |ui: &mut Ui| {
+                                let mut words = ui.text(move |r| it.words(r));
+                                // what was done stays whole while the name after it can give up room
+                                words.share(1.0);
+                                if quiet {
+                                    words.colour(T::Muted).strong_selected();
+                                }
+                            };
+                            if !*more {
+                                words(ui);
+                                ui.spacer();
+                                return;
                             }
-                            if *more {
+                            ui.row(move |ui| {
+                                words(ui);
                                 ui.text(move |r| format!("\u{b7} {}", it.more(r)))
                                     .style(Style::Small)
                                     .strong_selected()
                                     .cut();
-                            }
-                            ui.spacer();
+                            })
+                            .gap(Lp(size::S1))
+                            .centre()
+                            .width(Size::Fill(1.0));
                         },
                     );
                 },
@@ -625,11 +638,11 @@ fn foot(ui: &mut Ui, p: Obj<Page>, tag: String) {
                 question(ui, p, &tag);
                 return;
             }
-            foot_row(ui, if choice { size::S2 } else { SIDE }, move |ui| {
+            foot_row(ui, SIDE, move |ui| {
                 if choice {
                     modes(ui, p, &tag, false);
                 }
-                amount(ui, p);
+                amount(ui, p, choice);
                 let of = tag.clone();
                 ui.switch(
                     move |r| p.back_key(r),
@@ -643,8 +656,9 @@ fn foot(ui: &mut Ui, p: Obj<Page>, tag: String) {
     );
 }
 
-/// `11 lines in 2 places`, with the key of the next place; or why the button does nothing.
-fn amount(ui: &mut Ui, p: Obj<Page>) {
+/// `11 lines in 2 places`, with the key of the next place; or why the button does nothing. AFTER: it stands after the
+/// choice.
+fn amount(ui: &mut Ui, p: Obj<Page>, after: bool) {
     ui.switch(
         move |r| (p.why(r).is_empty(), p.next_key(r)),
         move |ui, (shows, key)| {
@@ -669,7 +683,7 @@ fn amount(ui: &mut Ui, p: Obj<Page>) {
                 ui.spacer();
             })
             .pad(Pad {
-                left: 2.0,
+                left: if after { 10.0 } else { 0.0 },
                 top: 0.0,
                 right: 10.0,
                 bottom: 0.0,
@@ -681,7 +695,8 @@ fn amount(ui: &mut Ui, p: Obj<Page>) {
     );
 }
 
-/// The button that does it; SHORT: in the strip of a narrow pane, where it takes the keys.
+/// The button that does it. While it can do nothing it has no key: Enter is another button's then. SHORT: in the strip of a
+/// narrow pane, where it is a plain button that takes the keys.
 fn main(ui: &mut Ui, p: Obj<Page>, tag: String, short: bool) {
     ui.switch(
         move |r| {
@@ -693,12 +708,16 @@ fn main(ui: &mut Ui, p: Obj<Page>, tag: String, short: bool) {
                 return;
             }
             let mut b = ui.command_button("history.act");
-            b.words(words).primary().cut().key_hint(ENTER).tag(&tag);
+            b.words(words).cut().tag(&tag);
             if short {
                 b.small().autofocus();
+            } else {
+                b.primary();
             }
             if *off {
                 b.disabled();
+            } else {
+                b.key_hint(ENTER);
             }
         },
     );

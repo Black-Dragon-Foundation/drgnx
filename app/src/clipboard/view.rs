@@ -1032,7 +1032,11 @@ impl App {
         let marks = self.clip.marks.get(&v.os).filter(|m| !m.is_empty());
         let boxes = marks.is_some();
         for row in &v.listed {
-            let heading = here.heading(row);
+            let heading = if v.small.is_some() {
+                here.day_of(row)
+            } else {
+                here.heading(row)
+            };
             let first = heading != over;
             if first {
                 over.clone_from(&heading);

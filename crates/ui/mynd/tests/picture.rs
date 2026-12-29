@@ -56,3 +56,25 @@ fn a_picture_has_a_ground_on_each_line_that_differs_and_a_mark_for_each_place() 
     })
     .unwrap();
 }
+
+// Proves: a picture whose place is far down is there in its first frame, about in the middle, and not one frame later.
+#[test]
+fn a_view_goes_to_a_line_before_its_first_frame() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b, &sb, "a.txt", &"same\n".repeat(300)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+        });
+        docs.goto_line(&mut e, v, 200, 0);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let place = docs.lines_place(v, &(200..201)).expect("the line shows");
+        assert!((250.0..350.0).contains(&place.y.0), "{place:?}");
+        let block = docs.find(docs.root(i).expect("the root"), "view")[0];
+        let rows = docs.view_rows(block);
+        assert!(rows.iter().any(|(row, ..)| *row == 200), "{rows:?}");
+    })
+    .unwrap();
+}

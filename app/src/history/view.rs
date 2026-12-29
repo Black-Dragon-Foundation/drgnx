@@ -788,16 +788,21 @@ impl App {
         let back = self.back_here();
         let started = saman::spawn_thread("app:history", move |b| {
             let got = job.run(b).map(|done| {
+                // with no row it is the text of the file that was asked
+                let path_of = |d: &Done| match (&d.look.key, &d.want.text) {
+                    (Some(k), _) => Some(k.path.clone()),
+                    (None, Text::File { path, .. }) => Some(path.clone()),
+                    (None, Text::Project { .. }) => None,
+                };
                 let same = |old: &Done| {
-                    let path = |d: &Done| d.look.key.as_ref().map(|k| k.path.clone());
-                    path(old) == path(&done)
+                    path_of(old) == path_of(&done)
                         && old.look.picture == done.look.picture
                         && old.look.before == done.look.before
                 };
                 // a large text is read into its document here
                 let doc = (!before.as_deref().is_some_and(same)).then(|| {
-                    let path = done.look.key.as_ref().map(|k| k.path.as_path());
-                    Box::new(made(number, path, &done.look.picture.text))
+                    let path = path_of(&done);
+                    Box::new(made(number, path.as_deref(), &done.look.picture.text))
                 });
                 (done, doc)
             });
@@ -941,6 +946,9 @@ impl App {
                 Sign::Icon(icon) => (*icon, String::new(), 0),
                 Sign::Agent(name, place) => ("", name.clone(), *place as u64),
             };
+            // the line of an undone change and of another program's is told to a screen reader only
+            let program = item.is_change() && matches!(item.sign, Sign::Icon(_));
+            let plain = (item.undone || program) && !item.nested && item.more.starts_with("line ");
             let model = HistoryRow {
                 heading: if first { heading } else { String::new() },
                 time: words::clock(item.time_ms).1,
@@ -948,7 +956,11 @@ impl App {
                 agent,
                 colour,
                 words: item.words.clone(),
-                more: item.more.clone(),
+                more: if plain {
+                    String::new()
+                } else {
+                    item.more.clone()
+                },
                 inner: item.undone || item.nested,
                 quiet: item.undone || item.quiet,
                 note: if i + 1 == all {

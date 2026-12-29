@@ -467,13 +467,23 @@ impl Here {
         if row.pinned {
             return "Pinned".to_owned();
         }
+        let day = self.day_of(row);
+        if day.is_empty() {
+            "Today".to_owned()
+        } else {
+            day
+        }
+    }
+
+    /// The heading of the row in the small list, which has all rows in the order of their time: its day, and none for today.
+    pub fn day_of(&self, row: &Row) -> String {
         // the text that is not kept is on the clipboard now
         if matches!(row.kind, Kind::NotKept(_)) {
-            return "Today".to_owned();
+            return String::new();
         }
         let day = stund::local(row.time_ms / 1000).day;
         match self.day - day {
-            0 => "Today".to_owned(),
+            0 => String::new(),
             1 => "Yesterday".to_owned(),
             _ => date(day, self.day),
         }

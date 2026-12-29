@@ -160,7 +160,7 @@ impl Ranged for Mark {
 
 impl mynd::Present for PieceRow {
     fn present(ui: &mut Ui, it: Obj<Self>) {
-        piece_row(ui, it, false);
+        piece_row(ui, it, Ends::Short);
     }
 
     fn commands(c: &mut mynd::Commands<Self>) {
@@ -488,7 +488,8 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
                 let (group, tag) = (tag(tab), if below { list(tab) } else { alone(tab) });
                 let rows = core.rows;
                 ui.column(move |ui| {
-                    ui.list(rows, move |ui, it| piece_row(ui, it, columns))
+                    let shows = if columns { Ends::Columns } else { Ends::Short };
+                    ui.list(rows, move |ui, it| piece_row(ui, it, shows))
                         .label("Pieces")
                         .group(&group)
                         .tag(&tag)
@@ -513,7 +514,7 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
 }
 
 /// The row IT, with the heading of its group over it when it is the first of one.
-pub(super) fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
+pub(super) fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, shows: Ends) {
     ui.column(move |ui| {
         ui.when(
             move |r| !it.heading(r).is_empty(),
@@ -562,7 +563,7 @@ pub(super) fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
                             }
                         },
                     );
-                    ui.when(move |r| !it.gone(r), move |ui| ends(ui, it, columns));
+                    ui.when(move |r| !it.gone(r), move |ui| ends(ui, it, shows));
                 },
             )
             .width(Size::Fill(1.0))
@@ -575,8 +576,18 @@ pub(super) fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
     .width(Size::Fill(1.0));
 }
 
-/// How many lines, from where and when. Without columns, what is empty takes no room.
-fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
+/// What stands at the right end of a row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ends {
+    /// How many lines, from where and when, each in its column.
+    Columns,
+    /// The same with no columns: what is empty takes no room.
+    Lines,
+    /// From where and when.
+    Short,
+}
+
+fn ends(ui: &mut Ui, it: Obj<PieceRow>, shows: Ends) {
     let origin = move |ui: &mut Ui, width: Option<f32>| {
         let mut b = ui.text(move |r| it.origin(r));
         b.style(Style::Small).strong_selected().cut();
@@ -594,7 +605,7 @@ fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
         })
         .width(Lp(TIME));
     };
-    if columns {
+    if shows == Ends::Columns {
         ui.text(move |r| it.lines(r))
             .style(Style::Small)
             .strong_selected()
@@ -602,6 +613,14 @@ fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
         origin(ui, Some(ORIGIN));
         time(ui);
     } else {
+        ui.when(
+            move |r| shows == Ends::Lines && !it.lines(r).is_empty(),
+            move |ui| {
+                ui.text(move |r| it.lines(r))
+                    .style(Style::Small)
+                    .strong_selected();
+            },
+        );
         ui.switch(
             move |r| (!it.origin(r).is_empty(), it.long(r)),
             move |ui, (shows, long)| {

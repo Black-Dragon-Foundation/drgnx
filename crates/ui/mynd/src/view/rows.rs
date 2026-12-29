@@ -691,6 +691,31 @@ impl Emit<'_> {
             px: 1.0 / eff,
             bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
         });
+        // the line that the view had to go to before it was drawn: how high it is is known now. The place is set and the
+        // rows are drawn from there, so no frame shows another one
+        if let Some(line) = p.first.take() {
+            p.reveal.get_or_insert(view.scroll.left_col);
+            let to = p.map.as_ref().and_then(|map| {
+                let (row, top) = (map.row_of_line(line), map.row_of_line(top_line));
+                if row >= top && row < top + fit {
+                    return None;
+                }
+                let to = row.saturating_sub(fit / 2).min(total.saturating_sub(fit));
+                let (at, part) = map.line_of_row(to);
+                Some(if part > 0 {
+                    (at + 1).min(buf.lines() - 1)
+                } else {
+                    at
+                })
+            });
+            if let Some(to) = to {
+                let n = p.n;
+                drop(st);
+                store.scroll(n, to);
+                let at = Placed { r: whole, clip };
+                return self.view_rows(b, (name, gutter_of, card), pane, at, vin, float);
+            }
+        }
         let (n, reveal, looks) = (p.n, p.reveal.take(), p.looks.clone());
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());

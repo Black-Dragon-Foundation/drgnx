@@ -88,6 +88,9 @@ pub(crate) struct Pane {
     /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
     /// is read. A scroll, a click or another jump ends it.
     pub target: Option<(usize, usize)>,
+    /// The line that is to be in the view at its next frame: a jump of a view that no frame drew yet, so that nobody knows
+    /// how many rows it has.
+    pub first: Option<usize>,
     /// The column that Up and Down keep for each cursor, in the order of the cursors, set by the first of them; any other
     /// move and a press end them.
     pub goal: Vec<u32>,
@@ -465,6 +468,7 @@ impl Documents {
                 wheel_rest: 0.0,
                 kept: None,
                 target: None,
+                first: None,
                 goal: Vec::new(),
                 mark: false,
                 many: many::Many::default(),
