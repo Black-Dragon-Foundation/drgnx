@@ -32,7 +32,7 @@ const INLINE: f32 = 420.0;
 const LINES: f32 = 52.0;
 const ORIGIN: f32 = 176.0;
 const ORIGIN_MOST: f32 = 118.0;
-const TIME: f32 = 35.0;
+const TIME: f32 = 34.0;
 /// The width of the switch's words.
 const SWITCH: f32 = 530.0;
 /// The room of a blank in a small text.
@@ -626,10 +626,12 @@ fn ends(ui: &mut Ui, it: Obj<PieceRow>, shows: Ends) {
     let time = move |ui: &mut Ui| {
         ui.row(move |ui| {
             ui.spacer();
+            // five digits need a part of a px more, which is blank
             ui.text(move |r| it.time(r))
                 .style(Style::Digits)
                 .colour(T::Subtle)
-                .strong_selected();
+                .strong_selected()
+                .at_most(Lp(TIME));
         })
         .width(Lp(TIME));
     };

@@ -19,7 +19,7 @@ const WIDE: f32 = 720.0;
 const LIST: f32 = 320.0;
 /// The time of a row, and the block that puts a row one step to the right (16 px with the gap after it): it is undone or a
 /// part of the one above.
-const TIME: f32 = 35.0;
+const TIME: f32 = 34.0;
 const STEP: f32 = 8.0;
 /// The most of a narrow row that the words have before the name of a file.
 const NAMED: f32 = 0.6;
