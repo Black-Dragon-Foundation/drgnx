@@ -355,6 +355,9 @@ impl SharedDeny {
     }
 
     /// Counts one more question, and starts the looks when none runs. The number of the question.
+    ///
+    /// The looks run on the pool where the list was made (the hub's own), never on the runtime of the question that
+    /// starts them: that one can be short (`saman::apart`), and the look would end with it, for every other question too.
     fn turn(&self, again: bool) -> u64 {
         let mut turns = saman::lock(&self.0.turns);
         turns.asked += 1;
@@ -365,8 +368,11 @@ impl SharedDeny {
                 deny: self.clone(),
                 ended: false,
             };
-            saman::spawn("deny-look", run.looks())
-                .detach("ends with the last question that waits for a look");
+            let task = match &self.0.home {
+                Some(home) => home.spawn("deny-look", run.looks()),
+                None => saman::spawn("deny-look", run.looks()),
+            };
+            task.detach("ends with the last question that waits for a look");
         }
         turns.asked
     }

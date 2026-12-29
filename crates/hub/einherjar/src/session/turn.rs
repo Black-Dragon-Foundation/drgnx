@@ -445,6 +445,58 @@ impl Session {
 }
 
 impl Session {
+    /// Whether the deny list keeps one of FACTS of turn TURN's prompt from agents. While it cannot be asked, the turn
+    /// waits for its word: nothing is sent, no card is made, no session ends, and the conversation says why. None: the
+    /// prompt is no longer this turn's to send.
+    async fn kept_at_turn(
+        self: &Arc<Self>,
+        front: &dyn stjorn::host::Host,
+        turn: u64,
+        facts: &serde_json::Value,
+    ) -> Option<bool> {
+        // before the first question, so that no word is missed
+        let mut words = stjorn::cleared::deny_words(front);
+        // one more question at once: a look that failed once has its answer at the next one
+        let (mut again, mut said) = (true, false);
+        loop {
+            if let Some(words) = &mut words {
+                words.mark_unchanged();
+            }
+            let why = match stjorn::cleared::asked_kept(front, facts).await {
+                stjorn::brief::Asked::Yes(()) => return Some(false),
+                stjorn::brief::Asked::No(_) => return Some(true),
+                stjorn::brief::Asked::NotNow(why) => why,
+            };
+            if !self.locked().core().is_unsent(turn) {
+                return None;
+            }
+            if std::mem::take(&mut again) {
+                continue;
+            }
+            if !std::mem::replace(&mut said, true) {
+                tracing::warn!(sid = %self.id, turn, "a prompt waits for the deny list: {why}");
+                let mut rest = serde_json::Map::new();
+                rest.insert(
+                    "text".into(),
+                    json!(format!(
+                        "The prompt waits: nobody can say now whether the agent may have it ({why}). It is sent only \
+                         when there is an answer. Stop takes it back."
+                    )),
+                );
+                self.locked().push(EntryType::Notice, rest);
+                self.flush_transcript();
+                self.changed();
+            }
+            match &mut words {
+                Some(words) if words.changed().await.is_ok() => {}
+                // nothing can bring an answer: nothing is sent
+                _ => std::future::pending().await,
+            }
+        }
+    }
+}
+
+impl Session {
     /// A prompt from ORIGIN, through the session's one door ([`SessionCell::prompt`]).  Idle, it goes behind whatever a
     /// Stop held back and the queue is delivered; during a turn it waits in the queue (ahead of the ordinary ones when
     /// the profile's mode is `steer`).  It never cancels: `interrupt` mode queues too, and only Stop cancels.
@@ -492,7 +544,8 @@ impl Session {
     /// queued prompt unless a Stop or a pause holds it.  The prompt goes only if the turn is still to send (the core's
     /// `Sending` step, then [`TurnCore::writes`], both under the state's lock): a Stop, an exit or the hub's end may have
     /// put it back in the queue since it began.  Each wait before the send has a limit, and at the limit the turn goes on
-    /// or ends: a disk that gives no answer is no turn that runs for ever.
+    /// or ends: a disk that gives no answer is no turn that runs for ever. Only the deny list is waited for without a
+    /// limit ([`Session::kept_at_turn`]): the text stays closed until there is an answer.
     pub(super) async fn turn(self: Arc<Self>, turn: u64, item: Queued) {
         // each step before the send is logged: a turn that never sends shows how far it came
         tracing::debug!(sid = %self.id, turn, "turn: taken");
@@ -508,7 +561,11 @@ impl Session {
         if let Some(facts) = item.facts() {
             let front = self.front();
             let held = match &front {
-                Some(f) => stjorn::cleared::held_kept(f.as_ref(), facts).await,
+                Some(f) => match self.kept_at_turn(f.as_ref(), turn, facts).await {
+                    Some(held) => held,
+                    // the turn was taken back while it waited
+                    None => return,
+                },
                 None => true,
             };
             if held {
