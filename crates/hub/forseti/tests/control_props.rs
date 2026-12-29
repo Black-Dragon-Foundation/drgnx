@@ -318,6 +318,7 @@ impl World {
                 running: vec![],
                 next: None,
                 waiting: false,
+                refused: false,
                 psi: true,
             }),
         };
