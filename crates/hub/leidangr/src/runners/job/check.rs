@@ -37,13 +37,19 @@ pub(super) struct Held {
 /// The kind of the outbox effect that tells a check's end; its payload is the check's id.
 pub(super) const TOLD: &str = "check-ended";
 
-/// How job ID ended as read in C (the transaction that ends it, or the store's own connection): its end, the machine its
-/// last attempt ran on and when that attempt started (its phase history), and its test rows. None while it goes on.
-fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
-    let body: String = c
-        .query_row("select body from job where id = ?1", [id], |r| r.get(0))
-        .ok()?;
-    let job: Job = super::blobs::decode_job(c, &body, &mut Default::default()).ok()?;
+/// When job ID ran and how it ended, as read in C: what its check's row shows without its test rows. None while it goes
+/// on.
+struct JobTimes {
+    verdict: forseti::Verdict,
+    machine: String,
+    started: u64,
+    ended: u64,
+}
+
+/// The end of job ID as read in C (the transaction that ends it, or the store's own connection): the machine its last
+/// attempt ran on and when that attempt started are in its phase history.
+fn job_times_in(c: &urdr::Connection, id: &str) -> Option<JobTimes> {
+    let job = job_bare_in(c, id)?;
     let end = job.phase.ended()?;
     let events: Vec<(u64, super::phase::Phase)> = {
         let mut st = c
@@ -69,6 +75,17 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
             .map(|s| s.name().to_string())
             .unwrap_or_default(),
     };
+    Some(JobTimes {
+        verdict: end.verdict.clone(),
+        machine,
+        started,
+        ended: end.at,
+    })
+}
+
+/// How job ID ended, with its test rows: [`job_times_in`] and what its tests said. None while it goes on.
+fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
+    let times = job_times_in(c, id)?;
     let kept = c
         .query_row(
             "select ran, failed, rows from job_tests where job = ?1",
@@ -89,11 +106,11 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
         .and_then(|(_, _, rows)| super::testrows::rows(c, decode(&rows).ok()?).ok())
         .unwrap_or_default();
     Some(JobEnd {
-        verdict: end.verdict.clone(),
+        verdict: times.verdict,
         tests,
-        machine,
-        started,
-        ended: end.at,
+        machine: times.machine,
+        started: times.started,
+        ended: times.ended,
         log: None,
         rows,
     })
@@ -114,7 +131,7 @@ pub fn said_in(c: &urdr::Connection, job: &str, stage: &str, filter: Option<&str
 /// Why job JOB is red with no evidence at all, on C: its listing failed (the runner's words), or no test matched FILTER.
 fn no_evidence_in(c: &urdr::Connection, job: &str, filter: Option<&str>) -> Option<String> {
     use forseti::Verdict as V;
-    let row = job_in(c, job)?;
+    let row = job_bare_in(c, job)?;
     let end = row.phase.ended()?;
     if let Some(super::phase::Failure::Step { tail, .. }) = &end.failure
         && tail
@@ -200,27 +217,24 @@ pub(super) fn ids_in(
     Ok(read(c, &q, &[], bad, |r| r.col(0))?.into_iter().collect())
 }
 
-/// Job ID as the store's row on C has it; none for a row that is gone or cannot be read, which the log says.
-pub(super) fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
-    job_of(c, id, &mut Default::default())
+/// Job ID as the store's row on C has it, without its artifact lists ([`super::blobs::decode_job_bare`]); none for a row
+/// that is gone or cannot be read, which the log says.
+fn job_bare_in(c: &urdr::Connection, id: &str) -> Option<Job> {
+    job_bare_of(c, id)
         .inspect_err(|e| tracing::warn!("job {id}: its row was not read: {e}"))
         .ok()
         .flatten()
 }
 
-/// [`job_in`] for a reader of many jobs: each list that their rows name is parsed once (one list is about 180 KiB, and
-/// most jobs of a check name the same one). None for a job with no row; a row that cannot be read is an error.
-pub(super) fn job_of(
-    c: &urdr::Connection,
-    id: &str,
-    lists: &mut super::blobs::Lists,
-) -> villa::Result<Option<Job>> {
+/// [`job_bare_in`] for a list of jobs. None for a job with no row; a row that cannot be read is an error. A job read
+/// here is never written back: its lists are empty.
+pub(super) fn job_bare_of(c: &urdr::Connection, id: &str) -> villa::Result<Option<Job>> {
     use urdr::sql::OptionalExtension;
     let body: Option<String> = c
         .query_row("select body from job where id = ?1", [id], |r| r.get(0))
         .optional()
         .map_err(db)?;
-    body.map(|body| super::blobs::decode_job(c, &body, lists))
+    body.map(|body| super::blobs::decode_job_bare(c, &body))
         .transpose()
 }
 
@@ -243,7 +257,7 @@ fn early_stops(
         if of.is_empty() {
             continue;
         }
-        let Some(red) = job_in(tx, id).filter(|j| {
+        let Some(red) = job_bare_in(tx, id).filter(|j| {
             let failure = j.phase.ended().and_then(|e| e.failure.as_ref());
             matches!(failure, Some(super::phase::Failure::DoesNotCompile { .. }))
                 && !j.compiles().is_empty()
@@ -264,7 +278,7 @@ fn early_stops(
                 {
                     continue;
                 }
-                if job_in(tx, &s.job)
+                if job_bare_in(tx, &s.job)
                     .is_some_and(|j| j.phase.ended().is_none() && j.compiles() == red.compiles())
                 {
                     out.push((
@@ -459,45 +473,82 @@ pub struct Listed {
     pub stages: Vec<ListedStage>,
 }
 
+/// What the list reads of a check row's record. The test rows of a reused end are not read: they are most of the text
+/// of a check, and a list shows none.
+#[derive(Deserialize)]
+struct HeldTimes {
+    rec: CheckRec,
+    reused: BTreeMap<String, ReusedTimes>,
+}
+
+#[derive(Deserialize)]
+struct ReusedTimes {
+    verdict: forseti::Verdict,
+    started: u64,
+    ended: u64,
+}
+
+/// The same of a check's end.
+#[derive(Deserialize)]
+struct EndedTimes {
+    stages: Vec<StageTimes>,
+}
+
+#[derive(Deserialize)]
+struct StageTimes {
+    job: String,
+    verdict: runstav::methods::runners::Verdict,
+    started: u64,
+    ended: u64,
+}
+
 /// Every open check of C and the last LIMIT ended ones, newest first within each.
-fn listing_in(c: &urdr::Connection, limit: usize) -> villa::Result<Vec<Listed>> {
+pub(super) fn listing_in(c: &urdr::Connection, limit: usize) -> villa::Result<Vec<Listed>> {
     let mut out = vec![];
     for (open, n) in [(true, i64::MAX), (false, limit as i64)] {
         let sql = format!(
             "select id, rec, ended from job_check where ended is {} null order by seq desc limit {n}",
             if open { "" } else { "not" }
         );
-        for (held, done) in held_rows(c, &sql, &[], &mut vec![])? {
+        let q = Rows {
+            table: "job_check",
+            keys: 1,
+            sql: &sql,
+            then: "the check is not shown",
+        };
+        let rows = read(c, &q, &[], &mut vec![], |r| {
+            let held: HeldTimes = decode(&r.col::<String>(1)?)?;
+            let done = r.col::<Option<String>>(2)?;
+            let done: Option<EndedTimes> = done.map(|e| decode(&e)).transpose()?;
+            Ok((held, done))
+        })?;
+        for (held, done) in rows {
             let stages = held
                 .rec
                 .stages
                 .iter()
                 .map(|s| {
-                    let reused = held.reused.contains_key(&s.job);
+                    let reused = held.reused.get(&s.job);
                     let end = match &done {
                         Some(d) => d
                             .stages
                             .iter()
                             .find(|x| x.job == s.job)
                             .map(|x| (x.verdict, x.started, x.ended)),
-                        None => held
-                            .reused
-                            .get(&s.job)
-                            .cloned()
-                            .or_else(|| job_end_in(c, &s.job))
-                            .map(|e| {
-                                (
-                                    super::super::check::wire_verdict(&e.verdict),
-                                    e.started,
-                                    e.ended,
-                                )
+                        None => reused
+                            .map(|e| (e.verdict.clone(), e.started, e.ended))
+                            .or_else(|| {
+                                job_times_in(c, &s.job).map(|t| (t.verdict, t.started, t.ended))
+                            })
+                            .map(|(v, started, ended)| {
+                                (super::super::check::wire_verdict(&v), started, ended)
                             }),
                     };
                     ListedStage {
                         stage: s.stage.clone(),
                         job: s.job.clone(),
                         needs: s.needs.clone(),
-                        reused,
+                        reused: reused.is_some(),
                         end,
                     }
                 })

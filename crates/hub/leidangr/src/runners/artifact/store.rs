@@ -298,12 +298,37 @@ fn row_of(r: &Row<'_>) -> villa::Result<ArtifactRow> {
     })
 }
 
+/// The bytes of the artifact rows in memory (the memory's owner `artifact rows`).
+static ROW_BYTES: draugr::heap::Tally = draugr::heap::Tally::new();
+
+/// The bytes that the artifact rows hold.
+#[must_use]
+pub fn artifact_row_bytes() -> u64 {
+    ROW_BYTES.bytes()
+}
+
+/// What row R takes in memory: the struct and its text, twice the names that its key in the map repeats.
+fn row_bytes(r: &ArtifactRow) -> usize {
+    std::mem::size_of::<ArtifactRow>()
+        + 2 * (r.project.len() + r.key.len())
+        + r.kind.len()
+        + r.use_.len()
+        + r.digest.as_ref().map_or(0, String::len)
+        + r.pins
+            .iter()
+            .map(|p| p.len() + std::mem::size_of::<String>())
+            .sum::<usize>()
+}
+
 /// The artifact tables in memory: every row and every copy (a row per artifact and machine: few). The store's owner
 /// changes them in the same call that stages their row operations, so memory and the file have one writer.
 #[derive(Default)]
 pub struct ArtState {
     rows: std::collections::BTreeMap<(String, String, String), ArtifactRow>,
     copies: std::collections::BTreeMap<CopyId, CopyState>,
+    /// The bytes of `rows`, as `ROW_BYTES` counts them.
+    row_bytes: usize,
+    held: Option<draugr::heap::Held>,
 }
 
 impl ArtState {
@@ -316,7 +341,8 @@ impl ArtState {
     }
 
     fn put(&mut self, r: ArtifactRow) {
-        self.rows.insert(
+        let added = row_bytes(&r);
+        let old = self.rows.insert(
             (
                 r.project.clone(),
                 r.key.clone(),
@@ -324,6 +350,13 @@ impl ArtState {
             ),
             r,
         );
+        self.row_bytes += added;
+        self.row_bytes = self
+            .row_bytes
+            .saturating_sub(old.as_ref().map_or(0, row_bytes));
+        self.held
+            .get_or_insert_with(|| ROW_BYTES.hold(0))
+            .resize(self.row_bytes);
     }
 
     /// Every artifact row and copy of the file on C; the rows that cannot be read go to BAD.
