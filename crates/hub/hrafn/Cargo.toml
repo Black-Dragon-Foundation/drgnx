@@ -37,6 +37,7 @@ grep-regex.workspace = true  # the exact engine's matcher (`exact`)
 grep-searcher.workspace = true  # the exact engine's line search and binary detection
 grep-matcher.workspace = true  # the `Matcher` trait the two share
 regex-syntax.workspace = true  # the n-gram index's literal extraction (`ngram::need_of_text`)
+syn.workspace = true  # whether a Rust text parses, where tree-sitter does not know its syntax (`resolve::parse_faults`)
 sha1.workspace = true  # a file's git blob id, to check its bytes are the snapshot's
 rusqlite.workspace = true
 sha2.workspace = true

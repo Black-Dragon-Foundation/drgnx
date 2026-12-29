@@ -335,7 +335,7 @@ fn an_old_missing_brace_at_the_end_keeps_its_mark() {
     let after = "// one\nmod m {\n    fn a() {}\n";
     let t = one("src/a.rs", before, after).text();
     assert!(
-        t.contains("src/a.rs:4: parse error: missing `}` (there before this change)\n"),
+        t.contains("src/a.rs:3: parse error: missing `}` (there before this change)\n"),
         "{t}"
     );
     assert!(!reports_a_new_parse_error(&t), "{t}");
@@ -345,4 +345,29 @@ fn an_old_missing_brace_at_the_end_keeps_its_mark() {
 fn a_new_missing_brace_is_named() {
     let t = one("src/a.rs", "fn f() {}\n", "fn f() {\n").text();
     assert!(t.contains(": parse error: missing `}`\n"), "{t}");
+}
+
+/// A brace that the file misses at its end moves behind what the change adds there: it is still the old fault.
+#[test]
+fn an_old_missing_brace_stays_old_when_lines_are_added_at_the_end() {
+    let before = "mod m {\n    fn a() {}\n";
+    let after = "mod m {\n    fn a() {}\n    fn b() {}\n";
+    let t = one("src/a.rs", before, after).text();
+    assert!(
+        t.contains("src/a.rs:3: parse error: missing `}` (there before this change)\n"),
+        "{t}"
+    );
+    assert!(!reports_a_new_parse_error(&t), "{t}");
+}
+
+/// Valid Rust that the tree-sitter grammar reads wrongly (`&raw.field` as a raw borrow, `unsafe extern`): the
+/// language's own parser reads it, so there is no parse error. A brace too few in the same file is still one.
+#[test]
+fn valid_rust_that_the_grammar_does_not_know_is_no_parse_error() {
+    let valid = "unsafe extern \"C\" {\n    fn os() -> u8;\n}\n\nstruct Raw {\n    writers: Vec<u8>,\n}\n\nfn last(raw: &Raw) -> usize {\n    let mut n = 0;\n    for _ in &raw.writers {\n        n += 1;\n    }\n    n\n}\n";
+    let t = run(&[changed("src/a.rs", None, Some(valid))]).text();
+    assert!(says_no_problems(&t), "{t}");
+    let broken = valid.strip_suffix("}\n").unwrap();
+    let t = one("src/a.rs", valid, broken).text();
+    assert!(reports_a_new_parse_error(&t), "{t}");
 }
