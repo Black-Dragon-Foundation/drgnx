@@ -570,33 +570,6 @@ impl Queue {
         None
     }
 
-    /// Why a runner whose last state is RD (none until it has told one) may not be given job JOB (none: a build that
-    /// is no queued job) that needs DISK_NEED_MIB of disk, if it may not: its controller holds it (its reason; a drain
-    /// for JOB itself holds nothing, nor for a job with estimate EST that may backfill, nor the disk's pressure a light
-    /// one, nor a paused job one of a higher effective priority: [`forseti::control::holds_for`]), or its disk does not
-    /// cover the job. A hint from the last state; the pull is what gives a job ([`Self::pull_refusal`]).
-    pub(super) fn hint_refusal(
-        rd: Option<&ReadyNow>,
-        job: Option<(&Job, Priority, &forseti::estimate::KeyEstimate)>,
-        disk_need_mib: u64,
-    ) -> Option<WaitReason> {
-        let rd = rd?;
-        let held = match job {
-            Some((j, eff, est)) => {
-                forseti::control::holds_for(&rd.state, &j.id, eff, est, j.spec.heavy())
-            }
-            None => rd.state.state.holds(&JobId(String::new())),
-        };
-        if let Some(reason) = held {
-            return Some(reason.wait_reason(rd.state.mode));
-        }
-        let low = job.is_some_and(|(j, ..)| forseti::disk::hold::low(&j.spec));
-        if let Some(why) = rd.disk.and_then(|d| d.hold(disk_need_mib, low)) {
-            return Some(why);
-        }
-        None
-    }
-
     /// Why runner NAME (R) has no pull that JOB (QJOB in the store) of effective priority EFF fits, if it has none: it
     /// said no state yet, its controller is not in `fill`, its disk does not cover the job, it has no standing pull, or
     /// its pull's free figure does not cover the job's need by the start rule ([`forseti::control::fits`]).
@@ -1515,7 +1488,7 @@ impl Queue {
     /// Why whole-machine run JOB waits before placing: behind P1–P2 work while its drain can't start, then while
     /// anything else still runs on its machine, or while its drain is off after giving up. None for any other job,
     /// and once its machine is empty.
-    fn whole_machine_waits(st: &Core, job: &Job) -> Option<Why> {
+    pub(super) fn whole_machine_waits(st: &Core, job: &Job) -> Option<Why> {
         if job.spec.lane != (forseti::Lane::Timing { pinned: None }) {
             return None;
         }
