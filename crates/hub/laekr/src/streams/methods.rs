@@ -412,6 +412,7 @@ impl Service {
         self.call(move |b, st| {
             let s = StreamId(stream);
             let names = Names::read(b, st, s, &journals, Judge::At(Path::new(&path)))?;
+            let doc = st.paths(b, s)?.get(Path::new(&path)).copied();
             Ok((doc, names))
         })
         .await?
