@@ -105,6 +105,23 @@ fn a_folded_read_gives_no_handle_and_records_only_the_lines_it_sent() {
     }
 }
 
+/// A folded read that the default bound of lines cuts names the lines after the bound.
+#[test]
+fn a_folded_read_cut_by_the_line_bound_names_the_rest() {
+    let (file, defs) = source();
+    let (_d, c) = db();
+    let asked = Asked {
+        fresh: false,
+        whole: true,
+        at: Some(&MAIN),
+        fold: Some(&defs),
+    };
+    let text = through(&c, "k", &target(1, 453), &file, asked, Some(400), 40)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(text.contains(" folded: "), "{text}");
+    assert!(text.ends_with("\nmore: lines 401-453"), "{text}");
+}
+
 #[test]
 fn a_large_read_after_a_compaction_is_folded_again() {
     let (file, defs) = source();
