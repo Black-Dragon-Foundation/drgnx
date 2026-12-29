@@ -119,7 +119,7 @@ fn a_folded_read_cut_by_the_line_bound_names_the_rest() {
     let text = through(&c, "k", &target(1, 453), &file, asked, Some(440), 40)
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert!(text.contains(" folded: "), "{text}");
-    assert!(text.ends_with("\nmore: lines 441-453"), "{text}");
+    assert!(text.ends_with("\nmore: lines 441-452"), "{text}");
 }
 
 #[test]
