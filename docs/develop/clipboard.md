@@ -118,7 +118,12 @@ A platform whose shell does not send this event must send it when its clipboard 
 
 **The text of another program** is read when the user pastes, when the Clipboard opens, and with the setting
 `clipboard.outside` at each new offer. A text with the mark of a secret is not read, except for a paste. A text that goes into
-a secret file makes no piece. In the pause only a paste reads.
+a secret file makes no piece. A text that is pasted into a file has no word for the disk of its own: the hub is asked about
+that file, as for a copy from it, and the piece is in memory until the word comes. A text that is already in the list stays
+as it was. In the pause only a paste reads.
+
+**What a text holds** is judged at the one door, `Pieces::take`: a text in which `stig::secret::content` finds a key or a
+token is `NotKept::Secret`, whatever its file, and a deletion with one is not taken from a closed text.
 
 **A deleted piece** also leaves the clipboard, when this editor put its text there, and it is not the next kill any more.
 

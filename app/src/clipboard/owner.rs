@@ -293,9 +293,10 @@ impl Pieces {
                 self.limit_left();
                 self.send(Job::Limits(limits), None);
             }
-            Act::Left(rows) => {
+            Act::Left(mut rows) => {
                 if !self.paused {
                     self.left.retain(|l| rows.iter().all(|r| r.id != l.id));
+                    rows.retain(|r| !stig::secret::content(r.text.as_bytes()));
                     self.left.extend(rows);
                     self.limit_left();
                 }
@@ -315,11 +316,16 @@ impl Pieces {
     }
 
     /// NEW goes into the list, if it may; whether it did.
+    /// NEW goes into the list, if it may; whether it did. What a text holds counts beside what PRIVATE says of its file.
     fn new_piece(&mut self, new: NewPiece, private: Option<Private>) -> bool {
         let bytes = new.text.len() as u64;
-        let not_kept = if private == Some(Private::Denied) {
+        // a text above the limit is not kept in any case, so it is not read
+        let large = bytes > self.limits.largest;
+        let secret = private == Some(Private::Denied)
+            || (!large && stig::secret::content(new.text.as_bytes()));
+        let not_kept = if secret {
             Some(NotKept::Secret)
-        } else if bytes > self.limits.largest {
+        } else if large {
             Some(NotKept::TooLarge { bytes })
         } else {
             None
