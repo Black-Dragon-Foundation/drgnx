@@ -421,7 +421,6 @@ impl Ui<'_> {
         });
         b.pad(Pad::xy(size::S2, size::TREE_PAD))
             .fill(Token::Control)
-            .ring_current()
             .round(Token::RBtn);
         b
     }

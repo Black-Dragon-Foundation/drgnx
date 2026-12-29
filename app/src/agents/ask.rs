@@ -134,6 +134,8 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
             .gap(Lp(size::S2))
             .centre()
             .fill(T::Control)
+            .colour(T::Border)
+            .ring_current()
             .round(T::RBtn)
             .width(Size::Fill(1.0));
         }

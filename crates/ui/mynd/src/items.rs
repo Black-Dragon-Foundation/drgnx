@@ -420,8 +420,9 @@ impl Emit<'_> {
                 });
             }
         }
-        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
-        if n.mods.ring_current && own && t.current_rings() {
+        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings; it
+        // would lie over the ring of the keys
+        if n.mods.ring_current && own && t.current_rings() && !within {
             let (_, text) = text_style(n.mods.style, false);
             self.push(Prim::Ring {
                 id: name.item(6),

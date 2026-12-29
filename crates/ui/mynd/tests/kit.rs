@@ -1089,18 +1089,26 @@ fn a_button_that_ends_something_has_the_surface_of_an_error() {
 // Proves: the box of a question has the soft line of a field with the keys only while something in it has them.
 #[test]
 fn a_box_that_asks_shows_whether_it_has_the_keys() {
-    for keys in [false, true] {
-        let (prims, _, t) = drawn(move |ui| {
+    let ask = |keys: bool| {
+        move |ui: &mut mynd::Ui| {
             ui.ask_box(move |ui| {
                 let mut b = ui.command_button("a.run");
                 if keys {
                     b.autofocus();
                 }
             });
-        });
+        }
+    };
+    for keys in [false, true] {
+        let (prims, _, t) = drawn(ask(keys));
         let soft = t.colour(Token::AccentTint).to_argb();
         let rings = surfaces(&prims).1;
         assert_eq!(rings.iter().any(|r| r.0 == soft), keys, "{rings:?}");
+        // high contrast has one ring: the one of the keys, or the box's own
+        let (prims, _, t) = drawn_in("high-contrast", ask(keys));
+        let own = t.colour(Token::Attention).to_argb();
+        let rings = surfaces(&prims).1;
+        assert_eq!(rings.iter().any(|r| r.0 == own), !keys, "{rings:?}");
     }
 }
 
