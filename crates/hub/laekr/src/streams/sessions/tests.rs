@@ -361,6 +361,46 @@ fn a_write_that_does_not_land_is_not_recorded() {
     })
 }
 
+/// What the user's holding of the wheel gives back has no line of a file with a secret inside, and says which file it is.
+#[test]
+fn the_changes_since_a_place_show_no_text_of_a_file_with_a_secret() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
+        let svc = service(d.path()).await;
+        opened(&svc, &root).await;
+        let s2 = svc.clone();
+        let (diff, tracked) = crate::clock::blocking(move |b| {
+            let tree = Sessions::new(s2, alive())
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            let since = tree.boundary(b, 1.0).unwrap();
+            // made up, and in two parts so that no scanner takes the source for a key
+            let keyed = concat!("made-up line\nkey AKIA", "ABCDEFGHIJKLMNOP\n");
+            for (name, text) in [("keyed.txt", keyed), ("plain.txt", "plain line\n")] {
+                tree.on_agent_write(
+                    b,
+                    name,
+                    text.as_bytes(),
+                    "a1",
+                    cause("3"),
+                    &Landing::landed(),
+                )
+                .unwrap();
+            }
+            tree.changes_since(b, since).unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(diff.contains("plain line"), "{diff}");
+        assert!(diff.contains("# not shown: keyed.txt"), "{diff}");
+        assert!(!diff.contains("ABCDEFGHIJKLMNOP"), "{diff}");
+        assert!(!diff.contains("made-up line"), "{diff}");
+        assert_eq!(tracked.len(), 2, "{tracked:?}");
+    })
+}
+
 /// The temporary file of a write that waits for its step is no file of the agent's: a claim that found its name (git
 /// lists it as untracked) takes nothing.
 #[test]

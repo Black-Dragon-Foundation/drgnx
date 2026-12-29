@@ -575,6 +575,16 @@ impl TreeHistory for InTree {
                     continue;
                 }
                 let rel = path.to_string_lossy().into_owned();
+                // the content rule, over the whole text: a key can be typed in parts, and no line of the diff may
+                // show one; the file counts as covered, so no other diff shows it either
+                let secret = |t: &str| stig::secret::content(t.as_bytes());
+                if secret(&before) || secret(&after) {
+                    diff.push_str(&format!(
+                        "# not shown: {rel}: it has a secret inside (a key or a token)\n"
+                    ));
+                    tracked.push(rel);
+                    continue;
+                }
                 let (a, b) = (format!("a/{rel}"), format!("b/{rel}"));
                 diff.push_str(&format!("diff --git {a} {b}\n"));
                 diff.push_str(
