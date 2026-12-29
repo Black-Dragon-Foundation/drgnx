@@ -152,6 +152,52 @@ fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
     .unwrap();
 }
 
+// Proves: in a pane's head with too little room the title gives up its room first, then a chip that may be cut; the buttons
+// stay whole and inside the head.
+#[test]
+fn the_title_of_a_head_is_cut_before_a_chip_or_a_button_leaves_it() {
+    const LONG: &str = "a project with a name far too long for the head of its dock";
+    let head = |title: &'static str, wide: f32| {
+        boxes(move |ui| {
+            ui.column(move |ui| {
+                ui.pane_head(move |ui| {
+                    ui.label(title);
+                    ui.chip(None, None, "Changed").cut();
+                    ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away").cut();
+                    ui.spacer();
+                    for _ in 0..2 {
+                        ui.icon_button(mynd::Icon("ellipsis"), "More", "a.run");
+                    }
+                });
+            })
+            .width(Lp(wide));
+        })
+    };
+    // the ends of the buttons, the width of the title, and the widths of the words of the chips
+    let parts = |title: &'static str, wide: f32| {
+        let all = head(title, wide);
+        let ends: Vec<f32> = all
+            .iter()
+            .filter(|x| x.kind == "button")
+            .map(|x| x.rect.x.0 + x.rect.w.0)
+            .collect();
+        let w = |t: &str| text(&all, t).rect.w.0;
+        (ends, w(title), (w("Changed"), w("Hub away")))
+    };
+    let (_, _, whole) = parts("T", 400.0);
+    let (ends, title, chips) = parts(LONG, 300.0);
+    assert_eq!(ends.last(), Some(&(300.0 - size::S2)), "{ends:?}");
+    assert!(title > 0.0, "the title is gone");
+    assert_eq!(chips, whole, "a chip is cut while the title has room");
+    // the smallest width of a dock
+    let (ends, _, chips) = parts(LONG, 200.0);
+    assert!(
+        ends.iter().all(|e| *e <= 200.0 - size::S2 + 0.01),
+        "{ends:?}"
+    );
+    assert!(chips.0 < whole.0, "{chips:?}");
+}
+
 #[test]
 fn only_a_link_that_can_be_pressed_is_a_link_to_the_pointer() {
     saman::entry(|b| {
@@ -1046,6 +1092,7 @@ fn the_box_of_a_marked_row_is_filled_and_has_its_number() {
         }
     }
 }
+
 // Proves: a row that flows puts what does not fit in the next line, with its gap between the lines too, and the lines of
 // a dialog's buttons stand at the end edge.
 #[test]
@@ -1411,5 +1458,24 @@ fn a_key_on_a_tint_can_be_read() {
         assert!(contrast(muted, over(Token::Panel)) >= least, "{theme}");
         let words = t.colour(Token::AttentionFg).to_argb();
         assert!(contrast(words, over(Token::Gap)) >= least, "{theme}");
+    }
+}
+
+// Proves: in a selected row the letter of a writer keeps the ink that its own colour needs, as in a row at rest: in high
+// contrast 7:1 or more.
+#[test]
+fn the_letter_of_a_writer_can_be_read_in_a_selected_row() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.list_row(|ui| {
+                ui.initial("claude", Token::A2);
+            })
+            .shows(State::Selected);
+        });
+        let c = |x: Token| t.colour(x).to_argb();
+        let ink = runs(&prims)[0].2;
+        assert_eq!(ink, c(Token::Editor), "{theme}");
+        let got = contrast(ink, c(Token::A2));
+        assert!(theme != "high-contrast" || got >= 7.0, "{theme}: {got}");
     }
 }

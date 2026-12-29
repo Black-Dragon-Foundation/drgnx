@@ -29,7 +29,7 @@ use self::places::{Found, Local, Open, Place, Stores, hub_rows};
 use crate::clipboard::owner::Act;
 use crate::frame::{App, Changed};
 use crate::link::Link;
-use crate::parts::{ENTER, plural};
+use crate::parts::{ENTER, Says, plural};
 use crate::strip::name_of;
 
 pub(crate) use self::page::ForgetRow;
@@ -44,6 +44,8 @@ const PATHS: usize = 200;
 /// How many characters of the text the page shows at most.
 const SHOWN: usize = 8;
 
+const NO_WAY_BACK: &str = "There is no way back.";
+
 type Text = Arc<Secret<String>>;
 
 /// What a page does. The number is that of its work: an answer to an older one is dropped.
@@ -56,10 +58,11 @@ enum Stage {
     Deletes(u64),
 }
 
-/// What the last delete did: at how many places the text went, and where it did not, in words.
+/// What a delete did: the places that were selected, with the names of their rows, and those where the text did not go.
+#[derive(Clone)]
 struct Done {
-    places: usize,
-    failed: Vec<String>,
+    places: Vec<(Place, String)>,
+    failed: Vec<Place>,
 }
 
 struct View {
@@ -187,27 +190,39 @@ impl View {
             (_, true) => "drgnx has this text at no place.",
         };
         let foot = match (self.stage, &self.done) {
-            (Stage::Asks | Stage::Looks(_), _) => String::new(),
-            (Stage::Deletes(_), _) => "drgnx deletes the text\u{2026}".to_owned(),
-            (Stage::Shows, Some(done)) if !done.failed.is_empty() => {
-                format!("Not deleted: {}. Try again.", done.failed.join(", "))
-            }
+            (Stage::Asks | Stage::Looks(_), _) => Says::default(),
+            (Stage::Deletes(_), _) => says("drgnx deletes the text\u{2026}", ""),
             (Stage::Shows, Some(done)) => {
-                format!("Deleted in {}.", plural(done.places, "place"))
+                done.says(self.places.len(), self.places.iter().any(|f| f.on))
             }
-            (Stage::Shows, None) if self.places.is_empty() => String::new(),
-            (Stage::Shows, None) => "There is no way back.".to_owned(),
+            (Stage::Shows, None) if self.places.is_empty() => Says::default(),
+            (Stage::Shows, None) => {
+                let whole = self.places.iter().filter(|f| f.on && f.place.goes_whole());
+                let more = match whole.count() {
+                    0 => String::new(),
+                    n => format!(
+                        "At {} the whole text goes, not only what you look for.",
+                        plural(n, "place")
+                    ),
+                };
+                says(NO_WAY_BACK, &more)
+            }
         };
-        let set = |path: &PathBuf| match name_of(path) {
-            name if name == "replaced" => {
-                "Delete all of these stores? There is no way back.".into()
-            }
-            name => format!("Delete the whole set {name}? There is no way back."),
+        let set = |path: &PathBuf| {
+            let (what, goes) = if name_of(path) == "replaced" {
+                ("Delete all of these stores?", "All that is in them goes")
+            } else {
+                (
+                    "Delete the whole set of backups?",
+                    "All that drgnx kept before that update goes",
+                )
+            };
+            Says::asks(what, format!("{goes}, not only this text. {NO_WAY_BACK}"))
         };
         let on = self.places.iter().filter(|f| f.on).count();
         let can = self.places.iter().any(|f| f.place.can());
         let said = match self.stage {
-            Stage::Shows if self.done.is_some() => foot.clone(),
+            Stage::Shows if self.done.is_some() => format!("{} {}", foot.what, foot.more),
             Stage::Shows if none.is_empty() => {
                 format!("{}, {on} selected.", plural(self.places.len(), "place"))
             }
@@ -235,6 +250,62 @@ impl View {
             .to_owned(),
             back_key,
             said,
+        }
+    }
+
+    /// A delete at the places CHOSEN, before it is done.
+    fn goes_at(&self, chosen: &[Place]) -> Done {
+        let places = self.places.iter().filter(|f| chosen.contains(&f.place));
+        Done {
+            places: places.map(|f| (f.place.clone(), f.name.clone())).collect(),
+            failed: Vec::new(),
+        }
+    }
+}
+
+fn says(what: &str, more: &str) -> Says {
+    Says {
+        what: what.to_owned(),
+        more: more.to_owned(),
+        ..Says::default()
+    }
+}
+
+impl Done {
+    /// What went and what did not, by the names of the rows. The page shows LEFT places now; NEXT: some are selected.
+    fn says(&self, left: usize, next: bool) -> Says {
+        let names = |failed: bool| {
+            let mut out: Vec<&str> = Vec::new();
+            for (place, name) in &self.places {
+                // the hub can have a row for each of its documents
+                if self.failed.contains(place) == failed && !out.contains(&name.as_str()) {
+                    out.push(name);
+                }
+            }
+            out.join(", ")
+        };
+        let gone = |p: &&(Place, String)| !self.failed.contains(&p.0);
+        let gone = self.places.iter().filter(gone).count();
+        let fails = !self.failed.is_empty();
+        let mut more = Vec::new();
+        match left {
+            _ if fails && gone > 0 => more.push(format!("Deleted: {}.", names(false))),
+            _ if fails => {}
+            0 => {}
+            1 => more.push("It can still be at the place above.".to_owned()),
+            n => more.push(format!("It can still be at the {n} places above.")),
+        }
+        if next {
+            more.push(NO_WAY_BACK.to_owned());
+        }
+        let what = if fails {
+            format!("Not deleted: {}. Try again.", names(true))
+        } else {
+            format!("Deleted in {}.", plural(gone, "place"))
+        };
+        Says {
+            failed: fails,
+            ..says(&what, &more.join(" "))
         }
     }
 }
@@ -478,19 +549,21 @@ impl App {
             back.run(move |app| app.looked_here(tab, number, local));
         });
         if let Err(e) = started {
-            self.no_thread(tab, &e);
+            let all = (Place::HubKeeps, "The text".to_owned());
+            let done = Done {
+                places: vec![all],
+                failed: Vec::new(),
+            };
+            self.no_thread(tab, done, &e);
         }
     }
 
-    /// The work of the page in tab TAB has no thread: the page says that nothing was done.
-    fn no_thread(&mut self, tab: u64, e: &villa::Error) {
+    /// The work of the page in tab TAB has no thread: the page says that nothing of DONE was done.
+    fn no_thread(&mut self, tab: u64, mut done: Done, e: &villa::Error) {
         tracing::error!("a text that is deleted has no thread: {e}");
+        done.failed = done.places.iter().map(|p| p.0.clone()).collect();
         if let Some(v) = self.forgets.open.get_mut(&tab) {
-            v.stage = Stage::Shows;
-            v.done = Some(Done {
-                places: 0,
-                failed: vec!["the text".to_owned()],
-            });
+            (v.stage, v.done) = (Stage::Shows, Some(done));
         }
     }
 
@@ -543,6 +616,7 @@ impl App {
         if v.stage != Stage::Shows || v.asks.is_some() || chosen.is_empty() {
             return;
         }
+        let mut done = v.goes_at(&chosen);
         (v.stage, v.done) = (Stage::Deletes(number), None);
         let (text, from) = (Arc::clone(&v.text), v.from.clone());
         if chosen.contains(&Place::Clipboard) {
@@ -557,16 +631,13 @@ impl App {
         let open = self.open_texts().into_iter().collect();
         let stores = self.stores(Arc::clone(&text), from);
         let back = self.back_here();
+        let lost = done.clone();
         let started = saman::spawn_thread("app:forget", move |b| {
-            let failed = stores.delete(b, &chosen, &open);
-            let done = Done {
-                places: chosen.len(),
-                failed,
-            };
+            done.failed = stores.delete(b, &chosen, &open);
             back.run(move |app| app.delete_in_hub((tab, number), text, ids, done));
         });
         if let Err(e) = started {
-            self.no_thread(tab, &e);
+            self.no_thread(tab, lost, &e);
         }
     }
 
@@ -576,8 +647,9 @@ impl App {
             self.deleted(of, done);
             return;
         }
+        let in_hub: Vec<Place> = ids.iter().cloned().map(Place::Hub).collect();
         let Some(link) = self.link.clone() else {
-            done.failed.push("the hub".to_owned());
+            done.failed.extend(in_hub);
             self.deleted(of, done);
             return;
         };
@@ -594,7 +666,7 @@ impl App {
                 }
             }
             if !clean {
-                done.failed.push("the hub".to_owned());
+                done.failed.extend(in_hub);
             }
             back.run(move |app| app.deleted(of, done));
         })
@@ -602,9 +674,8 @@ impl App {
     }
 
     /// A delete ended: its page looks at every place again. Without the page a notice says what failed.
-    fn deleted(&mut self, (tab, number): (u64, u64), mut done: Done) {
+    fn deleted(&mut self, (tab, number): (u64, u64), done: Done) {
         self.clip.read_again();
-        done.places = done.places.saturating_sub(done.failed.len());
         let v = self.forgets.open.get_mut(&tab);
         if let Some(v) = v.filter(|v| v.stage == Stage::Deletes(number)) {
             let text = Arc::clone(&v.text);
@@ -614,11 +685,12 @@ impl App {
             return;
         }
         if !done.failed.is_empty() {
+            let says = done.says(0, false);
             self.notices.post(Notice {
                 source: "editor".into(),
                 level: Level::Warning,
                 title: "The text is not deleted at all places".to_owned(),
-                text: format!("Not deleted: {}. Try again.", done.failed.join(", ")),
+                text: format!("{} {}", says.what, says.more).trim_end().to_owned(),
                 key: Some(DedupTag("forget-text".to_owned())),
                 ..Notice::default()
             });
@@ -634,21 +706,20 @@ impl App {
         let Some(path) = v.asks.take() else {
             return;
         };
+        let place = Place::Set(path.clone());
+        let mut done = v.goes_at(std::slice::from_ref(&place));
         (v.stage, v.done) = (Stage::Deletes(number), None);
         let back = self.back_here();
+        let lost = done.clone();
         let started = saman::spawn_thread("app:forget-set", move |b| {
-            let mut done = Done {
-                places: 1,
-                failed: Vec::new(),
-            };
             if let Err(e) = eitri::fs::remove_dir_all(b, &path) {
                 tracing::warn!("a backup was not deleted: {e}");
-                done.failed.push(name_of(&path));
+                done.failed.push(place);
             }
             back.run(move |app| app.deleted((tab, number), done));
         });
         if let Err(e) = started {
-            self.no_thread(tab, &e);
+            self.no_thread(tab, lost, &e);
         }
     }
 
@@ -844,6 +915,16 @@ impl App {
             0 => None,
             n => Some(plural(n, "piece")),
         };
+        let mut rows = self.pieces.rows().into_iter();
+        let stays = rows.any(|p| {
+            p.text.contains(text.as_str()) && self.pieces.could_not_delete(p.id).is_some()
+        });
+        if let Some(done) = v.done.as_mut().filter(|_| stays) {
+            let clipboard = |p: &Place| *p == Place::Clipboard;
+            if done.places.iter().any(|(p, _)| clipboard(p)) && !done.failed.iter().any(clipboard) {
+                done.failed.push(Place::Clipboard);
+            }
+        }
         let at = v.places.iter().position(|f| f.place == Place::Clipboard);
         match (words, at) {
             (Some(words), Some(i)) => v.places[i].words = words,

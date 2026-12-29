@@ -12,7 +12,7 @@ use mynd::{Obj, Pad, Role, Size, Style, Ui};
 use tafl::{List, State};
 
 use super::words::Mode;
-use crate::parts::{ENTER, SIDE, foot_row, heading, out, rule};
+use crate::parts::{ENTER, SIDE, Says, foot_row, foot_says, heading, out, rule};
 
 /// From this width on the list stands beside the text (`history.css`, `.hl`).
 const WIDE: f32 = 720.0;
@@ -21,6 +21,8 @@ const LIST: f32 = 320.0;
 /// part of the one above.
 const TIME: f32 = 34.0;
 const STEP: f32 = 8.0;
+/// The most of a narrow row that the words have before the name of a file.
+const NAMED: f32 = 0.6;
 /// The strip of a narrow pane, the breadcrumb, and the question under a place that waits.
 const STRIP: f32 = 34.0;
 const CRUMBS: f32 = 26.0;
@@ -87,8 +89,8 @@ tafl::model! {
         pub act_short: String,
         pub act_off: bool,
         pub back_key: String,
-        /// The question before a history is deleted (empty: none).
-        pub question: String,
+        /// The question before a history is deleted (nothing: none).
+        pub question: Says,
         /// Why a place waits for a choice (empty: none waits).
         pub ask: String,
         /// The selected row in the strip.
@@ -164,7 +166,7 @@ pub(super) fn blank_page() -> Page {
         act_short: String::new(),
         act_off: true,
         back_key: String::new(),
-        question: String::new(),
+        question: Says::default(),
         ask: String::new(),
         time: String::new(),
         words: String::new(),
@@ -279,10 +281,10 @@ fn above(ui: &mut Ui, core: &Core, tab: u64) {
     picture(ui, core, tab);
     let tag = button(tab);
     ui.when(
-        move |r| !p.question(r).is_empty(),
+        move |r| !p.question(r).is_nothing(),
         move |ui| {
             rule(ui);
-            question(ui, p, &tag);
+            question(ui, p, &tag, true);
         },
     );
 }
@@ -538,6 +540,26 @@ fn note(ui: &mut Ui, words: impl Fn(&tafl::Rd) -> String + 'static) {
     .width(Size::Fill(1.0));
 }
 
+/// What stands after the words of a row.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum More {
+    Nothing,
+    /// The line: what was done stays whole, and the line gives up its room.
+    Line,
+    /// The name of a file: it always has room.
+    Name,
+}
+
+impl More {
+    fn of(more: &str) -> More {
+        match more {
+            "" => More::Nothing,
+            m if m.starts_with("line ") => More::Line,
+            _ => More::Name,
+        }
+    }
+}
+
 /// The row IT, with its day over it when it is the first one of an older day.
 fn change_row(ui: &mut Ui, it: Obj<HistoryRow>) {
     ui.column(move |ui| {
@@ -555,7 +577,7 @@ fn change_row(ui: &mut Ui, it: Obj<HistoryRow>) {
                                 it.inner(r),
                                 it.quiet(r),
                                 (it.icon(r), it.agent(r), it.colour(r)),
-                                !it.more(r).is_empty(),
+                                More::of(&it.more(r)),
                             )
                         },
                         move |ui, (inner, quiet, (icon, agent, colour), more)| {
@@ -569,15 +591,15 @@ fn change_row(ui: &mut Ui, it: Obj<HistoryRow>) {
                                 .width(Lp(TIME));
                             sign(ui, icon, agent, *colour as usize);
                             let quiet = *quiet;
+                            let share = if *more == More::Name { NAMED } else { 1.0 };
                             let words = move |ui: &mut Ui| {
                                 let mut words = ui.text(move |r| it.words(r));
-                                // what was done stays whole while the name after it can give up room
-                                words.share(1.0);
+                                words.share(share);
                                 if quiet {
                                     words.colour(T::Muted).strong_selected();
                                 }
                             };
-                            if !*more {
+                            if *more == More::Nothing {
                                 words(ui);
                                 ui.spacer();
                                 return;
@@ -633,11 +655,11 @@ fn sign(ui: &mut Ui, icon: &'static str, agent: &str, colour: usize) {
 /// What to do, how much it changes, and the buttons; or the question before a history is deleted.
 fn foot(ui: &mut Ui, p: Obj<Page>, tag: String) {
     ui.switch(
-        move |r| (!p.question(r).is_empty(), p.modes(r)),
+        move |r| (!p.question(r).is_nothing(), p.modes(r)),
         move |ui, (asks, choice)| {
             let (tag, choice) = (tag.clone(), *choice);
             if *asks {
-                question(ui, p, &tag);
+                question(ui, p, &tag, false);
                 return;
             }
             foot_row(ui, SIDE, move |ui| {
@@ -726,17 +748,13 @@ fn main(ui: &mut Ui, p: Obj<Page>, tag: String, short: bool) {
 }
 
 /// The question before a history is deleted. The answer that changes nothing takes the keys.
-fn question(ui: &mut Ui, p: Obj<Page>, tag: &str) {
+fn question(ui: &mut Ui, p: Obj<Page>, tag: &str, narrow: bool) {
     let tag = tag.to_owned();
     ui.switch(
         move |r| (p.question(r), p.back_key(r)),
-        move |ui, (words, key)| {
-            let (words, key, tag) = (words.clone(), key.clone(), tag.clone());
-            foot_row(ui, SIDE, move |ui| {
-                ui.label(&words)
-                    .role(Role::Alert)
-                    .width(Size::Fill(1.0))
-                    .cut();
+        move |ui, (says, key)| {
+            let (key, tag) = (key.clone(), tag.clone());
+            foot_says(ui, narrow, says, move |ui| {
                 out(ui, "history.back", "Keep it", &key, &tag).autofocus();
                 ui.command_button("history.forget-yes")
                     .words("Delete the history")

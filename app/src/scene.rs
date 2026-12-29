@@ -55,7 +55,7 @@ use std::sync::{Arc, mpsc};
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its
 /// states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 340] = [
+pub const SCENES: [(&str, &str); 348] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -100,6 +100,8 @@ pub const SCENES: [(&str, &str); 340] = [
     ("explorer-paused", "dark"),
     ("explorer-more", "dark"),
     ("explorer-changed", "dark"),
+    ("explorer-long-dark", "dark"),
+    ("explorer-away-small-dark", "dark"),
     ("file-dark", "dark"),
     ("file-light", "light"),
     ("file-hc", "high-contrast"),
@@ -339,6 +341,8 @@ pub const SCENES: [(&str, &str); 340] = [
     ("clipboard-naming-dark", "dark"),
     ("clipboard-edit-dark", "dark"),
     ("clipboard-narrowedit-dark", "dark"),
+    ("clipboard-editasks-dark", "dark"),
+    ("clipboard-narroweditasks-dark", "dark"),
     ("clipboard-smallmarks-dark", "dark"),
     ("clipboard-smallnaming-dark", "dark"),
     ("forget-light", "light"),
@@ -349,7 +353,11 @@ pub const SCENES: [(&str, &str); 340] = [
     ("forget-many-dark", "dark"),
     ("forget-failed-dark", "dark"),
     ("forget-done-dark", "dark"),
+    ("forget-some-dark", "dark"),
+    ("forget-whole-dark", "dark"),
+    ("forget-whole-narrow-dark", "dark"),
     ("forget-set-dark", "dark"),
+    ("forget-set-narrow-dark", "dark"),
     ("history-back-dark", "dark"),
     ("history-back-light", "light"),
     ("history-back-hc", "high-contrast"),
@@ -423,12 +431,12 @@ pub const SIZE: (i32, i32) = (1440, 900);
 /// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, and the page
 /// that deletes a text is drawn in a small window.
 fn size_of(name: &str) -> (i32, i32) {
-    if name.split('-').nth(2) == Some("narrow") {
-        (640, SIZE.1)
-    } else if name.starts_with("forget") {
-        (900, 700)
-    } else {
-        SIZE
+    let narrow = name.split('-').nth(2) == Some("narrow");
+    match name.starts_with("forget") {
+        true if narrow => (420, 700),
+        true => (900, 700),
+        false if narrow => (640, SIZE.1),
+        false => SIZE,
     }
 }
 

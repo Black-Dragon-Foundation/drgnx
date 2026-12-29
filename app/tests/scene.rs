@@ -83,6 +83,8 @@ fn renders_at_s1_and_s2(n: usize) {
                 // the question about a forgotten text has a small window in its picture
                 let (wide, high) = if narrow {
                     (640, 900)
+                } else if name.starts_with("forget") && name.contains("-narrow") {
+                    (420, 700)
                 } else if name.starts_with("forget") {
                     (900, 700)
                 } else {
@@ -159,7 +161,10 @@ fn renders_at_s1_and_s2(n: usize) {
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
                 assert_eq!(at(0, "x"), g, "{name}");
                 if shown > 2 {
-                    assert_eq!(at(0, "w"), 248 * m, "{name}");
+                    // the smallest width of a dock
+                    let small = name.starts_with("explorer-away-small");
+                    let dock = if small { 200 } else { 248 };
+                    assert_eq!(at(0, "w"), dock * m, "{name}");
                 }
                 for i in 1..shown {
                     assert_eq!(at(i, "x"), at(i - 1, "x") + at(i - 1, "w") + g, "{name}");
@@ -317,8 +322,8 @@ fn the_more_rows_button_stands_inside_the_dock() {
                 .find(|x| x.text == t)
                 .unwrap_or_else(|| panic!("no block says {t}"))
         };
-        // the dock's right edge is that of its head's last button
-        let (button, name) = (at("Show all"), at("aurora"));
+        // the dock's right edge is 248 px from the card's left one, 12 px before the head's title
+        let (button, name) = (at("Show all"), at("Explorer"));
         assert!(
             button.w > 0.0 && button.x + button.w <= name.x + 240.0,
             "Show all stands at {} with width {}, past the dock",
@@ -484,6 +489,54 @@ fn leaves(all: &[Bx], top: usize) -> Vec<usize> {
         .filter(|&i| matches!(all[i].kind.as_str(), "text" | "icon") && !all[i].text.is_empty())
         .filter(|&i| std::iter::successors(Some(i), |&j| all[j].parent).any(|j| j == top))
         .collect()
+}
+
+// Proves: a head with both chips in a dock of the smallest width has its button inside the card, and a long name of the
+// project is not in the head; a folder that git ignores has no sign of a change.
+#[test]
+fn the_head_of_the_explorer_keeps_its_buttons_in_the_card() {
+    saman::entry(|b| {
+        for (name, buttons, chips) in [
+            ("explorer-long-dark", 3, 0),
+            ("explorer-away-small-dark", 1, 2),
+        ] {
+            let all = boxes(b, name);
+            let (x, _, w, _) = card(b, name, 0);
+            let head = row_of(&all, text(&all, "Explorer"));
+            let under = |i: usize| {
+                std::iter::successors(Some(i), |&j| all[j].parent).any(|j| j == head && j != i)
+            };
+            let of = |kind: &str| -> Vec<&Bx> {
+                let all = all.iter().enumerate();
+                all.filter(|(i, x)| x.kind == kind && under(*i))
+                    .map(|(_, x)| x)
+                    .collect()
+            };
+            assert_eq!(of("button").len(), buttons, "{name}");
+            assert_eq!(of("row").len(), chips, "{name}");
+            for part in of("button").into_iter().chain(of("row")) {
+                assert!(
+                    part.w > 0.0 && part.x >= x && part.x + part.w <= x + w,
+                    "{name}: {part:?} is not in the card from {x}, {w} wide"
+                );
+            }
+        }
+        let all = boxes(b, "explorer-long-dark");
+        // the column of the sign: a row in the row of the folder
+        let signs = |folder: &str| {
+            let row = row_of(&all, text(&all, folder));
+            let column = f64::from(mynd::kit::size::GIT_MARK);
+            all.iter()
+                .enumerate()
+                .filter(|(i, x)| x.kind == "row" && x.w == column && *i != row)
+                .filter(|(i, _)| {
+                    std::iter::successors(Some(*i), |&j| all[j].parent).any(|j| j == row)
+                })
+                .count()
+        };
+        assert_eq!((signs("src"), signs("target")), (1, 0));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -758,6 +811,11 @@ fn the_scenes_of_the_clipboard_show_their_states() {
                 "clipboard-deletednohit-dark",
                 "Deletions below 20 characters are only in History.",
             ),
+            ("clipboard-deletednohit-dark", "Look in History"),
+            ("clipboard-editasks-dark", "Drop your edit?"),
+            ("clipboard-editasks-dark", "there is no way back."),
+            ("clipboard-narroweditasks-dark", "Keep editing"),
+            ("clipboard-asks-dark", "there is no way back."),
             ("clipboard-nocopied-dark", "Nothing copied yet."),
             ("clipboard-nooutside-dark", "Nothing from outside yet."),
             ("clipboard-nohere-dark", "Nothing from this project yet."),
@@ -838,6 +896,48 @@ fn the_scenes_of_the_clipboard_show_their_states() {
     .unwrap();
 }
 
+// Proves: each state of the page that deletes a text says what goes, what went and that there is no way back; no word of a
+// question is cut, and a place that goes as a whole says so in a narrow page too.
+#[test]
+fn the_scenes_of_the_delete_say_what_is_lost() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("forget-dark", "There is no way back."),
+            ("forget-many-dark", "the whole text goes"),
+            ("forget-many-dark", "the whole history goes"),
+            ("forget-many-dark", "Delete in 3 places"),
+            (
+                "forget-whole-dark",
+                "At 2 places the whole text goes, not only what you look for.",
+            ),
+            ("forget-whole-narrow-dark", "the whole text goes"),
+            ("forget-whole-narrow-dark", "the whole history goes"),
+            ("forget-whole-narrow-dark", "There is no way back."),
+            (
+                "forget-failed-dark",
+                "Not deleted: History of config.rs. Try again.",
+            ),
+            (
+                "forget-failed-dark",
+                "Deleted: Clipboard, The hub. There is no way back.",
+            ),
+            ("forget-some-dark", "Deleted in 3 places."),
+            ("forget-some-dark", "It can still be at the"),
+            ("forget-set-dark", "Delete the whole set of backups?"),
+            (
+                "forget-set-dark",
+                "not only this text. There is no way back.",
+            ),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            let text = facts["text"].as_str().expect("the text");
+            assert!(text.contains(said), "{name} has no {said}: {text}");
+            assert!(!text.contains("pre-9"), "{name}: a folder is no name");
+        }
+    })
+    .unwrap();
+}
+
 /// Each state of the History has its scene, and the scene shows the state.
 #[test]
 fn the_scenes_of_the_history_show_their_states() {
@@ -875,10 +975,24 @@ fn the_scenes_of_the_history_show_their_states() {
             ),
             ("history-undone-dark", "This change is undone already."),
             ("clipboard-nohit-dark", "Look in History"),
+            // the line of a change is its line in the text that shows
+            ("history-out-dark", "line 132"),
+            ("history-selection-dark", "line 132"),
+            // what the change did, and not a text of its time, which is not known
+            ("history-gap-dark", "the change of 14:05"),
+            ("history-gap-dark", "nothing kept since 14:12"),
+            ("history-undone-dark", "the change of 13:58"),
+            // a writer has the same name in the file and in the project, and each row has its file
+            ("history-project-dark", "Claude changed 6 lines"),
+            ("history-asks-dark", "there is no way back."),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             let text = facts["text"].as_str().expect("the text");
             assert!(text.contains(said), "{name} has no {said}: {text}");
+            assert!(!text.contains("line 139"), "{name}: {text}");
+            if name == "history-project-dark" {
+                assert!(!text.contains("an agent"), "{text}");
+            }
         }
     })
     .unwrap();

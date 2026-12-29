@@ -6,7 +6,7 @@ use skra::Made;
 use skra::history::{Gone, Why};
 
 use crate::clipboard::rows::date;
-use crate::parts::{ENTER, plural};
+use crate::parts::{ENTER, Says, plural};
 
 const MINUTE: u64 = 60_000;
 const DAY: u64 = 1440;
@@ -139,6 +139,39 @@ pub(super) fn gap_words(gap: &Gap, now: u64) -> String {
     }
 }
 
+/// The row of such a time in the list, where the time that it ends at stands before it.
+pub(super) fn gap_row(gap: &Gap, now: u64) -> String {
+    let from = when(gap.from_ms, now);
+    match gap.why {
+        Some(Why::TooLarge) => "a change was too large to keep".to_owned(),
+        _ if from == when(gap.to_ms, now) => "nothing was kept".to_owned(),
+        _ => format!("nothing kept since {from}"),
+    }
+}
+
+/// The question before the history of NAME goes, a file or with FILES all files of a folder. ALL is how many changes it has
+/// and in how many files, when that is known.
+pub(super) fn forget(name: &str, files: bool, all: Option<(usize, usize)>) -> Says {
+    let what = if files {
+        format!("Delete the history of all files of {name}?")
+    } else {
+        format!("Delete the history of {name}?")
+    };
+    let goes = match all.filter(|(n, _)| *n > 0) {
+        Some((1, _)) => "Its one change goes".to_owned(),
+        Some((n, of)) if files => format!("All {n} changes in {} go", plural(of, "file")),
+        Some((n, _)) => format!("All {n} changes go"),
+        None => "All its changes go".to_owned(),
+    };
+    let stays = if files {
+        "The files and their unsaved text stay."
+    } else {
+        "The file and its unsaved text stay."
+    };
+    let more = format!("{goes}, and there is no way back. {stays}");
+    Says::asks(what, more)
+}
+
 pub(super) fn gone_words(gone: Gone) -> String {
     match gone {
         Gone::Days(days) => format!("Older changes are gone: {days} days."),
@@ -166,6 +199,11 @@ pub(super) fn title(mode: Mode, of: &Of, time: &str) -> String {
         (Mode::Compare, Of::Change { undone: false, .. }) => format!("from before {time} to now"),
         (Mode::Compare, _) => format!("from {time} to now"),
     }
+}
+
+/// What shows when no text of the time is known: only what the change did.
+pub(super) fn title_alone(time: &str) -> String {
+    format!("the change of {time}")
 }
 
 /// The words of the button that does it; empty: this mode changes nothing.
@@ -330,5 +368,18 @@ mod tests {
             title(Mode::TakeOut, &claude, "14:05"),
             "without Claude\u{2019}s change of 14:05"
         );
+    }
+
+    // Proves: the question before a delete says how much goes and that there is no way back, also when nothing was counted.
+    #[test]
+    fn the_question_says_how_much_goes() {
+        let more = |files, all| forget("a.rs", files, all).more;
+        let one = more(false, Some((8, 1)));
+        assert!(one.starts_with("All 8 changes go, and there is no way back."));
+        let many = more(true, Some((9, 1)));
+        assert!(many.starts_with("All 9 changes in 1 file go, and there is no way back."));
+        for all in [None, Some((0, 0)), Some((1, 1))] {
+            assert!(more(false, all).contains("there is no way back"), "{all:?}");
+        }
     }
 }

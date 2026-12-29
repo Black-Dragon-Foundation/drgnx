@@ -78,8 +78,9 @@ the newest piece. The clipboard and the list then have the two as one text.
 A pinned piece stays until you delete it, and has no limit of time. The search finds a name too. A deleted text that you pin or
 name is a piece from then on, and stays when drgnx closes, unless it is from a private file.
 
-In an edit the keys are those of a text. `Ctrl+Enter` (`C-RET`) pastes the result, and `Esc` (`C-g`) drops it. The result is a
-new piece, and the old one stays. When you select another row, the result is kept too. A text above 1 MiB cannot be edited here.
+In an edit the keys are those of a text. `Ctrl+Enter` (`C-RET`) pastes the result, and `Esc` (`C-g`) goes out. When you
+changed the text, `Esc` asks before it drops your words: `Enter` goes on with the edit. The result is a new piece, and the old
+one stays. When you select another row, the result is kept too. A text above 1 MiB cannot be edited here.
 
 ## Find a piece
 
@@ -115,7 +116,7 @@ deletes it there ([the history of your files](history.md)).
 The command **Delete all pieces** asks one time and says how many. Pinned pieces stay. The pieces do not come back.
 
 For a pinned piece drgnx asks first. The keys are then on **Keep it**: `Enter` or `Esc` keeps the piece. Press the right
-arrow and `Enter` to delete it.
+arrow and `Enter` to delete it. You can bring it back in the same way, until you close the Clipboard.
 
 ## What is not kept
 

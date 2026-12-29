@@ -212,7 +212,16 @@ fn beyond_a_gap_only_the_change_itself_is_known() {
     let did = list.did(&(0..1));
     let only = Picture::only(&did.went, &did.came);
     assert_eq!(only.text, "two\n");
-    assert_eq!((only.lines[0].kind, only.lines[0].number), (Kind::In, None));
+    assert_eq!(
+        (only.lines[0].kind, only.lines[0].number),
+        (Kind::Out, None)
+    );
+    let changed = Picture::only("old\n", "new\n");
+    let kinds: Vec<Kind> = changed.lines.iter().map(|l| l.kind).collect();
+    assert_eq!(
+        (changed.text.as_str(), kinds),
+        ("old\nnew\n", vec![Kind::Out, Kind::In])
+    );
     assert_eq!(
         list.rows(None),
         [Row::Changes(1..2), Row::Gap(0), Row::Changes(0..1)]
@@ -250,6 +259,21 @@ fn a_change_of_the_whole_file_touches_only_the_lines_that_differ() {
     assert!(!list.scope(h.part("two\n")).has(0));
     assert!(list.scope(h.part("FOUR\n")).has(0));
     assert_eq!(list.changes[0].line, 3);
+}
+
+// Proves: the line of a change is the one that its place has in the text of now, whatever lines came and went above it later;
+// lines that went have the place where they were.
+#[test]
+fn the_line_of_a_change_is_the_one_in_the_text_of_now() {
+    let mut h = Hand::new(FILE);
+    h.mine("four", "FOUR");
+    h.mine("three\n", "");
+    h.mine("one\n", "zero\nhalf\none\n");
+    h.mine("five", "five\nsix");
+    h.mine("zero\n", "");
+    // now: half, one, two, FOUR, five, six
+    let lines: Vec<u64> = h.list().changes.iter().map(|c| c.line).collect();
+    assert_eq!(lines, [3, 3, 0, 4, 0]);
 }
 
 fn typed(h: &mut Hand, at: usize, ins: &str) {
