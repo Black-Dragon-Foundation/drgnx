@@ -136,6 +136,7 @@ impl App {
             "edit.kill-word-backward" => self.kill_in(b, os, view, Erase::WordBack)?,
             "edit.kill-word-forward" => self.kill_in(b, os, view, Erase::WordForward)?,
             "edit.kill-to-line-end" => self.kill_in(b, os, view, Erase::LineEnd)?,
+            "edit.kill-line" => self.kill_in(b, os, view, Erase::Line)?,
             "edit.newline" => docs.new_line(b, e, view)?,
             "edit.cut" => {
                 if let Some(taken) = docs.cut_selection(b, e, view)? {
@@ -368,6 +369,11 @@ edit_command!(
     "edit.kill-to-line-end",
     "Kill to the end of the line",
     "Delete as `edit.delete-to-line-end` does, and let the next paste put the text in again. The clipboard of the desktop does not change. Kills one after the other are one text."
+);
+edit_command!(
+    "edit.kill-line",
+    "Kill the line",
+    "Delete the whole line of the cursor, and let the next paste put it in again. The clipboard of the desktop does not change. Kills one after the other are one text."
 );
 edit_command!(
     "edit.tab",

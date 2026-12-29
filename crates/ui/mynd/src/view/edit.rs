@@ -26,6 +26,8 @@ pub enum Erase {
     WordForward,
     /// Up to the end of the line; at the end of it, the line ending.
     LineEnd,
+    /// The line of the cursor with its ending, also when a text is selected. The cursor is at the start of the next line.
+    Line,
 }
 
 /// The step that puts the text of PUT (by the cursor's place in the order of the text, and the selection) in place of its
@@ -85,10 +87,11 @@ pub(super) fn with_endings(buf: &Buffer, text: &str) -> String {
 }
 
 /// The step that takes away each of SELS in D, and at one with nothing selected what WHAT says; none when nothing goes.
+/// A whole line goes with a selection too.
 fn erased(d: &Document, sels: &[Sel], what: Erase, how: How) -> Option<Typed> {
     let body = Body::of(d);
     at_each(sels, how, |_, s| {
-        let range = if s.is_empty() {
+        let range = if s.is_empty() || what == Erase::Line {
             body.erased(s.head, what)
         } else {
             s.range()
@@ -96,6 +99,7 @@ fn erased(d: &Document, sels: &[Sel], what: Erase, how: How) -> Option<Typed> {
         (range, String::new())
     })
 }
+
 impl Documents {
     /// One step of the user in view V, as MAKE gives it; then the view shows the cursor.
     pub(super) fn step_view(

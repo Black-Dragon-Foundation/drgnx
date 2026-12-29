@@ -282,6 +282,7 @@ impl<'a> Body<'a> {
             Erase::WordForward if head < end => head..self.word_right(head).min(end),
             Erase::LineEnd if head < end => head..end,
             Erase::Forward | Erase::WordForward | Erase::LineEnd => head..self.right(head),
+            Erase::Line => start..self.right(end),
         }
     }
 

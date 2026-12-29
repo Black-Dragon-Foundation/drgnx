@@ -96,8 +96,8 @@ Text that you deleted from a file is in the list too, when it was a selection, a
 delete does not change the clipboard of your desktop. Deleted text stays here for 90 days (`history.days`), also after you
 close the file and drgnx. A file with a secret name, on your private list or ignored by git leaves nothing here.
 
-With Emacs keys, `C-k`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and-indents): the text is in the list too, and
-`C-y` puts it in again.
+With Emacs keys, `C-k`, `C-S-backspace`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and-indents): the text is in the
+list too, and `C-y` puts it in again.
 
 ## Delete a piece
 

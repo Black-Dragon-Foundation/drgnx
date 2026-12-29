@@ -353,7 +353,7 @@ keys = "C-x TAB"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-line"
+command = "edit.kill-line"
 keys = "C-S-backspace"
 when = "fileText"
 

@@ -575,6 +575,31 @@ run!(
 );
 
 run!(
+    each_kill_of_the_emacs_keys_comes_back_and_the_earlier_ones_after_it,
+    "one two\nthree four\nfive",
+    |b, rt, app, file| {
+        app.use_profile("emacs").unwrap();
+        let all = ["one two", "three four", "five"];
+        let steps: [(&str, &[&str]); 3] = [
+            ("alt+d", &[" two", "three four", "five"]),
+            ("ctrl+k", &["one", "three four", "five"]),
+            ("ctrl+shift+backspace", &["three four", "five"]),
+        ];
+        for (kill, left) in steps {
+            keys(&mut app, b, &[kill]);
+            assert_eq!(app.window_rows(1), left, "{kill}");
+            keys(&mut app, b, &["ctrl+y"]);
+            assert_eq!(app.window_rows(1), all, "{kill}, then the paste");
+        }
+        assert_eq!(texts(&app), ["one two\n", " two", "one"]);
+        keys(&mut app, b, &["alt+y"]);
+        assert_eq!(app.window_rows(1), [" twothree four", "five"]);
+        keys(&mut app, b, &["alt+y"]);
+        assert_eq!(app.window_rows(1), ["onethree four", "five"]);
+    }
+);
+
+run!(
     after_a_kill_and_a_return_of_the_keyboard_the_kill_is_still_the_newest,
     "one two",
     |b, rt, app, file| {

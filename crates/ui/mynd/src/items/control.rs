@@ -16,8 +16,9 @@ use crate::control::Control;
 use crate::kit::{State, size};
 use crate::layout::text::ellipsize;
 
-/// How strong the key of a button is beside its words, of 255 (the look's 0.7).
-const KEY_INK: u32 = 179;
+/// How strong the key of a button is beside its words, of 255: the least part (0.9) with which the key of each button reads
+/// on each ground of a button with 4.5:1.
+const KEY_INK: u32 = 230;
 
 /// The line of a key's cap at R, as item ID: LINE px wide, and twice that below.
 pub(super) fn cap_line(id: u64, r: Rect, radius: f32, line: u32, argb: u32) -> Prim {

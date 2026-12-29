@@ -853,6 +853,36 @@ fn the_key_of_a_main_button_is_as_strong_as_its_words() {
     }
 }
 
+// Proves: the key of a second button, of a flat one and of one that deletes can be read on each ground of a button.
+#[test]
+fn the_key_of_a_button_can_be_read_on_each_ground() {
+    for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+        for (flat, red) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (prims, _, t) = drawn_in(theme, move |ui| {
+                let mut b = ui.command_button("a.run");
+                b.words("Delete").key_hint("Shift Del");
+                if flat {
+                    b.flat();
+                }
+                if red {
+                    b.colour(Token::Error);
+                }
+            });
+            let key = runs(&prims)[1].2;
+            let c = |x: Token| t.colour(x).to_argb();
+            let grounds = if flat {
+                [Token::Editor, Token::Panel, Token::Raised].as_slice()
+            } else {
+                &[Token::Control]
+            };
+            for ground in grounds {
+                let got = contrast(key, c(*ground));
+                assert!(got >= least, "{theme} {flat} {red}: {got} on {ground:?}");
+            }
+        }
+    }
+}
+
 // Proves: a main button that is off has no surface, a quiet ring and words that can be read; a second button beside it
 // has its surface, so that the two are not one look.
 #[test]

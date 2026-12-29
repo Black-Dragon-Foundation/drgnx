@@ -45,9 +45,10 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 | join the line with the one before | `edit.join-line-above` | `ctrl+k shift+j` | `M-^` |
 | start a new line below or above | `edit.insert-line-below`, `edit.insert-line-above` | `ctrl+enter`, `ctrl+shift+enter` | `C-RET`, `C-S-RET` |
 
-- With Emacs keys these three deletes are the commands `edit.kill-word-backward`, `edit.kill-word-forward` and
-  `edit.kill-to-line-end`: `C-y` puts the text in again, until you copy something. The clipboard of your desktop does not
-  change. Kills one after the other are one text.
+- With Emacs keys the deletes of a word, of the rest of a line and of a line are the commands `edit.kill-word-backward`,
+  `edit.kill-word-forward`, `edit.kill-to-line-end` and `edit.kill-line`: `C-y` puts the text in again, until you copy
+  something, and `M-y` after it gives the earlier ones. The clipboard of your desktop does not change. Kills one after the
+  other are one text.
 - The indent is the one that the file has: tabs, or a number of spaces. The status bar shows it. A file with no indent gets
   4 spaces.
 - With a selection over more than one line, `tab` indents these lines.
