@@ -222,6 +222,8 @@ fn blank_page() -> Page {
         said: String::new(),
         place_key: String::new(),
         delete_key: String::new(),
+        back_key: String::new(),
+        when: String::new(),
     }
 }
 
@@ -889,6 +891,12 @@ impl App {
         let id = docs.open_text(doc);
         match docs.open_view(&mut self.engine, id) {
             Ok(view) => {
+                // its cursor is at the first character: it shows when the text gets the keys
+                let me = docs.user_writer();
+                let start = skjal::Sel { anchor: 0, head: 0 };
+                if let Err(e) = docs.set_cursors(&mut self.engine, view, me, &[start]) {
+                    tracing::warn!("the cursor of a text of the clipboard was not set: {e}");
+                }
                 self.clip.last += 1;
                 v.core.text.set(Some(view));
                 (v.doc, v.text_no) = (Some(id), self.clip.last);
@@ -1053,6 +1061,7 @@ impl App {
             .or_else(|| off.filter(|_| text.is_some()));
         let asks = row.filter(|r| v.asks == Some(r.id));
         let (none, none_more) = self.why_none(v);
+        let (from, when) = text.map(|r| here.from_line(r)).unwrap_or_default();
         let desktop = match self.clip.desktop.as_str() {
             "" => String::new(),
             name => format!(" ({name})"),
@@ -1071,7 +1080,8 @@ impl App {
             text_rows: text.map_or(0, |r| r.lines().unwrap_or(1).min(LINES)) as u64,
             line_high: (line.0 as f32 / scale.effective() * 100.0).ceil() as u64,
             first_line: row.map_or(1, Row::first_line),
-            from: text.map_or_else(String::new, |r| here.from_line(r)),
+            from,
+            when,
             place: text.is_some_and(|r| matches!(r.origin, Some(Origin::File { .. }))),
             note: note.unwrap_or_default(),
             act,
@@ -1088,8 +1098,9 @@ impl App {
             more_open: v.more_open,
             said: v.said.clone(),
             place_key: self.chord_of("clipboard.show-place"),
-            // the short name of the key, as on the keyboard
+            // the short names of the keys, as on the keyboard
             delete_key: self.chord_of("clipboard.delete").replace("Delete", "Del"),
+            back_key: self.chord_of("clipboard.back").replace("Escape", "Esc"),
         }
     }
 
@@ -1109,17 +1120,16 @@ impl App {
             };
             return (words, more.to_owned());
         }
-        if v.here {
-            return none("Nothing from this project yet.", "");
-        }
-        match v.filter {
-            Filter::All => none("", ""),
-            Filter::Copied => none("Nothing copied yet.", ""),
-            Filter::Deleted => none(
-                "Nothing deleted yet.",
-                "Deleted text stays here until drgnx closes.",
-            ),
-            Filter::Outside => none("Nothing from outside yet.", ""),
+        const STAYS: &str = "Deleted text stays here until drgnx closes.";
+        match (v.filter, v.here) {
+            (Filter::All, false) => none("", ""),
+            (Filter::All, true) => none("Nothing from this project yet.", ""),
+            (Filter::Copied, false) => none("Nothing copied yet.", ""),
+            (Filter::Copied, true) => none("Nothing copied in this project yet.", ""),
+            (Filter::Deleted, false) => none("Nothing deleted yet.", STAYS),
+            (Filter::Deleted, true) => none("Nothing deleted in this project yet.", STAYS),
+            (Filter::Outside, false) => none("Nothing from outside yet.", ""),
+            (Filter::Outside, true) => none("Nothing from outside in this project yet.", ""),
         }
     }
 
@@ -1128,16 +1138,16 @@ impl App {
         if self.pieces.paused() {
             return "Nothing new is kept now.".to_owned();
         }
-        let words = match self.pieces.no_disk() {
+        let who = match self.pieces.no_disk() {
             // the live editor always has a folder: only a test or a scene has none
-            None | Some(NoDisk::NoFolder) => "",
-            Some(NoDisk::OtherProgram) => "History is not kept here: another drgnx has it.",
-            Some(NoDisk::Newer { .. }) => "History is not kept here: a newer drgnx wrote it.",
+            None | Some(NoDisk::NoFolder) => return String::new(),
+            Some(NoDisk::OtherProgram) => "another drgnx has it",
+            Some(NoDisk::Newer { .. }) => "a newer drgnx wrote it",
             Some(NoDisk::Trouble(why)) => {
                 return format!("New pieces stay only until drgnx closes: {why}.");
             }
         };
-        words.to_owned()
+        format!("History is not kept here: {who}. New pieces stay only until drgnx closes.")
     }
 }
 

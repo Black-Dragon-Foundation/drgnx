@@ -150,6 +150,13 @@ still read after the open, and the user did nothing yet, the newest row is selec
 **The preview** in the target is no change of its text (`mynd::Documents::show_preview`). When the text at its place changed
 since, Enter pastes nothing and the view says so.
 
+**The text of the piece** is a view on a part of a file (`line_numbers_from`): it has the smaller letters of the code in a
+list, and a line that does not fit ends in dots. In a tile that is 720 wide and 420 high or more it is below the list. In a
+smaller one it takes the place of the list, with a way back and a ring that says that it has the keys.
+
+**The question before a pinned piece goes** takes the keys to "Keep it", so Enter changes nothing. The arrows and Tab go to
+"Delete".
+
 **A click** waits in `Views::presses` until the turn, because a paste needs the token of a thread that may wait. A click that
 came before a key is done before it.
 
@@ -164,5 +171,8 @@ a search with marked words, the text in the place of the list (`text`), and each
 pinned piece), `full` (the disk), `other` (another drgnx has the log), `newer` (a newer drgnx wrote it), `alone` (no text for
 a paste), `many` (1,000 pieces), `on` (empty, with the switch for outside copies on), `nodeleted`, `nocopied`, `nooutside`
 and `nohere` (a filter with no row), `deletednohit` (a search with no hit in the deletions), `undo` (a deletion of the open
-file, which cannot go), `open` (a narrow tile with its filters and its `…` open), `medium` (450 wide: two rows of choices),
-`low` (300 high, below the file: no text below the list) and `bottom` (the preview at the lower edge of the file's pane).
+file, which cannot go), `open` (a narrow tile with its filters and its `…` open), `here` (a narrow tile that shows only this
+project), `medium` (450 wide: two rows of choices), `low` (300 high, below the file: no text below the list), `bottom` (the
+preview at the lower edge of the file's pane), `long` (a piece of 24 lines, more than the list's text and the preview show),
+`rtl` (a line from right to left that is cut), `readonly` (the file takes no paste) and `name` (a long file name on the
+button).

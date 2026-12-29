@@ -412,10 +412,10 @@ impl Here {
         }
     }
 
-    /// `Deleted from gateway.rs, line 120 · today 14:31`.
-    pub fn from_line(&self, row: &Row) -> String {
+    /// Where the piece is from, and when: `Deleted from gateway.rs, line 120` and `· today 14:31`.
+    pub fn from_line(&self, row: &Row) -> (String, String) {
         let verb = match row.kind {
-            Kind::NotKept(_) => return self.words(row),
+            Kind::NotKept(_) => return (self.words(row), String::new()),
             Kind::Deleted => "Deleted",
             Kind::Cut => "Cut",
             Kind::Copied | Kind::Gone => "Copied",
@@ -434,7 +434,8 @@ impl Here {
             1 => "yesterday".to_owned(),
             _ => date(at.day, self.day),
         };
-        format!("{verb} from {what}{project} \u{b7} {day} {}", time(row))
+        let when = format!("\u{b7} {day} {}", time(row));
+        (format!("{verb} from {what}{project}"), when)
     }
 
     /// The heading that the row is under.

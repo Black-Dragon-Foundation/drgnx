@@ -163,7 +163,11 @@ run!(
         assert_eq!(app.window_rows(1), ["one"]);
         shows(&mut app, 1, "Deleted from long.txt, line 1");
         keys(&mut app, b, &["shift+delete"]);
-        shows(&mut app, 1, "This text is in the undo steps of long.txt.");
+        shows(
+            &mut app,
+            1,
+            "Not deleted: this text is still in the undo steps of long.txt.",
+        );
         assert_eq!(clipboard_acts(), 0);
         // an undo takes the row away
         keys(&mut app, b, &["escape", "ctrl+z", OPEN]);
@@ -465,6 +469,48 @@ run!(
 );
 
 run!(
+    an_empty_list_of_this_project_says_which_texts_are_not_there,
+    "one",
+    |b, rt, app, file| {
+        keys(&mut app, b, &["shift+end", "ctrl+c", OPEN]);
+        command(&mut app, b, 1, "clipboard.this-project");
+        assert_eq!(app.window_rows(1), ["one"], "the project has a piece");
+        for (filter, says) in [
+            ("deleted", "Nothing deleted in this project yet."),
+            ("outside", "Nothing from outside in this project yet."),
+        ] {
+            command(&mut app, b, 1, &format!("clipboard.filter-{filter}"));
+            shows(&mut app, 1, says);
+            hides(&mut app, 1, "Nothing from this project yet.");
+        }
+    }
+);
+
+run!(
+    in_a_narrow_tile_a_part_of_the_text_can_be_copied_and_there_is_a_way_back,
+    "one\ntwo",
+    |b, rt, app, file| {
+        keys(&mut app, b, &["shift+down", "shift+end", "ctrl+c"]);
+        common::configure(&mut app, 1, (700, 900));
+        keys(&mut app, b, &[OPEN]);
+        hides(&mut app, 1, "Back to the list");
+        keys(&mut app, b, &["tab", "shift+end", "ctrl+c"]);
+        assert_eq!(common::clipboard(), Some(("one".to_owned(), false)));
+        let back = common::middle(&mut app, 1, "Back to the list");
+        let boxes = app.window_boxes(1);
+        let words = boxes.iter().find(|x| x.text == "Back to the list");
+        assert_eq!(
+            words.map(|x| x.kind),
+            Some("text"),
+            "the arrow has no words"
+        );
+        common::click(&mut app, b, 1, back);
+        hides(&mut app, 1, "Back to the list");
+        shows(&mut app, 1, "Paste into long.txt");
+    }
+);
+
+run!(
     a_kill_never_sets_the_clipboard_and_is_the_next_paste,
     "one two three",
     |b, rt, app, file| {
@@ -733,15 +779,21 @@ fn a_pinned_piece_asks_before_it_goes() {
         keys(&mut app, b, &[OPEN, "shift+delete"]);
         let asks = "Delete \u{201c}the footer\u{201d}?";
         shows(&mut app, 1, asks);
-        // Enter in the list is no answer
+        // the answer that changes nothing has the keyboard
         keys(&mut app, b, &["enter"]);
+        hides(&mut app, 1, asks);
+        assert_eq!(texts(&app), ["the footer"]);
+        keys(&mut app, b, &["shift+delete"]);
         shows(&mut app, 1, asks);
         keys(&mut app, b, &["escape"]);
         hides(&mut app, 1, asks);
         assert_eq!(texts(&app), ["the footer"]);
         keys(&mut app, b, &["shift+delete"]);
-        let yes = common::middle(&mut app, 1, "Delete");
-        common::click(&mut app, b, 1, yes);
+        let no = common::middle(&mut app, 1, "Keep it");
+        common::click(&mut app, b, 1, no);
+        assert_eq!(texts(&app), ["the footer"]);
+        // the arrow goes to the other answer
+        keys(&mut app, b, &["shift+delete", "right", "enter"]);
         until_app(b, &rt, &mut app, |app| texts(app).is_empty());
         drop((stub, app, rt));
     })

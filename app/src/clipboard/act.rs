@@ -325,7 +325,11 @@ impl App {
         match row.id {
             RowId::Piece(id) if row.kind != Kind::Gone => {
                 if row.pinned && !yes {
-                    v.asks = Some(row.id);
+                    if v.asks != Some(row.id) {
+                        v.asks = Some(row.id);
+                        // the answer that changes nothing takes the keyboard
+                        self.docs.documents().clear_focus(os);
+                    }
                     return;
                 }
                 v.asks = None;
@@ -342,7 +346,8 @@ impl App {
             }
             RowId::Deletion(..) => {
                 let name = row.place().1.map(name_of).unwrap_or_default();
-                self.tell(tab, format!("This text is in the undo steps of {name}."));
+                let why = format!("Not deleted: this text is still in the undo steps of {name}.");
+                self.tell(tab, why);
             }
             RowId::Piece(_) | RowId::NotKept => {}
         }

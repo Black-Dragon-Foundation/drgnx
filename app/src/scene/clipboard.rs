@@ -86,6 +86,13 @@ BETWEEN ?5 AND ?6 AND size_bytes < 262144 ORDER BY changed_at DESC, id LIMIT 200
 const PACKAGE: &str = "{ \"name\": \"ledger\", \"private\": true }\n// 2\n// 3\n// 4\n// 5\n// 6\n// 7\n// 8\n// 9\n\
 // 10\n// 11\n// 12";
 
+/// A text from right to left.
+const GREETING: &str =
+    "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}";
+
+/// The name of a file that is too long for a button.
+const LONG_NAME: &str = "reconnect-after-the-server-was-busy-and-said-when-to-come-again.rs";
+
 /// The whole file: 99 lines, and [`GATEWAY`].
 fn gateway() -> String {
     let mut text = "//! The gateway\n".to_owned();
@@ -173,7 +180,7 @@ fn pieces() -> Vec<Piece> {
         copy(
             14,
             file(ROOT, "docs/greeting.txt", 2),
-            "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}",
+            GREETING,
             (0, 13, 20),
         ),
         copy(
@@ -311,6 +318,21 @@ fn made(scene: &str) -> Made {
                 _ => true,
             });
         }
+        // the newest one is more lines than the list and the preview show, or a line that is too long for both
+        "long" | "rtl" => {
+            let (name, text) = if scene == "long" {
+                (
+                    "src/gateway.rs",
+                    GATEWAY.lines().take(24).collect::<Vec<_>>(),
+                )
+            } else {
+                ("docs/greeting.txt", vec![GREETING; 12])
+            };
+            let text = text.join(if scene == "long" { "\n" } else { " " });
+            let from = file(ROOT, name, 2);
+            out.pieces
+                .push(piece(22, How::Copied, from, &text, (0, 14, 39)));
+        }
         _ => {}
     }
     out
@@ -332,8 +354,8 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
             };
             2
         ],
-        "nodeleted" | "nocopied" | "nooutside" | "nohere" | "undo" => Vec::new(),
-        "secret" | "large" => down(3),
+        "nodeleted" | "nocopied" | "nooutside" | "nohere" | "undo" | "here" => Vec::new(),
+        "secret" | "large" | "long" | "rtl" => down(3),
         "asked" | "ignored" | "failed" | "medium" | "open" => down(4),
         "narrow" => down(7),
         "text" => {
@@ -385,8 +407,21 @@ pub(super) fn draw(
     let parses;
     let mut file_view = None;
     if beside {
-        let file = format!("{ROOT}/src/gateway.rs");
-        open_typed(b, app, &file, &gateway(), (0, 15, "."))?;
+        let name = if scene == "name" {
+            LONG_NAME
+        } else {
+            "gateway.rs"
+        };
+        let file = PathBuf::from(format!("{ROOT}/src/{name}"));
+        if scene == "readonly" {
+            let why = Some(skjal::ReadOnlyWhy::Perm);
+            let doc = skjal::Document::open_bytes(&file, gateway().as_bytes(), why);
+            app.hold_made(file.clone(), doc);
+            app.open_tab(WINDOW, &file, smidja::How::Pin)?;
+            app.sync_chrome();
+        } else {
+            open_typed(b, app, &file.to_string_lossy(), &gateway(), (0, 15, "."))?;
+        }
         parses = colour(b, app, theme)?;
         // the keys go to the text: a paste goes in there
         let tab = app.current_tab(WINDOW);
@@ -429,7 +464,7 @@ pub(super) fn draw(
         let group = group.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
         // the Clipboard is at the right, or below the file
         let (side, sizes) = match scene {
-            "narrow" | "text" | "open" => (Side::Right, [1022.0, 400.0]),
+            "narrow" | "text" | "open" | "here" | "name" => (Side::Right, [1022.0, 400.0]),
             "medium" => (Side::Right, [972.0, 450.0]),
             "low" => (Side::Down, [532.0, 300.0]),
             _ => (Side::Right, [690.0, 732.0]),
@@ -453,7 +488,7 @@ pub(super) fn draw(
         "deleted" | "nodeleted" | "deletednohit" | "undo" => Some("clipboard.filter-deleted"),
         "nocopied" => Some("clipboard.filter-copied"),
         "nooutside" => Some("clipboard.filter-outside"),
-        "nohere" => Some("clipboard.this-project"),
+        "nohere" | "here" => Some("clipboard.this-project"),
         _ => None,
     };
     if let Some(id) = filter {

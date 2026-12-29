@@ -30,6 +30,9 @@ Type a letter in the list: it goes to the search. All words that you type must b
 piece. `Down` goes back to the list. The filters show only what was copied, deleted, or copied in another program, and only
 what is from the project of this window.
 
+In a narrow tile the filters are behind one button, which says what is on (`Deleted, this project`), and `Tab` shows the text
+of the piece in the place of the list. **Back to the list** or `Esc` goes back.
+
 ## Deleted text
 
 Text that you deleted from a file is in the list too, when it was a selection, a whole line, or 20 characters or more. A
@@ -45,6 +48,9 @@ With Emacs keys, `C-k`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and
 it there, the clipboard is empty then. `Enter` on its row brings it back, until you close the Clipboard. While a file is open,
 its deleted texts are in its undo steps, so they cannot be deleted here. When it is closed, they can, and they do not come
 back.
+
+For a pinned piece drgnx asks first. The keys are then on **Keep it**: `Enter` or `Esc` keeps the piece. Press the right
+arrow and `Enter` to delete it.
 
 ## What is not kept
 

@@ -584,6 +584,8 @@ fn the_clipboard_has_its_parts_where_the_picture_has_them() {
         ] {
             near(words, of(words).x, left);
         }
+        // the height of a line of a heading, as its size of 12 px has it
+        assert_eq!((of("Pinned").h, of("Today").h), (16.0, 16.0));
         let time = of("14:36");
         near("the time's right edge", time.x + time.w, 1420.0);
     })
@@ -616,12 +618,18 @@ fn the_scenes_of_the_clipboard_show_their_states() {
                 "Delete \u{201c}licence header\u{201d}?",
             ),
             ("clipboard-full-dark", "the disk is full."),
-            ("clipboard-other-dark", "another drgnx has it."),
+            (
+                "clipboard-other-dark",
+                "another drgnx has it. New pieces stay only until drgnx closes.",
+            ),
             ("clipboard-alone-dark", "Copy"),
             ("clipboard-many-dark", "let slot_999"),
             ("clipboard-on-dark", "Nothing here yet"),
             ("clipboard-nodeleted-dark", "Nothing deleted yet."),
-            ("clipboard-newer-dark", "a newer drgnx wrote it."),
+            (
+                "clipboard-newer-dark",
+                "a newer drgnx wrote it. New pieces stay only until drgnx closes.",
+            ),
             ("clipboard-ignored-dark", "git ignores this file"),
             ("clipboard-open-dark", "From outside"),
             ("clipboard-open-dark", "Show the place"),
@@ -635,16 +643,28 @@ fn the_scenes_of_the_clipboard_show_their_states() {
             ("clipboard-nohere-dark", "Nothing from this project yet."),
             (
                 "clipboard-undo-dark",
-                "This text is in the undo steps of gateway.rs.",
+                "Not deleted: this text is still in the undo steps of gateway.rs.",
             ),
             // the time of the picture, not of now
             ("clipboard-undo-dark", "today 14:40"),
+            ("clipboard-long-dark", "24 lines"),
+            (
+                "clipboard-readonly-dark",
+                "You do not have the permission to write this file.",
+            ),
+            ("clipboard-name-dark", "Paste into reconnect-after-the"),
+            ("clipboard-rtl-dark", "\u{645}\u{631}\u{62d}\u{628}\u{627}"),
+            ("clipboard-here-dark", "All, this project"),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             let text = facts["text"].as_str().expect("the text");
             assert!(text.contains(said), "{name}: {text}");
         }
-        // the deleted function shows below the list and as a preview in the file
+        // the time of a piece is a text of its own, which is not cut
+        let all = boxes(b, "clipboard-text-dark");
+        let time = &all[text(&all, "\u{b7} today 14:31")];
+        let (x, _, w, _) = card(b, "clipboard-text-dark", 1);
+        assert!(time.w > 60.0 && time.x + time.w < x + w, "{time:?}");
         let rows = |name: &str| render(b, name, 1, None).unwrap().facts["rows"].to_string();
         let (first, last) = ("fn retry_after(", "Some(Duration::from_secs(");
         let normal = rows("clipboard-dark");
@@ -663,19 +683,33 @@ fn the_scenes_of_the_clipboard_show_their_states() {
             .find(|t| t.name() == "dark")
             .expect("the dark theme");
         let keyword = dark.colour(mot::Token::Kw).to_argb();
-        for name in [
-            "clipboard-dark",
-            "clipboard-full-dark",
-            "clipboard-alone-dark",
-        ] {
+        // the pixels of the last card, row by row
+        let last_card = |name: &str| -> Vec<Vec<u32>> {
             let r = render(b, name, 1, None).unwrap();
             let cards = r.facts["cards"].as_array().expect("the cards");
             let at = |k: &str| cards.last().expect("a card")[k].as_u64().expect(k) as usize;
             let (x, y, w, h) = (at("x"), at("y"), at("w"), at("h"));
             let wide = usize::try_from(r.size.0).expect("a width");
-            let found = (y..y + h).any(|y| r.px[y * wide + x..][..w].contains(&keyword));
+            (y..y + h)
+                .map(|y| r.px[y * wide + x..][..w].to_vec())
+                .collect()
+        };
+        for name in [
+            "clipboard-dark",
+            "clipboard-full-dark",
+            "clipboard-alone-dark",
+        ] {
+            let found = last_card(name).iter().any(|row| row.contains(&keyword));
             assert!(found, "{name}: the text has no colours");
         }
+        // the text that has the keys shows its cursor, before the first key too: an upright line of 17 px
+        let ink = dark.colour(mot::Token::Fg).to_argb();
+        let card = last_card("clipboard-text-dark");
+        let line = |x: usize| {
+            card.windows(17)
+                .any(|rows| rows.iter().all(|row| row[x] == ink))
+        };
+        assert!((0..card[0].len()).any(line), "no cursor");
     })
     .unwrap();
 }

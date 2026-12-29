@@ -38,6 +38,8 @@ const SIDE: f32 = 14.0;
 const HEADING: f32 = 28.0;
 const FOOT: f32 = 46.0;
 const SWITCH: f32 = 530.0;
+/// The room of a blank in a small text.
+const WORD_GAP: f32 = 3.0;
 
 /// The key that a button shows for Enter.
 pub(super) const ENTER: &str = "\u{21b5}";
@@ -86,8 +88,9 @@ tafl::model! {
         /// The height of one line, in hundredths of a logical px.
         pub line_high: u64,
         pub first_line: u64,
-        /// Where the piece is from, and whether that place can be shown.
+        /// Where the piece is from and when, and whether that place can be shown.
         pub from: String,
+        pub when: String,
         pub place: bool,
         /// What the user has to know about the piece before a paste.
         pub note: String,
@@ -111,6 +114,7 @@ tafl::model! {
         /// The keys that the buttons show.
         pub place_key: String,
         pub delete_key: String,
+        pub back_key: String,
     }
 }
 
@@ -204,9 +208,12 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
                 move |ui| {
                     rule(ui);
                     ui.switch(
-                        move |r| (now.get(r).0 == 0, p.more_open(r), p.asks(r)),
-                        move |ui, (narrow, more, asks)| {
-                            foot(ui, p, &button(tab), (*narrow, *more), asks);
+                        move |r| {
+                            let narrow = now.get(r).0 == 0;
+                            (narrow, p.more_open(r), p.asks(r), p.back_key(r))
+                        },
+                        move |ui, (narrow, more, asks, back)| {
+                            foot(ui, p, &button(tab), (*narrow, *more), (asks, back));
                         },
                     );
                 },
@@ -318,15 +325,25 @@ fn projects(ui: &mut Ui, p: Obj<Page>, tag: &str) {
         .tag(tag);
 }
 
-/// The filters of a narrow tile: the word of the one that is on.
+/// The filters of a narrow tile: the words of what is on. It looks pressed while they show.
 fn filter_button(ui: &mut Ui, p: Obj<Page>, tag: &str) {
     let tag = tag.to_owned();
     ui.switch(
-        move |r| p.filter(r),
-        move |ui, at| {
+        move |r| (p.filter(r), p.here(r), p.filters_open(r)),
+        move |ui, (at, here, open)| {
             let on = word(Filter::ALL[*at as usize % Filter::ALL.len()]);
+            let on = if *here {
+                format!("{on}, this project")
+            } else {
+                on.to_owned()
+            };
+            let (surface, ring) = if *open {
+                (T::Sel, T::Focus)
+            } else {
+                (T::Control, T::Border)
+            };
             ui.row(move |ui| {
-                ui.label(on).style(Style::Label);
+                ui.label(&on).style(Style::Control);
                 ui.icon(|_| mynd::Icon("chevron-down"))
                     .width(Lp(size::CHEVRON))
                     .colour(T::Muted);
@@ -340,8 +357,8 @@ fn filter_button(ui: &mut Ui, p: Obj<Page>, tag: &str) {
             .gap(Lp(size::S2))
             .height(Lp(size::FIELD))
             .centre()
-            .fill(T::Control)
-            .ring_current()
+            .fill(surface)
+            .ring(ring)
             .round(T::RBtn)
             .label("Filters")
             .tag(&tag)
@@ -415,12 +432,25 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
             Shows::Empty => empty(ui, p, now),
             Shows::None => none(ui, p),
             Shows::Text => {
-                ui.row(|ui| {
-                    ui.icon_button(
-                        mynd::Icon("chevron-left"),
-                        "Back to the list",
-                        "clipboard.text-back",
-                    );
+                ui.row(move |ui| {
+                    ui.row(move |ui| {
+                        ui.icon(|_| mynd::Icon("chevron-left"))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Muted);
+                        ui.label("Back to the list").style(Style::Control);
+                        ui.when(
+                            move |r| !p.back_key(r).is_empty(),
+                            move |ui| {
+                                ui.keycap_of(move |r| p.back_key(r));
+                            },
+                        );
+                    })
+                    .pad(Pad::xy(size::S1, 0.0))
+                    .gap(Lp(size::S2))
+                    .height(Lp(size::FIELD))
+                    .centre()
+                    .round(T::RBtn)
+                    .press("clipboard.text-back", None);
                 })
                 .pad(Pad::xy(size::S2, 0.0));
                 text(ui, &core, false);
@@ -460,9 +490,7 @@ fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
             move |r| !it.heading(r).is_empty(),
             move |ui| {
                 ui.row(move |ui| {
-                    ui.text(move |r| it.heading(r))
-                        .style(Style::LabelStrong)
-                        .colour(T::Muted);
+                    ui.text(move |r| it.heading(r)).style(Style::Group);
                 })
                 .pad(Pad::xy(SIDE, 0.0))
                 .height(Lp(HEADING))
@@ -570,7 +598,7 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
             };
             let first = *first as usize;
             if let Some(v) = view {
-                ui.column(move |ui| {
+                let text = move |ui: &mut Ui| {
                     ui.view(v)
                         .read_only()
                         .line_numbers_from(first)
@@ -578,11 +606,26 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
                         .label("Text of the piece")
                         .width(Size::Fill(1.0))
                         .height(high);
-                })
-                .pad(Pad {
-                    left: 0.0,
+                };
+                let mut b = ui.column(move |ui| {
+                    if below {
+                        text(ui);
+                        return;
+                    }
+                    // alone on the page, the text shows by its ring that it has the keys
+                    ui.column(text)
+                        .pad(Pad::xy(2.0, 2.0))
+                        .ring(T::BorderSubtle)
+                        .round(T::RBtn)
+                        .focus_within()
+                        .width(Size::Fill(1.0))
+                        .height(Size::Fill(1.0));
+                });
+                let side = if below { 0.0 } else { size::S2 };
+                b.pad(Pad {
+                    left: side,
                     top: size::S2,
-                    right: 0.0,
+                    right: side,
                     bottom: size::S1,
                 })
                 .width(Size::Fill(1.0))
@@ -597,18 +640,29 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
         move |ui| {
             ui.row(move |ui| {
                 ui.text(move |r| p.from(r)).style(Style::Small).cut();
+                ui.text(move |r| p.when(r)).style(Style::Small);
                 ui.when(
                     move |r| p.place(r),
                     move |ui| {
-                        ui.label("Show the place")
-                            .style(Style::LinkSmall)
-                            .press("clipboard.show-place", None);
-                        ui.when(
-                            move |r| !p.place_key(r).is_empty(),
-                            move |ui| {
-                                ui.keycap_of(move |r| p.place_key(r));
-                            },
-                        );
+                        ui.row(move |ui| {
+                            ui.label("Show the place")
+                                .style(Style::LinkSmall)
+                                .press("clipboard.show-place", None);
+                            ui.when(
+                                move |r| !p.place_key(r).is_empty(),
+                                move |ui| {
+                                    ui.keycap_of(move |r| p.place_key(r));
+                                },
+                            );
+                        })
+                        .pad(Pad {
+                            left: size::S3 - WORD_GAP,
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: 0.0,
+                        })
+                        .gap(Lp(size::S3))
+                        .centre();
                     },
                 );
             })
@@ -618,7 +672,7 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
                 right: SIDE,
                 bottom: 10.0,
             })
-            .gap(Lp(size::S3))
+            .gap(Lp(WORD_GAP))
             .centre()
             .width(Size::Fill(1.0));
         },
@@ -669,7 +723,7 @@ fn empty(ui: &mut Ui, p: Obj<Page>, now: State<(usize, usize)>) {
         });
         ui.row(|ui| {
             ui.spacer();
-            ui.label("Nothing here yet").style(Style::Strong);
+            ui.label("Nothing here yet").style(Style::State);
             ui.spacer();
         });
         ui.row(|ui| {
@@ -717,7 +771,10 @@ fn outside(ui: &mut Ui, p: Obj<Page>) {
     ui.row(move |ui| {
         ui.toggle(WORDS, "clipboard.outside-switch", move |r| p.outside(r));
         ui.column(move |ui| {
-            ui.label(WORDS).width(Size::Fill(1.0)).wrap();
+            ui.label(WORDS)
+                .style(Style::Medium)
+                .width(Size::Fill(1.0))
+                .wrap();
             ui.text(move |r| p.desktop(r))
                 .style(Style::Label)
                 .colour(T::Muted)
@@ -735,18 +792,26 @@ fn outside(ui: &mut Ui, p: Obj<Page>) {
     .gap(Lp(SIDE));
 }
 
-/// The buttons, or the question ASKS with its answers.
-fn foot(ui: &mut Ui, p: Obj<Page>, tag: &str, (narrow, more): (bool, bool), asks: &str) {
+/// The buttons, or the question ASKS with its answers; BACK is the key that answers no.
+fn foot(
+    ui: &mut Ui,
+    p: Obj<Page>,
+    tag: &str,
+    (narrow, more): (bool, bool),
+    (asks, back): (&str, &str),
+) {
     if !asks.is_empty() {
-        let (asks, tag) = (asks.to_owned(), tag.to_owned());
+        let (asks, back, tag) = (asks.to_owned(), back.to_owned(), tag.to_owned());
         foot_row(ui, SIDE, move |ui| {
             ui.label(&asks)
                 .role(Role::Alert)
                 .width(Size::Fill(1.0))
                 .cut();
-            ui.command_button("clipboard.delete-no")
-                .words("Keep it")
-                .tag(&tag);
+            let mut keep = ui.command_button("clipboard.delete-no");
+            keep.words("Keep it").tag(&tag).autofocus();
+            if !back.is_empty() {
+                keep.key_hint(&back);
+            }
             ui.command_button("clipboard.delete-yes")
                 .words("Delete")
                 .tag(&tag);
@@ -778,8 +843,11 @@ fn foot(ui: &mut Ui, p: Obj<Page>, tag: &str, (narrow, more): (bool, bool), asks
     foot_row(ui, size::S2, move |ui| {
         if narrow {
             ui.spacer();
-            ui.icon_button(mynd::Icon("ellipsis"), "More", "clipboard.more")
-                .tag(&tag);
+            let mut b = ui.icon_button(mynd::Icon("ellipsis"), "More", "clipboard.more");
+            b.tag(&tag);
+            if more {
+                b.fill(T::Sel).ring(T::Focus).round(T::RBtn).colour(T::Fg);
+            }
         } else {
             delete(ui, p, &tag, true);
             ui.spacer();

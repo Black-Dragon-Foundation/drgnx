@@ -276,6 +276,19 @@ fn a_known_text_of_another_file_has_its_new_place_after_the_answer() {
         bench.pieces.take(Act::Answered(id, Private::Denied));
         bench.settle();
         assert_eq!(bench.texts(), ["one", "two"]);
+        // and so does one that is in memory only
+        let ignored = |private| Act::New {
+            how: How::Copied,
+            origin: gateway(),
+            parts: Vec::new(),
+            text: Arc::from("three"),
+            private,
+        };
+        bench.pieces.take(ignored(Some(Private::Ignored)));
+        let id = bench.pieces.take(ignored(None)).expect("a piece");
+        bench.pieces.take(Act::Answered(id, Private::Denied));
+        bench.settle();
+        assert_eq!(bench.texts(), ["three", "one", "two"]);
     })
     .unwrap();
 }
