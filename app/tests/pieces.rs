@@ -767,6 +767,7 @@ fn a_paste_from_another_program_goes_by_the_file_that_got_it() {
             common::set_clipboard("a-line-of-a-page");
             common::offer(&mut app, b, 1);
             keys(&mut app, b, &["ctrl+v"]);
+            rows_are(b, &rt, &mut app, &["a-line-of-a-pagex"]);
             let judged = |app: &App| {
                 let rows = app.pieces().rows();
                 rows.iter().all(|p| !app.pieces().asked(p.id))

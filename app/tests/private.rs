@@ -177,12 +177,15 @@ run!(
         stub.hold(ASKS);
         put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
-        let ask = rt.block_on(until(stub, ASKS));
+        // the paste asks for its piece of the Clipboard, and the save for the journal
+        let asks = [(), ()].map(|()| rt.block_on(until(stub, ASKS)));
         app.close_file_tab(1, &file).unwrap();
         common::draw(&mut app, b, 1);
         assert!(has(b, dir, &file, "typed "));
         stub.answer(ASKS, says("ignored"));
-        stub.push(&json!({ "id": ask["id"], "result": says("ignored") }));
+        for ask in asks {
+            stub.push(&json!({ "id": ask["id"], "result": says("ignored") }));
+        }
         until_gone(b, &rt, &mut app, (dir, &file), "typed ");
         assert!(!has(b, dir, &file, "TOKEN"));
     }
