@@ -214,16 +214,18 @@ impl Folded {
     }
 }
 
-/// Whether STORED and SENT, which have one id, are one event: equal, or STORED is SENT with its text redacted (a
-/// journal still holds the text that the store removed).
+/// Whether STORED and SENT, which have one id, are one event: equal, or STORED is SENT with some or all of its text
+/// removed (a journal still holds the text that the store removed).
 pub(crate) fn same_event(stored: &Event, sent: &Event) -> bool {
     if stored == sent {
         return true;
     }
     let redacted = |held: &str, text: &str| {
-        !held.is_empty()
-            && held.chars().all(|c| c == skra::REDACTED)
-            && held.chars().count() == text.chars().count()
+        held.chars().count() == text.chars().count()
+            && held
+                .chars()
+                .zip(text.chars())
+                .all(|(h, t)| h == t || h == skra::REDACTED)
     };
     let op = match (&stored.op, &sent.op) {
         (
@@ -469,6 +471,11 @@ impl Store {
     /// The read lane of the file: reads that never wait for this store's writes.
     pub fn lane(&self) -> urdr::ReadLane {
         self.owned.lane()
+    }
+
+    /// The log of the file is cut (`urdr::Owned::cut_log`): after a deletion no old page has the text.
+    pub fn cut_log(&mut self) -> urdr::Cut {
+        self.owned.cut_log()
     }
 
     /// The file ends: its writing connection, then the sync and reader threads with theirs (`urdr::Owned::end`).

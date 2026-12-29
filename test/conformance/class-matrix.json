@@ -179,6 +179,7 @@
   "hello": ["user", "agent", "service"],
   "history/blame": ["user"],
   "history/compare": ["user"],
+  "history/forget-text": ["user"],
   "history/fork": ["user"],
   "history/fork/drop": ["user"],
   "history/hunks": ["user"],

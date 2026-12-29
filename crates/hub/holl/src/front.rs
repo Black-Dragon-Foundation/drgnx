@@ -1564,6 +1564,7 @@ impl Front {
             | Params::HistoryCompare(_)
             | Params::HistoryBlame(_)
             | Params::HistoryMarks(_)
+            | Params::HistoryForgetText(_)
             | Params::HistoryHunks(_)
             | Params::GitBlame(_)
             | Params::GitBlameLine(_)

@@ -20,6 +20,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::watch;
 
+/// The answer of [`Owned::cut_log`].
+pub type Cut = tokio::sync::oneshot::Receiver<Result<bool>>;
 /// What [`open_owned`] keeps for the caller that owns the file: the writer's connection, which it lends
 /// ([`Owned::conn`], [`Owned::conn_mut`]), its upkeep and its read lane. The connection lives and ends here, so no
 /// caller holds one (store standard, `no-raw-connection`).
@@ -71,6 +73,8 @@ pub fn open_owned(b: &saman::Blocking, spec: StoreSpec, disks: &Disks) -> Result
     // the WAL is checkpointed by the sync thread, never inside a commit and never by the owner (`WAL_SOFT`)
     conn.pragma_update(None, "wal_autocheckpoint", 0)?;
     conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
+    // a cell that is overwritten or deleted has zeros in the file, as in the graph's store
+    conn.pragma_update(None, "secure_delete", "ON")?;
     // the hook comes after the pragma: `wal_autocheckpoint` registers a hook of its own and this one replaces it
     let log = Arc::new(AtomicU64::new(0));
     let held_log = Arc::clone(&log);
@@ -168,6 +172,15 @@ impl Owned {
         self.keeper.committed(None);
         // asked of the sync thread, which flushes on a connection of its own: nothing here waits
         self.keeper.ask_if_due();
+    }
+
+    /// A cut of the log is asked of the sync thread: every page goes back to the file and the log is empty, so a cell that
+    /// was overwritten or deleted is in neither. The answer is false when a reader still needs the log. Never waited for
+    /// here.
+    pub fn cut_log(&mut self) -> Cut {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.keeper.truncate(tx);
+        rx
     }
 
     /// The pressure of the file as the owner's commits and the checkpoints have moved it.

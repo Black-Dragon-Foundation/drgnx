@@ -37,6 +37,19 @@ The editor does not know who wrote through the hub, which commit has a change, o
 - the commits of `HEAD` that changed the file;
 - the test reports from that worktree (the report keeps the folder), with a mark when no run of the hub is behind one.
 
+## The deletion of a text in the hub
+
+`history/forget-text` (the user only) looks for a text in what the hub took of the files, and removes it with `delete`:
+the streams, their forks and snapshots, and the refused records of the journals ([streams.md](streams.md)). The journals
+are read first. Without `delete` it also names the commits (the newest 200 of a file) and the agents' sessions whose
+snapshots have the text: these cannot be cleaned. The text is a `hulda::Secret`, and no command line of git gets it.
+
+- `live`: the file has the text now. The hub keeps that part, or the next write of an agent would put another text into
+  the file. Remove it from the file first.
+- `clean: false`: a reader still had the old pages of the database. Call again.
+- `writer` and `from_seq` in place of a text: what one run of the editor typed from an event on. "Lose my text" uses it
+  for a file that has a secret inside.
+
 ## What is not kept
 
 - A private, denied or ignored file has no history. The history of a file that becomes private goes.

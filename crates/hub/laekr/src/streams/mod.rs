@@ -14,6 +14,7 @@ pub mod branches;
 mod disk;
 pub(crate) mod door;
 pub(crate) mod edit;
+pub mod forget;
 mod intake;
 mod journals;
 pub mod merged;

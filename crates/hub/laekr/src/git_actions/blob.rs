@@ -87,6 +87,37 @@ pub fn text_at(
     run(b, c, None).ok()
 }
 
+/// The blob id of REL at each of NAMES (commits or trees), none where it is no file. The answer must fit in a pipe: the
+/// caller gives some hundred names at most.
+pub fn ids_at(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    names: &[String],
+    rel: &str,
+) -> villa::Result<Vec<Option<String>>> {
+    let mut c = base(git_dir, work_tree);
+    c.args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+    let asked: String = names.iter().map(|n| format!("{n}:{rel}\n")).collect();
+    let out = run(b, c, Some(asked.as_bytes()))?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .map(|line| line.strip_suffix(" blob").map(str::to_owned))
+        .collect())
+}
+
+/// The bytes of the blob ID.
+pub fn read(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    id: &str,
+) -> villa::Result<Vec<u8>> {
+    let mut c = base(git_dir, work_tree);
+    c.args(["cat-file", "blob", id]);
+    run(b, c, None)
+}
+
 /// `git blame --porcelain` of REL, of CONTENTS when given (the text of an editor's buffer, read from stdin) in place
 /// of the file's.  An error is git's own message.
 pub fn blame_porcelain(

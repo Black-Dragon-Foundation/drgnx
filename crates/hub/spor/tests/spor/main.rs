@@ -5,6 +5,7 @@
 
 mod coarse;
 mod common;
+mod forget;
 mod lifecycle;
 mod merge;
 mod offline;

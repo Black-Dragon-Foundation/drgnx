@@ -315,6 +315,12 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
 - **Redaction.** `redact` zeroes the text of one event in every event record that holds it (the later deletes' copies, the
   forks' logs) and replaces it in every snapshot; the touched batches are sealed again. The secret is read from a record
   that is still in a log.
+- **The deletion of a text at every place** (`spor::forget`): `find_lost` says which files have it, `forget_lost` removes
+  it. A stream is played again char by char, so a text of three characters is found, and one that was typed key by key.
+  Each char of it becomes U+FFFD in the events, the later deletions, the forks, the snapshots and the rows of the
+  quarantine; the lengths stay. What an open stream still shows in a file stays, because the next write of an agent would
+  put the U+FFFD into the file: the answer says `live`, and the text goes from the file first. `Lost::Typed` names typing
+  by its writer and its first event number in place of a text: for unsaved text that the user let go.
 
 A crash between the file fold and the database commit leaves seals that do not match; `verify` fails, no event is lost.
 `streams.retention-days` (90) is the age of a merged or closed stream's log before its compaction.
