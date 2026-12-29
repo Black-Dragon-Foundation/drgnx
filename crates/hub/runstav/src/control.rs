@@ -3,7 +3,7 @@
 //! socket's runtime is blocked.
 //!
 //! These are not the hub's methods: the main socket never serves them, and the registry ([`crate::registry`]) lists
-//! the main socket's methods only. This table is the control plane's own: the eight methods, and the two MCP tools
+//! the main socket's methods only. This table is the control plane's own: the nine methods, and the two MCP tools
 //! (`hub_status`, `hub_stacks`) that an outside agent's bridge answers itself, from this socket.
 //!
 //! One request per line, `{"id": N, "method": M}` (`"params"` too, for a method that has some), and one answer per line,
@@ -212,9 +212,9 @@ pub fn markdown_table() -> String {
 mod tests {
     use super::*;
 
-    // the table is the contract: eight methods and two tools, sorted inside each group, no name twice
+    // the table is the contract: nine methods and two tools, sorted inside each group, no name twice
     #[test]
-    fn the_table_holds_eight_methods_and_two_tools() {
+    fn the_table_holds_nine_methods_and_two_tools() {
         let methods: Vec<&str> = ROWS
             .iter()
             .filter(|r| r.kind == Kind::Method)
@@ -223,7 +223,15 @@ mod tests {
         assert_eq!(
             methods,
             [
-                "health", "memory", "note", "ping", "restart", "stacks", "status", "stop"
+                "health",
+                "memory",
+                "memory-own",
+                "note",
+                "ping",
+                "restart",
+                "stacks",
+                "status",
+                "stop"
             ]
         );
         assert_eq!(tool_names(), ["hub_stacks", "hub_status"]);

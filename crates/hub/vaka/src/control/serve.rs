@@ -1,4 +1,4 @@
-//! The control thread's loop: the socket, its clients, the eight methods, the fd reserve, and, each turn, the watchdog's
+//! The control thread's loop: the socket, its clients, the nine methods, the fd reserve, and, each turn, the watchdog's
 //! look and the stop's clock. Nothing here waits: sockets are non-blocking, the poll has a 100 ms timeout, and a client
 //! that takes no answer or sends too much is closed. One that sends nothing leaves when another needs its place.
 
