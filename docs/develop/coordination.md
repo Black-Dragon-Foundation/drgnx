@@ -672,11 +672,17 @@ same guard: `verk::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 ab
   shows as a stub to an agent: `work op=records` reads it in full) and ranks by words (FTS) and says `vectors: "behind N"` while entities in the caller's scope (its
   project and the projects granted to it) lack a vector; the vector half
   waits for the embedder (Task 12b).
+- **A task's text.** `work op=task_get` gives the task's body and its acceptance: a task was asked for by its id, so its
+  text is the answer. `detail: false` leaves them out, `detail: true` adds the links. In a list the bodies come only with
+  `detail: true`.
 - **Notes read back.** `work op=task_get` with `include: ["notes"]` lists the notes about the task that the caller may
   read in full, each note by its own scope: an agent's note about a hub-imported task (no project, a stub to the
   agent) is there, another project's note is not. `work op=task_get` of a note's id (`note:…`) answers
   `{note: {id, kind, about, body}}`, the body whole and fenced like any other text; a note the caller may not read is
   "no such task".
+- **A long text is never cut.** A body, an acceptance or a note has at most 32,000 characters (`norn::tracker::TEXT_MAX`).
+  A longer one is refused with its size and the limit, and nothing is written. The reason of a change of state has at most
+  8,000 (`REASON_MAX`); the note that it comes from has the whole text.
 
 **Rules that hold on purpose:**
 - an identity's error texts name the agent's id instead of `DRGNX_AGENT`;
