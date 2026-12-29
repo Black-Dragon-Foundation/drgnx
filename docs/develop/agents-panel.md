@@ -47,8 +47,9 @@ answer has left the list.
   when the limit of something above the agent has no card of its own.
 - `requests`: `{id, title, kind?, detail?, options: [{id, name, kind}]}`. `kind` of a request is the kind of its act, in
   the agent's word (`execute`, `edit`, …). `queue`: `{item, text}`.
-- A title, a detail or `doing` that names a secret file, or a file of the deny list, is replaced
-  ("Reading a private file", "Uses a private file"). Other text goes through the redaction of secrets.
+- `doing` that names a secret file, or a file of the deny list, is replaced by "Reading a private file"; so is every
+  `doing` when the deny list cannot be asked. A question shows its full text, also of a private file, so that the user
+  knows what is allowed; it is not stored. All text goes through the redaction of secrets.
 - `needs_you`: a question waits, or the budget is used up.
 
 ### Changes to other methods
@@ -60,8 +61,8 @@ answer has left the list.
   last 64 request ids.
 - `agents/stop` takes `turn`. It stops only that turn; when it does not run, it answers `false` and changes nothing.
 - `agents/do` names a waiting message by `item`, not by its place.
-- `agents/permission` takes the request before it records "always". The second answer gets an error with data
-  `{kind: "already-answered", by, what}`.
+- `agents/permission` takes the request before it records "always", and records it only when the matrix, checked again
+  after the answer, still allows. The second answer gets an error with data `{kind: "already-answered", by, what}`.
 
 ## What a row keeps
 

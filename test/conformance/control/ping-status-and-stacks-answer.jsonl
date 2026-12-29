@@ -2,6 +2,7 @@
 {"do": "start", "hub": "h"}
 {"do": "control", "hub": "h", "method": "ping", "expect": {"id": 1, "result": {"pong": true, "pid": "$any"}}}
 {"do": "control", "hub": "h", "method": "status", "expect": {"id": 1, "result": {"ready": true, "stalled": false, "degraded": [], "beats": "$any", "fds": "$any", "fd_limit": "$any", "runners_queue": null, "jobs_writer": null}}}
-{"do": "control", "hub": "h", "method": "memory", "expect": {"id": 1, "result": {"pid": "$any", "private": "$any", "swap": "$any", "peak": "$any", "in_use": "$any", "owners": "$any", "not_named": "$any", "outside": "$any"}}}
+{"do": "control", "hub": "h", "method": "memory", "expect": {"id": 1, "result": {"pid": "$any", "private": "$any", "swap": "$any", "peak": "$any", "in_use": "$any", "free": "$any", "owners": "$any", "not_named": "$any", "outside": "$any"}}}
+{"do": "control", "hub": "h", "method": "memory-own", "expect": {"id": 1, "result": {"pid": "$any", "private": "$any", "swap": "$any", "peak": "$any", "owners": "$any"}}}
 {"do": "control", "hub": "h", "method": "stacks", "expect": {"id": 1, "result": {"path": "$any"}}}
 {"do": "control", "hub": "h", "method": "shutdown", "expect": {"id": 1, "error": {"code": "unknown-method"}}}

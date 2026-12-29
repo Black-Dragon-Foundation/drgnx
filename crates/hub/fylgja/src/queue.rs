@@ -123,6 +123,16 @@ impl Queue {
         self.items.push_front(item);
     }
 
+    /// Number the prompts of a stored queue of the version before this one, which holds them without a number.
+    pub fn number_unnumbered(&mut self) {
+        for item in &mut self.items {
+            if item.id == 0 {
+                self.last += 1;
+                item.id = self.last;
+            }
+        }
+    }
+
     fn number(&mut self, item: &mut Queued) {
         if item.id == 0 {
             self.last += 1;

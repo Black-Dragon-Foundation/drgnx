@@ -10,6 +10,7 @@ autotests = false  # tests/main.rs is the one program of every tests/*.rs and te
 
 [dependencies]
 villa.workspace = true
+annall.workspace = true
 vefr = { path = "../../core/vefr", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
@@ -38,7 +39,7 @@ skuggsja = { path = "../../ui/skuggsja", version = "0.1.0" }
 kvardi = { path = "../../std/kvardi", version = "0.1.0" }
 rayon.workspace = true
 regex.workspace = true
-annall.workspace = true
+annall = { workspace = true, features = ["test-support"] }  # `daily::capture`: the log line of a row that cannot be read
 
 # every tests/*.rs and tests/spor/ as modules of one program: `cargo nextest run -p spor --test it -E 'test(/^<file>::/)'`
 [[test]]

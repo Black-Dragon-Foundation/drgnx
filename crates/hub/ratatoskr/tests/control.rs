@@ -13,10 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-/// How long a control answer may take while the runtime is blocked: the control thread polls at 100 ms, and waits for
-/// nothing else.
-const ANSWER_WITHIN: Duration = Duration::from_millis(100);
-
 fn started(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf) {
     let socket = root.socket(b);
     let mut hub = Hub::start(b, root, 1);
@@ -27,16 +23,9 @@ fn started(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf) {
     (hub, socket, ctl)
 }
 
-/// Both workers of the hub held in sync work for MS ms, from a moment after this returns.
-fn block_workers(b: &saman::Blocking, socket: &Path, ms: u64) {
-    let mut c = Client::open(b, socket);
-    c.send(json!({"id": 1, "method": "__test_block_workers", "params": {"ms": ms}}));
-    let (answer, _) = c.answer(1);
-    assert_eq!(answer["result"], json!(true), "{answer}");
-}
-
-/// [`block_workers`] that holds until a dump the user asked for is written (MS only guards a dump that never comes): the
-/// stall lasts as long as the row needs it, whatever the machine's speed.
+/// Both workers of the hub held in sync work, from a moment after this returns until a dump that the user asked for is
+/// written (MS only guards a dump that never comes): the stall lasts as long as the row needs it, whatever the machine's
+/// speed.
 fn block_workers_until_dump(b: &saman::Blocking, socket: &Path, ms: u64) {
     let mut c = Client::open(b, socket);
     c.send(json!({"id": 1, "method": "__test_block_workers",
@@ -45,38 +34,46 @@ fn block_workers_until_dump(b: &saman::Blocking, socket: &Path, ms: u64) {
     assert_eq!(answer["result"], json!(true), "{answer}");
 }
 
-/// The control socket's `status` once both canaries read as stale, and how long that answer took.
-fn stale_status(b2: &saman::Blocking, ctl: &Path) -> (Value, Duration) {
+/// The control socket's `status` once both canaries read as stale.
+fn stale_status(b2: &saman::Blocking, ctl: &Path) -> Value {
     skuld::wait_until("both canaries read as stale", 30, || {
-        let began = stund::real::instant();
         let s = ask(b2, ctl, "status", Duration::from_secs(5)).ok()?;
-        let took = began.elapsed();
         let stale = s["beats"]
             .as_array()?
             .iter()
             .filter(|b| b["name"].as_str().is_some_and(|n| n.starts_with("canary")))
             .filter(|b| b["stale"] == json!(true))
             .count();
-        (stale == 2).then_some((s, took))
+        (stale == 2).then_some(s)
     })
 }
 
+/// Both workers were held all the time until now: the dump that lets them go still finds both in the hold.
+fn still_blocked(b: &saman::Blocking, ctl: &Path) {
+    let asked = ask(b, ctl, "stacks", FAILED_AFTER).unwrap();
+    let text = dump_text(b, asked["path"].as_str().expect("a path"));
+    if cfg!(target_os = "linux") {
+        let held = text.matches(": task `test:block`, ").count();
+        assert_eq!(held, 2, "{text}");
+    }
+}
+
+/// The proof is the order, not a time: the workers are held until a dump is written, and the row asks for that dump only
+/// after each answer is there.
 #[test]
 fn status_answers_while_every_worker_is_blocked() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
-        block_workers(b, &socket, 4000);
-        let (status, took) = stale_status(b, &ctl);
-        assert!(took < ANSWER_WITHIN, "status took {took:?}: {status}");
+        block_workers_until_dump(b, &socket, 120_000);
+        let status = stale_status(b, &ctl);
         assert_eq!(status["stalled"], json!(true), "{status}");
         assert_eq!(status["ready"], json!(true));
-        let ping_began = stund::real::instant();
-        let pong = ask(b, &ctl, "ping", Duration::from_secs(5)).unwrap();
-        assert!(ping_began.elapsed() < ANSWER_WITHIN);
+        let pong = ask(b, &ctl, "ping", FAILED_AFTER).unwrap();
         assert_eq!(pong["pong"], json!(true));
-        let health = ask(b, &ctl, "health", Duration::from_secs(5)).unwrap();
+        let health = ask(b, &ctl, "health", FAILED_AFTER).unwrap();
         assert_eq!(health["ok"], json!(false), "{health}");
+        still_blocked(b, &ctl);
         hub.end(b);
     })
     .unwrap();
@@ -321,16 +318,16 @@ fn hub_status_answers_while_every_worker_is_blocked() {
         let mut bridge = Bridge::start(b, &root);
         let tools = bridge.handshake(b);
         assert!(tools.iter().any(|t| t == "hub"), "hub is not in {tools:?}");
-        block_workers(b, &socket, 6000);
+        block_workers_until_dump(b, &socket, 120_000);
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "hub", "arguments": {"op": "status"}}}));
-        // within a second of real time
-        let answer = bridge.answer_in_time(b, (&hub, &root), 3, Duration::from_secs(1));
+        let answer = bridge.answer_in_time(b, (&hub, &root), 3, FAILED_AFTER);
         let text = tool_text(&answer);
         let status: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert_eq!(status["stalled"], json!(true), "{text}");
         assert!(text.contains("canary-0"), "{text}");
+        still_blocked(b, &ctl);
         hub.end(b);
     })
     .unwrap();
@@ -422,7 +419,25 @@ fn status_and_the_dump_say_how_the_queue_of_the_jobs_service_is() {
             .find_map(|line| line.trim().strip_prefix("its own dump: "))
             .expect("the line of the service's dump");
         assert!(theirs.contains("/service/runners/"), "{theirs}");
-        assert!(dump_text(b, theirs).contains("ratatoskr stacks dump"));
+        let service_dump = dump_text(b, theirs);
+        assert!(service_dump.contains("ratatoskr stacks dump"));
+        // the hub and its services are hardened: each still knows the system call that its workers are in, and lists its
+        // named tasks
+        if cfg!(target_os = "linux") {
+            for dump in [&said, &service_dump] {
+                let known = dump
+                    .lines()
+                    .filter(|l| l.contains(" saman-worker: state "))
+                    .filter(|l| !l.contains("syscall not known"))
+                    .count();
+                assert!(known >= 2, "the workers' calls are not known: {dump}");
+                assert!(
+                    dump.contains("== runtime tasks ==\nnamed tasks: "),
+                    "{dump}"
+                );
+            }
+            assert!(said.contains("\ntask `conn`: "), "{said}");
+        }
         hub.end(b);
     })
     .unwrap();
@@ -485,61 +500,23 @@ fn dump_text(b: &saman::Blocking, path: &str) -> String {
     })
 }
 
-/// A task dump that holds a worker (`__test_dump_hold {ms}`: the next task dump holds one worker for MS) is the hub's own
-/// work: `status` shows the hold with its cause, the hub is not stalled, no hang is counted, the count of holds is 1 after
-/// it, and the stall file has no `stalled:` line (`hub.end` fails the test on one). Without the hold's excuse the late
-/// canary reads as a stall, and the control watch counts a hang.
+/// A real stall: both workers are held in polls of a named task. The dump lists the tasks all the same, and says of the one
+/// that holds a worker that it gave no answer; the workers part has the time in its poll.
 #[test]
-fn a_task_dump_that_holds_the_runtime_is_the_hubs_own_work_and_no_stall() {
-    saman::entry(|b| {
-        let root = Root::new(b);
-        let socket = root.socket(b);
-        let mut hub = Hub::start(b, &root, 1);
-        hub.wait_ready(b, &socket);
-        let ctl = ctl_of(&socket);
-        let mut c = Client::open(b, &socket);
-        c.send(json!({"id": 1, "method": "__test_dump_hold", "params": {"ms": 1500}}));
-        let (answer, _) = c.answer(1);
-        assert_eq!(answer["result"], json!(true), "{answer}");
-        let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
-        let path = asked["path"].as_str().expect("a path").to_owned();
-        // while the dump holds the worker: the hold is shown, with its cause and age, and the hub is not stalled
-        let during = skuld::wait_until("the hold is shown", 30, || {
-            let s = ask(b, &ctl, "status", Duration::from_secs(5)).ok()?;
-            (s["own_work"]["now"]["cause"] == json!("task dump")).then_some(s)
-        });
-        assert!(during["own_work"]["now"]["age_ms"].is_u64(), "{during}");
-        assert_eq!(during["stalled"], json!(false), "{during}");
-        let text = dump_text(b, &path);
-        // the part shows the hold and its count too (the dump is written while the hold lasts or just after)
-        assert!(text.contains("== own work =="), "{text}");
-        let after = ask(b, &ctl, "status", Duration::from_secs(5)).unwrap();
-        assert_eq!(after["own_work"]["holds"]["task dump"], json!(1), "{after}");
-        assert_eq!(after["stalled"], json!(false), "{after}");
-        assert_eq!(after["hang_restarts_in_the_last_hour"], json!(0), "{after}");
-        hub.end(b);
-    })
-    .unwrap();
-}
-
-/// A real stall: the workers are held in polls of a named task. The task part of the dump is not started (tokio's dump
-/// cannot finish while a worker is held), says why and names the task; the workers part names it too, and no hold is made.
-#[test]
-fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
+fn a_dump_during_a_real_stall_names_the_task_that_gives_no_answer() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
         block_workers_until_dump(b, &socket, 30_000);
         // the status taken in the stall, before the dump that ends it
-        let (status, _) = stale_status(b, &ctl);
+        let status = stale_status(b, &ctl);
         let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
         let text = dump_text(b, asked["path"].as_str().expect("a path"));
         if cfg!(target_os = "linux") {
-            assert!(text.contains("== runtime tasks ==\nnot run:"), "{text}");
-            assert!(text.contains("test:block"), "{text}");
+            assert!(text.contains("task `test:block`: gave no answer"), "{text}");
+            assert!(text.contains("task `test:block`, "), "{text}");
         }
         assert_eq!(status["stalled"], json!(true), "{status}");
-        assert_eq!(status["own_work"]["holds"], json!({}), "{status}");
         hub.end(b);
     })
     .unwrap();

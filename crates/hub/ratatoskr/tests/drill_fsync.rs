@@ -1,26 +1,23 @@
 //! The fault drill of the flush (hub isolation R1): with every sync thread of the hub's stores and of the jobs service's
 //! store held before its checkpoint (`__test_hold_fsync`), as a disk that does not finish a flush holds it, the control
 //! socket, the main socket's reads and writes, and an outside agent's bridge still answer, and the watchdog says no stall.
-//! Each hub is in its own temporary root (`support`). The rows need the test hooks. An answer that is not there at its
-//! bound leaves the evidence of that moment in the row's output ([`Hub::watched`]).
+//! Each hub is in its own temporary root (`support`). The rows need the test hooks. An answer that is late leaves the
+//! evidence of that moment in the row's output ([`Hub::watched`]).
 //!
 //! test-pattern: handshake (C): the hold is put in place and seen held (every asked sync thread waits in it) before the
-//! first request; each answer has a real-time bound that fails the row in seconds.
+//! first request, and it is seen held again after each answer: so no answer waited for a flush. How fast an answer comes
+//! is the machine's: a real-time bound only ends a row whose answer never comes.
 #![cfg(feature = "test-hooks")]
 
 use crate::control::{Bridge, tool_text};
-use crate::support::{Client, Hub, Root};
+use crate::support::{Client, FAILED_AFTER, Hub, Root};
 use kvedja::control::client::{ask, ctl_of};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// How long a control answer may take: the control thread waits for no store.
-const CONTROL_WITHIN: Duration = Duration::from_millis(100);
-
-/// How long a request of the main socket may take with the flush held: it waits for no flush, so this bound is far
-/// above its time on any machine and far below a held flush (which never ends while the row looks).
-const ANSWER_WITHIN: Duration = Duration::from_secs(2);
+/// After this the evidence of a late answer is taken. It fails nothing.
+const LATE: Duration = Duration::from_secs(2);
 
 /// The two processes whose stores the drill holds, as the hook's params name them: the jobs service, which alone has
 /// `jobs.db`, and the hub.
@@ -45,16 +42,31 @@ fn release(b: &saman::Blocking, socket: &Path) {
     }
 }
 
-/// A started hub whose stores' sync threads all wait in the drill's hold, and its jobs service's too: the hub, its socket
-/// and its control socket.
-fn held_hub(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf) {
+/// How many sync threads each of [`PROCESSES`] has in the drill's hold.
+type Held = [u64; 2];
+
+/// Every sync thread of HELD still waits in the hold, after WHAT was answered: the answer waited for none of their flushes.
+fn still_held(b: &saman::Blocking, socket: &Path, held: Held, what: &str) {
+    for (service, held) in PROCESSES.into_iter().zip(held) {
+        let now = hold(b, socket, service, json!({}));
+        // a store that was opened later can have its sync thread in the hold too
+        assert!(
+            now["held"].as_u64() >= Some(held),
+            "{service:?}: of {held} held flushes one went on before the answer of {what}: {now}"
+        );
+    }
+}
+
+/// A started hub whose stores' sync threads all wait in the drill's hold, and its jobs service's too: the hub, its socket,
+/// its control socket and the threads held.
+fn held_hub(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf, Held) {
     let socket = root.socket(b);
     let mut hub = Hub::start(b, root, 1);
     hub.wait_ready(b, &socket);
     // the service opens its store at the latest for a question
-    let (a, _) = timed(b, (&hub, root), &socket, "jobs/status", json!({}));
+    let a = answered(b, (&hub, root), &socket, "jobs/status", json!({}));
     assert!(a.get("error").is_none(), "{a}");
-    for service in PROCESSES {
+    let held = PROCESSES.map(|service| {
         // else the hub held its own stores for the service's
         let before = hold(b, &socket, service, json!({}));
         assert_eq!(
@@ -71,50 +83,48 @@ fn held_hub(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf) {
         skuld::wait_until("every asked sync thread waits in the hold", 30, || {
             (hold(b, &socket, service, json!({}))["held"].as_u64() == Some(asked)).then_some(())
         });
-    }
+        asked
+    });
     let ctl = ctl_of(&socket);
-    (hub, socket, ctl)
+    (hub, socket, ctl, held)
 }
 
-/// The answer of HUB, of ROOT, to METHOD with PARAMS on a user connection of SOCKET, and how long it took.
-fn timed(
+/// The answer of HUB, of ROOT, to METHOD with PARAMS on a user connection of SOCKET.
+fn answered(
     b: &saman::Blocking,
     (hub, root): (&Hub, &Root),
     socket: &Path,
     method: &str,
     params: Value,
-) -> (Value, Duration) {
+) -> Value {
     let mut c = Client::open(b, socket);
     c.hello(b, socket);
-    let began = stund::real::instant();
     c.send(json!({"id": 1, "method": method, "params": params}));
-    let (a, _) = hub.watched(b, root, ANSWER_WITHIN, || c.answer(1));
-    (a, began.elapsed())
+    hub.watched(b, root, LATE, || c.answer(1)).0
 }
 
 #[test]
 fn ping_status_and_hub_status_answer_with_fsync_held() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let (hub, socket, ctl) = held_hub(b, &root);
+        let (hub, socket, ctl, held) = held_hub(b, &root);
         for method in ["ping", "status"] {
-            let began = stund::real::instant();
-            let answer = hub.watched(b, &root, CONTROL_WITHIN, || {
-                ask(b, &ctl, method, Duration::from_secs(5))
-            });
-            let took = began.elapsed();
-            answer.unwrap();
-            assert!(took < CONTROL_WITHIN, "control {method} took {took:?}");
-            let (a, took) = timed(b, (&hub, &root), &socket, method, json!({}));
+            hub.watched(b, &root, LATE, || ask(b, &ctl, method, FAILED_AFTER))
+                .unwrap();
+            still_held(b, &socket, held, &format!("the control socket's {method}"));
+            let a = answered(b, (&hub, &root), &socket, method, json!({}));
             assert!(a.get("error").is_none(), "{a}");
-            assert!(took < ANSWER_WITHIN, "{method} took {took:?}");
+            still_held(b, &socket, held, method);
         }
         let mut bridge = Bridge::start(b, &root);
         bridge.handshake(b);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {"name": "hub", "arguments": {"op": "status"}}}));
-        let answer = bridge.answer_in_time(b, (&hub, &root), 3, ANSWER_WITHIN);
+        let answer = hub
+            .watched(b, &root, LATE, || bridge.answer(b, 3, FAILED_AFTER))
+            .unwrap();
         assert!(!tool_text(&answer).is_empty(), "{answer}");
+        still_held(b, &socket, held, "the bridge's hub status");
         release(b, &socket);
         hub.end(b);
     })
@@ -125,7 +135,7 @@ fn ping_status_and_hub_status_answer_with_fsync_held() {
 fn an_interactive_read_and_write_answer_with_fsync_held() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let (hub, socket, _ctl) = held_hub(b, &root);
+        let (hub, socket, _ctl, held) = held_hub(b, &root);
         let asked = [
             // a read of the runners' queue
             ("jobs/status", json!({})),
@@ -143,9 +153,9 @@ fn an_interactive_read_and_write_answer_with_fsync_held() {
             ("exec/list", json!({})),
         ];
         for (method, params) in asked {
-            let (a, took) = timed(b, (&hub, &root), &socket, method, params);
+            let a = answered(b, (&hub, &root), &socket, method, params);
             assert!(a.get("error").is_none(), "{method}: {a}");
-            assert!(took < ANSWER_WITHIN, "{method} took {took:?}");
+            still_held(b, &socket, held, method);
         }
         release(b, &socket);
         hub.end(b);
@@ -157,10 +167,11 @@ fn an_interactive_read_and_write_answer_with_fsync_held() {
 fn no_ping_is_held_with_fsync_held() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let (hub, socket, ctl) = held_hub(b, &root);
-        let (a, _) = timed(b, (&hub, &root), &socket, "status", json!({}));
+        let (hub, socket, ctl, held) = held_hub(b, &root);
+        let a = answered(b, (&hub, &root), &socket, "status", json!({}));
         assert!(a.get("error").is_none(), "{a}");
-        let status = ask(b, &ctl, "status", Duration::from_secs(5)).unwrap();
+        let status = ask(b, &ctl, "status", FAILED_AFTER).unwrap();
+        still_held(b, &socket, held, "the control socket's status");
         assert_eq!(status["stalled"], json!(false), "{status}");
         assert_eq!(status["degraded"], json!([]), "{status}");
         release(b, &socket);
@@ -182,7 +193,7 @@ fn no_ping_is_held_with_fsync_held() {
 fn the_evidence_of_a_late_answer_has_the_threads_of_the_jobs_service_and_the_pressure() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let (hub, socket, _ctl) = held_hub(b, &root);
+        let (hub, socket, _ctl, _held) = held_hub(b, &root);
         let said = hub.machine_evidence(b);
         let has = |start: &str, part: &str| {
             assert!(

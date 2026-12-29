@@ -245,7 +245,8 @@ async task has none:
   the rule. Nothing waits inside the work.db writer's transaction for another thread, a file or git: the close rule
   ("only the user closes tasks") is asked before the write (`Coord::closes_for_task`) and goes into it as a value.
 - **What the stall judge says of a worker asleep in the disk's wait** (`saman::stall::judge`): it reads the thread's
-  `/proc/self/task/TID/syscall`. A worker in a file call (`openat`, `read`, `statx`, … named by `stall::file_call`) is the
+  `/proc/self/task/TID/syscall` (a hardened process opens it before it is hardened: `stall::keep_kernel_files`; a call that
+  is not known is judged by the load of the disk). A worker in a file call (`openat`, `read`, `statx`, … named by `stall::file_call`) is the
   hub's own file call made on a worker: held, the call named, whatever the disk's pressure, and a test fails. A worker
   in no call at all (`-1 SP PC`) waits for a page of a mapped file. It is the machine's cache (`Late`) when the page of
   its PC is not mapped (`/proc/self/pagemap`, bit 63 only, `stall::pc_present`): it waits to run code it has not run, a
@@ -337,10 +338,9 @@ cannot end it).
 **A lock across an await.** No guard lives across an `.await`, in any crate, with no allowlist. Clippy's
 `await_holding_lock` and `await_holding_refcell_ref` cover the `std::sync` guards and `RefCell` borrows. Clippy's
 `await_holding_invalid_type` (deny) covers the types of `[concurrency.await_holding]` in `standards.toml`:
-`tokio::sync::MutexGuard`, `OwnedMutexGuard`, `RwLockReadGuard`, `RwLockWriteGuard`, `OwnedRwLockReadGuard`,
-`OwnedRwLockWriteGuard`, and `saman::stall::OwnWork` (its hold is a bound on sync work; across an await it would excuse a
-parked task). The table is written into the `clippy.toml` of the root and of every clean crate (`cargo xtask standards
---write`), the owner's too. A guard held across an await has one owner instead: an actor that owns the state, an
+`tokio::sync::MutexGuard`, `OwnedMutexGuard`, `RwLockReadGuard`, `RwLockWriteGuard`, `OwnedRwLockReadGuard` and
+`OwnedRwLockWriteGuard`. The table is written into the `clippy.toml` of the root and of every clean crate (`cargo xtask
+standards --write`), the owner's too. A guard held across an await has one owner instead: an actor that owns the state, an
 ordered writer, or a short `std` lock taken after the await with no await inside it. A `tokio::sync::Mutex<()>` that only
 makes async operations take turns is such a guard: the turns belong to an owner that runs the operations, and a new type
 that hands out the same wait as a guard (a semaphore permit, a ticket) is the same lock under another name.

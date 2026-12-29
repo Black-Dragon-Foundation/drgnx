@@ -13,6 +13,7 @@
 //! - a merge goes through `RunGit` into the manager's own integration branch `job/<manager>`, never into main.
 
 use crate::agents::session;
+use crate::brief::Asked;
 use crate::cleared::{Draft, Id, Out};
 use crate::dispatch::Caller;
 use crate::hook_points;
@@ -1527,37 +1528,58 @@ async fn agent_start(
         tracing::warn!(wsid, "the worker is not registered: {e:?}");
     }
     if let Some(t) = &task {
-        let body = crate::brief::for_dispatch(f, t, Some(&wsid))
-            .await
-            .unwrap_or_else(|why| format!("There is no brief: {why}."));
-        let prompt = format!(
-            "[task {t} from your manager {sid}]\n\n{body}\n\nWork only in this directory (a git worktree of your \
-             own). Commit your work and report when done."
-        );
-        let facts = crate::cleared::Facts {
-            records: vec![crate::brief::record_of_task(t)],
-            ..Default::default()
-        };
-        match crate::cleared::judged(f, facts, prompt).await {
-            Some(out) => {
-                annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager");
-            }
-            // a worker with no prompt would wait for ever, and its manager for it
-            None => {
-                crate::cleared::held_card(f, &wsid).await;
-                annall::done(f.agents().kill(&wsid).await, "manager");
-                f.manager().st().trees.remove(&wsid);
-                forget_delegation(f, &wsid).await;
-                return Err(villa::Error::refused(
-                    "the worker did not start on its task: the user's deny list keeps something of it from agents, or \
-                     it cannot be asked",
-                ));
+        let mut steps = runner::Steps::of(f.runs());
+        loop {
+            match worker_prompt(f, sid, t, &wsid).await {
+                Asked::Yes(out) => {
+                    annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager");
+                    break;
+                }
+                // the worker stays: it gets its prompt when there is an answer
+                Asked::NotNow(why) => {
+                    steps.next(t, &why).await;
+                    if !runner::waits::lives(f, &wsid) {
+                        f.manager().st().trees.remove(&wsid);
+                        forget_delegation(f, &wsid).await;
+                        return Err(villa::Error::unavailable(format!(
+                            "the worker ended before it had its task: {why}"
+                        )));
+                    }
+                }
+                // a worker with no prompt would wait for ever, and its manager for it
+                Asked::No(_) => {
+                    crate::cleared::held_card(f, &wsid).await;
+                    annall::done(f.agents().kill(&wsid).await, "manager");
+                    f.manager().st().trees.remove(&wsid);
+                    forget_delegation(f, &wsid).await;
+                    return Err(villa::Error::refused(
+                        "the worker did not start on its task: the user's deny list keeps something of it from agents, \
+                         or it cannot be asked",
+                    ));
+                }
             }
         }
     }
     Ok(json!({"id": wsid, "branch": tree.branch, "cwd": tree.path}).to_string())
 }
 
+/// The first prompt of worker WSID of the manager SID on TASK, as the user's deny list lets it go now.
+async fn worker_prompt(f: &dyn Host, sid: &str, task: &str, wsid: &str) -> Asked<Out> {
+    let body = match crate::brief::dispatched(f, task, Some(wsid)).await {
+        Asked::Yes(body) => body,
+        Asked::No(why) => format!("There is no brief: {why}."),
+        Asked::NotNow(why) => return Asked::NotNow(why),
+    };
+    let prompt = format!(
+        "[task {task} from your manager {sid}]\n\n{body}\n\nWork only in this directory (a git worktree of your own). \
+         Commit your work and report when done."
+    );
+    let facts = crate::cleared::Facts {
+        records: vec![crate::brief::record_of_task(task)],
+        ..Default::default()
+    };
+    crate::cleared::asked(f, facts, prompt).await
+}
 /// The tree of worker W: remembered, else rebuilt from its folder (after a restart).
 async fn tree_of(f: &dyn Host, manager: &Owner, w: &dyn AgentSession) -> villa::Result<TaskTree> {
     if let Some(t) = f.manager().st().trees.get(w.id()) {

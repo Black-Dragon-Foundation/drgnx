@@ -20,6 +20,12 @@
 {"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 902, "result": {"rows": [{"id": "$sid", "working": true, "doing": {"$text": ["cat"]}}]}}, "within_ms": 15000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/step"], "expect_code": 0}
 {"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 903, "result": {"rows": [{"id": "$sid", "working": false, "doing": "$absent"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 31, "method": "agents/send", "params": {"id": "$sid", "text": "tool:run cat $ROOT/step id_rsa"}}}
+{"do": "expect", "conn": "c", "json": {"id": 31, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 908, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 908, "result": {"rows": [{"id": "$sid", "working": true, "doing": "Reading a private file"}]}}, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/step"], "expect_code": 0}
+{"do": "poll", "conn": "c", "json": {"id": 909, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 909, "result": {"rows": [{"id": "$sid", "working": false, "doing": "$absent"}]}}, "within_ms": 15000}
+{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"turn_id": "t3"}}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "history/revert/preview", "params": {"session": "$sid", "seq": "$s1"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"preview_id": "$capture:pid", "session": "$sid"}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "history/revert/apply", "params": {"preview_id": "$pid", "mode": "keep-mine", "choices": []}}}

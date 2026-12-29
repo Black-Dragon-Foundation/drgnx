@@ -389,12 +389,12 @@ impl Session {
             }
             (stepped, turn, card, allow, always)
         };
-        if let Some(tool) = always {
-            self.record_always(tool, card).await;
-        }
         let taken = std::mem::take(&mut stepped.answered);
         let Some(card) = card else {
             // no card to answer (the store made none): the answer goes as it is
+            if let Some(tool) = always {
+                self.record_always(tool, None).await;
+            }
             let mut pair = false;
             for p in taken {
                 // a pairing card: the request is refused whatever the answer; a yes pairs the chat
@@ -426,6 +426,10 @@ impl Session {
             tracing::warn!(session = %self.id, card, "matrix card not settled: {e:?}");
         }
         let allowed = self.card_gate(card).await == Gate::Allow;
+        // an Always that the matrix refused leaves no grant
+        if allowed && let Some(tool) = always {
+            self.record_always(tool, Some(card)).await;
+        }
         for p in taken {
             let answer = p.option(allowed, option);
             self.settle_if_asked(p, answer, turn);

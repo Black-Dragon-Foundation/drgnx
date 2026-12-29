@@ -18,10 +18,11 @@
 use super::clash::{self, Clash, ReviewerHook};
 use super::fallback::{self, Ended, quote, said, set_status};
 use super::{
-    Caller, Error, HookFuture, Hooks, Loaded, TaskTree, changed, data_for, data_of, internal,
-    invalid, load, now, put_in, raise_card, route, service, settle_cards, summary, tick,
-    update_data, user,
+    Caller, Error, HookFuture, Hooks, Loaded, Steps, TaskTree, changed, data_for, data_of,
+    internal, invalid, load, now, put_in, raise_card, route, service, settle_cards, summary, tick,
+    update_data, user, waits,
 };
+use crate::brief::Asked;
 use crate::coord::fail;
 use crate::hook_points;
 use crate::host::Host;
@@ -818,18 +819,30 @@ impl PlanHooks {
     ) -> Result<(), Error> {
         let tid = t.row.id.as_str();
         // judged first: the task's title is in the reviewer's prompt
-        if let Some(why) = crate::brief::task_held(front.as_ref(), tid).await {
-            raise_card(
-                front,
-                &service(),
-                job,
-                Some(tid),
-                "review",
-                why,
-                json!({"review": true}),
-            )
-            .await?;
-            return Ok(());
+        let mut steps = Steps::of(front.runs());
+        loop {
+            match crate::brief::task_asked(front.as_ref(), tid).await {
+                Asked::Yes(()) => break,
+                Asked::No(why) => {
+                    raise_card(
+                        front,
+                        &service(),
+                        job,
+                        Some(tid),
+                        "review",
+                        &why,
+                        json!({"review": true}),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                Asked::NotNow(why) => {
+                    steps.next(tid, &why).await;
+                    if !waits::still_at(front.as_ref(), job, tid, "in-review").await {
+                        return Ok(());
+                    }
+                }
+            }
         }
         let profile = profile
             .or_else(|| route(front, "review").into_iter().next())
@@ -888,26 +901,40 @@ impl PlanHooks {
             records: vec![crate::brief::record_of_task(tid)],
             ..Default::default()
         };
-        match crate::cleared::judged(front.as_ref(), facts, prompt).await {
-            Some(out) => front.agents().prompt(&sid, out, Origin::Hub)?,
-            None => {
-                // held between the judgement and the prompt: no reviewer waits for words that do not come
-                self.st().reviewers.remove(tid);
-                annall::done(front.agents().kill(&sid).await, "review");
-                let why =
-                    "no reviewer: the deny list keeps this task from agents, or it cannot be asked";
-                raise_card(
-                    front,
-                    &service(),
-                    job,
-                    Some(tid),
-                    "review",
-                    why,
-                    json!({"review": true}),
-                )
-                .await?;
-                return Ok(());
+        let why = loop {
+            let asked = crate::cleared::asked(front.as_ref(), facts.clone(), prompt.clone()).await;
+            match asked {
+                Asked::Yes(out) => {
+                    front.agents().prompt(&sid, out, Origin::Hub)?;
+                    changed(front, job).await;
+                    return Ok(());
+                }
+                Asked::No(why) => break Some(why),
+                Asked::NotNow(why) => {
+                    steps.next(tid, &why).await;
+                    let still = waits::still_at(front.as_ref(), job, tid, "in-review").await;
+                    if !still || !waits::lives(front.as_ref(), &sid) {
+                        break None;
+                    }
+                }
             }
+        };
+        // held between the judgement and the prompt, or nothing to review any more: no reviewer waits for words that do
+        // not come
+        self.st().reviewers.remove(tid);
+        annall::done(front.agents().kill(&sid).await, "review");
+        if let Some(why) = why {
+            raise_card(
+                front,
+                &service(),
+                job,
+                Some(tid),
+                "review",
+                &format!("no reviewer: {why}"),
+                json!({"review": true}),
+            )
+            .await?;
+            return Ok(());
         }
         changed(front, job).await;
         Ok(())

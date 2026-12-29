@@ -1,4 +1,4 @@
-{"scenario": "agents/rows-of-a-question-and-its-second-answer", "requires": ["v1", "test-hooks"], "doc": "The Agents panel: a question that waits is in the row with its options; a private file is not named in it. The second answer learns who answered it, and an Always that comes too late leaves no grant."}
+{"scenario": "agents/rows-of-a-question-and-its-second-answer", "requires": ["v1", "test-hooks"], "doc": "The Agents panel: a question that waits is in the row with its options and its full text, also of a private file. The second answer learns who answered it, and an Always that comes too late leaves no grant."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
@@ -19,4 +19,4 @@
 {"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 902, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"edit\", \"title\": \"edit .env\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
-{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 903, "result": {"rows": [{"id": "$sid", "requests": [{"title": "Uses a private file", "detail": "$absent"}]}]}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 903, "result": {"rows": [{"id": "$sid", "requests": [{"title": "edit .env"}]}]}}, "within_ms": 15000}

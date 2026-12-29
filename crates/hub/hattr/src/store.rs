@@ -12,8 +12,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use skipan::Scope;
 
-use super::load::{self, FileState, Kv, Loaded, Problem, Stamp};
+use super::load::{self, FileState, Kv, Loaded, Problem};
 use super::overrides::{self, Override};
+use super::writing::Writing;
 use super::{RuntimeValues, defaults, providers, trust};
 
 mod view;
@@ -246,8 +247,10 @@ pub struct Settings {
     /// What the last read of the files found (skipan's problems, the user's file): written only where the files are
     /// read ([`load::reload`]), so a recompute reads no file.
     last_read: Mutex<load::LastRead>,
-    /// The stamps of the attached files at the last read.
-    stamps: Mutex<Vec<Stamp>>,
+    /// The stamps of the attached files as they were last taken.
+    stamps: Mutex<load::Stamps>,
+    /// The files that a program is writing now: nothing of them is taken ([`Settings::writing`]).
+    writing: Arc<Writing>,
     /// The projects the hub serves, by project id ([`Settings::serve`]).
     served: Mutex<BTreeMap<String, Served>>,
     /// The project that identify gave for a folder, with the [`GitMark`] the folder had then.
@@ -311,7 +314,8 @@ impl Settings {
         let d = defaults();
         let values = d.values.clone();
         let (providers, _) = providers::table(&d.presets, &values.ai_providers);
-        let stack = Arc::new(load::build_stack(&Kv::default()));
+        let writing = Arc::new(Writing::default());
+        let stack = Arc::new(load::build_stack(&Kv::default(), &writing));
         let initial = Arc::new(Current {
             loaded: Loaded {
                 file: FileState::Absent,
@@ -327,7 +331,8 @@ impl Settings {
             stack,
             current: Mutex::new(initial),
             last_read: Mutex::new(load::LastRead::default()),
-            stamps: Mutex::new(Vec::new()),
+            stamps: Mutex::new(load::Stamps::new()),
+            writing,
             served: Mutex::new(BTreeMap::new()),
             identified: Mutex::new(BTreeMap::new()),
             served_moved: tokio::sync::Notify::new(),
@@ -545,9 +550,12 @@ impl Settings {
         saman::lock(&self.served).insert(id.clone(), served);
         self.served_moved.notify_one();
         let before = self.current().loaded.problems.clone();
-        let read = load::reload(b, &self.stack, self.user_file().as_deref());
+        let stamps = load::stamps(b, self.watched_files());
+        let last = saman::lock(&self.last_read).clone();
+        let user = self.user_file();
+        let (read, waits) = load::reload(b, &self.stack, user.as_deref(), &last, &self.writing);
         *saman::lock(&self.last_read) = read;
-        *saman::lock(&self.stamps) = self.file_stamps(b);
+        self.took(stamps, &waits);
         self.recompute();
         let notices = self
             .current()
@@ -571,12 +579,34 @@ impl Settings {
         Some(view::key_of(p, folders))
     }
 
-    /// The stamps of every file the stack reads: the user's, the machine's and each served project's two.
-    fn file_stamps(&self, b: &saman::Blocking) -> Vec<Stamp> {
-        self.watched_files()
-            .iter()
-            .map(|p| load::stamp(b, p))
-            .collect()
+    /// The files were read when their stamps were NOW, less those that WAITS names: such a file keeps the stamp of the text
+    /// that is in use, so the end of its write is a change.
+    fn took(&self, mut now: load::Stamps, waits: &[PathBuf]) {
+        let mut stamps = saman::lock(&self.stamps);
+        for w in waits {
+            match stamps.get(w) {
+                Some(old) => now.insert(w.clone(), *old),
+                None => now.remove(w),
+            };
+        }
+        *stamps = now;
+    }
+
+    /// Whether a file with the stamps NOW is not the one last taken. A file that is being written does not count yet.
+    fn stamps_differ(&self, now: &load::Stamps) -> bool {
+        let differ: Vec<&PathBuf> = {
+            let taken = saman::lock(&self.stamps);
+            now.iter()
+                .filter(|(p, s)| taken.get(*p) != Some(*s))
+                .map(|(p, _)| p)
+                .collect()
+        };
+        differ.into_iter().any(|p| !self.writing.open(p))
+    }
+
+    /// Where the hub's watch of the settings files' folders tells what it hears, before it wakes the reader.
+    pub fn writing(&self) -> &Arc<Writing> {
+        &self.writing
     }
 
     /// Every file the stack reads: the user's, the machine's and each served project's two. The hub watches their
@@ -1048,10 +1078,12 @@ impl Settings {
         }
     }
 
-    /// Whether a file the stack reads is not the one [`Settings::refresh`] last read (its stamp differs): what the hub's
-    /// watch asks every second, so that only an edit costs a read. False before the first read. Blocking: stats the files.
+    /// Whether a file the stack reads is not the one [`Settings::refresh`] last read (its stamp differs) and no program is
+    /// writing it now: what the hub's watch asks at each event, so that only an edit costs a read. False before the first
+    /// read. Blocking: stats the files.
     pub fn files_changed(&self, b: &saman::Blocking) -> bool {
-        self.read_once.load(Ordering::Relaxed) && *saman::lock(&self.stamps) != self.file_stamps(b)
+        self.read_once.load(Ordering::Relaxed)
+            && self.stamps_differ(&load::stamps(b, self.watched_files()))
     }
 
     /// The user's file (none: no config folder, a test front).
@@ -1516,39 +1548,35 @@ impl Settings {
         } else {
             saman::lock(&self.kept).clone()
         };
-        // the files are stat'ed on a blocking class: never on this task's worker
+        // the files are stat'ed and read on a blocking class: never on this task's worker
         let watched = self.watched_files();
-        let stamps = match eykt::clock::blocking(move |b| {
-            watched
-                .iter()
-                .map(|p| load::stamp(b, p))
-                .collect::<Vec<_>>()
-        })
-        .await
-        {
+        let stamps = match eykt::clock::blocking(move |b| load::stamps(b, watched)).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("the settings files were not stat'ed: {e}");
                 return Vec::new();
             }
         };
-        if !first && *saman::lock(&self.stamps) == stamps {
+        if !first && !self.stamps_differ(&stamps) {
             self.recompute();
             return Vec::new();
         }
-        let stack = self.stack.clone();
+        let (stack, writing) = (self.stack.clone(), self.writing.clone());
         let user = self.user_file();
-        let read =
-            match eykt::clock::blocking(move |b| load::reload(b, &stack, user.as_deref())).await {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::warn!("the settings files were not read: {e}");
-                    return Vec::new();
-                }
-            };
+        let last = saman::lock(&self.last_read).clone();
+        let read = eykt::clock::blocking(move |b| {
+            load::reload(b, &stack, user.as_deref(), &last, &writing)
+        });
+        let (read, waits) = match read.await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("the settings files were not read: {e}");
+                return Vec::new();
+            }
+        };
         let before = self.current().loaded.problems.clone();
         *saman::lock(&self.last_read) = read;
-        *saman::lock(&self.stamps) = stamps;
+        self.took(stamps, &waits);
         self.recompute();
         let current = self.current();
         let loaded = &current.loaded;

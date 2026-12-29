@@ -89,14 +89,12 @@ pub struct Beat {
     labels: &'static [&'static str],
     budget: Duration,
     health: AtomicU8,
-    /// Whether the beat is a canary of the runtime: the hub's own work on the runtime ([`crate::stall::own`]) makes it late.
+    /// Whether the beat is a canary of the runtime: its lateness is judged from the evidence ([`crate::stall::judge`]).
     runtime_bound: AtomicBool,
     state: AtomicU8,
     label: AtomicUsize,
     progress: AtomicU64,
     since_ms: AtomicU64,
-    /// How many holds of the hub's own work had ended at the last write ([`crate::stall::own_ends`]).
-    own_ends: AtomicU64,
 }
 
 /// A [`Beat`] as it was read.
@@ -150,7 +148,6 @@ impl Beat {
             label: AtomicUsize::new(usize::MAX),
             progress: AtomicU64::new(0),
             since_ms: AtomicU64::new(now_ms()),
-            own_ends: AtomicU64::new(crate::stall::own_ends()),
         });
         let mut reg = crate::lock(registry());
         reg.beats.retain(|w| w.strong_count() > 0);
@@ -165,8 +162,6 @@ impl Beat {
     fn wrote(&self) {
         self.progress.fetch_add(1, Ordering::Relaxed);
         self.since_ms.store(now_ms(), Ordering::Relaxed);
-        self.own_ends
-            .store(crate::stall::own_ends(), Ordering::Relaxed);
     }
 
     /// The owner starts the operation LABEL (an index into the labels given at [`Beat::new`]).
@@ -201,23 +196,13 @@ impl Beat {
         let mut state = State::of(self.state.load(Ordering::Relaxed));
         let age =
             Duration::from_millis(now_ms().saturating_sub(self.since_ms.load(Ordering::Relaxed)));
-        // a canary of the runtime that is late while the hub's own work holds the runtime, or that has not written since
-        // that work ended, is slow, not stalled; so is one that is late for a reason that is not a hold of the hub's code
-        // (the machine's, or none the evidence shows: `stall::judge::reads_slow`), until the lateness has lasted the
-        // unit's own `WatchdogSec`. The judge reads the kernel now: only a late canary asks, and no thread reads a disk
-        // for it.
+        // a canary of the runtime that is late for a reason that is not a hold of the hub's code (the machine's, or none the
+        // evidence shows: `stall::judge::reads_slow`) is slow, not stalled, until the lateness has lasted the unit's own
+        // `WatchdogSec`. The judge reads the kernel now: only a late canary asks, and no thread reads a disk for it.
         if state == State::Busy
             && self.runtime_bound.load(Ordering::Relaxed)
-            && (crate::stall::own_for(
-                stund::real::instant(),
-                self.own_ends.load(Ordering::Relaxed),
-            )
-            .is_some()
-                || (age > self.budget
-                    && crate::stall::judge::reads_slow(
-                        &crate::stall::late_verdict(self.budget, age),
-                        age,
-                    )))
+            && age > self.budget
+            && crate::stall::judge::reads_slow(&crate::stall::late_verdict(self.budget, age), age)
         {
             state = State::Slow;
         }
@@ -232,23 +217,14 @@ impl Beat {
         }
     }
 
-    /// Whether this beat has not been written since a hold of the hub's own work ended, the hold now over and still under
-    /// its bound: its lateness is that work's until its next write ([`crate::stall::own_for`]).
-    pub fn in_own_work_tail(&self) -> bool {
-        let now = stund::real::instant();
-        crate::stall::own_now(now).is_none()
-            && crate::stall::own_for(now, self.own_ends.load(Ordering::Relaxed)).is_some()
-    }
-
     /// What a stall of this beat means for the hub, from now on. The owner of a thread that does not know its place in
     /// the hub (a store thread) gets a `Shown` beat; the one that opened the store says `Service`.
     pub fn set_health(&self, health: Health) {
         self.health.store(health as u8, Ordering::Relaxed);
     }
 
-    /// This beat is a canary of the runtime (the owner is a task on its workers): while the hub's own work holds the runtime
-    /// ([`crate::stall::own`]), [`Beat::now`] reads it `Slow`, never `Busy`, so the reader does not judge the lateness that
-    /// work makes. The hold ends by itself at its bound, and the beat reads `Busy` again.
+    /// This beat is a canary of the runtime (the owner is a task on its workers): when it is late, [`Beat::now`] asks the
+    /// stall judge, and reads it `Slow` for what is not a hold of the hub's code.
     pub fn set_runtime_bound(&self, bound: bool) {
         self.runtime_bound.store(bound, Ordering::Relaxed);
     }
@@ -357,58 +333,6 @@ mod tests {
         beat.slow(1);
         beat.idle();
         assert_eq!(beat.now().state, State::Idle);
-    }
-
-    // the hub's own work on the runtime holds a canary late: a runtime-bound beat reads `Slow` (age reported, never
-    // judged) while the hold lasts, `Busy` after it; a beat that is not bound to the runtime is never changed
-    #[test]
-    fn a_runtime_bound_beat_reads_slow_while_the_hub_holds_the_runtime() {
-        let canary = Beat::new(
-            "t-canary",
-            &["tick"],
-            Duration::from_millis(250),
-            Health::Process,
-        );
-        canary.set_runtime_bound(true);
-        let plain = Beat::new(
-            "t-plain",
-            &["work"],
-            Duration::from_millis(250),
-            Health::Process,
-        );
-        canary.busy(0);
-        plain.busy(0);
-        assert_eq!(canary.now().state, State::Busy);
-        let hold = crate::stall::own("test:dump", Duration::from_secs(60));
-        assert_eq!(canary.now().state, State::Slow);
-        assert_eq!(canary.now().label, "tick", "the label stays");
-        assert_eq!(plain.now().state, State::Busy);
-        // an idle or dead canary is not turned into anything
-        canary.idle();
-        assert_eq!(canary.now().state, State::Idle);
-        canary.busy(0);
-        drop(hold);
-        // the canary has not ticked since the hold ended: still late from it
-        assert_eq!(canary.now().state, State::Slow);
-        canary.tick();
-        assert_eq!(canary.now().state, State::Busy);
-    }
-
-    // a hold that outlasts its bound no longer excuses: the canary reads `Busy`, and the reader judges it
-    #[test]
-    fn a_hold_past_its_bound_does_not_excuse_a_canary() {
-        let canary = Beat::new(
-            "t-bound",
-            &["tick"],
-            Duration::from_millis(250),
-            Health::Process,
-        );
-        canary.set_runtime_bound(true);
-        canary.busy(0);
-        // a zero bound is over at once: the guard lives, the excuse does not
-        let _hold = crate::stall::own("test:dump", Duration::ZERO);
-        assert_eq!(canary.now().state, State::Busy);
-        assert_eq!(crate::stall::own_counts(), vec![("test:dump", 1)]);
     }
 
     // a listener gets the beats that live and the beats made later

@@ -6,7 +6,7 @@
 #![cfg(feature = "test-hooks")]
 
 use holl::debug::Launcher;
-use holl::debug::lsp_command::{LspLauncher, Within};
+use holl::debug::lsp_command::LspLauncher;
 use holl::debug::session::Sig;
 use serde_json::{Value, json};
 use skald::manifest::{Fill, LspCommand, Put, Select};
@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const BIN: &str = env!("CARGO_BIN_EXE_drgnx");
+
+/// The deadline of a wait that never ends, in a row whose subject is that deadline. The start of the mock (a large program)
+/// is never under it: on a loaded machine the start alone can take longer.
+const SHORT: Duration = Duration::from_secs(5);
 
 fn put(key: &str, field: Option<&str>, index: Option<usize>) -> Put {
     Put {
@@ -107,7 +111,7 @@ fn rig_with(b: &saman::Blocking, mode: &str, port: Option<u16>, fill: Vec<Fill>)
         fill,
         open_file: None,
     };
-    let mut launcher = LspLauncher::new(
+    let launcher = LspLauncher::new(
         spec,
         bin.parent().unwrap().to_path_buf(),
         root,
@@ -115,12 +119,6 @@ fn rig_with(b: &saman::Blocking, mode: &str, port: Option<u16>, fill: Vec<Fill>)
         dir.path().join("work"),
         vec![],
     );
-    launcher.within = Within {
-        init: Duration::from_secs(5),
-        ready: Duration::from_secs(5),
-        command: Duration::from_secs(5),
-        port: Duration::from_secs(5),
-    };
     Rig {
         launcher,
         file,
@@ -206,7 +204,10 @@ fn the_server_opens_a_dap_port_the_hub_connects_and_the_launch_is_filled() {
 fn a_server_that_never_returns_a_port_a_stranger_s_port_or_not_a_port_ends_in_a_named_error() {
     saman::entry(|b| {
         saman::block_on_current(async move {
-            let e = failure(&rig(b, "no-port", None)).await;
+            // the wait for the port is this row's subject: short, and every other wait is the product's
+            let mut no_port = rig(b, "no-port", None);
+            no_port.launcher.within.command = SHORT;
+            let e = failure(&no_port).await;
             assert!(
                 e.contains("the debug command")
                     && e.contains("did not answer vscode.java.startDebugSession within 5 s"),
@@ -247,7 +248,10 @@ fn an_oversized_frame_a_server_that_exits_in_initialize_and_one_never_ready_each
                 e.contains("the mock server cannot start"),
                 "its stderr is in the error: {e}"
             );
-            let e = failure(&rig(b, "never-ready", None)).await;
+            // the wait for the start is this row's subject: short, and every other wait is the product's
+            let mut never_ready = rig(b, "never-ready", None);
+            never_ready.launcher.within.ready = SHORT;
+            let e = failure(&never_ready).await;
             assert!(
                 e.starts_with("start:")
                     && e.contains("did not answer the start (ServiceReady) within 5 s"),

@@ -157,7 +157,7 @@ pub(crate) fn state_patch(keys: &[&str], fields: serde_json::Value) -> serde_jso
     serde_json::Value::Object(m)
 }
 
-/// A reason: never empty, one paragraph at most ([`crate::tracker::TEXT_MAX`] characters).
+/// A reason: never empty, one paragraph at most ([`crate::tracker::REASON_MAX`] characters).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reason(String);
 
@@ -165,7 +165,7 @@ impl Reason {
     /// TEXT as a reason; refused when it is empty or too long.
     pub fn new(text: &str) -> Result<Reason, Refused> {
         let t = text.trim();
-        if t.is_empty() || t.chars().count() > crate::tracker::TEXT_MAX {
+        if t.is_empty() || t.chars().count() > crate::tracker::REASON_MAX {
             return Err(Refused::NoReason);
         }
         Ok(Reason(t.to_owned()))

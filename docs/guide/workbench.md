@@ -90,7 +90,9 @@ that drgnx runs): commit or discard first.
   place is refused with the current handle, also when the part you named did not change. Several changes of one call
   can name parts of one handle; they are judged against the text as the call found it, and parts that overlap are
   refused. The answer gives a handle of the whole range you held, as the call leaves it, so the next change needs no
-  read. Op `patch` takes a patch with context lines and no line numbers. Each change has its own outcome line
+  read. Op `patch` takes a patch in the form of git (`--- a/FILE`, `+++ b/FILE`, hunks after `@@`) or with
+  `*** Update File: FILE` and `*** Add File: FILE`. The context lines find the place, and the line numbers after `@@` are
+  not read. It changes and adds files; it does not remove or rename one. Each change has its own outcome line
   (`1. in H:…` or `1. refused (…)`). **A call is made whole or not at all:** when one change is refused, nothing of the
   call is written, the answer is an error that says so, and the other changes read `not made`. Send the whole call
   again.

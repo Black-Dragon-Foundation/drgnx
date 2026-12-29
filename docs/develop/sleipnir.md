@@ -1341,7 +1341,8 @@ stage that declares no output holds none (`not_pooled`).
   shared by the jobs of one tree, and two results disagree about a file, so each such job reads its own clone of the source
   (`needs_own_source`).
 - **Units that a job did not use** (`unused_units`) are named by the list that the preset's tool wrote; the flat folder of a
-  result leaves them out.
+  result leaves them out. The list must have every used unit, also the programs and the examples: a unit that it does not have
+  is gone from the flat folder, and the tests over that result are then not fresh. An empty list removes nothing.
 - **The locks.** `pool-hold` in the attempt's folder names the lock file of each part that the job has. Its `job-exec` holds
   them for the job's life (`hold_for_job`), so a restarted `serve` frees nothing that a running job uses.
 - **The fact** (`Lend`, `lend.json`, and `lend` in the result) says what each output started from. The hub keeps it as
@@ -1411,8 +1412,10 @@ pooled outputs works on them.
 - **A stage that may not compile** (`start_from` without `may_build`) runs with `DRGNX_NO_COMPILE=1`. The runner puts the command behind the
   script of its preset (`start_from.fresh_only`) at the launch, so also the command of a units plan; the record keeps the stage's own words. Its preset stops the tool at
   the first unit that is not fresh, and the last line of the log is `drgnx: not fresh: UNIT: REASON`. The red result is then
-  `infra: not fresh`, and the hub runs the job one time as a build. The line counts only as the last one, and only for a
-  stage that ran with the variable: a job can print it too.
+  `infra: not fresh`, and the hub runs the job one time as a build. The line counts only as the last one (`job-exec`'s own
+  notes, `forseti::classify::RUNNER_NOTE`, can come after it), and only for a stage that ran with the variable: a job can
+  print it too. The result that the job ran over is lost (`Ctx::lose_results`, `Gone{unreadable}`), so its pass serves no
+  other job and the build runs again. Test: `a_stop_at_a_unit_that_is_not_fresh_is_no_red`.
 - **The end** (`Ctx::end_results`) comes before `finished`. A stage with `outputs-mode = "scratch"` leaves no result. After it comes a look at what ended
   (`Serve::look_at_ended`): it syncs the parts and makes the flat folders (class `serve-durable`), then it removes what ended.
   Each flat folder has a call of its own (`Serve::results_kept`), so one is made at a time for all lines of builds, and the
@@ -1789,7 +1792,8 @@ after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Noth
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
 and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks after each event or at the nearest deadline no event can replace (`Serve::next_wait`: the ping, the link-lost bound, a held attempt's grace, a parked units plan; an idle runner wakes only for the ping), and one
 writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
-waits on the link: a full queue ends the link at once, and the attempts run on in their units. A frame for an attempt
+waits on the link: a full queue ends the link at once, and the attempts run on in their units. The `pong` to the hub's last
+ping does not stand in that queue: like `ready` it has a slot of its own, which the writer takes next. A frame for an attempt
 that a blocking call holds waits for that call ("one call at a time per attempt", `serve::calls`); a `cancel` of an
 attempt that has not started does not wait for the calls that bring its inputs, so a fetch that does not come back
 cannot keep a stopped job. The fault names what
@@ -1826,7 +1830,14 @@ kernel ends the lock with the process. The link's reader runs from the first mom
   pass that stopped does not write the machine's boot id (`guard::restart_while`), so the next pass sees the same reboot
   for the folders that are left.
 - **The hub hears each step** as a `starting` frame before the `hello-ok`, so a long start is no silent link. The frame
-  has the level lane of the link's writer: only the last one counts.
+  has the level lane of the link's writer: only the last one counts. A step with many parts says how far it is (`…, 120 of 504`,
+  `Starting::goes_on`), at most once a second and only when a part is done: no timer says it, so a step that hangs is silent,
+  and the hub ends it at `lost-s`. Test: `a_long_step_says_how_far_it_is_and_one_that_stands_says_nothing`.
+- **One look at the machine for all attempts.** `attempts::scan` reads each attempt's folder first, and asks systemd once which of
+  the units run (`Platform::units_up`), only for the attempts with no `result.json`. One question for each folder started
+  500 processes, and the first look of each at its process group read the whole process list: 362,053 reads and 69 s
+  (desktop, 2026-12-29). A question that fails loses no attempt. Test:
+  `a_scan_asks_the_machine_once_and_only_for_attempts_with_no_result`.
 - **The log** has the length of the start and its longest step; at the end of a `serve`, why it ended and how long after
   the link's last word. A frame counts for the link from the moment its reader has it (`Serve::last_heard`), so a loop that stood
   still does not say "no frame" with one in its queue.
@@ -2222,6 +2233,13 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   starts it (test: `an_order_that_the_full_class_refuses_runs_after_the_next_call`), also when that call is a disk event that
   failed (test: `an_order_that_waits_runs_when_the_disk_event_fails`).
 - **Every pass ends with a `disk` report** (`Serve::guard_idle`), also one that planned nothing.
+- **The old job folders go at a job's end** (`serve::aged`), also while other jobs run: a disk event that finds a job folder past
+  its `keep`, whose attempt's record is closed, starts a pass (`Why::Aged`). The plan's own age step waits for an idle
+  machine, so a busy runner had 504 job folders when its disk was full (desktop, 2026-12-29). Tests:
+  `the_job_folders_past_their_keep_are_due_on_a_busy_machine`, `a_job_end_takes_the_old_job_folders_while_another_job_runs`.
+- **A pass has a time**, `disk.max-pass`: over it, the pass stops after its next removal and owes a disk event, so the report,
+  an order and an offer have their turn before the next pass. A pass whose age step was full owes one too. The hub's order is
+  carried out whole. Test: `a_pass_over_its_time_stops_and_an_order_does_not`.
 - **On an order.** `evict` from the hub (only the user's `runner reclaim`) is planned again on the runner: each item
   goes through `apply`, which re-checks it (in use, not in the register, unknown) and answers in `evicted` with the
   order's number.
@@ -2278,7 +2296,8 @@ The levels, the btrfs notice and its 24 h memory (`NoticeMemory`), the hosted fl
 user. Its limit, and `podman::run_limited`'s, is a **no-progress bound** (the proof run ipf11: a healthy podman took
 longer than a fixed 60 s on a loaded machine and the attempt could not start): `draugr::run::run_supervised` arms its one
 deadline for the window, and at its end reads the process group's work (`draugr::progress::group_work`: CPU ticks of
-`/proc/PID/stat` and `rchar` + `wchar` of `/proc/PID/io`); a group that worked gets the deadline armed again, one that did
+`/proc/PID/stat` and `rchar` + `wchar` of `/proc/PID/io`; the look at the start reads only the child's own two files, not
+those of all processes); a group that worked gets the deadline armed again, one that did
 not is killed ("made no progress for N s"). A slow tool that works is never failed; the job's own time box is the only
 absolute bound. On macOS `group_work` reads the group from `proc_listpgrppids` and each member's CPU time and disk bytes
 from `proc_pid_rusage`; bytes of pipes and sockets are not counted there. A Mac stage's unit listing has the same kind

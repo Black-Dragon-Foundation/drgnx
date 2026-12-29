@@ -184,46 +184,43 @@ fn parse_blame(out: &[u8]) -> Option<(Vec<w::BlameCommit>, Vec<u32>)> {
 /// OLD against NEW as hunks with OLD's replaced lines, numbered as `git diff --unified=0` numbers them (an empty side
 /// by the line before it).
 pub(crate) fn head_hunks(old: &str, new: &str) -> Vec<w::HeadHunk> {
-    use similar::{DiffOp, TextDiff};
+    use similar::DiffOp;
     let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
-    let lines: Vec<&str> = old.split_inclusive('\n').collect();
-    let diff = TextDiff::from_lines(old, new);
+    let lines = spor::diff::lines(old);
     let mut out = Vec::new();
-    for group in diff.grouped_ops(0) {
-        for op in group {
-            let (os, oc, ns, nc) = match op {
-                DiffOp::Equal { .. } => continue,
-                DiffOp::Delete {
-                    old_index,
-                    old_len,
-                    new_index,
-                } => (old_index + 1, old_len, new_index, 0),
-                DiffOp::Insert {
-                    old_index,
-                    new_index,
-                    new_len,
-                } => (old_index, 0, new_index + 1, new_len),
-                DiffOp::Replace {
-                    old_index,
-                    old_len,
-                    new_index,
-                    new_len,
-                } => (old_index + 1, old_len, new_index + 1, new_len),
-            };
-            let first = if oc == 0 { os } else { os - 1 };
-            out.push(w::HeadHunk {
-                old_start: n(os),
-                old_count: n(oc),
-                new_start: n(ns),
-                new_count: n(nc),
-                old_lines: lines
-                    .iter()
-                    .skip(first)
-                    .take(oc)
-                    .map(|l| (*l).to_owned())
-                    .collect(),
-            });
-        }
+    for op in spor::diff::line_ops(&lines, &spor::diff::lines(new), None) {
+        let (os, oc, ns, nc) = match op {
+            DiffOp::Equal { .. } => continue,
+            DiffOp::Delete {
+                old_index,
+                old_len,
+                new_index,
+            } => (old_index + 1, old_len, new_index, 0),
+            DiffOp::Insert {
+                old_index,
+                new_index,
+                new_len,
+            } => (old_index, 0, new_index + 1, new_len),
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => (old_index + 1, old_len, new_index + 1, new_len),
+        };
+        let first = if oc == 0 { os } else { os - 1 };
+        out.push(w::HeadHunk {
+            old_start: n(os),
+            old_count: n(oc),
+            new_start: n(ns),
+            new_count: n(nc),
+            old_lines: lines
+                .iter()
+                .skip(first)
+                .take(oc)
+                .map(|l| (*l).to_owned())
+                .collect(),
+        });
     }
     out
 }

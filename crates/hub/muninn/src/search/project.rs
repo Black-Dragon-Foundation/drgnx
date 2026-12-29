@@ -540,6 +540,9 @@ struct Inner {
     /// covers every commit before its count, so `merged` waits for `merge_done` to reach the asks made before it.
     merge_asked: std::sync::atomic::AtomicU64,
     merge_done: watch::Sender<u64>,
+    /// How many times the merger gave the free pages back.
+    #[cfg(feature = "test-hooks")]
+    merge_trims: std::sync::atomic::AtomicU64,
     /// The merger task is started.
     merger_started: std::sync::atomic::AtomicBool,
     /// [`Project::close`] has begun: a thread that polls for it ends.
@@ -874,6 +877,8 @@ impl Project {
                 merge_kick: Notify::new(),
                 merge_asked: 0.into(),
                 merge_done: watch::channel(0).0,
+                #[cfg(feature = "test-hooks")]
+                merge_trims: 0.into(),
                 merger_started: false.into(),
                 ending: false.into(),
                 save_seq: last_save.into(),

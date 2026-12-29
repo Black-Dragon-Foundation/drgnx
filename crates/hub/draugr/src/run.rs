@@ -58,17 +58,19 @@ pub fn run_supervised_with_input(
 }
 
 async fn run_supervised_async(spec: Spec, input: Vec<u8>, window: Duration) -> io::Result<Output> {
+    // the child is alone in its group at its start: only a window that ends reads the list of all processes
+    let first = |pgid| saman::block_in_place(|b| crate::progress::leader_work(b, pgid));
     let work = |pgid| saman::block_in_place(|b| crate::progress::group_work(b, pgid));
-    supervised(spec, input, window, work).await
+    supervised(spec, input, window, (first, work)).await
 }
 
-/// The supervised run, with WORK as the measure of what the child's group has done: a test steps it, so that what a
-/// window's end does never depends on how much of the CPU a child got.
+/// The supervised run, with FIRST and WORK as the measure of what the child's group has done, at its start and at the end of
+/// a window: a test steps them, so that what a window's end does never depends on how much of the CPU a child got.
 async fn supervised(
     spec: Spec,
     input: Vec<u8>,
     window: Duration,
-    work: impl Fn(i32) -> Option<u64>,
+    (first, work): (impl FnOnce(i32) -> Option<u64>, impl Fn(i32) -> Option<u64>),
 ) -> io::Result<Output> {
     let mut child = spawn(spec).await?;
     let pgid = child.id();
@@ -92,7 +94,7 @@ async fn supervised(
         Ok::<_, io::Error>(bytes)
     };
     let mut read = Box::pin(async { tokio::join!(write, read) });
-    let mut seen = work(pgid);
+    let mut seen = first(pgid);
     let (written, bytes) = loop {
         match stund::within(window, &mut read).await {
             Ok(done) => break done,
@@ -215,6 +217,24 @@ mod tests {
             pass_fds: vec![],
             new_session: false,
         }
+    }
+
+    /// A real run whose child ends in its window: the child's own files are read at its start, and the list of every process
+    /// is not.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_real_run_that_ends_in_its_window_reads_no_list_of_processes() {
+        saman::entry(|b| {
+            // the child leads its group: its pid is the group's id
+            let out = run_supervised(b, sh("echo $$"), Duration::from_secs(600)).unwrap();
+            let pgid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+            let read = saman::lock(&crate::progress::GROUPS_READ).clone();
+            assert!(
+                !read.contains(&pgid),
+                "the list of processes was read: {read:?}"
+            );
+        })
+        .unwrap();
     }
 
     // [D] a wait on a control-plane thread is a fault of whoever asks for the run: the fault names that line, not this file's
@@ -359,18 +379,17 @@ mod tests {
         const WINDOW: Duration = Duration::from_secs(3600);
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
-        // what each look at the group gives: the start, then the end of each window
         let looks = std::sync::atomic::AtomicUsize::new(0);
-        let work = |_| match looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => Some(0),
-            // it worked in the first window, and not in the second
-            _ => Some(1),
+        // it worked in the first window, and not in the second
+        let work = |_| {
+            looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(1)
         };
         let seen = |n| looks.load(std::sync::atomic::Ordering::SeqCst) == n;
         let e = saman::block_on_current(async {
-            let run = supervised(sh("sleep 600"), Vec::new(), WINDOW, work);
+            let run = supervised(sh("sleep 600"), Vec::new(), WINDOW, (|_| Some(0), work));
             let steps = async {
-                for look in [1, 2] {
+                for look in [0, 1] {
                     while !(seen(look) && clock.next_due() == Some(WINDOW)) {
                         tokio::task::yield_now().await;
                     }
@@ -382,10 +401,8 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(e.to_string().contains("no progress"), "{e}");
-        assert!(
-            seen(3),
-            "one look at its start and one at the end of each of two windows"
-        );
+        // the look at the group reads every process of the machine: a child that ends in its window costs none
+        assert!(seen(2), "one look at the group at the end of each window");
     }
 
     /// The measure of the real runs: a child that ends by itself in its window gives its output.

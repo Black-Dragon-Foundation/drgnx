@@ -87,7 +87,11 @@ fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
                 None => Holds::new(),
             },
             queue: match queue {
-                Some(q) => serde_json::from_str::<Queue>(&q)?,
+                Some(q) => {
+                    let mut queue = serde_json::from_str::<Queue>(&q)?;
+                    queue.number_unnumbered();
+                    queue
+                }
                 None => Queue::default(),
             },
             relaunches: match relaunches {
