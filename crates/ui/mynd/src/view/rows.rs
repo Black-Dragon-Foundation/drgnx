@@ -975,21 +975,38 @@ impl Emit<'_> {
                         _ => row_r,
                     });
                     quads.push(q);
-                    // what a search found has a hairline round its tint
+                    // what a search found has a hairline round its tint; high contrast has a line under the letters, as
+                    // in a text of the kit
                     if bk.deco == Deco::Match {
                         let line = HAIRLINE.to_px(s).0.max(1);
-                        let rect = Rect::new(
-                            Px(row_r.x - line),
-                            Px(row_r.y + inset - line),
-                            Px(row_r.w + 2 * line),
-                            Px(row_r.h - 2 * inset + 2 * line),
-                        );
-                        quads.push(Prim::Ring {
-                            id: piece_id(name, row, MATCH, 0),
-                            rect: rect.intersect(&clip),
-                            radius: radius + line as f32,
-                            width: u32::try_from(line).unwrap_or(1),
-                            argb: self.theme.colour(Token::Accent).to_argb(),
+                        let id = piece_id(name, row, MATCH, 0);
+                        quads.push(if self.theme.current_rings() {
+                            Prim::Quad {
+                                id,
+                                rect: Rect::new(
+                                    Px(row_r.x),
+                                    Px(row_r.y + row_r.h - inset - 2 * line),
+                                    Px(row_r.w),
+                                    Px(2 * line),
+                                )
+                                .intersect(&clip),
+                                radius: 0.0,
+                                fill: self.theme.colour(Token::Fg).to_argb(),
+                            }
+                        } else {
+                            Prim::Ring {
+                                id,
+                                rect: Rect::new(
+                                    Px(row_r.x - line),
+                                    Px(row_r.y + inset - line),
+                                    Px(row_r.w + 2 * line),
+                                    Px(row_r.h - 2 * inset + 2 * line),
+                                )
+                                .intersect(&clip),
+                                radius: radius + line as f32,
+                                width: u32::try_from(line).unwrap_or(1),
+                                argb: self.theme.colour(Token::Accent).to_argb(),
+                            }
                         });
                     }
                     if let Some(rect) = on {

@@ -304,18 +304,10 @@ fn an_edit_above_moves_decorations_by_anchor() {
                 .height(Lp(600.0))
                 .decorate(marks, Deco::Match);
         });
-        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let b = view_block(&docs, i);
         let was = docs.view_decorations(b);
         assert_eq!(was.len(), 1, "the match was not drawn: {was:?}");
-        // the match has a hairline in the accent round it
-        let accent = w.theme.colour(Token::Accent).to_argb();
-        let ring = prims.iter().find_map(|p| match p {
-            Prim::Ring { rect, argb, .. } if *argb == accent => Some(*rect),
-            _ => None,
-        });
-        let ring = ring.expect("no hairline round the match");
-        assert!(ring.w as f32 > was[0].1.w.0, "{ring:?} in {:?}", was[0].1);
         docs.edit(
             b2,
             &mut e,
@@ -346,6 +338,39 @@ fn an_edit_above_moves_decorations_by_anchor() {
     .unwrap();
 }
 
+// Proves: a match has the accent's hairline round it, and in high contrast a line under its letters and no hairline.
+#[test]
+fn a_match_has_a_hairline_or_in_high_contrast_a_line_under_it() {
+    for theme in ["dark", "high-contrast"] {
+        saman::entry(|b2| {
+            let (sb, mut e) = engine();
+            let mut w = win(theme);
+            let mut docs = Documents::new();
+            let doc = docs.open_text(document(b2, &sb, "deco.txt", &lines(9)));
+            let s = line_start(&docs, doc, 2);
+            let marks = list_of(&mut e, vec![mark(&docs, doc, s, s + 4)]);
+            let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
+                ui.view(v)
+                    .width(Lp(800.0))
+                    .height(Lp(600.0))
+                    .decorate(marks, Deco::Match);
+            });
+            let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            let c = |t: Token| w.theme.colour(t).to_argb();
+            let wide = docs.view_decorations(view_block(&docs, i))[0].1.w.0 as i32;
+            let ring = prims
+                .iter()
+                .any(|p| matches!(p, Prim::Ring { argb, .. } if *argb == c(Token::Accent)));
+            let line = prims.iter().any(|p| {
+                matches!(p, Prim::Quad { rect, fill, .. }
+                    if *fill == c(Token::Fg) && (rect.w, rect.h) == (wide, 2))
+            });
+            let hc = theme == "high-contrast";
+            assert_eq!((ring, line), (!hc, hc), "{theme}");
+        })
+        .unwrap();
+    }
+}
 #[test]
 fn preedit_is_display_only_and_commits_one_edit() {
     saman::entry(|b2| {

@@ -51,7 +51,8 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
   technology calls the item. The row can have a `press` for a click; Tab stops at the list and not at the row.
 - `.strong_selected()` on a text or an icon gives it the colour of the text while it is on a selection's surface.
 - `marks(&[(from, to)])` on a text of one line tints the parts that a search found. They are bytes of the text.
-- `decorate(list, Deco::Match)` on a view tints what a search found, with a hairline in the accent round it.
+- `decorate(list, Deco::Match)` on a view tints what a search found, with a hairline in the accent round it. High contrast
+  has a line under the letters in place of both, as it has for `marks`.
 - `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
 
 ## The kit
