@@ -97,6 +97,35 @@ fn a_job_over_the_ceiling_says_so_and_keeps_no_room() {
     .unwrap();
 }
 
+// [D] pure: while a job acts in place here, a job that does not fit the runner's figure for an empty machine keeps the
+// room: the hub does not say that another program holds that memory
+#[test]
+fn a_job_in_place_keeps_no_job_out_of_the_room() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = live_queue(b, dir.path());
+            local_runner(&q, &[]);
+            say_state(&q, "local", 100, false, None, |s| {
+                s.free_mib = 8000;
+                s.ceiling_mib = 30_000;
+                s.when_empty = Some(WhenEmpty {
+                    free_mib: 8000,
+                    settled: true,
+                });
+            });
+            q.submit_on_owner(here_job("here", Priority::P3, 100), 100);
+            q.tick(100);
+            assert!(machine(&q, "here").is_some(), "{}", why(&q, "here"));
+            q.submit_on_owner(stage_job("big", Priority::P2, 20_000), 101);
+            q.tick(101);
+            let words = why(&q, "big");
+            assert!(words.contains("Room is kept for it"), "{words}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: the job that acts in place asks the same rule as a pull, so it does not take the kept room; a job that fits
 // the empty runner beside the kept one starts
 #[test]

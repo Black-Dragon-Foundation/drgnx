@@ -289,6 +289,54 @@ fn job_waiting_names_the_disk_that_a_held_job_needs() {
     .unwrap();
 }
 
+// [D] pure: a job that the runner's ceiling alone keeps off is no waiting job for it, since no look there helps; one that
+// lacks memory there is, since only a look there says when the memory is back
+#[test]
+fn job_waiting_counts_a_job_that_lacks_memory_and_not_one_over_the_ceiling() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut lines, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            say_state(&q, "r1", 100, false, None, |s| {
+                s.free_mib = 8000;
+                s.ceiling_mib = 30_000;
+                s.when_empty = Some(forseti::control::WhenEmpty {
+                    free_mib: 8000,
+                    settled: true,
+                });
+            });
+            // a run of the key took 40000 MiB: its estimate is over the ceiling, its declared minimum is not
+            let of_key = |id: &str| {
+                let mut s = job(id, Priority::P3, 64);
+                s.spec.command = vec!["make".into(), "huge".into()];
+                s
+            };
+            q.submit_on_owner(of_key("seed"), 100);
+            tick_pulling(&q, "r1", 100, 1);
+            let r = current(&q, "seed");
+            admitted(&q, "r1", &r, 256, 100);
+            started(&q, "r1", &r, 100);
+            let result = json!({"verdict": "Pass", "wall_s": 60.0, "mem_peak_mib": 40_000});
+            frame(&q, "r1", Frame::Finished { r, result }, 100);
+            q.tick(100);
+            heard(&q, "r1", &mut lines, 1).await;
+            q.submit_on_owner(of_key("huge"), 101);
+            q.tick(101);
+            let f = heard(&q, "r1", &mut lines, 2).await;
+            let told = of(&f, "job-waiting");
+            assert!(told.iter().all(|f| f["yes"] == false), "{f:?}");
+            q.submit_on_owner(job("large", Priority::P3, 20_000), 102);
+            q.tick(102);
+            let f = heard(&q, "r1", &mut lines, 3).await;
+            let last = of(&f, "job-waiting").pop().unwrap();
+            assert_eq!(last["yes"], true, "{f:?}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: `job-waiting` goes to a runner on change only: none waits at its first look, one waits that it could take, and
 // none again when the job is placed; a tick that changes nothing sends nothing
 #[test]

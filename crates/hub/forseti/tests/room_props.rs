@@ -1108,6 +1108,62 @@ fn a_job_keeps_the_room_where_it_ends_first() {
     assert_eq!(kept_on(&rooms, "r1"), Some("j1"));
 }
 
+/// [D] A job that lacks disk on a runner is passed there at once, and is back at the first look whose disk covers it.
+#[test]
+fn a_job_that_lacks_disk_is_passed_until_the_disk_covers_it() {
+    let (mut job, _) = two_large(3, &[0]);
+    job.offers[0].disk_short = Some((50_000, 10_000));
+    let rooms = rooms_after(&BTreeMap::new(), 1, std::slice::from_ref(&job), 100);
+    assert_eq!(kept_on(&rooms, "r0"), None);
+    assert!(matches!(
+        rooms["r0"].passed.get(&job.job),
+        Some(Lacks::Disk { .. })
+    ));
+    job.offers[0].disk_short = None;
+    let rooms = rooms_after(&rooms, 1, std::slice::from_ref(&job), 102);
+    assert!(rooms["r0"].passed.is_empty());
+    assert_eq!(kept_on(&rooms, "r0"), Some("j1"));
+}
+
+/// [D] A runner that is gone keeps nothing, and the job takes the room of another one.
+#[test]
+fn a_runner_that_is_gone_keeps_no_room() {
+    let (mut job, _) = two_large(3, &[0, 1]);
+    job.offers[0].end_s = 500.0;
+    job.offers[1].end_s = 100.0;
+    let rooms = rooms_after(&BTreeMap::new(), 2, std::slice::from_ref(&job), 100);
+    assert_eq!(kept_on(&rooms, "r1"), Some("j1"));
+    let rooms = rooms_after(&rooms, 1, std::slice::from_ref(&job), 102);
+    assert!(!rooms.contains_key("r1"));
+    assert_eq!(kept_on(&rooms, "r0"), Some("j1"));
+}
+
+/// [D] A job that can start on one runner keeps no room on another.
+#[test]
+fn a_job_that_can_start_somewhere_keeps_no_room() {
+    let (job, _) = two_large(3, &[0, 1]);
+    let seats: BTreeMap<String, Seat> = [5000, 25_000]
+        .into_iter()
+        .enumerate()
+        .map(|(i, free)| {
+            let seat = Seat {
+                frame: frame_of(free, 30_000, 30_000),
+                pull_mib: None,
+                running: vec![],
+                in_place: false,
+            };
+            (name(i), seat)
+        })
+        .collect();
+    let event = room::Event::Look {
+        seats: &seats,
+        waiters: std::slice::from_ref(&job),
+    };
+    let (rooms, _) = room::step(&BTreeMap::new(), event, 100);
+    assert_eq!(kept_on(&rooms, "r0"), None);
+    assert_eq!(kept_on(&rooms, "r1"), None);
+}
+
 /// [D] After a restart of the hub no lower job starts into the room before the first frame, and the job gets it again.
 #[test]
 fn a_restart_of_the_hub_keeps_the_room_for_the_same_job() {
