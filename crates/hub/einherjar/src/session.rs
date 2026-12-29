@@ -106,9 +106,6 @@ pub const DISK_WITHIN: Duration = Duration::from_secs(30);
 // a session's network, its budget scope and a new id: in `stjorn::runner` (the plan runner and the hook points read
 // them too)
 pub use stjorn::runner::{SESSION_NET, new_sid, scope_of};
-/// How long a give waits for the editor's `agents/wheel/saved`.
-const WHEEL_SAVE_WAIT: Duration = Duration::from_secs(5);
-
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     saman::lock(m)
 }
@@ -1604,6 +1601,8 @@ impl Session {
     /// the give, and once no turn runs the wheel is held.  A second take changes nothing.  Answered once the hold is
     /// in the session's row (a hub killed right after the answer still holds the wheel when it starts again).
     pub async fn wheel_take(self: &Arc<Self>) -> Result<(), Error> {
+        // a give that waits for a silent editor ends: the user keeps the wheel
+        self.editors.cancel_wheel_save(&self.id);
         let stepped = {
             let done = self
                 .cell
@@ -1663,10 +1662,19 @@ impl Session {
         };
         let snapshot = if wheel::saves_on_give(self.role()) {
             let cwd = self.cwd.to_string_lossy().into_owned();
-            let unsaved = self
-                .editors
-                .wheel_save(&self.id, &cwd, WHEEL_SAVE_WAIT)
-                .await;
+            let unsaved = match self.editors.wheel_save(&self.id, &cwd).await {
+                kall::editors::Saved::Unsaved(files) => files,
+                kall::editors::Saved::EditorGone => {
+                    return Err(refuse(
+                        "not given back: the editor closed its connection before it said that its files are saved",
+                    ));
+                }
+                kall::editors::Saved::Cancelled => {
+                    return Err(refuse(
+                        "not given back: this give was cancelled (the wheel was taken again, or given once more)",
+                    ));
+                }
+            };
             if !unsaved.is_empty() {
                 return Err(refuse(&format!(
                     "not given back: save these files first: {}",
