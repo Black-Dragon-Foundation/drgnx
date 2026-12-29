@@ -138,10 +138,9 @@ pub(crate) fn redact(text: &str) -> String {
     transcript::redact(text)
 }
 
-/// The words of TEXT that can name a file.
+/// The words of TEXT, each of which can name a file.
 fn path_words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | ','))
-        .filter(|w| w.contains('/') || w.contains('.'))
         .map(|w| {
             w.trim_end_matches(['.', ':', ';'])
                 .trim_start_matches("./")
@@ -150,15 +149,19 @@ fn path_words(text: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|w| !w.is_empty())
 }
 
-/// Whether TITLE or PATHS name a file that no list may show (a secret file, or one of the deny list).
+/// Whether TITLE or PATHS name a file that no list may show (a secret file, or one of the deny list). A list that cannot
+/// be asked hides what names a file.
 async fn private(front: &dyn Host, folder: &str, title: &str, paths: &[String]) -> bool {
     let all: Vec<String> = paths.iter().cloned().chain(path_words(title)).collect();
     if all.iter().any(|p| stig::secret::named(p)) {
         return true;
     }
     match front.tools().graph() {
-        Some(g) => norn::kept::held_paths(&g.deny, Some(folder.to_owned()), all).await,
-        None => false,
+        Some(g) => !norn::kept::paths_now(&g.deny, Some(folder.to_owned()), all)
+            .await
+            .kept
+            .is_empty(),
+        None => !all.is_empty(),
     }
 }
 
@@ -299,7 +302,7 @@ pub(crate) fn row_option(option: &Value) -> Option<RowOption> {
     let word = |key: &str| option.get(key).and_then(Value::as_str).map(str::to_owned);
     Some(RowOption {
         id: word("optionId")?,
-        name: word("name").unwrap_or_default(),
+        name: redact(&word("name").unwrap_or_default()),
         kind: word("kind").unwrap_or_default(),
     })
 }
@@ -344,16 +347,12 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
                 redact(title)
             });
         }
+        // a question shows its full text, so that the user knows what is allowed (only `redact`; nothing is stored)
         for r in &facts.requests {
-            let hidden = private(front, &folder, &r.title, &r.paths).await;
             requests.push(RowRequest {
                 id: r.id.clone(),
-                title: if hidden {
-                    "Uses a private file".to_owned()
-                } else {
-                    redact(&r.title)
-                },
-                detail: (!hidden && !r.paths.is_empty()).then(|| redact(&r.paths.join(", "))),
+                title: redact(&r.title),
+                detail: (!r.paths.is_empty()).then(|| redact(&r.paths.join(", "))),
                 options: r.options.iter().filter_map(row_option).collect(),
             });
         }
@@ -388,7 +387,7 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
             .items()
             .map(|q| RowQueued {
                 item: q.id,
-                text: q.text.clone(),
+                text: redact(&q.text),
             })
             .collect(),
         parent: listed.rec.8.clone(),

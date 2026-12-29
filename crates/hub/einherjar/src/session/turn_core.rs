@@ -263,11 +263,13 @@ impl TurnCore {
         TurnCore::default()
     }
 
-    /// A new process's core, from what the session's row keeps: QUEUE and HOLDS.  Nothing starts until it is ready.
-    pub fn restored(queue: Queue, holds: Holds) -> TurnCore {
+    /// A new process's core, from what the session's row keeps: QUEUE, HOLDS and TURN, the number of its last turn (the
+    /// count goes on, so a stop of a turn from before a restart names no later one).  Nothing starts until it is ready.
+    pub fn restored(queue: Queue, holds: Holds, turn: u64) -> TurnCore {
         TurnCore {
             queue,
             holds,
+            turn,
             ..TurnCore::default()
         }
     }
@@ -725,7 +727,19 @@ impl TurnCore {
     /// ITEM waits in the queue (a prompt for a session whose process is gone or not yet there): the core takes nothing
     /// else of it.
     pub fn enqueue(&mut self, item: Queued) {
+        if let Some(request) = &item.request {
+            self.queue.note_request(request);
+        }
         self.queue.put(item);
+    }
+
+    /// ITEM could not be sent: it waits in the queue, which the error holds, until the user sends it, changes it or
+    /// removes it.
+    pub fn not_sent(&mut self, item: Queued) {
+        self.enqueue(item);
+        self.holds.insert(Hold::Error {
+            kind: ErrorKind::NotSent,
+        });
     }
 
     /// A launch under way is told ITEM first (a fork's summary, a fresh start's notice), the queue held when HOLD (a

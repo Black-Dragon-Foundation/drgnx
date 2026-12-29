@@ -1,0 +1,23 @@
+{"scenario": "agents/rows-of-other-projects-and-outside-agents", "requires": ["v1", "test-hooks"], "doc": "The Agents panel: an agent of another project that needs the user is one entry of others and no row; an agent that runs in its own program is a row of its project while its bridge is attached, with no actions of the hub in it."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "for d in work other; do mkdir -p $ROOT/$d && cd $ROOT/$d && git -c init.defaultBranch=main init -q && git -c user.name=$d -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m $d; done"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/other", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/rows", "params": {"project": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"rows": [], "others": []}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "ask:permission edit"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/rows", "params": {"project": "$ROOT/work"}}, "expect": {"id": 901, "result": {"rows": [], "others": [{"project": "$string", "folder": "$ROOT/other", "needs_you": 1}]}}, "within_ms": 15000}
+{"do": "connect", "conn": "b", "hub": "h", "as": "raw"}
+{"do": "expect_next", "conn": "b", "json": {"event": "challenge", "data": {"nonce": "$string"}}, "within_ms": 2000}
+{"do": "send", "conn": "b", "json": {"id": 1, "method": "hello", "params": {"proto": 1, "nonce": "0123456789abcdef0123456789abcdef", "client": "mcp-bridge", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "b", "json": {"id": 1, "result": {"class": "service"}}}
+{"do": "send", "conn": "b", "json": {"id": 2, "method": "mcp/attach", "params": {"kind": "claude"}}}
+{"do": "expect", "conn": "b", "json": {"id": 2, "result": {"identity": "$capture:who"}}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/rows", "params": {"project": "$ROOT/work"}}, "expect": {"id": 902, "result": {"rows": [{"id": "$who", "name": "$string", "number": 1, "folder": "$ROOT/work", "life": {"state": "live"}, "working": false, "outside": true, "holds": [], "requests": [], "queue": [], "needs_you": false}]}}, "within_ms": 10000}
+{"do": "send", "conn": "b", "raw": "", "no_newline": true, "eof": true}
+{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/rows", "params": {"project": "$ROOT/work"}}, "expect": {"id": 903, "result": {"rows": []}}, "within_ms": 10000}

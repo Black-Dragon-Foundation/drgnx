@@ -419,6 +419,7 @@ fn the_load_of_the_queue_gives_its_free_pages_back() {
     })
     .unwrap();
 }
+
 // a store's end is for its own file: `open_after` with the end of another file is refused
 #[test]
 fn an_end_of_another_file_does_not_open_this_one() {

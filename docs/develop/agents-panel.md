@@ -43,20 +43,22 @@ answer has left the list.
 - `holds` is sorted: first what only the user can end. `hold`: `took-over`, `budget`, `failed {kind}`, `stopped`,
   `paused {by}`, `moves {why}`, `waits-for-job`; `pausing` says the running turn stops after its step.
 - `requests`: `{id, title, detail?, options: [{id, name, kind}]}`. `queue`: `{item, text}`.
-- A title, a detail or `doing` that names a secret file, or a file of the deny list, is replaced
-  ("Reading a private file", "Uses a private file"). Other text goes through the redaction of secrets.
+- `doing` that names a secret file, or a file of the deny list, is replaced by "Reading a private file"; so is every
+  `doing` when the deny list cannot be asked. A question shows its full text, also of a private file, so that the user
+  knows what is allowed; it is not stored. All text goes through the redaction of secrets.
 - `needs_you`: a question waits, or the budget is used up.
 
 ### Changes to other methods
 
 - `agents/start` takes `request` and `message`. A second start with the same `request` answers the same session and
-  sends `message` once, also after a restart of the hub.
+  sends `message` once, also after a restart of the hub. A `message` that no process of the session took is not lost: it
+  waits in the row's `queue` with the hold `failed {kind: "not-sent"}`, also when the session has ended.
 - `agents/send` takes `request`. A message whose request the session took already is not sent again. The queue keeps the
   last 64 request ids.
 - `agents/stop` takes `turn`. It stops only that turn; when it does not run, it answers `false` and changes nothing.
 - `agents/do` names a waiting message by `item`, not by its place.
-- `agents/permission` takes the request before it records "always". The second answer gets an error with data
-  `{kind: "already-answered", by, what}`.
+- `agents/permission` takes the request before it records "always", and records it only when the matrix, checked again
+  after the answer, still allows. The second answer gets an error with data `{kind: "already-answered", by, what}`.
 
 ## A conversation
 
@@ -105,6 +107,6 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 
 ## Limits
 
-- The turn number starts again after a restart of the hub.
+- The numbers of a session's turns go on over a restart of the hub (its row keeps the last one).
 - The memory of answered permission requests is per process.
 - An outside agent has no time, no steps and no holds: the hub knows its kind, project and folder.

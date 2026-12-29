@@ -2211,19 +2211,56 @@ pub async fn start(f: &dyn Host, c: &Caller, p: StartParams) -> Result<Started, 
     Ok(started)
 }
 
-/// The first message of the session ID that a start asked with REQUEST: a session that has it already, or that ended,
-/// takes none.
+/// The first message of the session ID that a start asked with REQUEST: the session takes it, or its row keeps it as a
+/// message that was not sent ([`life::Event::NotTaken`]); a session that has it already takes none.
 async fn first_message(f: &dyn Host, id: &str, message: Option<String>, request: Option<&str>) {
     let Some(text) = message else { return };
-    let item = Queued::new(Out::user(text), Origin::User)
-        .requested_as(request.map(|r| format!("start:{r}")));
-    let sent = match f.agent_hub().cell(f, id).await {
-        Ok(cell) => cell.send(f, item, false).await.map(drop),
+    let request = format!("start:{}", request.unwrap_or(id));
+    let item = Queued::new(Out::user(text), Origin::User).requested_as(Some(request.clone()));
+    let hub = f.agent_hub();
+    let sent = match hub.cell(f, id).await {
+        Ok(cell) => {
+            let sent = cell.send(f, item.clone(), false).await;
+            // a session that could not be brought back for it has it in its queue
+            if cell.took(&request) {
+                if let Err(e) = sent {
+                    tracing::warn!(sid = id, "the first message waits: {}", e.message);
+                }
+                return;
+            }
+            sent.map(drop)
+        }
         Err(e) => Err(e),
     };
     if let Err(e) = sent {
         tracing::warn!(sid = id, "the first message not sent: {}", e.message);
     }
+    if let Err(e) = keep_unsent(hub, id, item).await {
+        tracing::error!(sid = id, "the first message not kept: {e}");
+    }
+    hub.list.changed([id.to_owned()]);
+}
+
+/// ITEM, which no process of session ID took, in the session's row: through its cell, else (an ended session has none)
+/// in the stored row.
+async fn keep_unsent(hub: &super::Hub, id: &str, item: Queued) -> Result<(), urdr::Error> {
+    let ev = life::Event::NotTaken { item };
+    if let Ok(cell) = hub.find_cell(id) {
+        cell.apply(ev);
+        cell.commit(None).await;
+        return Ok(());
+    }
+    let Some(db) = hub.db() else { return Ok(()) };
+    let Some(mut row) = store::read(db, id).await? else {
+        return Ok(());
+    };
+    let before = row.rev;
+    let mut core = life::core_of(&row);
+    life::transition(&mut row, &mut core, ev, now_ms(), &life::Policy::default());
+    if row.rev != before {
+        store::write(db, id, &row, None).await?;
+    }
+    Ok(())
 }
 
 pub async fn get(

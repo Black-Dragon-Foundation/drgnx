@@ -113,6 +113,7 @@ impl Signs {
     pub fn get(&self, i: usize) -> &[u8] {
         &self.bits[i * self.bytes..(i + 1) * self.bytes]
     }
+
     /// KEY's sign bits (BITS, `bytes` of them) added at the end.
     pub fn push(&mut self, key: [u8; 32], bits: &[u8]) {
         if self.have.insert(key) {

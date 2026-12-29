@@ -729,6 +729,8 @@ impl Patch {
         let mut parts: Vec<Part> = Vec::new();
         // the last part takes lines; it came in the form of git
         let (mut open, mut git) = (false, false);
+        // the old and new lines that the counts of the last `@@` still owe: while it owes, a line is the hunk's
+        let mut left = (0usize, 0usize);
         // the header of a new file of which no `---` line came yet
         let mut owed: Option<&str> = None;
         let empty = "a patch that makes an empty file is not supported: make it with `change op=edit` and `create`";
@@ -754,21 +756,22 @@ impl Patch {
             if line.starts_with("*** ") {
                 return invalid(format!("a patch line that is not supported: {line}"));
             }
-            if git || !open {
-                if let Some(from) = line.strip_prefix("--- ")
-                    && let Some(to) = rest.next_if(|l| l.starts_with("+++ "))
-                {
-                    parts.push(git_part(from, &to["+++ ".len()..])?);
-                    (open, git, owed) = (true, true, None);
-                    continue;
+            // in a hunk a removed `-- x` and an added `++ y` are no header
+            if (git || !open)
+                && left == (0, 0)
+                && let Some(from) = line.strip_prefix("--- ")
+                && let Some(to) = rest.next_if(|l| l.starts_with("+++ "))
+            {
+                parts.push(git_part(from, &to["+++ ".len()..])?);
+                (open, git, owed) = (true, true, None);
+                continue;
+            }
+            if (git || !open) && line.starts_with("diff --git ") {
+                if let Some(line) = owed {
+                    return invalid(format!("{empty}: {line}"));
                 }
-                if line.starts_with("diff --git ") {
-                    if let Some(line) = owed {
-                        return invalid(format!("{empty}: {line}"));
-                    }
-                    (open, git) = (false, true);
-                    continue;
-                }
+                (open, git, left) = (false, true, (0, 0));
+                continue;
             }
             if git && !open {
                 // the lines between `diff --git` and `---`: only what says nothing of the change is passed over
@@ -787,6 +790,7 @@ impl Patch {
                 Some(Part::Update(_, hunks)) => {
                     if line.starts_with("@@") {
                         hunks.push(Vec::new());
+                        left = counted(line);
                     } else {
                         if hunks.is_empty() {
                             hunks.push(Vec::new());
@@ -794,6 +798,12 @@ impl Patch {
                         if let Some(h) = hunks.last_mut() {
                             h.push(line.to_owned());
                         }
+                        let (old, new) = match line.chars().next() {
+                            Some('-') => (1, 0),
+                            Some('+') => (0, 1),
+                            _ => (1, 1),
+                        };
+                        left = (left.0.saturating_sub(old), left.1.saturating_sub(new));
                     }
                 }
                 Some(Part::Add(..)) if git && line.starts_with("@@") => {}
@@ -849,6 +859,20 @@ impl Patch {
         }
         Ok(out)
     }
+}
+
+/// The old and new lines that a hunk's `@@ -L,OLD +L,NEW @@` owes; (0, 0) when it has no counts.
+fn counted(line: &str) -> (usize, usize) {
+    let count = |range: Option<&str>, sign: char| {
+        let range = range?.strip_prefix(sign)?;
+        match range.split_once(',') {
+            Some((_, n)) => n.parse::<usize>().ok(),
+            None => range.parse::<usize>().ok().map(|_| 1),
+        }
+    };
+    let mut words = line.split_whitespace().skip(1);
+    let (old, new) = (count(words.next(), '-'), count(words.next(), '+'));
+    old.zip(new).unwrap_or((0, 0))
 }
 
 /// The part that the names after `---` (FROM) and `+++` (TO) of a patch in the form of git begin.
@@ -950,6 +974,18 @@ fn hunk_to_change(
         }
     };
     let span = &ops[first..=last];
+    let side = |not: char| -> Vec<&str> {
+        span.iter()
+            .filter(|(c, _)| *c != not)
+            .map(|(_, t)| *t)
+            .collect()
+    };
+    // git's mark of a missing final newline is passed over, so such a change shows as no change here
+    if side('+') == side('-') {
+        return Err(villa::Error::invalid(format!(
+            "{path}: hunk {n} changes no line: a change of only the final newline is not supported"
+        )));
+    }
     let old_len = span.iter().filter(|(c, _)| *c != '+').count();
     let new: String = span
         .iter()

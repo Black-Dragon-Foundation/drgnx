@@ -86,6 +86,7 @@ impl Bus {
         let rings = self.inner.rings.try_lock().ok()?;
         Some(rings.values().map(|r| r.bytes as u64).sum())
     }
+
     /// STORE's owner has started, at VERSION of INSTANCE (read from its file). A ring of that instance that is already
     /// at or past VERSION is kept; any other is started over, so a cursor that is not at VERSION of INSTANCE gets one
     /// resync.

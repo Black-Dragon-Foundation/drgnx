@@ -303,6 +303,21 @@ fn a_git_patch_that_removes_renames_or_makes_an_empty_file_is_refused() {
     assert!(e.contains("--- a/PATH"), "{e}");
 }
 
+/// In a counted hunk a removed `-- x` and an added `++ y` are lines of the file, no header; a change of only the final
+/// newline is refused.
+#[test]
+fn a_hunk_keeps_its_lines_and_a_change_of_only_the_final_newline_is_refused() {
+    let mut t = texts("a\n-- x\nb\n");
+    let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n a\n--- x\n+++ y\n b\n";
+    let changes = patch_to_changes(&t, patch).unwrap();
+    apply(&mut t, &changes, &no_old);
+    assert_eq!(t["a.rs"], "a\n++ y\nb\n");
+
+    let newline = "--- a/a.rs\n+++ b/a.rs\n@@ -3 +3 @@\n-b\n\\ No newline at end of file\n+b\n";
+    let e = patch_to_changes(&t, newline).err().unwrap().to_string();
+    assert!(e.contains("final newline"), "{e}");
+}
+
 /// A refusal of a call in another form gives the call that goes in.
 #[test]
 fn a_refused_edit_says_the_next_call() {

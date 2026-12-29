@@ -7,7 +7,7 @@
 
 use super::life::{AgentExit, EndReason, Hold, Life, Row, Source, TurnMark, WheelHold};
 use super::store;
-use crate::queue::{Origin, Out, Queued};
+use crate::queue::{Origin, Out, Queue, Queued};
 
 fn db(b: &saman::Blocking) -> (tempfile::TempDir, urdr::Store, urdr::Handle) {
     let dir = tempfile::tempdir().unwrap();
@@ -49,6 +49,7 @@ fn exited_row() -> Row {
     });
     r.queue.push(Out::user("later".into()), Origin::User, false);
     r.relaunches = vec![3, 5];
+    r.turns = 9;
     r.rev = 4;
     r
 }
@@ -261,6 +262,39 @@ fn a_row_of_the_version_before_counts_as_told() {
         let row = store::read(&h, "s1").await.unwrap().expect("the row");
         assert_eq!(row.life, Life::Live { epoch: 1 });
         assert!(row.told);
+    })
+}
+
+/// Messages that wait in a row of the version before this one have no number: each gets one at the load, so a removal
+/// takes the message that is named.
+#[test]
+fn queued_messages_of_the_version_before_get_numbers_at_the_load() {
+    saman::block_on_current(async move {
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
+        session(&h, "s1").await;
+        let mut queue = Queue::default();
+        for text in ["one", "two"] {
+            queue.push(Out::user(text.into()), Origin::User, false);
+        }
+        let mut kept = serde_json::to_value(&queue).unwrap();
+        kept.as_object_mut().unwrap().remove("last");
+        for item in kept["items"].as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("id");
+        }
+        let kept = kept.to_string();
+        h.write(move |c| {
+            Ok(c.execute(
+                r#"update asession set life = '{"state":"live","epoch":1}', since = 1, turn = '"idle"',
+                   holds = '[]', queue = ?1, relaunches = '[]', rev = 7 where sid = 's1'"#,
+                [kept],
+            )?)
+        })
+        .await
+        .unwrap();
+        let mut row = store::read(&h, "s1").await.unwrap().expect("the row");
+        let ids: Vec<u64> = row.queue.items().map(|q| q.id).collect();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(row.queue.remove(2).expect("the second").text, "two");
     })
 }
 

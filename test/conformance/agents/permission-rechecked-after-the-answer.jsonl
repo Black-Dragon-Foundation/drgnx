@@ -17,7 +17,9 @@
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "busy", "permissions": {"$contains": [{"id": "$capture:req", "options": "$any"}]}}}}, "within_ms": 10000}
 {"do": "send", "confirm": true, "conn": "c", "json": {"id": 3, "method": "config/settings", "params": {"overrides": [{"name": "agents.matrix", "source": "row", "value": {"cells": [{"action": "code.edit", "column": {"role": "worker"}, "verdict": "never"}]}}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"applied": 1}}}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_once"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_always"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [[ "$any", {"type": "agent", "text": "permission: reject_once"}]]}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/grants", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"grants": []}}}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select state, choice from card where kind = 'matrix' and id = $req", "rows": [["settled", "allow"]]}

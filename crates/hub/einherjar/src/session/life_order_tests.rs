@@ -6,7 +6,8 @@
 //! A wake is not lost and not given twice, in any order of prompts, holds, turn ends, stops, kills, swaps, exits,
 //! launches and restarts of the hub: after each event of the pure transition, a live session that is idle and not held
 //! has no waiting prompt, each job's result is waiting, on its way to the agent, or with the agent, a Stop ends the turn
-//! of a busy session, and an event of a process that the row no longer runs changes nothing.
+//! of a busy session, an event of a process that the row no longer runs changes nothing, and no number names two turns
+//! that reached an agent.
 //!
 //! This proves the core only.  Whether a wake that comes twice is queued again is the cell's own check, which the model
 //! stands in for (`Session::holds`); the cell's row is `the_same_wake_twice_reaches_the_agent_once` in `holl`.
@@ -69,6 +70,8 @@ struct Session {
     delivered: BTreeSet<String>,
     /// The key of the turn that started last.
     current: Option<String>,
+    /// The numbers of the turns whose prompt reached an agent, over every restart.
+    turns: BTreeSet<u64>,
     /// The hub is ending: the process is being ended, and a restart comes.
     ending: bool,
     said: Vec<String>,
@@ -85,6 +88,7 @@ impl Session {
             sent: BTreeSet::new(),
             delivered: BTreeSet::new(),
             current: None,
+            turns: BTreeSet::new(),
             ending: false,
             said: Vec::new(),
         }
@@ -136,6 +140,13 @@ impl Session {
             SlotMove::Keep => {}
         }
         self.ending |= hub_ends;
+        if let (true, Some(TurnEvent::Written { turn })) = (written, turn_ev) {
+            assert!(
+                self.turns.insert(turn),
+                "two turns of the agent have the number {turn}:\n{}",
+                self.said.join("\n")
+            );
+        }
         if written && let Some(key) = before.clone() {
             assert!(
                 self.delivered.insert(key.clone()),
@@ -183,6 +194,7 @@ impl Session {
         // so it counts as delivered here.  The limit: a hub that dies there can lose that wake
         if self.core.writes(self.core.turn()) {
             self.delivered.extend(self.current.clone());
+            self.turns.insert(self.core.turn());
         }
         let (row, _) = restart(&self.row, NOW);
         self.core = core_of(&row);

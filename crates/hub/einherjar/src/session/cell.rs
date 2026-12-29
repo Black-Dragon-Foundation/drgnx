@@ -179,9 +179,11 @@ impl SessionCell {
     pub(super) fn sealed(&self) -> life::Row {
         let mut row = lock(&self.row);
         let core = lock(&self.core);
-        let before = (row.turn, row.holds.clone(), row.queue.clone());
+        let before = (row.turn, row.turns, row.holds.clone(), row.queue.clone());
         row.keep(&core);
-        if (row.turn, &row.holds, &row.queue) != (before.0, &before.1, &before.2) {
+        if (row.turn, row.turns, &row.holds, &row.queue)
+            != (before.0, before.1, &before.2, &before.3)
+        {
             row.rev += 1;
         }
         row.clone()
@@ -557,6 +559,11 @@ impl SessionCell {
             Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
             Err(e) => tracing::warn!(sid = self.id, "the session's row not kept: {e}"),
         }
+    }
+
+    /// Whether the session took the message that its sender knows by REQUEST (it ran, or it waits in the queue).
+    pub fn took(&self, request: &str) -> bool {
+        lock(&self.core).queue().took(request)
     }
 
     /// Does the session hold the prompt the hub keyed KEY: in its row's queue, or with the process serving it
