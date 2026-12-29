@@ -259,7 +259,7 @@ impl Setup {
                             })
                             .collect(),
                     )),
-                    block: Some((block_file, block(CLAUDE_BLOCK, &skills_block()))),
+                    block: Some((block_file, block(CLAUDE_BLOCK, &names_block()))),
                 }
             }
             Kind::Opencode => {
@@ -446,12 +446,26 @@ fn block(name: &str, text: &str) -> String {
 }
 
 const SERVED: &str = "## drgnx\n\nThis project's code and docs, and its work, are served by drgnx's one MCP server `drgnx`: \
-the tool `code` answers about the code, and `work`, `memory` and `hub` are the rest (each takes `op` and `args`).";
+the tool `code` answers about the code, and `work`, `memory` and `hub` are the rest (each takes `op` and `args`). \
+A shell hook refuses a grep, sed or cat lookup that one of these tools answers better, and names the call to make \
+instead.";
+
+/// The block of Claude Code, which lists each skill with its description by itself: only their names.
+fn names_block() -> String {
+    let names: Vec<String> = TEXTS
+        .iter()
+        .chain(PROCESS)
+        .map(|t| format!("`{}`", t.name))
+        .collect();
+    format!(
+        "{SERVED} Before a lookup, an edit, a wait or a design, read the skill that fits: {}.\n",
+        names.join(", ")
+    )
+}
 
 fn skills_block() -> String {
     let mut s = format!(
-        "{SERVED} A shell hook refuses a grep, sed or cat lookup that one of these tools answers better, and names the \
-call to make instead.\n\nBefore a lookup, an edit, a wait or a design, read the skill that fits:\n\n"
+        "{SERVED}\n\nBefore a lookup, an edit, a wait or a design, read the skill that fits:\n\n"
     );
     for t in TEXTS.iter().chain(PROCESS) {
         s.push_str(&format!("- `{}`: {}\n", t.name, t.description()));

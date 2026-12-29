@@ -29,7 +29,7 @@ impl Tool<Ctx> for Tx {
                 "op": {"type": "string", "enum": super::change::with_help(&OPS)},
                 "args": {
                     "type": "object",
-                    "description": "op=help lists each op's arguments"
+                    "description": "check, discard: paths; commit: token (of check), message, paths; rebase, status: none. All take worktree"
                 }
             },
             "required": ["op"],
