@@ -86,4 +86,6 @@ requests in a row with no answer between them.
 ## Notes
 
 - The file is in the hub's log folder. Old files stay until you remove them.
+- In the task list, `gave no answer` marks a task that did not run while the file was written. In a hub that stopped
+  answering, the tasks that hold it are among them.
 - On macOS the hub writes every part but the task list, which says `task dump: not built in`.

@@ -74,7 +74,7 @@ gix = { version = "=0.90.0", default-features = false, features = ["sha1", "inde
 inotify = { version = "0.11", default-features = false }
 rustix = { version = "1.1", features = ["fs", "process", "net", "thread", "param"] }
 libc = "0.2"
-# eykt's stall line names the frames of a held thread (`eykt::stall::frames`); already in the lock through tokio's task dump
+# a held thread's frames in eykt's stall line (`eykt::stall::frames`) and a task's in saman's task dump (`saman::stall::dump`)
 backtrace = "0.3"
 hyper ={ version = "1.12", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "client-legacy", "client-proxy"] }

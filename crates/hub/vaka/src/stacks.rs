@@ -14,16 +14,14 @@
 //! 2. the accept loop: when it last accepted, and how many connections are being served;
 //! 3. the queue's owner thread: its phase and for how long, the mailbox's depth, the last batch (from atomics);
 //! 4. the last frames the queue was given;
-//! 5. the runtime's tasks (tokio's task dump through `saman::Handle::task_dump`, Linux x86-64 and arm64 builds with
-//!    `tokio_unstable`; else it says "not built in"). It is not started while a worker is held in a poll, nor by a stall
-//!    within the rate limit of the last one ([`own`]), and it holds the runtime's "own work" while it runs;
-//! 6. the own work: what the hub's own work holds the runtime for now, and how often each cause has since the start;
-//! 7. in the hub, the jobs service: what its control socket says of its queue, and the dump that it makes of itself.
+//! 5. the runtime's tasks: each named task and where it waits, told by the task itself at one poll
+//!    (`saman::Handle::task_dump`; Linux x86-64 and arm64 builds with `tokio_unstable`; else it says "not built in"). No
+//!    worker is stopped for it, so it is made during a stall too: a task whose worker is held is listed as one that gave no
+//!    answer;
+//! 6. in the hub, the jobs service: what its control socket says of its queue, and the dump that it makes of itself.
 //!
 //! No secret is in any part: threads and counters are not secret, and a frame is its text without bytes,
 //! a `key` frame only named (`leidangr`'s ring). A part that is added keeps to that, and prints a secret never (`hulda`).
-
-pub mod own;
 
 use crate::host::QueueDump;
 use std::path::{Path, PathBuf};
@@ -34,6 +32,13 @@ use stofn::dump::{PREFIX, SIGNAL, SUFFIX};
 
 /// How long one part may take to answer.
 pub const PART_WAIT: Duration = Duration::from_secs(2);
+
+/// How long the tasks part waits inside [`PART_WAIT`]: a held worker's tasks never answer, and the names of the frames can
+/// need a long read of the debug information. What came by then is written.
+const TASK_BOUNDS: saman::stall::dump::Bounds = saman::stall::dump::Bounds {
+    answers: Duration::from_millis(750),
+    names: Duration::from_millis(750),
+};
 
 // ---- the accept loop's counters: written by the accept loop alone, read by the dump ----
 
@@ -184,7 +189,7 @@ fn readers_text() -> String {
 }
 
 /// The flags of the hub's parts, in the order of [`parts`].
-static BUSY: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
+static BUSY: [AtomicBool; 8] = [const { AtomicBool::new(false) }; 8];
 
 /// The hub's parts, in the order they are written.
 pub fn parts() -> Vec<Part> {
@@ -204,11 +209,10 @@ pub fn parts() -> Vec<Part> {
         Part::flagged("runtime workers", &BUSY[4], |_b| {
             workers_lines(&saman::stall::holders(Duration::ZERO))
         }),
-        Part::flagged("runtime tasks", &BUSY[5], |_b| tasks_text()),
-        Part::flagged("own work", &BUSY[6], |_b| own_work_text()),
-        Part::flagged("held readers", &BUSY[7], |_b| readers_text()),
+        Part::flagged("runtime tasks", &BUSY[5], tasks_text),
+        Part::flagged("held readers", &BUSY[6], |_b| readers_text()),
         // last: the hub's own parts are read and written also when the service does not answer
-        Part::flagged("the jobs service", &BUSY[8], |b| match SERVICE.get() {
+        Part::flagged("the jobs service", &BUSY[7], |b| match SERVICE.get() {
             None => "this process runs no jobs service".to_string(),
             Some(ask) => ask(b, THIS_DUMP_IS_USERS.load(Ordering::Relaxed)),
         }),
@@ -238,7 +242,7 @@ pub fn owner_text(r: &saman::owner::ReportNow) -> String {
 }
 
 /// Each thread that is inside a task's poll now (`saman::stall::holders`: thread, id, task, ms), the longest first: a
-/// worker that is stuck in a poll shows here, where the task dump cannot show it (a dump waits for every worker).
+/// worker that is stuck in a poll shows here, with the time; in the task part its task gives no answer.
 pub fn workers_lines(rows: &[(String, i64, String, u128)]) -> String {
     if rows.is_empty() {
         return "no runtime thread is inside a task's poll now".into();
@@ -300,22 +304,9 @@ fn threads_text(b: &saman::Blocking) -> String {
 /// not so asked a stall's.
 static USER_ASKED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the dump being made now was asked for by the user (the tasks part reads it: a stall's ask is rate limited, the
-/// user's never). A dump made outside the dump thread (a test) is the user's.
+/// Whether the dump being made now was asked for by the user (the jobs service's part reads it: only the user's dump asks
+/// the service for one of its own). A dump made outside the dump thread (a test) is the user's.
 static THIS_DUMP_IS_USERS: AtomicBool = AtomicBool::new(true);
-
-/// The unix time (ms) the last task dump ran at (0: none yet).
-static LAST_TASK_DUMP_MS: AtomicU64 = AtomicU64::new(0);
-
-/// How long the next task dump holds a worker (`__test_dump_hold`, test-hooks; 0: not at all).
-#[cfg(feature = "test-hooks")]
-static TEST_HOLD_MS: AtomicU64 = AtomicU64::new(0);
-
-/// The next task dump holds one worker for MS (the test hook `__test_dump_hold`).
-#[cfg(feature = "test-hooks")]
-pub fn hold_next_task_dump(ms: u64) {
-    TEST_HOLD_MS.store(ms, Ordering::Release);
-}
 
 /// How many dump files the user asked for this hub has written (test-hooks: a held worker lets go once one is written).
 #[cfg(feature = "test-hooks")]
@@ -335,44 +326,11 @@ pub fn hold_until_dump(seen: u64, guard: Duration) {
     while dumps_written() <= seen && lease.tick_real_blocking().is_ok() {}
 }
 
-fn tasks_text() -> String {
-    let Some(handle) = RUNTIME.get() else {
-        return "the runtime is not known yet".into();
-    };
-    let ask = if THIS_DUMP_IS_USERS.load(Ordering::Relaxed) {
-        own::Ask::User
-    } else {
-        own::Ask::Stall
-    };
-    let now = wall_ms();
-    let last = LAST_TASK_DUMP_MS.load(Ordering::Relaxed);
-    let since_last = (last != 0).then(|| Duration::from_millis(now.saturating_sub(last)));
-    let held = saman::stall::holders(own::GATE);
-    own::tasks_part(&held, since_last, ask, own::Limits::from_env(), || {
-        LAST_TASK_DUMP_MS.store(now, Ordering::Relaxed);
-        // a test's hold stands in for a dump that pauses the workers for MS: one worker is busy in sync work for that time,
-        // and tokio's dump is not made (it would meet that worker, the case the gate keeps the real dump from)
-        #[cfg(feature = "test-hooks")]
-        if let ms @ 1.. = TEST_HOLD_MS.swap(0, Ordering::AcqRel) {
-            let blocker = handle.spawn("test:dump-hold", async move {
-                stund::real::sleep_blocking(Duration::from_millis(ms));
-            });
-            stund::real::sleep_blocking(Duration::from_millis(ms));
-            drop(blocker);
-            return "the task dump was held by the test hook".into();
-        }
-        // the dump never finishes while a worker is blocked for over 250 ms (tokio's note): this part's own time limit
-        // ends the wait, and the part says so. A build without the dump says "not built in" (saman).
-        saman::block_on_current(handle.task_dump())
-    })
-}
-
-/// The part "own work": what the hub's own work holds the runtime for now, and how often each cause has since the start.
-fn own_work_text() -> String {
-    own::own_text(
-        saman::stall::own_now(stund::real::instant()),
-        &saman::stall::own_counts(),
-    )
+fn tasks_text(b: &saman::Blocking) -> String {
+    match RUNTIME.get() {
+        None => "the runtime is not known yet".into(),
+        Some(runtime) => runtime.task_dump(b, TASK_BOUNDS),
+    }
 }
 
 // ---- the dump ----
@@ -503,8 +461,8 @@ pub fn request() -> Option<PathBuf> {
     request_dump()
 }
 
-/// [`request`] for a stall (the control watch): its task part is rate limited ([`own::Limits::every`]); a user's ask that
-/// comes before the dump starts makes the dump the user's.
+/// [`request`] for a stall (the control watch): the jobs service is asked for no dump of its own; a user's ask that comes
+/// before the dump starts makes the dump the user's.
 pub fn request_for_stall() -> Option<PathBuf> {
     request_dump()
 }

@@ -50,5 +50,4 @@ await-holding-invalid-types = [
     { path = "tokio::sync::RwLockWriteGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
     { path = "tokio::sync::OwnedRwLockReadGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
     { path = "tokio::sync::OwnedRwLockWriteGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
-    { path = "saman::stall::OwnWork", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
 ]

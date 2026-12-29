@@ -422,7 +422,25 @@ fn status_and_the_dump_say_how_the_queue_of_the_jobs_service_is() {
             .find_map(|line| line.trim().strip_prefix("its own dump: "))
             .expect("the line of the service's dump");
         assert!(theirs.contains("/service/runners/"), "{theirs}");
-        assert!(dump_text(b, theirs).contains("ratatoskr stacks dump"));
+        let service_dump = dump_text(b, theirs);
+        assert!(service_dump.contains("ratatoskr stacks dump"));
+        // the hub and its services are hardened: each still knows the system call that its workers are in, and lists its
+        // named tasks
+        if cfg!(target_os = "linux") {
+            for dump in [&said, &service_dump] {
+                let known = dump
+                    .lines()
+                    .filter(|l| l.contains(" saman-worker: state "))
+                    .filter(|l| !l.contains("syscall not known"))
+                    .count();
+                assert!(known >= 2, "the workers' calls are not known: {dump}");
+                assert!(
+                    dump.contains("== runtime tasks ==\nnamed tasks: "),
+                    "{dump}"
+                );
+            }
+            assert!(said.contains("\ntask `conn`: "), "{said}");
+        }
         hub.end(b);
     })
     .unwrap();
@@ -485,47 +503,10 @@ fn dump_text(b: &saman::Blocking, path: &str) -> String {
     })
 }
 
-/// A task dump that holds a worker (`__test_dump_hold {ms}`: the next task dump holds one worker for MS) is the hub's own
-/// work: `status` shows the hold with its cause, the hub is not stalled, no hang is counted, the count of holds is 1 after
-/// it, and the stall file has no `stalled:` line (`hub.end` fails the test on one). Without the hold's excuse the late
-/// canary reads as a stall, and the control watch counts a hang.
+/// A real stall: both workers are held in polls of a named task. The dump lists the tasks all the same, and says of the one
+/// that holds a worker that it gave no answer; the workers part has the time in its poll.
 #[test]
-fn a_task_dump_that_holds_the_runtime_is_the_hubs_own_work_and_no_stall() {
-    saman::entry(|b| {
-        let root = Root::new(b);
-        let socket = root.socket(b);
-        let mut hub = Hub::start(b, &root, 1);
-        hub.wait_ready(b, &socket);
-        let ctl = ctl_of(&socket);
-        let mut c = Client::open(b, &socket);
-        c.send(json!({"id": 1, "method": "__test_dump_hold", "params": {"ms": 1500}}));
-        let (answer, _) = c.answer(1);
-        assert_eq!(answer["result"], json!(true), "{answer}");
-        let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
-        let path = asked["path"].as_str().expect("a path").to_owned();
-        // while the dump holds the worker: the hold is shown, with its cause and age, and the hub is not stalled
-        let during = skuld::wait_until("the hold is shown", 30, || {
-            let s = ask(b, &ctl, "status", Duration::from_secs(5)).ok()?;
-            (s["own_work"]["now"]["cause"] == json!("task dump")).then_some(s)
-        });
-        assert!(during["own_work"]["now"]["age_ms"].is_u64(), "{during}");
-        assert_eq!(during["stalled"], json!(false), "{during}");
-        let text = dump_text(b, &path);
-        // the part shows the hold and its count too (the dump is written while the hold lasts or just after)
-        assert!(text.contains("== own work =="), "{text}");
-        let after = ask(b, &ctl, "status", Duration::from_secs(5)).unwrap();
-        assert_eq!(after["own_work"]["holds"]["task dump"], json!(1), "{after}");
-        assert_eq!(after["stalled"], json!(false), "{after}");
-        assert_eq!(after["hang_restarts_in_the_last_hour"], json!(0), "{after}");
-        hub.end(b);
-    })
-    .unwrap();
-}
-
-/// A real stall: the workers are held in polls of a named task. The task part of the dump is not started (tokio's dump
-/// cannot finish while a worker is held), says why and names the task; the workers part names it too, and no hold is made.
-#[test]
-fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
+fn a_dump_during_a_real_stall_names_the_task_that_gives_no_answer() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
@@ -535,11 +516,10 @@ fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
         let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
         let text = dump_text(b, asked["path"].as_str().expect("a path"));
         if cfg!(target_os = "linux") {
-            assert!(text.contains("== runtime tasks ==\nnot run:"), "{text}");
-            assert!(text.contains("test:block"), "{text}");
+            assert!(text.contains("task `test:block`: gave no answer"), "{text}");
+            assert!(text.contains("task `test:block`, "), "{text}");
         }
         assert_eq!(status["stalled"], json!(true), "{status}");
-        assert_eq!(status["own_work"]["holds"], json!({}), "{status}");
         hub.end(b);
     })
     .unwrap();

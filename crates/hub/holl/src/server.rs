@@ -1103,7 +1103,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         saman::beat::Health::Process,
     );
     accept_beat.busy(0);
-    // a task on the runtime: the hub's own work that holds the runtime (a task dump) makes it late, which is no stall
+    // a task on the runtime: when it is late, the stall judge says whether the hub's code made it late
     accept_beat.set_runtime_bound(true);
     let mut accept_tick = crate::clock::real_interval(Duration::from_millis(250));
     let exit = loop {
@@ -1245,7 +1245,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
 /// when the process was started under a debugger or tracer); elsewhere nothing can be done.  An `Err` says why: the hub
 /// then serves, but refuses every key (`Gate::set_hardened`, fail closed), and `status`/`doctor` say so; a service
 /// does not start (`service_child::run`).
+///
+/// The runtime's workers run already: the kernel's files about them that the stall judge reads cannot be opened after this,
+/// so they are opened here, just before (`saman::stall::keep_kernel_files`).
 pub fn harden() -> villa::Result<()> {
+    saman::stall::keep_kernel_files();
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
@@ -2122,6 +2126,8 @@ mod tests {
         saman::entry(|b| {
         use std::io::Read;
         use std::os::fd::FromRawFd;
+        // opened here, so that `harden` in the child has none to open
+        saman::stall::keep_kernel_files();
         let mut fds = [0 as libc::c_int; 2];
         // SAFETY: a two-int array, as pipe(2) takes
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
@@ -2179,6 +2185,53 @@ mod tests {
         // SAFETY: prctl(PR_GET_DUMPABLE) takes no pointer
         assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE) }, 1);
     }).unwrap();
+    }
+
+    /// The stall judge must know the call that a held worker is in, and a hardened process cannot open the kernel's file that
+    /// says it: `harden` opens it before. The text of the call has no address and none of its arguments.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hardened_process_still_knows_the_call_a_thread_waits_in() {
+        use saman::stall::{Syscall, call_words, pc_present, syscall_of};
+        /// This test's process is dumpable again when it ends.
+        struct Dumpable;
+        impl Drop for Dumpable {
+            fn drop(&mut self) {
+                let again = rustix::process::set_dumpable_behavior(
+                    rustix::process::DumpableBehavior::Dumpable,
+                );
+                annall::done(again, "dumpable again");
+            }
+        }
+        saman::entry(|b| {
+            let (says, said) = std::sync::mpsc::channel();
+            let (free, freed) = std::sync::mpsc::channel::<()>();
+            let waiter = saman::spawn_thread("test-waits", move |b| {
+                let tid = i64::from(rustix::thread::gettid().as_raw_nonzero().get());
+                says.send(tid).unwrap();
+                annall::done(saman::recv(b, &freed), "the test's end");
+            })
+            .unwrap();
+            let tid = saman::recv(b, &said).unwrap();
+            let _dumpable = Dumpable;
+            harden().unwrap();
+            if has_cap_sys_ptrace(b) {
+                annall::err_line("CAP_SYS_PTRACE is effective here: the files can open anyway");
+            } else {
+                let late = eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/syscall"));
+                assert!(late.is_err(), "the file opens in a hardened process");
+            }
+            assert!(syscall_of(tid).is_some(), "the call is not known");
+            skuld::wait_until("the thread asleep in its call", 30, || {
+                matches!(syscall_of(tid), Some(Syscall::In(_))).then_some(())
+            });
+            let words = call_words(tid);
+            assert!(words.parse::<i64>().is_ok(), "more than the call: {words}");
+            assert_eq!(pc_present(harden as *const () as usize as u64), Some(true));
+            free.send(()).unwrap();
+            saman::join(b, waiter).unwrap();
+        })
+        .unwrap();
     }
 
     /// The long-lived tasks end before the stores' threads stop: what a task holds (here a clone of an `Arc`) is dropped

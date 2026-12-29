@@ -534,11 +534,6 @@ impl Server {
             // the `Service` beats that stand still now (a store, the runners' queue, a child, a link): the hub lives, and
             // the part is stuck until it moves or the user restarts the hub
             "degraded": self.degraded,
-            // the hub's own work that holds the runtime (a task dump): never a silent excuse
-            "own_work": crate::stacks::own::own_json(
-                saman::stall::own_now(stund::real::instant()),
-                &saman::stall::own_counts(),
-            ),
             "hang_restarts_in_the_last_hour": self.hangs.recent(wall_secs()),
             "log_lines_dropped": self.log.dropped(),
         })
