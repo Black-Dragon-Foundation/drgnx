@@ -480,6 +480,7 @@ impl App {
         let draft = snap.read();
         let groups = draft.groups(w);
         let front: Vec<TabId> = groups
+            .into_iter()
             .filter_map(|g| snap.parts().groups.get(&g)?.active)
             .collect();
         let asks = |t: &TabId| self.doc_of_tab(*t).and_then(|d| self.file_ask(d)).is_some();
