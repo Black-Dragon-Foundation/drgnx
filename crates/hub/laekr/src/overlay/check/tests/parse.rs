@@ -161,7 +161,7 @@ fn texts(o: Option<u32>) -> String {
 #[test]
 fn each_language_with_a_grammar_reports_a_missing_bracket() {
     let cases = [
-        ("a.rs", "fn f() {\n    g();\n}\n", "fn f() {\n    g();\n"),
+        ("a.rs", "fn f() {\n    f();\n}\n", "fn f() {\n    f();\n"),
         (
             "a.c",
             "int f(void) {\n    return 1;\n}\n",

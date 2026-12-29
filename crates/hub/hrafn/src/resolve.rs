@@ -877,29 +877,50 @@ pub fn uses_of(
         .collect())
 }
 
-/// The lines (from 1) where the tree of TEXT, a file of LANG, has an error or a missing token: none when LANG has no grammar
-/// in SET.
-pub fn parse_error_lines(set: &ParserSet, lang: Lang, text: &str) -> Option<Vec<u32>> {
+/// One place where the tree of a file has an error or a missing token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseFault {
+    /// The line (from 1) where the parser saw it. For a brace too few or too many it can be far from the edit that made it.
+    pub line: u32,
+    /// The punctuation that the parser put in to go on (`}`); none: text that it could not read.
+    pub missing: Option<String>,
+}
+
+/// The faults of the tree of TEXT, a file of LANG, in the order of the tree: none when LANG has no grammar in SET.
+pub fn parse_faults(set: &ParserSet, lang: Lang, text: &str) -> Option<Vec<ParseFault>> {
     let language = crate::structural::language(set, lang)?;
     let mut parser = Parser::new();
     parser.set_language(&language).ok()?;
     let tree = parser.parse(text, None)?;
-    fn visit(n: Node<'_>, out: &mut BTreeSet<u32>) {
-        if n.is_error() || n.is_missing() {
-            out.insert(n.start_position().row as u32 + 1);
+    fn visit(n: Node<'_>, out: &mut Vec<ParseFault>) {
+        let fault = |missing| ParseFault {
+            line: n.start_position().row as u32 + 1,
+            missing,
+        };
+        if n.is_missing() {
+            out.push(fault((!n.is_named()).then(|| n.kind().to_owned())));
+            return;
+        }
+        if n.is_error() {
+            out.push(fault(None));
             return;
         }
         if !n.has_error() {
             return;
         }
+        let found = out.len();
         let mut cursor = n.walk();
         for c in n.children(&mut cursor) {
             visit(c, out);
         }
+        // a fault with no node of its own is still a fault
+        if out.len() == found {
+            out.push(fault(None));
+        }
     }
-    let mut lines = BTreeSet::new();
-    visit(tree.root_node(), &mut lines);
-    Some(lines.into_iter().collect())
+    let mut faults = Vec::new();
+    visit(tree.root_node(), &mut faults);
+    Some(faults)
 }
 
 /// Whether TEXT holds NAME as a whole word.

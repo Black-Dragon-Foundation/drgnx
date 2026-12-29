@@ -293,7 +293,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         "check",
         CORE,
         Writes::None,
-        "the problems of the changed lines and the token; the overlay is not changed",
+        "the parse errors and other problems, and the token; no compiler; the overlay is not changed",
     ),
     op(
         "tx",

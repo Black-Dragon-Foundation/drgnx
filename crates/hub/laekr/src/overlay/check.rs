@@ -1,21 +1,26 @@
 //! `tx check` (spec §5.4, plan Task 11): what is wrong in the files that the overlay changed, and the token that binds a
 //! later `tx commit` to exactly the texts the check saw.
 //!
-//! A check lists only the problems on changed lines and one line on each side, so an old fault in a file does not hide the
-//! new ones. It runs the tree-sitter parse, the resolver's `unresolved`, the formatter that the setting
-//! `workbench.format-command` names and the command that `workbench.file-rules-command` names; a command with no setting says
-//! "not set" in the verdict. A file with no grammar is named in the verdict (`no_parser`) and still counts in the token.
+//! It runs the tree-sitter parse, the resolver's `unresolved`, the formatter that the setting `workbench.format-command`
+//! names and the command that `workbench.file-rules-command` names; a command with no setting says "not set" in the
+//! verdict. It runs no compiler.
+//!
+//! Every parse error of a changed file is listed, one that was there before the change with that mark: the parser reports
+//! a brace fault far from the edit. An unresolved name and a format difference are listed on the changed lines and one
+//! line on each side only. A file that no parser read is "not checked" with the reason, and still counts in the token.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use hrafn::chunk::ParserSet;
 use hrafn::files::Lang;
-use hrafn::resolve::ResolveView;
+use hrafn::resolve::{ParseFault, ResolveView, parse_faults};
 
 /// The most bytes of the verdict's text.
 pub const VERDICT_MAX: usize = 2048;
 /// The most bytes of the list of the checked files; a longer list is its count.
 const NAMES_MAX: usize = 1_000;
+/// The same for the files that one reason left unchecked.
+const UNCHECKED_NAMES_MAX: usize = 300;
 
 /// One file the overlay changed: its text on the disk when the overlay first touched it, and its text in the overlay (none:
 /// the overlay deletes it; the text before of a new file is none).
@@ -32,6 +37,10 @@ pub enum Problem {
     Parse {
         path: String,
         line: u32,
+        /// The punctuation that the parser found missing.
+        missing: Option<String>,
+        /// The text before the change had it too.
+        old: bool,
     },
     Unresolved {
         path: String,
@@ -80,13 +89,15 @@ fn run_command(
 /// What a check found.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Verdict {
-    /// The files that the check saw. None: the overlay is empty, and there is no token.
+    /// The files of the token. None: the overlay is empty, and there is no token.
     pub files: Vec<String>,
     /// `spor::overlay::overlay_hash` of the texts that the check saw.
     pub token: String,
     pub problems: Vec<Problem>,
-    /// The changed files that have no grammar.
-    pub no_parser: Vec<String>,
+    /// The files that no parser read, each with why.
+    pub not_checked: Vec<(String, String)>,
+    /// Whether a parser or a command of the settings read at least one file.
+    pub ran: bool,
     /// The parts that ran with no setting (`format-command`, `file-rules-command`).
     pub not_set: Vec<&'static str>,
     /// The changed files of which the editor has unsaved text: `commit` writes nothing while there is one.
@@ -96,17 +107,32 @@ pub struct Verdict {
 impl Problem {
     fn key(&self) -> (&str, u32) {
         match self {
-            Problem::Parse { path, line }
+            Problem::Parse { path, line, .. }
             | Problem::Unresolved { path, line, .. }
             | Problem::Format { path, line }
             | Problem::Rule { path, line, .. } => (path, *line),
         }
     }
 
+    /// Whether the text before the change had it too.
+    fn old(&self) -> bool {
+        matches!(self, Problem::Parse { old: true, .. })
+    }
+
     fn line(&self) -> String {
         let (path, line) = self.key();
         match self {
-            Problem::Parse { .. } => format!("{path}:{line}: parse error"),
+            Problem::Parse { missing, old, .. } => {
+                let missing = missing
+                    .as_ref()
+                    .map_or_else(String::new, |token| format!(": missing `{token}`"));
+                let old = if *old {
+                    " (there before this change)"
+                } else {
+                    ""
+                };
+                format!("{path}:{line}: parse error{missing}{old}")
+            }
             Problem::Unresolved { name, .. } => format!("{path}:{line}: unresolved `{name}`"),
             Problem::Format { .. } => format!("{path}:{line}: not formatted"),
             Problem::Rule { rule, .. } => format!("{path}:{line}: rule {rule}"),
@@ -115,11 +141,20 @@ impl Problem {
 }
 
 impl Verdict {
-    /// The verdict as the agent reads it: at most [`VERDICT_MAX`] bytes; more problems end with their count.
+    /// The verdict as the agent reads it: at most [`VERDICT_MAX`] bytes; more problems end with their count. "no problems"
+    /// stands only when a parser or a command read every file and none found a fault.
     pub fn text(&self) -> String {
         let mut notes = String::new();
-        if !self.no_parser.is_empty() {
-            notes.push_str(&format!("no parser: {}\n", self.no_parser.join(", ")));
+        let mut reasons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (path, why) in &self.not_checked {
+            reasons.entry(why).or_default().push(path);
+        }
+        for (why, paths) in reasons {
+            let mut names = paths.join(", ");
+            if names.len() > UNCHECKED_NAMES_MAX {
+                names = format!("{} files", paths.len());
+            }
+            notes.push_str(&format!("not checked: {names} ({why})\n"));
         }
         for part in &self.not_set {
             notes.push_str(&format!("{part}: not set\n"));
@@ -138,9 +173,15 @@ impl Verdict {
         if names.len() > NAMES_MAX {
             names = format!("{} files (`tx status` names them)", self.files.len());
         }
-        let mut out = format!("token: {}\nchecked: {names}\n{notes}", self.token);
+        let mut out = format!("token: {}\nfiles: {names}\n{notes}", self.token);
         if self.problems.is_empty() {
-            out.push_str("no problems\n");
+            out.push_str(if !self.ran {
+                "no check ran\n"
+            } else if self.not_checked.is_empty() {
+                "no problems\n"
+            } else {
+                "no problems found, but not every file was checked\n"
+            });
         }
         // the notes and the last line (the count) keep their room
         let room = VERDICT_MAX.saturating_sub(notes.len() + 48);
@@ -185,6 +226,60 @@ fn changed_lines(before: Option<&str>, after: &str) -> BTreeSet<u32> {
     lines
 }
 
+/// Where each line of BEFORE that the change kept stands in AFTER, and the end of BEFORE at the end of AFTER.
+fn moved_lines(before: &str, after: &str) -> BTreeMap<u32, u32> {
+    let mut moved = BTreeMap::new();
+    for op in similar::TextDiff::from_lines(before, after).ops() {
+        let (tag, old, new) = op.as_tag_tuple();
+        if tag == similar::DiffTag::Equal {
+            moved.extend(old.zip(new).map(|(o, n)| (o as u32 + 1, n as u32 + 1)));
+        }
+    }
+    // the parser puts what is missing at the end of a text one line after its last line break
+    let end = |text: &str| text.matches('\n').count() as u32 + 1;
+    moved.insert(end(before), end(after));
+    moved
+}
+
+/// Every parse error of AFTER, wherever it stands, each marked when the text before had it too; none: LANG has no grammar
+/// in SET. No filter by the changed lines: the parser reports a brace too few or too many where it stops, not at the edit.
+fn parse_problems(set: &ParserSet, lang: Lang, c: &Changed, after: &str) -> Option<Vec<Problem>> {
+    let faults = parse_faults(set, lang, after)?;
+    let mut old = Vec::new();
+    if let Some(before) = c.before.as_deref() {
+        old = parse_faults(set, lang, before)?;
+        let moved = moved_lines(before, after);
+        for fault in &mut old {
+            // a line that the change took away has no place in AFTER: no fault of AFTER matches it
+            fault.line = moved.get(&fault.line).copied().unwrap_or(0);
+        }
+    }
+    let problem = |fault: ParseFault| {
+        // each old fault stands for one of AFTER: a second one at the same place is new
+        let was = old.iter().position(|o| *o == fault);
+        if let Some(i) = was {
+            old.swap_remove(i);
+        }
+        Problem::Parse {
+            path: c.path.clone(),
+            line: fault.line,
+            missing: fault.missing,
+            old: was.is_some(),
+        }
+    };
+    Some(faults.into_iter().map(problem).collect())
+}
+
+/// Why no parser read a file of LANG.
+fn no_parser_for(lang: Lang) -> String {
+    match lang {
+        Lang::Org | Lang::Markdown | Lang::Notebook | Lang::Text => {
+            "drgnx has no grammar for this file type".to_owned()
+        }
+        _ => format!("the {} grammar is not installed", lang.as_str()),
+    }
+}
+
 /// Checks CHANGED, with SET's grammars and the files of VIEW (the overlay's texts over the project's).
 pub fn check(
     b: &saman::Blocking,
@@ -194,24 +289,22 @@ pub fn check(
     commands: &Commands,
 ) -> villa::Result<Verdict> {
     let mut problems = Vec::new();
-    let mut no_parser = Vec::new();
+    let mut not_checked = Vec::new();
+    let mut ran = false;
     for c in changed {
         let Some(after) = &c.after else {
+            not_checked.push((c.path.clone(), "the change deletes it".to_owned()));
             continue;
         };
         let (lang, _) = hrafn::files::classify(&c.path, after.as_bytes());
-        let Some(errors) = hrafn::resolve::parse_error_lines(set, lang, after) else {
-            no_parser.push(c.path.clone());
+        let Some(parse) = parse_problems(set, lang, c, after) else {
+            not_checked.push((c.path.clone(), no_parser_for(lang)));
             continue;
         };
-        let near = changed_lines(c.before.as_deref(), after);
-        for line in errors.into_iter().filter(|l| near.contains(l)) {
-            problems.push(Problem::Parse {
-                path: c.path.clone(),
-                line,
-            });
-        }
+        ran = true;
+        problems.extend(parse);
         if lang == Lang::Rust {
+            let near = changed_lines(c.before.as_deref(), after);
             for (line, name) in hrafn::resolve::unresolved(b, set, view, &c.path, after)? {
                 if near.contains(&line) {
                     problems.push(Problem::Unresolved {
@@ -233,6 +326,7 @@ pub fn check(
             continue;
         };
         let near = changed_lines(c.before.as_deref(), after);
+        ran |= commands.format.is_some() || commands.rules.is_some();
         if let Some(cmd) = &commands.format {
             match run_command(b, dir, cmd, &c.path, Some(after)) {
                 Ok(formatted) => {
@@ -266,8 +360,10 @@ pub fn check(
             }
         }
     }
-    problems.sort_by(|a, b| a.key().cmp(&b.key()));
-    no_parser.sort();
+    // the old faults last: the cut at the verdict's size takes them first
+    problems.sort_by(|a, b| (a.old(), a.key()).cmp(&(b.old(), b.key())));
+    problems.dedup();
+    not_checked.sort();
     let not_set = [
         ("format-command", &commands.format),
         ("file-rules-command", &commands.rules),
@@ -280,7 +376,8 @@ pub fn check(
         files: changed.iter().map(|c| c.path.clone()).collect(),
         token: spor::overlay::overlay_hash(&texts_of(changed)),
         problems,
-        no_parser,
+        not_checked,
+        ran,
         not_set,
         unsaved: Vec::new(),
     })
