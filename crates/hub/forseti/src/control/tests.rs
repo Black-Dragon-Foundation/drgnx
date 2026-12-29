@@ -922,7 +922,7 @@ fn a_mode_change_writes_weights_and_tokens_only() {
 }
 
 #[test]
-fn the_re_read_arms_only_while_not_fill_and_a_job_waits() {
+fn the_re_read_arms_while_a_job_waits_or_is_paused() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.waiting = true;
     f.next = Some(Next {
@@ -963,16 +963,12 @@ fn the_re_read_arms_only_while_not_fill_and_a_job_waits() {
     assert!(a.contains(&Action::DisarmReRead), "{a:?}");
     assert!(!a.iter().any(|x| matches!(x, Action::ArmReRead { .. })));
     assert_eq!(m.reread_at_ms, None);
-    // Fill: no re-read
+    // `fill` with a job that waits and that no pull got: it looks again too, as no event says that memory came back
     let mut g = facts(MachineRole::Shared, Mode::Away);
     g.waiting = true;
     let (m, a) = run(&ctl_in(&g, State::Fill), &g, Event::Window);
     assert_eq!(m.state, State::Fill);
-    assert!(
-        !a.iter()
-            .any(|x| matches!(x, Action::ArmReRead { .. } | Action::DisarmReRead)),
-        "{a:?}"
-    );
+    assert!(a.contains(&Action::ArmReRead { at_ms: 102_000 }), "{a:?}");
 }
 
 #[test]
