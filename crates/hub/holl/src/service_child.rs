@@ -312,9 +312,6 @@ pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Res
     // the kernel ends a service before the hub, and leaves what the service starts as the hub's own children are
     saman::entry(|b| draugr::oom::raise(b, OOM_SCORE))
         .map_err(|e| villa::Error::io(e.to_string()))?;
-    // after the line above, which writes a file of `/proc` that a hardened process may not write, and before the hello:
-    // the hub sends secrets only to a service that said it. One that cannot be hardened gets none: it does not start
-    crate::server::harden()?;
     // before any task starts, as the hub's (`serve --test-clock`)
     #[cfg(feature = "test-hooks")]
     if stig::var(test_clock::VAR).as_deref() == Some(name) {
@@ -327,6 +324,10 @@ pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Res
             .on_thread_park(crate::clock::worker_parks)
             .on_thread_unpark(crate::clock::worker_unparks);
     })?;
+    // after the oom score, which writes a file of `/proc` that a hardened process may not write; after the runtime's workers
+    // started, so that the stall judge has the kernel's files about them; and before the hello: the hub sends secrets only to
+    // a service that said it. One that cannot be hardened gets none: it does not start
+    crate::server::harden()?;
     let (dir, socket) = (dir.to_path_buf(), socket.to_path_buf());
     runtime.block_on(async move {
         let at = dir.clone();

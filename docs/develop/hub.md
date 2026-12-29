@@ -773,7 +773,8 @@ on Linux, so the pid cannot be another process by then). The hub handles the sig
 dump is one text file, `stacks-<time>.txt` in the hub's log folder, written atomically through `eitri`; the command
 waits 15 s for a new file and prints its path. Each part runs on a thread of its own with a shared 2 s limit: a part
 that does not answer is named ("no answer within N ms"), and the other parts are written. Parts:
-- every thread of the process (`/proc/self/task`: name, state, kernel wait channel);
+- every thread of the process (`/proc/self/task`: name, state, kernel wait channel, and the system call it is in: its
+  number and, for a file call, its name, never its arguments or an address);
 - the accept loops: the time of the last accept and the connections being served (both the main socket's loop and the
   agent sockets' loops count each connection through `stacks::counted`, from its accept until its serving ends);
 - the queue's owner thread (`Queue::owner_report`, atomics, so it answers while the thread works): its phase (idle,
@@ -782,14 +783,8 @@ that does not answer is named ("no answer within N ms"), and the other parts are
   test's virtual clock replaces): the thread reads the clock its maker read, so a test moves them by advancing it;
 - the last 64 frames the queue handled (the runner and the frame; a key's value is never in the ring);
 - the runtime workers: each thread that is inside a task's poll now, with the task's name and the time in that poll
-  (`saman::stall::holders`), the longest first. A worker stuck in a poll shows here; the task dump cannot show it,
-  because a dump waits for every worker;
-- the tokio tasks (`Handle::dump`), each with its trace. tokio records a frame only where a task's poll reaches one of
-  its own waits (its timers, sockets, channels and locks). A task with no frame is written as `task N: no frames (…)`,
-  never as an empty entry: it waits on a future tokio cannot see, or its poll recorded none.
-
-- the hub's own work ("own work"): the hold of the runtime that the hub itself makes now (cause and age), and how many
-  holds each cause made since the start (see below). `hub op=status` shows the same as `own_work`.
+  (`saman::stall::holders`), the longest first. A worker stuck in a poll shows here;
+- the runtime's tasks: each named task and where it waits (`saman::Handle::task_dump`, see below).
 
 **The jobs service in the dump.** The runners queue is in the jobs service's process, so the hub's dump has a part for it
 (`crates/hub/holl/src/runners_port/stacks.rs`). The part asks the service's control socket, `hub-HASH.runners.ctl.sock`,
@@ -799,21 +794,26 @@ link. When the user asked for the dump, the service makes one of itself too, and
 hub asks for none. Each of the two questions has a bound of 800 ms, which is inside the 2 s of a part. A service that is
 down or hangs is one line, and the other parts are written.
 
-**The task dump is the hub's own work, and it never makes a stall.** tokio's `Handle::dump` pauses the workers and
-re-polls every task, so it makes the canaries late. Three rules keep the diagnosis of a stall from being a stall:
-- The task part is not started while a thread is inside a poll for more than 100 ms (tokio's dump cannot finish then).
-  The part says `not run:` and names the thread, the task and the time; the workers part names them too. A stall asks for
-  a task dump at most once in `DRGNX_RATATOSKR_DUMP_EVERY_S` seconds (default 30); the signal and `debug stacks` always
-  may. The gate reads `saman::stall::holders`, which knows only named tasks (the hub starts its tasks through the clock's
-  named spawns; the few raw spawns are listed in the standards). A worker held in an unnamed poll is not seen by the
-  gate: tokio's 250 ms barrier, the part's 2 s limit and the bound below still end the damage.
-- While the task part runs it holds the runtime's own-work guard (`saman::stall::own`, cause `task dump`) for at most
-  `DRGNX_RATATOSKR_OWN_BOUND_MS` ms (default 3000). The canaries read `slow` (age reported, never judged), so the control
-  watch makes no dump, no held ping and no hang count, and the stall thread writes `own work: task dump for N ms` instead
-  of `stalled:`. The line is never hidden.
-- The hold ends by itself at its bound. A hold past the bound reads as a stall again: the excuse never extends itself.
-- After the hold ends, a canary that has not ticked since is still late from it: the excuse lasts until each canary's
-  next tick (`Beat::in_own_work_tail`, from `saman::stall::own_ends`), and never past the hold's bound from its start.
+**Each task says itself where it waits, so the dump makes no stall.** tokio's own dump (`Handle::dump`) stops all the
+workers at a barrier and walks the frames under the one lock of the `backtrace` crate. A reader of frame names holds the
+same lock for seconds, so the diagnosis of a stall was a stall. `saman::stall::dump` stops no worker:
+- Each named task (`saman::stall::Named`: the clock's spawns and `eykt::stall::spawn`) is in a list with its waker. The
+  dump leaves a question for each and wakes it once. At that poll the task runs its future under tokio's `trace_with`,
+  which gives raw return addresses at each of tokio's waits, and then runs it again for real. So a dump costs each task
+  one poll. (A task whose future gives its parts wakers of their own, such as a `FuturesUnordered`, can get one more.) An
+  idle hub does nothing for the dump: no timer, no wake.
+- The worker takes no lock that another thread holds for long: the walk is `backtrace::trace_unsynchronized`, which takes
+  none on glibc 2.35 and later (`dump::walks_without_a_lock`; on an older one the dump is not made and says so). The
+  names are read on the dump's own threads, for at most 750 ms. A frame with no name by then, or in a build with no
+  symbols (the installed one is stripped), is written as `FILE+0xOFFSET`: the same build with its symbols names it.
+- A task that is not polled within 750 ms is listed as `gave no answer`, with its name: its worker is held, or every worker
+  is. So the dump is made during a stall too, and it names the tasks that hold the workers.
+- A task with no name is not in the list. The first line counts them (`tasks without a name: N`).
+- tokio gives a frame only where a poll reaches one of its own waits (its timers, sockets, channels and locks). A task that
+  waits on any other future says `no frames (…)`.
+
+The dump needs no excuse in the stall check, and there is none: a canary that is late during a dump is judged like any
+other.
 
 **A late runtime is judged from evidence, and it is never silent.** On a loaded machine or disk the hub's threads can
 wait for a few hundred ms (or, in a stalled host, 30 s) with nothing wrong in the hub's code. `saman::stall::judge` reads
@@ -832,7 +832,9 @@ the polls held past the threshold and the evidence of the late time, and says on
   logs the evidence.
 - `Quiet`.
 Evidence that cannot be read (an OS with no source) reads `Late` as not proven: a warning, never a fail. Linux reads the
-kernel's files; macOS reads `getrusage` and `host_statistics` through `eykt::stall::macos` (no wait to run, no throttle,
+kernel's files. Two of them (a thread's `syscall` and the process's `pagemap`) cannot be opened by a process that is not
+dumpable, so `server::harden` opens them just before it makes the hub or a service so (`saman::stall::keep_kernel_files`:
+read only, close-on-exec). A thread that starts later has none, and its call reads `not known`. macOS reads `getrusage` and `host_statistics` through `eykt::stall::macos` (no wait to run, no throttle,
 no disk pressure there). `saman::stall::judge::Episode` counts the looks: a stall is two failing looks in a row. The
 canaries' beats read `slow` for what is not `Held` (`judge::reads_slow`) until the lateness has lasted the unit's
 `WatchdogSec` (60 s): then the beat reads as it stands, and the ping stops. So a load of the machine holds no ping, and a
@@ -845,13 +847,12 @@ watchdog does not see, removes its sockets after the table's look).
 No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
 keys never reach a part (tested: `vaka::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
 
-**The tokio task dump needs an unstable cfg.** tokio's `Handle::dump` is behind `--cfg tokio_unstable` (and its
+**The task list needs an unstable cfg.** tokio's `runtime::dump::trace_with` is behind `--cfg tokio_unstable` (and its
 `taskdump` feature, which `saman` turns on for Linux). `.cargo/config.toml` sets `--cfg tokio_unstable` for every Linux
 target, so each Linux build carries it; macOS builds are unchanged and the dump says `task dump: not built in`. `saman`
-is the only crate that calls the dump API (`Handle::task_dump`); no other unstable tokio API is used, and none may be
-added without a note here. A `RUSTFLAGS` in the environment replaces the config's flags, and the build then has no task
-dump (the other parts still work). The tokio version in use (1.54) names only `tokio_unstable` for the dump; an older
-`tokio_taskdump` cfg is gone.
+is the only crate that calls it (`saman::stall::dump`); no other unstable tokio API is used, and none may be added
+without a note here. A `RUSTFLAGS` in the environment replaces the config's flags, and the build then has no task list
+(the other parts still work).
 
 ### Ratatoskr's children (`draugr`)
 
