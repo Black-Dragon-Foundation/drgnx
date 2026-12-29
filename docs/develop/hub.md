@@ -320,6 +320,22 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 `jobs/a-jobs-service-that-stays-down-is-said-and-the-hub-goes-on` (conformance);
 `control::status_and_the_dump_say_how_the_queue_of_the_jobs_service_is` in `ratatoskr/tests`.
 
+## Language servers
+
+`tulkr` holds the hub's client of a language server and the service over it (`tulkr::service`). The service names no
+server: a pack's `[[servers]]` table holds what it must know (docs/develop/packs.md), and `tulkr::host::Host` is its
+one port to the hub (`holl::front::hosts`).
+
+- **One owner for each server.** The key is the worktree and the server id. `tulkr::server::table` gives each key one
+  actor, and only that actor changes its state.
+- **The states are a pure step** (`tulkr::server::state`, a loop of `docs/develop/standards/control-loops.md`): each
+  refusal and each stop has a typed reason, and leaves by the event that changes the fact. Settings and the deny list
+  announce their changes; nothing polls them.
+- **One turn at a time** for each server: it first gets the view of the caller (the documents with unsaved text), then
+  the question. A person's question ends an agent's turn; the document sync is never cut.
+- **The process** runs in the full sandbox with no network and, on Linux, in its own scope with a hard memory limit.
+  Its peak, read from the scope, is what the next start of that server is taken to need.
+
 ## Processes
 
 **Freed memory.** The hub and its services live long and have many threads, and glibc keeps freed memory in an arena

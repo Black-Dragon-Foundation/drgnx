@@ -112,6 +112,10 @@ pub struct Server {
     #[serde(default)]
     pub languages: Vec<String>,
     pub command: Vec<String>,
+    /// Folders of the user's home (`~/...`) that the server reads besides the project: its toolchain and its package
+    /// sources.
+    #[serde(default)]
+    pub read: Vec<String>,
     #[serde(default)]
     pub find: Option<Find>,
     #[serde(default)]

@@ -251,6 +251,7 @@ pub fn report(
         "packs": packs_section(b, env),
         "commands": commands_section(b, env),
         "debug_adapters": debug_adapters_section(b, env),
+        "servers": servers_section(meminfo(b)),
         // the agent kit in your user files and in the folder doctor runs in (`ratatoskr agents setup`)
         "agents": crate::agents_kit::setup::report(
             b,
@@ -1099,6 +1100,55 @@ fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
     Value::Array(rows)
 }
 
+/// `/proc/meminfo`'s total and available memory, in MiB; none where it cannot be read.
+fn meminfo(b: &saman::Blocking) -> Option<(u64, u64)> {
+    let text = eitri::read_string(b, Path::new("/proc/meminfo"), eitri::SMALL_FILE).ok()?;
+    let mem = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+            .map(|kib| kib / 1024)
+    };
+    Some((mem("MemTotal:")?, mem("MemAvailable:")?))
+}
+
+/// Each language server that a pack names, with the memory that the pack says it needs and whether that is free now
+/// (`[{server, pack, need, fits}]`).
+fn servers_section(memory: Option<(u64, u64)>) -> Value {
+    let Some((total, free)) = memory else {
+        return Value::Array(Vec::new());
+    };
+    Value::Array(
+        skald::builtin::manifests()
+            .iter()
+            .flat_map(|m| m.servers.iter().map(move |s| (&m.pack, s)))
+            .map(|(pack, s)| {
+                let need = tulkr::server::memory::need(None, None, s.memory, total);
+                json!({"server": s.id, "pack": pack, "need": need, "fits": need <= free})
+            })
+            .collect(),
+    )
+}
+
+/// One line per language server that does not fit.
+fn server_lines(servers: &Value) -> String {
+    let mut out = String::new();
+    for s in servers.as_array().into_iter().flatten() {
+        if s["fits"] == json!(false) {
+            out.push_str(&format!(
+                "\nlanguage server {} of the pack {}: it needs {} MiB, which are not free",
+                s["server"].as_str().unwrap_or("?"),
+                s["pack"].as_str().unwrap_or("?"),
+                s["need"]
+            ));
+        }
+    }
+    out
+}
+
 /// The adapters that live inside a language server, each with the downloads it needs: what the table pins and what is
 /// installed (`[{adapter, parts: [{part, pinned, installed}]}]`; `installed: null` is a part that is not there).
 fn debug_adapters_section(b: &saman::Blocking, env: &Env) -> Value {
@@ -1235,6 +1285,7 @@ fn text(v: &Value, sandbox: &Check) -> String {
     }
     out.push_str(&pack_lines(&v["packs"]));
     out.push_str(&debug_adapter_lines(&v["debug_adapters"]));
+    out.push_str(&server_lines(&v["servers"]));
     for l in v["agents"].as_array().into_iter().flatten() {
         out.push_str(&format!("\n{}", t(l)));
     }
@@ -2024,6 +2075,17 @@ mod tests {
         for r in &all {
             assert_eq!(r["refused"], true, "{r}");
         }
+    }
+
+    #[test]
+    fn the_doctor_names_a_server_that_does_not_fit() {
+        let fits = servers_section(Some((64 * 1024, 32 * 1024)));
+        assert_eq!(server_lines(&fits), "");
+        let tight = servers_section(Some((64 * 1024, 100)));
+        assert!(
+            server_lines(&tight).contains("rust-analyzer of the pack rust"),
+            "{tight}"
+        );
     }
 
     #[test]

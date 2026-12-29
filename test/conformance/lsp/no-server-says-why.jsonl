@@ -1,0 +1,11 @@
+{"scenario": "lsp/no-server-says-why", "requires": ["v1"], "doc": "Language servers are off on a machine until the user allows them: a question says so, nothing starts, and servers/list names the server that a pack has for the file."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/plain/main.rs", "text": "fn main() {}\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "lsp/definition", "params": {"root": "$ROOT/plain", "path": "$ROOT/plain/main.rs", "line": 0, "column": 3}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "unavailable", "message": "language servers are off on this machine: `drgnx servers allow`"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "servers/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"here": false, "running": {"$contains": [{"server": "rust-analyzer", "state": "$string"}]}, "servers": {"$contains": [{"server": "rust-analyzer", "pack": "rust", "on": true}]}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "lsp/definition", "params": {"root": "$ROOT/plain", "path": "$ROOT/plain/notes.unknown", "line": 0, "column": 0}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "unavailable", "message": "no pack names a language server for this file"}}, "within_ms": 10000}

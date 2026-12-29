@@ -29,6 +29,7 @@ pub mod profiles;
 pub mod providers;
 pub mod reads;
 pub mod retention;
+pub mod servers;
 mod store;
 pub mod styles;
 pub mod trust;
@@ -662,6 +663,36 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         S,
         "Days a sent message stays in the store; older ones are appended to a monthly archive file first.",
     ),
+    setting(
+        "servers.here",
+        S,
+        "Whether language servers may run on this machine.",
+    ),
+    setting(
+        "servers.idle-stop",
+        S,
+        "Minutes without a use after which a language server ends.",
+    ),
+    setting(
+        "servers.restarts",
+        S,
+        "How often in 10 minutes a language server that ended by itself starts again.",
+    ),
+    setting(
+        "servers.wait",
+        S,
+        "Seconds one question waits for a language server that starts.",
+    ),
+    setting(
+        "servers.each",
+        S,
+        "By server id: whether it is on, its program and the memory it needs.",
+    ),
+    setting(
+        "servers.project-code",
+        S,
+        "The project folders whose language servers may run the project's code.",
+    ),
 ];
 
 /// `search.rules`: the table `{include = [GLOB…], ignore = [GLOB…], no-embed = [GLOB…]}` as a layer; any other key is
@@ -894,6 +925,8 @@ pub struct RuntimeValues {
     pub ai_writing_style: String,
     /// The retention keys (`retention.*` and `jobs.ended-days`): how long the tables that grow keep their rows.
     pub retention: retention::Retention,
+    /// The `servers.*` keys: the language servers of the hub.
+    pub servers: servers::Servers,
 }
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with

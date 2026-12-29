@@ -82,6 +82,10 @@ pub enum Delta {
     /// Only the hub's store `services` publishes it: a reader of an older build drops a change of a kind it does not know,
     /// and its cursor can pass it with no resync.
     Services { names: BTreeSet<String> },
+    /// The hub's language servers: the entries (folder and server) whose state changed. `servers/list` reads them.
+    Servers { ids: BTreeSet<String> },
+    /// What a language server said by itself about a file: the entries (folder, server and file) that changed.
+    Diagnostics { ids: BTreeSet<String> },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
     /// The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.
@@ -155,7 +159,9 @@ impl Delta {
             | Delta::Sessions { ids }
             | Delta::Docs { ids }
             | Delta::Stalls { ids }
-            | Delta::Projects { ids } => Some(ids),
+            | Delta::Projects { ids }
+            | Delta::Servers { ids }
+            | Delta::Diagnostics { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
@@ -202,6 +208,8 @@ impl Delta {
             | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
             | (Delta::Stalls { ids: a }, Delta::Stalls { ids: b })
             | (Delta::Projects { ids: a }, Delta::Projects { ids: b })
+            | (Delta::Servers { ids: a }, Delta::Servers { ids: b })
+            | (Delta::Diagnostics { ids: a }, Delta::Diagnostics { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
             | (Delta::Presence { keys: a }, Delta::Presence { keys: b })
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })

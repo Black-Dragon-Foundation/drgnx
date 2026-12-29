@@ -169,7 +169,7 @@ model {
           description 'Breakpoints, recorded runs and notebooks.'
           c_skyggna = crate 'skyggna' { description 'The hub’s debugger' }
           c_vor = crate 'vor' { description 'A Debug Adapter Protocol client on tokio' }
-          c_tulkr = crate 'tulkr' { description 'The hub’s client of language servers' }
+          c_tulkr = crate 'tulkr' { description 'The hub’s language servers: the client, and the service that runs them' }
           c_bok = crate 'bok' { description 'The hub’s Jupyter notebooks' }
           c_spegill = crate 'spegill' { description 'The hub’s mirror' }
         }

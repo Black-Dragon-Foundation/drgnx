@@ -120,6 +120,8 @@ pub struct Front {
     /// The folders each connection watches for the Explorer ([`crate::explorer`]).
     pub explorer: crate::explorer::Dirs,
     pub(crate) packs: Arc<crate::packs::Packs>,
+    /// The language servers ([`crate::language_servers`]).
+    pub(crate) language_servers: crate::language_servers::Held,
     /// Test hooks (`--test-ignore-shutdown`): `shutdown` is answered and ignored, so `stop` reaches its signal.
     pub ignore_shutdown: AtomicBool,
     /// The store's other folders (home, config, `<state>/hub`), once the server opened it.
@@ -304,6 +306,7 @@ impl Front {
             notebooks: crate::notebook::rpc::Hub::default(),
             explorer: crate::explorer::Dirs::publishing(bus.bus(), urdr::new_instance()),
             packs: crate::packs::Packs::publishing(bus.bus(), urdr::new_instance()),
+            language_servers: Default::default(),
             ignore_shutdown: AtomicBool::new(false),
             dirs: OnceLock::new(),
             stores: OnceLock::new(),
@@ -531,6 +534,7 @@ impl Front {
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
         self.explorer.gone(conn);
+        self.language_servers.gone(conn);
     }
 
     /// EVENT with DATA to every subscribed connection: queued for each before any is written (a queue never waits),
@@ -1592,6 +1596,24 @@ impl Front {
             | Params::WorkFileAt(_)
             | Params::AgentsResume(_)) => arm!(
                 crate::agent_core::serve(self, &caller, p)
+                    .await
+                    .unwrap_or_else(|_| unserved(method))
+            ),
+            // the language servers (`lsp/*`, `servers/*`)
+            p @ (Params::LspDefinition(_)
+            | Params::LspReferences(_)
+            | Params::LspHover(_)
+            | Params::LspCompletion(_)
+            | Params::LspResolve(_)
+            | Params::LspSignature(_)
+            | Params::LspDiagnostics(_)
+            | Params::LspFormat(_)
+            | Params::LspActions(_)
+            | Params::LspHold(_)
+            | Params::ServersList(_)
+            | Params::ServersStart(_)
+            | Params::ServersStop(_)) => arm!(
+                crate::language_servers::serve(self, s.conn, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

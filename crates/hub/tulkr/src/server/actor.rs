@@ -3,7 +3,7 @@
 //! module starts no program of its own.
 
 use super::state::{Action, Event, Facts, Phase, Reason, Refusal, Server, Settings, State};
-use super::table::Key;
+use super::table::ServerAt;
 use crate::client::{Client, Owner};
 use crate::clock;
 use crate::ready::Readiness;
@@ -24,11 +24,15 @@ pub type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// What the caller of the service gives it: the facts that refuse a server, the settings and the process.
 pub trait World: Send + Sync + 'static {
     /// What refuses the server of KEY now.
-    fn refusal<'a>(&'a self, key: &'a Key) -> Boxed<'a, Option<Refusal>>;
+    fn refusal<'a>(&'a self, key: &'a ServerAt) -> Boxed<'a, Option<Refusal>>;
     /// The `servers.*` settings now.
     fn settings(&self) -> Settings;
     /// Starts the program of KEY, in its sandbox and under its limit.
-    fn start<'a>(&'a self, key: &'a Key) -> Boxed<'a, Result<Running, String>>;
+    fn start<'a>(&'a self, key: &'a ServerAt) -> Boxed<'a, Result<Running, Refusal>>;
+    /// The server's answer to `initialize`.
+    fn initialized(&self, _key: &ServerAt, _result: &Value) {}
+    /// What the server said by itself.
+    fn notice(&self, _key: &ServerAt, _notice: crate::notices::Notice) {}
 }
 
 /// A server's process.
@@ -62,6 +66,8 @@ pub enum ProcessEvent {
 pub(super) enum Message {
     Event(Event),
     Question(oneshot::Sender<Phase>),
+    /// The connection with the server, while there is one.
+    Client(oneshot::Sender<Option<Arc<Client>>>),
     /// An event of run NUMBER of the process: one of an older run says nothing.
     Run(u64, Event),
     /// The process of run NUMBER is there.
@@ -71,7 +77,7 @@ pub(super) enum Message {
 }
 
 pub(super) struct Actor<W: World> {
-    key: Key,
+    key: ServerAt,
     world: Arc<W>,
     state: State,
     run: u64,
@@ -85,7 +91,7 @@ pub(super) struct Actor<W: World> {
 impl<W: World> Actor<W> {
     /// Starts the owner of KEY: the queue of its messages and its phase, now and at each change.
     pub(super) fn spawn(
-        key: Key,
+        key: ServerAt,
         world: Arc<W>,
     ) -> (mpsc::UnboundedSender<Message>, watch::Receiver<Phase>) {
         let (tx, mut inbox) = mpsc::unbounded_channel();
@@ -119,6 +125,12 @@ impl<W: World> Actor<W> {
                 // a caller that went away wants no answer
                 if answer.send(self.state.phase().clone()).is_err() {
                     tracing::debug!("{}: a question has no asker left", self.key.server);
+                }
+            }
+            Message::Client(answer) => {
+                // a caller that went away wants no answer
+                if answer.send(self.client.clone()).is_err() {
+                    tracing::debug!("{}: a connection has no asker left", self.key.server);
                 }
             }
             Message::Run(run, event) if run == self.run => {
@@ -220,10 +232,7 @@ fn post(to: &mpsc::WeakUnboundedSender<Message>, message: Message) -> bool {
 /// Asks the server to end, as the protocol does. A server that does not answer is killed at the stop's deadline.
 fn shut_down(client: Arc<Client>) {
     clock::spawn("servers:shutdown", async move {
-        if let Err(e) = client
-            .request("shutdown", Value::Null, HANDSHAKE, "shutdown")
-            .await
-        {
+        if let Err(e) = client.request("shutdown", Value::Null, HANDSHAKE).await {
             tracing::debug!("a language server does not shut down: {e}");
         }
         if let Err(e) = client.notify("exit", Value::Null, HANDSHAKE).await {
@@ -235,7 +244,7 @@ fn shut_down(client: Arc<Client>) {
 /// One run of a server: its start, its handshake, and then what it and its process say, to the end of the process.
 async fn follow<W: World>(
     world: Arc<W>,
-    key: Key,
+    key: ServerAt,
     run: u64,
     to: mpsc::WeakUnboundedSender<Message>,
 ) {
@@ -260,9 +269,8 @@ async fn follow<W: World>(
     }
     let (client, mut notices) = Client::with(reader, writer, owner);
     let handshake = async {
-        client
-            .request("initialize", initialize, HANDSHAKE, "initialize")
-            .await?;
+        let result = client.request("initialize", initialize, HANDSHAKE).await?;
+        world.initialized(&key, &result);
         client.notify("initialized", json!({}), HANDSHAKE).await
     };
     if let Err(e) = handshake.await {
@@ -286,7 +294,12 @@ async fn follow<W: World>(
         }
         tokio::select! {
             changed = status.changed(), if listening => listening = changed.is_ok(),
-            heard = notices.next(), if hearing => hearing = heard.is_some(),
+            heard = notices.next(), if hearing => match heard {
+                Some(crate::notices::Heard::Notice(notice)) => world.notice(&key, notice),
+                // the next question asks the server again
+                Some(crate::notices::Heard::DiagnosticsLost) => {}
+                None => hearing = false,
+            },
             event = events.recv() => match event {
                 Some(ProcessEvent::HighMark { peak, limit }) => {
                     post(&to, Message::Run(run, Event::HighMark { peak, limit }));

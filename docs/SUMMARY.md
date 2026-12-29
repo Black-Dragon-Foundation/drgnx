@@ -16,6 +16,7 @@
 - [Settings](guide/settings.md)
 - [Zoom](guide/zoom.md)
 - [Folding and colour](guide/folding.md)
+- [Language servers](guide/servers.md)
 - [Customising the window](guide/customising.md)
 - [Search: the engine, the download and your limits](guide/search.md)
 - [Your agent's tools](guide/agents.md)

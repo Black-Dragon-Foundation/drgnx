@@ -2,7 +2,7 @@
 
 use super::actor::{Boxed, Control, ProcessEvent, Running, World};
 use super::state::{Event, Off, Phase, Refusal, Settings};
-use super::table::{Key, Place, Table};
+use super::table::{Place, ServerAt, Table};
 use crate::client::{Limits, MAX_FRAME, Owner, read_frame};
 use crate::ready::Rule;
 use serde_json::{Value, json};
@@ -71,7 +71,7 @@ async fn serve(
 }
 
 impl World for Fake {
-    fn refusal<'a>(&'a self, _key: &'a Key) -> Boxed<'a, Option<Refusal>> {
+    fn refusal<'a>(&'a self, _key: &'a ServerAt) -> Boxed<'a, Option<Refusal>> {
         Box::pin(async move { saman::lock(&self.refusal).clone() })
     }
 
@@ -84,10 +84,12 @@ impl World for Fake {
         }
     }
 
-    fn start<'a>(&'a self, _key: &'a Key) -> Boxed<'a, Result<Running, String>> {
+    fn start<'a>(&'a self, _key: &'a ServerAt) -> Boxed<'a, Result<Running, Refusal>> {
         Box::pin(async move {
             if *saman::lock(&self.no_program) {
-                return Err("no such program".to_string());
+                return Err(Refusal::Failed {
+                    why: "no such program".into(),
+                });
             }
             self.starts.fetch_add(1, Ordering::SeqCst);
             let (writer, input) = duplex(64 * 1024);
@@ -113,8 +115,8 @@ impl World for Fake {
     }
 }
 
-fn key(root: &str) -> Key {
-    Key {
+fn key(root: &str) -> ServerAt {
+    ServerAt {
         root: root.into(),
         server: "a-server".into(),
         place: Place::Here,
@@ -142,7 +144,10 @@ fn ten_questions_at_once_start_one_server() {
         for answer in asked {
             assert!(answer.await.unwrap().is_some());
         }
-        assert!(matches!(owner.ready(LONG).await, Some(Phase::Ready { .. })));
+        assert!(matches!(
+            owner.ready(LONG).await,
+            Some(Ok(Phase::Ready { .. }))
+        ));
         assert_eq!(world.starts.load(Ordering::SeqCst), 1);
     });
 }
@@ -167,7 +172,7 @@ fn no_server_starts_where_the_facts_refuse_it_and_it_starts_when_they_change() {
         let owner = table.owner(&key("/w"));
         assert_eq!(
             owner.ready(LONG).await,
-            Some(Phase::Refused(Refusal::NotAllowedHere))
+            Some(Ok(Phase::Refused(Refusal::NotAllowedHere)))
         );
         assert_eq!(world.starts.load(Ordering::SeqCst), 0);
         *saman::lock(&world.refusal) = None;
@@ -188,9 +193,9 @@ fn a_start_that_fails_is_refused_with_why() {
         let phase = table.owner(&key("/w")).ready(LONG).await;
         assert_eq!(
             phase,
-            Some(Phase::Refused(Refusal::Failed {
+            Some(Ok(Phase::Refused(Refusal::Failed {
                 why: "no such program".into()
-            }))
+            })))
         );
     });
 }

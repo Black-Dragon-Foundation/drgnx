@@ -38,6 +38,10 @@ committed. A write with no `req` that changed no row is no version: the writer r
 start task that wrote nothing used to put an empty change on the bus, which a new subscriber read as a move.) A keyed
 write keeps its `tx` row, because a repeat replays the answer stored there, so it is a version with no ids.
 
+The stores of the language servers, `servers` (an entry for each server that was asked for, delta kind `servers`) and
+`diagnostics` (what servers say by themselves about files of the disk, delta kind `diagnostics`), are the hub's memory
+too: their owner is `tulkr::service`.
+
 The stores whose truth is the hub's memory (`machines`, `runners`, `packs`) are `straumr::Volatile` owners: the instance is made when the
 hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
 `runners/list` are the reads (`packs/list` for `packs`, delta kind `packs`, the names of the packs that changed); the events `machines-changed` and `runners-changed` are gone. Also on the bus:

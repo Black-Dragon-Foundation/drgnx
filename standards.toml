@@ -1095,6 +1095,10 @@ file = "crates/hub/leidangr/src/runners/fitness.rs"
 writers = ["step"]
 
 [[state_type]]
+type = "State"
+file = "crates/hub/tulkr/src/server/state.rs"
+
+[[state_type]]
 type = "Stalls"
 file = "crates/hub/holl/src/stalls.rs"
 writers = ["transition"]
@@ -1150,6 +1154,16 @@ settings = "disk"
 tests = ["crates/hub/forseti/src/disk/pace_tests.rs"]
 # the podman call limits of the guard's file become `jobs.*` settings in the runner settings batch
 loop_later = ["loop-fixed-const"]
+
+[[control_loop]]
+name = "language-server"
+step = "crates/hub/tulkr/src/server/state.rs::step"
+state = "tulkr::server::state::State"
+owner = "crates/hub/tulkr/src/server/actor.rs"
+executor = "crates/hub/tulkr/src/server/actor.rs::acted"
+settings = "servers"
+view = "servers status"
+tests = ["crates/hub/tulkr/src/server/state_tests.rs"]
 
 # Signals and their one reader (rule `one-signal-reader`): only `readers` name the source; `views` show it and feed no
 # loop; `later` lists the files that still name it (counted, not enforced; each one's lane moves it to the reader).

@@ -46,6 +46,7 @@ One `[[servers]]` table for each server. The core names no server: what it must 
 | `id` | the server's name; `servers.<id>.*` are the user's settings for it |
 | `languages` | the packs whose files the server answers for |
 | `command`, `find`, `install` | the program, as for an adapter |
+| `read` | the folders of the home folder that the server reads (`~/...`), as a build cache or a registry; the sandbox shows them read-only |
 | `ready` | `{ rule = "initialized" }`, `{ rule = "progress" }`, or `{ rule = "notification", method, field, values, failed_field, failed_values }` |
 | `initialize` | `capabilities` (over the service's own) and `options_from`, the key of `settings` sent as `initializationOptions` |
 | `settings` | the server's settings while no code of the project runs; `{folder}` in a string is the server's own folder |
@@ -56,6 +57,8 @@ One `[[servers]]` table for each server. The core names no server: what it must 
 | `reload` | `{ method, files }`: the request that makes the server read the project again |
 
 There is no key for the network: a server never has one.
+
+This version installs no server. `command` and `find` do not start one: the user names the program in `servers.each`.
 
 ## Names
 

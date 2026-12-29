@@ -37,6 +37,7 @@ pub mod route;
 pub mod run;
 pub mod runner_cli;
 pub mod search_cli;
+pub mod servers_cli;
 pub mod services_cli;
 pub mod settings_cli;
 pub mod setups_cli;

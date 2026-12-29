@@ -47,6 +47,7 @@ id = "rust-analyzer"
 languages = ["rust"]
 command = ["rust-analyzer"]
 find = { path = "rust-analyzer" }
+read = ["~/.rustup", "~/.cargo/registry", "~/.cargo/git"]
 ready = { rule = "notification", method = "experimental/serverStatus", field = "quiescent", values = [true], failed_field = "health", failed_values = ["error"] }
 initialize = { capabilities = { experimental = { serverStatusNotification = true } }, options_from = "rust-analyzer" }
 reload = { method = "rust-analyzer/reloadWorkspace", files = ["Cargo.toml", "Cargo.lock"] }
