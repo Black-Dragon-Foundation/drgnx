@@ -78,7 +78,7 @@ fn store(dir: &Path) -> PathBuf {
 }
 
 /// An editor whose pieces are on the disk ([`store`]), with the file NAME of TEXT; the cursor is at its start.
-fn stored(
+pub(crate) fn stored(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
@@ -110,9 +110,10 @@ fn stored(
 }
 
 /// The file NAME of the project of [`stored`].
-fn project_file(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn project_file(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
     eitri::fs::canonicalize(b, dir.join("proj").join(name)).unwrap()
 }
+
 run!(
     enter_pastes_the_piece_where_the_cursor_was_and_the_keys_go_back,
     "one\ntwo",

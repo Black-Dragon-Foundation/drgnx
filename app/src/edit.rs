@@ -14,7 +14,7 @@ use tidindi::{DedupTag, Level, Notice};
 use crate::frame::{App, Changed};
 use crate::paste::AskPaste;
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     let since = stund::wall().duration_since(std::time::UNIX_EPOCH);
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
@@ -126,6 +126,8 @@ impl App {
     ) -> villa::Result<Changed> {
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         match id {
+            "edit.undo-in-selection" => return self.undo_in_selection(os, view),
+            "edit.paste-deleted" => return self.paste_deleted(b, os, view),
             "edit.delete-backward" => docs.erase(b, e, view, Erase::Back)?,
             "edit.delete-forward" => docs.erase(b, e, view, Erase::Forward)?,
             "edit.delete-word-backward" => docs.erase(b, e, view, Erase::WordBack)?,
@@ -204,6 +206,9 @@ impl App {
     /// `file.save` in window OS: a refusal and a failure are notices of the save itself. It waits for the pastes before it.
     pub(crate) fn save_command(&mut self, os: u64) -> villa::Result<Changed> {
         let view = self.edited_view(os)?;
+        // over the text of a file its History shows: the text under it is saved
+        let under = self.tab_of_past(view).and_then(|t| self.view_of_tab(t));
+        let view = under.unwrap_or(view);
         if self.is_piece(view) {
             return Ok(Changed::Nothing);
         }
@@ -313,6 +318,16 @@ edit_command!(
     "edit.delete-backward",
     "Delete the character before the cursor",
     "Delete the selection; with nothing selected, the character before the cursor, or the end of the line before."
+);
+edit_command!(
+    "edit.undo-in-selection",
+    "Undo in the selection",
+    "Take your newest change in the selected text back, and leave all other text as it is. The same command again goes further back."
+);
+edit_command!(
+    "edit.paste-deleted",
+    "Paste the last deleted text",
+    "Put the text that you deleted last in at the cursor. It does not change the clipboard."
 );
 edit_command!(
     "edit.delete-forward",

@@ -18,6 +18,7 @@ mod folds;
 mod fonts;
 mod forget;
 mod frame;
+mod history;
 mod index;
 mod kept;
 mod keys;

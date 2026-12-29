@@ -70,6 +70,8 @@ tafl::model! {
         /// Why the list has no row (empty: it has rows), and what the user can know about that.
         pub none: String,
         pub none_more: String,
+        /// The History may have what the search does not find.
+        pub look_in: bool,
         /// The place of the filter in [`Filter::ALL`], and whether only this project shows.
         pub filter: u64,
         pub here: bool,
@@ -731,12 +733,26 @@ pub(super) fn none(ui: &mut Ui, p: Obj<Page>) {
                     .style(Style::Label)
                     .colour(if more { T::Subtle } else { T::Muted })
                     .role(Role::Status)
-                    .cut();
+                    .wrap();
                 ui.spacer();
             })
             .pad(Pad::xy(SIDE, 0.0))
             .width(Size::Fill(1.0));
         }
+        ui.when(
+            move |r| p.look_in(r),
+            |ui| {
+                ui.row(|ui| {
+                    ui.spacer();
+                    ui.command_button("clipboard.look-in-history")
+                        .words("Look in History")
+                        .flat()
+                        .key_hint(ENTER);
+                    ui.spacer();
+                })
+                .width(Size::Fill(1.0));
+            },
+        );
         ui.spacer();
     })
     .gap(Lp(size::S1))

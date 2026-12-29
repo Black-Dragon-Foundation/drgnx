@@ -87,6 +87,21 @@ pub(super) struct Want {
 }
 
 impl Want {
+    /// The whole list of TEXT.
+    pub fn of(text: Text) -> Want {
+        Want {
+            text,
+            again: 0,
+            part: None,
+            open: BTreeSet::new(),
+            words: String::new(),
+            hub: 0,
+            picked: None,
+            mode: Mode::default(),
+            choices: BTreeMap::new(),
+        }
+    }
+
     fn same_text(&self, other: &Want) -> bool {
         self.text == other.text && self.again == other.again
     }
@@ -282,6 +297,15 @@ pub(super) struct Taken {
     pub after: EventId,
 }
 
+/// What an undo of the newest change of a part does.
+pub(super) enum Newest {
+    Nothing,
+    /// A later change touches it: the user has to answer.
+    Asks(RowId),
+    /// The edits, and the undo steps that they take out.
+    Edits(Vec<vefr::Edit>, Vec<EventId>),
+}
+
 pub(super) struct Job {
     pub want: Want,
     /// The text of now of an open file.
@@ -348,7 +372,11 @@ impl<'a> Rows<'a> {
         let (first, last) = (&changes[run.start], &changes[run.end - 1]);
         let who = who_of(first, self.names);
         let undone = first.undone;
-        let mut words = format!("{} {}", who.name(), words::did_words(&who, &first.made, did));
+        let mut words = format!(
+            "{} {}",
+            who.name(),
+            words::did_words(&who, &first.made, did)
+        );
         if undone {
             words = format!("undone: {words}");
         }
@@ -376,7 +404,14 @@ impl<'a> Rows<'a> {
         }
     }
 
-    fn moment(&self, what: What, at: usize, time_ms: u64, icon: &'static str, words: String) -> Item {
+    fn moment(
+        &self,
+        what: What,
+        at: usize,
+        time_ms: u64,
+        icon: &'static str,
+        words: String,
+    ) -> Item {
         Item {
             of: match what {
                 What::Saved(_) => Of::Saved,
@@ -467,9 +502,10 @@ impl<'a> Rows<'a> {
                     out.push(self.hub(mark));
                 }
             }
-            let steps = item.run.clone().filter(|_| {
-                item.parts && want.open.contains(&item.key.word())
-            });
+            let steps = item
+                .run
+                .clone()
+                .filter(|_| item.parts && want.open.contains(&item.key.word()));
             out.push(item);
             for i in steps.into_iter().flatten().rev() {
                 let one = i..i + 1;
@@ -574,9 +610,9 @@ impl Job {
             (Some(read), Some(item)) => {
                 // a picture of a history that was deleted since is no measure for this one
                 let before = before.as_ref().filter(|d| d.want.again == self.want.again);
-                let before = before.map(|d| &d.look).filter(|l| {
-                    l.key.as_ref() == Some(&item.key) && l.mode == self.want.mode
-                });
+                let before = before
+                    .map(|d| &d.look)
+                    .filter(|l| l.key.as_ref() == Some(&item.key) && l.mode == self.want.mode);
                 self.look(read, item, before)
             }
             (None, Some(item)) => self.look_at_file(b, item)?,
@@ -586,7 +622,7 @@ impl Job {
                 Look::new(None, self.want.mode, Picture::of(now.clone(), now))
             }
         };
-        let gone = line.and_then(|l| l.gone.clone());
+        let gone = line.and_then(|l| l.gone);
         let end = match gone {
             Some(gone) if self.want.words.is_empty() => words::gone_words(gone),
             _ => String::new(),
@@ -605,6 +641,30 @@ impl Job {
             end,
             look,
         })
+    }
+
+    /// The newest changes of the user in the part that the job is for, taken out of the text.
+    pub fn newest(self, b: &saman::Blocking) -> villa::Result<Newest> {
+        let (Text::File { path, .. }, Some(part)) = (&self.want.text, self.want.part.clone())
+        else {
+            return Ok(Newest::Nothing);
+        };
+        let read = self.read(b, path)?;
+        let line = &read.line;
+        let Some(run) = line.newest_in(&line.scope(part)) else {
+            return Ok(Newest::Nothing);
+        };
+        let changes = &line.changes[run.clone()];
+        let out = line.take_out(&read.rope, &run).ok();
+        let Some(out) = out.filter(|out| out.asks().is_empty()) else {
+            return Ok(Newest::Asks(RowId {
+                path: path.clone(),
+                what: What::Run(changes[0].id),
+            }));
+        };
+        let mut heads: Vec<EventId> = changes.iter().map(|c| c.head).collect();
+        heads.dedup();
+        Ok(Newest::Edits(out.edits(|_| false), heads))
     }
 
     fn cut(&self, mut items: Vec<Item>) -> (Arc<Vec<Item>>, bool) {
@@ -722,9 +782,8 @@ impl Job {
     fn of_files(&self, files: &Files) -> Vec<Item> {
         let words = self.want.words.to_lowercase();
         let rows = files.values().flat_map(|f| &f.rows);
-        let rows = rows.filter(|(_, text)| {
-            words.is_empty() || text.to_lowercase().contains(&words)
-        });
+        let rows =
+            rows.filter(|(_, text)| words.is_empty() || text.to_lowercase().contains(&words));
         let mut items: Vec<Item> = rows.map(|(item, _)| item.clone()).collect();
         items.sort_by_key(|i| std::cmp::Reverse(i.time_ms));
         items
@@ -778,7 +837,10 @@ impl Job {
     fn look(&self, read: &Read, item: &Item, before: Option<&Look>) -> Look {
         let mode = self.want.mode;
         let time = words::when(item.time_ms, self.now_ms);
-        let (title, act) = (words::title(mode, &item.of, &time), words::button(mode, &item.of));
+        let (title, act) = (
+            words::title(mode, &item.of, &time),
+            words::button(mode, &item.of),
+        );
         let mut look = match (&read.now, mode) {
             (None, _) => Look::new(None, mode, Picture::default()).off(NOT_TEXT.to_owned()),
             (Some(now), Mode::TakeOut) => self.taken_out(read, now, item, before),
@@ -863,7 +925,11 @@ impl Job {
             }
         };
         let by = |i: Option<usize>| i.map(|i| line.changes[i].id);
-        let olds: Vec<_> = out.places.iter().map(|p| (p.old.clone(), by(p.by))).collect();
+        let olds: Vec<_> = out
+            .places
+            .iter()
+            .map(|p| (p.old.clone(), by(p.by)))
+            .collect();
         // the choices are for the places that the user saw
         let changed = before.is_some_and(|l| l.off.is_none() && l.olds != olds);
         let none = BTreeMap::new();

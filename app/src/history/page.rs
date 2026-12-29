@@ -71,8 +71,10 @@ tafl::model! {
         /// Why there is no row (empty: there are rows).
         pub none: String,
         pub none_more: String,
-        /// What the user has to know of the picture, when the list has no room for it.
+        /// What the user has to know of the picture and of the list, and whether it stands under the list: the last row of a
+        /// short one has it.
         pub info: String,
+        pub info_here: bool,
         pub count: String,
         pub count_rest: String,
         /// The key of the next place (empty: there is one place).
@@ -152,6 +154,7 @@ pub(super) fn blank_page() -> Page {
         none: String::new(),
         none_more: String::new(),
         info: String::new(),
+        info_here: false,
         count: String::new(),
         count_rest: String::new(),
         next_key: String::new(),
@@ -245,21 +248,24 @@ fn beside(ui: &mut Ui, core: &Core, tab: u64) {
 fn above(ui: &mut Ui, core: &Core, tab: u64) {
     let (p, words) = (core.page, core.words);
     strip(ui, p, button(tab));
+    ui.when(move |r| p.more_open(r), move |ui| more(ui, p, words, tab));
     ui.when(
-        move |r| p.more_open(r),
-        move |ui| more(ui, p, words, tab),
-    );
-    ui.when(
-        move |r| !p.why(r).is_empty(),
+        move |r| !(p.why(r).is_empty() && p.info(r).is_empty()),
         move |ui| {
             ui.row(move |ui| {
                 ui.icon(|_| mynd::Icon("info"))
                     .width(Lp(size::CHEVRON))
                     .colour(T::Info);
-                ui.text(move |r| p.why(r))
-                    .style(Style::Label)
-                    .width(Size::Fill(1.0))
-                    .wrap();
+                ui.text(move |r| {
+                    if p.why(r).is_empty() {
+                        p.info(r)
+                    } else {
+                        p.why(r)
+                    }
+                })
+                .style(Style::Label)
+                .width(Size::Fill(1.0))
+                .wrap();
             })
             .pad(Pad::xy(size::S3, size::S1))
             .gap(Lp(size::S2))
@@ -283,7 +289,13 @@ fn above(ui: &mut Ui, core: &Core, tab: u64) {
 /// The path of the file, and with WAS what the text is.
 fn crumbs(ui: &mut Ui, p: Obj<Page>, was: bool) {
     ui.switch(
-        move |r| (p.path(r).is_empty(), p.name(r).is_empty(), was && !p.was(r).is_empty()),
+        move |r| {
+            (
+                p.path(r).is_empty(),
+                p.name(r).is_empty(),
+                was && !p.was(r).is_empty(),
+            )
+        },
         move |ui, (root, none, was)| {
             let (root, none, was) = (*root, *none, *was);
             ui.row(move |ui| {
@@ -470,7 +482,7 @@ fn side(ui: &mut Ui, core: &Core, tab: u64) {
         },
     );
     ui.when(
-        move |r| !p.info(r).is_empty(),
+        move |r| p.info_here(r) && !p.info(r).is_empty(),
         move |ui| note(ui, move |r| p.info(r)),
     );
 }
@@ -683,7 +695,7 @@ fn main(ui: &mut Ui, p: Obj<Page>, tag: String, short: bool) {
             let mut b = ui.command_button("history.act");
             b.words(words).primary().cut().key_hint(ENTER).tag(&tag);
             if short {
-                b.small();
+                b.small().autofocus();
             }
             if *off {
                 b.disabled();
@@ -723,11 +735,17 @@ fn strip(ui: &mut Ui, p: Obj<Page>, tag: String) {
         ui.text(move |r| p.time(r))
             .style(Style::Digits)
             .colour(T::Muted);
-        ui.text(move |r| if p.none(r).is_empty() { p.words(r) } else { p.none(r) })
-            .style(Style::Label)
-            .role(Role::Status)
-            .width(Size::Fill(1.0))
-            .cut();
+        ui.text(move |r| {
+            if p.none(r).is_empty() {
+                p.words(r)
+            } else {
+                p.none(r)
+            }
+        })
+        .style(Style::Label)
+        .role(Role::Status)
+        .width(Size::Fill(1.0))
+        .cut();
         main(ui, p, tag.clone(), true);
         ui.switch(
             move |r| p.more_open(r),
@@ -752,7 +770,10 @@ fn strip(ui: &mut Ui, p: Obj<Page>, tag: String) {
 fn more(ui: &mut Ui, p: Obj<Page>, words: State<String>, tab: u64) {
     ui.column(move |ui| {
         ui.when(move |r| p.spans(r), move |ui| spans(ui, p, &button(tab)));
-        ui.when(move |r| p.modes(r), move |ui| modes(ui, p, &button(tab), true));
+        ui.when(
+            move |r| p.modes(r),
+            move |ui| modes(ui, p, &button(tab), true),
+        );
         search(ui, words, tab);
     })
     .pad(Pad::xy(size::S2, size::S2))

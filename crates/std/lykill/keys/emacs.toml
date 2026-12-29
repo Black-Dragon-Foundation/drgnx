@@ -591,3 +591,64 @@ when = "forget"
 command = "forget.previous"
 keys = "C-p"
 when = "forget"
+
+# An undo of the newest change in the region only.
+[[bind]]
+command = "edit.undo-in-selection"
+keys = "C-/"
+when = "fileText && selection"
+
+# The older changes of a file, or of the region. The same keys again go to the next older one.
+[[bind]]
+command = "history.open"
+keys = "C-c h"
+
+[[bind]]
+command = "history.open"
+keys = "C-M-z"
+
+# The keys in the History, also while its older text has them.
+[[bind]]
+command = "history.older"
+keys = "C-n"
+when = "history"
+
+[[bind]]
+command = "history.older"
+keys = "C-/"
+when = "history"
+
+[[bind]]
+command = "history.newer"
+keys = "C-p"
+when = "history"
+
+[[bind]]
+command = "history.next-mark"
+keys = "M-n"
+when = "history"
+
+[[bind]]
+command = "history.previous-mark"
+keys = "M-p"
+when = "history"
+
+[[bind]]
+command = "history.next-place"
+keys = "f7"
+when = "history"
+
+[[bind]]
+command = "history.previous-place"
+keys = "S-f7"
+when = "history"
+
+[[bind]]
+command = "history.back"
+keys = "C-g"
+when = "history"
+
+[[bind]]
+command = "history.back"
+keys = "escape"
+when = "history"

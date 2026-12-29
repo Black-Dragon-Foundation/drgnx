@@ -66,7 +66,10 @@ impl Mode {
 /// What the selected row is, as the title and the button say it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Of {
-    Change { who: Who, undone: bool },
+    Change {
+        who: Who,
+        undone: bool,
+    },
     Saved,
     Commit,
     /// Another moment between two changes.
@@ -195,10 +198,8 @@ pub(super) fn found_words(who: &Who) -> String {
         Who::Agent(None) => {
             "An agent wrote these lines. drgnx found them by a comparison of the texts.".to_owned()
         }
-        _ => {
-            "Another program wrote these lines. drgnx found them by a comparison of the texts."
-                .to_owned()
-        }
+        _ => "Another program wrote these lines. drgnx found them by a comparison of the texts."
+            .to_owned(),
     }
 }
 
@@ -212,7 +213,10 @@ pub(super) fn before(who: &Who) -> String {
 
 /// Why LINE (from 1) waits for a choice: WHO changed it again at TIME.
 pub(super) fn again_words(line: usize, who: &Who, time: &str) -> String {
-    format!("Line {line} was changed again at {time}, by {}.", who.name())
+    format!(
+        "Line {line} was changed again at {time}, by {}.",
+        who.name()
+    )
 }
 
 /// The time that the words of the search field name (`@10m`, `@2h`, `@14:30`, `@yesterday`), up to the end of its minute;

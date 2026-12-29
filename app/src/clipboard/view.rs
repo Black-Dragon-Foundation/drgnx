@@ -85,6 +85,15 @@ struct Texts {
     rows: Vec<Row>,
 }
 
+/// Where the text of a piece was.
+pub(super) struct Place {
+    pub tab: TabId,
+    pub line: usize,
+    /// A copied text, which may be there still.
+    pub text: Option<Arc<str>>,
+    /// The step that took the text away.
+    pub step: Option<skra::EventId>,
+}
 pub(crate) struct Views {
     /// By the tab.
     pub(super) open: BTreeMap<u64, View>,
@@ -106,8 +115,8 @@ pub(crate) struct Views {
     came: (mpsc::Sender<Find>, mpsc::Receiver<Find>),
     /// The last number that a search or a text has.
     last: u64,
-    /// The tab whose text shows a place once it is read, the line, and the text that was there.
-    pub(super) place: Option<(TabId, usize, Option<Arc<str>>)>,
+    /// The place that a tab shows once its file is read.
+    pub(super) place: Option<Place>,
     /// The name of the desktop; empty when it says none.
     pub(crate) desktop: String,
 }
@@ -257,6 +266,7 @@ fn blank_page() -> Page {
         empty: true,
         none: String::new(),
         none_more: String::new(),
+        look_in: false,
         filter: 0,
         here: false,
         strip: String::new(),
@@ -719,10 +729,28 @@ impl App {
     }
 
     /// The project that a piece of the file PATH is from: a file outside the open project is of its folder.
-    pub(super) fn project_of(&self, path: &Path) -> PathBuf {
+    pub(crate) fn project_of(&self, path: &Path) -> PathBuf {
         let root = self.project.as_ref().map(|p| p.root());
         let root = root.filter(|r| path.starts_with(r));
         root.or(path.parent()).unwrap_or(path).to_path_buf()
+    }
+
+    /// The newest deletion that the list of the Clipboard has, whether it is open or not.
+    pub(super) fn newest_deletion(&mut self) -> Option<Row> {
+        self.read_deletions();
+        let texts = &self.clip.texts;
+        let open = |path: &Path| texts.values().any(|t| t.place.1 == path);
+        let mut rows = self.clip.closed.rows(self.pieces.limits(), open);
+        rows.extend(texts.values().flat_map(|t| t.rows.iter().cloned()));
+        rows.into_iter().max_by_key(|r| r.time_ms)
+    }
+
+    /// The words that the search of V looks for in vain, which the History of the project may have.
+    pub(super) fn words_for_history(&self, v: &View) -> Option<String> {
+        let asked = v.asked.as_ref().filter(|q| q.searches())?;
+        let none = v.listed.is_empty() && !v.waits() && v.edit.is_none();
+        let there = self.project.is_some() && self.history.is_some();
+        (none && there).then(|| asked.words.trim().to_owned())
     }
 
     /// The deletions of the open texts, read again for each text that changed.
@@ -1384,6 +1412,7 @@ impl App {
                 && !v.asked.as_ref().is_some_and(|q| q.searches()),
             none,
             none_more,
+            look_in: self.words_for_history(v).is_some(),
             filter: Filter::ALL.iter().position(|f| *f == v.filter).unwrap_or(0) as u64,
             here: v.here,
             strip: self.not_kept_words(),
@@ -1449,11 +1478,11 @@ impl App {
         let asked = v.asked.as_ref().filter(|q| q.searches());
         if let Some(q) = asked {
             let words = format!("No piece has \u{201c}{}\u{201d}.", q.words.trim());
-            let more = if v.filter == Filter::Deleted {
-                "Deletions below 20 characters are not in this list."
-            } else {
-                ""
-            };
+            if v.filter != Filter::Deleted {
+                return (words, String::new());
+            }
+            let more = "Deletions below 20 characters are only in History. So are the changes of agents in files that \
+                        you did not open.";
             return (words, more.to_owned());
         }
         let stays = match self.settings().get::<i64>("history.days") {

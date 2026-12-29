@@ -73,6 +73,14 @@ pub fn declarations() -> Vec<Decl> {
             selects: None,
             view: None,
         },
+        Decl::PageKind {
+            kind: crate::history::act::PAGE.into(),
+            title: "History".into(),
+            icon: "history".into(),
+            place: None,
+            selects: None,
+            view: None,
+        },
     ]
 }
 
@@ -174,6 +182,7 @@ pub(crate) fn install_documents(
     crate::views::install_agents(docs);
     docs.present::<crate::clipboard::PieceRow>();
     docs.present::<crate::forget::ForgetRow>();
+    docs.present::<crate::history::page::HistoryRow>();
     docs.present::<crate::pane::CompareRow>();
 }
 
@@ -337,6 +346,9 @@ impl App {
         if let Some(tab) = self.forget_at(os) {
             return Some((TabId(tab), true));
         }
+        if let Some(tab) = self.past_at(os) {
+            return Some((TabId(tab), true));
+        }
         let (_, arg) = self.docs.docs().focus_press(os)?;
         let arg = arg?;
         let strip = arg
@@ -364,6 +376,9 @@ impl App {
         }
         if let Some(tab) = tab.filter(|t| self.forget_tabs().contains(&t.0)) {
             return self.keys_to_forget(os, tab);
+        }
+        if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
+            return self.keys_to_past(os, tab.0);
         }
         match tab.and_then(|t| self.view_cell(t)) {
             Some(view) => self.docs.documents().focus_view(os, view),
@@ -647,30 +662,30 @@ impl App {
         }
     }
 
-    /// The breadcrumb of the file that shows in group GROUP: its path under the project.
+    /// The breadcrumb of the file that shows in group GROUP. The History of a file has one of its own.
     fn crumbs(&self, parts: &Parts, group: GroupId) -> Crumbs {
-        let tab = parts
-            .groups
-            .get(&group)
-            .and_then(|g| g.active)
-            .and_then(|t| parts.tabs.get(&t));
-        let Some(Ref::File { path, .. }) = tab.map(|t| &t.r) else {
+        let tab = parts.groups.get(&group).and_then(|g| g.active);
+        let tab = tab.filter(|t| !self.past.shows_in(t.0));
+        let Some(Ref::File { path, .. }) = tab.and_then(|t| parts.tabs.get(&t)).map(|t| &t.r)
+        else {
             return Crumbs::default();
         };
-        let path = std::path::PathBuf::from(path_text::decode(path));
-        let rel = self
-            .project
-            .as_ref()
-            .and_then(|p| path.strip_prefix(p.root()).ok())
-            .unwrap_or(&path)
-            .to_string_lossy();
-        let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
-        let name = parts.pop().unwrap_or_default().to_owned();
+        let (path, name) = self.crumbs_of(Path::new(&path_text::decode(path)));
         Crumbs {
-            path: parts.join(" \u{203a} "),
+            path,
             name,
             symbol: String::new(),
         }
+    }
+
+    /// The folders of the file PATH under the project, and its name, as a breadcrumb has them.
+    pub(crate) fn crumbs_of(&self, path: &Path) -> (String, String) {
+        let root = self.project.as_ref().map(|p| p.root());
+        let rel = root.and_then(|root| path.strip_prefix(root).ok());
+        let rel = rel.unwrap_or(path).to_string_lossy();
+        let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        let name = parts.pop().unwrap_or_default().to_owned();
+        (parts.join(" \u{203a} "), name)
     }
 
     /// A left-button release at AT in OS window OS: the button under it runs its command.
@@ -843,6 +858,7 @@ impl App {
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
             i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
             i if i.starts_with("forget.") => self.forget_press(os, i, arg),
+            i if i.starts_with("history.") => self.past_press(os, i),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
         }

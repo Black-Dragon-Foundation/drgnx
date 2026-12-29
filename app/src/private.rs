@@ -197,9 +197,12 @@ impl App {
                 self.forget_journal(path.clone());
             }
             if keep == Keep::Nothing {
-                // after the jobs above: a Clipboard that is open shows no text of it any more
+                // after the jobs above: a Clipboard or a History that is open shows no text of it any more
                 let path = path.clone();
-                let read = move |app: &mut App, _| app.read_closed(Some(path));
+                let read = move |app: &mut App, _| {
+                    app.past.again += 1;
+                    app.read_closed(Some(path));
+                };
                 self.work_then("app:deletions", |_| Ok(()), read);
             }
         }

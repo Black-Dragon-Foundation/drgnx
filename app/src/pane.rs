@@ -89,6 +89,8 @@ const READY: u64 = 1;
 const FAILED: u64 = 2;
 /// The compare view is in the place of the text.
 const COMPARE: u64 = 3;
+/// The History of the file is in the place of the text.
+const HISTORY: u64 = 4;
 
 /// A file that a tab shows. The reading threads and the watches say what happened; [`App::take_read`] is what
 /// changes it.
@@ -662,8 +664,9 @@ bod::command! {
     handler: |_cx, _args| Ok(serde_json::json!({})),
 }
 
-/// The document of a tab's place: the view of its file, or the compare view with ROWS; what it waits for while the file is
-/// read, with "Try again" and "Cancel" (the look's `opening.html`); else the kit's empty state with the reason.
+/// The document of a tab's place: the view of its file, or the compare view with ROWS, or the History of the file; what it
+/// waits for while the file is read, with "Try again" and "Cancel" (the look's `opening.html`); else the kit's empty state
+/// with the reason.
 fn install(
     docs: &mut mynd::Documents,
     tab: u64,
@@ -677,57 +680,81 @@ fn install(
             ui.switch(
                 move |r| {
                     let s = model.get(r);
-                    s.round * 4 + s.status
+                    s.round * 8 + s.status
                 },
-                move |ui, key| match (key % 4, view.get()) {
-                    (READY, Some(v)) => {
-                        ui.view(v)
-                            .line_numbers()
-                            // the approved cursor does not blink, so an idle editor wakes for nothing
-                            .steady()
-                            .width(mynd::Size::Fill(1.0))
-                            .height(mynd::Size::Fill(1.0));
+                move |ui, key| {
+                    let status = key % 8;
+                    if status == HISTORY {
+                        // it has a breadcrumb of its own at the top
+                        if let Err(e) = ui.embed(&crate::history::page::name_of(tab)) {
+                            tracing::error!("the history of a file has no place: {e}");
+                        }
+                        return;
                     }
-                    (COMPARE, _) => {
-                        ui.column(move |ui| {
-                            ui.list(rows, |ui, it| {
-                                ui.show(it);
-                            })
-                            .label("The lines that are different")
-                            .width(mynd::Size::Fill(1.0))
-                            .height(mynd::Size::Fill(1.0));
-                        })
-                        // 6 px above the first row (`typing.css`, `.dvw`): the place has 4 of them
+                    let view = view.get();
+                    ui.column(move |ui| place(ui, status, model, view, rows))
+                        // the look's `.code`: 4 px above the lines; at the bottom the last one is cut at the card's edge
                         .pad(mynd::Pad {
                             left: 0.0,
-                            top: 2.0,
+                            top: 4.0,
                             right: 0.0,
                             bottom: 0.0,
                         })
                         .width(mynd::Size::Fill(1.0))
                         .height(mynd::Size::Fill(1.0));
-                    }
-                    (LOADING, _) => waiting(ui, model),
-                    (FAILED, _) => {
-                        ui.centred_state("file", move |r| model.get(r).sentence)
-                            .width(mynd::Size::Fill(1.0))
-                            .height(mynd::Size::Fill(1.0));
-                    }
-                    _ => {}
                 },
             );
-        })
-        // the look's `.code`: 4 px above the lines; at the bottom the last one is cut at the card's edge
-        .pad(mynd::Pad {
-            left: 0.0,
-            top: 4.0,
-            right: 0.0,
-            bottom: 0.0,
         })
         .width(mynd::Size::Fill(1.0))
         .height(mynd::Size::Fill(1.0));
         Ok(())
     });
+}
+
+/// The place of a file whose STATUS is not its history.
+fn place(
+    ui: &mut mynd::Ui,
+    status: u64,
+    model: Obj<Source>,
+    view: Option<Obj<ViewModel>>,
+    rows: tafl::List<CompareRow>,
+) {
+    match (status, view) {
+        (READY, Some(v)) => {
+            ui.view(v)
+                .line_numbers()
+                // the approved cursor does not blink, so an idle editor wakes for nothing
+                .steady()
+                .width(mynd::Size::Fill(1.0))
+                .height(mynd::Size::Fill(1.0));
+        }
+        (COMPARE, _) => {
+            ui.column(move |ui| {
+                ui.list(rows, |ui, it| {
+                    ui.show(it);
+                })
+                .label("The lines that are different")
+                .width(mynd::Size::Fill(1.0))
+                .height(mynd::Size::Fill(1.0));
+            })
+            // 6 px above the first row (`typing.css`, `.dvw`): the place has 4 of them
+            .pad(mynd::Pad {
+                left: 0.0,
+                top: 2.0,
+                right: 0.0,
+                bottom: 0.0,
+            })
+            .width(mynd::Size::Fill(1.0))
+            .height(mynd::Size::Fill(1.0));
+        }
+        (LOADING, _) => waiting(ui, model),
+        (FAILED, _) => {
+            ui.centred_state("file", move |r| model.get(r).sentence)
+                .width(mynd::Size::Fill(1.0))
+                .height(mynd::Size::Fill(1.0));
+        }
+        _ => {}
+    }
 }
 
 /// The quiet line of a file that is still read, and its two words; nothing before the place knows its file.
@@ -849,12 +876,16 @@ impl App {
             .find(|(_, t)| t.view.get() == Some(view))
             .map(|(id, _)| TabId(*id))
             .or_else(|| self.tab_of_piece(view))
+            .or_else(|| self.tab_of_past(view))
     }
 
-    /// The file that view VIEW shows.
+    /// The file that view VIEW shows, now or as it was.
     pub(crate) fn file_of_view(&self, view: Obj<ViewModel>) -> Option<PathBuf> {
         let mut tabs = self.panes.tabs.values();
-        tabs.find(|t| t.view.get() == Some(view))?.path.clone()
+        match tabs.find(|t| t.view.get() == Some(view)) {
+            Some(t) => t.path.clone(),
+            None => self.file_of_past(view),
+        }
     }
 
     /// The tab whose view is to be in VIEW.
@@ -1273,6 +1304,12 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.past_pages() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.end_past(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for (id, os, path) in shown {
             let page = parts.tabs.get(&TabId(id)).map(|t| &t.r);
             match page {
@@ -1285,6 +1322,9 @@ impl App {
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::forget::PAGE => {
                     self.bind_forget(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::history::act::PAGE => {
+                    self.bind_past(id, os, &source_name(id));
                 }
                 _ => self.bind_tab(id, os, path),
             }
@@ -1341,6 +1381,7 @@ impl App {
         }
         self.clipboard_again(source_name);
         self.forget_again(source_name);
+        self.pasts_again(source_name);
     }
 
     /// The files that no tab shows and that have nothing to keep are let go: a save ended, or the places were made again.
@@ -1384,6 +1425,7 @@ impl App {
     }
 
     fn unbind_tab(&mut self, id: u64) {
+        self.end_past(id);
         let Some(t) = self.panes.tabs.remove(&id) else {
             return;
         };
@@ -1470,6 +1512,7 @@ impl App {
             self.asks.abandon(read.look);
         }
         for tab in &tabs {
+            self.end_past(*tab);
             let Some((model, view)) = self.panes.tabs.get(tab).map(|t| (t.model, t.view.clone()))
             else {
                 continue;
@@ -1535,6 +1578,9 @@ impl App {
     /// another file now keeps its place (the window's view holds it) and lets the old view go.
     fn bind_tab(&mut self, id: u64, os: u64, path: Option<PathBuf>) {
         let fresh = self.panes.tabs.get(&id).is_none_or(|t| t.path != path);
+        if fresh {
+            self.end_past(id);
+        }
         match self.panes.tabs.get_mut(&id) {
             Some(t) if t.path != path => {
                 t.os = os;
@@ -1875,7 +1921,7 @@ impl App {
     }
 
     /// Tab ID's place says what its file is now.
-    fn show_tab(&mut self, id: u64) {
+    pub(crate) fn show_tab(&mut self, id: u64) {
         let Some(t) = self.panes.tabs.get(&id) else {
             return;
         };
@@ -1941,7 +1987,13 @@ impl App {
                 (READY, String::new())
             }
         };
-        let status = if compares { COMPARE } else { status };
+        let status = if self.past.shows_in(id) {
+            HISTORY
+        } else if compares {
+            COMPARE
+        } else {
+            status
+        };
         self.engine.write(Origin::Model, |w| {
             model.update(w, |s| {
                 if s.status != status || s.sentence != sentence {

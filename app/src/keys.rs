@@ -272,8 +272,8 @@ impl App {
                 // the turn reads them before this ([`App::read_composed`])
                 Input::Composed { .. } => Changed::Nothing,
             };
-            // what the key pressed in the Clipboard is done before the next key
-            for did in [did, self.run_clipboard(b)] {
+            // what the key pressed in the Clipboard or the History is done before the next key
+            for did in [did, self.run_clipboard(b), self.run_pasts(b)] {
                 if did.redraws() {
                     out = did;
                 }
@@ -289,24 +289,31 @@ impl App {
     }
 
     /// What the keymap's conditions read in window OS: `fileView`, no field and no list of a page takes the keys;
-    /// `fileText`, a text has them; `clipboard`, a Clipboard view has them; `clipboardEdit`, in place of that, the text of a
-    /// piece that is edited has them; `forget`, the page that deletes a text has them.
+    /// `fileText`, a text has them; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
+    /// `clipboardEdit`, in place of that, the text of a piece that is edited has them; `forget`, the page that deletes a
+    /// text has them; `history`, a History view has them, also in its older text.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none();
-        let text = docs.keys_view(os).is_some();
+        let view = docs.keys_view(os);
+        let text = view.is_some();
+        let sels = view.and_then(|v| docs.cursors_of(v, docs.user_writer()).ok());
+        let selection = sels.is_some_and(|s| s.iter().any(|s| s.anchor != s.head));
         let edit = self.edits_piece(os);
         let clipboard = !edit && self.clip_at(os).is_some();
         let forget = self.forget_at(os).is_some();
+        let history = self.past_at(os).is_some();
         KeyContext::new()
             .with_flag(
                 "fileView",
-                free && !docs.text_focused(os) && (text || !(clipboard || forget)),
+                free && !docs.text_focused(os) && (text || !(clipboard || forget || history)),
             )
             .with_flag("fileText", free && text)
+            .with_flag("selection", free && selection)
             .with_flag("clipboard", free && clipboard)
             .with_flag("clipboardEdit", free && edit)
             .with_flag("forget", free && forget)
+            .with_flag("history", free && history)
     }
 
     /// EV in window OS ends a chord, whose command runs, or is one of its first keys, which wait for the next one; none
@@ -387,6 +394,9 @@ impl App {
             return did;
         }
         if let Some(did) = self.forget_key(b, os, ev) {
+            return did;
+        }
+        if let Some(did) = self.past_key(b, os, ev) {
             return did;
         }
         // 4. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
@@ -618,7 +628,7 @@ impl App {
                 Ok(self.forget_step(b, os, id == "forget.previous"))
             }
             i if i.starts_with("forget.") => self.forget_act(os, i, None),
-            i if i.starts_with("history.") => self.history_command(os, i),
+            i if i.starts_with("history.") => self.history_command(b, os, i),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),

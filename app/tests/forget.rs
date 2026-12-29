@@ -22,7 +22,7 @@ const FORGET: &str = "history/forget-text";
 const GOES: &str = "the-word-of-the-day";
 
 /// The files under DIR that have TEXT in their bytes, also in the names of a folder below.
-fn files_with(b: &saman::Blocking, dir: &Path, text: &str) -> Vec<PathBuf> {
+pub(crate) fn files_with(b: &saman::Blocking, dir: &Path, text: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut folders = vec![dir.to_path_buf()];
     while let Some(folder) = folders.pop() {

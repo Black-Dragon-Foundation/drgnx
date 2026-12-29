@@ -482,3 +482,49 @@ when = "forget"
 command = "forget.back"
 keys = "escape"
 when = "forget"
+
+# The older changes of a file, or of the selected lines. The same keys again go to the next older one.
+[[bind]]
+command = "history.open"
+keys = "ctrl+alt+z"
+
+# The keys in the History, also while its older text has them.
+[[bind]]
+command = "history.older"
+keys = "ctrl+z"
+when = "history"
+
+[[bind]]
+command = "history.newer"
+keys = "ctrl+shift+z"
+when = "history"
+
+[[bind]]
+command = "history.newer"
+keys = "ctrl+y"
+when = "history"
+
+[[bind]]
+command = "history.next-mark"
+keys = "alt+down"
+when = "history"
+
+[[bind]]
+command = "history.previous-mark"
+keys = "alt+up"
+when = "history"
+
+[[bind]]
+command = "history.next-place"
+keys = "f7"
+when = "history"
+
+[[bind]]
+command = "history.previous-place"
+keys = "shift+f7"
+when = "history"
+
+[[bind]]
+command = "history.back"
+keys = "escape"
+when = "history"

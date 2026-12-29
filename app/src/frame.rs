@@ -265,6 +265,8 @@ pub struct App {
     pub(crate) copies: crate::clipboard::copies::Copies,
     /// The pages that delete a text (`app::forget`).
     pub(crate) forgets: crate::forget::Forgets,
+    /// The History views (`app::history::view`).
+    pub(crate) past: crate::history::view::Pasts,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -539,6 +541,7 @@ impl App {
             clip: Default::default(),
             copies: Default::default(),
             forgets: Default::default(),
+            past: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -913,6 +916,7 @@ impl App {
                     self.ask_private();
                     self.ask_copies();
                     self.forget_typing();
+                    self.past.hub_changed();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -1118,6 +1122,7 @@ impl App {
         self.end_composition(id);
         self.close_clipboards(id);
         self.close_forgets(id);
+        self.close_pasts(id);
         self.end_view_drag(id);
         self.presses.remove(&id);
         if self.palette.at == Some(id) {
@@ -1425,15 +1430,17 @@ impl App {
     }
 
     /// Window ID showed its frame SHOWN: what it asked before that frame and has no answer yet is said now ("Opening",
-    /// "Waiting for"). A fast answer is never preceded by the words. Whether anything is said now.
+    /// "Waiting for"). A fast answer is never preceded by the words. A question of the History stands at its place from
+    /// that frame on. Whether anything is said now.
     fn say_waits(&mut self, id: u64, shown: u64) -> bool {
         let opens = self.opens.say(id, shown);
         let tabs = self.say_tabs(id, shown);
-        if opens || tabs {
+        let asks = self.follow_questions(id);
+        if opens || tabs || asks {
             self.sync_chrome();
             self.all_dirty();
         }
-        opens || tabs
+        opens || tabs || asks
     }
 
     /// Window ID has a frame that is not committed, or one whose frame callback has not come ([`App::committed`] and

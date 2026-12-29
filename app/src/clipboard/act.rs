@@ -18,7 +18,7 @@ use super::marks::Goes;
 use super::owner::{Act, Private};
 use super::page;
 use super::rows::{Filter, Kind, Row, RowId};
-use super::view::{Asks, OUTSIDE, Press, View, is_small, lines_of};
+use super::view::{Asks, OUTSIDE, Place, Press, View, is_small, lines_of};
 use crate::frame::{App, Changed};
 use crate::keys::typed;
 use crate::paste::AskPaste;
@@ -160,6 +160,10 @@ impl App {
             "clipboard.name-yes" => self.name_it(os, tab),
             "clipboard.edit" => return self.edit_piece(b, os, tab),
             "clipboard.show-place" => return self.go_to_place(os, tab),
+            "clipboard.look-in-history" => {
+                self.look_in_history(os, tab)?;
+                return Ok(self.all_dirty());
+            }
             "clipboard.delete-everywhere" => return self.delete_everywhere(os, tab),
             "clipboard.back" => self.step_back(os, tab),
             "clipboard.next" | "clipboard.previous" => {
@@ -279,7 +283,13 @@ impl App {
         go: Go,
     ) -> villa::Result<Changed> {
         // a question waits: only its buttons answer it
-        let Some(v) = self.clip.open.get(&tab).filter(|v| v.asks.is_none()) else {
+        let Some(_) = self.clip.open.get(&tab).filter(|v| v.asks.is_none()) else {
+            return Ok(Changed::Nothing);
+        };
+        if self.look_in_history(os, tab)? {
+            return Ok(self.all_dirty());
+        }
+        let Some(v) = self.clip.open.get(&tab) else {
             return Ok(Changed::Nothing);
         };
         let (small, indent, edits) = (v.small, v.indent, v.edit.is_some());
@@ -609,56 +619,63 @@ impl App {
             project,
             path,
             line,
-            ..
+            step,
         }) = &row.origin
         else {
             return Ok(Changed::Nothing);
         };
         let (path, line): (PathBuf, _) = (project.join(path), *line as usize);
-        // a text that was cut or deleted is not there, and nobody has to say so
+        let step = *step;
+        // a text that was cut or deleted is not there: its change is in the History
         let text = (row.kind == Kind::Copied).then(|| Arc::clone(&row.text));
         if is_small(tab) {
             self.close_small(os);
         }
         let done = self.open_for_user(os, &path, How::Pin)?;
-        self.clip.place = self.current_tab(os).map(|t| (t, line, text));
+        self.clip.place = self.current_tab(os).map(|tab| Place {
+            tab,
+            line,
+            text,
+            step,
+        });
         Ok(done)
     }
 
     /// The place that [`App::go_to_place`] asked for shows, when its file is read; whether it does now.
     pub(super) fn show_place(&mut self) -> bool {
-        let Some((tab, line, text)) = self.clip.place.take() else {
+        let Some(place) = self.clip.place.take() else {
             return false;
         };
+        let (tab, line) = (place.tab, place.line);
         let Some(view) = self.view_of_tab(tab) else {
             // a file that could not be read says so in its place
             if self.first_read(tab).is_some() {
-                self.clip.place = Some((tab, line, text));
+                self.clip.place = Some(place);
             }
             return false;
         };
         let docs = self.docs.documents();
         docs.goto_line(&mut self.engine, view, line, 0);
-        let first = text
-            .as_deref()
-            .and_then(|t| t.lines().next())
-            .map(str::trim);
-        if let (Some(first), Some(doc)) = (first, self.doc_of_tab(tab)) {
+        let text = place.text.as_deref();
+        let first = text.and_then(|t| t.lines().next()).map_or("", str::trim);
+        let there = self.doc_of_tab(tab).is_some_and(|doc| {
             let there = self.docs.docs().text_doc(doc, |d| {
                 let text = d.buffer();
                 text.line_chars(line)
                     .is_some_and(|at| text.slice(at).contains(first))
             });
-            if !there.unwrap_or(false) {
-                self.notices.post(Notice {
-                    source: "clipboard".into(),
-                    level: Level::Info,
-                    title: "This text is not there now.".to_owned(),
-                    text: "The cursor is at the line where it was.".to_owned(),
-                    key: Some(DedupTag("clipboard:place".to_owned())),
-                    ..Notice::default()
-                });
-            }
+            there.unwrap_or(false)
+        });
+        let gone = place.step.is_some() || (place.text.is_some() && !there);
+        if gone && !self.show_change(tab, place.step, first) && place.text.is_some() {
+            self.notices.post(Notice {
+                source: "clipboard".into(),
+                level: Level::Info,
+                title: "This text is not there now.".to_owned(),
+                text: "The cursor is at the line where it was.".to_owned(),
+                key: Some(DedupTag("clipboard:place".to_owned())),
+                ..Notice::default()
+            });
         }
         self.sync_chrome();
         true
@@ -791,9 +808,38 @@ impl App {
         self.run_chord(b, os, ev)
     }
 
-    /// Whether VIEW shows the text of a piece, which takes no edit and has no file.
+    /// `edit.paste-deleted` in view VIEW of window OS: the text that was deleted last goes in. The clipboard stays as it is.
+    pub(crate) fn paste_deleted(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+    ) -> villa::Result<Changed> {
+        let Some(row) = self.newest_deletion() else {
+            self.said.insert(os, "Nothing deleted yet.".to_owned());
+            self.sync_chrome();
+            return Ok(self.all_dirty());
+        };
+        self.put_piece(b, os, view, &Goes::of(row), false)?;
+        Ok(self.all_dirty())
+    }
+
+    /// The History of the project looks for the words that the search of tab TAB does not find; whether it does.
+    fn look_in_history(&mut self, os: u64, tab: u64) -> villa::Result<bool> {
+        let v = self.clip.open.get(&tab);
+        let Some(words) = v.and_then(|v| self.words_for_history(v)) else {
+            return Ok(false);
+        };
+        if is_small(tab) {
+            self.close_small(os);
+        }
+        self.open_past_page(os, &words)?;
+        Ok(true)
+    }
+
+    /// Whether VIEW shows the text of a piece or an older text of a file, which takes no edit and is no file.
     pub(crate) fn is_piece(&self, view: Obj<ViewModel>) -> bool {
-        self.tab_of_piece(view).is_some()
+        self.tab_of_piece(view).is_some() || self.tab_of_past(view).is_some()
     }
 }
 
@@ -821,6 +867,12 @@ clip_command!(
     "Keep nothing new, or keep again",
     "Stop keeping what you copy, cut and delete, in all windows, or start again. The end of drgnx ends the pause too.",
     Palette
+);
+clip_command!(
+    "clipboard.look-in-history",
+    "Look in History",
+    "Look for the words of the search in the older changes of all files of the project. Enter does it too when no piece has them.",
+    KeyOnly
 );
 clip_command!(
     "clipboard.paste",
