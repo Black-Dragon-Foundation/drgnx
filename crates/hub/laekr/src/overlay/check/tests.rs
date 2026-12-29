@@ -1,10 +1,12 @@
-//! `tx check`: the problems of the changed lines only, the unresolved names, the file with no grammar, the token and the
-//! size of the verdict.
+//! `tx check`: the unresolved names, the file with no grammar, the token and the size of the verdict; the parse errors are
+//! in `parse`.
 //!
 //! test-pattern: pure (D). Texts in, a verdict out; the tests' grammars parse, nothing waits.
 
 use super::*;
 use hrafn::resolve::Texts;
+
+mod parse;
 
 const ONE: &str = "fn a() {}\n";
 const TWO: &str = "fn a() {}\nfn b() {}\n";
@@ -40,21 +42,6 @@ fn run_with(files: &[Changed], commands: Commands) -> Verdict {
 fn one(path: &str, before: &str, after: &str) -> Verdict {
     run(&[changed(path, Some(before), Some(after))])
 }
-
-/// A file with a fault on line 2 that was there before the change, and one on line 9 that the change made: only the
-/// second is in the verdict.
-#[test]
-fn check_reports_a_parse_error_on_a_changed_line_only() {
-    let before = "fn a() {\n    let x = ;\n}\n\nfn b() {}\n\nfn c() {}\n\nfn d() {}\n";
-    let after = "fn a() {\n    let x = ;\n}\n\nfn b() {}\n\nfn c() {}\n\nfn d( {}\n";
-    let v = one("src/a.rs", before, after);
-    let want = Problem::Parse {
-        path: "src/a.rs".into(),
-        line: 9,
-    };
-    assert_eq!(v.problems, [want], "{v:?}");
-}
-
 #[test]
 fn check_reports_a_name_that_does_not_resolve() {
     let before = "fn run() {\n    helper();\n}\n\nfn helper() {}\n";

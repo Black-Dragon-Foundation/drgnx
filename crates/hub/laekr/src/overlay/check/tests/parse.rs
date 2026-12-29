@@ -1,0 +1,329 @@
+//! `tx check` answers honestly about parse errors: a fault anywhere in a changed file is reported, a fault that was there
+//! before says so, and a file that no parser read is "not checked", never "no problems".
+//!
+//! test-pattern: pure (D). Texts in, a verdict out; the tests' grammars parse, nothing waits.
+
+use super::*;
+
+/// A valid Rust file: a brace pair at its start, in its middle, at its end and in a macro.
+const RUST: &str = r#"mod first {
+    pub fn a() {}
+}
+
+macro_rules! pair {
+    ($($x:ident),*) => {
+        $(let $x = 1;)*
+    };
+}
+
+struct Middle {
+    n: u32,
+}
+
+impl Middle {
+    fn get(&self) -> u32 {
+        self.n
+    }
+
+    fn set(&mut self, n: u32) {
+        if n > 0 {
+            self.n = n;
+        }
+    }
+}
+
+fn filler_one() {}
+
+fn filler_two() {}
+
+fn last() {
+    pair!(a, b);
+    let v = vec![a, b];
+    assert_eq!(v, vec![1, 1], "{}", v.len());
+}
+"#;
+
+fn says_no_problems(t: &str) -> bool {
+    t.lines().any(|l| l == "no problems")
+}
+
+fn reports_a_new_parse_error(t: &str) -> bool {
+    t.lines()
+        .any(|l| l.contains(": parse error") && !l.ends_with("(there before this change)"))
+}
+
+/// RUST with the first line that is LINE replaced by NEW.
+fn with_line(line: &str, new: &str) -> String {
+    let found = format!("\n{line}\n");
+    let padded = format!("\n{RUST}");
+    assert!(padded.contains(&found), "no line {line:?}");
+    padded.replacen(&found, &format!("\n{new}\n"), 1)[1..].to_owned()
+}
+
+#[test]
+fn a_brace_too_many_or_too_few_is_a_parse_error_wherever_it_stands() {
+    let cases = [
+        ("extra at the start", format!("}}\n{RUST}")),
+        (
+            "extra that closes the first block early",
+            with_line("mod first {", "mod first {\n}"),
+        ),
+        (
+            "missing at the start",
+            with_line("    pub fn a() {}\n}", "    pub fn a() {}\n"),
+        ),
+        (
+            "extra in the middle",
+            with_line("        self.n", "        self.n\n    }"),
+        ),
+        (
+            "missing in the middle",
+            with_line(
+                "            self.n = n;\n        }",
+                "            self.n = n;",
+            ),
+        ),
+        ("extra at the end", format!("{RUST}}}\n")),
+        (
+            "missing at the end",
+            RUST.strip_suffix("}\n").unwrap().to_owned(),
+        ),
+        (
+            "extra in a macro",
+            with_line("        $(let $x = 1;)*", "        $(let $x = 1;)*\n    }"),
+        ),
+        (
+            "missing in a macro",
+            with_line("        $(let $x = 1;)*\n    };", "        $(let $x = 1;)*"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (case, after) in cases {
+        let t = one("src/a.rs", RUST, &after).text();
+        if says_no_problems(&t) || !reports_a_new_parse_error(&t) {
+            wrong.push(format!("{case}: {t}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_valid_rust_file_with_macros_cfg_and_braces_in_text_has_no_problems() {
+    let valid = r##"#![cfg_attr(not(test), deny(unused))]
+
+#[cfg(unix)]
+fn os() -> &'static str {
+    "}"
+}
+
+#[cfg(not(unix))]
+fn os() -> &'static str {
+    "{"
+}
+
+cfg_if::cfg_if! {
+    if #[cfg(unix)] {
+        const A: char = '{';
+    } else {
+        const A: char = '}';
+    }
+}
+
+macro_rules! tree {
+    ($name:ident { $($body:tt)* }) => {
+        mod $name {
+            $($body)*
+        }
+    };
+    (@close $($t:tt)*) => {};
+}
+
+tree!(inner {
+    pub fn x() {}
+});
+
+// } a brace in a comment
+/* { */
+fn texts(o: Option<u32>) -> String {
+    let Some(n) = o else {
+        return r#"}}}"#.to_owned();
+    };
+    let f = async move || n;
+    drop(f);
+    format!("{{{n}}}")
+}
+"##;
+    let t = run(&[changed("src/a.rs", None, Some(valid))]).text();
+    assert!(says_no_problems(&t), "{t}");
+}
+
+/// Each language that has a grammar: a valid file has no problems, and the same file with a bracket too few has one.
+#[test]
+fn each_language_with_a_grammar_reports_a_missing_bracket() {
+    let cases = [
+        ("a.rs", "fn f() {\n    g();\n}\n", "fn f() {\n    g();\n"),
+        (
+            "a.c",
+            "int f(void) {\n    return 1;\n}\n",
+            "int f(void) {\n    return 1;\n",
+        ),
+        (
+            "a.cpp",
+            "class A {\n    int f() { return 1; }\n};\n",
+            "class A {\n    int f() { return 1; }\n",
+        ),
+        ("a.sh", "f() {\n    echo a\n}\n", "f() {\n    echo a\n"),
+        ("a.py", "x = [\n    1,\n]\n", "x = [\n    1,\n"),
+        (
+            "a.js",
+            "function f() {\n    return 1;\n}\n",
+            "function f() {\n    return 1;\n",
+        ),
+        (
+            "a.ts",
+            "function f(): number {\n    return 1;\n}\n",
+            "function f(): number {\n    return 1;\n",
+        ),
+        (
+            "a.tsx",
+            "function F() {\n    return <a>b</a>;\n}\n",
+            "function F() {\n    return <a>b</a>;\n",
+        ),
+        (
+            "a.go",
+            "package a\n\nfunc f() {\n}\n",
+            "package a\n\nfunc f() {\n",
+        ),
+        (
+            "A.java",
+            "class A {\n    void f() {}\n}\n",
+            "class A {\n    void f() {}\n",
+        ),
+        (
+            "A.cs",
+            "class A {\n    void F() {}\n}\n",
+            "class A {\n    void F() {}\n",
+        ),
+        ("a.el", "(defun a ()\n  (b))\n", "(defun a ()\n  (b)\n"),
+    ];
+    let mut wrong = Vec::new();
+    for (path, good, bad) in cases {
+        let t = run(&[changed(path, None, Some(good))]).text();
+        if !says_no_problems(&t) {
+            wrong.push(format!("valid {path}: {t}"));
+        }
+        let t = one(path, good, bad).text();
+        if says_no_problems(&t) || !reports_a_new_parse_error(&t) {
+            wrong.push(format!("broken {path}: {t}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_parse_error_that_was_there_before_says_so_also_after_its_line_moved() {
+    let before = "fn a() {\n    let x = ;\n}\n\nfn b() {}\n";
+    let after = "// one\n// two\nfn a() {\n    let x = ;\n}\n\nfn b() {}\n";
+    let t = one("src/a.rs", before, after).text();
+    assert!(
+        t.contains("src/a.rs:4: parse error (there before this change)\n"),
+        "{t}"
+    );
+    assert!(!says_no_problems(&t), "{t}");
+    assert!(!reports_a_new_parse_error(&t), "{t}");
+}
+
+/// The file already misses one brace at its end; the change takes one more: that one is new.
+#[test]
+fn a_second_missing_brace_at_the_same_place_is_new() {
+    let before = "mod m {\n    fn a() {}\n";
+    let after = "mod m {\n    fn a() {\n";
+    let t = one("src/a.rs", before, after).text();
+    assert!(reports_a_new_parse_error(&t), "{t}");
+}
+
+/// A file that no grammar reads is not "no problems": TOML, Luau and JSON lines have none.
+#[test]
+fn a_file_with_no_grammar_is_not_checked_and_says_why() {
+    let mut wrong = Vec::new();
+    for (path, text) in [
+        ("a.toml", "[a\nb = 1\n"),
+        ("a.luau", "local function f(\n"),
+        ("a.jsonl", "{\n"),
+    ] {
+        let t = run(&[changed(path, None, Some(text))]).text();
+        let why = format!("not checked: {path} (drgnx has no grammar for this file type)\n");
+        if says_no_problems(&t) || !t.contains(&why) || !t.ends_with("no check ran\n") {
+            wrong.push(t);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_language_whose_grammar_is_not_installed_is_not_checked() {
+    let files = [changed("src/a.rs", None, Some("fn f() {\n"))];
+    let t = saman::entry(|b| {
+        let set = ParserSet::text_only();
+        let view = Texts(Default::default());
+        check(b, &set, &view, &files, &Commands::default())
+            .unwrap()
+            .text()
+    })
+    .unwrap();
+    assert!(
+        t.contains("not checked: src/a.rs (the rust grammar is not installed)\n"),
+        "{t}"
+    );
+    assert!(t.ends_with("no check ran\n"), "{t}");
+}
+
+#[test]
+fn a_deleted_file_is_not_checked() {
+    let t = run(&[changed("src/a.rs", Some("fn f() {}\n"), None)]).text();
+    assert!(
+        t.contains("not checked: src/a.rs (the change deletes it)\n"),
+        "{t}"
+    );
+    assert!(!says_no_problems(&t), "{t}");
+}
+
+/// One file read and one not: the verdict says that not every file was checked, never the bare "no problems".
+#[test]
+fn a_verdict_of_some_unchecked_files_is_not_the_bare_no_problems() {
+    let t = run(&[
+        changed("src/a.rs", None, Some("fn f() {}\n")),
+        changed("a.toml", None, Some("[a]\n")),
+    ])
+    .text();
+    assert!(
+        t.ends_with("no problems found, but not every file was checked\n"),
+        "{t}"
+    );
+}
+
+/// A command of the settings reads every file, so a file with no grammar was checked by it: the verdict still names it.
+#[test]
+fn a_command_of_the_settings_is_a_check_of_a_file_with_no_grammar() {
+    let commands = Commands {
+        rules: Some("true".to_owned()),
+        ..Commands::default()
+    };
+    let t = run_with(&[changed("a.toml", None, Some("[a]\n"))], commands).text();
+    assert!(t.contains("not checked: a.toml"), "{t}");
+    assert!(
+        t.ends_with("no problems found, but not every file was checked\n"),
+        "{t}"
+    );
+}
+
+/// The new faults come first, so that the cut at the verdict's size never takes them for old ones.
+#[test]
+fn a_new_parse_error_stands_before_an_old_one() {
+    let before = "fn a() {\n    let x = ;\n}\n\nfn b() {}\n\nfn d() {}\n";
+    let after = "fn a() {\n    let x = ;\n}\n\nfn b() {}\n\nfn d( {}\n";
+    let t = one("src/a.rs", before, after).text();
+    let new = t.find("src/a.rs:7: parse error").expect(&t);
+    let old = t.find("src/a.rs:2: parse error (there before").expect(&t);
+    assert!(new < old, "{t}");
+}
