@@ -144,9 +144,12 @@ fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
         assert!(store::write(&h, "s1", &r, Some("x1")).await.unwrap());
         assert_eq!(wakes(&h).await, ["x2"], "the delivered wake's row is gone");
         let row = store::read(&h, "s1").await.unwrap().expect("the row");
+        // the queue gave the prompt its number
+        let mut numbered = item.clone();
+        numbered.id = 1;
         assert_eq!(
             row.queue.items().cloned().collect::<Vec<_>>(),
-            std::slice::from_ref(&item)
+            std::slice::from_ref(&numbered)
         );
         // a late write (a newer row holds the prompt too) still takes its wake; a write of no wake keeps them
         let mut late = Row::new();
@@ -401,9 +404,12 @@ fn the_list_keeps_names_apart_and_loses_no_row_over_random_events_and_restarts()
                         }
                     }
                     ListStep::Restart => {
-                        drop((s, h));
+                        drop(h);
                         let path = dir.path().to_owned();
                         (s, h) = crate::clock::blocking(move |b| {
+                            // the store's thread has ended before the file opens again
+                            s.close(std::time::Duration::from_secs(10));
+                            drop(s);
                             vitni::runtime_db::open(b, &path).unwrap()
                         })
                         .await

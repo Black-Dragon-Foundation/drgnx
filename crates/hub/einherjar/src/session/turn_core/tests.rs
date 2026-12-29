@@ -1498,10 +1498,10 @@ fn a_swap_or_a_kill_takes_back_a_prompt_whose_line_is_not_written() {
     let mut c = sending();
     let fx = c.step(TurnEvent::Kill { why: KillWhy::User });
     assert!(!c.writes(1));
-    assert!(
-        fx.contains(&TurnEffect::Discard(vec![item("a", Origin::User)])),
-        "{fx:?}"
-    );
+    // the queue numbered the prompt it took
+    let mut numbered = item("a", Origin::User);
+    numbered.id = 1;
+    assert!(fx.contains(&TurnEffect::Discard(vec![numbered])), "{fx:?}");
 }
 
 // ---- a Stop before the send wins ----
