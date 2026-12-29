@@ -1128,12 +1128,11 @@ fn a_job_that_lacks_disk_is_passed_until_the_disk_covers_it() {
 /// [D] A runner that is gone keeps nothing, and the job takes the room of another one.
 #[test]
 fn a_runner_that_is_gone_keeps_no_room() {
-    let (mut job, _) = two_large(3, &[0, 1]);
-    job.offers[0].end_s = 500.0;
-    job.offers[1].end_s = 100.0;
-    let rooms = rooms_after(&BTreeMap::new(), 2, std::slice::from_ref(&job), 100);
+    let (only_r1, _) = two_large(3, &[1]);
+    let (both, _) = two_large(3, &[0, 1]);
+    let rooms = rooms_after(&BTreeMap::new(), 2, &[only_r1], 100);
     assert_eq!(kept_on(&rooms, "r1"), Some("j1"));
-    let rooms = rooms_after(&rooms, 1, std::slice::from_ref(&job), 102);
+    let rooms = rooms_after(&rooms, 1, &[both], 102);
     assert!(!rooms.contains_key("r1"));
     assert_eq!(kept_on(&rooms, "r0"), Some("j1"));
 }
