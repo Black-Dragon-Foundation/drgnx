@@ -29,6 +29,7 @@ pub use settings::{FontSettings, Role, RoleFont};
 use glitnir::atlas::{Atlases, GlyphId};
 use glitnir::geom::Rect;
 use glitnir::text::{PlacedGlyph, TextRun};
+use harfrust::{Feature, Tag};
 use kvardi::{Px, Scale};
 use shape::Inner;
 use std::cell::RefCell;
@@ -136,7 +137,7 @@ pub fn shape(
     let (gs, _) = f
         .inner
         .borrow_mut()
-        .line(b, rf, text, lang, size, ligatures(r));
+        .line(b, rf, text, lang, size, &features(r));
     let scale120 = (scale.effective() * 120.0).round() as u32;
     let size_px = (size * 64.0).round() as u32;
     let glyphs = gs
@@ -181,17 +182,23 @@ pub fn advance(
     let size = rf.size.to_px_f32(scale);
     f.inner
         .borrow_mut()
-        .line(b, rf, text, lang, size, ligatures(r))
+        .line(b, rf, text, lang, size, &features(r))
         .1
 }
 
-/// Whether text of role R joins letters into ligatures: code does not, in a file and in the row of a list (the look's
-/// `.code`).
-fn ligatures(r: Role) -> bool {
-    !matches!(
-        r,
-        Role::Code | Role::CodeItalic | Role::ListCode | Role::ListCodeItalic
-    )
+/// The features of a font that text of role R turns off or on. Code joins no letters into ligatures, in a file and in the
+/// row of a list (the look's `.code`); the digits of a column have one width (its `tabular-nums`).
+fn features(r: Role) -> Vec<Feature> {
+    let set: &[(&[u8; 4], u32)] = match r {
+        Role::Code | Role::CodeItalic | Role::ListCode | Role::ListCodeItalic => {
+            &[(b"liga", 0), (b"calt", 0)]
+        }
+        Role::Digits => &[(b"tnum", 1)],
+        _ => &[],
+    };
+    let set = set.iter();
+    set.map(|(tag, on)| Feature::new(Tag::new(tag), *on, ..))
+        .collect()
 }
 
 /// The font's glyph id inside glyph key G (the key also carries the subpixel bin).

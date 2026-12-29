@@ -192,6 +192,23 @@ fn code_draws_the_two_characters_of_an_arrow() {
     .unwrap();
 }
 
+// Proves: times below one another are as wide as each other, in the font of the small text, which has other digits.
+#[test]
+fn the_digits_of_a_column_have_one_width() {
+    saman::entry(|b| {
+        let mut set = FontSettings::default();
+        let f = Fonts::open(&set).unwrap();
+        let wide = |r: Role, text: &str| advance(b, &f, r, text, None, &scale(1.0));
+        assert_ne!(wide(Role::Small, "14:11"), wide(Role::Small, "20:08"));
+        assert_eq!(wide(Role::Digits, "14:11"), wide(Role::Digits, "20:08"));
+        // it follows the setting of the small text
+        let font = RoleFont::new("DejaVu Sans", 9.0, 400, 12.0);
+        set.set(Role::Small, font.clone());
+        assert_eq!(set.get(Role::Digits), &font);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_font_setting_change_reshapes_at_once() {
     saman::entry(|b2| {

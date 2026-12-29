@@ -11,12 +11,12 @@ use std::ops::Range;
 use glitnir::frames::HAIRLINE;
 use glitnir::geom::Rect;
 use glitnir::prim::Prim;
-use kvardi::{Lp, Px};
+use kvardi::{Lp, Px, Scale};
 use mot::Token;
 use skjal::View;
 use skuggsja::highlight::Highlighter;
 use skuggsja::{DisplayMap, Highlights};
-use stafr::Role;
+use stafr::{Fonts, LineCache, Role};
 use tafl::{Engine, Obj, Origin};
 use vefr::{Buffer, Edit, Stamp};
 
@@ -54,8 +54,9 @@ struct Head {
     /// How many lines the text has.
     total: usize,
     last: String,
-    /// Where the lines start in [`Preview::code`].
+    /// Where the lines start in [`Preview::code`], and where the last one does.
     from: usize,
+    last_from: usize,
 }
 
 /// A text cut to the rows that there are for it.
@@ -80,13 +81,21 @@ impl Head {
             code.push('\n');
             *chars += 1;
         }
+        let total = text.bytes().filter(|b| *b == b'\n').count() + 1;
+        let last = clean(text.rsplit('\n').next().unwrap_or_default());
         let from = *chars;
-        let joined = lines.join("\n");
+        let mut joined = lines.join("\n");
+        // the last line is one of them, or comes after them
+        if lines.len() < total {
+            joined.push('\n');
+            joined.push_str(&last);
+        }
         *chars += joined.chars().count();
         code.push_str(&joined);
         Head {
-            total: text.bytes().filter(|b| *b == b'\n').count() + 1,
-            last: clean(text.rsplit('\n').next().unwrap_or_default()),
+            total,
+            last_from: *chars - last.chars().count(),
+            last,
             lines,
             from,
         }
@@ -155,6 +164,8 @@ struct Put {
     code: (usize, usize),
     /// The words about the lines that are left out, in the copy.
     more: Option<Range<usize>>,
+    /// Where the last line of the whole text starts in [`Preview::code`]: it comes after those words.
+    last: usize,
     /// It starts at the start of a line, and its last line has no text: it is whole lines before that line.
     above: bool,
 }
@@ -238,6 +249,7 @@ impl Preview {
                 now: at..at + n,
                 code: (head.from, cut.code),
                 more: cut.more.map(|m| at + m.start..at + m.end),
+                last: head.last_from,
                 above: line.start == was.start && cut.text.ends_with('\n'),
             });
             end = was.end;
@@ -307,6 +319,12 @@ impl Through {
             }
         }
         own
+    }
+
+    /// Whether a text starts in row ROW: the word on it is there.
+    pub fn starts_in(&self, row: u64) -> bool {
+        let mut starts = self.puts.iter().map(|p| p.now.start);
+        starts.any(|c| self.map.to_display(&self.buf, c).row == row)
     }
 
     /// The room that the rows of the copy have between their letters: at which column of row ROW, and how much, logical px.
@@ -385,17 +403,25 @@ impl Highlights for Colours<'_> {
             if at < p.now.start {
                 let from = self.t.base_of(at);
                 take(self.text, from..from + (p.now.start - at), at);
-                at = p.now.start;
             }
-            let (from, n) = p.code;
-            let end = chars.end.min(p.now.start + n);
-            if let Some(code) = self.code.filter(|_| at < end) {
-                let a = from + (at - p.now.start);
-                take(&OnTint(code), a..a + (end - at), at);
-            }
-            if let Some(more) = &p.more {
-                let said = more.start.max(chars.start)..more.end.min(chars.end);
-                take(&Muted, said.start..said.end.max(said.start), said.start);
+            // its lines, the words about those that are left out, and its last line
+            let end = p.now.end;
+            let more = p.more.clone().unwrap_or(end..end);
+            let last = (more.end + 1).min(end)..end;
+            let lines = p.now.start..p.now.start + p.code.1;
+            for (now, from) in [(lines, Some(p.code.0)), (more, None), (last, Some(p.last))] {
+                let seen = now.start.max(chars.start)..now.end.min(chars.end);
+                if seen.is_empty() {
+                    continue;
+                }
+                match (from, self.code) {
+                    (None, _) => take(&Muted, seen.clone(), seen.start),
+                    (Some(from), Some(code)) => {
+                        let a = from + (seen.start - now.start);
+                        take(&OnTint(code), a..a + seen.len(), seen.start);
+                    }
+                    (Some(_), None) => {}
+                }
             }
             at = p.now.end.min(chars.end);
         }
@@ -440,6 +466,24 @@ pub(super) struct Rows<'a> {
     pub card: Option<Rect>,
     pub high: i32,
     pub y_of: &'a dyn Fn(u64) -> i32,
+}
+
+/// Where the word on a preview in the view WHOLE stands at the latest, and the width of its surface; the word itself is RUN
+/// px wide.
+fn word_at(whole: Rect, run: i32, s: &Scale) -> (i32, i32) {
+    let px = |lp: f32| Lp(lp).to_px(s).0;
+    let w = run + 2 * px(CHIP_PAD);
+    (whole.x + whole.w - px(CHIP_RIGHT) - w, w)
+}
+
+/// Where the text of the first row of a preview ends in the view WHOLE: before the word on it, with room between them.
+pub(super) fn first_row_end(
+    b: &saman::Blocking,
+    (fonts, cache, s): (&Fonts, &mut LineCache, &Scale),
+    whole: Rect,
+) -> i32 {
+    let run = cache.get(b, fonts, Role::Tag, WORD, None, s).width();
+    word_at(whole, run, s).0 - Lp(CHIP_AFTER).to_px(s).0
 }
 
 impl Emit<'_> {
@@ -530,8 +574,7 @@ impl Emit<'_> {
                 continue;
             };
             let run = self.cache.get(b, self.fonts, Role::Tag, WORD, None, s);
-            let w = run.width() + 2 * px(CHIP_PAD);
-            let last = rows.whole.x + rows.whole.w - px(CHIP_RIGHT) - w;
+            let (last, w) = word_at(rows.whole, run.width(), s);
             let after = rows.x + text_end + px(ROOM_AFTER + CHIP_AFTER);
             let x = if band.alone { last.min(after) } else { last };
             let y = (rows.y_of)(band.row) + px(CHIP_TOP);
@@ -676,6 +719,7 @@ mod tests {
             now,
             code: (0, 0),
             more: None,
+            last: 0,
             above,
         }
     }

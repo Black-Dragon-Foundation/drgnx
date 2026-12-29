@@ -84,8 +84,9 @@ Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `
 group of rows), `tag` (10.5 px 600: the word on a tag in a text), `state` (14 px 600: the title of a page that has nothing
 to show), `ui-medium` (13 px 500: the words of a setting in a page), `mark` (the code font, 11 px 600) and `list-code`
 (the code font, 12.5 px: code in the row of a list, and the text of a view with `line_numbers_from`, on the lines of a
-file). `Style::Link` and `Style::LinkSmall` are words in a row that a click runs something on: the `button` roles in the
-accent.
+file). `digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
+code it has no setting of its own. `Style::Link` and `Style::LinkSmall` are words in a row that a click runs something on:
+the `button` roles in the accent.
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
@@ -245,7 +246,8 @@ way. Code: `crates/ui/mynd/src/view/`.
 - **A preview.** `Documents::show_preview(e, v, (text, parts), language)` shows what a paste of the text would give at the
   user's cursors, and changes nothing. Each frame draws it from a copy of the text with the change in it
   (`view/preview.rs`): the document, its journal, another view, a search and a screen reader never see it. The texts
-  together take at most half of the view's rows; a longer one says how many lines are left out. A change of the text at
+  together take at most half of the view's rows; a longer one says how many lines are left out. The first row has the word
+  "Preview" at its right, and a longer text of that row ends in dots before it. A change of the text at
   another place moves it. After a change at its place `preview_touched` says so one time: the user looks again before the
   text goes in. `end_preview` ends it.
 - **Meaning.** A view is a `MultilineTextInput` node. Its children are `TextRun` nodes for 500 lines around the caret,

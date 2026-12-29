@@ -78,6 +78,8 @@ pub enum Style {
     LabelStrong,
     /// A path or the status bar (12 px, muted).
     Small,
+    /// [`Style::Small`] with digits of one width: a time in a column.
+    Digits,
     /// A section's title (11.5 px, 600, subtle).
     Section,
     /// A git letter (code font, 11 px, 600).

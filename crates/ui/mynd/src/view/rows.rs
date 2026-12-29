@@ -826,19 +826,27 @@ impl Emit<'_> {
                 left = shaped.columns.side(at.col, was, r.w, measure.caret());
             }
         }
+        // the first row of a preview ends in dots before the word on it
+        let first_row = through.as_ref().map(|t| {
+            let fonts = (self.fonts, &mut *self.cache, s);
+            let end = preview::first_row_end(b, fonts, whole) - r.x;
+            (t, end.clamp(0, r.w.max(0)))
+        });
         let mut columns = measure;
         let mut shapes: HashMap<u64, Shaped> = HashMap::new();
         for (line, _) in &vis.lines {
             // the rows that show, and one more on each side: a drag beyond the view goes there next
             let near = [line.row.saturating_sub(1), line.row, line.row + 1];
             if near.into_iter().any(shown) {
+                let end = first_row.filter(|(t, _)| t.starts_in(line.row));
+                let end = end.map(|(_, end)| end);
                 let shaped = shape_row(
                     b,
                     (self.fonts, &mut *self.cache, s),
                     (line, from_of(line), cell_px),
                     &gaps_of(line.row),
-                    (left, r.w),
-                    (small, small),
+                    (left, end.unwrap_or(r.w)),
+                    (small, small || end.is_some()),
                 );
                 columns.insert(line.row, shaped.columns.clone());
                 shapes.insert(line.row, shaped);

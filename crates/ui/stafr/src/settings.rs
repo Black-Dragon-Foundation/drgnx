@@ -33,6 +33,8 @@ pub enum Role {
     ButtonSmall,
     /// A path, a detail and the status bar (12 px).
     Small,
+    /// [`Role::Small`] with digits that all have one width (a time in a column). It has no settings of its own.
+    Digits,
     /// A section's title (11.5 px, weight 600).
     Section,
     /// A git letter (the code font, 11 px, weight 600).
@@ -92,6 +94,7 @@ impl Role {
             Role::Button => "button",
             Role::ButtonSmall => "button-small",
             Role::Small => "small",
+            Role::Digits => "digits",
             Role::Section => "section",
             Role::Mark => "mark",
             Role::Group => "group",
@@ -189,6 +192,7 @@ impl FontSettings {
         match role {
             Role::CodeItalic => &self.italics[0],
             Role::ListCodeItalic => &self.italics[1],
+            Role::Digits => self.get(Role::Small),
             _ => &self.roles[role.index()],
         }
     }
@@ -197,7 +201,7 @@ impl FontSettings {
         let of = match role {
             Role::Code => Some(0),
             Role::ListCode => Some(1),
-            Role::CodeItalic | Role::ListCodeItalic => return,
+            Role::CodeItalic | Role::ListCodeItalic | Role::Digits => return,
             _ => None,
         };
         if let Some(i) = of {

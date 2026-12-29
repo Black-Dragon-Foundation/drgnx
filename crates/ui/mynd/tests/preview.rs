@@ -294,6 +294,66 @@ fn the_tint_of_a_preview_stays_in_the_round_corner_of_its_card() {
     .unwrap();
 }
 
+// Proves: the first line of a preview that is too long ends in dots before the word on it, with room between them, at each
+// scale; so does the text of the file after a preview in a line. The other lines go on to the edge.
+#[test]
+fn a_long_first_line_ends_in_dots_before_the_word() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let long = "x".repeat(300);
+        for scale in [1.0, 2.0] {
+            let mut w = win("dark");
+            let file = format!("a{long}\n\nb\n");
+            let (_, i, v) = opened(b2, &sb, (&mut docs, &mut e, &mut w), &file, &[(1, 0)]);
+            for (at, text) in [
+                ((1, 0), format!("{long}\n{long}")),
+                ((1, 0), long.clone()),
+                ((0, 1), "xy".to_owned()),
+            ] {
+                docs.place_cursors(&mut e, v, &[[at, at]]);
+                docs.show_preview(&mut e, v, (&text, None), "text")
+                    .expect("the preview");
+                let prims =
+                    common::content_prims(&frame(b2, &mut docs, &mut e, &mut w, scale, &[i]));
+                let raised = w.theme.colour(mot::Token::Raised).to_argb();
+                let fg = w.theme.colour(mot::Token::Fg).to_argb();
+                let mut chips = prims.iter().filter_map(|p| match p {
+                    glitnir::prim::Prim::Quad { rect, fill, .. } if *fill == raised => Some(*rect),
+                    _ => None,
+                });
+                let chip = chips.next_back().expect("the word has a surface");
+                let runs = prims.iter().filter_map(|p| match p {
+                    glitnir::prim::Prim::Text { run, .. } if run.color == fg => Some(run),
+                    _ => None,
+                });
+                let (first, others): (Vec<_>, Vec<_>) = runs
+                    .filter(|r| r.x < chip.x)
+                    .partition(|r| (chip.y..chip.y + chip.h).contains(&r.baseline));
+                let end = |r: &&glitnir::text::TextRun| r.x + r.width();
+                let last = first.iter().max_by_key(|r| end(r)).expect("the first line");
+                let gap = chip.x - end(last);
+                let px = |lp: f32| Lp(lp).to_px(common::scale(scale)).0;
+                assert!((px(10.0)..px(24.0)).contains(&gap), "{gap} at {scale}");
+                let dots = last
+                    .glyphs
+                    .iter()
+                    .max_by_key(|g| g.cluster)
+                    .expect("a glyph");
+                let same = last
+                    .glyphs
+                    .iter()
+                    .filter(|g| stafr::glyph_of(&g.key) == stafr::glyph_of(&dots.key));
+                assert_eq!(same.count(), 1, "no dots at the end");
+                if text.contains('\n') {
+                    assert!(others.iter().any(|r| end(r) > chip.x), "the second line");
+                }
+            }
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_preview_has_the_colours_of_its_language() {
     saman::entry(|b2| {
@@ -334,6 +394,22 @@ fn a_preview_has_the_colours_of_its_language() {
             // the colour of a comment is too weak on the tint
             let comment = (has(mot::Token::Comment), has(mot::Token::Faded));
             assert_eq!(comment, (false, true), "{runs:?}");
+            // the last line has its colours too when lines are left out before it, also more than a preview keeps
+            for n in [100, 1_000] {
+                while rx.try_recv().is_ok() {}
+                let text = "// c\n".repeat(n) + "fn main() {}";
+                docs.show_preview(&mut e, v, (&text, None), "rust")
+                    .expect("the preview");
+                frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+                a_turn().await;
+                assert!(rx.try_recv().is_ok(), "the parse never ended");
+                let commits = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+                let shown = rows(&docs, blocks(&docs, i)[0]);
+                assert!(shown.iter().any(|r| r.ends_with("more lines")), "{shown:?}");
+                let ink = w.theme.colour(mot::Token::Kw).to_argb();
+                let keywords = text_runs(&commits).iter().filter(|r| r.0 == ink).count();
+                assert_eq!(keywords, 1, "the last line of {n}");
+            }
         });
     })
     .unwrap();
