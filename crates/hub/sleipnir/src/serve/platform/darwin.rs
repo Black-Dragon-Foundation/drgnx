@@ -96,7 +96,10 @@ impl cleanup::Host for NoUnits<'_> {
         cleanup::Seen {
             containers: serde_json::Value::Array(vec![]),
             units: vec![],
-            folders: attempts::scan(b, self.0, &|unit: &str| attempt::active(b, Path::new(unit))),
+            folders: attempts::scan(b, self.0, &|units| {
+                let up = units.iter().filter(|u| attempt::active(b, Path::new(u)));
+                Some(up.map(|u| (*u).to_string()).collect())
+            }),
             slices: None,
             ..cleanup::Seen::default()
         }

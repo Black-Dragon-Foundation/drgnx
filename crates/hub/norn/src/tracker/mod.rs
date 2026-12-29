@@ -30,8 +30,10 @@ pub type LinkName = String;
 
 /// How long a claim holds without a heartbeat (as the job runner's lease, `drgnx-coord-lease-minutes`).
 pub const LEASE_SECS: f64 = 15.0 * 60.0;
-/// The longest body, acceptance or note, in characters.
-pub const TEXT_MAX: usize = 8000;
+/// The longest body, acceptance or note, in characters: a longer one is refused, never cut.
+pub const TEXT_MAX: usize = 32_000;
+/// The longest reason of a change of state, in characters. The note that it comes from has the whole text.
+pub const REASON_MAX: usize = 8000;
 /// The longest title, in characters (one line).
 pub const TITLE_MAX: usize = 200;
 /// The longest label, in characters (one line).
@@ -830,10 +832,19 @@ pub(crate) fn clean_title(text: &str) -> Result<String, WriteError> {
     Ok(t)
 }
 
-/// A body, acceptance or note: no secret, at most [`TEXT_MAX`].
+/// A body, acceptance or note, whole: no secret, no control character, at most [`TEXT_MAX`]. A longer one is refused with
+/// both numbers, because a reader of a text that was cut does not know that something is missing.
 pub(crate) fn clean_text(field: &str, text: &str) -> Result<String, WriteError> {
     no_secret(field, text)?;
-    Ok(runstav::text::cut(text, TEXT_MAX).0)
+    let clean = runstav::text::cut(text, usize::MAX).0;
+    let size = clean.chars().count();
+    if size > TEXT_MAX {
+        return Err(refused(format!(
+            "the {field} has {size} characters, the limit is {TEXT_MAX}: nothing was written. Make it shorter, or write \
+             it in parts"
+        )));
+    }
+    Ok(clean)
 }
 
 /// Labels: no secret, each one line of at most [`LABEL_MAX`], empty ones dropped, each once.

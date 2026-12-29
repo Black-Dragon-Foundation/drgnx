@@ -1,0 +1,37 @@
+{"scenario": "agents/rows-names-and-the-end-of-a-conversation", "requires": ["v1"], "doc": "The Agents panel's list (docs/develop/agents-panel.md): a start asked twice with one request makes one session and sends its first message once; agents/rows has its row with its name, its project and its life; agents/profiles lists what can be started; a row leaves the list only when its session ended, and its conversation stays until agents/conversation/delete, which refuses another count than the question showed."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "agents", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "request": "r-1", "message": "hello"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": "agents", "delta": {"kind": "agents", "ids": ["$sid"]}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "request": "r-1", "message": "hello"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$sid", "name": "$string"}}}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 901, "result": {"session": {"status": "idle"}, "entries": [{"type": "user", "text": "hello"}, {"type": "agent", "text": "You said: hello"}, {"type": "stop", "stop": "EndTurn"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/rows", "params": {"project": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"instance": "$string", "version": "$number", "project": "$string", "rows": [{"id": "$sid", "name": "$string", "sign": "$string", "number": 1, "folder": "$ROOT/work", "life": {"state": "live"}, "holds": [], "working": false, "files": 0, "requests": [], "queue": [], "outside": false, "needs_you": false}], "others": []}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/profiles", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"profiles": {"$contains": [{"name": "mock-claude", "installed": true}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/forget", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/kill", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 902, "result": {"rows": [{"id": "$sid", "life": {"state": "ended", "reason": {"why": "user-kill"}}}]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/forget", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/rows", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"rows": []}}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "agents/conversation/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"count": 1, "conversations": [{"session": "$sid", "title": "hello", "lives": false}]}}}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "agents/conversation/delete", "params": {"sessions": ["$sid"], "count": 3}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "error": {"code": "invalid-params", "data": {"kind": "count-changed", "count": 1}}}}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "agents/conversation/delete", "params": {"all": true, "count": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "result": {"deleted": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 12, "method": "agents/conversation/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 12, "result": {"count": 0, "conversations": []}}}

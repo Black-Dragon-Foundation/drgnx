@@ -475,7 +475,9 @@ impl Ctx {
                 ),
             );
         }
-        super::results::not_fresh(b2, dir, &meta.spec, &mut result);
+        if super::results::not_fresh(b2, dir, &meta.spec, &mut result) {
+            self.lose_results(b2, &meta.spec);
+        }
         let (had_pool, lap) = (pool.is_some(), stund::Lap::start());
         let layers = timed(&who, "results", || {
             pool.map_or_else(Vec::new, |p| self.end_results(b2, p, &meta.spec, &result))

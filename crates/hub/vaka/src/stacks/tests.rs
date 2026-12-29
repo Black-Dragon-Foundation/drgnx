@@ -57,7 +57,6 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
             "runners queue: last frames",
             "runtime workers",
             "runtime tasks",
-            "own work",
         ] {
             assert!(text.contains(&format!("== {title} ==")), "{title}: {text}");
         }
@@ -193,7 +192,8 @@ fn a_thread_in_the_disk_wait_names_its_blocking_call() {
     );
 }
 
-// a part whose thread from an earlier dump has not ended is not asked again: one thread at most, the part named as such
+// a part whose thread from an earlier dump has not ended is not asked again: one thread at most, the part named as such,
+// however many dumps ask
 #[test]
 fn a_stuck_part_is_not_asked_again_while_its_thread_runs() {
     saman::entry(|b2| {
@@ -201,27 +201,84 @@ fn a_stuck_part_is_not_asked_again_while_its_thread_runs() {
         let started = Arc::new(AtomicUsize::new(0));
         let s = started.clone();
         let released = std::sync::Mutex::new(released);
-        static FLAG: AtomicBool = AtomicBool::new(false);
-        let stuck = Part::flagged("stuck-twice", &FLAG, move |b| {
+        static PLACE: Place = Place::new();
+        let stuck = Part::placed("stuck-twice", &PLACE, move |b| {
             s.fetch_add(1, Ordering::SeqCst);
-            saman::delivered(saman::recv(b, &saman::lock(&released)), "test: the release");
+            // the test's end of the channel is gone: this and each later call goes on
+            saman::recv(b, &saman::lock(&released)).unwrap_or_default();
             "late".into()
         });
         let parts = [stuck];
         let first = render(b2, "h", &parts, Duration::from_millis(100));
         assert!(first.contains("no answer within 100 ms"), "{first}");
-        let second = render(b2, "h", &parts, Duration::from_millis(100));
-        assert!(
-            second.contains("its thread from an earlier dump has not ended"),
-            "{second}"
-        );
+        for again in 2..=3 {
+            let text = render(b2, "h", &parts, Duration::from_millis(100));
+            assert!(
+                text.contains("its thread from an earlier dump has not ended"),
+                "dump {again}: {text}"
+            );
+        }
         assert_eq!(started.load(Ordering::SeqCst), 1, "no second thread");
         // the thread ends: the part is asked again
-        release.send(()).unwrap();
-        skuld::wait_until("the stuck part's thread ended", 10, || {
-            let again = render(b2, "h", &parts, Duration::from_millis(100));
-            (!again.contains("has not ended")).then_some(())
+        drop(release);
+        let text = render(b2, "h", &parts, Duration::from_secs(10));
+        assert!(text.contains("== stuck-twice ==\nlate"), "{text}");
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+    })
+    .unwrap();
+}
+
+// a dump that comes while a part's thread from the dump before is at its end waits for that end and asks the part: the
+// part was missing from the user's dump because the thread of a stall's dump, a moment before, was not done. The other
+// parts are asked first: here the thread ends only when one of them runs
+#[test]
+fn a_part_still_at_work_for_an_earlier_dump_is_asked_when_it_ends() {
+    saman::entry(|b| {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let calls = AtomicUsize::new(0);
+        static PLACE: Place = Place::new();
+        let slow = Part::placed("slow", &PLACE, move |b| {
+            let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == 1 {
+                saman::recv(b, &saman::lock(&released)).unwrap_or_default();
+            }
+            format!("call {call}")
         });
+        let first = render(
+            b,
+            "h",
+            std::slice::from_ref(&slow),
+            Duration::from_millis(100),
+        );
+        assert!(first.contains("no answer within 100 ms"), "{first}");
+        let frees = Part::new("frees", move || {
+            release.send(()).unwrap();
+            "freed".into()
+        });
+        let second = render(b, "h", &[slow, frees], Duration::from_secs(10));
+        assert!(second.contains("== slow ==\ncall 2"), "{second}");
+        assert!(second.contains("== frees ==\nfreed"), "{second}");
+    })
+    .unwrap();
+}
+
+// a part that panics frees its place: the next dump asks it
+#[test]
+fn a_part_that_panics_is_asked_by_the_next_dump() {
+    saman::entry(|b| {
+        let calls = AtomicUsize::new(0);
+        static PLACE: Place = Place::new();
+        let parts = [Part::placed("panics", &PLACE, move |_b| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("the part's first call");
+            }
+            "second call".into()
+        })];
+        let first = render(b, "h", &parts, Duration::from_secs(10));
+        assert!(first.contains("no answer"), "{first}");
+        let second = render(b, "h", &parts, Duration::from_secs(10));
+        assert!(second.contains("== panics ==\nsecond call"), "{second}");
     })
     .unwrap();
 }

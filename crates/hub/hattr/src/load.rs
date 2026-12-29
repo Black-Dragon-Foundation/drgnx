@@ -7,6 +7,8 @@
 //! - A user, machine or project-local file is checked on open: a link is followed (a stow link); what it points at
 //!   must be a regular file of at most 1 MiB, owned by the user, writable by nobody else.  A project's file is in the
 //!   repository: it gets the size and depth limits only.
+//! - A file that a program is writing now ([`Writing`]): nothing of it is taken, and it is no problem. The close wakes the
+//!   reader again.
 //! - A file that does not read (refused, or not well-formed): its level stays as it was, so every `strict` setting has
 //!   its shipped default and every other one its last good value from `kv` (else its default).  One problem says why.
 //! - An entry whose value does not fit falls back alone, by the same rule; its problem names the file and the line.
@@ -17,13 +19,14 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use runstav::methods::gateway::ProviderConfig;
 use serde_json::Value;
 use skipan::{Kind, Level, Options, Scope, SettingsSnapshot};
 
+use super::writing::Writing;
 use super::{OnError, RUNTIME, RuntimeValues, STYLE_KEY, defaults, overrides, providers};
 
 /// The user's file, in the config folder.
@@ -113,6 +116,20 @@ pub enum Stamp {
     },
 }
 
+/// The stamps of the settings files, by path.
+pub(crate) type Stamps = BTreeMap<PathBuf, Stamp>;
+
+/// The stamps of FILES now.
+pub(crate) fn stamps(b: &saman::Blocking, files: Vec<PathBuf>) -> Stamps {
+    files
+        .into_iter()
+        .map(|p| {
+            let s = stamp(b, &p);
+            (p, s)
+        })
+        .collect()
+}
+
 /// PATH's stamp, through a link.
 pub fn stamp(b: &saman::Blocking, path: &Path) -> Stamp {
     match eitri::fs::metadata(b, path) {
@@ -186,8 +203,8 @@ fn decoder(name: &'static str) -> skipan::Decoder {
 }
 
 /// A stack with every runtime setting defined, the last good values of KV seeded at the user level, and the checks
-/// of the files in place.  No file is attached yet.
-pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
+/// of the files in place.  No file is attached yet.  A file that WRITING says is being written is not read.
+pub(crate) fn build_stack(kv: &Kv, writing: &Arc<Writing>) -> skipan::Settings {
     let stack = skipan::Settings::new();
     stack.skip_unknown_keys();
     let d = defaults();
@@ -217,10 +234,16 @@ pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
     stack
         .restrict(Level::Project, crate::trust::rules())
         .expect("the project level takes rules");
-    let checked: skipan::FileReader = Arc::new(read_checked);
+    let whole = |read: fn(&saman::Blocking, &Path) -> villa::Result<Option<Vec<u8>>>| {
+        let writing = writing.clone();
+        let reader: skipan::FileReader =
+            Arc::new(move |b, path| writing.whole(path, || read(b, path)));
+        reader
+    };
     for level in [Level::User, Level::Machine, Level::ProjectLocal] {
-        stack.read_files_with(level, checked.clone());
+        stack.read_files_with(level, whole(read_checked));
     }
+    stack.read_files_with(Level::Project, whole(skipan::read_file));
     for (name, text) in &kv.last_good {
         if let Ok(v) = serde_json::from_str::<Value>(text) {
             // a name that is no longer a setting, or a value that no longer fits, is simply not kept
@@ -244,9 +267,11 @@ pub(crate) fn attach_config(stack: &skipan::Settings, config_dir: &Path) {
 
 /// The settings files in CONFIG_DIR with KV's last good values for the fallbacks (no file: the defaults).
 pub fn load(b: &saman::Blocking, config_dir: &Path, kv: &Kv) -> Loaded {
-    let stack = build_stack(kv);
+    let writing = Arc::new(Writing::default());
+    let stack = build_stack(kv, &writing);
     attach_config(&stack, config_dir);
-    let read = reload(b, &stack, Some(&config_dir.join(FILE)));
+    let user = config_dir.join(FILE);
+    let (read, _) = reload(b, &stack, Some(&user), &LastRead::default(), &writing);
     assemble(&stack, &read)
 }
 
@@ -268,23 +293,40 @@ impl Default for LastRead {
 }
 
 /// STACK's files read again, and USER_FILE's state (none: a front with no config folder): skipan's problems, then the
-/// style problem ([`style_problem`]).
+/// style problem ([`style_problem`]). A file that is being written now is not taken: what the read BEFORE found of it
+/// stays, and it is in the second value.
 pub(crate) fn reload(
     b: &saman::Blocking,
     stack: &skipan::Settings,
     user_file: Option<&Path>,
-) -> LastRead {
-    let problems = match stack.reload(b) {
-        Ok(mut p) => {
-            p.extend(style_problem(b, stack));
-            p
+    before: &LastRead,
+    writing: &Writing,
+) -> (LastRead, Vec<PathBuf>) {
+    let (problems, waits) = match stack.reload_all(b) {
+        Ok(skipan::Reloaded {
+            mut problems,
+            waits,
+        }) => {
+            problems.extend(style_problem(b, stack));
+            for w in &waits {
+                let of = format!("{}:", w.display());
+                for p in before.problems.iter().filter(|p| p.starts_with(&of)) {
+                    if !problems.contains(p) {
+                        problems.push(p.clone());
+                    }
+                }
+            }
+            (problems, waits)
         }
-        Err(e) => vec![format!("the settings did not reload: {e}")],
+        Err(e) => (vec![format!("the settings did not reload: {e}")], vec![]),
     };
-    LastRead {
-        problems,
-        file: file_state(b, user_file),
-    }
+    let file = match user_file {
+        None => FileState::Absent,
+        Some(p) if waits.iter().any(|w| w == p) => before.file,
+        // a save that begins only now: its event wakes the reader again
+        Some(p) => file_state(b, p, writing).unwrap_or(before.file),
+    };
+    (LastRead { problems, file }, waits)
 }
 
 /// The problem of the writing style a settings file names, when no style has that name (decoding takes any name, so
@@ -309,13 +351,11 @@ pub(crate) fn style_problem(b: &saman::Blocking, stack: &skipan::Settings) -> Op
     ))
 }
 
-/// The user's file at PATH (none: a front with no config folder), as the last read found it.
-pub(crate) fn file_state(b: &saman::Blocking, path: Option<&Path>) -> FileState {
-    let Some(path) = path else {
-        return FileState::Absent;
-    };
-    match read_checked(b, path) {
+/// The user's file at PATH, as the last read found it; none while it is being written.
+fn file_state(b: &saman::Blocking, path: &Path, writing: &Writing) -> Option<FileState> {
+    let state = match writing.whole(path, || read_checked(b, path)) {
         Ok(None) => FileState::Absent,
+        Err(e) if e.kind() == villa::Kind::Unavailable => return None,
         Err(_) => FileState::Failed,
         Ok(Some(bytes)) => match std::str::from_utf8(&bytes)
             .ok()
@@ -324,7 +364,8 @@ pub(crate) fn file_state(b: &saman::Blocking, path: Option<&Path>) -> FileState 
             Some(_) => FileState::Ok,
             None => FileState::Failed,
         },
-    }
+    };
+    Some(state)
 }
 
 /// STACK's global values with what the last READ found (skipan's messages, the user's file).  Nothing is read here.

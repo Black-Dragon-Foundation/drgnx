@@ -607,7 +607,7 @@ struct TaskReadArgs {
     cursor: Option<String>,
     /// find: task (default), plan, spec, decision, run
     kind: Option<String>,
-    /// Full bodies and links
+    /// Bodies (get: links; false: none)
     detail: Option<bool>,
 }
 
@@ -632,7 +632,8 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
     let offset = offset_of(&a.cursor)?;
-    let detail = a.detail.unwrap_or(false);
+    let asked = a.detail;
+    let detail = asked.unwrap_or(false);
     let kept = super::kept::of_answer(coord).await?;
     match a.op.as_str() {
         "get" => {
@@ -642,7 +643,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                 return Err(Fail::args(format!("include is links, notes or history, not {bad:?}")));
             }
             kept
-                .read(coord.db(), move |c, kept| get(c, &caller, now, kept, &id, &include, detail))
+                .read(coord.db(), move |c, kept| get(c, &caller, now, kept, &id, &include, asked))
                 .await
                 .map_err(err)?
         }
@@ -724,6 +725,7 @@ fn cap(mut a: Answer, limit: usize) -> Answer {
     a
 }
 
+/// The task or the note ID. A task was asked for by its id, so its text is in the answer unless DETAIL is false.
 fn get(
     c: &Connection,
     caller: &Caller,
@@ -731,7 +733,7 @@ fn get(
     kept: &Arc<KeptOut>,
     id: &str,
     include: &[String],
-    detail: bool,
+    detail: Option<bool>,
 ) -> Result<Result<Answer, Fail>, CoordError> {
     let look = Look::new(c, caller, now, kept)?;
     let no = || Err(Fail::not_found(format!("no such task: {id}")));
@@ -744,13 +746,18 @@ fn get(
     if e.kind != "task" {
         return Ok(no());
     }
-    let Some((mut view, line)) = look.view(&e, detail)? else {
+    let Some((mut view, line)) = look.view(&e, detail.unwrap_or(true))? else {
         return Ok(no());
     };
     let mut text = vec![line];
+    for field in ["body", "acceptance"] {
+        if let Ok(a) = serde_json::from_value::<Authored>(view[field].clone()) {
+            text.push(format!("{field}: {}", a.render()));
+        }
+    }
     let full = look.seen(&e) == Seen::Full;
     let mut links = vec![e.id.clone()];
-    if full && (detail || include.iter().any(|i| i == "links")) {
+    if full && (detail == Some(true) || include.iter().any(|i| i == "links")) {
         let (ls, hidden) = look.links(&e)?;
         for l in &ls {
             text.push(format!(

@@ -19,7 +19,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 40, "result": {"now_ms": "$number"}}}
 {"do": "file", "label": "the cancel reaches the agent after the prompt", "path": "$ROOT/acp.log", "contains": "\"after_prompts\":1}}", "within_ms": 10000}
 {"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 902, "result": {"session": {"status": "idle", "paused": true, "queue": ["kept"]}, "entries": {"$contains": [{"type": "stop", "stop": "Cancelled"}]}}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/do", "params": {"id": "$sid", "op": "requeue", "n": 5, "text": "x"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/do", "params": {"id": "$sid", "op": "requeue", "item": 99, "text": "x"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params"}}}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/do", "params": {"id": "$sid", "op": "deliver-queue"}}}
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}

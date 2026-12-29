@@ -4,7 +4,7 @@
 //! replaced by `[redacted: KIND]`, so a key the agent saw or the user pasted never rests in a file.  A restarted hub
 //! reads the transcript back, so nothing the session said is lost.
 
-use runstav::methods::agents::Entry;
+use runstav::methods::agents::{Entry, EntryType};
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
@@ -77,6 +77,60 @@ impl Store {
             buf.push('\n');
         }
         f.write_all(buf.as_bytes())
+    }
+
+    /// The sessions that have a file, each with the time it was last written (seconds since the epoch).
+    pub fn sessions(&self, b: &saman::Blocking) -> std::io::Result<Vec<(String, f64)>> {
+        let entries = match eitri::fs::read_dir(b, &self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Some(sid) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let written = eitri::fs::metadata(b, &path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0.0, |d| d.as_secs_f64());
+            out.push((sid.to_owned(), written));
+        }
+        Ok(out)
+    }
+
+    /// The first message of SID's conversation, redacted, at most 120 characters (none: it has no message, or no
+    /// file).  Only the start of the file is read.
+    pub fn first_message(&self, b: &saman::Blocking, sid: &str) -> Option<String> {
+        use std::io::Read as _;
+        let file = eitri::fs::open(b, self.file(sid, "jsonl")).ok()?;
+        let mut head = Vec::new();
+        file.take(64 * 1024).read_to_end(&mut head).ok()?;
+        let text = String::from_utf8_lossy(&head);
+        text.lines().find_map(|line| {
+            let v: Value = serde_json::from_str(line).ok()?;
+            let entry: Entry = serde_json::from_value(v.get("entry")?.clone()).ok()?;
+            if entry.kind != EntryType::User {
+                return None;
+            }
+            let text = redact(entry.rest.get("text")?.as_str()?);
+            let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
+            Some(line.chars().take(120).collect())
+        })
+    }
+
+    /// SID's conversation, gone (no file: nothing to do).
+    pub fn delete(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<()> {
+        match eitri::fs::remove_file(b, self.file(sid, "jsonl")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// The entries written so far, in index order (a later line for an index replaces the earlier one: an entry that

@@ -624,7 +624,7 @@ impl Store {
         Ok(true)
     }
 
-    /// The files of NAME cannot be read or mounted.
+    /// The files of NAME cannot be read or mounted, or a job over them found that a unit is not there.
     pub fn lost(&self, b: &saman::Blocking, name: &Name) -> villa::Result<()> {
         lose(b, &mut Register::open(b, &self.root)?, name)
     }
@@ -655,7 +655,7 @@ fn source_of(state: &State) -> Option<String> {
 }
 
 fn lose(b: &saman::Blocking, reg: &mut Register, name: &Name) -> villa::Result<()> {
-    annall::eline!("the results of builds: {name}: its files cannot be read");
+    annall::eline!("the results of builds: {name}: {}", Gone::Unreadable.text());
     reg.results_step(b, |s| {
         s.event(&Event::Lost {
             name: name.clone(),

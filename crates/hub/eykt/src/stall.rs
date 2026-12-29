@@ -18,8 +18,7 @@
 //! in a row, and each machine cause is told once. A test fails on `Held` and on `Unexplained`; the hub warns, and the
 //! beats read `Slow` for what is not `Held` until the lateness has lasted the unit's `WatchdogSec`
 //! (`saman::stall::judge::reads_slow`), so no ping is held for a load of the machine. The sync call that waits is still
-//! the owner's to fix (the line names its task). A canary that has not ticked since the hub's own work ended is still
-//! late from that work until its next tick.
+//! the owner's to fix (the line names its task).
 //!
 //! On by default at [`DEFAULT_MS`]; `DRGNX_RATATOSKR_STALL_MS` sets the threshold in ms (at least two canary periods),
 //! which is each canary's budget too.  Off on the virtual clock, whose advances judge waits themselves (tests of it use
@@ -122,9 +121,9 @@ fn stall_head(now: String, judged: &str) -> String {
     format!("{now}; {judged}")
 }
 
-/// The kernel's view of thread TID: its state, wait channel and syscall line (what a sync call waits in), and the place of
-/// the `saman::lock` call it waits in (`saman::stall::lock_wait`); Linux only.
-/// `ratatoskr debug stacks` reads every thread of the hub's through it.
+/// The kernel's view of thread TID: its state, wait channel and system call (what a sync call waits in: the number and, for
+/// a file call, the name; never its arguments), and the place of the `saman::lock` call it waits in
+/// (`saman::stall::lock_wait`); Linux only. `ratatoskr debug stacks` reads every thread of the hub's through it.
 pub fn kernel(b: &saman::Blocking, tid: i64) -> String {
     if !cfg!(target_os = "linux") {
         return "no kernel view off Linux".into();
@@ -152,7 +151,7 @@ pub fn kernel(b: &saman::Blocking, tid: i64) -> String {
     format!(
         "state {state}, wchan {}, syscall {}{lock}",
         read("wchan"),
-        read("syscall")
+        saman::stall::call_words(tid)
     )
 }
 
@@ -290,7 +289,7 @@ fn start_to(
         .map(|name| {
             let beat =
                 saman::beat::Beat::new(name, &["tick"], threshold, saman::beat::Health::Process);
-            // a canary is late while the hub's own work (a task dump) holds the runtime: that is not judged
+            // a canary is late with the runtime: the judge says from the evidence whether the hub's code made it
             beat.set_runtime_bound(true);
             beat
         })
@@ -354,11 +353,8 @@ fn start_to(
                 // the evidence at this look (the threads' time on the CPU and wait to run, the throttle): what a later
                 // lateness is measured from
                 saman::stall::evidence::note();
-                // a canary that has not ticked since the hub's own work ended is still late from that work: its
-                // lateness is not judged until its next tick (a live hold is judged below, as before)
                 let late = watched
                     .iter()
-                    .filter(|b| !b.in_own_work_tail())
                     .map(|b| b.now().age)
                     .max()
                     .unwrap_or(Duration::ZERO);
@@ -378,7 +374,7 @@ fn start_to(
                 }
                 let mut evidence = None;
                 let detail = report(b, late, threshold, &held);
-                let mut judged = match &detail {
+                let judged = match &detail {
                     None => Verdict::Quiet,
                     Some(_) => {
                         let polls: Vec<HeldPoll> = held
@@ -400,17 +396,6 @@ fn start_to(
                         v
                     }
                 };
-                // the hub's own work on the runtime (a task dump) holds the workers for a bounded time: a late canary is then
-                // that work, named once, and no stall; past its bound the hold reads nothing and the stall is judged again
-                if let (Some(line), Some(own)) =
-                    (&detail, saman::stall::own_now(stund::real::instant()))
-                {
-                    judged = Verdict::Late(format!(
-                        "own work: {} for {} ms; {line}",
-                        own.cause,
-                        own.age.as_millis()
-                    ));
-                }
                 if late < threshold {
                     counted = 0;
                 }

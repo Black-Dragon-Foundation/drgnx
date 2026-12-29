@@ -78,6 +78,16 @@ pub struct Entry {
 
 const NONE: u32 = u32::MAX;
 
+/// The bytes of the file lists that the snapshots of this process hold (the memory's owner `search snapshots`).
+static BYTES: draugr::heap::Tally = draugr::heap::Tally::new();
+
+/// The estimated memory of the file list of every snapshot of this process, one list for all that share it. The saves not
+/// folded in yet are not counted: a new project's first files are such saves until the first fold.
+#[must_use]
+pub fn kept_snapshot_bytes() -> u64 {
+    BYTES.bytes()
+}
+
 /// The entries of a view at some epoch, sorted by path, with what a scan needs without a walk of all of them.
 #[derive(Debug, Default)]
 pub(crate) struct Base {
@@ -91,6 +101,8 @@ pub(crate) struct Base {
     more: HashMap<u32, Vec<u32>>,
     /// The entries whose blob the index does not hold: a scan always reads them.
     unindexed: Vec<u32>,
+    /// Counts the list while it lives ([`BYTES`]); none: it is empty.
+    _held: Option<draugr::heap::Held>,
 }
 
 impl Base {
@@ -124,7 +136,31 @@ impl Base {
             b.paths.push(path);
             b.entries.push(entry);
         }
-        b
+        let held = BYTES.hold(b.bytes());
+        Base {
+            _held: Some(held),
+            ..b
+        }
+    }
+
+    /// What the list holds: its strings, its entries and its tables.
+    fn bytes(&self) -> usize {
+        let strings: usize = self.paths.iter().map(String::capacity).sum::<usize>()
+            + self
+                .entries
+                .iter()
+                .map(|e| e.blob.capacity() + e.class.capacity() + e.lang.capacity())
+                .sum::<usize>();
+        strings
+            + self.paths.capacity() * size_of::<String>()
+            + self.entries.capacity() * size_of::<Entry>()
+            + self.flags.capacity()
+            + (self.by_nid.capacity() + self.unindexed.capacity()) * size_of::<u32>()
+            + self
+                .more
+                .values()
+                .map(|at| size_of::<(u32, Vec<u32>)>() + at.capacity() * size_of::<u32>())
+                .sum::<usize>()
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -574,5 +610,49 @@ impl Published {
             delta: Arc::new(delta),
         });
         self.cv.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: D, pure.
+    use super::*;
+
+    // the file list is counted once for every snapshot that shares it, a fold's new list in its place, and none stays
+    #[test]
+    fn the_snapshots_say_the_bytes_of_their_file_list_once() {
+        let entry = |i: u32| Entry {
+            blob: format!("{i:040x}"),
+            class: "code".into(),
+            lang: "rust".into(),
+            generated: false,
+            parsed: true,
+            size: 1,
+            indexed: true,
+            nid: Some(i),
+            owed: false,
+            stat: None,
+        };
+        let rows = (0..1_000)
+            .map(|i| (format!("src/f{i:04}.rs"), entry(i)))
+            .collect();
+        let before = kept_snapshot_bytes();
+        let held = || kept_snapshot_bytes() - before;
+        let kept = Published::new(Snapshot::new(1, View::Base, Base::build(rows)));
+        let one = held();
+        assert!(one >= 1_000 * (40 + 12), "{one}");
+        let mut fx = Effects::default();
+        fx.put("src/f0000.rs".into(), Some(entry(0)));
+        kept.publish(2, &fx);
+        let reader = kept.current();
+        assert_eq!(held(), one, "three snapshots, one list");
+        kept.swap(&reader.fold());
+        assert!(
+            held() > one,
+            "a reader and the snapshot before hold the old list"
+        );
+        drop(reader);
+        drop(kept);
+        assert_eq!(held(), 0);
     }
 }

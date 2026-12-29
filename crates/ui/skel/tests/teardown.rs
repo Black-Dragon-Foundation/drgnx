@@ -15,7 +15,8 @@ fn tasks(b: &saman::Blocking) -> usize {
     live_threads(b)
 }
 
-/// VmRSS in KiB.
+/// What the process holds resident, and its own memory in swap, in KiB: VmRSS alone loses what was swapped out, and
+/// the drawn buffer is a shared mapping, which the process's own memory does not count.
 fn rss_kib(b: &saman::Blocking) -> u64 {
     let status = eitri::read_string(
         b,
@@ -24,7 +25,8 @@ fn rss_kib(b: &saman::Blocking) -> u64 {
     )
     .unwrap();
     let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
-    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    let rss: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    rss + raun::memory::usage(b).unwrap().swap / 1024
 }
 
 /// One cycle: open, a mapped window (one presented buffer), the compositor drops every client (a restart in place, the

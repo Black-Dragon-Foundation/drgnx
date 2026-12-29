@@ -2028,6 +2028,8 @@ async fn handoff_pair(f: &Front, c: &Caller, root: &Path, profile: &str) -> Resu
                 document: None,
                 env: None,
                 style: None,
+                request: None,
+                message: None,
             },
             c,
         )
@@ -2083,6 +2085,8 @@ async fn handoff_worker(
                 document: None,
                 env: None,
                 style: None,
+                request: None,
+                message: None,
             },
             c,
         )

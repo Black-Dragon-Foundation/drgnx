@@ -1,12 +1,22 @@
 //! What the memory keeps of an ended job (job record design): the facts that its readers ask for, and its record packed.
 //! An ended job's record changes rarely and is read rarely, and the hub keeps thousands of them.
 
+use super::listed::{List, Shelf};
 use super::passes::StageRef;
 use super::phase::{By, Job, Kind, Phase, RedEnd};
 use std::sync::Arc;
 
 /// The level of the packing: the fastest one, as a load packs every ended job.
 const LEVEL: i32 = 1;
+
+/// The bytes of every packed record of this process (the memory's owner `job records`).
+static BYTES: draugr::heap::Tally = draugr::heap::Tally::new();
+
+/// The bytes of the records that ended jobs hold.
+#[must_use]
+pub fn job_record_bytes() -> u64 {
+    BYTES.bytes()
+}
 
 /// An ended job in memory. A fact here is the one of its record at the last change.
 #[derive(Debug)]
@@ -32,8 +42,8 @@ pub struct Gone {
     pub submitted: u64,
     /// It is a row of the lists: a job with a start request, or an artifact's build.
     pub listed: bool,
-    /// The list of the artifacts it used, one list for every job that used the same.
-    artifacts: Arc<Vec<forseti::ArtifactUse>>,
+    /// The list of the artifacts it used, packed: one pack for every job that used the same.
+    artifacts: List,
     record: Record,
 }
 
@@ -54,7 +64,11 @@ pub struct EndedFacts {
 
 #[derive(Debug)]
 enum Record {
-    Packed(Box<[u8]>),
+    Packed {
+        bytes: Box<[u8]>,
+        /// Counts `bytes` while they live.
+        _held: draugr::heap::Held,
+    },
     /// A record that could not be packed stays as it is.
     Whole(Box<Job>),
 }
@@ -65,7 +79,13 @@ fn pack(j: Job) -> Record {
         .map_err(|e| e.to_string())
         .and_then(|b| zstd::bulk::compress(&b, LEVEL).map_err(|e| e.to_string()));
     match packed {
-        Ok(p) => Record::Packed(p.into_boxed_slice()),
+        Ok(p) => {
+            let held = BYTES.hold(p.len());
+            Record::Packed {
+                bytes: p.into_boxed_slice(),
+                _held: held,
+            }
+        }
         Err(e) => {
             tracing::warn!("runners: job {}: its record is not packed: {e}", j.id);
             Record::Whole(Box::new(j))
@@ -74,12 +94,12 @@ fn pack(j: Job) -> Record {
 }
 
 impl Gone {
-    /// What stays of ended job J at REV.
-    pub fn of(mut j: Job, rev: u64) -> Arc<Gone> {
+    /// What stays of ended job J at REV; SHELF packs its artifact list.
+    pub(crate) fn of(mut j: Job, rev: u64, shelf: &mut Shelf) -> Arc<Gone> {
         j.drop_work();
         let selects_rows = crate::runners::queue::selects_rows(&j.spec, j.place.suite.as_ref());
         let (no_tree, reds) = (j.no_tree(), j.red_ends());
-        let artifacts = std::mem::take(&mut j.spec.artifacts);
+        let artifacts = shelf.keep(std::mem::take(&mut j.spec.artifacts));
         Arc::new(Gone {
             rev,
             kind: j.kind,
@@ -104,7 +124,7 @@ impl Gone {
     pub fn job(&self) -> Option<Job> {
         let mut j = match &self.record {
             Record::Whole(j) => (**j).clone(),
-            Record::Packed(p) => {
+            Record::Packed { bytes: p, .. } => {
                 let read = zstd::stream::decode_all(&p[..])
                     .map_err(|e| e.to_string())
                     .and_then(|b| serde_json::from_slice::<Job>(&b).map_err(|e| e.to_string()));
@@ -117,7 +137,7 @@ impl Gone {
                 }
             }
         };
-        j.spec.artifacts = self.artifacts.clone();
+        j.spec.artifacts = self.artifacts.open()?;
         Some(j)
     }
 }
@@ -249,7 +269,7 @@ mod tests {
         });
         let mut want = j.clone();
         want.drop_work();
-        let gone = Gone::of(j, 9);
+        let gone = Gone::of(j, 9, &mut Shelf::default());
         assert_eq!(gone.job(), Some(want.clone()));
         assert_eq!(
             (gone.rev, gone.attempt, gone.reds.clone()),

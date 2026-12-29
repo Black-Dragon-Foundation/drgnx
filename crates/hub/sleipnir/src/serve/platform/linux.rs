@@ -15,6 +15,7 @@ use jord::linux::probe::{self, Probe};
 use jord::linux::psi;
 use jord::linux::resize;
 use jord::linux::{run, slices, unit};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -895,6 +896,10 @@ impl Platform for LinuxPlatform {
 
     fn unit_state(&self, b: &saman::Blocking, unit: &str) -> super::UnitState {
         unit::state(b, unit)
+    }
+
+    fn units_up(&self, b: &saman::Blocking, units: &[&str]) -> Option<BTreeSet<String>> {
+        unit::up_of(b, units)
     }
 
     fn kill(

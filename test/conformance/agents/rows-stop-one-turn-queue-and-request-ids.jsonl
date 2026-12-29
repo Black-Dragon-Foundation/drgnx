@@ -1,0 +1,42 @@
+{"scenario": "agents/rows-stop-one-turn-queue-and-request-ids", "requires": ["v1"], "doc": "The Agents panel: a row says what turn runs and what waits; a message sent twice with one request is queued once; agents/stop with a turn stops only that turn, and a stop for an ended turn changes nothing; a waiting message is removed by its number, once."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "d", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "hold $ROOT/go"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "working": true, "turn": 1, "queue": []}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "later", "request": "s-1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "later", "request": "s-1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/stop", "params": {"id": "$sid", "turn": 9}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": false}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/rows", "params": {"ids": ["$sid"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"rows": [{"id": "$sid", "life": {"state": "live"}, "working": true, "holds": [], "queue": [{"item": "$capture:item", "text": "later"}]}]}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/stop", "params": {"id": "$sid", "turn": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 902, "result": {"rows": [{"id": "$sid", "life": {"state": "live"}, "working": false, "holds": [{"hold": "stopped", "pausing": false}], "queue": [{"item": "$item", "text": "later"}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/stop", "params": {"id": "$sid", "turn": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": false}}
+{"do": "send", "conn": "c", "json": {"id": 12, "method": "agents/do", "params": {"id": "$sid", "op": "requeue", "item": "$item", "text": "later, in other words"}}}
+{"do": "expect", "conn": "c", "json": {"id": 12, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 13, "method": "agents/rows", "params": {"ids": ["$sid"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 13, "result": {"rows": [{"id": "$sid", "working": false, "queue": [{"item": "$item", "text": "later, in other words"}]}]}}}
+{"do": "send", "conn": "c", "json": {"id": 14, "method": "agents/do", "params": {"id": "$sid", "op": "requeue", "item": "$item", "text": "later, my token=Zk3Qw9Lm2Xv8Rt5Yp7Hn"}}}
+{"do": "expect", "conn": "c", "json": {"id": 14, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 15, "method": "agents/rows", "params": {"ids": ["$sid"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 15, "result": {"rows": [{"id": "$sid", "queue": [{"item": "$item", "text": {"$text": ["[redacted: "]}}]}]}}}
+{"do": "send", "conn": "c", "json": {"id": 16, "method": "agents/stop", "params": {"id": "nope", "turn": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 16, "result": false}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "agents/do", "params": {"id": "$sid", "op": "unqueue", "item": "$item"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": true}}
+{"do": "send", "conn": "d", "json": {"id": 10, "method": "agents/do", "params": {"id": "$sid", "op": "unqueue", "item": "$item"}}}
+{"do": "expect", "conn": "d", "json": {"id": 10, "error": {"code": "invalid-params"}}}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "agents/rows", "params": {"ids": ["$sid"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "result": {"rows": [{"id": "$sid", "life": {"state": "live"}, "queue": []}]}}}

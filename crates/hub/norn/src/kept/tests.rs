@@ -191,6 +191,57 @@ fn a_broken_list_keeps_out_every_record_with_a_tie() {
     .unwrap();
 }
 
+/// Pattern D. Three answers: a record may go, the list keeps it, and nobody can say now, in the words of what failed: the
+/// look at the list, or the store. A record with no tie needs no list.
+#[test]
+fn a_question_that_cannot_be_asked_is_no_word_of_the_list() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let deny = crate::deny::SharedDeny::load(b, &fx.home, &fx.config);
+            let fails = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let on = fails.clone();
+            deny.at_each_step(move |_, _| {
+                let fails = on.load(std::sync::atomic::Ordering::SeqCst);
+                assert!(!fails, "the look dies");
+            });
+            let ask = async |ids: &[&str]| {
+                let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+                records_now(&fx.db, &deny, ids).await
+            };
+            let said = ask(&["note:n-open"]).await;
+            assert_eq!(said.kept, ["note:n-open".to_owned()].into());
+            let why = said.not_now.expect("the look died");
+            assert!(why.starts_with("the deny list cannot be asked: "), "{why}");
+            assert_eq!(ask(&["note:n-free"]).await, Said::default());
+            let file = secret.to_string_lossy().into_owned();
+            let said = paths_now(&deny, None, vec![file.clone()]).await;
+            assert!(said.not_now.is_some(), "{said:?}");
+
+            fails.store(false, std::sync::atomic::Ordering::SeqCst);
+            let kept = |id: &str| Said {
+                kept: [id.to_owned()].into(),
+                not_now: None,
+            };
+            assert_eq!(ask(&THREE).await, kept("note:n-secret"));
+            assert_eq!(
+                paths_now(&deny, None, vec![file.clone()]).await,
+                kept(&file)
+            );
+
+            fx.db.end(b);
+            let said = ask(&["note:n-free"]).await;
+            assert_eq!(said.kept, ["note:n-free".to_owned()].into());
+            let why = said.not_now.expect("the store is closed");
+            assert!(
+                why.starts_with("the store of the records cannot be read: "),
+                "{why}"
+            );
+        })
+    })
+    .unwrap();
+}
 /// A project whose main checkout holds the denied `secret.md`: its number.
 async fn project(fx: &Fx, secret: &Path) -> i64 {
     let root = secret.parent().unwrap();

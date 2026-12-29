@@ -79,14 +79,12 @@ pub fn plan_whole(
 /// The line hunks that turn OLD into NEW (Myers, `similar`), each a run of changed lines of OLD; adjacent changes are
 /// one hunk.
 pub fn hunks(old: &str, new: &str) -> Vec<Edit> {
-    use similar::{DiffOp, TextDiff};
-    let diff = TextDiff::configure()
-        .algorithm(similar::Algorithm::Myers)
-        .diff_lines(old, new);
-    let new_lines: Vec<&str> = diff.new_slices().to_vec();
+    use similar::DiffOp;
+    use spor::diff::{line_ops, lines};
+    let new_lines = lines(new);
     let mut out: Vec<(usize, usize, usize, usize)> = Vec::new();
-    for op in diff.ops() {
-        let (o, ol, n, nl) = match *op {
+    for op in line_ops(&lines(old), &new_lines, None) {
+        let (o, ol, n, nl) = match op {
             DiffOp::Equal { .. } => continue,
             DiffOp::Delete {
                 old_index,

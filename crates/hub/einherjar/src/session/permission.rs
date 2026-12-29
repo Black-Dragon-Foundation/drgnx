@@ -351,35 +351,12 @@ impl Session {
         request: &RequestId,
         option: Option<&str>,
     ) -> Result<bool, Error> {
-        // an Always the user gives is written down: the agent keeps the rule, the hub keeps the ledger
-        let always = {
-            let st = lock(&self.state);
-            // a pairing card's yes pairs the chat: no rule for the refused request itself
-            st.permissions
-                .iter()
-                .find(|p| p.is(request) && !p.pair)
-                .and_then(|p| {
-                    option
-                        .filter(|o| {
-                            p.options
-                                .iter()
-                                .any(|(id, k)| id == o && k == "allow_always")
-                        })
-                        .map(|_| (p.public.tool.clone(), p.card))
-                })
-        };
-        if let Some((tool, card)) = always {
-            self.record_always(tool, card).await;
-        }
-        let (card, allow) = {
+        // the request is taken first: whoever answers second learns it, and leaves no rule behind
+        let (mut stepped, turn, card, allow, always) = {
             let mut st = self.locked();
-            let at = st
-                .permissions
-                .iter()
-                .position(|p| p.is(request))
-                .ok_or_else(|| {
-                    invalid("request", "no such permission request (answered already?)")
-                })?;
+            let Some(at) = st.permissions.iter().position(|p| p.is(request)) else {
+                return Err(st.no_such_request(request));
+            };
             let p = &st.permissions[at];
             if let Some(o) = option
                 && !p.options.iter().any(|(id, _)| id == o)
@@ -394,33 +371,50 @@ impl Session {
                     .iter()
                     .any(|(id, k)| id == o && k.starts_with("allow"))
             });
-            match p.card {
-                Some(c) => (c, allow),
-                None => {
-                    // no card to answer (the store made none): the answer goes as it is
-                    let request = p.request;
-                    let mut stepped = st.turn_step(TurnEvent::PermissionAnswered { request });
-                    drop(st);
-                    let mut pair = false;
-                    for p in std::mem::take(&mut stepped.answered) {
-                        // a pairing card: the request is refused whatever the answer; a yes pairs the chat
-                        pair |= p.pair && allow;
-                        let answer = p.option(allow, option);
-                        self.settle(p, answer);
-                    }
-                    self.perform(stepped);
-                    if pair {
-                        // after the lock: pairing reads the matrix
-                        let me = self.clone();
-                        crate::clock::spawn("session:pair-card", async move {
-                            me.pair_from_card().await
-                        });
-                    }
-                    self.changed();
-                    return Ok(true);
-                }
+            // a pairing card's yes pairs the chat: no rule for the refused request itself
+            let always = option
+                .filter(|o| {
+                    !p.pair
+                        && p.options
+                            .iter()
+                            .any(|(id, k)| id == o && k == "allow_always")
+                })
+                .map(|_| p.public.tool.clone());
+            let (card, taken) = (p.card, p.request);
+            let turn = st.core().turn();
+            let stepped = st.turn_step(TurnEvent::PermissionAnswered { request: taken });
+            for p in &stepped.answered {
+                let what = p.what(p.option(allow, option).as_deref());
+                st.note_answered(p, AnsweredBy::You, what);
             }
+            (stepped, turn, card, allow, always)
         };
+        let taken = std::mem::take(&mut stepped.answered);
+        let Some(card) = card else {
+            // no card to answer (the store made none): the answer goes as it is
+            if let Some(tool) = always {
+                self.record_always(tool, None).await;
+            }
+            let mut pair = false;
+            for p in taken {
+                // a pairing card: the request is refused whatever the answer; a yes pairs the chat
+                pair |= p.pair && allow;
+                let answer = p.option(allow, option);
+                self.settle_if_asked(p, answer, turn);
+            }
+            self.perform(stepped);
+            if pair {
+                // after the lock: pairing reads the matrix
+                let me = self.clone();
+                crate::clock::spawn(
+                    "session:pair-card",
+                    async move { me.pair_from_card().await },
+                );
+            }
+            self.changed();
+            return Ok(true);
+        };
+        self.perform(stepped);
         let (choice, at) = (if allow { "allow" } else { "deny" }, now());
         let settled = self
             .writer
@@ -431,8 +425,35 @@ impl Session {
         if let Err(e) = settled {
             tracing::warn!(session = %self.id, card, "matrix card not settled: {e:?}");
         }
+        let allowed = self.card_gate(card).await == Gate::Allow;
+        // an Always that the matrix refused leaves no grant
+        if allowed && let Some(tool) = always {
+            self.record_always(tool, Some(card)).await;
+        }
+        for p in taken {
+            let answer = p.option(allowed, option);
+            self.settle_if_asked(p, answer, turn);
+        }
         self.release_card(card, option).await;
+        self.changed();
         Ok(true)
+    }
+
+    /// P settled with ANSWER while TURN, the turn it was asked in, still waits for it; else cancelled.
+    fn settle_if_asked(self: &Arc<Self>, p: Pending, answer: Option<String>, turn: u64) {
+        let runs = lock(&self.state).core().asks_in(turn);
+        self.settle(p, answer.filter(|_| runs));
+    }
+
+    /// What the matrix says of CARD now that it is settled.
+    async fn card_gate(&self, card: i64) -> Gate {
+        self.gate.refresh_from(&self.settings);
+        let (g, at) = (self.gate.clone(), now());
+        self.writer
+            .db
+            .read(move |c| Ok(g.recheck(c, card, at)))
+            .await
+            .unwrap_or_else(|e| Gate::Never(format!("the store did not answer: {e:?}")))
     }
 
     /// Matrix card CARD was settled (here, or in the cockpit): each request waiting on it goes on as the matrix says
@@ -452,22 +473,24 @@ impl Session {
             }
             let mut taken = Vec::new();
             for request in mine {
-                taken.extend(
-                    st.turn_step(TurnEvent::PermissionAnswered { request })
-                        .answered,
-                );
+                let answered = st
+                    .turn_step(TurnEvent::PermissionAnswered { request })
+                    .answered;
+                for p in &answered {
+                    let by = if chosen.is_some() {
+                        AnsweredBy::You
+                    } else {
+                        AnsweredBy::Rules
+                    };
+                    let answer = chosen.map(str::to_owned);
+                    let what = p.what(answer.as_deref());
+                    st.note_answered(p, by, what);
+                }
+                taken.extend(answered);
             }
             taken
         };
-        self.gate.refresh_from(&self.settings);
-        let (g, at) = (self.gate.clone(), now());
-        let gate = self
-            .writer
-            .db
-            .read(move |c| Ok(g.recheck(c, card, at)))
-            .await
-            .unwrap_or_else(|e| Gate::Never(format!("the store did not answer: {e:?}")));
-        let allow = gate == Gate::Allow;
+        let allow = self.card_gate(card).await == Gate::Allow;
         for p in waiting {
             let answer = p.option(allow, chosen);
             self.settle(p, answer);

@@ -265,6 +265,87 @@ fn a_patch_hunk_that_matches_no_place_or_two_places_is_an_error_that_names_it() 
     );
 }
 
+/// The form of `git diff` is taken: a changed file and a new one, with git's own lines between them.
+#[test]
+fn a_patch_in_the_form_of_git_is_taken() {
+    let t = texts("one\ntwo\n-- three\nfour");
+    let patch = "diff --git a/a.rs b/a.rs\nindex 1..2 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,4 @@\n one\n-two\n+TWO\n \
+                 -- three\n four\n\\ No newline at end of file\ndiff --git a/n.rs b/n.rs\nnew file mode 100644\nindex \
+                 0..3\n--- /dev/null\n+++ b/n.rs\n@@ -0,0 +1 @@\n+new\n";
+    let read = Patch::read(patch).unwrap();
+    assert_eq!(read.paths(), ["a.rs", "n.rs"]);
+    let mut t = t;
+    let changes = read.changes(&t).unwrap();
+    apply(&mut t, &changes, &no_old);
+    assert_eq!(t["a.rs"], "one\nTWO\n-- three\nfour");
+    assert_eq!(t["n.rs"], "new\n");
+
+    // names with no `a/` and `b/`, as an agent writes them; a removed line that begins with `--` stays one
+    let plain = "--- a.rs\n+++ a.rs\n@@\n TWO\n--- three\n+three\n";
+    let changes = patch_to_changes(&t, plain).unwrap();
+    apply(&mut t, &changes, &no_old);
+    assert_eq!(t["a.rs"], "one\nTWO\nthree\nfour");
+}
+
+/// What a patch in the form of git cannot do here is refused, and never left out in silence.
+#[test]
+fn a_git_patch_that_removes_renames_or_makes_an_empty_file_is_refused() {
+    for patch in [
+        "--- a/a.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n",
+        "--- a/a.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-one\n+two\n",
+        "diff --git a/a.rs b/b.rs\nsimilarity index 100%\nrename from a.rs\nrename to b.rs\n",
+        "diff --git a/n.rs b/n.rs\nnew file mode 100644\nindex 0..0\n",
+    ] {
+        let e = Patch::read(patch).err().expect(patch).to_string();
+        assert!(e.contains("not supported"), "{e}");
+    }
+    let e = Patch::read("+one\n").err().unwrap().to_string();
+    assert!(e.contains("--- a/PATH"), "{e}");
+}
+
+/// In a counted hunk a removed `-- x` and an added `++ y` are lines of the file, no header; a change of only the final
+/// newline is refused.
+#[test]
+fn a_hunk_keeps_its_lines_and_a_change_of_only_the_final_newline_is_refused() {
+    let mut t = texts("a\n-- x\nb\n");
+    let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n a\n--- x\n+++ y\n b\n";
+    let changes = patch_to_changes(&t, patch).unwrap();
+    apply(&mut t, &changes, &no_old);
+    assert_eq!(t["a.rs"], "a\n++ y\nb\n");
+
+    let newline = "--- a/a.rs\n+++ b/a.rs\n@@ -3 +3 @@\n-b\n\\ No newline at end of file\n+b\n";
+    let e = patch_to_changes(&t, newline).err().unwrap().to_string();
+    assert!(e.contains("final newline"), "{e}");
+}
+
+/// A refusal of a call in another form gives the call that goes in.
+#[test]
+fn a_refused_edit_says_the_next_call() {
+    let refused = |args: serde_json::Value| changes_from_args(&args).unwrap_err().to_string();
+    // the place of one line, as a search shows it
+    let e = refused(serde_json::json!({"changes": [
+        {"handle": "H:src/a.rs:79@2d26f3.3.c9286ec4c9286ec4~c03be5b9a0b5", "new": "x\n"}
+    ]}));
+    for word in ["code op=read", r#""path":"src/a.rs""#, r#""lines":"79-79""#] {
+        assert!(e.contains(word), "{word}: {e}");
+    }
+    let e = refused(serde_json::json!({"changes": [{"handle": "a.rs", "new": "x\n"}]}));
+    assert!(e.contains("code op=read"), "{e}");
+    for args in [
+        serde_json::json!({"edits": []}),
+        serde_json::json!({"changes": [{"path": "a.rs", "old": "a", "new": "b"}]}),
+        serde_json::json!({"changes": [{"path": "a.rs", "new": "b"}]}),
+    ] {
+        let e = refused(args);
+        assert!(e.contains(EDIT_CALL), "{e}");
+    }
+    // the call that is shown has the form that is taken
+    let shown = EDIT_CALL.strip_prefix("change op=edit args=").unwrap();
+    let held = h(&file(12), 10, 12).text(&MAIN);
+    let shown = shown.replace("H:…", &held);
+    assert!(changes_from_args(&serde_json::from_str(&shown).unwrap()).is_ok());
+}
+
 #[test]
 fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
     let f = file(3);

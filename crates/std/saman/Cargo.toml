@@ -28,10 +28,15 @@ pollster.workspace = true
 rustix = { workspace = true, features = ["event"] }
 
 # `Handle::task_dump` (`drgnx debug stacks`). Linux only: tokio refuses the feature elsewhere, and the cfg
-# `tokio_unstable` that makes `runtime::Handle::dump` exist is set for Linux builds by `.cargo/config.toml`. The feature
-# brings tokio's `backtrace` dependency.
+# `tokio_unstable` that makes `runtime::dump::trace_with` exist is set for Linux builds by `.cargo/config.toml`.
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio = { workspace = true, features = ["taskdump"] }
+
+# the walk of a task's stack at its waits, and the version of the libc that says whether the walk takes a lock
+# (`stall::dump`)
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+backtrace.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 stund = { workspace = true, features = ["test-hooks"] }

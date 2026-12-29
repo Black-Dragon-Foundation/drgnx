@@ -24,6 +24,7 @@ pub mod plan;
 pub mod predict;
 pub mod review;
 pub mod tick;
+pub mod waits;
 
 use crate::coord::fail;
 use crate::dispatch::Caller;
@@ -58,7 +59,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
+pub use waits::Steps;
 
 /// A session's network: the provider's alone, through its proxy (`agents::net`); `Open` is never granted here.
 pub const SESSION_NET: dromi::launch::NetCell = dromi::launch::NetCell::ProviderOnly;
@@ -350,6 +352,8 @@ pub struct Runs {
     /// under (`step.plan`, `step.project`).
     scopes: Scopes,
     wake: Notify,
+    /// How many steps the loop has made ([`tick::run`]): a start that waits asks again after each ([`Steps`]).
+    steps: watch::Sender<u64>,
     /// A busy mark was cleared ([`Runs::settled`]).
     idle: Notify,
     /// The hub is resuming the sessions it held (Task 24): a task whose agent is not back yet is not a dead one, so
@@ -403,6 +407,11 @@ impl Runs {
 
     pub async fn woken(&self) {
         self.wake.notified().await;
+    }
+
+    /// The loop has made a step: each start that waits for an answer asks again.
+    pub fn stepped(&self) {
+        self.steps.send_modify(|n| *n += 1);
     }
 
     /// Session SID works for PLAN (an entity id) in PROJECT: the step writer reads it ([`Runs::scope_of`]).

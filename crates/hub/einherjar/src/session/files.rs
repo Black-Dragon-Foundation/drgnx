@@ -314,17 +314,10 @@ impl Session {
             return Ok(());
         };
         let (diff, content) = match &*kind {
-            WriteKind::Edit { old, new } => (
-                similar::TextDiff::from_lines(old.as_str(), new.as_str())
-                    .unified_diff()
-                    .to_string(),
-                None,
-            ),
+            WriteKind::Edit { old, new } => (spor::diff::unified(old, new, 3, None), None),
             WriteKind::Whole { content } => {
                 let old = tokio::fs::read_to_string(&real).await.unwrap_or_default();
-                let diff = similar::TextDiff::from_lines(old.as_str(), content.as_str())
-                    .unified_diff()
-                    .to_string();
+                let diff = spor::diff::unified(&old, content, 3, None);
                 (diff, Some(content.clone()))
             }
         };
@@ -483,9 +476,7 @@ impl Session {
                 return Err((-32000, why));
             }
             let old = tokio::fs::read_to_string(&real).await.unwrap_or_default();
-            let diff = similar::TextDiff::from_lines(old.as_str(), content.as_str())
-                .unified_diff()
-                .to_string();
+            let diff = spor::diff::unified(&old, &content, 3, None);
             let edit = crate::hook_points::EditInfo {
                 path: real.clone(),
                 diff: Some(diff),
@@ -695,9 +686,7 @@ pub(super) fn own_edits_of(update: &Value) -> Vec<(PathBuf, String)> {
             let path = c.get("path")?.as_str()?;
             let new = c.get("newText").and_then(Value::as_str).unwrap_or("");
             let old = c.get("oldText").and_then(Value::as_str).unwrap_or("");
-            let diff = similar::TextDiff::from_lines(old, new)
-                .unified_diff()
-                .to_string();
+            let diff = spor::diff::unified(old, new, 3, None);
             Some((PathBuf::from(path), diff))
         })
         .collect()

@@ -374,6 +374,11 @@ impl TreeHistory for InTree {
             .map(|r| (self.prefix.join(&r.path), r.clone()))
             .collect();
         let mark = start.map_or(0, |s| usize::try_from(s.mark).unwrap_or(0));
+        // before the bases: it leaves out the files that hold typing which was not read, and those are nobody's change here
+        self.take_typing(b2, &mut paths)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
         // a file the stream lacks has a text the agent's change is measured from: the disk's own when it is older than the
         // session (the user's, never the agent's), else the head's (git) when the tree is plain git
         let bases: Vec<(PathBuf, Option<String>, bool)> = paths
@@ -386,10 +391,6 @@ impl TreeHistory for InTree {
                 (p.clone(), head, before)
             })
             .collect();
-        self.take_typing(b2, &mut paths)?;
-        if paths.is_empty() {
-            return Ok(());
-        }
         let (branch, top, who) = (
             self.branch(b2),
             self.top.clone(),
@@ -587,12 +588,7 @@ impl TreeHistory for InTree {
                 }
                 let (a, b) = (format!("a/{rel}"), format!("b/{rel}"));
                 diff.push_str(&format!("diff --git {a} {b}\n"));
-                diff.push_str(
-                    &similar::TextDiff::from_lines(&before, &after)
-                        .unified_diff()
-                        .header(&a, &b)
-                        .to_string(),
-                );
+                diff.push_str(&spor::diff::unified(&before, &after, 3, Some((&a, &b))));
                 tracked.push(rel);
             }
             Ok((diff, tracked))

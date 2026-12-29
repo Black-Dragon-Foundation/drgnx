@@ -5,11 +5,13 @@
 //!
 //! The row's columns (in `asession`'s own table, `vitni::runtime_db`): `life` (the [`Life`] as JSON; none: a row from before the store, which starts
 //! as a new session's), `since`, `turn`, `holds`, `queue`, `relaunches` (JSON), `rev`, and `ended_at` (an ended
-//! session's `at`, what [`prune_ended`] reads).  `meta` keeps the session's notes (its topic note, design document
-//! and module env), read back at its relaunch.
+//! session's `at`, what [`unlist_ended`] reads).  `meta` keeps the session's notes (its topic note, design document
+//! and module env), read back at its relaunch, and what the Agents panel keeps of it (docs/develop/agents-panel.md):
+//! `label` (name, number, sign), `project`, `start_request`, `unlisted` and `deleting`.
 
 use super::super::queue::Queue;
 use super::life::{EndReason, Holds, Life, Row, Stamp, TurnMark};
+use crate::agent_names as names;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -29,21 +31,25 @@ type Cols = (
     Option<i64>,
 );
 
-/// The `queue` column: the queue, and beside its own fields that no prompt of the session ever reached an agent. The
-/// version before this one reads the queue and ignores the word. A column without it is of a session that was told, or
-/// of a version that did not say, and what is not known must not end a session.
+/// The `queue` column: the queue, and beside its own fields that no prompt of the session ever reached an agent and the
+/// number of its last turn. The version before this one reads the queue and ignores both. A column without the word is of
+/// a session that was told, or of a version that did not say, and what is not known must not end a session; one without
+/// the number counts from 0.
 #[derive(Serialize)]
 struct Kept<'a> {
     #[serde(flatten)]
     queue: &'a Queue,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     never_told: bool,
+    turns: u64,
 }
 
 #[derive(Default, Deserialize)]
 struct KeptWord {
     #[serde(default)]
     never_told: bool,
+    #[serde(default)]
+    turns: u64,
 }
 
 /// Whether MARK alone says that a prompt reached the agent.
@@ -66,22 +72,26 @@ fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
             Some(t) => serde_json::from_str::<TurnMark>(&t)?,
             None => TurnMark::Idle,
         };
-        let never_told = match &queue {
+        let word = match &queue {
             Some(q) => serde_json::from_str::<KeptWord>(q)?,
             None => KeptWord::default(),
-        }
-        .never_told;
+        };
         Ok(Row {
             life: serde_json::from_str::<Life>(&life)?,
             since,
             turn,
-            told: !never_told || says_told(turn),
+            turns: word.turns,
+            told: !word.never_told || says_told(turn),
             holds: match holds {
                 Some(h) => serde_json::from_str::<Holds>(&h)?,
                 None => Holds::new(),
             },
             queue: match queue {
-                Some(q) => serde_json::from_str::<Queue>(&q)?,
+                Some(q) => {
+                    let mut queue = serde_json::from_str::<Queue>(&q)?;
+                    queue.number_unnumbered();
+                    queue
+                }
                 None => Queue::default(),
             },
             relaunches: match relaunches {
@@ -148,6 +158,7 @@ pub async fn write(
         json(&Kept {
             queue: &row.queue,
             never_told: !row.told,
+            turns: row.turns,
         })?,
         json(&row.relaunches)?,
         row.rev as i64,
@@ -220,9 +231,15 @@ pub async fn record(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
 
 /// REC kept before its launch opens the session's socket: the row the socket's role is read from at its first bind
 /// (F6). A row that is there (a start again on a kept id) keeps all but who the session is (its role, folder and
-/// profile); [`record`] writes the rest once the launch is done.
-pub async fn record_first(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
+/// profile); [`record`] writes the rest once the launch is done.  With NAMING, a row with no label gets its name,
+/// number, sign, project and start request in the same write, so a number is never given twice.
+pub async fn record_first(
+    db: &urdr::Handle,
+    rec: Record,
+    naming: Option<Naming>,
+) -> Result<(), urdr::Error> {
     db.write(move |c| {
+        let sid = rec.sid.clone();
         c.execute(
             "insert into asession(sid, name, profile, role, cwd, task, job, acp, enforced, parent, at) \
              values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) on conflict(sid) do update set \
@@ -241,9 +258,48 @@ pub async fn record_first(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Er
                 rec.at,
             ),
         )?;
+        if let Some(naming) = naming {
+            label_row(c, &sid, naming)?;
+        }
         Ok(())
     })
     .await
+}
+
+/// What names a session's row in the list of agents.
+pub struct Naming {
+    pub project: String,
+    pub base: String,
+    /// `agents/start`'s `request`.
+    pub request: Option<String>,
+}
+
+/// SID's row gets its label (and project and start request), unless it has one: its number and sign are chosen among
+/// the rows of its project that are in the list, in the transaction of C.
+pub fn label_row(c: &urdr::Connection, sid: &str, naming: Naming) -> Result<(), urdr::Error> {
+    let mut q = c.prepare(
+        "select json_extract(meta, '$.label') from asession where sid != ?1 \
+         and json_extract(meta, '$.project') = ?2 and coalesce(json_extract(meta, '$.unlisted'), 0) = 0",
+    )?;
+    let others = q
+        .query_map((sid, &naming.project), |r| r.get::<_, Option<String>>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let others: Vec<names::Label> = others
+        .into_iter()
+        .flatten()
+        .filter_map(|l| serde_json::from_str(&l).ok())
+        .collect();
+    let label = names::label(&naming.base, &others);
+    let mut patch = serde_json::json!({"label": label, "project": naming.project});
+    if let Some(request) = naming.request {
+        patch["start_request"] = Value::String(request);
+    }
+    c.execute(
+        "update asession set meta = json_patch(coalesce(meta, '{}'), ?2) \
+         where sid = ?1 and json_extract(meta, '$.label') is null",
+        (sid, patch.to_string()),
+    )?;
+    Ok(())
 }
 
 /// Who session SID is as its row says: its role (`chat`, `worker`, `manager`; none when not set) and its profile. None
@@ -321,25 +377,124 @@ pub async fn end_rows(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {
     .await
 }
 
-/// The ended sessions' rows from before BEFORE, gone (with their delegation): how many.
-pub async fn prune_ended(db: &urdr::Handle, before: Stamp) -> Result<usize, urdr::Error> {
+/// The sessions that ended before BEFORE leave the list (their rows and conversations stay): their ids.
+pub async fn unlist_ended(db: &urdr::Handle, before: Stamp) -> Result<Vec<String>, urdr::Error> {
     let before = before as i64;
     db.write(move |c| {
-        c.execute(
-            "delete from delegation where sid in (select sid from asession where ended_at < ?1)",
-            [before],
+        let mut q = c.prepare(
+            "update asession set meta = json_set(coalesce(meta, '{}'), '$.unlisted', json('true')) \
+             where ended_at < ?1 and coalesce(json_extract(meta, '$.unlisted'), 0) = 0 returning sid",
         )?;
-        Ok(c.execute("delete from asession where ended_at < ?1", [before])?)
+        let ids = q
+            .query_map([before], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(ids)
     })
     .await
 }
 
-/// SID's notes (its topic note, design document and module env) kept for its relaunch.
+/// SID's notes (its topic note, design document and module env) kept for its relaunch; what else `meta` holds stays.
 pub async fn write_meta(db: &urdr::Handle, sid: &str, meta: &Value) -> Result<(), urdr::Error> {
     let (sid, meta) = (sid.to_owned(), meta.to_string());
     db.write(move |c| {
-        c.execute("update asession set meta = ?2 where sid = ?1", (sid, meta))?;
+        c.execute(
+            "update asession set meta = json_patch(coalesce(meta, '{}'), ?2) where sid = ?1",
+            (sid, meta),
+        )?;
         Ok(())
+    })
+    .await
+}
+
+/// A row as the list of agents reads it.
+pub struct Listed {
+    pub rec: super::Row,
+    pub row: Row,
+    pub meta: Value,
+}
+
+/// The rows with their `meta`: every row, or those still in the list (ONLY_LISTED), oldest first.
+pub async fn listed(db: &urdr::Handle, only_listed: bool) -> Result<Vec<Listed>, urdr::Error> {
+    db.read(move |c| {
+        let filter = if only_listed {
+            "where coalesce(json_extract(meta, '$.unlisted'), 0) = 0 \
+             and coalesce(json_extract(meta, '$.deleting'), 0) = 0"
+        } else {
+            ""
+        };
+        let mut q = c.prepare(&format!(
+            "select sid, name, profile, role, cwd, task, job, acp, parent, at, life, since, turn, holds, queue, \
+             relaunches, rev, meta from asession {filter} order by at, sid"
+        ))?;
+        let rows = q.query_map([], |r| {
+            let rec: super::Row = (
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                r.get(5)?,
+                r.get(6)?,
+                r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                r.get(8)?,
+                r.get::<_, Option<f64>>(9)?.unwrap_or_default(),
+            );
+            let cols: Cols = (
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+                r.get(13)?,
+                r.get(14)?,
+                r.get(15)?,
+                r.get(16)?,
+            );
+            let meta: Option<String> = r.get(17)?;
+            Ok((rec, cols, meta))
+        })?;
+        rows.map(|r| {
+            let (rec, cols, meta) = r?;
+            Ok(Listed {
+                rec,
+                row: row_of(cols),
+                meta: meta
+                    .and_then(|m| serde_json::from_str(&m).ok())
+                    .unwrap_or(Value::Null),
+            })
+        })
+        .collect()
+    })
+    .await
+}
+
+/// SID's `meta` key KEY set to VALUE (false: no such row).
+pub async fn set_meta_key(
+    db: &urdr::Handle,
+    sid: &str,
+    key: &'static str,
+    value: Value,
+) -> Result<bool, urdr::Error> {
+    let (sid, path, value) = (sid.to_owned(), format!("$.{key}"), value.to_string());
+    db.write(move |c| {
+        Ok(c.execute(
+            "update asession set meta = json_set(coalesce(meta, '{}'), ?2, json(?3)) where sid = ?1",
+            (sid, path, value),
+        )? == 1)
+    })
+    .await
+}
+
+/// The session that REQUEST started, if one did: its id and name.
+pub async fn by_start_request(
+    db: &urdr::Handle,
+    request: &str,
+) -> Result<Option<(String, String)>, urdr::Error> {
+    let request = request.to_owned();
+    db.read(move |c| {
+        let mut q = c.prepare(
+            "select sid, name from asession where json_extract(meta, '$.start_request') = ?1",
+        )?;
+        let mut rows = q.query_map([request], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.next().transpose()?)
     })
     .await
 }

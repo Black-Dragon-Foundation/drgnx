@@ -2378,6 +2378,7 @@ run = ["true"]
              echo '{\"reason\":\"compiler-artifact\",\"filenames\":[\"/t/debug/deps/liba-0123456789abcdef.rlib\",\"/t/debug/build/c/1111111111111111/out/x\"],\"fresh\":true}'\n\
              echo '{\"reason\":\"build-script-executed\",\"out_dir\":\"/t/debug/build/b-fedcba9876543210/out\"}'\n\
              echo '{\"reason\":\"compiler-message\",\"message\":{}}'\n\
+             case \"$*\" in *--bins*) echo '{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///w/x#0.1.0\",\"target\":{\"kind\":[\"bin\"],\"name\":\"x\"},\"filenames\":[\"/t/debug/x\"]}';; esac\n\
              echo \"$FAKE_SAYS\" >&2; exit \"$FAKE_EXIT\"\n",
         )
         .unwrap();
@@ -2451,6 +2452,11 @@ run = ["true"]
             assert_eq!(code, Some(0));
             assert_eq!(seen, "test -p x");
             assert!(used.is_empty(), "{used:?}");
+            // a program whose unit is not found: a short list would take away what the build used, so there is none
+            let (code, _, used, log) = used_report_run(b, &["build", "--bins"], "0", "");
+            assert_eq!(code, Some(0));
+            assert!(used.is_empty(), "{used:?}");
+            assert!(log.contains("no unit of /t/debug/x is known"), "{log}");
         })
         .unwrap();
     }

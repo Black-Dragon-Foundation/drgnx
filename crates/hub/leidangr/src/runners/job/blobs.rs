@@ -42,7 +42,12 @@ pub const KEY: &str = "$blob";
 
 /// The name of TEXT in `job_blob`.
 pub(super) fn digest(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
+    digest_of(text.as_bytes())
+}
+
+/// The name of the text BYTES.
+pub(super) fn digest_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
@@ -574,6 +579,60 @@ mod tests {
                 grown < 8 * 1024,
                 "the load of 120 jobs grew the resident memory by {grown} KiB: one list is about 80 KiB, a copy per job over 19 MiB"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs file (the hub's memory): 40 ended jobs, each with its own list, hold the lists packed; a record read gives
+    // the list back as it was, also after a restart, and a prune takes the bytes back
+    #[test]
+    fn ended_jobs_hold_their_own_lists_packed_and_give_them_back() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let mut want = Vec::new();
+            for i in 0..40 {
+                let mut j = with_list(&format!("x{i:02}"), 200);
+                for a in std::sync::Arc::make_mut(&mut j.spec.artifacts) {
+                    a.name = format!("{i}-{}", a.name);
+                }
+                j.place.pack = None;
+                want.push((*j.spec.artifacts).clone());
+                s.enter(j, None, &ctx(100)).unwrap();
+                let stop = super::super::phase::Stop {
+                    by: "you".into(),
+                    at: 101,
+                };
+                s.apply(
+                    &format!("x{i:02}"),
+                    super::super::transition::Event::Stop(stop),
+                    &ctx(101),
+                )
+                .unwrap();
+            }
+            let raw: usize = want
+                .iter()
+                .map(|l| serde_json::to_string(l).unwrap().len())
+                .sum();
+            let same = |s: &Store| {
+                for (i, list) in want.iter().enumerate() {
+                    let j = s.record(&format!("x{i:02}")).unwrap();
+                    assert_eq!(*j.spec.artifacts, *list, "the list of job {i}");
+                }
+            };
+            let held = super::super::listed::artifact_list_bytes() as usize;
+            assert!(
+                held > 0 && held < raw / 3,
+                "{held} bytes held for lists of {raw} bytes"
+            );
+            same(&s);
+            s.seal();
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
+            drop(s);
+            let mut again = reload(b, dir.path());
+            same(&again);
+            again.prune(200).unwrap();
+            assert_eq!(super::super::listed::artifact_list_bytes(), 0);
         })
         .unwrap();
     }

@@ -11,9 +11,15 @@
 //!
 //! Other platforms read none.
 
+/// The groups that [`group_work`] was asked about: a test sees by it that a run read no list of processes.
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+pub(crate) static GROUPS_READ: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
 /// The work of the members of group PGID so far; none where it cannot be read (no `/proc`).
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn group_work(b: &saman::Blocking, pgid: i32) -> Option<u64> {
+    #[cfg(test)]
+    saman::lock(&GROUPS_READ).push(pgid);
     let entries = eitri::fs::read_dir(b, "/proc").ok()?;
     let mut total = 0u64;
     for entry in entries.flatten() {
@@ -34,29 +40,53 @@ pub fn group_work(b: &saman::Blocking, pgid: i32) -> Option<u64> {
         let Some((group, ticks)) = parse_stat(&stat) else {
             continue;
         };
-        if group != pgid {
-            continue;
-        }
-        // the CPU time in nanoseconds where the kernel keeps it: a tick is 10 ms, and a child that works on a busy
-        // machine can get less than one tick in a short window (the c46 gate: a shell loop read as hung at 3.5 s)
-        let cpu = eitri::read_string(
-            b,
-            std::path::Path::new(&format!("/proc/{pid}/schedstat")),
-            eitri::SMALL_FILE,
-        )
-        .ok()
-        .and_then(|s| parse_schedstat(&s))
-        .unwrap_or(ticks);
-        total = total.saturating_add(cpu);
-        if let Ok(io) = eitri::read_string(
-            b,
-            std::path::Path::new(&format!("/proc/{pid}/io")),
-            eitri::SMALL_FILE,
-        ) {
-            total = total.saturating_add(io_bytes(&io));
+        if group == pgid {
+            total = total.saturating_add(member_work(b, pid, ticks));
         }
     }
     Some(total)
+}
+
+/// [`group_work`] at the start of a child, which leads the group PGID and is alone in it: its own files, no look at the other
+/// processes. A runner asks systemd and podman many times a minute, and most of them end in their first window: for each one
+/// the whole list was read (the desktop, 2026-12-29: 500 folders and 660 processes, 362,053 reads in one start of `serve`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn leader_work(b: &saman::Blocking, pgid: i32) -> Option<u64> {
+    let stat = eitri::read_string(
+        b,
+        std::path::Path::new(&format!("/proc/{pgid}/stat")),
+        eitri::SMALL_FILE,
+    )
+    .ok()?;
+    let (_, ticks) = parse_stat(&stat)?;
+    Some(member_work(b, pgid, ticks))
+}
+
+/// [`group_work`] at the start of a child: here the kernel lists the members of one group, so it is that.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn leader_work(b: &saman::Blocking, pgid: i32) -> Option<u64> {
+    group_work(b, pgid)
+}
+
+/// The work of process PID, whose `stat` says TICKS of CPU time: its nanoseconds on a CPU and its bytes read and written.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn member_work(b: &saman::Blocking, pid: impl std::fmt::Display, ticks: u64) -> u64 {
+    // the CPU time in nanoseconds where the kernel keeps it: a tick is 10 ms, and a child that works on a busy
+    // machine can get less than one tick in a short window (the c46 gate: a shell loop read as hung at 3.5 s)
+    let cpu = eitri::read_string(
+        b,
+        std::path::Path::new(&format!("/proc/{pid}/schedstat")),
+        eitri::SMALL_FILE,
+    )
+    .ok()
+    .and_then(|s| parse_schedstat(&s))
+    .unwrap_or(ticks);
+    let io = eitri::read_string(
+        b,
+        std::path::Path::new(&format!("/proc/{pid}/io")),
+        eitri::SMALL_FILE,
+    );
+    cpu.saturating_add(io.map_or(0, |io| io_bytes(&io)))
 }
 
 /// The work of the members of group PGID so far; none where the kernel gives no list of them. A member that ends between
@@ -155,6 +185,17 @@ mod tests {
     fn a_schedstat_line_gives_its_cpu_nanoseconds() {
         assert_eq!(parse_schedstat("123456789 2000 7\n"), Some(123_456_789));
         assert_eq!(parse_schedstat(""), None);
+    }
+
+    /// [D] (this process, which has run) The work of one process comes from its own files; a process that is not there has none.
+    #[test]
+    fn the_work_of_a_leader_comes_from_its_own_files() {
+        saman::entry(|b| {
+            let me = i32::try_from(std::process::id()).unwrap();
+            assert!(leader_work(b, me).is_some_and(|w| w > 0));
+            assert_eq!(leader_work(b, i32::MAX), None);
+        })
+        .unwrap();
     }
 
     #[test]

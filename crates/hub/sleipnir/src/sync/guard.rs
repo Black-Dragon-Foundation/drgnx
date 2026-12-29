@@ -147,13 +147,19 @@ pub struct Means<'a> {
     pub log: &'a mut dyn FnMut(&Evicted),
 }
 
+/// Whether a pass that BEGAN then is over its time under POLICY (`disk.max-pass`; 0: a pass with no limit, the hub's order).
+pub fn over_time(began: Duration, policy: &DiskPolicy) -> bool {
+    policy.max_pass_s > 0
+        && stund::now().saturating_sub(began) >= Duration::from_secs(policy.max_pass_s)
+}
+
 /// Carries out PLAN on REG's runner folder with M (runner disk spec §6.1). Steps 1 and 3 re-read M's `df` (plus the
 /// trash not yet emptied) before each removal and stop once their floor is met; before each removal of steps 2 to 6 and
 /// between its slices, the pace ([`forseti::disk::pace::step`]) decides on M's `look` whether the slice goes or waits for
 /// the next closed window, `pace-max` at most. Each item is re-checked first: one not in the register, an
 /// `unknown` one, one LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder
 /// goes into trash ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to M's `log` and
-/// is returned.
+/// is returned. A pass that is [`over_time`] stops once it has removed an item: the rest of PLAN is the next pass's.
 pub fn carry_out(
     b3: &saman::Blocking,
     reg: &mut Register,
@@ -162,12 +168,16 @@ pub fn carry_out(
     m: &mut Means<'_>,
 ) -> Vec<Evicted> {
     let (b2, policy) = (m.b, m.policy);
-    let mut out = Vec::new();
+    let (began, mut removed) = (stund::now(), false);
+    let mut out: Vec<Evicted> = Vec::new();
     // the steps whose floor is met: their other removals are skipped
     let mut met: BTreeSet<u8> = BTreeSet::new();
     // the last `df` reading: the next removal's "before", so each removal costs one `statvfs`
     let mut last: Option<Df> = None;
     for e in plan {
+        if removed && over_time(began, policy) {
+            break;
+        }
         // the quota is read from the register again before each removal for it: an item whose folder was gone leaves the
         // register ([`forget_if_gone`]), and what it held no longer counts, so a quota that is met by now takes nothing more
         if e.step == 2
@@ -260,6 +270,7 @@ pub fn carry_out(
             refused,
             freed,
         };
+        removed |= done.refused.is_none();
         (m.log)(&done);
         out.push(done);
     }
@@ -337,7 +348,7 @@ pub fn carry_out_told(
     if !going.is_empty() {
         (told.evicting)(&going);
     }
-    let (live, pins) = (told.live, told.pins);
+    let (live, pins, began) = (told.live, told.pins, stund::now());
     // the pins as they are at the removal: a consumer that entered after the plan keeps its input
     let now_live = |id: &str| {
         live(id) || {
@@ -346,7 +357,12 @@ pub fn carry_out_told(
         }
     };
     let mut done = carry_out(b, reg, plan, &now_live, m);
-    // the hub's copy of an announced item waits for its answer: one the pass skipped (a floor or the quota met) is kept
+    let why_not = match over_time(began, m.policy) {
+        true => "not reached: the pass is over its time (`disk.max-pass`)",
+        false => "not needed: the floor was met",
+    };
+    // the hub's copy of an announced item waits for its answer: one the pass skipped (a floor or the quota met, or its time
+    // over) is kept
     let skipped: Vec<_> = plan
         .iter()
         .filter(|e| going.iter().any(|g| g.0 == e.id) && !done.iter().any(|d| d.id == e.id))
@@ -356,7 +372,7 @@ pub fn carry_out_told(
             bytes: 0,
             why: wire_why(&e.why),
             at: epoch_s(),
-            refused: Some("not needed: the floor was met".to_string()),
+            refused: Some(why_not.to_string()),
             freed: None,
         })
         .collect();

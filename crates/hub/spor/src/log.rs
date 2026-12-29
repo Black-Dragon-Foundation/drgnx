@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use skra::{DocId, Event, EventId, Record, Segment, Snapshot};
+use skra::{DocId, Event, EventId, Op, Record, Segment, Snapshot};
 
 /// The name of segment `n`.
 pub(crate) fn seg_name(n: u32) -> String {
@@ -33,6 +33,26 @@ pub(crate) struct Written {
     pub docs: Vec<(DocId, u32, u32, u64)>,
 }
 
+/// About how many bytes SNAPSHOT and EVENTS hold, with their ids and the pointers to them.
+fn held(snapshot: Option<&Snapshot>, events: &[Arc<Event>]) -> u64 {
+    let of = |e: &Arc<Event>| {
+        let text = match &e.op {
+            Op::Insert { text, .. } | Op::Delete { text, .. } => text.len(),
+            _ => 0,
+        };
+        size_of::<Arc<Event>>()
+            + size_of::<Event>()
+            + e.parents.0.len() * size_of::<EventId>()
+            + size_of::<EventId>()
+            + text
+    };
+    let docs = snapshot
+        .iter()
+        .flat_map(|s| s.docs.iter())
+        .map(|d| d.3.len());
+    (events.iter().map(of).sum::<usize>() + docs.sum::<usize>()) as u64
+}
+
 pub(crate) struct Log {
     dir: PathBuf,
     pub(crate) seg_max: u32,
@@ -49,6 +69,8 @@ pub(crate) struct Log {
     committed: (u32, u64),
     /// Bytes were written that no commit holds yet.
     dirty: bool,
+    /// What `events` and `snapshot` hold ([`held`]).
+    pub(crate) bytes: u64,
 }
 
 fn damaged(dir: &Path, why: &str) -> villa::Error {
@@ -194,6 +216,7 @@ impl Log {
             known: HashSet::new(),
             committed,
             dirty: false,
+            bytes: 0,
         };
         let nums = numbers(b, dir)?;
         for n in nums.iter().filter(|n| **n > committed.0) {
@@ -210,6 +233,7 @@ impl Log {
                 eitri::fs::remove_file(b, dir.join(seg_name(*n)))?;
             }
         }
+        log.bytes = held(log.snapshot.as_ref(), &log.events);
         Ok(log)
     }
 
@@ -362,8 +386,14 @@ impl Log {
             self.known.insert(ev.id);
             self.events.push(ev.clone());
         }
+        self.bytes += held(None, evs);
         self.committed = (w.seg, w.end);
         self.dirty = false;
+    }
+
+    /// Bytes were staged that no commit holds yet.
+    pub(crate) fn staged(&self) -> bool {
+        self.dirty
     }
 
     /// What the last commit holds: the active segment's number and length.
@@ -519,6 +549,7 @@ impl Log {
             eitri::fs::remove_file(b, self.dir.join(seg_name(*n)))?;
         }
         self.known = p.events.iter().map(|e| e.id).collect();
+        self.bytes = held(p.snapshot.as_ref(), &p.events);
         self.events = p.events;
         self.segs = p.segs;
         self.snapshot = p.snapshot;

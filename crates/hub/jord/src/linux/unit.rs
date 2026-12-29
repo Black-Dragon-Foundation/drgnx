@@ -3,6 +3,7 @@
 //! itself, and is collected when it ends.
 
 use super::run;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// What a look at an attempt's unit found.
@@ -165,7 +166,7 @@ pub fn state(b: &saman::Blocking, unit: &str) -> UnitState {
     match run::systemctl(b, &["is-active", unit]) {
         Ok(o) => {
             let s = String::from_utf8_lossy(&o.stdout);
-            if matches!(s.trim(), "active" | "activating" | "reloading") {
+            if is_up(s.trim()) {
                 UnitState::Up
             } else {
                 UnitState::Down
@@ -173,6 +174,37 @@ pub fn state(b: &saman::Blocking, unit: &str) -> UnitState {
         }
         Err(_) => UnitState::Unknown,
     }
+}
+
+/// Which of UNITS run, by one question for all of them: a `systemctl` for each unit is a process for each. None: the look
+/// failed, and says nothing of any unit.
+pub fn up_of(b: &saman::Blocking, units: &[&str]) -> Option<BTreeSet<String>> {
+    if units.is_empty() {
+        return Some(BTreeSet::new());
+    }
+    let mut args = vec!["is-active", "--"];
+    args.extend(units);
+    let out = run::systemctl(b, &args).ok()?;
+    parse_active(units, &String::from_utf8_lossy(&out.stdout))
+}
+
+/// The answer TEXT of `systemctl is-active UNITS`: a line for each unit, in their order. Any other number of lines is no
+/// answer (no user manager to ask).
+fn parse_active(units: &[&str], text: &str) -> Option<BTreeSet<String>> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    (lines.len() == units.len()).then(|| {
+        units
+            .iter()
+            .zip(lines)
+            .filter(|(_, line)| is_up(line))
+            .map(|(unit, _)| (*unit).to_string())
+            .collect()
+    })
+}
+
+/// Whether systemd's word for a unit's state is that it runs (or starts).
+fn is_up(word: &str) -> bool {
+    matches!(word, "active" | "activating" | "reloading")
 }
 
 /// One unit as `systemctl list-units` shows it.
@@ -241,6 +273,19 @@ mod tests {
             binds_to: None,
             keyed: true,
         }
+    }
+
+    /// [D] One answer for many units: a line for each, in their order; another number of lines says nothing.
+    #[test]
+    fn one_answer_says_which_of_many_units_run() {
+        let units = ["a.service", "b.service", "c.service", "d.service"];
+        let up = parse_active(&units, "active\ninactive\nactivating\nfailed\n").unwrap();
+        assert_eq!(
+            up.into_iter().collect::<Vec<_>>(),
+            ["a.service", "c.service"]
+        );
+        assert_eq!(parse_active(&units, ""), None, "no manager answered");
+        assert_eq!(parse_active(&units, "active\n"), None);
     }
 
     /// [D] The unit's properties: its slice, job-exec's OOM score, the kill policy, no swap for a keyed job, the log and no

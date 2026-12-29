@@ -13,6 +13,7 @@ use std::time::Duration;
 
 pub mod fixture;
 pub mod hold;
+pub mod memory;
 pub mod proc;
 pub mod stall;
 

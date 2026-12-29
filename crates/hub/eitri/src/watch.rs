@@ -60,6 +60,10 @@ impl Kinds {
     /// overflow (an overflow comes to every watcher).
     pub const CHANGES: Kinds = Kinds(1 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7);
 
+    /// Whether this system tells the close of a written file ([`Kinds::CLOSE_WRITE`]). Where it does not, no event says
+    /// that a program is done with a file.
+    pub const CLOSE_IS_TOLD: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
     /// The kinds of both sets (`|`, for a constant).
     pub const fn union(self, other: Kinds) -> Kinds {
         Kinds(self.0 | other.0)
@@ -349,6 +353,14 @@ pub fn watch_shared(spec: Spec, send: Handler) -> villa::Result<Watch> {
     Ok(Watch { owner, id, heard })
 }
 
+/// [`Watch::flush`] for a reader that holds no watch itself: every change made before this call has been told to every
+/// watch of the process when it returns. Nothing to do when the process watches nothing.
+pub fn flush() {
+    let owner = saman::lock(&door().owner).clone();
+    if let Some(o) = owner {
+        o.flush();
+    }
+}
 /// How many OS watch instances this process holds (0 before the first watch, then 1).
 pub fn instances() -> usize {
     usize::from(saman::lock(&door().owner).is_some())

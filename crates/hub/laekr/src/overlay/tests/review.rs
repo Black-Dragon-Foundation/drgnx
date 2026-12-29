@@ -788,6 +788,168 @@ async fn failing(dir: &Path, fail: &Arc<std::sync::Mutex<Option<String>>>) -> Se
     svc
 }
 
+/// COMMIT dropped when STEPS are done. A commit that was refused at its start ends by itself: the steps go on to their end
+/// then, because a discard whose answer nobody hears is made all the same, and the list of the told lines would keep them.
+async fn dropped_after(commit: impl Future<Output = ()>, steps: impl Future<Output = ()>) {
+    let mut steps = std::pin::pin!(steps);
+    tokio::select! {
+        biased;
+        () = commit => steps.await,
+        () = &mut steps => {}
+    }
+}
+
+/// Polls FUT once: whether it still waits.
+async fn waits<F: Future>(mut fut: std::pin::Pin<&mut F>) -> bool {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(fut.as_mut().poll(cx).is_pending())).await
+}
+
+/// The state of SEAT's overlay as the events in the store give it.
+async fn state_of(svc: &Service, s: &Seat) -> Option<OverlayState> {
+    let at = s.clone();
+    svc.call(move |_, st| find(st, &at).unwrap().map(|x| st.overlay_state(x).unwrap()))
+        .await
+        .unwrap()
+}
+
+/// [D] (2026-12-29: `no_order_of_commit_settle_edit_and_discard_loses_a_told_line` said once that a line was lost) The
+/// commit ends by itself after the store made a discard and before the one who asked for it heard the answer: the discarded
+/// line is not a told line any more. The order is forced: the caller of the discard hears only after the commit has ended,
+/// and the commit's token is stale only when the discard was made before it began.
+#[test]
+fn a_discard_that_a_refused_commit_overtakes_is_in_the_list() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let fail = Arc::new(std::sync::Mutex::new(None));
+        let svc = failing(d.path(), &fail).await;
+        let root = d.path().join("w");
+        for path in FILES {
+            disk(&root, path, A).await;
+        }
+        let s = seat(&svc, &root, ONE).await;
+        let told = std::sync::Mutex::new(Told {
+            lines: Vec::new(),
+            saved: Vec::new(),
+            token: None,
+            next: 0,
+            fail,
+        });
+        take(&svc, &s, &Act::Edit(0), &told).await;
+        take(&svc, &s, &Act::Check(0), &told).await;
+        assert_eq!(saman::lock(&told).lines.len(), 1);
+        let token = saman::lock(&told).token.clone().expect("a check");
+        let (ended, end) = tokio::sync::oneshot::channel::<()>();
+        let commit = async {
+            // the steps are asked once first: their discard is in the store's queue before this commit's start
+            tokio::task::yield_now().await;
+            let done = svc
+                .overlay_commit(&s, token, None, answered(Default::default()), |_| async {
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(matches!(done, Err(Refusal::StaleToken)), "{done:?}");
+            ended.send(()).unwrap_or_default();
+        };
+        let steps = async {
+            let gone = svc.overlay_discard(&s, None).await;
+            // the answer is heard only after the commit has ended
+            end.await.unwrap_or_default();
+            assert!(gone.is_ok(), "{gone:?}");
+            saman::lock(&told).lines.clear();
+        };
+        dropped_after(commit, steps).await;
+        assert!(!read_of(&svc, &s, "a.rs").await.contains("w1w"));
+        assert!(saman::lock(&told).lines.is_empty(), "the discard was made");
+    });
+}
+
+/// A caller of a commit and a caller of a discard are dropped in the middle of their calls: the text and the events agree,
+/// and no line is lost. The commit is dropped while its door has not answered; the discard while the store's thread is held,
+/// so its job waits in the queue.
+#[test]
+fn a_dropped_commit_and_a_dropped_discard_lose_no_line() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let fail = Arc::new(std::sync::Mutex::new(None));
+        let mut svc = failing(d.path(), &fail).await;
+        let root = d.path().join("w");
+        for path in FILES {
+            disk(&root, path, A).await;
+        }
+        let s = seat(&svc, &root, ONE).await;
+        let told = std::sync::Mutex::new(Told {
+            lines: Vec::new(),
+            saved: Vec::new(),
+            token: None,
+            next: 0,
+            fail: fail.clone(),
+        });
+        take(&svc, &s, &Act::Edit(0), &told).await;
+        take(&svc, &s, &Act::Check(0), &told).await;
+        let token = saman::lock(&told).token.clone().expect("a check");
+        {
+            let (asked, at_door) = tokio::sync::oneshot::channel::<()>();
+            let commit =
+                svc.overlay_commit(&s, token, None, answered(Default::default()), |_| async {
+                    asked.send(()).unwrap_or_default();
+                    std::future::pending::<Result<(), String>>().await
+                });
+            tokio::select! {
+                biased;
+                done = commit => panic!("the commit ended: {done:?}"),
+                door = at_door => door.unwrap(),
+            }
+        }
+        // the caller was dropped after the start of the commit and before any write
+        let state = state_of(&svc, &s).await;
+        assert!(
+            matches!(state, Some(OverlayState::Committing { .. })),
+            "{state:?}"
+        );
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+        svc.overlay_settle(&s).await.unwrap();
+        assert!(
+            read_of(&svc, &s, "a.rs").await.contains("w1w"),
+            "a line is lost"
+        );
+        {
+            let (open, gate) = std::sync::mpsc::channel::<()>();
+            let mut held = std::pin::pin!(svc.call(move |b, _| saman::recv(b, &gate)));
+            assert!(waits(held.as_mut()).await);
+            {
+                let discard = std::pin::pin!(svc.overlay_discard(&s, None));
+                assert!(
+                    waits(discard).await,
+                    "the discard ended before its caller was dropped"
+                );
+            }
+            open.send(()).unwrap();
+            held.await.unwrap().unwrap();
+        }
+        // the discard is made all the same: the events say so, and the text is the disk's, also after a restart
+        for restarted in [false, true] {
+            if restarted {
+                crate::clock::blocking(move |b| {
+                    svc.stop(b);
+                    drop(svc);
+                })
+                .await
+                .unwrap();
+                svc = failing(d.path(), &fail).await;
+                svc.open_project(&root, "main").await.unwrap();
+            }
+            let state = state_of(&svc, &s).await;
+            assert!(
+                matches!(state, None | Some(OverlayState::Ended { .. })),
+                "{state:?}"
+            );
+            assert_eq!(read_of(&svc, &s, "a.rs").await, A);
+            assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+        }
+    });
+}
+
 /// Invariant A over orders of commit, settle, edit and discard, with saves of the user, failed writes, rebases, dropped
 /// calls and restarts: no told line leaves both the disk and the overlay, and no saved line leaves the disk.
 async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>, End)>) {
@@ -824,11 +986,7 @@ async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>, End)>) {
                 }
             };
             if matches!(end, End::Dropped) {
-                tokio::select! {
-                    // a commit that was refused at its start ends by itself
-                    done = commit => drop(done.unwrap()),
-                    () = steps => {}
-                }
+                dropped_after(async { drop(commit.await.unwrap()) }, steps).await;
             } else {
                 let steps = async {
                     steps.await;

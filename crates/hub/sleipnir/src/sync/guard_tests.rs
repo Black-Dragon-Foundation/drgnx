@@ -440,6 +440,49 @@ fn it_stops_once_the_floor_is_met() {
     .unwrap();
 }
 
+// [D] tmpfs root, a manual clock (`disk.max-pass`): a pass that is over its time stops after a removal, and the rest is the
+// next pass's; the hub's order (no time) is carried out whole
+#[test]
+fn a_pass_over_its_time_stops_and_an_order_does_not() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        let _clock = clock.on_this_thread();
+        for (max_pass_s, removed) in [(60, 2), (0, 4)] {
+            let items = ["jobs/a.1", "jobs/b.1", "jobs/c.1", "jobs/d.1"]
+                .map(|id| item(id, ItemKind::JobFolder, 4 * DAY));
+            let (_t, mut reg) = folder(b, &items);
+            let policy = DiskPolicy {
+                max_pass_s,
+                ..pol()
+            };
+            let p = plan_pass(&reg, &policy, &pass_at(0, false), &PlanPins::default());
+            assert_eq!(p.len(), 4);
+            let below = Df {
+                total: 500 * GB,
+                avail: GB,
+            };
+            let done = carry_out(
+                b,
+                &mut reg,
+                &p,
+                &|_| false,
+                &mut Means {
+                    rates: &Rates::default(),
+                    b,
+                    df: &mut || Ok(below),
+                    look: &mut calm,
+                    policy: &policy,
+                    // each removal takes half a minute
+                    log: &mut |_| clock.advance(Duration::from_secs(30)),
+                },
+            );
+            assert_eq!(done.len(), removed, "disk.max-pass {max_pass_s}");
+            assert!(done.iter().all(|e| e.refused.is_none()), "{done:?}");
+        }
+    })
+    .unwrap();
+}
+
 // [D] in-memory register (spec §5.3 step 3): the image class over its share below F_low: what the newest two of
 // each name do not hold goes first, and it is enough here; with the disk free, nothing
 #[test]

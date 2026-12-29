@@ -17,11 +17,11 @@
 //! piece back when it took the piece, and the end goes on at that event.
 //!
 //! Two lanes keep the queue from filling with what only the latest of matters. A frame that is a level (`ready`: the
-//! machine as it is now) or a clock (`ping`) goes into [`Slots`], one slot for each kind: a newer one replaces an older
-//! one the writer did not write yet, and a `ping` is stamped when the writer writes it, not when it was asked for. Every
-//! other frame is an event and is queued in order. A log is never queued past its credit ([`room`]): the hub's
-//! `logged` frame is the ack, so an attempt's unacked log bytes are at most [`CREDIT_WINDOW`] and a hub that is slow
-//! to read slows the logs, never the pings and events.
+//! machine as it is now; `starting`: where the start is; `pong`: the answer to the hub's last ping) or a clock (`ping`) goes
+//! into [`Slots`], one slot for each kind: a newer one replaces an older one the writer did not write yet, and a `ping` is
+//! stamped when the writer writes it, not when it was asked for. Every other frame is an event and is queued in order. A log
+//! is never queued past its credit ([`room`]): the hub's `logged` frame is the ack, so an attempt's unacked log bytes are at
+//! most [`CREDIT_WINDOW`] and a hub that is slow to read slows the logs, never the pings and events.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -323,6 +323,12 @@ impl Write for Outbox {
             // where the start is now: the hub needs only the last word
             Some("starting") => {
                 saman::lock(&self.latest).put_state("starting", b.to_vec());
+                self.wake()?;
+            }
+            // the answer to the hub's last ping: behind a queue of logs and events it would come too late, and the hub reads the
+            // link's health and this runner's clock from it
+            Some("pong") => {
+                saman::lock(&self.latest).put_state("pong", b.to_vec());
                 self.wake()?;
             }
             _ => {
@@ -689,6 +695,54 @@ mod tests {
             drop(word);
             drop(out);
             saman::join(b, writer).unwrap();
+        })
+        .unwrap();
+    }
+
+    /// A held link that keeps the kind of each frame it was given.
+    struct Kinds {
+        gate: Gate,
+        wrote: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Write for Kinds {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            saman::lock(&self.wrote).push(kind_of(b).unwrap_or_default().into());
+            self.gate.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// [D] (the desktop, 2026-12-29: a ping was answered after 27 s) The answer to the hub's ping does not wait behind the
+    /// frames that are queued: the writer takes it next, and only the newest one.
+    #[test]
+    fn a_pong_goes_before_the_frames_that_wait() {
+        saman::entry(|b| {
+            let (word, word_rx) = mpsc::channel();
+            let (entered_tx, entered) = mpsc::channel();
+            let wrote = Arc::new(Mutex::new(vec![]));
+            let gate = Gate {
+                entered: entered_tx,
+                word: word_rx,
+                open: false,
+            };
+            let link = Kinds {
+                gate,
+                wrote: wrote.clone(),
+            };
+            let (mut out, writer) = start(link, 8).unwrap();
+            let frame = |t: &str| format!(r#"{{"t":"{t}"}}"#).into_bytes();
+            out.write_all(&frame("log")).unwrap();
+            saman::recv(b, &entered).unwrap();
+            for t in ["log", "evicted", "pong", "pong"] {
+                out.write_all(&frame(t)).unwrap();
+            }
+            drop(word);
+            drop(out);
+            saman::join(b, writer).unwrap();
+            assert_eq!(*saman::lock(&wrote), ["log", "pong", "log", "evicted"]);
         })
         .unwrap();
     }

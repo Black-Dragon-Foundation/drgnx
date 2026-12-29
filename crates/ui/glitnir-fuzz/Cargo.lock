@@ -729,6 +729,8 @@ dependencies = [
 name = "saman"
 version = "0.1.0"
 dependencies = [
+ "backtrace",
+ "libc",
  "pollster",
  "rustix",
  "stund",

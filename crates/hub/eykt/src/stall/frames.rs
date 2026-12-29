@@ -45,7 +45,7 @@ const UNSAFE_LIBC: &str = "no frames (this libc's unwinder is not async-signal-s
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{RAW, SILENT, TOP, UNSAFE_LIBC, WAIT};
-    use std::ffi::{CStr, c_void};
+    use std::ffi::c_void;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
@@ -96,15 +96,6 @@ mod linux {
         unsafe { *libc::__errno_location() = errno };
     }
 
-    /// Whether the libc's unwinder lookup takes no lock: glibc 2.35 and later.
-    fn libc_is_safe() -> bool {
-        // SAFETY: gnu_get_libc_version returns a static NUL-ended string.
-        let text = unsafe { CStr::from_ptr(libc::gnu_get_libc_version()) }.to_string_lossy();
-        let mut parts = text.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-        (major, minor) >= (2, 35)
-    }
-
     /// The pipe the handler tells its end on: both ends non-blocking and close-on-exec, kept for the life of the process.
     fn make_pipe() -> std::io::Result<()> {
         let mut fds = [0 as libc::c_int; 2];
@@ -147,7 +138,7 @@ mod linux {
     fn install() -> Result<(), String> {
         static INSTALLED: OnceLock<Option<String>> = OnceLock::new();
         let failed = INSTALLED.get_or_init(|| {
-            if !libc_is_safe() {
+            if !saman::stall::dump::walks_without_a_lock() {
                 Some(UNSAFE_LIBC.to_owned())
             } else if let Err(e) = make_pipe() {
                 Some(format!("no frames (the end-of-capture pipe: {e})"))
@@ -177,20 +168,18 @@ mod linux {
         }
     }
 
-    /// The function that holds the thread's user-space instruction pointer, from the kernel's own line (`/proc/self/task/TID/
-    /// syscall`: the last field, kept for a thread that sleeps in a call or on a page fault): the one frame that a
-    /// thread in uninterruptible disk sleep gives while it cannot run a handler.
-    fn innermost(b: &saman::Blocking, tid: i64) -> Option<String> {
-        let line = eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/syscall")).ok()?;
-        let pc =
-            usize::from_str_radix(line.split_whitespace().last()?.strip_prefix("0x")?, 16).ok()?;
+    /// The function that holds the thread's user-space instruction pointer, from the kernel's own line
+    /// (`saman::stall::user_pc`: kept for a thread that sleeps in a call or on a page fault): the one frame that a thread in
+    /// uninterruptible disk sleep gives while it cannot run a handler.
+    fn innermost(tid: i64) -> Option<String> {
+        let pc = usize::try_from(saman::stall::user_pc(tid)?).ok()?;
         let mut name = None;
         backtrace::resolve(pc as *mut c_void, |sym| {
             if name.is_none() {
                 name = sym.name().map(|n| format!("{n:#}"));
             }
         });
-        Some(name.unwrap_or_else(|| format!("{pc:#x}")))
+        Some(name.unwrap_or_else(|| "a function with no name".to_owned()))
     }
 
     /// The names of the addresses the handler kept, the handler's own frames dropped.
@@ -217,7 +206,7 @@ mod linux {
         all.into_iter().skip(skip).take(TOP).collect()
     }
 
-    pub fn top(b: &saman::Blocking, tid: i64) -> String {
+    pub fn top(_b: &saman::Blocking, tid: i64) -> String {
         if let Err(why) = install() {
             return why;
         }
@@ -248,7 +237,7 @@ mod linux {
         if STATE.load(Ordering::Acquire) != DONE {
             // a late handler finds the state idle and does nothing
             STATE.store(IDLE, Ordering::Release);
-            return match innermost(b, tid) {
+            return match innermost(tid) {
                 Some(at) => format!("{SILENT}; its instruction pointer is in {at}"),
                 None => SILENT.into(),
             };

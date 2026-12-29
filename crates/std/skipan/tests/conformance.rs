@@ -1415,6 +1415,34 @@ fn a_levels_own_reader_checks_the_file_before_it_is_read_or_edited() {
     .unwrap();
 }
 
+/// A reader that says "not now" (a program is writing the file): the level stays, there is no problem, and a set is refused.
+#[test]
+fn a_file_that_cannot_be_given_now_leaves_its_level_as_it_was() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        put(b, &path, "editor.theme = \"dark\"\n");
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        assert_eq!(s.reload_all(b).expect("reloads").waits.len(), 0);
+        put(b, &path, "");
+        s.read_files_with(
+            Level::User,
+            Arc::new(|_b, _p| Err(villa::Error::unavailable("it is being written"))),
+        );
+        let r = s.reload_all(b).expect("reloads");
+        assert_eq!(r.waits, vec![path.clone()]);
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+        let e = s
+            .set(b, "editor.theme", json!("night"), Level::User)
+            .expect_err("a file that is being written is not edited");
+        assert_eq!(e.kind(), villa::Kind::Unavailable);
+        assert_eq!(text(b, &path), "");
+    })
+    .unwrap();
+}
+
 #[test]
 fn clearing_a_projects_overrides_leaves_the_others() {
     saman::entry(|b| {

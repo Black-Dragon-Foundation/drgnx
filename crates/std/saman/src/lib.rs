@@ -301,53 +301,13 @@ impl Handle {
         }
     }
 
-    /// Every task of this pool with its async trace, as text: where each one waits (`ratatoskr debug stacks`). It may
-    /// never finish while a worker of the pool is blocked for over 250 ms (tokio's note), so the caller bounds it. The one
-    /// use of tokio's unstable task dump; builds without it (not Linux x86-64 or arm64, or no `--cfg tokio_unstable`) say
-    /// so in the text.
-    #[cfg(all(
-        tokio_unstable,
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    pub async fn task_dump(&self) -> String {
-        let dump = self.0.dump().await;
-        task_lines(
-            dump.tasks()
-                .iter()
-                .map(|task| (task.id().to_string(), task.trace().to_string())),
-        )
+    /// Every named task ([`stall::Named`]) and where it waits, as text (`drgnx debug stacks`), within BOUNDS; the tasks of
+    /// this pool with no name are counted. Each task is polled once for it and no worker is stopped ([`stall::dump`]). The
+    /// one use of tokio's unstable API; a build without it (not Linux x86-64 or arm64 with glibc, or no `--cfg
+    /// tokio_unstable`) says so in the text.
+    pub fn task_dump(&self, b: &Blocking, bounds: stall::dump::Bounds) -> String {
+        stall::dump::text(b, &self.0, bounds)
     }
-
-    /// See the build with the dump.
-    #[cfg(not(all(
-        tokio_unstable,
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )))]
-    pub async fn task_dump(&self) -> String {
-        "task dump: not built in (Linux builds carry `--cfg tokio_unstable` from .cargo/config.toml, and a RUSTFLAGS in the environment replaces it)".into()
-    }
-}
-
-/// The task dump's text of TASKS, each an id and the trace tokio recorded for it.
-pub fn task_lines(tasks: impl IntoIterator<Item = (String, String)>) -> String {
-    let mut out = String::new();
-    for (id, trace) in tasks {
-        if trace.trim().is_empty() {
-            // tokio records a frame only where the task's poll reaches one of its own waits (its timers, sockets,
-            // channels and locks): a task that waits on any other future has none
-            out.push_str(&format!(
-                "task {id}: no frames (it waits on a future tokio cannot see, or its poll recorded none)\n\n"
-            ));
-        } else {
-            out.push_str(&format!("task {id}:\n{trace}\n\n"));
-        }
-    }
-    if out.is_empty() {
-        out.push_str("no task answered the dump\n");
-    }
-    out
 }
 
 /// Whether SENT, the result of a send on a channel (`mpsc`, `oneshot`, `watch`), reached a receiver. A receiver that is

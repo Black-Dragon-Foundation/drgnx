@@ -268,6 +268,15 @@ them are never trusted as a whole. The change counts at once. An agent cannot ca
 `agents/trust-folder` to every connection but yours. A file that the hub cannot read stays as it is, and the change is
 refused with the reason.
 
+## The list of agents
+
+drgnx keeps a list of the agents of a project: those that run, those that ended and those of other programs that are
+connected. The panel that shows it is not built yet.
+
+- Each agent has a name such as "Claude" or "Claude 2" and a sign of one or two letters.
+- An ended agent stays in the list for 7 days (`agents.ended-days`). You can take it away earlier.
+- Its saved conversation stays until you delete it. drgnx deletes none by itself.
+
 ## Running a scripted session
 
 `drgnx agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` plays a turns file through

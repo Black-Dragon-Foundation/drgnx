@@ -24,6 +24,13 @@ pub struct Queued {
     /// The hub's own form (`stjorn::cleared::Facts`), which only it reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     facts: Option<serde_json::Value>,
+    /// The queue's own number for this prompt, given when it is put in (0: not put yet): what an edit of the queue
+    /// names, so two editors never remove each other's neighbour.
+    #[serde(default)]
+    pub id: u64,
+    /// The sender's id of this message (`agents/send`'s `request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 impl Queued {
@@ -36,12 +43,20 @@ impl Queued {
             steer: false,
             key: None,
             facts,
+            id: 0,
+            request: None,
         }
     }
 
     /// The prompt, known to the hub by KEY.
     pub fn keyed(mut self, key: Option<String>) -> Queued {
         self.key = key;
+        self
+    }
+
+    /// The prompt of the message the sender knows by REQUEST.
+    pub fn requested_as(mut self, request: Option<String>) -> Queued {
+        self.request = request;
         self
     }
 
@@ -54,7 +69,17 @@ impl Queued {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queue {
     items: VecDeque<Queued>,
+    /// The last number given to a prompt.
+    #[serde(default)]
+    last: u64,
+    /// The senders' ids of the last [`REQUESTS_KEPT`] messages this queue took: a message sent again is not taken
+    /// again, over a restart too (they are kept with the queue, in the same write).
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    requests: VecDeque<String>,
 }
+
+/// How many senders' ids a queue keeps.
+pub const REQUESTS_KEPT: usize = 64;
 
 impl Queue {
     pub fn is_empty(&self) -> bool {
@@ -78,7 +103,8 @@ impl Queue {
     }
 
     /// ITEM in its place by its `steer`, with all that it holds.
-    pub fn put(&mut self, item: Queued) {
+    pub fn put(&mut self, mut item: Queued) {
+        self.number(&mut item);
         if item.steer {
             let at = self.items.iter().take_while(|q| q.steer).count();
             self.items.insert(at, item);
@@ -92,8 +118,44 @@ impl Queue {
     }
 
     /// ITEM back at the front, where [`Queue::pop`] took it from (a turn that never reached the agent).
-    pub fn push_front(&mut self, item: Queued) {
+    pub fn push_front(&mut self, mut item: Queued) {
+        self.number(&mut item);
         self.items.push_front(item);
+    }
+
+    /// Number the prompts of a stored queue of the version before this one, which holds them without a number.
+    pub fn number_unnumbered(&mut self) {
+        for item in &mut self.items {
+            if item.id == 0 {
+                self.last += 1;
+                item.id = self.last;
+            }
+        }
+    }
+
+    fn number(&mut self, item: &mut Queued) {
+        if item.id == 0 {
+            self.last += 1;
+            item.id = self.last;
+        } else {
+            self.last = self.last.max(item.id);
+        }
+    }
+
+    /// Whether the message REQUEST was taken before.
+    pub fn took(&self, request: &str) -> bool {
+        self.requests.iter().any(|r| r == request)
+    }
+
+    /// The message REQUEST is taken.
+    pub fn note_request(&mut self, request: &str) {
+        if self.took(request) {
+            return;
+        }
+        self.requests.push_back(request.to_owned());
+        while self.requests.len() > REQUESTS_KEPT {
+            self.requests.pop_front();
+        }
     }
 
     /// The waiting prompts, front first.
@@ -101,14 +163,15 @@ impl Queue {
         self.items.iter()
     }
 
-    /// Remove the Nth waiting prompt (counting from 0).
-    pub fn remove(&mut self, n: usize) -> Option<Queued> {
-        self.items.remove(n)
+    /// Remove the waiting prompt numbered ID.
+    pub fn remove(&mut self, id: u64) -> Option<Queued> {
+        let at = self.items.iter().position(|q| q.id == id)?;
+        self.items.remove(at)
     }
 
-    /// Replace the Nth prompt's text; false when there is no Nth.
-    pub fn replace(&mut self, n: usize, text: String) -> bool {
-        match self.items.get_mut(n) {
+    /// Replace the text of the prompt numbered ID; false when none waits.
+    pub fn replace(&mut self, id: u64, text: String) -> bool {
+        match self.items.iter_mut().find(|q| q.id == id) {
             Some(q) => {
                 // the user's own words now
                 q.text = text;
@@ -166,16 +229,30 @@ mod tests {
     }
 
     #[test]
-    fn remove_and_replace_count_from_zero() {
+    fn remove_and_replace_go_by_the_items_number() {
         let mut q = Queue::default();
         for t in ["a", "b", "c"] {
             q.push(Out::user(t.into()), Origin::User, false);
         }
-        assert!(q.replace(1, "B".into()));
-        assert!(!q.replace(9, "x".into()));
-        assert_eq!(q.remove(0).unwrap().text, "a");
+        let ids: Vec<u64> = q.items().map(|i| i.id).collect();
+        assert!(q.replace(ids[1], "B".into()));
+        assert!(!q.replace(99, "x".into()));
+        assert_eq!(q.remove(ids[0]).unwrap().text, "a");
         assert_eq!(q.texts(), ["B", "c"]);
-        assert!(q.remove(5).is_none());
+        assert!(q.remove(ids[0]).is_none(), "its number is not another's");
+        q.push(Out::user("d".into()), Origin::User, false);
+        assert!(q.items().all(|i| i.id != ids[0]));
+    }
+
+    #[test]
+    fn a_queue_keeps_the_last_senders_ids_and_survives_json_with_them() {
+        let mut q = Queue::default();
+        for n in 0..=REQUESTS_KEPT {
+            q.note_request(&format!("r{n}"));
+        }
+        assert!(!q.took("r0") && q.took("r1"));
+        let back: Queue = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
+        assert_eq!(back, q);
     }
 
     #[test]

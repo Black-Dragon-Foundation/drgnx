@@ -15,8 +15,9 @@ const UNJUDGED: &[(&str, usize)] = &[
     ("einherjar/src/wake.rs", 1),
     ("einherjar/src/wheel.rs", 2),
     // its own tests
-    ("fylgja/src/queue.rs", 9),
-    ("einherjar/src/session.rs", 2),
+    ("fylgja/src/queue.rs", 10),
+    // one is the first message that `agents/start` takes from the user
+    ("einherjar/src/session.rs", 3),
     ("einherjar/src/session/turn_core.rs", 1),
     ("laekr/src/undo/revert.rs", 1),
     ("stjorn/src/hook_points.rs", 1),

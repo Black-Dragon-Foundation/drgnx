@@ -254,3 +254,10 @@ fn a_diff_of_an_added_and_a_removed_line_has_a_hunk_each() {
     let d = diff(old, new, 1);
     assert_eq!(d, "@@ -3,0 +3,1 @@\n+b2\n@@ -4,1 +5,0 @@\n-d\n");
 }
+
+/// The library puts an insertion that it moved over a deletion one line too early: the numbers are counted here.
+#[test]
+fn a_diff_says_the_line_of_an_insertion_after_a_removed_line() {
+    let d = diff("a\nb\n", "b\nb\na\n", 10);
+    assert_eq!(d, "@@ -10,1 +10,0 @@\n-a\n@@ -12,0 +11,2 @@\n+b\n+a\n");
+}
