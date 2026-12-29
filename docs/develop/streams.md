@@ -375,7 +375,9 @@ A stream holds the text of files, so the stream methods that an agent may call a
   `streams/status` leave it out and count what is missing in `kept_out`, without a name. `streams/list`, `streams/fork` and
   the settings give no text and no path.
 - A document whose text holds a secret (`stig::secret::content`: now, or in an event of it) is kept out in the same way,
-  whatever its name. So is such a text that `streams/text` reads from the disk.
+  whatever its name. So is such a text that `streams/text` reads from the disk. `streams/text` and `streams/edit` ask
+  the content rule only of the document that the call names; `streams/events` and `streams/status` ask it of each
+  document, and keep what was said for that version of the document (its count of text events and the last one).
 - While nobody knows what the list says, all four are an error.
 - A stream has paths below a project and the name of a branch, no folder, and two projects on one branch name share a
   trunk. So each writer of a document's text must prove its folder, and the document is judged in each of these folders:

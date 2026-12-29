@@ -1561,6 +1561,30 @@ case!(an_agent_gets_no_secret_that_is_read_from_the_disk, b, {
         "{agents:?}"
     );
 });
+// what the hub said of a document is not said of its next version: a secret that is typed after a look is seen
+case!(a_secret_typed_after_a_look_is_seen_at_the_next_look, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "made-up ");
+    p.intake().await;
+    assert_eq!(p.secrets_seen().await, 0);
+    // made up, and in two parts so that no scanner takes the source for a key
+    p.type_text(b, &mut r, concat!("AKIA", "ABCDEFGHIJKLMNOP"));
+    p.intake().await;
+    assert_eq!(p.secrets_seen().await, 1);
+});
+
+impl Proj {
+    /// How many documents of the trunk an agent's look at the whole stream holds back for a secret.
+    async fn secrets_seen(&self) -> usize {
+        let p = StreamRef {
+            stream: self.trunk.0,
+        };
+        let (_, names) = self.svc.status(p, true).await.unwrap();
+        names.unwrap().secrets()
+    }
+}
+
 case!(a_saved_private_file_is_read_from_the_disk, b, {
     // with a text that the hub had before, and with a file that it never had
     for had in [true, false] {

@@ -182,6 +182,8 @@ pub struct Service {
     /// The events of the editor journals that wait for a parent the stream lacks (see `intake`).
     waits: Arc<intake::Waits>,
     hooks: Mutex<Hooks>,
+    /// What the content rule said of the documents that agents' calls asked about.
+    secrets: Arc<door::Secrets>,
     /// The OS watch on the journal folders and the agents' worktrees; made by [`Service::follow`].
     watcher: Mutex<Option<watch::Watches>>,
     /// The thread that takes the watch's words (made with the watcher), joined by [`Service::stop`].
@@ -286,6 +288,7 @@ impl Service {
             noted: Arc::default(),
             waits: Arc::default(),
             hooks: Mutex::new(Hooks::default()),
+            secrets: Arc::default(),
             watcher: Mutex::new(None),
             watch_thread: Mutex::new(None),
             running: Default::default(),
