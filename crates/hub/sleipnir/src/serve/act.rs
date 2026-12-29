@@ -723,6 +723,19 @@ fn ran(l: &Live) -> std::time::Duration {
     }
 }
 
+impl<W: Write + 'static> Serve<W> {
+    /// A, with the time box left of its freeze on the one clock that its job-exec counts (a suspend of the machine is no
+    /// run time), where this `serve` holds the attempt.
+    pub(super) fn on_the_jobs_clock(&self, mut a: hofr::AttemptInfo) -> hofr::AttemptInfo {
+        if let Some(z) = a.frozen.as_mut()
+            && let Some(l) = self.live.get(&(a.r.job.clone(), a.r.attempt))
+        {
+            z.box_left_s = box_left_s(l, jobexec::wall_ms());
+        }
+        a
+    }
+}
+
 /// What is left of attempt L's time box at NOW_MS (the wall clock, which its record's pauses are on), seconds, with its frozen
 /// time left out.
 fn box_left_s(l: &Live, now_ms: u64) -> u64 {

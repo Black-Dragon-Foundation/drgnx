@@ -134,9 +134,9 @@ fn admission_follows_the_state_frame() {
 }
 
 /// [D] A job that only the machine's ceiling for jobs refuses is refused for that, while the memory is free; and the
-/// controller holds for it, so a later look can say that it fits.
+/// runner holds nothing for it: the look after the refusal is in `fill`.
 #[test]
-fn a_job_over_the_ceiling_is_refused_for_the_ceiling_and_holds_the_controller() {
+fn a_job_over_the_ceiling_is_refused_for_the_ceiling_and_holds_nothing() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
@@ -193,10 +193,8 @@ fn a_job_over_the_ceiling_is_refused_for_the_ceiling_and_holds_the_controller() 
         );
         let said = states(&second);
         assert!(
-            said.last().is_some_and(|f| matches!(
-                f.state,
-                forseti::control::State::Hold(forseti::control::Reason::OverCeiling { .. })
-            )),
+            said.last()
+                .is_some_and(|f| matches!(f.state, forseti::control::State::Fill)),
             "{said:?}"
         );
     })

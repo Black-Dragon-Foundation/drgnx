@@ -1290,13 +1290,17 @@ impl<W: Write + 'static> Serve<W> {
     fn helloed(&mut self, b: &saman::Blocking, h: Hello) -> Next {
         // a record closed with the hub (it took the result, or no hub wants it) is the runner's own to clean: the hub forgot
         // the job and has nothing to say of it (proof run ipf7: 25 old folders listed, each logged and ignored)
-        let attempts = h
+        let listed: Vec<_> = h
             .found
             .iter()
             .filter(|f| !f.settled_with_hub())
             .map(attempts::Found::info)
             .collect();
         self.take_running(h.found, h.lent);
+        let attempts = listed
+            .into_iter()
+            .map(|a| self.on_the_jobs_clock(a))
+            .collect();
         // the pool writes the jobs' slice's ceiling at each hello; the runner slice's weights are the mode's, written at
         // the first look and at each change of mode (5.3.6), never here
         if h.ceiling_mib > 0 {

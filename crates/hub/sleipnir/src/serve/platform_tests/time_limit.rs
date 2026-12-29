@@ -143,6 +143,33 @@ fn the_time_left_at_a_pause_leaves_a_suspend_out() {
     .unwrap();
 }
 
+/// [D] (F2 of the review, 2026-12-29) The list of a new link says the time left of a paused job on the same clock: the hub
+/// takes it as the job's deadline, so a suspend of before the pause must not leave it 1 s.
+#[test]
+fn the_hellos_time_left_of_a_paused_job_leaves_a_suspend_out() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let ((mut s, out, _, _), limit) = running(b, d.path());
+        clock.advance(Duration::from_secs(10));
+        clock.jump_wall(i64::try_from((limit + 3600) * 1000).unwrap());
+        s.user_pause(&jr(), "you".into());
+        out.take();
+        hello(b, &mut s);
+        let left = out.take().into_iter().find_map(|f| match f {
+            Frame::HelloOk { attempts, .. } => attempts
+                .into_iter()
+                .find(|a| a.r == jr())
+                .and_then(|a| a.frozen)
+                .map(|z| z.box_left_s),
+            _ => None,
+        });
+        assert_eq!(left, Some(limit - 10));
+    })
+    .unwrap();
+}
+
 /// [D] An attempt can wait here between its admission and its start (its inputs are on their way). That wait is no run time:
 /// the limit counts from the start.
 #[test]

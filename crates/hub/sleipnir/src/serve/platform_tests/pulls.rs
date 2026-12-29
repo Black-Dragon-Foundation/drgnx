@@ -170,6 +170,41 @@ fn a_pull_is_never_refused() {
     .unwrap();
 }
 
+/// [D] (F1 of the review, 2026-12-29) A job that the runner refused is the hub's to keep, not the runner's: the
+/// controller does not hold for it, so the state after the refusal is `fill`, the runner pulls again, and another job
+/// starts here.
+#[test]
+fn a_refused_job_stops_no_pull() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let mut big = offer("j1", 64);
+        if let Frame::Job { est, .. } = &mut big {
+            est.mem_p95_mib = Some(40_000);
+        }
+        s.handle(b, big);
+        let mut sent = out.take();
+        assert!(
+            sent.iter().any(|f| matches!(f, Frame::Refuse { .. })),
+            "{sent:?}"
+        );
+        // the settled looks: the job does not fit, and it holds nothing
+        for _ in 0..3 {
+            s.ready(b);
+        }
+        sent.extend(out.take());
+        let last = sent.iter().rev().find_map(|f| match f {
+            Frame::State { frame, .. } => Some(frame.state.clone()),
+            _ => None,
+        });
+        assert_eq!(last, Some(forseti::control::State::Fill), "{sent:?}");
+        assert!(!pulls(&sent).is_empty(), "the runner pulls again: {sent:?}");
+    })
+    .unwrap();
+}
+
 /// [D] (C3 of the concurrency audit) A burst of offers longer than the admission class's queue is each answered: an offer
 /// waits its turn on the runner, and none is refused for the class being full.
 #[test]

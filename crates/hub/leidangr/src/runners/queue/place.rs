@@ -29,7 +29,7 @@ impl Queue {
             .map_or_else(|| LOCAL.to_string(), |r| r.machine.clone())
     }
 
-    /// The room the head of the queue needs: the need of its own room refusal (the one room formula's answer on the
+    /// The room the first job of the order needs: the need of its own room refusal (the one room formula's answer on the
     /// machine it waits for), none when no machine refused it for room.
     pub(super) fn head_need(st: &Core, id: &str) -> Option<u64> {
         match st.job(id).map(|q| q.phase.clone()) {
@@ -318,14 +318,7 @@ impl Queue {
             let job = by_id[id];
             let e = eff.get(id).copied().unwrap_or(job.own);
             self.place(b, st, job, (e, &eff), now, &mut t);
-            if st
-                .job(&id.0)
-                .is_none_or(|j| !matches!(j.phase, Phase::Ready { .. }))
-            {
-                self.room_started(st, job, now);
-                waiters.retain(|w| w.job != *id);
-                self.look_at_rooms(st, &waiters, now);
-            }
+            self.placed_in_room(st, job, &mut waiters, now);
         }
         // the builds a held consumer's inputs started in this tick are placed in it too (each is pinned to its machine)
         let late: Vec<Job> = st
@@ -341,6 +334,7 @@ impl Queue {
             .collect();
         for job in &late {
             self.place(b, st, job, (job.own, &eff), now, &mut t);
+            self.placed_in_room(st, job, &mut waiters, now);
         }
         // the machines are known now: every waiting job asks for its artifacts, and each build for its own
         self.look_ahead(b, st, now);
@@ -700,7 +694,7 @@ impl Queue {
     /// ([`Self::cost_inputs`]). The second value is every machine kept off before placement, each with its refusal. Each runner's transfer counts its overlay's bytes unless an attempt there synced these inputs
     /// before. The hub does not judge memory here: the runner is the one admitter, and a refusal it made is held by
     /// its room: a runner whose last `room` does not cover the job's minimum is not offered it. AT is the time and the
-    /// job's effective priority (a call with none, the head's reservation, ignores the room).
+    /// job's effective priority (a call with none, the look at the rooms, ignores the room).
     pub(super) fn candidates(
         &self,
         st: &Core,
@@ -1173,7 +1167,7 @@ impl Queue {
 
     /// Every machine, this one first, with why it doesn't take JOB (QJOB in the store) now and how that ends: what kept
     /// it off before placement (OFF, as [`Self::for_job`] reads it), else its placement filter, else what the pick met
-    /// there (SEEN: admission or the head's reservation here, a runner's room, a drain), else the pick's own reason
+    /// there (SEEN: admission or a kept room here, a runner's room, a drain), else the pick's own reason
     /// (PICKED, with whether this machine could take jobs when it picked). A runner that can't be heard is away for now,
     /// with when it was last heard from. With no runner at all, one that may leave names the command that adds one.
     fn refusals(
@@ -1281,8 +1275,8 @@ impl Queue {
         })
     }
 
-    /// Places JOB: here (admitted: started), on a runner (offered), or not yet (why). The head's reservation holds a
-    /// machine against a job that wouldn't end before the head's start there; that job may still go elsewhere. EFF:
+    /// Places JOB: here (admitted: started), on a runner (offered), or not yet (why). A kept room holds a machine against
+    /// a job that would take it from the job it is kept for; that job may still go elsewhere. EFF:
     /// its effective priority, and every job's (EFFS: what the jobs here are lifted to).
     fn place(
         &self,
@@ -1338,7 +1332,7 @@ impl Queue {
             commits_not_on_origin: inputs.as_deref().map_or(0, Frozen::commits_not_on_origin),
         };
         // the pick (with what placement learned and how warm each start would be; no history: the static rule), the
-        // head's reservation, then this machine's own admission: held or refused on one machine, the job may still go
+        // kept room, then this machine's own admission: held or refused on one machine, the job may still go
         // to another
         let slot = sleipnir::sync::slot::SlotFamily::of(&job.spec).id();
         let image = q.place.image_of(&job.spec).map(String::from);

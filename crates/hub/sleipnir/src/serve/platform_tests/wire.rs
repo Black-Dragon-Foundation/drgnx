@@ -28,9 +28,9 @@ pub(super) fn states(frames: &[Frame]) -> Vec<(forseti::attempt::Version, i64, b
 
 /// [D] (hub isolation, item 21; proof run 10i: a job held for room by a runner that is short for another reason waits
 /// for ever; the order is forced: `serve` driven by hand, each machine read is the test's own `ready` call, no clock) An
-/// offer refused for room holds the controller, and the look that follows says it in a `state` with a newer version; no
-/// `state` at a look while the machine stays as short; one `state` with a newer version when the memory rises (the hub
-/// offers again there, and only there); none while it stays above. The version only grows.
+/// offer is refused for room; no `state` at a look while the machine stays as short; one `state` with a newer version
+/// when the memory rises (the hub offers again there, and only there); none while it stays above. The version only
+/// grows.
 #[test]
 fn the_state_frame_is_sent_on_change_only_with_a_version_that_only_grows() {
     saman::entry(|b| {

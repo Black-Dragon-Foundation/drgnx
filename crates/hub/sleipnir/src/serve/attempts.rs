@@ -211,8 +211,9 @@ impl Found {
 
 /// The freeze the folder DIR says the attempt is under, from its record ([`jobexec::Control`](crate::linux::jobexec::Control),
 /// the one store of both): the user's (`jobs pause`, `by_user` with who) or the controller's (with the figures of the
-/// freeze). The record's freeze ends when the attempt goes on, so one that stands is a freeze that stands. The seconds of
-/// the time box left are what its record says from its start, with the frozen and the paused time left out.
+/// freeze). The record's freeze ends when the attempt goes on, so one that stands is a freeze that stands. The time box
+/// left is the whole box here: a folder says nothing of how long the job ran on the clock that its job-exec counts, and
+/// the `serve` that holds the attempt says its own figure (`Serve::on_the_jobs_clock`).
 pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<hofr::FrozenInfo> {
     use crate::linux::jobexec;
     let ctl = jobexec::Control::read(b, dir);
@@ -220,18 +221,13 @@ pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<hofr::F
     if by.is_none() && ctl.frozen_since_ms.is_none() {
         return None;
     }
-    let now = super::now_s();
-    let started = meta.started().unwrap_or(now);
-    let frozen_s = ctl.frozen_total_ms(jobexec::wall_ms()) / 1000;
     Some(hofr::FrozenInfo {
         by,
         need_mib: ctl.need_mib,
         signal: ctl.signal,
         pct: ctl.pct,
         since_ms: ctl.frozen_since_ms.unwrap_or(0),
-        box_left_s: (meta.spec.timeout_s + frozen_s)
-            .saturating_sub(now.saturating_sub(started))
-            .max(1),
+        box_left_s: meta.spec.timeout_s.max(1),
         disk_mbs: ctl.disk_mbs,
     })
 }

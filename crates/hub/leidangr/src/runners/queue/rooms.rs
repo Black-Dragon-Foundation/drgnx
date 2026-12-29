@@ -5,6 +5,7 @@
 use forseti::room::{self, Change, Event, Kept, Lacks, Seat, Waiter};
 
 use super::*;
+use crate::runners::job::phase::FrozenWhy;
 
 impl Queue {
     /// Each job of WAITING with the runners that could take it, in WAITING's order: placement's own rules, with no pull
@@ -168,12 +169,20 @@ impl Queue {
             "{first}. Room is kept for it on {name} since {}.",
             jb::render::clock(kept.since_s)
         );
-        let running: Vec<String> = st
-            .ours_on(name)
-            .iter()
-            .filter_map(|j| st.job(&j.0))
-            .map(|j| Self::running_words(st, name, &j))
-            .collect();
+        // a job that a person paused goes on only when a person says so: no time limit of it bounds this wait
+        let (mut running, mut by_hand) = (Vec::new(), Vec::new());
+        for j in st.ours_on(name).iter().filter_map(|j| st.job(&j.0)) {
+            match &j.phase {
+                Phase::Frozen {
+                    why: FrozenWhy::User { by },
+                    ..
+                } => by_hand.push(format!(
+                    " It waits for job {} ({}), which {by} paused. That job goes on only after `jobs resume {}`, so this wait has no time limit.",
+                    j.id, j.spec.name, j.id
+                )),
+                _ => running.push(Self::running_words(st, name, &j)),
+            }
+        }
         match running.len() {
             0 => {}
             1 => text.push_str(&format!(" It waits for 1 running job: {}.", running[0])),
@@ -182,6 +191,7 @@ impl Queue {
                 running.join(", ")
             )),
         }
+        text.extend(by_hand);
         text
     }
 
@@ -239,8 +249,28 @@ impl Queue {
         }
     }
 
+    /// After JOB was placed: if it was offered or started, it takes its room, it waits no more, and the rooms are looked
+    /// at again with WAITERS, before the next job of this pass.
+    pub(super) fn placed_in_room(
+        &self,
+        st: &mut Core,
+        job: &Job,
+        waiters: &mut Vec<Waiter>,
+        now: u64,
+    ) {
+        if st
+            .job(&job.id.0)
+            .is_some_and(|j| matches!(j.phase, Phase::Ready { .. }))
+        {
+            return;
+        }
+        self.room_started(st, job, now);
+        waiters.retain(|w| w.job != job.id);
+        self.look_at_rooms(st, waiters, now);
+    }
+
     /// JOB, which was waiting, was offered or started in this pass: it takes its room.
-    pub(super) fn room_started(&self, st: &mut Core, job: &Job, now: u64) {
+    fn room_started(&self, st: &mut Core, job: &Job, now: u64) {
         let Some(q) = st.job(&job.id.0) else { return };
         let on = match q.phase.runner() {
             Some(name) => name.to_string(),
