@@ -121,6 +121,9 @@ impl SessionCell {
         if lock(&self.core).ending() {
             return;
         }
+        if let Some(front) = self.front() {
+            front.agent_hub().list.changed([self.id.clone()]);
+        }
         match self.process() {
             Some(p) => p.emit(),
             None => {
@@ -139,6 +142,20 @@ impl SessionCell {
     /// The row as it stands.
     pub fn row(&self) -> life::Row {
         lock(&self.row).clone()
+    }
+
+    /// The row as the core keeps it now, with the turn's number and status (a read: nothing is written).
+    pub(crate) fn now(&self) -> (life::Row, (u64, SessionStatus)) {
+        let mut row = self.row();
+        let core = lock(&self.core);
+        row.keep(&core);
+        (row, (core.turn(), core.status()))
+    }
+
+    /// The status the session shows, with a job of its own running (JOBS).
+    pub(crate) fn status(&self, jobs: bool) -> SessionStatus {
+        let row = self.row();
+        life::status_of(&row, &lock(&self.core), jobs)
     }
 
     /// Where the session is now.
@@ -854,6 +871,7 @@ impl SessionCell {
         // the session's socket closes here and nowhere else
         annall::done(front.mcp().close(&self.id).await, "session");
         hub.drop_cell(self);
+        hub.list.changed([self.id.clone()]);
         // after the cell left the table: a hold that is made from now on finds no session, and is not kept. A newer cell of
         // the session keeps its hold
         if hub.find_cell(&self.id).is_err() {

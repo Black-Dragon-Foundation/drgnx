@@ -10,7 +10,9 @@ use stjorn::cleared::{Draft, Facts, Out};
 /// backoff, and one that fails for good (its profile gone, past the last try) is `LaunchFailed`, its cell kept.  Each
 /// row is loaded by [`load_cell`], the one function that makes a cell from its row.
 pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
-    // the tombstones older than `agents.ended-days` go first
+    crate::agents_list::finish_deletes(front).await;
+    crate::agents_list::label_unlabelled(front).await;
+    // the sessions that ended `agents.ended-days` ago leave the list first
     if let Some(db) = hub.db() {
         let days = front
             .settings()
@@ -18,10 +20,9 @@ pub async fn resume_all(hub: &super::super::Hub, front: &dyn Host) {
             .and_then(|(v, _)| v.as_u64())
             .unwrap_or(7);
         let before = now_ms().saturating_sub(days.saturating_mul(86_400_000));
-        match store::prune_ended(db, before).await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!(n, "ended sessions' rows pruned"),
-            Err(e) => tracing::warn!("ended sessions' rows not pruned: {e}"),
+        match store::unlist_ended(db, before).await {
+            Ok(ids) => hub.list.changed(ids),
+            Err(e) => tracing::warn!("ended sessions not taken from the list: {e}"),
         }
     }
     for row in read_rows(hub, None).await {

@@ -83,10 +83,14 @@ struct Bridges {
 
 type Table = Arc<Mutex<Bridges>>;
 
+/// Told the id of an agent that attached or detached.
+type Told = Arc<std::sync::OnceLock<Box<dyn Fn(&str) + Send + Sync>>>;
+
 /// The outside bridges attached now, by id (one agent may run several bridges).
 #[derive(Default)]
 pub struct Bound {
     live: Table,
+    told: Told,
 }
 
 /// One bridge's place in [`Bound`]: its drop detaches it.
@@ -94,6 +98,7 @@ pub struct BoundGuard {
     live: Table,
     id: String,
     ticket: u64,
+    told: Told,
 }
 
 impl Drop for BoundGuard {
@@ -104,6 +109,10 @@ impl Drop for BoundGuard {
             if list.is_empty() {
                 live.by_id.remove(&self.id);
             }
+        }
+        drop(live);
+        if let Some(told) = self.told.get() {
+            told(&self.id);
         }
     }
 }
@@ -116,11 +125,35 @@ impl Bound {
         live.next += 1;
         let ticket = live.next;
         live.by_id.entry(id.clone()).or_default().push((ticket, a));
+        drop(live);
+        if let Some(told) = self.told.get() {
+            told(&id);
+        }
         BoundGuard {
             live: self.live.clone(),
             id,
             ticket,
+            told: self.told.clone(),
         }
+    }
+
+    /// TOLD hears of every agent that attaches or detaches from now on (the first caller's only).
+    pub fn on_change(&self, told: impl Fn(&str) + Send + Sync + 'static) {
+        if self.told.set(Box::new(told)).is_err() {
+            tracing::warn!("the outside agents already tell their changes");
+        }
+    }
+
+    /// The agents attached now (each by its latest bridge), the one attached first, first.
+    pub fn list(&self) -> Vec<OutsideActor> {
+        let live = saman::lock(&self.live);
+        let mut all: Vec<(u64, OutsideActor)> = live
+            .by_id
+            .values()
+            .filter_map(|l| Some((l.first()?.0, l.last()?.1.clone())))
+            .collect();
+        all.sort_by_key(|(ticket, _)| *ticket);
+        all.into_iter().map(|(_, a)| a).collect()
     }
 
     /// The attached bridge ID (its latest one still attached), if one is.

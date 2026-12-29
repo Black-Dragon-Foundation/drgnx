@@ -1,0 +1,730 @@
+//! The list of the Agents panel (docs/develop/agents-panel.md): the rows of the agents (live cells, stored rows and
+//! connected outside agents), the profiles, the removal of a row from the list and the saved conversations.  Nothing
+//! here is kept: a row is read from its cell or its stored row when it is asked, and the bus store `agents` only says
+//! which ids to ask again.
+
+use crate::agent_names::{self as names, Label};
+use crate::host::Host;
+use crate::session::life::{self, ErrorKind, Hold, Life, Source, WheelHold};
+use crate::session::{self, RowFacts, store};
+use crate::transcript;
+use runstav::methods::agent_rows::{
+    AgentRow, Conversation, Conversations, ConversationsParams, DeleteParams, Deleted, Elsewhere,
+    ProfileRow, Profiles, RefusalData, RowClosed, RowEnded, RowFail, RowHold, RowLife, RowMoves,
+    RowOption, RowPauser, RowQueued, RowRequest, RowSwap, Rows, RowsParams,
+};
+use runstav::methods::agents::SessionStatus;
+use runstav::wire::Error;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use stofn::errors::{internal, invalid_at as invalid};
+use tokio::sync::watch;
+
+/// The most conversations one answer holds.
+const CONVERSATIONS: usize = 1000;
+/// The most last error lines a row shows.
+const LAST_LINES: usize = 4;
+/// What a row says of a step that works on a private file.
+const PRIVATE: &str = "Reading a private file";
+
+/// The hub's part of the list: the bus store and the starts that run now.
+#[derive(Default)]
+pub struct AgentList {
+    bus: OnceLock<straumr::Volatile>,
+    /// `agents/start`'s request ids whose session is being made: a second start of one waits for the first.
+    starting: Mutex<HashMap<String, watch::Receiver<()>>>,
+}
+
+/// One start's claim of its request id; its drop lets the next one look.
+pub struct StartClaim<'a> {
+    list: &'a AgentList,
+    request: String,
+    _done: watch::Sender<()>,
+}
+
+impl Drop for StartClaim<'_> {
+    fn drop(&mut self) {
+        saman::lock(&self.list.starting).remove(&self.request);
+    }
+}
+
+impl AgentList {
+    /// The rows are the store `agents` on BUS from now on (INSTANCE: this run of the hub).
+    pub fn publish_to(&self, bus: &straumr::Bus, instance: String) {
+        annall::done(
+            self.bus.set(straumr::Volatile::new(
+                bus,
+                runstav::methods::agent_rows::STORE,
+                instance,
+            )),
+            "agents",
+        );
+    }
+
+    /// The rows IDS changed, came or left.
+    pub fn changed(&self, ids: impl IntoIterator<Item = String>) {
+        let ids: BTreeSet<String> = ids.into_iter().collect();
+        if let Some(bus) = self.bus.get()
+            && !ids.is_empty()
+        {
+            bus.transition(straumr::Delta::Agents { ids });
+        }
+    }
+
+    /// REQUEST is the caller's to start from now on; while another start holds it, this waits for that start's end.
+    pub async fn claim_start(&self, request: &str) -> StartClaim<'_> {
+        loop {
+            let mut running = {
+                let mut all = saman::lock(&self.starting);
+                match all.get(request) {
+                    Some(running) => running.clone(),
+                    None => {
+                        let (done, running) = watch::channel(());
+                        all.insert(request.to_owned(), running);
+                        return StartClaim {
+                            list: self,
+                            request: request.to_owned(),
+                            _done: done,
+                        };
+                    }
+                }
+            };
+            // the sender only drops, with its claim
+            while running.changed().await.is_ok() {}
+        }
+    }
+
+    /// The place of the store now (empty before the hub serves).
+    fn cursor(&self) -> (String, u64) {
+        self.bus.get().map_or_else(
+            || (String::new(), 0),
+            |b| {
+                let at = b.cursor();
+                (at.instance_id, at.version)
+            },
+        )
+    }
+}
+
+fn db(hub: &crate::Hub) -> Result<&urdr::Handle, Error> {
+    hub.db()
+        .ok_or_else(|| internal("the hub has no store of its sessions"))
+}
+
+async fn project_of(front: &dyn Host, folder: &str) -> String {
+    norn::project::folder::workspace_of(front.tools().db(), Path::new(folder)).await
+}
+
+/// The label that a row keeps, else its profile's word with no number.
+fn label_of(listed: &store::Listed) -> Label {
+    serde_json::from_value(listed.meta["label"].clone()).unwrap_or_else(|_| Label {
+        base: listed.rec.2.clone(),
+        number: 1,
+        sign: names::sign_of(&listed.rec.2, &[]),
+    })
+}
+
+fn project_in(listed: &store::Listed) -> String {
+    listed.meta["project"]
+        .as_str()
+        .map_or_else(|| listed.rec.4.clone(), str::to_owned)
+}
+
+fn redact(text: &str) -> String {
+    transcript::redact(text)
+}
+
+/// The words of TEXT that can name a file.
+fn path_words(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | ','))
+        .filter(|w| w.contains('/') || w.contains('.'))
+        .map(|w| {
+            w.trim_end_matches(['.', ':', ';'])
+                .trim_start_matches("./")
+                .to_owned()
+        })
+        .filter(|w| !w.is_empty())
+}
+
+/// Whether TITLE or PATHS name a file that no list may show (a secret file, or one of the deny list).
+async fn private(front: &dyn Host, folder: &str, title: &str, paths: &[String]) -> bool {
+    let all: Vec<String> = paths.iter().cloned().chain(path_words(title)).collect();
+    if all.iter().any(|p| stig::secret::named(p)) {
+        return true;
+    }
+    match front.tools().graph() {
+        Some(g) => norn::kept::held_paths(&g.deny, Some(folder.to_owned()), all).await,
+        None => false,
+    }
+}
+
+/// The branch of the repository FOLDER is in (none: no repository, or no branch).
+fn branch_of(b: &saman::Blocking, folder: &Path) -> Option<String> {
+    let (gitdir, _) = folder
+        .ancestors()
+        .find_map(|at| stofn::gitdirs::git_dirs(b, at))?;
+    let head = eitri::read_string(b, &gitdir.join("HEAD"), 4096).ok()?;
+    head.trim_end()
+        .strip_prefix("ref: refs/heads/")
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+}
+
+fn row_life(life: &Life) -> RowLife {
+    match life {
+        Life::Starting { .. } => RowLife::Starting,
+        Life::Live { .. } => RowLife::Live,
+        Life::Detached { swap, .. } => RowLife::Changes {
+            swap: match swap {
+                life::SwapKind::Rewind => RowSwap::Rewind,
+                life::SwapKind::Rotate => RowSwap::Rotate,
+                life::SwapKind::Move => RowSwap::Move,
+            },
+        },
+        Life::Resuming { tries, .. } => RowLife::StartsAgain {
+            attempt: tries.saturating_add(1),
+            of: u32::try_from(life::RESUME_BACKOFF.len() + 1).unwrap_or(u32::MAX),
+        },
+        Life::Closed { why } => RowLife::Closed {
+            why: match why {
+                life::CloseWhy::IdleOnJob => RowClosed::IdleOnJob,
+                life::CloseWhy::Detached => RowClosed::Detached,
+            },
+        },
+        Life::Exited { exit, .. } => {
+            let lines: Vec<&str> = exit
+                .stderr_tail
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            RowLife::ProgramEnded {
+                code: exit.status(),
+                last: lines[lines.len().saturating_sub(LAST_LINES)..]
+                    .iter()
+                    .map(|l| redact(l))
+                    .collect(),
+            }
+        }
+        Life::LaunchFailed { why, .. } => RowLife::DidNotStart {
+            why: redact(&match why {
+                life::LaunchFail::ProfileGone { name } => format!("no agent profile {name:?}"),
+                life::LaunchFail::Refused { why } => why.clone(),
+                life::LaunchFail::Unrestorable { why, .. } => why.clone(),
+            }),
+        },
+        Life::Ended { reason, .. } => RowLife::Ended {
+            reason: row_ended(reason),
+        },
+    }
+}
+
+fn row_ended(reason: &life::EndReason) -> RowEnded {
+    use life::EndReason as E;
+    match reason {
+        E::UserStop => RowEnded::UserStop,
+        E::UserKill => RowEnded::UserKill,
+        E::LockBroken { why } => RowEnded::LockBroken {
+            detail: redact(why),
+        },
+        E::AgentExit { exit } => RowEnded::AgentExit {
+            code: exit.status(),
+        },
+        E::ResumeFailed { tries, why } => RowEnded::ResumeFailed {
+            tries: *tries,
+            detail: redact(why),
+        },
+        E::ProfileGone { name } => RowEnded::ProfileGone { name: name.clone() },
+        E::Unreadable { why } => RowEnded::Unreadable {
+            detail: redact(why),
+        },
+    }
+}
+
+fn row_hold(hold: &Hold) -> RowHold {
+    let (source, pausing) = match hold {
+        Hold::Pausing { source } => (*source, true),
+        Hold::Held { source } => (*source, false),
+        Hold::Error { kind } => {
+            return RowHold::Failed {
+                kind: match kind {
+                    ErrorKind::Prompt => RowFail::Refused,
+                    ErrorKind::Cancelled => RowFail::Cut,
+                    ErrorKind::NotSent => RowFail::NotSent,
+                },
+            };
+        }
+        Hold::Wheel { wheel } => {
+            return RowHold::TookOver {
+                pausing: matches!(wheel, WheelHold::Taking),
+            };
+        }
+    };
+    match source {
+        Source::Wheel => RowHold::TookOver { pausing },
+        Source::Budget => RowHold::Budget { pausing },
+        Source::Stop | Source::User => RowHold::Stopped { pausing },
+        Source::Manager => RowHold::Paused {
+            by: RowPauser::Manager,
+            pausing,
+        },
+        Source::Supervisor => RowHold::Paused {
+            by: RowPauser::Supervisor,
+            pausing,
+        },
+        Source::Move => RowHold::Moves {
+            why: RowMoves::Move,
+            pausing,
+        },
+        Source::Revert => RowHold::Moves {
+            why: RowMoves::Revert,
+            pausing,
+        },
+        Source::Hub => RowHold::WaitsForJob { pausing },
+    }
+}
+
+fn row_option(option: &Value) -> Option<RowOption> {
+    let word = |key: &str| option.get(key).and_then(Value::as_str).map(str::to_owned);
+    Some(RowOption {
+        id: word("optionId")?,
+        name: word("name").unwrap_or_default(),
+        kind: word("kind").unwrap_or_default(),
+    })
+}
+
+/// LISTED's row as it is now: of its cell when the hub holds it, else of its stored row.
+async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> AgentRow {
+    let sid = &listed.rec.0;
+    let folder = listed.rec.4.clone();
+    let cell = hub.find_cell(sid).ok();
+    // the cell owns a live session's state; the stored row is what a restart reads
+    let (stored, core) = match &cell {
+        Some(c) => c.now(),
+        None => {
+            let core = life::core_of(&listed.row);
+            (listed.row.clone(), (core.turn(), core.status()))
+        }
+    };
+    let facts: Option<RowFacts> = cell
+        .as_ref()
+        .and_then(|c| c.process())
+        .map(|p| p.row_facts());
+    let jobs = session::running_ids(front.jobs(), sid);
+    let waits = cell
+        .as_ref()
+        .is_some_and(|c| c.status(!jobs.is_empty()) == SessionStatus::Waiting);
+    let (turn, working) = facts.as_ref().map_or_else(
+        || (core.0, core.1 == SessionStatus::Busy),
+        |f| (f.turn, f.working),
+    );
+
+    let mut holds: Vec<RowHold> = stored.holds.iter().map(row_hold).collect();
+    holds.sort();
+    holds.dedup();
+
+    let mut doing = None;
+    let mut requests = Vec::new();
+    let mut files = 0;
+    if let Some(facts) = &facts {
+        files = facts.files;
+        if let Some((title, paths)) = &facts.doing {
+            doing = Some(if private(front, &folder, title, paths).await {
+                PRIVATE.to_owned()
+            } else {
+                redact(title)
+            });
+        }
+        for r in &facts.requests {
+            let hidden = private(front, &folder, &r.title, &r.paths).await;
+            requests.push(RowRequest {
+                id: r.id.clone(),
+                title: if hidden {
+                    "Uses a private file".to_owned()
+                } else {
+                    redact(&r.title)
+                },
+                detail: (!hidden && !r.paths.is_empty()).then(|| redact(&r.paths.join(", "))),
+                options: r.options.iter().filter_map(row_option).collect(),
+            });
+        }
+    }
+    let at = PathBuf::from(&folder);
+    let branch = crate::clock::blocking(move |b| branch_of(b, &at)).await;
+    let label = label_of(listed);
+    let needs_you =
+        !requests.is_empty() || holds.iter().any(|h| matches!(h, RowHold::Budget { .. }));
+    AgentRow {
+        id: sid.clone(),
+        name: label.name(),
+        sign: label.sign,
+        number: label.number,
+        project: Some(project_in(listed)),
+        folder,
+        branch,
+        task: listed.rec.5.clone(),
+        life: row_life(&stored.life),
+        holds,
+        turn,
+        working,
+        since: stored.since as f64 / 1000.0,
+        doing,
+        waiting_on: waits.then(|| jobs.join(",")),
+        files,
+        requests,
+        queue: stored
+            .queue
+            .items()
+            .map(|q| RowQueued {
+                item: q.id,
+                text: q.text.clone(),
+            })
+            .collect(),
+        parent: listed.rec.8.clone(),
+        outside: false,
+        needs_you,
+    }
+}
+
+/// The rows of the agents connected from outside, numbered among the rows of their project in the list.
+fn outside_rows(front: &dyn Host, listed: &[store::Listed]) -> Vec<AgentRow> {
+    let mut labels: BTreeMap<String, Vec<Label>> = BTreeMap::new();
+    for l in listed {
+        labels.entry(project_in(l)).or_default().push(label_of(l));
+    }
+    front
+        .outside()
+        .list()
+        .into_iter()
+        .map(|a| {
+            let folder = a.root.to_string_lossy().into_owned();
+            let project = a.project.clone().unwrap_or_else(|| folder.clone());
+            let base = names::base_of_kind(&a.kind);
+            let others = labels.entry(project.clone()).or_default();
+            let label = names::label(&base, others);
+            others.push(label.clone());
+            AgentRow {
+                id: a.id,
+                name: label.name(),
+                sign: label.sign,
+                number: label.number,
+                project: Some(project),
+                folder,
+                branch: None,
+                task: None,
+                life: RowLife::Live,
+                holds: Vec::new(),
+                turn: 0,
+                working: false,
+                since: 0.0,
+                doing: None,
+                waiting_on: None,
+                files: 0,
+                requests: Vec::new(),
+                queue: Vec::new(),
+                parent: None,
+                outside: true,
+                needs_you: false,
+            }
+        })
+        .collect()
+}
+
+/// `agents/rows`.
+pub async fn rows(front: &dyn Host, p: RowsParams) -> Result<Rows, Error> {
+    let hub = front.agent_hub();
+    // the place before the read, so that no change is missed
+    let (instance, version) = hub.list.cursor();
+    let project = match &p.project {
+        Some(folder) => Some(project_of(front, folder.as_str()).await),
+        None => None,
+    };
+    let ids: Option<BTreeSet<&str>> = p
+        .ids
+        .as_ref()
+        .map(|ids| ids.0.iter().map(|i| i.as_str()).collect());
+    let listed = store::listed(db(hub)?, true).await.map_err(internal)?;
+    let mut here = Vec::new();
+    let mut others: BTreeMap<String, Elsewhere> = BTreeMap::new();
+    let mut take = |row: AgentRow, others: &mut BTreeMap<String, Elsewhere>| {
+        let of = row.project.clone().unwrap_or_default();
+        if project.as_ref().is_some_and(|p| *p != of) {
+            if row.needs_you {
+                others
+                    .entry(of.clone())
+                    .or_insert_with(|| Elsewhere {
+                        project: of,
+                        folder: row.folder.clone(),
+                        needs_you: 0,
+                    })
+                    .needs_you += 1;
+            }
+        } else if ids.as_ref().is_none_or(|ids| ids.contains(row.id.as_str())) {
+            here.push(row);
+        }
+    };
+    for l in &listed {
+        take(row(front, hub, l).await, &mut others);
+    }
+    for outside in outside_rows(front, &listed) {
+        take(outside, &mut others);
+    }
+    Ok(Rows {
+        instance,
+        version,
+        project,
+        rows: here,
+        others: others.into_values().collect(),
+    })
+}
+
+/// `agents/profiles`: read from the settings; no program is started.
+pub async fn profiles(front: &dyn Host) -> Profiles {
+    let all = front.settings().all_profiles();
+    let search = front.shell_env().var_os("PATH");
+    let programs: Vec<Option<String>> = all.iter().map(|p| p.command.first().cloned()).collect();
+    let installed = crate::clock::blocking(move |b| {
+        programs
+            .iter()
+            .map(|p| {
+                p.as_ref().is_some_and(|p| {
+                    if p.contains('/') {
+                        eitri::fs::is_file(b, p)
+                    } else {
+                        crate::net::on_path(b, search.clone(), p).is_some()
+                    }
+                })
+            })
+            .collect::<Vec<bool>>()
+    })
+    .await;
+    let default = all
+        .iter()
+        .position(|p| p.name == "claude")
+        .unwrap_or_default();
+    Profiles {
+        profiles: all
+            .iter()
+            .zip(installed)
+            .enumerate()
+            .map(|(i, (p, installed))| ProfileRow {
+                name: p.name.clone(),
+                provider: p
+                    .provider()
+                    .and_then(|v| serde_json::to_value(v).ok())
+                    .and_then(|v| v.as_str().map(str::to_owned)),
+                model: p.model.clone(),
+                default: i == default,
+                installed,
+            })
+            .collect(),
+    }
+}
+
+/// `agents/forget`: an ended session's row leaves the list.
+pub async fn forget(front: &dyn Host, sid: &str) -> Result<bool, Error> {
+    let hub = front.agent_hub();
+    let db = db(hub)?;
+    let listed = store::listed(db, true).await.map_err(internal)?;
+    let Some(found) = listed.iter().find(|l| l.rec.0 == sid) else {
+        return Ok(false);
+    };
+    if hub.find_cell(sid).is_ok() || !matches!(found.row.life, Life::Ended { .. }) {
+        return Err(invalid(
+            "session",
+            "the session has not ended: end it first",
+        ));
+    }
+    let left = store::set_meta_key(db, sid, "unlisted", Value::Bool(true))
+        .await
+        .map_err(internal)?;
+    hub.list.changed([sid.to_owned()]);
+    Ok(left)
+}
+
+/// The rows with no label (made before rows had one, or by a start that was cut off): each gets its own.
+pub(crate) async fn label_unlabelled(front: &dyn Host) {
+    let hub = front.agent_hub();
+    let Some(db) = hub.db() else { return };
+    let listed = match store::listed(db, true).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("the sessions' names not made: {e}");
+            return;
+        }
+    };
+    let profiles = front.settings().all_profiles();
+    for l in listed.iter().filter(|l| l.meta["label"].is_null()) {
+        let sid = l.rec.0.clone();
+        let naming = store::Naming {
+            project: project_of(front, &l.rec.4).await,
+            base: profiles
+                .iter()
+                .find(|p| p.name == l.rec.2)
+                .map_or_else(|| l.rec.2.clone(), names::base_of),
+            request: None,
+        };
+        if let Err(e) = db.write(move |c| store::label_row(c, &sid, naming)).await {
+            tracing::warn!(sid = l.rec.0, "the session's name not made: {e}");
+        }
+    }
+}
+
+/// The transcripts of this hub.
+fn transcripts(front: &dyn Host) -> Result<transcript::Store, Error> {
+    front
+        .dirs()
+        .get()
+        .map(|d| transcript::Store::new(&d.hub))
+        .ok_or_else(|| internal("the hub has no state folder"))
+}
+
+/// Every saved conversation, the newest first: each transcript file, with its row when it has one.
+async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> {
+    let hub = front.agent_hub();
+    let store_of = transcripts(front)?;
+    let listed = store::listed(db(hub)?, false).await.map_err(internal)?;
+    let rows: HashMap<String, store::Listed> =
+        listed.into_iter().map(|l| (l.rec.0.clone(), l)).collect();
+    let files = crate::clock::blocking(move |b| -> std::io::Result<Vec<(String, f64, String)>> {
+        Ok(store_of
+            .sessions(b)?
+            .into_iter()
+            .map(|(sid, at)| {
+                let title = store_of.first_message(b, &sid).unwrap_or_default();
+                (sid, at, title)
+            })
+            .collect())
+    })
+    .await
+    .map_err(internal)?;
+    let mut all: Vec<Conversation> = files
+        .into_iter()
+        .map(|(sid, at, title)| {
+            let row = rows.get(&sid);
+            let lives = hub.find_cell(&sid).is_ok()
+                || row.is_some_and(|l| !matches!(l.row.life, Life::Ended { .. }));
+            Conversation {
+                title,
+                name: row
+                    .filter(|l| !l.meta["label"].is_null())
+                    .map(|l| label_of(l).name()),
+                project: row.map(project_in),
+                folder: row.map(|l| l.rec.4.clone()),
+                task: row.and_then(|l| l.rec.5.clone()),
+                at,
+                lives,
+                session: sid,
+            }
+        })
+        .collect();
+    all.sort_by(|a, b| {
+        b.at.total_cmp(&a.at)
+            .then_with(|| a.session.cmp(&b.session))
+    });
+    Ok(all)
+}
+
+/// `agents/conversation/list`.
+pub async fn conversations(
+    front: &dyn Host,
+    p: ConversationsParams,
+) -> Result<Conversations, Error> {
+    let mut all = saved(front).await?;
+    if p.none == Some(true) {
+        all.retain(|c| c.project.is_none());
+    } else if let Some(folder) = &p.project {
+        let project = project_of(front, folder.as_str()).await;
+        all.retain(|c| c.project.as_deref() == Some(&project));
+    }
+    let count = u32::try_from(all.len()).unwrap_or(u32::MAX);
+    all.truncate(CONVERSATIONS);
+    Ok(Conversations {
+        conversations: all,
+        count,
+    })
+}
+
+/// SID's conversation and its row, gone.  The row is marked first and goes last: a crash between them is finished at
+/// the next start ([`finish_deletes`]).
+async fn erase(front: &dyn Host, sid: &str) -> Result<(), Error> {
+    let db = db(front.agent_hub())?;
+    store::set_meta_key(db, sid, "deleting", Value::Bool(true))
+        .await
+        .map_err(internal)?;
+    let store_of = transcripts(front)?;
+    let id = sid.to_owned();
+    crate::clock::blocking(move |b| store_of.delete(b, &id))
+        .await
+        .map_err(internal)?;
+    store::delete_session(db, sid).await.map_err(internal)
+}
+
+/// `agents/conversation/delete`, the one end of a conversation.
+pub async fn delete(front: &dyn Host, p: DeleteParams) -> Result<Deleted, Error> {
+    let all = saved(front).await?;
+    let chosen: Vec<&Conversation> = if let Some(ids) = &p.sessions {
+        let ids: BTreeSet<&str> = ids.0.iter().map(|i| i.as_str()).collect();
+        let chosen: Vec<&Conversation> = all
+            .iter()
+            .filter(|c| ids.contains(c.session.as_str()))
+            .collect();
+        if chosen.iter().any(|c| c.lives) {
+            return Err(invalid(
+                "sessions",
+                "a session that has not ended keeps its conversation",
+            ));
+        }
+        chosen
+    } else {
+        let project = match &p.project {
+            Some(folder) => Some(project_of(front, folder.as_str()).await),
+            None => None,
+        };
+        all.iter()
+            .filter(|c| !c.lives)
+            .filter(|c| project.is_none() || c.project == project)
+            .collect()
+    };
+    let count = u32::try_from(chosen.len()).unwrap_or(u32::MAX);
+    if count != p.count {
+        let error = invalid(
+            "count",
+            format!("there are {count} conversations to delete"),
+        );
+        return Err(
+            match serde_json::to_value(RefusalData::CountChanged { count }) {
+                Ok(data) => error.with_data(data),
+                Err(_) => error,
+            },
+        );
+    }
+    let ids: Vec<String> = chosen.iter().map(|c| c.session.clone()).collect();
+    for sid in &ids {
+        erase(front, sid).await?;
+    }
+    front.agent_hub().list.changed(ids);
+    Ok(Deleted { deleted: count })
+}
+
+/// The deletes that a crash cut off are finished.
+pub(crate) async fn finish_deletes(front: &dyn Host) {
+    let Some(db) = front.agent_hub().db() else {
+        return;
+    };
+    let cut = match store::listed(db, false).await {
+        Ok(l) => l
+            .into_iter()
+            .filter(|l| l.meta["deleting"].as_bool() == Some(true)),
+        Err(e) => {
+            tracing::warn!("the conversations being deleted not read: {e}");
+            return;
+        }
+    };
+    for l in cut {
+        if let Err(e) = erase(front, &l.rec.0).await {
+            tracing::warn!(sid = l.rec.0, "a conversation not deleted: {}", e.message);
+        }
+    }
+}

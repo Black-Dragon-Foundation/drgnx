@@ -201,8 +201,16 @@ fn ended_rows_are_pruned_after_their_days() {
             .await
             .unwrap()
         );
-        assert_eq!(store::prune_ended(&h, 50).await.unwrap(), 1);
-        assert_eq!(store::read(&h, "old").await.unwrap(), None);
+        assert_eq!(store::unlist_ended(&h, 50).await.unwrap(), ["old"]);
+        // it left the list and keeps its row
+        assert!(store::read(&h, "old").await.unwrap().is_some());
+        let listed = store::listed(&h, true).await.unwrap();
+        let names: Vec<&str> = listed.iter().map(|l| l.rec.0.as_str()).collect();
+        assert!(!names.contains(&"old") && names.contains(&"new") && names.contains(&"live"));
+        assert_eq!(
+            store::unlist_ended(&h, 50).await.unwrap(),
+            Vec::<String>::new()
+        );
         assert!(store::read(&h, "new").await.unwrap().is_some());
         assert!(store::read(&h, "live").await.unwrap().is_some());
     })

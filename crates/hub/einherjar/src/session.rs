@@ -198,6 +198,34 @@ fn same_request(public: &RpcId, id: &RequestId) -> bool {
 /// How many answered requests a session remembers, for the answer that comes second.
 const ANSWERED_KEPT: usize = 64;
 
+/// What a process knows for its row in the Agents panel.
+pub(crate) struct RowFacts {
+    pub turn: u64,
+    pub working: bool,
+    /// The running step's title and the files it names.
+    pub doing: Option<(String, Vec<String>)>,
+    pub requests: Vec<RequestFacts>,
+    pub files: u32,
+}
+
+/// A question that waits, as the agent sent it (with no raw input).
+pub(crate) struct RequestFacts {
+    pub id: RpcId,
+    pub title: String,
+    pub paths: Vec<String>,
+    pub options: Vec<Value>,
+}
+
+/// The files a tool call's `locations` name.
+fn locations(call: &Map<String, Value>) -> Vec<String> {
+    call.get("locations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.get("path").and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
 /// An agent message's Markdown blocks, and what the editors have not been told of them yet.
 struct MdMessage {
     entry: usize,
@@ -1137,6 +1165,62 @@ impl Session {
     /// Its running step's title (none between steps).
     pub fn doing(&self) -> Option<String> {
         lock(&self.state).cur.as_ref().and_then(|c| c.tool.clone())
+    }
+
+    /// What the Agents panel's row says of the process: read under one lock, raw (the list redacts).
+    pub(crate) fn row_facts(&self) -> RowFacts {
+        let st = lock(&self.state);
+        let core = st.core();
+        let doing = st.cur.as_ref().and_then(|c| {
+            let entry = c
+                .tool_id
+                .as_ref()
+                .and_then(|id| st.tools.get(id))
+                .and_then(|&i| st.entries.get(i));
+            let title = entry
+                .and_then(|e| e.rest.get("title"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| c.tool.clone())?;
+            Some((title, entry.map(|e| locations(&e.rest)).unwrap_or_default()))
+        });
+        // the files that the last turn changed: the edit calls after its prompt
+        let from = st
+            .entries
+            .iter()
+            .rposition(|e| e.kind == EntryType::User)
+            .unwrap_or(0);
+        let edited: BTreeSet<String> = st.entries[from..]
+            .iter()
+            .filter(|e| {
+                e.kind == EntryType::Tool
+                    && matches!(
+                        e.rest.get("kind").and_then(Value::as_str),
+                        Some("edit" | "delete" | "move")
+                    )
+            })
+            .flat_map(|e| locations(&e.rest))
+            .collect();
+        let requests = st
+            .permissions
+            .iter()
+            .filter_map(|p| {
+                let tool = p.public.tool.as_ref().and_then(Value::as_object);
+                Some(RequestFacts {
+                    id: p.public.id.clone()?,
+                    title: p.public.title.clone().unwrap_or_default(),
+                    paths: tool.map(locations).unwrap_or_default(),
+                    options: p.public.options.clone(),
+                })
+            })
+            .collect();
+        RowFacts {
+            turn: core.turn(),
+            working: core.status() == SessionStatus::Busy,
+            doing,
+            requests,
+            files: u32::try_from(edited.len()).unwrap_or(u32::MAX),
+        }
     }
 
     /// The jobs the session itself started (`exec/start`), as items of its background list.
@@ -2085,7 +2169,38 @@ pub async fn list(f: &dyn Host, c: &Caller, _: Empty) -> Result<serde_json::Valu
 }
 
 pub async fn start(f: &dyn Host, c: &Caller, p: StartParams) -> Result<Started, Error> {
-    f.agent_hub().start(f, p, c).await
+    let hub = f.agent_hub();
+    let request = p.request.as_ref().map(|r| r.0.clone());
+    let message = p.message.as_ref().map(|m| m.as_str().to_string());
+    // a start asked twice (its answer was lost) makes one session and sends its message once
+    let _claim = match &request {
+        Some(r) => Some(hub.list.claim_start(r).await),
+        None => None,
+    };
+    if let (Some(r), Some(db)) = (&request, hub.db())
+        && let Some((id, name)) = store::by_start_request(db, r).await.map_err(internal)?
+    {
+        first_message(f, &id, message, request.as_deref()).await;
+        return Ok(Started { id, name });
+    }
+    let started = hub.start(f, p, c).await?;
+    first_message(f, &started.id, message, request.as_deref()).await;
+    Ok(started)
+}
+
+/// The first message of the session ID that a start asked with REQUEST: a session that has it already, or that ended,
+/// takes none.
+async fn first_message(f: &dyn Host, id: &str, message: Option<String>, request: Option<&str>) {
+    let Some(text) = message else { return };
+    let item = Queued::new(Out::user(text), Origin::User)
+        .requested_as(request.map(|r| format!("start:{r}")));
+    let sent = match f.agent_hub().cell(f, id).await {
+        Ok(cell) => cell.send(f, item, false).await.map(drop),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = sent {
+        tracing::warn!(sid = id, "the first message not sent: {}", e.message);
+    }
 }
 
 pub async fn get(

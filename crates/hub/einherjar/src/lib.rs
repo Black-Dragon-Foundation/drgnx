@@ -48,6 +48,8 @@ mod work {
     pub use stjorn::bases;
 }
 
+mod agent_names;
+pub mod agents_list;
 pub mod before_tool_tool;
 pub mod deliver;
 pub mod follow;
@@ -132,6 +134,8 @@ pub struct Hub {
     grants: Mutex<HashMap<String, dromi::Grant>>,
     /// The session clean-ups that run now.
     cleanups: Cleanups,
+    /// The Agents panel's list: its bus store and the starts that run ([`agents_list`]).
+    pub list: Arc<agents_list::AgentList>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
