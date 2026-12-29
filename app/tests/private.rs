@@ -119,8 +119,17 @@ run!(
     |b, rt, dir, stub, app, file| {
         stub.answer(ASKS, says("normal"));
         put(b, &mut app, "typed ");
+        app.keep_unsaved(b).unwrap();
+        let parts = |b: &saman::Blocking| -> Vec<std::ffi::OsString> {
+            let all = eitri::fs::read_dir(b, journal(dir, &file)).unwrap();
+            all.map(|e| e.unwrap().file_name()).collect()
+        };
+        let before = parts(b);
         save(b, &rt, &mut app);
         answered(b, &rt, &mut app);
+        let now = parts(b);
+        // the hub read nothing, so no part of the journal goes
+        assert!(before.iter().all(|p| now.contains(p)), "{before:?} {now:?}");
         assert!(has(b, dir, &file, "typed "));
         // its journal is settled: a new connection has nothing to ask
         lose_unseen(&rt, stub);
