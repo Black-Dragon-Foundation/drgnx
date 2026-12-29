@@ -327,3 +327,22 @@ fn a_new_parse_error_stands_before_an_old_one() {
     let old = t.find("src/a.rs:2: parse error (there before").expect(&t);
     assert!(new < old, "{t}");
 }
+
+/// The parser puts a missing brace at the end of the file: that place moves with the lines above it, and is named.
+#[test]
+fn an_old_missing_brace_at_the_end_keeps_its_mark() {
+    let before = "mod m {\n    fn a() {}\n";
+    let after = "// one\nmod m {\n    fn a() {}\n";
+    let t = one("src/a.rs", before, after).text();
+    assert!(
+        t.contains("src/a.rs:4: parse error: missing `}` (there before this change)\n"),
+        "{t}"
+    );
+    assert!(!reports_a_new_parse_error(&t), "{t}");
+}
+
+#[test]
+fn a_new_missing_brace_is_named() {
+    let t = one("src/a.rs", "fn f() {}\n", "fn f() {\n").text();
+    assert!(t.contains(": parse error: missing `}`\n"), "{t}");
+}

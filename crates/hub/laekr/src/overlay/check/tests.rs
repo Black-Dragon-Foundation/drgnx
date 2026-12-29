@@ -79,6 +79,10 @@ fn a_long_list_of_files_is_a_count_and_says_where_the_names_are() {
         t.contains("files: 60 files (`tx status` names them)"),
         "{t}"
     );
+    assert!(
+        t.contains("not checked: 60 files (drgnx has no grammar"),
+        "{t}"
+    );
 }
 
 /// The token is the overlay's hash of the texts that the check saw, a deleted file as no text.
