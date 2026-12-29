@@ -639,7 +639,7 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     // with no hash for a range, the line is as it was
     assert_eq!(
         render_at(&answer, Some((&main, &Hashes::new()))),
-        render(&answer)
+        render_at(&answer, None)
     );
     // in an answer for a linked worktree each handle and each place ends in the checkout's tag
     let linked = hefill::handle::Checkout::linked("4cae7738a7c2".to_owned());
@@ -679,7 +679,12 @@ fn an_exact_line_of_an_agents_search_carries_the_hash_of_the_line() {
         "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
     }))
     .unwrap();
-    let t = render_marked(&answer, None, Some(&hefill::handle::Checkout::main()));
+    let t = render_marked(
+        &answer,
+        None,
+        Some(&hefill::handle::Checkout::main()),
+        false,
+    );
     assert!(
         t.starts_with("a.rs:1@7692c3: one\nb.rs:2@3fc4cc: two  [overlay]\n"),
         "{t}"
@@ -1478,7 +1483,7 @@ fn an_outline_counts_the_fields_in_the_row_of_their_type() {
         entry("variant", "One", "One", 8, 1),
     ]);
     assert_eq!(
-        render_outline(&answer),
+        render_outline_at(&answer, None),
         "src/a.rs (rust)\n3-3  struct  pub struct Frame (2 fields)\n7-7  enum  enum Kind (1 variant)\n\
          and 1 use (`members: true` lists them)\n"
     );
@@ -1501,7 +1506,7 @@ fn a_long_outline_closes_its_impls_and_within_opens_one() {
         (0..200).map(|i| entry("method", &format!("m{i}"), &format!("fn m{i}()"), 3 + i, 1)),
     );
     let answer = outline_of(entries);
-    let t = render_outline(&answer);
+    let t = render_outline_at(&answer, None);
     assert!(t.contains("\n2-2  impl  impl Frame (200 methods)\n"), "{t}");
     assert!(!t.contains("fn m7()"), "{t}");
     assert!(t.contains("`within: \"Frame\"` opens one"), "{t}");
@@ -1585,6 +1590,77 @@ fn a_search_for_words_answers_lines_files_or_counts() {
     assert_eq!(
         render_words(&words[..1], Wanted::Count, place),
         "3 lines in 2 files\n"
+    );
+}
+
+/// A search for words keeps the marks of texts that are not the disk's, says when its counts are a floor, and counts the
+/// files of the lines it does not list.
+#[test]
+fn a_search_for_words_says_what_it_does_not_show() {
+    let answer = |hits: Vec<Value>, complete: bool, lags: Value| -> w::QueryAnswer {
+        let mut view = view();
+        view["lags"] = lags;
+        serde_json::from_value(json!({
+            "hits": [], "exact": hits,
+            "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+            "lag_line": "", "view": view, "epoch": 1, "complete": complete
+        }))
+        .unwrap()
+    };
+    let place = |e: &w::ExactHit| format!("{}:{}", e.path, e.line);
+    let mut unsaved = exact("a.rs", 1);
+    unsaved["source"] = json!("unsaved");
+    let words = [(
+        "x".to_owned(),
+        answer(vec![unsaved, exact("b.rs", 2)], true, json!([])),
+    )];
+    assert_eq!(
+        render_words(&words, Wanted::Files, place),
+        "a.rs:1  [not saved]\nb.rs:1\n"
+    );
+    assert_eq!(
+        render_words(&words, Wanted::Count, place),
+        "2 lines in 2 files  [not saved]\n"
+    );
+    // nothing found in an index that is not complete is not a count of none
+    let lags = json!([{"why": "base-pass", "files": [], "more": 0}]);
+    let none = [("x".to_owned(), answer(Vec::new(), false, lags))];
+    assert!(
+        render_words(&none, Wanted::Count, place).starts_with("not known: "),
+        "{}",
+        render_words(&none, Wanted::Count, place)
+    );
+    let cut = [(
+        "x".to_owned(),
+        answer(vec![exact("a.rs", 1)], false, json!([])),
+    )];
+    let said = render_words(&cut, Wanted::Count, place);
+    assert!(
+        said.starts_with("at least 1 lines in 1 files\nnot complete: "),
+        "{said}"
+    );
+    // the files of the lines that are not listed
+    let many: Vec<Value> = (1..=205).map(|i| exact("a.rs", i)).collect();
+    let many = [("x".to_owned(), answer(many, true, json!([])))];
+    let said = render_words(&many, Wanted::Lines, place);
+    assert!(
+        said.contains("… 5 more matching lines in 1 files"),
+        "{said}"
+    );
+}
+
+/// The user's CLI says what it said before the short forms: every entry, the whole doc line, and the view line.
+#[test]
+fn the_users_outline_keeps_every_row_and_the_view_line() {
+    let mut first = entry("struct", "Frame", "pub struct Frame", 1, 0);
+    first["doc1"] = json!("word ".repeat(40));
+    let answer = outline_of(vec![first, entry("field", "a", "a: u8", 2, 1)]);
+    let t = render_outline(&answer);
+    assert!(t.contains("\n  2-2  field  a: u8\n"), "{t}");
+    assert!(t.contains(&"word ".repeat(40)), "{t}");
+    assert!(
+        t.ends_with(&format!("\n{}\n", fresh_line(&answer.fresh))),
+        "{t}"
     );
 }
 

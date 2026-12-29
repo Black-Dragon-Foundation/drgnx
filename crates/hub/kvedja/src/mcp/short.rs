@@ -49,12 +49,9 @@ pub(super) fn vectors_footer(line: &str) -> &str {
     }
 }
 
-/// The last line of a structural answer: the view line and the files that wait to be indexed, when either is there to
-/// say; else nothing.
+/// The last line of a structural answer of the user's CLI: the view line (the commits, and `exact` or what lags), then
+/// the files tier 1 still has to index, if any.
 pub fn fresh_line(f: &w::Fresh) -> String {
-    if !view_to_say(&f.view) && f.files_pending == 0 {
-        return String::new();
-    }
     let view = f.view.line();
     let view = match f.overlay_files {
         0 => view,
@@ -67,12 +64,12 @@ pub fn fresh_line(f: &w::Fresh) -> String {
     }
 }
 
-/// Adds the footer LINE and then the NOTICE to a structural answer; neither is written when it is empty.
-pub(super) fn end_structural(out: &mut String, fresh: &w::Fresh, notice: Option<&str>) {
-    let line = fresh_line(fresh);
-    if !line.is_empty() {
+/// Adds the footer line and then the NOTICE to a structural answer. The user's answer (FULL) always has the line; an
+/// agent's has it only when the view says something that is not normal or files wait to be indexed.
+pub(super) fn end_structural(out: &mut String, fresh: &w::Fresh, notice: Option<&str>, full: bool) {
+    if full || view_to_say(&fresh.view) || fresh.files_pending != 0 {
         out.push('\n');
-        out.push_str(&line);
+        out.push_str(&fresh_line(fresh));
         out.push('\n');
     }
     out.push_str(&notice_line(notice));
@@ -244,7 +241,7 @@ pub fn render_outline_view(
     {
         out.push_str(&format!("no definition named {name} in this file\n"));
     }
-    end_structural(&mut out, &a.fresh, a.notice.as_deref());
+    end_structural(&mut out, &a.fresh, a.notice.as_deref(), false);
     out
 }
 
@@ -261,15 +258,17 @@ pub enum Wanted {
 const WORD_LINES: usize = 200;
 
 /// The answer of a search for each of WORDS in turn (each with its exact matches), as WANTED says: the matching lines,
-/// the files with their count of matching lines, or the counts alone. PLACE writes the place of one line.
+/// the files with their count of matching lines, or the counts alone. PLACE writes the place of one line. A text that is
+/// not the disk's is named in each form, and an answer that is not complete says so.
 pub fn render_words(
     words: &[(String, w::QueryAnswer)],
     wanted: Wanted,
     place: impl Fn(&w::ExactHit) -> String,
 ) -> String {
-    let mut out = words
-        .first()
-        .map_or_else(String::new, |(_, a)| caution(&a.view));
+    let mut out = String::new();
+    for (_, a) in words {
+        add_once(&mut out, &caution(&a.view));
+    }
     let several = words.len() > 1;
     for (word, a) in words {
         // one match of a line, in path and line order as the group is
@@ -279,31 +278,34 @@ pub fn render_words(
             .iter()
             .filter(|e| seen.insert((e.path.as_str(), e.line)))
             .collect();
-        let mut files: Vec<(&str, usize)> = Vec::new();
+        // each file with its count and the marks of its lines
+        let mut files: Vec<(&str, usize, BTreeSet<&str>)> = Vec::new();
         for e in &lines {
-            match files.last_mut() {
-                Some((path, n)) if *path == e.path => *n += 1,
-                _ => files.push((&e.path, 1)),
+            if files.last().is_none_or(|(path, ..)| *path != e.path) {
+                files.push((&e.path, 0, BTreeSet::new()));
+            }
+            if let Some((_, n, marks)) = files.last_mut() {
+                *n += 1;
+                marks.extend(Some(source_mark(e.source)).filter(|m| !m.is_empty()));
             }
         }
-        // the index keeps a bounded number of matches: a count of that many is a floor
-        let floor = if a.exact.len() >= 10_000 {
-            "at least "
-        } else {
-            ""
-        };
+        let floor = if a.complete { "" } else { "at least " };
         if wanted == Wanted::Count {
-            let lead = if several {
-                format!("{word}: ")
+            if several {
+                out.push_str(&format!("{word}: "));
+            }
+            if lines.is_empty() {
+                out.push_str(&nothing(&a.view, "0 lines in 0 files"));
             } else {
-                String::new()
-            };
-            let said = format!(
-                "{lead}{floor}{} lines in {} files\n",
-                lines.len(),
-                files.len()
-            );
-            out.push_str(&said);
+                let marks: BTreeSet<&str> =
+                    files.iter().flat_map(|f| f.2.iter().copied()).collect();
+                out.push_str(&format!(
+                    "{floor}{} lines in {} files{}\n",
+                    lines.len(),
+                    files.len(),
+                    marks.into_iter().collect::<String>()
+                ));
+            }
         } else {
             if several {
                 out.push_str(&format!("== {word}\n"));
@@ -311,8 +313,9 @@ pub fn render_words(
             if lines.is_empty() {
                 out.push_str(&nothing(&a.view, "no results"));
             } else if wanted == Wanted::Files {
-                for (path, n) in &files {
-                    out.push_str(&format!("{path}:{n}\n"));
+                for (path, n, marks) in &files {
+                    let marks: String = marks.iter().copied().collect();
+                    out.push_str(&format!("{path}:{n}{marks}\n"));
                 }
             } else {
                 for e in lines.iter().take(WORD_LINES) {
@@ -324,19 +327,25 @@ pub fn render_words(
                     ));
                 }
                 if lines.len() > WORD_LINES {
+                    let rest = &lines[WORD_LINES..];
+                    let of: BTreeSet<&str> = rest.iter().map(|e| e.path.as_str()).collect();
                     out.push_str(&format!(
                         "… {} more matching lines in {} files (`answer: \"files\"` lists them)\n",
-                        lines.len() - WORD_LINES,
-                        files.len()
+                        rest.len(),
+                        of.len()
                     ));
                 }
             }
-            if !floor.is_empty() {
-                out.push_str("the matches are cut at 10,000: narrow `path`\n");
-            }
+        }
+        if !a.complete && !lines.is_empty() {
+            let why = w::not_known(&a.view.lags);
+            out.push_str(&format!(
+                "not complete: {}\n",
+                why.as_deref()
+                    .unwrap_or("there can be more matches than these; narrow `path`")
+            ));
         }
     }
-    // the footers are about the index, which is one for all the words
     let mut moved: BTreeSet<&str> = BTreeSet::new();
     moved.extend(
         words
@@ -349,15 +358,49 @@ pub fn render_words(
             moved.into_iter().collect::<Vec<_>>().join(", ")
         ));
     }
-    if let Some((_, a)) = words.first() {
+    // each word's answer has its own view and notices: each is said once
+    let mut footers = String::new();
+    for (_, a) in words {
         let view = view_footer(&a.view);
         if !view.is_empty() {
-            out.push_str(&view);
-            out.push('\n');
+            add_once(&mut footers, &format!("{view}\n"));
         }
         for n in a.notices.iter().filter(|n| n.kind == "deny-list") {
-            out.push_str(&notice_line(Some(&n.detail)));
+            add_once(&mut footers, &notice_line(Some(&n.detail)));
         }
     }
+    out + &footers
+}
+
+/// Adds LINE to OUT when OUT does not hold it.
+fn add_once(out: &mut String, line: &str) {
+    if !out.contains(line) {
+        out.push_str(line);
+    }
+}
+
+/// `search/outline`'s text answer of the user's CLI: the path and language, then a line per definition, indented by its
+/// depth.
+pub fn render_outline(a: &w::OutlineAnswer) -> String {
+    let head = format!("{} ({}){}\n", a.path, a.lang, source_mark(a.source));
+    let mut out = if a.entries.is_empty() {
+        head + &nothing(&a.fresh.view, "no definitions")
+    } else {
+        caution(&a.fresh.view) + &head
+    };
+    for e in &a.entries {
+        out.push_str(&format!(
+            "{}{}-{}  {}  {}{}\n",
+            "  ".repeat(e.depth as usize),
+            e.line_start,
+            e.line_end,
+            e.kind,
+            if e.sig.is_empty() { &e.name } else { &e.sig },
+            e.doc1
+                .as_ref()
+                .map_or(String::new(), |d| format!("  — {d}")),
+        ));
+    }
+    end_structural(&mut out, &a.fresh, a.notice.as_deref(), true);
     out
 }

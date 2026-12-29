@@ -32,7 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod short;
-pub use short::{OutlineView, Wanted, fresh_line, render_outline_view, render_words};
+pub use short::{
+    OutlineView, Wanted, fresh_line, render_outline, render_outline_view, render_words,
+};
 
 /// The hub methods an MCP tool may call: reading the index, `search/list` and `search/status`, and `search/files` (file
 /// names ranked, answered with no view). Pausing, resuming, stopping and deleting an index are the user's (Hrafn
@@ -589,9 +591,10 @@ async fn hashes_for(
 /// The exact lines a text answer shows at most; the rest are counted.
 const EXACT_SHOWN: usize = 200;
 
-/// The tool's text answer: the exact group first, as `path:line: text` in path and line order, then the ranked hits.
+/// The tool's text answer of the user's CLI: the exact group first, as `path:line: text` in path and line order, then
+/// the ranked hits.
 pub fn render(a: &w::QueryAnswer) -> String {
-    render_at(a, None)
+    render_marked(a, None, None, true)
 }
 
 /// What a renderer ends a hit with: the handle of each range that has a hash, for the checkout of the call.
@@ -628,15 +631,21 @@ pub fn notice_line(notice: Option<&str>) -> String {
     notice.map_or_else(String::new, |n| format!("notice for the user: {n}\n"))
 }
 
-/// [`render`] with each ranked hit ending in its handle, where HASHES has the hash of its lines.
+/// [`render`] as an agent gets it: short, with each ranked hit ending in its handle, where HASHES has the hash of its
+/// lines.
 pub fn render_at(a: &w::QueryAnswer, marks: Marks<'_>) -> String {
-    render_marked(a, marks, None)
+    render_marked(a, marks, None, false)
 }
 
-/// [`render_at`]; with LINE_HASHES, each exact line carries the hash of its text, and the window of its place where
-/// HASHES has the line (`path:line@hash: text`), which `change replace` takes as the proof that the line is the one
-/// shown.
-fn render_marked(a: &w::QueryAnswer, marks: Marks<'_>, lines_for: Option<&Checkout>) -> String {
+/// The text of [`render_at`]; with LINE_HASHES, each exact line carries the hash of its text, and the window of its
+/// place where HASHES has the line (`path:line@hash: text`), which `change replace` takes as the proof that the line is
+/// the one shown. FULL is the user's answer ([`render`]).
+fn render_marked(
+    a: &w::QueryAnswer,
+    marks: Marks<'_>,
+    lines_for: Option<&Checkout>,
+    full: bool,
+) -> String {
     let mut out = if a.hits.is_empty() && a.exact.is_empty() {
         nothing(&a.view, "no results")
     } else {
@@ -694,17 +703,27 @@ fn render_marked(a: &w::QueryAnswer, marks: Marks<'_>, lines_for: Option<&Checko
             out.push('\n');
         }
     }
-    // the footers: the view's when it lags, the vectors' when they are not current (a question that asked for no
-    // vectors has no line of them)
-    let footers = [
-        short::view_footer(&a.view),
-        short::vectors_footer(&a.lag_line).to_owned(),
-    ];
-    if footers.iter().any(|f| !f.is_empty()) {
+    // the footers: the user's answer has the view's line and the vectors'; an agent's has the view's when it lags, the
+    // vectors' when they are not current (a question that asked for no vectors has no line of them)
+    if full {
         out.push('\n');
-        for f in footers.iter().filter(|f| !f.is_empty()) {
-            out.push_str(f);
+        out.push_str(&a.view.line());
+        out.push('\n');
+        if !a.lag_line.is_empty() {
+            out.push_str(&a.lag_line);
             out.push('\n');
+        }
+    } else {
+        let footers = [
+            short::view_footer(&a.view),
+            short::vectors_footer(&a.lag_line).to_owned(),
+        ];
+        if footers.iter().any(|f| !f.is_empty()) {
+            out.push('\n');
+            for f in footers.iter().filter(|f| !f.is_empty()) {
+                out.push_str(f);
+                out.push('\n');
+            }
         }
     }
     // the other notices are about the vectors, which the line above says
@@ -895,7 +914,7 @@ impl Tool<SearchCtx> for Search {
                     let at = ctx.handles.as_ref().filter(|_| handles);
                     let hashes = hashes_for(ctx, handles, &answer.view, &root, ranges).await;
                     ToolResult::Ok {
-                        text: render_marked(&answer, at.map(|at| (at, &hashes)), at),
+                        text: render_marked(&answer, at.map(|at| (at, &hashes)), at, false),
                         structured: serde_json::to_value(&answer).ok(),
                     }
                 }
@@ -930,11 +949,15 @@ fn caution(view: &w::QueryView) -> String {
 /// name, the definition around it and its doc line, with its signature below. With `names`, a group per name: `NAME:`
 /// and its definitions, or `NAME: not found`. With none found and a grammar that is not built, it is not known.
 pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
-    render_symbols_at(a, None)
+    symbols_text(a, None, true)
 }
 
-/// [`render_symbols`] with each definition's first line ending in its handle.
+/// [`render_symbols`] as an agent gets it: short, with each definition's first line ending in its handle.
 pub fn render_symbols_at(a: &w::SymbolsAnswer, marks: Marks<'_>) -> String {
+    symbols_text(a, marks, false)
+}
+
+fn symbols_text(a: &w::SymbolsAnswer, marks: Marks<'_>, full: bool) -> String {
     let mut found = a.by_name.iter().flatten().flat_map(|g| &g.symbols);
     let mut out = if a.symbols.is_empty() && found.next().is_none() {
         String::new()
@@ -959,7 +982,7 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, marks: Marks<'_>) -> String {
                     ));
                 } else {
                     out.push_str(&format!("{}:\n", g.name));
-                    symbol_lines(&mut out, &g.symbols, marks);
+                    symbol_lines(&mut out, &g.symbols, marks, full);
                 }
             }
         }
@@ -967,15 +990,16 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, marks: Marks<'_>) -> String {
             if a.symbols.is_empty() {
                 out.push_str(&nothing(&a.fresh.view, "no definitions"));
             }
-            symbol_lines(&mut out, &a.symbols, marks);
+            symbol_lines(&mut out, &a.symbols, marks, full);
         }
     }
-    short::end_structural(&mut out, &a.fresh, a.notice.as_deref());
+    short::end_structural(&mut out, &a.fresh, a.notice.as_deref(), full);
     out
 }
 
-/// A line per definition, its signature below.
-fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], marks: Marks<'_>) {
+/// A line per definition, its signature below; its doc line is cut unless FULL.
+fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], marks: Marks<'_>, full: bool) {
+    let most = if full { usize::MAX } else { short::DOC_SHOWN };
     for s in symbols {
         out.push_str(&format!(
             "{}:{}-{}  {}  {}{}{}{}{}\n",
@@ -987,10 +1011,9 @@ fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], marks: Marks<'_>) {
             s.container
                 .as_ref()
                 .map_or(String::new(), |c| format!("  in {c}")),
-            s.doc1.as_ref().map_or(String::new(), |d| format!(
-                "  — {}",
-                short::cut_to(d, short::DOC_SHOWN)
-            )),
+            s.doc1
+                .as_ref()
+                .map_or(String::new(), |d| format!("  — {}", short::cut_to(d, most))),
             source_mark(s.source),
             handle_tail(marks, &s.path, Some(&s.name), s.line_start, s.line_end)
         ));
@@ -1000,12 +1023,7 @@ fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], marks: Marks<'_>) {
     }
 }
 
-/// `search/outline`'s text answer: the path and language, then a line per definition, indented by its depth.
-pub fn render_outline(a: &w::OutlineAnswer) -> String {
-    render_outline_at(a, None)
-}
-
-/// [`render_outline`] with each definition's line ending in its handle.
+/// The outline as an agent gets it ([`render_outline_view`]), each definition's line ending in its handle.
 pub fn render_outline_at(a: &w::OutlineAnswer, marks: Marks<'_>) -> String {
     render_outline_view(a, marks, OutlineView::default())
 }
@@ -1319,8 +1337,13 @@ impl Tool<SearchCtx> for OutlineTool {
 
 /// `search/map`'s text answer: the map (its last line has the counts and the estimate), then the freshness line.
 pub fn render_map(a: &w::MapAnswer) -> String {
+    map_text(a, true)
+}
+
+/// [`render_map`]; FULL is the user's answer, else an agent's short one.
+fn map_text(a: &w::MapAnswer, full: bool) -> String {
     let mut out = format!("{}{}\n", caution(&a.fresh.view), a.text);
-    short::end_structural(&mut out, &a.fresh, a.notice.as_deref());
+    short::end_structural(&mut out, &a.fresh, a.notice.as_deref(), full);
     out
 }
 
@@ -1328,11 +1351,15 @@ pub fn render_map(a: &w::MapAnswer) -> String {
 /// per using file: `path:line  in <definition>  ×n  [lines …]`. With `names`, that for each name in turn (NAME is
 /// then unused).
 pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
-    render_usages_at(name, a, None)
+    usages_text(name, a, None, true)
 }
 
-/// [`render_usages`] with each using file's line ending in the handle of that line.
+/// [`render_usages`] as an agent gets it: short, with each using file's line ending in the handle of that line.
 pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>) -> String {
+    usages_text(name, a, marks, false)
+}
+
+fn usages_text(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>, full: bool) -> String {
     let mut groups = a.by_name.iter().flatten();
     let found = !(a.defined.is_empty() && a.usages.is_empty())
         || groups.any(|g| !(g.defined.is_empty() && g.usages.is_empty()));
@@ -1352,7 +1379,7 @@ pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>) -> St
     if let Some(next) = &a.next {
         out.push_str(&format!("more: cursor {}\n", next.as_str()));
     }
-    short::end_structural(&mut out, &a.fresh, a.notice.as_deref());
+    short::end_structural(&mut out, &a.fresh, a.notice.as_deref(), full);
     out
 }
 
@@ -1491,7 +1518,7 @@ impl Tool<SearchCtx> for RepoMap {
             match ctx.backend.call("search/map", params).await {
                 Ok(v) => match serde_json::from_value::<w::MapAnswer>(v.clone()) {
                     Ok(answer) => ToolResult::Ok {
-                        text: render_map(&answer),
+                        text: map_text(&answer, false),
                         structured: Some(v),
                     },
                     Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
