@@ -56,11 +56,15 @@ runs. The pressure of your own session (`mem-some-user`, `cpu-some-user`) always
 
 A job never moves to another runner while it is frozen. A health check job of the hub is never slowed, shed or frozen.
 
-An `urgent` or `gate` job (P1 or P2) that waits for memory on a runner gets room from the running jobs of a lower
-priority there: the runner slows the lowest, youngest of them, and if the job still does not fit after one window, it
-freezes them (only with swap) until there is room. It never stops a job for priority. A job near its end, a protected
-job and a job that was just thawed are left alone. When the urgent job starts, ends or no longer waits, the frozen jobs
-go on (`jobs why J` says `paused by its runner for a waiting P1 job; …` while they wait).
+A job that does not fit on a runner now never slows, pauses or stops a running job, whatever its priority. The hub
+keeps the room of that runner for it: the running jobs go on to their end, and a new job starts there only when it
+fits beside them and the kept job still fits after it, or when it has a higher priority than the kept job. So the kept
+job starts when the jobs before it have ended, at the latest. `jobs why J` names the runner and, for each job that it
+waits for, its usual and longest time.
+
+A job that needs more than a runner has even when the runner is empty keeps no room there: other jobs go on, and
+`jobs why J` says what is missing (memory that other programs hold, the ceiling for one job, or the disk). The job
+gets its room when that changes.
 
 On a dedicated machine, or one you are away from, a disk that stays full of work for 30 seconds pauses one job too, when two
 or more run (`disk-freeze` in `jobs.sizing.control`): the job that uses the disk most, of the jobs of the lowest priority. When
