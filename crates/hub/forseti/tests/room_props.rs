@@ -339,7 +339,10 @@ impl World {
                             w.is_some_and(|w| w.settled),
                             "I12: {job} passed for memory on a runner that is not settled: {w:?}"
                         );
-                        prop_assert!(!seats[runner].in_place, "I12: {job}: a job acts in place there");
+                        prop_assert!(
+                            !seats[runner].in_place,
+                            "I12: {job}: a job acts in place there"
+                        );
                     }
                 }
                 _ => {}
@@ -348,9 +351,20 @@ impl World {
         let mut holds = BTreeSet::new();
         for (runner, room) in rooms {
             if let Some(k) = &room.kept {
-                prop_assert!(holds.insert(k.job.clone()), "I9: {} keeps room twice", k.job);
-                prop_assert!(!room.passed.contains_key(&k.job), "{} is passed and kept", k.job);
-                prop_assert!(seats.contains_key(runner), "{runner} is gone and keeps room");
+                prop_assert!(
+                    holds.insert(k.job.clone()),
+                    "I9: {} keeps room twice",
+                    k.job
+                );
+                prop_assert!(
+                    !room.passed.contains_key(&k.job),
+                    "{} is passed and kept",
+                    k.job
+                );
+                prop_assert!(
+                    seats.contains_key(runner),
+                    "{runner} is gone and keeps room"
+                );
             }
         }
         for (runner, seat) in seats {
@@ -432,7 +446,11 @@ impl World {
         if k.job == job.id || Priority::from_number(job.prio) > k.priority {
             return Ok(false);
         }
-        let kept = self.queue.iter().find(|j| j.id == k.job).expect("kept waits");
+        let kept = self
+            .queue
+            .iter()
+            .find(|j| j.id == k.job)
+            .expect("kept waits");
         let mine = claim(&job.est(), 0, &seat.frame);
         let theirs = claim(&kept.est(), 0, &seat.frame);
         let beside: Vec<_> = k
@@ -741,7 +759,11 @@ fn room_invariants_hold_over_random_traces() {
         ..ProptestConfig::with_cases(400)
     });
     let held = runner.run(
-        &(1usize..3, any::<bool>(), proptest::collection::vec(op(), 4..50)),
+        &(
+            1usize..3,
+            any::<bool>(),
+            proptest::collection::vec(op(), 4..50),
+        ),
         |(runners, measures, ops)| {
             let mut w = World::new(runners.max(2));
             w.nodes[1].measures = measures;
@@ -790,8 +812,15 @@ fn the_night_of_two_builds_and_an_urgent_one() {
         prop_assert!(p.is_some(), "the urgent build started");
         prop_assert!(s.is_none_or(|s| Some(s) > p), "the small job went first");
         let last = w.started[0].1 + 706_000;
-        prop_assert!(p.is_some_and(|p| p <= last + 3 * WINDOW_MS), "{p:?} after {last}");
-        prop_assert!(w.acted.is_empty(), "a running job was acted on: {:?}", w.acted);
+        prop_assert!(
+            p.is_some_and(|p| p <= last + 3 * WINDOW_MS),
+            "{p:?} after {last}"
+        );
+        prop_assert!(
+            w.acted.is_empty(),
+            "a running job was acted on: {:?}",
+            w.acted
+        );
         Ok(())
     })());
 }
@@ -821,7 +850,11 @@ fn a_passed_job_that_fits_again_starts_though_the_runner_is_never_empty() {
         for _ in 0..20 {
             smalls(&mut w)?;
         }
-        prop_assert!(w.start_of(&big.id).is_some(), "it never started: {:?}", w.rooms);
+        prop_assert!(
+            w.start_of(&big.id).is_some(),
+            "it never started: {:?}",
+            w.rooms
+        );
         Ok(())
     })());
 }
@@ -866,7 +899,11 @@ fn a_job_that_one_runner_can_take_holds_up_nothing_on_the_other() {
         w.submit(any.clone())?;
         w.windows(2)?;
         prop_assert_eq!(w.kept(1), Some(&one.id));
-        prop_assert_eq!(w.kept(0), Some(&any.id), "the next job keeps the other room");
+        prop_assert_eq!(
+            w.kept(0),
+            Some(&any.id),
+            "the next job keeps the other room"
+        );
         Ok(())
     })());
 }
@@ -879,7 +916,10 @@ fn a_server_beside_a_passed_job_does_not_keep_it_out_and_an_in_place_job_does() 
             let mut w = World::new(1);
             let here = w.job(3, Some(14_000), 14_000, 600, &[0]);
             w.nodes[0].in_place.push(InPlace {
-                job: Job { run_ms: here.wall_ms, ..here },
+                job: Job {
+                    run_ms: here.wall_ms,
+                    ..here
+                },
                 server,
             });
             w.nodes[0].in_place[0].job.run_ms = 0;
