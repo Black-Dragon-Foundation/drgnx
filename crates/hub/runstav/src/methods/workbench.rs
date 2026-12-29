@@ -356,7 +356,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "tx/check", TxCheck(WorkbenchParams) -> WorkbenchAnswer,
             size: Small,
             classes: [User], writes: false,
-            doc: "the problems of the changed lines of a session's overlay and the token that binds a commit to exactly these texts",
+            doc: "the parse errors and other problems of a session's overlay (it runs no compiler) and the token that binds a commit to exactly these texts",
         ),
         method!(
             "tx/commit", TxCommit(WorkbenchParams) -> WorkbenchAnswer,

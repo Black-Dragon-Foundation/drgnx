@@ -138,7 +138,8 @@ fn commits_and_records_become_trees_a_slot_runs() {
         assert!(!ids.contains(&"same"));
 
         // one slot, moved from state to state
-        let stage = Stage::new(work.clone(), source, work.clone());
+        let trees = eykt::snapshot::Checkpoints::unguarded(work.clone());
+        let stage = Stage::new(trees, source, work.clone());
         let slot = stage.restore(b, 0, &states[1].tree).unwrap();
         assert_eq!(
             eitri::fs::read_to_string(b, slot.join("a.py")).unwrap(),

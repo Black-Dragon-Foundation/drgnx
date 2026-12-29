@@ -436,7 +436,7 @@ into each ancestor's `cgroup.subtree_control` from the user manager down, then t
 
 Each attempt is a transient user service in its job slice: `unit::start(UnitReq)` runs `systemd-run --user --collect`
 with `OOMScoreAdjust=900`, `OOMPolicy=kill`, `MemorySwapMax=0` for a keyed job only (`UnitReq::keyed`: its keys never
-reach swap; any other job may swap, approved by the user 2026-12-21), `RuntimeMaxSec` and `StandardOutput=append:` /
+reach swap; any other job may swap, approved by the user 2026-12-21), no `RuntimeMaxSec` and `StandardOutput=append:` /
 `StandardError=append:` the attempt's log, optionally `BindsTo=` another unit. The unit outlives its starter (the
 runner's `serve`, jobq's daemon, a dropped link), and nothing passes through a pipe that could break. Its environment
 (`--setenv`) is visible in `systemctl show`, so no secret ever goes there. `stop`, `active` and `list(prefix)` read and
@@ -576,10 +576,10 @@ reclaim, and `memory.low` is set on no slice. What is left of live resizing:
 A runner in `fill` asks for a job with a `pull` (the version of its last `state` and its free-for-jobs figure, from the
 same formula as the state's on the attempts as they are now: an attempt admitted since the last look counts its owed
 room, so the pull after an `admit` never says that room is free; the answer to the offer stays the `admit` only); the hub
-answers with a `job` (the first job of its order that fits), or with `no-job`. `job-waiting` tells the runner when a
-queued job could run on it, on change and after each `hello-ok`. The head of the queue that waited `head-wait` (6 s)
-reaches ONE runner, chosen by the hub by the earliest finish, as `no-job` or `job` with `head.drain_here`; the
-controller there drains for it (`Reason::Drain`), and every other runner keeps pulling. The controller never refuses a
+answers with a `job` (the first job of its order that fits and that the room of the runner allows,
+`forseti::room::may_start`). `job-waiting` tells the runner when a queued job could run on it, on change and after
+each `hello-ok`; the runner reads its machine again in each window while such a job waits and no job answered its
+`pull`. The controller never refuses a
 `job` (it learns of it); the runner's `refuse` is only for what no pull can know: an output folder in use, the slot
 family, the lock or the disk. CPU weights follow the jobs: a P1–P2 job that waits for CPU since the last `ready` makes
 the P4–P5 jobs yield at the next one.
@@ -1552,6 +1552,10 @@ from now on. The `state` frame says which jobs may start beside a paused one (`a
 move to swap (`pause_swap_mib`); an estimate carries `mem_usual_mib`; the `machine` frame's targets carry `disk_freeze`.
 Version 31: the `disk-policy` frame's policy carries `stack_max`, the most parts of a build's result (`disk.stack-max`).
 A policy without it reads as the default, 8.
+Version 32: the `state` frame says `when_empty` (`free_mib`, `settled`) and no `backfill`; the frame `no-job` is gone,
+`job` and `job-waiting` carry no head, and `froze` and a hello's frozen attempt carry no `for_prio`. The hub keeps the
+room for a job that waits, and no job is paused for a priority. A runner of another version gets no job until
+`runner upgrade`.
 
 **The host's network facts** (`hofr::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1595,9 +1599,9 @@ does not parse.
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
 | `returned-taken` | hub → runner | `{bytes}`: the hub took so many bytes of `returned` pieces off its queue (written, late or refused; protocol 30). The credit of the returned files: the runner has at most 8 MiB of their pieces on their way (`outbox::RETURNED_WINDOW`), for all its attempts together. An end whose next piece does not go into the window waits, and the ends after it go on. The count is the link's: a new link starts with the whole window, and each returned file goes again from its start |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`; `key_facts` are the machine facts a traced stage may name, empty where none are read), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
-| `state` | runner → hub | the controller's word, on change only (protocol 11; replaces `ready` and `room`): `version` (the runner's start epoch, then a counter that only grows, restarts included; the epoch is kept in `<root>/state-epoch`), `frame` (`forseti::control::StateFrame`: the state with its typed reason, `free_for_jobs_mib`, mode, role, ceiling, the need of our jobs and the terms of the free memory: `avail`, `floor`, `reserve`, `owed`), `running` (the attempts started), `slots`, `images`, `on_battery` and `disk`. A look that changes none of it sends nothing |
+| `state` | runner → hub | the controller's word, on change only (protocol 11; replaces `ready` and `room`): `version` (the runner's start epoch, then a counter that only grows, restarts included; the epoch is kept in `<root>/state-epoch`), `frame` (`forseti::control::StateFrame`: the state with its typed reason, `free_for_jobs_mib`, mode, role, ceiling, the need of our jobs, the terms of the free memory: `avail`, `floor`, `reserve`, `owed`, and `when_empty` (`free_mib`, `settled`)), `running` (the attempts started), `slots`, `images`, `on_battery` and `disk`. A look that changes none of it sends nothing |
 | `pull` | runner → hub | the controller is in `fill` and asks for a job (protocol 11; replaces `offer`'s start): the `version` of its last state and its `free_for_jobs_mib`. It stands until a `job` answers it or a state that is not `fill` ends it (both sides end it at the same frames). When the answer of a job is out (`admit` or `refuse`) and the controller is still in `fill`, the runner pulls again |
-| `job` / `no-job` / `job-waiting` | hub → runner | `job` answers a pull: the spec, its priority, the frozen input key, the expected time, the estimate of the key and the head (when it is for this runner to drain for); `no-job` carries the head only (`drain_here` on the one runner chosen after `head-wait`, none otherwise); `job-waiting` says `yes` when a queued job could run here, with `head` (`prio`, `need_mib`: the first waiting job of the highest priority that could run here; absent when none waits), on change and after each `hello-ok` |
+| `job` / `job-waiting` | hub → runner | `job` answers a pull: the spec, its priority, the frozen input key, the expected time and the estimate of the key; `job-waiting` says `yes` when a queued job could run here (with `disk`, the free disk that such a job needs, when it waits for disk), on change and after each `hello-ok` |
 | `priority` | hub → runner | the priority that a running attempt counts with from now on (protocol 27): sent when the effective priority of the job changes, and once for each open attempt on a new link |
 | `admit` / `refuse` | runner → hub | the grant of the job that was admitted (its folder and record exist); why not (text, and `forseti`'s `WaitReason`): the checks that no pull can know (output folders, slot family, the lock, the disk). The controller never refuses a `job` |
 | `rules` | hub → runner | the user's live switches of the runner: `battery_ok` (false: the user's battery pause; every runner takes it) and `heavy_until` (the end of the laptop-only mode, which only a light runner, `Config.light`, takes; the per-job ceiling is no switch: `serve` reads the machine's `max-job-mib` key from the `machine` frame); sent after `hello-ok` and at every change, from the next admission on |
@@ -2304,9 +2308,8 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
 - **Frozen time is not run time.** job-exec reads the record at each wake: the time box grows by the frozen time
   (`jobexec::time_box`), the progress guard skips while the job is frozen and starts again at a thaw, and the hub's box
   grows by the `frozen_ms` of `thawed`. The user's pause counts the same (`Control::held`, `paused_since_ms`): two jobs
-  paused for a disk test ended `infra: stuck (stall)` after 20 minutes (desktop, 2026-12-22). systemd counts the frozen
-  time too, so job-exec moves its unit's `RuntimeMaxSec` with the box (`EXTEND_TIMEOUT_USEC` through `NotifyAccess=main`,
-  `unit::extend`).
+  paused for a disk test ended `infra: stuck (stall)` after 20 minutes (desktop, 2026-12-22). No other program holds a
+  limit on the job's time ("The owner of a job's time").
 - **`tmp = "disk"`** (a scheduling-only stage field) mounts the attempt's own `tmp` folder at `/tmp` (`rw,Z`) in place
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
@@ -2444,7 +2447,7 @@ slice `drgnx-runner-work-<run id>.slice` (the attempt's own), which gets `Memory
 good (proof run 10j2); at its cap it ends by the kernel's OOM kill (`oom`, a larger requeue); job-exec reverts them at the job's end; no build tool's
 variable is set: a job's parallelism is `{jobs}` = the grant's cores (`forseti::grant::grant_for`) in its command, and
 the jobserver's tokens) and starts the unit `<prefix>-<id>-<attempt>` running `sleipnir job-exec` with
-`RuntimeMaxSec` = the timeout + 60 s (job-exec's own timeout writes the verdict first). Then `started`. Every attempt gets its job helper (the disk watch); a keyed
+no time limit of systemd ("The owner of a job's time"). Then `started`. Every attempt gets its job helper (the disk watch); a keyed
 one also its key mounts and `drgnx-key exec` (its spec's key names, each into the variable of that name), and one
 with `net_hosts` its proxy, the hosts written to `net-allow` and checked first ("The job helper", "Keys"). What can't
 start (no image, a parser it doesn't know, an allow-list entry that is never reached, a bundle without `drgnx-key` or
@@ -2456,9 +2459,29 @@ frames. The hub sends no pins (a pin names an address on the hub machine's netwo
 the job helper's proxy pins nothing.
 
 **Logs** are read from the attempt's log file by offset, never from a pipe: a new attempt streams from 0, and after a
-reconnect the hub sends `attach {r, log_offset}` with where its own copy ends. When the attempt has its
+reconnect the hub sends `attach {r, log_offset}` with where its own copy ends. The hub sends the same `attach` once to an
+attempt that was silent for its whole time box. `serve` answers for a started attempt that has not ended: `active` with no
+CPU use, or, when its time box ended more than 60 s ago, the end of the attempt ("The owner of a job's time"). When the attempt has its
 `result.json` and its log is all sent, `serve` sends what comes back (below), its rows (`row`) and `finished` with
 `result.json`, cleans up and sends `ready`.
+
+**The owner of a job's time** is its job-exec, alone (`jobexec::time_box`: the job's limit and all the time that it was
+paused, by the controller or by the user). Its unit has no `RuntimeMaxSec`: systemd counts the paused time, and a reload of
+its manager forgets a limit that was made longer (the desktop, 2026-12-28: a paused build was ended so). What ends the job when
+job-exec does not:
+
+- *job-exec is gone* (killed, crashed): the end of its unit is an event. `serve` ends the attempt (`infra: killed`), and the
+  cleanup of that end removes its containers and its slice.
+- *job-exec hangs:* the hub's ask comes when nothing was heard of the attempt for its time box. If the box ended more than 60 s ago
+  (`act::past_box`, `UNIT_SLACK_S`), `serve` writes the verdict `Timeout` and stops the attempt's slice, job-exec with it
+  (`Ctx::end_hung`). A log that still grows moves the ask, and an ask that comes before that time is answered with `active`,
+  so such an end can need a second ask.
+- *`serve` and the link are gone too:* the hub ends the attempt after its ask, and the next `serve` reads the folder.
+
+The run time has one clock, the monotonic one: job-exec counts from its start, `serve` from the launch (`Live::runs_from`). The
+time that a machine was suspended is no run time, and a step of the wall clock changes nothing. (On a Mac job-exec counts
+sleep, `serve` does not.) A `serve` that starts again counts from its own start, so it can end a job-exec that hangs one
+time box later, and never a healthy one. Only the paused time is on the wall clock, in the `control` record that both read.
 
 **What comes back** (`sync::returned`, `Serve::give_back`), for a job whose spec has `writes_tree` (the hub sets it
 when the job declares `writes` or `outputs`): `changes` reads the private copy against `base/` and writes a git patch
@@ -2489,8 +2512,9 @@ memory free it holds starts and nothing more.
   `pct`, `since_ms`, `box_left_s`), then the push to swap (below). On a dedicated or away machine it comes before the
   shed: a job is shed only when no freeze can help. The rank here is the priority, then builds and checks before test
   jobs (`Running::test_job`: the stage's parser reads test rows, `jobs::parse::Parser::reads_rows`, so no stage name is
-  known), then the youngest. A keyed job (its memory never goes to swap), a job in its cooldown and one whose lock other
-  jobs share are no candidates. A present machine thaws when every pressure is under its hold target and the memory
+  known), then the youngest. A keyed job (its memory never goes to swap) and one whose lock other
+  jobs share are no candidates; a job in its cooldown waits only for the others of its priority, and it is paused before any
+  job is shed. A present machine thaws when every pressure is under its hold target and the memory
   available is over what the thaw needs; a dedicated or away one thaws the most important paused job when free for jobs
   is over it. The thaw needs what went to swap, the growth that the job may still have, and the cache margin
   (`cache-margin-mib`). The cooldown before a
@@ -2519,29 +2543,20 @@ memory free it holds starts and nothing more.
   The figure goes to the hub in `froze.disk_mbs` (`FrozenInfo.disk_mbs` in the hello list) and stays in the `control` record.
   The job goes on under `under` (40 %), or after `look` (5) windows in which the pressure did not fall by `fall` (10) points.
 - **Starts beside a paused job.** While a job is frozen for memory, only a waiting job of a higher priority may start, by the
-  usual start rule and priority room (`StateFrame::above`; the hub reads it in `control::holds_for`).
+  usual start rule (`StateFrame::above`; the hub reads it in `control::holds_for`).
 - **The one-job kill** (present, no swap): the kill with the reason `evicted`, of the rank's first.
 
-**The priority room** (`docs/specs/drgnx/2026-12-20-priority-room-design.md`). `job-waiting` carries the runner's room
-head: the first waiting job of the highest priority that the runner could take, with its priority and its need there
-(the figure that counts there, `KeyEstimate::counted_mib`, at least the job's declared minimum). A change of the head is the controller's `Event::Head`, the one writer
-of `Ctl::room_head`; the head is not stored, and the hub sends it again after each `hello-ok` (a head heard before the
-first look is handed to the controller at that look). For an `urgent` or `gate` head (P1, P2), on a machine with swap,
-when the start rule fails only on room (no hold target over) and the candidates can free what the head lacks (`Σ need ≥
-head need + cache margin − free for jobs`), the controller slows the first candidate (a running job of a lower priority,
-not protected, not near its end, not in its freeze cooldown; lowest priority, then youngest), and one window later, if
-the head still does not fit, freezes candidates in rank order until their need covers the lack (`Action::Freeze` with
-`for_prio`; the `control` record's `for_prio`, `froze.for_prio`, and in the hello list `FrozenInfo.for_prio`). It never
-kills for priority. The room ends, and its slowed jobs are unslowed, when the head fits (the controller pulls it), goes,
-changes, takes no room, or a hold target is over. What a freeze freed is only what truly left: the freeze's
-`memory.reclaim` goes to the job's slice (the cgroup inside the container belongs to the container's own user, and `serve` may not write there), and the room counts the rise of free for jobs since it
-acted (`RoomAct::free_mib`), never the frozen jobs' need. With no rise one window after a freeze (no swap taken, the
-reclaim moved nothing) the room thaws its frozen jobs (each starts its cooldown) and ends at once, so a freeze that
-frees nothing holds the machine one window, not until `freeze-max` (choice A, the user 2026-12-21). A priority-frozen
-job thaws, in the reverse of the rank while the thaw rule holds, when no head of its freeze's priority or higher waits; at `freeze-max` it thaws whatever the memory, and its
-cooldown starts. The hub shows it as `FrozenWhy::Priority` ("paused by its runner for a waiting P1 job; …"), and a freeze for a
-pressure as `FrozenWhy::Control` ("paused by its runner: the memory was short …" or "… the disk was full of its work
-(180 MB/s) …").
+**A job that waits acts on no running job.** The hub keeps the room of a runner for it (`forseti::room`, the design of
+the kept room, `docs/specs/drgnx/2026-12-29-kept-room-design.md`); the controller does not know that job. So the
+controller never slows or freezes a running job for a priority, and drains for no job. Its part is one figure in each
+`state`, `when_empty`: what the machine has free for jobs when it is empty (`free_mib`: available, less the floor of a
+dedicated machine and the reserve, plus the measured memory of each of our jobs; a job with no reading counts 0, so the
+figure is never too large) and whether it is `settled`: no job of ours ran there for one whole window (2 s). The runner's
+log says when it is settled, with both figures. A freeze for a pressure shows as `FrozenWhy::Control` ("paused by its
+runner: the memory was short …" or "… the disk was full of its work (180 MB/s) …"). `FrozenWhy::Priority` and the
+wait reason `PriorityRoom` are only read, from the store of a hub before protocol 32; an old `control` record with
+`for_prio` reads as a pause of the machine, and the thaw rule lets the job go.
+
 
 Each act is done first and written in the attempt's `control` record (`jobexec::Control`) once it took (a shed's
 `killed` is written before its kill: it says the kill was asked), and a paused or killed job is marked `disturbed`. No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed
@@ -2570,7 +2585,7 @@ deadline. After any loss of the hub's knowledge, the runner's `hello-ok` list de
 | Link lost (hub sees `Detached`) | the phase keeps its start and its time box's end (`Detached::kept`); the runner holds the freeze | the same |
 | Hub restart (a new link, a new hello) | the list says `frozen` with `by`: the job is `Frozen` again | the list says `frozen` with the figures: the same |
 | Serve restart (the runner's process) | the freeze stands; the list says `frozen` | the freeze stands: the new controller reads the record and thaws it by its own rule |
-| Its time box | stops while paused, on the runner as for a freeze; the hub has no deadline for it (`FrozenWhy::has_deadline`): it waits for the user | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
+| Its time box | stops while paused, on the runner as for a freeze; the hub has no deadline for it (`FrozenWhy::has_deadline`): it waits for the user, and its runner's `active` answers the hub's ask | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
 | Calm memory | nothing: only `jobs resume` | the runner's thaw, then `thawed` |
 | A fail after it | the job's own | the job runs once more, exempt from the retry limits and no fail (`transition::freeze_rerun`) |
 

@@ -64,7 +64,7 @@ fn a_check_names_its_files_and_an_empty_overlay_has_no_token() {
             .await
             .unwrap();
         let text = check_all(&svc, &s).await.text();
-        assert!(text.contains("checked: a.rs\n"), "{text}");
+        assert!(text.contains("files: a.rs\n"), "{text}");
     });
 }
 

@@ -112,7 +112,12 @@ arrow and `Enter` to delete it.
 
 - A text of a file with a secret name or on your private list (`.env`, for example) is never kept. While it is on the
   clipboard, the first row says `Secret text · not kept`, and you can still paste it.
+- A text that holds a key or a token that drgnx knows (a private key block, a cloud key id, a GitHub or a Slack token) is
+  treated the same way, whatever its file, also when it comes from another program. A deletion that holds one does not stay
+  in the list after its file closes.
 - A text of a file that git ignores stays until drgnx closes, and is on no disk.
+- A text that you paste from another program into a file goes by that file: into a private one it is not kept, and into
+  one that git ignores it stays until drgnx closes.
 - A text above 16 MB is not kept.
 - A picture is not kept.
 

@@ -54,7 +54,6 @@ fn started(
         priority: forseti::Priority::P3,
         expected: None,
         input_key: input_key.into(),
-        head: None,
         est: Default::default(),
     };
     s.handle(b, job);

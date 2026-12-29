@@ -100,6 +100,15 @@ fn asked(q: &Queue, id: &str, now: u64) -> Option<String> {
     q.tick(now);
     q.row_on_owner(id).unwrap().machine
 }
+/// r1 says that with no job of ours it has 40000 MiB free for jobs.
+fn roomy_when_empty(q: &Queue) {
+    say_state(q, "r1", 101, false, None, |s| {
+        s.when_empty = Some(forseti::control::WhenEmpty {
+            free_mib: 40_000,
+            settled: false,
+        });
+    });
+}
 
 /// Why job ID waits on r1.
 fn waits(q: &Queue, id: &'static str) -> Vec<forseti::WaitReason> {
@@ -191,6 +200,8 @@ fn the_memory_of_a_disk_job_that_waits_for_the_limit_is_kept() {
 fn a_lower_disk_job_does_not_take_the_place_of_one_that_waits_for_memory() {
     with_r1(|q| async move {
         fill(&q, Priority::P2);
+        // the empty runner holds both jobs: the disk limit alone holds `low`, not the room that w1 keeps
+        roomy_when_empty(&q);
         ready(&q, "r1", 16000, &[], &[], 101);
         q.submit_on_owner(of_key("w1", "w1", Priority::P2, 12000), 101);
         assert_eq!(asked(&q, "w1", 102), None);
@@ -255,6 +266,8 @@ fn a_light_job_that_waited_long_is_not_held_by_the_kept_memory() {
 fn the_place_of_a_disk_job_over_the_ceiling_is_kept() {
     with_r1(|q| async move {
         fill(&q, Priority::P2);
+        // the empty runner holds both jobs: the disk limit alone holds `low`, not the room that w1 keeps
+        roomy_when_empty(&q);
         ready(&q, "r1", 16000, &[], &[], 101);
         // 5000 MiB are used under a ceiling of 15000: w1 is under the ceiling by its minimum, and over it beside the rest
         say_state(&q, "r1", 101, false, None, |s| {

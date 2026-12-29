@@ -105,6 +105,29 @@ pub fn blame_porcelain(
     run(b, c, contents)
 }
 
+/// The commits of HEAD that changed REL, the newest first: name, time in seconds and subject.
+pub fn log_of(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    rel: &str,
+    limit: u32,
+) -> villa::Result<Vec<(String, u64, String)>> {
+    let mut c = base(git_dir, work_tree);
+    let max = format!("--max-count={limit}");
+    c.args(["log", "--format=%H%x09%ct%x09%s", &max, "--", rel]);
+    let out = run(b, c, None)?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let sha = parts.next()?.to_owned();
+            let at = parts.next()?.parse().ok()?;
+            Some((sha, at, parts.next().unwrap_or_default().to_owned()))
+        })
+        .collect())
+}
+
 /// REL's content in the index (stage 0), or none when the index does not hold it, with the file's mode.
 pub fn index_entry(
     b: &saman::Blocking,

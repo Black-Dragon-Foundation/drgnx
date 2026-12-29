@@ -1,0 +1,16 @@
+{"scenario": "history/marks-of-a-file", "requires": ["v1", "test-hooks"], "doc": "history/marks gives what the hub knows of a file's changes: for a file that a worker wrote, the write with its session and its first event; for a committed file, the commit with its subject. A path outside the worktree is refused."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "say first\nfs:write b.txt one\\n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "history/marks", "params": {"path": "b.txt", "worktree": "$ROOT/work"}}, "expect": {"id": 3, "result": {"marks": {"$contains": [{"kind": "agent", "session": "$sid", "writer": "$string", "seq": "$number", "time_ms": "$number"}]}}}, "within_ms": 30000, "every_ms": 200}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "history/marks", "params": {"path": "a.txt", "worktree": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"marks": {"$contains": [{"kind": "commit", "summary": "init", "sha": "$string", "time_ms": "$number"}]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "history/marks", "params": {"path": "../a.txt", "worktree": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params"}}}

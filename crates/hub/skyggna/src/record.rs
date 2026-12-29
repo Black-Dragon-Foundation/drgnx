@@ -232,8 +232,8 @@ pub struct Launch {
 pub struct Opts {
     /// `<state>/debug/runs`.
     pub runs: PathBuf,
-    /// The checkpoints folder (`<state>/hub/checkpoints`).
-    pub checkpoints: PathBuf,
+    /// The checkpoints folder (`<state>/hub/checkpoints`) and its rule; with none, a run has no launch snapshot.
+    pub checkpoints: Option<eykt::snapshot::Checkpoints>,
     /// Where each project's probes are saved (none: memory only).
     pub probes: Option<PathBuf>,
     pub store: Arc<dyn RunSink>,
@@ -247,8 +247,8 @@ pub struct Opts {
 }
 
 impl Opts {
-    /// The defaults for a runs folder and a checkpoints folder.
-    pub fn new(runs: PathBuf, checkpoints: PathBuf) -> Opts {
+    /// The defaults for a runs folder and the checkpoints.
+    pub fn new(runs: PathBuf, checkpoints: Option<eykt::snapshot::Checkpoints>) -> Opts {
         Opts {
             runs,
             checkpoints,
@@ -626,7 +626,7 @@ impl Records {
 
     /// The launch snapshot of ROOT for run ID, kept as `refs/drgnx/debug/<id>`.
     async fn snapshot(&self, root: &str, id: &str) -> Option<RunSnapshot> {
-        let checkpoints = self.opts.checkpoints.clone();
+        let checkpoints = self.opts.checkpoints.clone()?;
         let source = PathBuf::from(root);
         let (c, s, name) = (
             checkpoints.clone(),
@@ -641,7 +641,7 @@ impl Records {
         .await;
         match r {
             Ok(Ok(tree)) => Some(RunSnapshot {
-                checkpoints,
+                checkpoints: checkpoints.to_path_buf(),
                 source,
                 tree,
             }),
@@ -1380,7 +1380,10 @@ mod tests {
     /// Records with run `r1` recording into a file under D, its session `s1` stopped at epoch 1 (stop 0).
     fn recording(b: &saman::Blocking, d: &Path) -> Arc<Records> {
         let rec = Records::new(
-            Opts::new(d.join("runs"), d.join("cp")),
+            Opts::new(
+                d.join("runs"),
+                Some(eykt::snapshot::Checkpoints::unguarded(d.join("cp"))),
+            ),
             Arc::new(crate::tests_record::Events::default()),
         );
         let key = runkey::random_key();

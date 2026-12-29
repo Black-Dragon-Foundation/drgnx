@@ -9,7 +9,7 @@ use hefill::apply::{Change, Target};
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
 use hrafn::resolve::{
-    AmbiguousWhy, ParamEdit, ResolveView, Site, Use, def_at, parse_error_lines, rewrite_call,
+    AmbiguousWhy, ParamEdit, ResolveView, Site, Use, def_at, parse_faults, rewrite_call,
     rewrite_params, use_at, uses_of,
 };
 use serde_json::Value;
@@ -245,7 +245,7 @@ pub(super) fn plan(
             };
         }
         let errors = |text: &str| {
-            parse_error_lines(set, hrafn::files::Lang::Rust, text).map_or(0, |l| l.len())
+            parse_faults(b, set, hrafn::files::Lang::Rust, text).map_or(0, |f| f.errors().len())
         };
         if errors(&after) > errors(before) {
             return Err(bad(format!(

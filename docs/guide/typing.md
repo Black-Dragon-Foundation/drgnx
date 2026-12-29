@@ -90,8 +90,12 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
 - An undo takes back your own changes only. What an agent or a different program changed in the file stays.
 - After an undo, a redo brings the change back, until you type again. When there is no step to take back, the status bar says
   "Nothing to undo" until your next key or click.
-- Undo works after a restart too, for the text that is not saved.
-- When the undo steps of a file take more than 64 MB of memory, the oldest ones go. Your text stays.
+- Undo works after a save, a close and a restart too. The status bar says when an older change is from another day.
+- An undo stops where the history has a hole, and the status bar says why: a change of the file that another program
+  made while it was closed, a pause, a change that was too large, a secret text, another branch of git, or the limit.
+- When the undo steps of a file take more than 64 MB of memory, the oldest ones go from memory. Your text stays.
+- drgnx keeps the changes of your files for 90 days and at most 256 MB (settings `history.days`, `history.limit-mib`).
+  `history.keep` off keeps nothing new. Private, denied and ignored files, and secret texts, are not kept.
 
 ## Input methods
 
@@ -167,7 +171,10 @@ With unsaved text, the editor compares the lines:
 - "Keep my text" keeps your whole text over the file of the other branch.
 - After each of these choices nothing is written until you save.
 - "Put the file back" keeps your text too. The file is there again when you save.
-- "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first.
+- "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first, but
+  not for a private file ([Kept texts](#kept-texts)).
+- The commands of the strip also work when the keys are elsewhere, as in the Clipboard beside your file: they are of the
+  file whose strip shows, when one strip shows.
 - When you go back to the branch that your text was made on, and the text of that file has no other change, your text comes
   back by itself.
 
@@ -178,6 +185,7 @@ With unsaved text, the editor compares the lines:
 | keep your text | `file.keep-mine` | | |
 | keep the file's text | `file.keep-disk` | | |
 | close the tab of a file that is gone | `file.close-changed` | | |
+| keep your text, when the strip asks once more | `file.go-back` | | |
 | look at the file again | `file.look-again` | | |
 | open the files that ask and that no pane shows | `file.open-changed` | | |
 | see the kept texts | `file.show-kept` | | |
@@ -192,3 +200,13 @@ long as a file asks: click the words to open the file, or the list when there ar
 `file.show-kept` lists the texts that you did not save and that left their window: the file, how many lines are different, why
 it was kept, and when. `enter` opens the file and compares the two. The key for a copy copies the text. drgnx never deletes a
 kept text. They are in the folder `kept` beside the safety copies ([drgnx's folders](folders.md)).
+
+A private file (git ignores it, it is on your deny list, or it has the name of a secret file) has no kept text. When you
+choose "Keep the file's", "Show the file" or "Close the tab" for such a file, the strip asks once more: your text will be
+lost, and you cannot get it back. "Go back" (or `escape`) keeps your text in the window. "Lose my text" takes it out. The
+strip asks the same when drgnx cannot tell whether the file is private, and when your text, or the file's text that you
+started from, has a secret inside (a key or a token), whatever the file's name is.
+
+For a text with a secret inside, the strip says: "So drgnx does not keep your unsaved text for you, and it will be lost.
+The history on this computer can still hold parts of what you typed." The history took your typing before it was known
+that the text has a secret.

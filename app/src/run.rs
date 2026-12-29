@@ -215,6 +215,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         annall::log_error(&e);
     }
     app.end_pieces(b);
+    app.end_history(b);
     raster.end();
     shell.backend().close();
     if app.saves_pending() > 0 {

@@ -86,21 +86,10 @@ fn an_applied_patch_is_one_history_version() {
             .block_on(svc.open_project(&tree, "main"))
             .unwrap();
         let record = |at: &Path, w: &Writes| {
-            let (root, w) = (at.to_path_buf(), w.to_vec());
-            svc.call_sync(b, move |b, st| {
-                laekr::streams::returned::record_returned(
-                    b,
-                    st,
-                    &laekr::streams::sessions::repo_branch(b, &root, "main"),
-                    &root,
-                    &w,
-                    Some("s1"),
-                    "desk",
-                )
-            })
-            .and_then(|r| r)
-            .map(|_| ())
-            .map_err(|e| crate::runners::returned::Unrecorded::Failed(e.to_string()))
+            let branch = laekr::streams::sessions::repo_branch(b, at, "main");
+            svc.record_returned(b, &branch, at, w, Some("s1"), "desk")
+                .map(|_| ())
+                .map_err(|e| crate::runners::returned::Unrecorded::Failed(e.to_string()))
         };
         let lines = take_back(b, &job, &back(&tree), false, &record);
         assert_eq!(lines, vec!["runner desk's changes were applied to 2 files"]);

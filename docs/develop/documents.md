@@ -224,7 +224,8 @@ the file has (`OnDisk`) and what git had at that moment (`skjal::head`; it reads
 - **The two texts cannot be joined** when nobody knows the base, when it was empty, or when the comparison came to its bound (`hlidskjalf::Merge3::coarse`)
   with a conflict (`Document::keeps_whole`). Then, and for a branch, a file that is gone and one that cannot be read,
   `keep_mine_in` keeps the whole text and makes the other text the one that the next save may replace, and no other one.
-- **The file's text**: `DocStore::take_file` puts the user's text in a file of its own first (`skra::KeptText`), then takes the
+- **The file's text**: `DocStore::take_file` puts the user's text in a file of its own first (`skra::KeptText`; not for a
+  private file, [text pane](text-pane.md), "The strip"), then takes the
   file's. A text that was kept because of a branch comes back with that branch (`DocStore::give_back`) when the file is open
   and has nothing unsaved.
 
@@ -242,6 +243,7 @@ is worked out from the steps in the journal alone, live and at a restart by the 
 - Each step has the cursors before and after it, so an undo puts the cursor back.
 - The undo steps of a writer take at most 64 MiB of memory in a document, and the redo steps too (`UNDO_BYTES`). Above that
   the oldest steps go first. The newest step always stays. The text and the journal are not touched by this.
+- The steps of saved text that the journal dropped come back from the history ([history.md](history.md)).
 - `Document::deletions` reads the texts that the user deleted out of these steps, for a list of deleted texts. No copy is
   kept. A step that was taken back is not in it, and a restart gives the same list. Deletes that touch each other are one
   text, also when an undo takes them back word by word. A text is in the list when it was selected, when a paste took its

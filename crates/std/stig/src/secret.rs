@@ -1,8 +1,9 @@
-//! The one list of the names of secret files (docs/develop/hub.md, "Private files"). A file with such a name is a
-//! secret by what it is, whatever it holds: the search does not index it, a step snapshot does not take it, the hub
-//! keeps no text of it. It is not the user's deny list, which has its own owner (`norn`), and it looks at no content.
+//! The one list of the names of secret files (docs/develop/hub.md, "Private files"), and the one rule on what a secret
+//! looks like inside a text ([`content`]). A file with such a name is a secret by what it is, whatever it holds: the
+//! search does not index it, a step snapshot does not take it, the hub keeps no text of it. It is not the user's deny
+//! list, which has its own owner (`norn`).
 //!
-//! Only names, no disk and no store: the hub, the editor and the sandbox ask the same question.
+//! No disk and no store: the hub, the editor and the sandbox ask the same question.
 
 /// File names that hold a secret, in any folder. The sandbox also looks for each of them at a fixed place of a tool's
 /// folder, and for those that begin with a dot at any depth.
@@ -114,6 +115,23 @@ pub fn pattern(path: &str) -> Option<String> {
         })
 }
 
+/// What a secret looks like inside a text: a private key block with the start of its body (a header alone, in prose, is
+/// none), a cloud key id, a GitHub token, a Slack token.
+static CONTENT: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
+    regex::RegexSet::new([
+        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\r?\n[A-Za-z0-9+/=]{16,}",
+        r"\bAKIA[0-9A-Z]{16}\b",
+        r"\bgh[pousr]_[A-Za-z0-9]{36,}",
+        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
+    ])
+    .expect("fixed patterns")
+});
+
+/// Whether BYTES hold a secret, whatever the name of their file: such a file is not listed, and its text is given to no
+/// agent and copied nowhere.
+pub fn content(bytes: &[u8]) -> bool {
+    CONTENT.is_match(&String::from_utf8_lossy(bytes))
+}
 /// The list as one text: it changes when the list does. Who keeps something that depends on the list looks at it again
 /// when this differs from what it last saw.
 pub fn version() -> String {

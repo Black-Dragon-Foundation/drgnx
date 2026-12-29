@@ -33,7 +33,9 @@ fn current(b2: &saman::Blocking, abs: &Path) -> villa::Result<Option<Vec<u8>>> {
 /// Writes the files of stream `s` under `root`: only those whose bytes differ, each through a temporary file and a
 /// rename. The files of documents that the stream removed or renamed go. Run again, it writes nothing.
 ///
-/// No product code may call this yet: a private file that was renamed or removed is not handled in all cases.
+/// Only tests can call it (feature `test-hooks`): a private file that was renamed or removed is not handled in all
+/// cases.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn materialise(
     b: &saman::Blocking,
     st: &mut Store,

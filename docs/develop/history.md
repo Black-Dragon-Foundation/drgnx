@@ -1,0 +1,66 @@
+# The history of files
+
+The undo of a file goes on after a save, a close and a restart. This page says what is kept, where, and who writes it.
+
+## Where the changes are
+
+- A change that no save wrote is in the journal of the document ([streams.md](streams.md)).
+- A saved change stays in the journal until the hub has it. Then the journal drops the segment. Before it does, the
+  history owner (`skra::history::History`) puts the changes of the segment into a pack in
+  `<state>/text-history/files/<doc>/`.
+- A segment goes only after the pack is on the disk. A crash between the two gives each change one time: a reader joins
+  the packs and the journal and takes each change once.
+
+## The owner
+
+One thread of one process writes the folder. It takes a lock (`text-history/lock`). A second program keeps nothing, and
+it removes no segment. The folder has mode 0700 and the files have mode 0600.
+
+`app.history()` is the handle. It can:
+
+- `forget_file`, `forget_project`: remove the history of a file or of a folder;
+- `forget_text`: mask a text in each pack;
+- `renamed`: the history goes with a file that has a new name;
+- `pause`: keep nothing for a time, and leave a gap;
+- `files`, `read`: the files that have a history, and the changes of one.
+
+`skjal::history::Timeline` gives the saved changes of a file as a list, the text before each change, and the edit that
+goes back to it.
+
+## Agents, commits and tests
+
+The editor does not know who wrote through the hub, which commit has a change, or when tests passed. `history/marks`
+(the user only; no agent gets it) answers for one file of a worktree:
+
+- the writes of agents, with the session, the step and the first event. The editor's change with the same event is the
+  same change, so a view shows one row;
+- the commits of `HEAD` that changed the file;
+- the test reports from that worktree (the report keeps the folder), with a mark when no run of the hub is behind one.
+
+## What is not kept
+
+- A private, denied or ignored file has no history. The history of a file that becomes private goes.
+- A secret inside a text (`stig::secret::content`) is masked, also when you typed it key by key. An undo stops there.
+- A change above 1 MiB is named and not kept.
+
+A part that is not kept is a gap. An undo stops at a gap and says why. The older texts are not made from a chain that
+has a hole.
+
+## Undo
+
+`Document::restore_text` reads the history of the file and puts the older steps below the steps of the journal
+(`History::older`). They are read in one pass from the oldest. The pass stops the undo at:
+
+- a gap (a pause, a secret, a change that was too large, a text that another program wrote while the file was closed);
+- a change of the branch of git: the older steps are kept aside, and a checkout of that branch brings them back;
+- the limit of the history.
+
+## Limits
+
+| Setting | Start | What goes first |
+|---|---|---|
+| `history.days` | 90 | changes older than this |
+| `history.limit-mib` | 256 | the oldest packs; one file takes a quarter at most |
+| `history.keep` | on | off: nothing new is kept |
+
+The packs are not compressed.

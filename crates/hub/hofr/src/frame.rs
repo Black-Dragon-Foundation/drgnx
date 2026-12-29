@@ -157,9 +157,6 @@ pub struct FrozenInfo {
     /// Seconds of its time box left, as at the report.
     #[serde(default)]
     pub box_left_s: u64,
-    /// A priority freeze: for a waiting head of this priority (the priority-room design, 4).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub for_prio: Option<forseti::Priority>,
     /// A freeze for the disk: the disk work of the attempt then, MB/s; none: another freeze, or it was not measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_mbs: Option<u64>,
@@ -500,7 +497,7 @@ pub enum Frame {
         free_for_jobs_mib: i64,
     },
     /// hub → runner: the job that answers a pull: its spec, its frozen input key and the estimate. The runner starts it
-    /// (the controller asked for it); HEAD is the queue's head when it waits for this runner.
+    /// (the controller asked for it).
     Job {
         r: JobRef,
         spec: Box<JobSpec>,
@@ -512,23 +509,12 @@ pub enum Frame {
         /// The estimate of the job's key in the run mode the hub predicts (`forseti::estimate`): an input of the
         /// runner's controller, never a grant.
         est: forseti::estimate::KeyEstimate,
-        #[serde(default)]
-        head: Option<Box<forseti::control::Head>>,
     },
-    /// hub → runner: the queue's head, for the controller's drain rule (`drain_here` on the one runner that drains for
-    /// it; none: no head waits here). Sent when it changes.
-    NoJob {
-        #[serde(default)]
-        head: Option<forseti::control::Head>,
-    },
-    /// hub → runner, on change and after each `hello-ok`: whether a job waits that this runner could take by placement,
-    /// and the best of them by priority, with its `mem_p95` (the priority-room design, 3): the controller makes room for
-    /// an `urgent` or `gate` head from jobs of a lower priority.
+    /// hub → runner, on change and after each `hello-ok`: whether a job waits that this runner could take by placement.
+    /// While one does, the runner looks at its memory again each window.
     JobWaiting {
         #[serde(default)]
         yes: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        head: Option<forseti::control::RoomHead>,
         /// The free disk, MiB, at which the first of the jobs that the hub holds off this runner for its disk starts
         /// (its need over its floor); none: no job waits for the disk here. The runner has no offer of such a job, so
         /// this is its reason to look at the disk again and to make that room.
@@ -820,10 +806,6 @@ pub enum Frame {
         /// 0): the answer to a `freeze` frame.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
-        /// A priority freeze: for a waiting head of this priority (the priority-room design, 4); none: a freeze for
-        /// pressure, or the user's.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        for_prio: Option<forseti::Priority>,
         /// A freeze for the disk: the disk work of the attempt then, MB/s; none: another freeze, or it was not measured.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         disk_mbs: Option<u64>,

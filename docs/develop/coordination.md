@@ -1111,7 +1111,8 @@ and the UI says "stops after its current step", never "pauses".
    unsaved. A chat gets no `wheel-save`: its worktree is the user's checkout, so the give saves nothing there.
 4. **What the agent is sent:** for each file the editor tracks in the worktree (a registered buffer: its document holds
    the user's unsaved typing), the edit history's diff since the boundary (`history::Hub::changes_since`), so an agent
-   change made before it is never in it; for every other file, the worktree's diff against the snapshot at held. As
+   change made before it is never in it; a file whose text has a secret inside (`stig::secret::content`, over the whole
+   text before and after) is only named, `# not shown: P: it has a secret inside (a key or a token)`; for every other file, the worktree's diff against the snapshot at held. As
    the first prompt, a user message keyed `wheel:edits` and headed "Edits by you
    while you held the wheel": the unified diff up to 200 lines, else only its `diff --git` and `@@` lines with "Read
    these files again before you change them". Nothing changed (a chat's give reads only the edit history: its

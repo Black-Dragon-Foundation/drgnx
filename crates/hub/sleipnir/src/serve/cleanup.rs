@@ -574,6 +574,31 @@ mod tests {
         );
     }
 
+    /// [D] job-exec was killed and its unit is gone, while the job's container still runs in the attempt's slice. No time
+    /// limit of systemd ends that container: the attempt's end does. `serve` wrote its record, and the cleanup of that end
+    /// takes the container, its sidecar and the slice with all that is in it.
+    #[test]
+    fn the_container_of_a_job_exec_that_was_killed_goes_with_the_attempts_end() {
+        let seen = |state| Seen {
+            containers: serde_json::json!([
+                ctr("run-k1_1", Some("hubA")),
+                ctr("run-px-k1_1", Some("hubA")),
+            ]),
+            folders: vec![folder("hubA", "k1", state, false, 10)],
+            slices: Some(HashSet::from(["k1_1".into()])),
+            ..Seen::default()
+        };
+        assert_eq!(
+            plan(&A, &seen(AttemptState::Finished)),
+            vec![
+                Remove::Container("run-k1_1".into()),
+                Remove::Container("run-px-k1_1".into()),
+                Remove::Slice("drgnx-runner-work-k1_1.slice".into()),
+            ]
+        );
+        assert_eq!(plan(&A, &seen(AttemptState::Running)), vec![], "it runs");
+    }
+
     fn bundle(name: &str, in_use: bool, at_s: u64) -> Bundle {
         Bundle {
             name: name.into(),

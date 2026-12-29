@@ -16,6 +16,7 @@ pub mod folds;
 pub mod fonts;
 pub mod frame;
 pub(crate) mod held;
+pub(crate) mod history;
 pub mod inbox;
 pub mod index;
 pub mod install;

@@ -10,12 +10,14 @@ mod deleted;
 
 use std::collections::BTreeMap;
 
+use skra::history::{Entry, MASK, Why};
 use skra::{Caret, EventId, Step, StepEdit, StepKind, WriterId};
 use vefr::Buffer;
 
 pub use self::deleted::Deletion;
 use self::deleted::Took;
 use crate::delta::Delta;
+pub use crate::timeline::{Change, Stop, Timeline};
 
 /// Whose undo steps: those of the person at this editor (over restarts, where the person has another writer id), or those
 /// of another writer.
@@ -74,6 +76,8 @@ pub(crate) enum Way {
     Nothing,
     /// The step did something that others have taken away since: the text stays.
     Gone,
+    /// The undo steps end here, and this is why.
+    End(End),
     Do {
         of: EventId,
         change: Delta,
@@ -100,6 +104,11 @@ struct Group {
     secret: (bool, bool),
     /// What it took away as a deletion of the user; none when it is no deletion.
     took: Option<Took>,
+    /// Taking it back needs a secret text that was not kept.
+    masked: bool,
+    /// When it was made, and whether that was before this start.
+    time_ms: u64,
+    old: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +139,11 @@ struct Side {
 }
 
 impl Side {
+    fn of(items: Vec<Item>) -> Side {
+        let bytes = items.iter().map(Item::bytes).sum();
+        Side { items, bytes }
+    }
+
     fn push(&mut self, item: Item) {
         self.bytes += item.bytes();
         self.items.push(item);
@@ -142,10 +156,10 @@ impl Side {
     }
 
     /// The oldest steps go when the side takes more than MOST bytes, down to a little less, so that not each new step
-    /// moves them all. The newest step stays, however large it is.
-    fn trim(&mut self, most: usize) {
+    /// moves them all. The newest step stays, however large it is. The answer is how many items went.
+    fn trim(&mut self, most: usize) -> usize {
         if self.bytes <= most {
-            return;
+            return 0;
         }
         let own = |i: &Item| matches!(i, Item::Own(_));
         let newest = self.items.iter().rposition(own).unwrap_or(0);
@@ -156,6 +170,7 @@ impl Side {
             n += 1;
         }
         self.items.drain(..n);
+        n
     }
 
     /// The newest step, and what others did after it.
@@ -239,6 +254,32 @@ impl Stack {
 /// How much memory the undo steps of one writer in one text may take, and the steps that were taken back as much again.
 const UNDO_BYTES: usize = 64 << 20;
 
+/// Why an undo cannot go further back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The older changes are of the text of this branch.
+    Branch(String),
+    /// Nothing was kept between these times (milliseconds).
+    Gap { from: u64, to: u64 },
+    /// The change has a secret text that is not kept.
+    Secret,
+    /// The change was too large to keep.
+    TooLarge,
+    /// Changes older than this many days are removed.
+    Aged(u64),
+    /// They are on the disk, and not in memory.
+    MoreOnDisk,
+}
+
+/// The undo steps of a branch that is not checked out.
+#[derive(Clone, Debug)]
+struct Parked {
+    side: Side,
+    /// The hash of the text that the file had on it.
+    hash: [u8; 32],
+    end: Option<End>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct History {
     stacks: BTreeMap<Whose, Stack>,
@@ -247,6 +288,14 @@ pub(crate) struct History {
     last: u64,
     /// [`UNDO_BYTES`].
     most: usize,
+    /// What is below the oldest step of the user; none when nothing ever was.
+    end: Option<End>,
+    /// How many items of the user's undo side are of saved text, and the hash of that text.
+    saved_len: usize,
+    saved_hash: Option<[u8; 32]>,
+    parked: BTreeMap<String, Parked>,
+    /// The branch and the text that [`History::moved`] goes to.
+    arriving: Option<(String, [u8; 32])>,
 }
 
 impl Default for History {
@@ -256,10 +305,14 @@ impl Default for History {
             node: 0,
             last: 0,
             most: UNDO_BYTES,
+            end: None,
+            saved_len: 0,
+            saved_hash: None,
+            parked: BTreeMap::new(),
+            arriving: None,
         }
     }
 }
-
 impl History {
     /// Whether a step of `whose` that does `edits` and grows by `grow` goes on with the step before it: the same kind of
     /// change, with the cursors where that one left them, and no new word after a blank.
@@ -308,7 +361,12 @@ impl History {
             step.edits.iter().any(|e| e.secret.0),
             step.edits.iter().any(|e| e.secret.1),
         );
-        let took = Took::of(step, text);
+        // a secret that the history on the disk has not: what would put it back cannot
+        let masked = step
+            .edits
+            .iter()
+            .any(|e| e.secret.0 && e.del.contains(MASK));
+        let took = if masked { None } else { Took::of(step, text) };
         let was = self.node;
         let mut stack = self.stacks.remove(&whose).unwrap_or_default();
         match step.kind {
@@ -322,6 +380,8 @@ impl History {
                         g.to = to;
                         g.secret = (g.secret.0 | secret.0, g.secret.1 | secret.1);
                         g.took = g.took.zip(took).map(|(run, last)| run.grown(last));
+                        g.masked |= masked;
+                        g.time_ms = step.time_ms;
                         stack.undo.push(Item::Own(g));
                     }
                     top => {
@@ -337,6 +397,9 @@ impl History {
                             to,
                             secret,
                             took,
+                            masked,
+                            time_ms: step.time_ms,
+                            old: false,
                         }));
                     }
                 }
@@ -378,12 +441,19 @@ impl History {
                     to,
                     secret,
                     took,
+                    masked,
+                    time_ms: step.time_ms,
+                    old: false,
                 }));
                 stack.open = None;
             }
         }
         for side in [&mut stack.undo, &mut stack.redo] {
-            side.trim(self.most);
+            let gone = side.trim(self.most);
+            if gone > 0 && whose == Whose::User {
+                self.saved_len = self.saved_len.saturating_sub(gone);
+                self.end = Some(End::MoreOnDisk);
+            }
         }
         self.stacks.insert(whose, stack);
     }
@@ -411,8 +481,14 @@ impl History {
     pub(crate) fn way(&self, whose: Whose, redo: bool) -> Way {
         let top = self.stacks.get(&whose).and_then(|s| s.side(redo).top());
         let Some((g, r)) = top else {
-            return Way::Nothing;
+            return match &self.end {
+                Some(end) if whose == Whose::User && !redo => Way::End(end.clone()),
+                _ => Way::Nothing,
+            };
         };
+        if g.masked {
+            return Way::End(End::Secret);
+        }
         let mut carets = g.before.clone();
         let change = match r {
             None => g.back.clone(),
@@ -448,6 +524,185 @@ impl History {
     /// The number of the text now: the same number is the same text, back by undo and redo.
     pub(crate) fn node(&self) -> u64 {
         self.node
+    }
+
+    /// When the step that the next undo takes back was made, when it is one of before this start.
+    pub(crate) fn old_time(&self, whose: Whose, redo: bool) -> Option<u64> {
+        let (g, _) = self.stacks.get(&whose)?.side(redo).top()?;
+        g.old.then_some(g.time_ms)
+    }
+
+    /// The file has the text with `hash`: what is below is of saved text.
+    pub(crate) fn saved(&mut self, hash: [u8; 32]) {
+        self.saved_len = self
+            .stacks
+            .get(&Whose::User)
+            .map_or(0, |s| s.undo.items.len());
+        self.saved_hash = Some(hash);
+    }
+
+    /// The file got the text with `hash` from the disk, on the branch `to`; `from` had the saved text. The changes of
+    /// that text stay with its branch, and those that no save wrote come along. The step that takes the new text in is
+    /// recorded next, and [`History::arrived`] follows it.
+    pub(crate) fn moved(&mut self, from: Option<&str>, to: Option<&str>, hash: [u8; 32]) {
+        let (Some(from), Some(to)) = (from, to) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let Some(stack) = self.stacks.get_mut(&Whose::User) else {
+            self.arriving = Some((to.to_owned(), hash));
+            return;
+        };
+        let at = self.saved_len.min(stack.undo.items.len());
+        let above = stack.undo.items.split_off(at);
+        let below = std::mem::replace(&mut stack.undo, Side::of(above));
+        stack.redo = Side::default();
+        stack.open = None;
+        if let Some(left) = self.saved_hash {
+            let parked = Parked {
+                side: below,
+                hash: left,
+                end: self.end.take(),
+            };
+            self.parked.insert(from.to_owned(), parked);
+        }
+        self.end = Some(End::Branch(from.to_owned()));
+        self.saved_len = 0;
+        self.arriving = Some((to.to_owned(), hash));
+    }
+
+    /// The step of [`History::moved`] is in: a branch that was left with the same text takes its changes back.
+    pub(crate) fn arrived(&mut self) {
+        let Some((branch, hash)) = self.arriving.take() else {
+            return;
+        };
+        self.saved_hash = Some(hash);
+        if self.parked.get(&branch).is_none_or(|p| p.hash != hash) {
+            return;
+        }
+        let Some(parked) = self.parked.remove(&branch) else {
+            return;
+        };
+        let stack = self.stacks.entry(Whose::User).or_default();
+        let above = std::mem::take(&mut stack.undo);
+        stack.undo = parked.side;
+        self.saved_len = stack.undo.items.len();
+        for item in above.items {
+            match item {
+                // the step that took the branch's text in changed nothing of what stands below
+                Item::Others(_) => {}
+                own => stack.undo.push(own),
+            }
+        }
+        self.end = parked.end;
+    }
+
+    /// Nothing below is known: all of it goes, and `end` says why.
+    fn break_off(&mut self, end: End) {
+        self.stacks.clear();
+        self.parked.clear();
+        self.saved_len = 0;
+        self.end = Some(end);
+    }
+
+    /// The undo steps of the saved text of a file, from its history: `entries` with the oldest first, `gone` as
+    /// [`skra::history::read`] gives it, and `now`: the hash of the text that they must end at.
+    /// `head`: the branch that is checked out now.
+    pub(crate) fn older(
+        entries: &[Entry],
+        gone: Option<u64>,
+        now: [u8; 32],
+        head: Option<&str>,
+    ) -> History {
+        let mut h = History {
+            end: gone.map(End::Aged),
+            ..History::default()
+        };
+        // the hash of the text after what was read, when a record says it
+        let mut known: Option<[u8; 32]> = None;
+        let mut branch: Option<String> = None;
+        let mut at = 0;
+        for entry in entries {
+            let before = std::mem::replace(&mut at, entry.time_ms());
+            match entry {
+                Entry::Step(step) => {
+                    if step.made == skra::Made::Disk {
+                        h.others(&Delta::of_step(&step.edits));
+                    } else {
+                        h.record(step, None, None);
+                    }
+                    h.arrived();
+                    known = None;
+                }
+                Entry::Other(ev) => {
+                    h.others(&Delta::of_op(&ev.op));
+                    known = None;
+                }
+                Entry::Saved {
+                    hash, branch: on, ..
+                } => {
+                    h.arrived();
+                    h.saved(*hash);
+                    known = Some(*hash);
+                    branch.clone_from(on);
+                }
+                Entry::Moved {
+                    hash, branch: on, ..
+                } => {
+                    h.moved(branch.as_deref(), on.as_deref(), *hash);
+                    branch.clone_from(on);
+                }
+                Entry::Base {
+                    hash,
+                    branch: on,
+                    time_ms,
+                } => {
+                    if known.is_some_and(|k| k != *hash) {
+                        h.break_off(End::Gap {
+                            from: before,
+                            to: *time_ms,
+                        });
+                    }
+                    h.saved(*hash);
+                    known = Some(*hash);
+                    branch.clone_from(on);
+                }
+                Entry::Gap { time_ms, why } => {
+                    h.break_off(match why {
+                        Why::TooLarge => End::TooLarge,
+                        Why::Secret => End::Secret,
+                        Why::Paused | Why::Off => End::Gap {
+                            from: before,
+                            to: *time_ms,
+                        },
+                    });
+                    known = None;
+                }
+            }
+        }
+        h.arrived();
+        if known.is_some_and(|k| k != now) {
+            if branch.is_some() && head.is_some() && branch.as_deref() != head {
+                // another branch was checked out while the file was closed
+                h.moved(branch.as_deref(), head, now);
+                h.arrived();
+            } else {
+                h.break_off(End::Gap { from: at, to: at });
+            }
+        }
+        for stack in h.stacks.values_mut() {
+            stack.open = None;
+            for side in [&mut stack.undo, &mut stack.redo] {
+                for item in &mut side.items {
+                    if let Item::Own(g) = item {
+                        g.old = true;
+                    }
+                }
+            }
+        }
+        h
     }
 }
 
@@ -529,5 +784,53 @@ mod tests {
         h.record(&typed(1, 1, 0, "b".repeat(5_000)), None, None);
         assert!(matches!(h.way(Whose::User, false), Way::Do { of, .. } if of.seq == 1));
         assert_eq!(h.stacks[&Whose::User].undo.items.len(), 1);
+    }
+
+    /// A save on the branch `on` of the text whose hash is `n` times 32.
+    fn saved(n: u8, on: &str) -> Entry {
+        Entry::Saved {
+            time_ms: 0,
+            hash: [n; 32],
+            branch: Some(on.to_owned()),
+        }
+    }
+
+    /// A checkout of `on` brings the text `n` in.
+    fn checkout(n: u8, on: &str, seq: u64, text: &str) -> [Entry; 2] {
+        let moved = Entry::Moved {
+            time_ms: 0,
+            hash: [n; 32],
+            branch: Some(on.to_owned()),
+        };
+        let mut step = typed(2, seq, 0, text.to_owned());
+        step.made = Made::Disk;
+        [moved, Entry::Step(step)]
+    }
+
+    #[test]
+    fn an_undo_stops_at_a_branch_change_and_on_the_first_branch_it_goes_on() {
+        let mut entries = vec![
+            Entry::Step(typed(1, 0, 0, "a".to_owned())),
+            saved(1, "main"),
+        ];
+        entries.extend(checkout(2, "side", 0, "s"));
+        entries.push(saved(2, "side"));
+        let h = History::older(&entries, None, [2; 32], Some("side"));
+        assert!(matches!(h.way(Whose::User, false), Way::End(End::Branch(b)) if b == "main"));
+
+        entries.extend(checkout(1, "main", 1, "m"));
+        entries.push(saved(1, "main"));
+        let h = History::older(&entries, None, [1; 32], Some("main"));
+        assert!(matches!(h.way(Whose::User, false), Way::Do { of, .. } if of.seq == 0));
+    }
+
+    #[test]
+    fn another_branch_checked_out_while_the_file_was_closed_is_said_at_the_undo() {
+        let entries = [
+            Entry::Step(typed(1, 0, 0, "a".to_owned())),
+            saved(1, "main"),
+        ];
+        let h = History::older(&entries, None, [2; 32], Some("side"));
+        assert!(matches!(h.way(Whose::User, false), Way::End(End::Branch(b)) if b == "main"));
     }
 }

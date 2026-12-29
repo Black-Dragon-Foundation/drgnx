@@ -96,7 +96,6 @@ fn a_job_refused_for_pressure_makes_the_runner_read_until_the_figure_is_under_it
             b,
             Frame::JobWaiting {
                 yes: true,
-                head: None,
                 disk_mib: None,
             },
         );
@@ -115,6 +114,16 @@ fn a_job_refused_for_pressure_makes_the_runner_read_until_the_figure_is_under_it
             told.last().is_some_and(|(_, _, holds)| !holds),
             "the look after the fall reached the hub: {told:?}"
         );
+        // the hub gave the job elsewhere: no job waits, so no read is owed
+        s.handle(
+            b,
+            Frame::JobWaiting {
+                yes: false,
+                disk_mib: None,
+            },
+        );
+        s.ready(b);
+        out.take();
         assert!(
             s.next_wait() > super::super::READY_EVERY,
             "an idle runner again: {:?}",

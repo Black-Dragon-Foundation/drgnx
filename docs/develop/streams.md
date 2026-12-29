@@ -121,7 +121,7 @@ the store drops the events it has by id. A job that panics on the store's thread
   after it; of those rows it keeps the newest one only, so typing does not make them grow.
   After a change of `.gitignore` or of the deny list the stream's text does not come back by itself: open the file,
   save it, or let an agent's take of the disk bring it. Until then it is "not known", and a new branch from the history
-  does not get the file.
+  does not get the file: its stream gets a notice that names the file.
   While the disk has the full truth, a read of the stream's history says that drgnx keeps no history of the file, and
   `streams/text` of a trunk answers from the file on the disk, unless the file, or the file that its links lead to, is
   denied or secret. It keeps no copy.
@@ -200,6 +200,9 @@ journals (`skra::KeptText`): the file's path, the git head, why and when, how ma
 made on, and the text. It is on the disk before its document lets go of it. A list reads only the first frame of each file. A
 text that is back in its document gets the ending `.back` and is in no list. Nothing deletes a kept text.
 
+A private file has no kept text: the editor asks `files/private` before it keeps one, and keeps one only for a `normal`
+file ([text pane](text-pane.md), "The strip"). So the text that it was made on is that of a normal file. A text with a
+secret inside (`stig::secret::content`, its own or the file's) is kept of no file.
 ## Checkpoints and the open path
 
 Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,
@@ -371,6 +374,10 @@ A stream holds the text of files, so the stream methods that an agent may call a
 - `streams/text` and `streams/edit` refuse a document or a path that is kept out (`not-allowed`). `streams/events` and
   `streams/status` leave it out and count what is missing in `kept_out`, without a name. `streams/list`, `streams/fork` and
   the settings give no text and no path.
+- A document whose text holds a secret (`stig::secret::content`: now, or in an event of it) is kept out in the same way,
+  whatever its name. So is such a text that `streams/text` reads from the disk. `streams/text` and `streams/edit` ask
+  the content rule only of the document that the call names; `streams/events` and `streams/status` ask it of each
+  document, and keep what was said for that version of the document (its count of text events and the last one).
 - While nobody knows what the list says, all four are an error.
 - A stream has paths below a project and the name of a branch, no folder, and two projects on one branch name share a
   trunk. So each writer of a document's text must prove its folder, and the document is judged in each of these folders:
@@ -446,7 +453,9 @@ take is named by the list index of its first event.
   version (the length of the event list) and the lines each author wrote. `history/register`, `history/batch`,
   `history/resync` and `history/unregister` are gone.
 - **A runner's returned patch** is one take of the stream by `outside:disk` (`streams::returned`); a git merge is one take
-  by `outside:git` (`streams::merged`).
+  by `outside:git` (`streams::merged`). A patch's secret or ignored file, and one that nobody can say of, is not read
+  and not taken: the stream gets one `no-copy` notice for it (`Service::record_returned` asks `Hooks::private` first).
+- **The overlay asks the same question** before it reads a file or keeps a text of it, and refuses the whole call.
 - **Conflict prediction** and the revert's three-way merge use `spor::coarse` (`line_conflicts`, `merge_clean`).
 - **Backups:** the graph's backup copies `work.db` only; the streams' log is its own store.
 

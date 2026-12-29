@@ -448,9 +448,18 @@ mod tests {
     use super::*;
     use laekr::snapshot::{take, take_base};
 
-    fn dirs(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    fn dirs(
+        b: &saman::Blocking,
+    ) -> (
+        tempfile::TempDir,
+        laekr::snapshot::Checkpoints,
+        std::path::PathBuf,
+    ) {
         let d = tempfile::tempdir().unwrap();
-        let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+        let (root, wt) = (
+            laekr::snapshot::Checkpoints::unguarded(d.path().join("cp")),
+            d.path().join("wt"),
+        );
         eitri::fs::create_dir_all(b, &wt).unwrap();
         (d, root, wt)
     }

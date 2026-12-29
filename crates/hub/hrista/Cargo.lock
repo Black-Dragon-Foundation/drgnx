@@ -3372,6 +3372,7 @@ dependencies = [
  "straumr",
  "stund",
  "styri",
+ "syn 2.0.119",
  "tokio",
  "toml_edit",
  "tracing",
@@ -6272,6 +6273,7 @@ dependencies = [
  "eitri",
  "saman",
  "sha2 0.11.1",
+ "stig",
  "stund",
  "vefr",
  "villa",
@@ -6552,6 +6554,7 @@ name = "stig"
 version = "0.1.0"
 dependencies = [
  "eitri",
+ "regex",
  "rustix",
  "saman",
  "villa",

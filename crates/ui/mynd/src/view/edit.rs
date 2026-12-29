@@ -232,6 +232,12 @@ impl Documents {
         Ok(taken)
     }
 
+    /// When the step that the last undo in view V took back was made, when that was before this start.
+    pub fn undone_old(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<u64>> {
+        let n = self.pane(v)?.n;
+        self.text.store.undone_old(n)
+    }
+
     /// Takes back the user's last step in the text of view V, or with REDO brings back the last one that was taken back.
     pub fn undo_text(
         &mut self,

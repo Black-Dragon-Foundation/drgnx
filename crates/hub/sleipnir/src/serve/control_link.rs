@@ -11,8 +11,8 @@ use std::path::Path;
 use forseti::JobId;
 use forseti::attempt::{DiskRoom, Version, epoch};
 use forseti::control::{
-    Action, Ctl, Event, Facts, Next as NextJob, Pressure, RoomHead, Running, Signal, StateFrame,
-    Targets, WINDOW_MS, step,
+    Action, Ctl, Event, Facts, Next as NextJob, Pressure, Running, Signal, StateFrame, Targets,
+    WINDOW_MS, step,
 };
 
 use super::{Live, Next, Serve, now_ms};
@@ -242,13 +242,8 @@ pub(super) struct Link {
     /// The pull that stands at the hub, with the free-for-jobs figure it said: until a `job` answers it, or the state
     /// leaves `fill` (the hub ends it there, from the state frame). None: no pull stands.
     pulled: Option<i64>,
-    /// The hub's head, for the drain rule (`job` and `no-job` carry it).
-    head: Option<forseti::control::Head>,
     /// The hub's word that a job waits which this runner could take.
     waiting: bool,
-    /// The hub's room head (`job-waiting`) heard before the first look, when there is no controller to take it: the
-    /// event owed to the controller, delivered once at its first look and then gone (the head lives in `Ctl`).
-    head_owed: Option<Option<RoomHead>>,
     /// How far the reclaims of the frozen jobs are.
     pub(super) pushes: super::push::Pushes,
     /// The attempts (by run id) whose freeze or thaw by the controller runs now. Until it ends their record does not say
@@ -307,9 +302,7 @@ impl Link {
             defer: false,
             owed: None,
             pulled: None,
-            head: None,
             waiting: false,
-            head_owed: None,
             pushes: super::push::Pushes::default(),
             turning: BTreeSet::new(),
             disk_minutes: Default::default(),
@@ -378,15 +371,14 @@ impl Link {
         }
     }
 
-    /// A hello of the hub: what it wanted for an earlier link it gives again; its pull, head and waiting job were the
-    /// old link's, and the new hub hears a pull again at the next state.
+    /// A hello of the hub: what it wanted for an earlier link it gives again; its pull and waiting job were the old
+    /// link's, and the new hub hears a pull again at the next state.
     pub(super) fn forget_waits(&mut self) {
         self.waits.clear();
         self.disk_waits.clear();
         self.pressure_waits.clear();
         self.next = None;
         self.pulled = None;
-        self.head = None;
         self.waiting = false;
     }
 
@@ -454,8 +446,6 @@ impl<W: Write + 'static> Serve<W> {
                         .control
                         .frozen_since_ms
                         .map(|s| now.saturating_sub(wall.saturating_sub(s))),
-                    // a priority freeze: the record says for which head (the priority-room design, 6)
-                    frozen_for: l.control.frozen_since_ms.and(l.control.for_prio),
                     tokens: 1,
                     freezes: l.control.freezes,
                     // the record's cooldown is on the wall clock too
@@ -471,6 +461,8 @@ impl<W: Write + 'static> Serve<W> {
                     may_swap: l.meta.spec.keys.is_empty(),
                     test_job: l.meta.test_job,
                     shares_lock: self.shares_lock(l),
+                    // what a look measured for it: 0 before the first one, and on a platform that measures no job
+                    read_mib: read.map_or(0, |j| j.need_mib),
                     held: l.control.by_user.is_some(),
                 }
             })
@@ -488,10 +480,10 @@ impl<W: Write + 'static> Serve<W> {
             pressure: last.pressure.clone(),
             running,
             next,
-            head: self.link.head.clone(),
             // a job waits: the hub says one does (`job-waiting`), or a job this runner refused waits for it; the
             // controller's bounded re-read is the one timer for it (5.3.8)
-            waiting: self.link.waiting || !self.link.waits.is_empty(),
+            waiting: self.link.waiting,
+            refused: !self.link.waits.is_empty(),
             psi: last.psi,
         }
     }
@@ -661,43 +653,14 @@ impl<W: Write + 'static> Serve<W> {
         self.link.pulled = None;
     }
 
-    /// The hub's head, from a `job` frame.
-    pub(super) fn head_told(&mut self, head: Option<forseti::control::Head>) {
-        self.link.head = head;
-    }
-
-    /// The hub's head, from a `no-job` frame: a change of the head runs the controller once (the drain rule reads it).
-    pub(super) fn head_told_step(&mut self, head: Option<forseti::control::Head>) -> Next {
-        if self.link.head == head {
+    /// The hub says whether a job waits that this runner could take: the controller reads it for the bounded re-read.
+    /// Before the first look there is no controller, and that look reads it.
+    pub(super) fn job_waiting(&mut self, yes: bool) -> Next {
+        if self.link.waiting == yes {
             return Next::Go;
-        }
-        self.link.head = head;
-        self.ctl_step(Event::JobWaiting, None)
-            .map_or(Next::Go, |(_, n)| n)
-    }
-
-    /// The hub says whether a job waits that this runner could take (the controller reads it for the bounded re-read),
-    /// and HEAD, the first waiting job of the highest priority with its need: a change of the head is the controller's
-    /// `Event::Head` (the priority-room design, 4), which writes it into the controller's state. Before the first look
-    /// there is no controller: the head is handed to it at that look.
-    pub(super) fn job_waiting(&mut self, yes: bool, head: Option<RoomHead>) -> Next {
-        let was = self.link.ctl.as_ref().map(|c| c.room_head);
-        if was.is_none() {
-            self.link.waiting = yes;
-            self.link.head_owed = Some(head);
-            return Next::Go;
-        }
-        if was == Some(head) {
-            if self.link.waiting == yes {
-                return Next::Go;
-            }
-            self.link.waiting = yes;
-            return self
-                .ctl_step(Event::JobWaiting, None)
-                .map_or(Next::Go, |(_, n)| n);
         }
         self.link.waiting = yes;
-        self.ctl_step(Event::Head(head), None)
+        self.ctl_step(Event::JobWaiting, None)
             .map_or(Next::Go, |(_, n)| n)
     }
 
@@ -711,8 +674,8 @@ impl<W: Write + 'static> Serve<W> {
         let Some(c) = self.link.ctl.as_ref() else {
             return Next::Go;
         };
-        // in `fill`, draining with a backfill window, or holding for the disk's pressure (which holds no light job): the
-        // frame sent says it (`takes_pulls`, the hub's rule too)
+        // in `fill`, or holding for the disk's pressure (which holds no light job): the frame sent says it
+        // (`takes_pulls`, the hub's rule too)
         let fill =
             c.sent.as_ref().is_some_and(StateFrame::takes_pulls) && c.settle_until_ms.is_none();
         let free = match self.free_now() {
@@ -760,9 +723,9 @@ impl<W: Write + 'static> Serve<W> {
             need_mib: 0,
             terms: Default::default(),
             cache_margin_mib: self.sizing.cache_margin_mib,
-            backfill: None,
             above: None,
             pause_swap_mib: 0,
+            when_empty: None,
         };
         self.send_state(&frame, &Last::default())
     }
@@ -921,16 +884,7 @@ impl<W: Write + 'static> Serve<W> {
             // a look inside a window moves no stage; it runs the start rule again on the new memory
             Event::JobWaiting
         };
-        if self.ctl_step(e, None).map_or(Next::Go, |(_, n)| n) == Next::Stop {
-            return Next::Stop;
-        }
-        // the room head the hub told before this first look: its event, now that the controller exists
-        match self.link.head_owed.take() {
-            Some(head) => self
-                .ctl_step(Event::Head(head), None)
-                .map_or(Next::Go, |(_, n)| n),
-            None => Next::Go,
-        }
+        self.ctl_step(e, None).map_or(Next::Go, |(_, n)| n)
     }
 
     /// The hub's live switches, from the next admission on: jobs may start on battery, and on a light runner the

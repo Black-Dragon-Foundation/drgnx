@@ -322,7 +322,10 @@ fn a_debug_run_of_an_open_task_is_kept() {
         let d = tempfile::tempdir().unwrap();
         let runs = d.path().join("runs");
         let now = 2_000_000_000.0;
-        let mut opts = Opts::new(runs.clone(), d.path().join("cp"));
+        let mut opts = Opts::new(
+            runs.clone(),
+            Some(eykt::snapshot::Checkpoints::unguarded(d.path().join("cp"))),
+        );
         opts.task_open = Arc::new(|t| Box::pin(async move { t == "task:open" }));
         let mut pinned = meta("r-pinned", "/p", Some(20.0), now);
         pinned.pinned = true;
@@ -450,7 +453,12 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         let ev = Arc::new(Events::default());
         let dbg = Debug::new(ev.clone(), Arc::new(NoTerms));
         let store = Arc::new(Store::default());
-        let mut opts = Opts::new(d.path().join("runs"), d.path().join("checkpoints"));
+        let mut opts = Opts::new(
+            d.path().join("runs"),
+            Some(eykt::snapshot::Checkpoints::unguarded(
+                d.path().join("checkpoints"),
+            )),
+        );
         opts.store = store.clone();
         let rec = dbg.record_into(opts);
         // "Probe the result" of line 1: the probe sits on line 2
@@ -630,7 +638,10 @@ fn an_unknown_run_is_refused() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let rec = record::Records::new(
-            Opts::new(d.path().join("runs"), d.path().join("cp")),
+            Opts::new(
+                d.path().join("runs"),
+                Some(eykt::snapshot::Checkpoints::unguarded(d.path().join("cp"))),
+            ),
             Arc::new(Events::default()),
         );
         let (get, past, run) = on_rec(&rec, |b, rec| {
@@ -662,7 +673,12 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
         let ev = Arc::new(Events::default());
         let dbg = Debug::new(ev.clone(), Arc::new(NoTerms));
         let runs = d.path().join("runs");
-        let rec = dbg.record_into(Opts::new(runs.clone(), d.path().join("checkpoints")));
+        let rec = dbg.record_into(Opts::new(
+            runs.clone(),
+            Some(eykt::snapshot::Checkpoints::unguarded(
+                d.path().join("checkpoints"),
+            )),
+        ));
         let mut script = vec![
             json!({"expect": "initialize", "ok": {"supportsConfigurationDoneRequest": true}}),
             json!({"expect": "launch", "ok": {}}),

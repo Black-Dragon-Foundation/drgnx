@@ -18,6 +18,8 @@ pub(super) struct Said {
     pub(super) on_battery: bool,
     /// The machine's one ceiling for a job (0: none said).
     pub(super) ceiling_mib: u64,
+    /// What it would have for jobs with none of ours there.
+    pub(super) when_empty: Option<forseti::control::WhenEmpty>,
 }
 
 #[derive(Default)]
@@ -81,9 +83,9 @@ pub(super) fn state_frame_at(
                 ..FreeTerms::default()
             },
             cache_margin_mib: 1024,
-            backfill: None,
             above: None,
             pause_swap_mib: 0,
+            when_empty: said.when_empty,
         },
         running,
         slots: said.slots.clone(),

@@ -411,6 +411,16 @@ impl Keeping {
         })
     }
 
+    /// Whether the text, or the text of the file that it was made on, holds a secret ([`stig::secret::content`]): such a
+    /// text is kept nowhere.
+    pub fn holds_secret(&self) -> villa::Result<bool> {
+        let holds = |rope: &Rope| -> villa::Result<bool> {
+            Ok(stig::secret::content(text_of(rope)?.as_bytes()))
+        };
+        let base = self.base.as_ref().map(|f| holds(&f.text)).transpose()?;
+        Ok(holds(&self.ours)? || base == Some(true))
+    }
+
     /// Puts it on the disk under ROOT: only after that may the document let go of the text.
     pub fn run(&self, b: &saman::Blocking, root: &std::path::Path) -> villa::Result<skra::KeptId> {
         self.text()?.put(b, root)
@@ -907,6 +917,13 @@ impl Document {
     /// state follows.
     pub fn commit_disk(&mut self, s: StagedDisk) -> villa::Result<()> {
         let choice = s.turn == Turn::Mine;
+        let to = s.head().and_then(|h| h.branch.or(h.commit));
+        let from = self
+            .head
+            .as_ref()
+            .and_then(|h| h.branch.clone().or_else(|| h.commit.clone()));
+        self.history
+            .moved(from.as_deref(), to.as_deref(), s.now.hash);
         if let Some(step) = &s.step {
             self.apply_step(step)?;
             if choice {
@@ -914,10 +931,13 @@ impl Document {
             } else {
                 self.history.others(&Delta::of_step(&step.edits));
             }
-            if s.owes {
-                self.version = Version(vec![step.last()]);
-                self.last_journaled = Some(step.last());
-            }
+        }
+        self.history.arrived();
+        if let Some(step) = &s.step
+            && s.owes
+        {
+            self.version = Version(vec![step.last()]);
+            self.last_journaled = Some(step.last());
         }
         self.unkept |= s.owes && !s.kept && self.journal_root.is_some();
         let head = s.head();
@@ -955,6 +975,7 @@ impl Document {
             return Ok(());
         }
         self.came.clear();
+        self.history.saved(s.now.hash);
         self.saved_node = Some(self.history.node());
         if s.owes {
             self.point = self.last_journaled;

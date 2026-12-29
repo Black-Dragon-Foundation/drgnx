@@ -326,7 +326,6 @@ impl Link {
             spec: Box::new(spec.clone()),
             priority: Priority::P3,
             input_key: String::new(),
-            head: None,
             expected: None,
             est: Default::default(),
         });
@@ -541,7 +540,6 @@ mod serve {
             a.send(&machine(1_000_000, true));
             a.send(&Frame::JobWaiting {
                 yes: true,
-                head: None,
                 disk_mib: None,
             });
             let frozen = a.next("the pause", |f| match f {

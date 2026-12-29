@@ -83,38 +83,6 @@ fn a_job_over_its_usual_need_owes_up_to_the_careful_figure() {
     assert_eq!(owed_of(again), 18_000);
 }
 
-/// [D] The room for a head and the backfill beside it count with the same figure.
-#[test]
-fn the_backfill_counts_with_the_usual_need() {
-    let mut f = waits(3000);
-    f.running = vec![Running {
-        est: KeyEstimate {
-            wall_p95_s: Some(100.0),
-            ..est(20_000)
-        },
-        ..job("r", Priority::P3, 20_000, 20_000, 20_000, 40.0)
-    }];
-    let free = 3000;
-    // the head's room is 15,000 + 1,500: 23,000 are free in 60 s, and 6,499 of them are spare
-    let w = backfill_window(&f, &SizingSettings::default(), &build(), free);
-    assert_eq!(
-        w,
-        Some(Backfill {
-            before_s: 60,
-            spare_mib: 6499,
-        })
-    );
-    let mut fr = sent(&run(&ctl_in(&f, State::Fill), &f, Event::Window).1);
-    fr.backfill = w;
-    let long = |usual| KeyEstimate {
-        mem_usual_mib: usual,
-        wall_p95_s: Some(900.0),
-        ..est(9000)
-    };
-    assert!(may_backfill(&long(Some(6000)), &fr));
-    assert!(!may_backfill(&long(None), &fr));
-}
-
 /// [D] (the desktop, 2026-12-28: a build waited for the empty machine while a job of 1 GiB ran) A build whose p95 is the
 /// whole machine starts beside a small job when its usual need fits, and waits there when it has the p95 only.
 #[test]

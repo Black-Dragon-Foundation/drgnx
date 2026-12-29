@@ -16,9 +16,9 @@ stund.workspace = true
 vefr = { path = "../vefr", version = "0.1.0" }
 crc32fast.workspace = true
 sha2.workspace = true
+stig.workspace = true
 
 [dev-dependencies]
-stig.workspace = true
 raun.workspace = true
 annall.workspace = true
 proptest.workspace = true

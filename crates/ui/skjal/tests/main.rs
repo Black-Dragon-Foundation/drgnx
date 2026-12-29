@@ -7,6 +7,7 @@ mod disk;
 mod document;
 mod excerpt;
 mod kept;
+mod older;
 mod restart;
 mod scope;
 mod seqs;

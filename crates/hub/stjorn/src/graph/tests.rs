@@ -1307,6 +1307,9 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
         home: dir.path().join("home"),
         config: dir.path().join("config"),
         hub: dir.path().join("hub"),
+        checkpoints: eykt::snapshot::Checkpoints::unguarded(
+            dir.path().join("hub").join("checkpoints"),
+        ),
     };
     let a = excise_of(&w, Some(&dirs), &user(), serde_json::from_value(p).unwrap())
         .await

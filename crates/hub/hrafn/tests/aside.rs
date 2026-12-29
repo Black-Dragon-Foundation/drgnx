@@ -118,6 +118,28 @@ fn a_text_with_the_bytes_of_the_disk_file_is_no_aside() {
     .unwrap();
 }
 
+/// A file with a secret inside has a normal name: the index leaves it out, and so does the text that is being typed.
+#[test]
+fn an_unsaved_text_with_a_secret_inside_is_in_no_aside() {
+    saman::entry(|b| {
+        let root = disk(b);
+        // made up, and split so that this file has no such key itself
+        let key = concat!("token = AK", "IAZZZZZZZZZZZZZZZZ\nx");
+        for caller in [Caller::Agent, Caller::User] {
+            let a = Asides::of(
+                b,
+                root.path(),
+                caller,
+                Vec::new(),
+                unsaved(&[("a.rs", key), ("b.rs", "typed b")]),
+                &all,
+            );
+            assert_eq!(seen(&a), ["b.rs unsaved typed b"]);
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_denied_path_is_in_no_aside() {
     saman::entry(|b| {

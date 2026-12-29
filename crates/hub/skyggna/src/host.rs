@@ -87,6 +87,8 @@ pub trait Host: hattr::host::Base + 'static {
     fn store_open(&self) -> bool;
     /// The task an agent works on in the folder ROOT.
     fn task_of(&self, root: &str) -> Option<String>;
+    /// The hub's checkpoints, with the rule of what their trees must not hold; none before the store is open.
+    fn checkpoints(&self) -> Option<eykt::snapshot::Checkpoints>;
     /// The hub's terminals, as `runInTerminal` and a task in a tab use them.
     fn terminals(&self) -> Arc<dyn Terminals>;
     /// Start JOB sealed.  An error starts nothing.
@@ -131,6 +133,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn store_open(&self) -> bool {
         (**self).store_open()
+    }
+    fn checkpoints(&self) -> Option<eykt::snapshot::Checkpoints> {
+        (**self).checkpoints()
     }
     fn task_of(&self, root: &str) -> Option<String> {
         (**self).task_of(root)

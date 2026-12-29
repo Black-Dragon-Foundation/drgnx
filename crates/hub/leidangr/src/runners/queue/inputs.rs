@@ -721,7 +721,8 @@ impl Queue {
             Phase::Held(Held::Inputs { machine, waits }) => {
                 inputs_text(machine, &Self::ways_of(st, q, machine, waits))
             }
-            phase => waits(phase),
+            phase @ Phase::Held(_) => waits(phase),
+            phase => Self::room_words(st, q, waits(phase)),
         };
         for m in Self::makers_of(st, q).iter().filter(|m| m.phase.queued()) {
             text.push_str(&format!(

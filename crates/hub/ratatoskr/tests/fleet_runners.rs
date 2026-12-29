@@ -939,7 +939,6 @@ mod link {
                 spec: Box::new(spec(script)),
                 priority: Priority::P3,
                 input_key: String::new(),
-                head: None,
                 expected: None,
                 est: Default::default(),
             });
@@ -1235,7 +1234,6 @@ mod cache_stats {
                 spec: Box::new(s),
                 priority: Priority::P3,
                 input_key: String::new(),
-                head: None,
                 expected: None,
                 est: Default::default(),
             });
@@ -1312,7 +1310,6 @@ mod progress {
                     spec: Box::new(s),
                     priority: Priority::P3,
                     input_key: String::new(),
-                    head: None,
                     expected: None,
                     est: Default::default(),
                 });

@@ -926,7 +926,8 @@ impl World {
 }
 
 /// What the comparison looks at: the writers' `meta` keys only (the schema-6 file, its migration and the bump keep
-/// their own), and the view tables in a fixed order (their rows have no rowid to be in).
+/// their own), the view tables in a fixed order (their rows have no rowid to be in), and no `root` of a test report
+/// (the worktree that `history/marks` finds it by, which the oracle does not record).
 fn tidy(table: &str, mut rows: Value) -> Value {
     let list = rows.as_array_mut().unwrap();
     match table {
@@ -934,6 +935,11 @@ fn tidy(table: &str, mut rows: Value) -> Value {
             !["schema", "compat-read", "instance"].contains(&r["key"].as_str().unwrap_or(""))
         }),
         "jtask" | "jdep" => list.sort_by_key(|r| r.to_string()),
+        "event" => {
+            for data in list.iter_mut().filter_map(|r| r["data"].as_object_mut()) {
+                data.remove("root");
+            }
+        }
         _ => {}
     }
     rows

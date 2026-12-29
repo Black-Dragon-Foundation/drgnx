@@ -8,7 +8,7 @@ use super::calls::AttemptKey;
 use super::platform::Platform;
 use super::results::Starts;
 use super::{BASE, CheckedOut, Config, PATCH_MAX, SyncIn, note, now_s};
-use crate::jobs::result::{ResultJson, StepEnd};
+use crate::jobs::result::{RESULT, ResultJson, StepEnd};
 use crate::linux::jobexec;
 use crate::sync::blobs::Store;
 use crate::sync::mirror::Mirror;
@@ -234,6 +234,25 @@ impl Ctx {
         }
         if let Err(e) = self.platform.kill(b, dir, id, &super::pool::KILL) {
             annall::eline!("sleipnir serve: {e}");
+        }
+    }
+
+    /// Ends the attempt in DIR (META's), whose job-exec still runs long after the job's time box and wrote no result: it
+    /// hangs. The verdict is the one that job-exec owed, written first, so that the end of the unit is not read as a kill
+    /// from outside; then all of the attempt ends, its job-exec too.
+    pub(super) fn end_hung(&self, b: &saman::Blocking, dir: &Path, meta: &Meta) {
+        if eitri::fs::present(b, dir.join(RESULT)) {
+            return;
+        }
+        let line = format!(
+            "sleipnir serve: job-exec did not end the job after its {} s: it is ended here\n",
+            meta.spec.timeout_s
+        );
+        annall::eline!("{}.{}: {}", meta.r.job, meta.r.attempt, line.trim_end());
+        super::launch::append_log(b, dir, line.as_bytes());
+        self.write_result(b, dir, meta, Verdict::Timeout);
+        if let Err(e) = self.platform.end(b, dir, &meta.r.run_id()) {
+            annall::eline!("sleipnir serve: the end of {}: {e}", meta.r.job);
         }
     }
 

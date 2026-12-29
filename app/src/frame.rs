@@ -131,7 +131,7 @@ pub struct App {
     /// The displays and each window's scale: the one writer of the windows' scale cells.
     pub(crate) displays: Displays,
     /// The settings the app reads: `ui.zoom` is the app's zoom. Read only: a change goes to the hub.
-    settings: Settings,
+    pub(crate) settings: Settings,
     /// What changed in the settings since the last [`App::poll_settings`].
     changes: Receiver<skipan::Changed>,
     /// The commands the app runs for a key or the palette.
@@ -242,7 +242,9 @@ pub struct App {
     /// What the user was told of files that changed on disk (`app::strip`).
     pub(crate) changed: crate::strip::Told,
     /// Per window what its last key or command could not do; the next one takes it away ([`App::hush`]).
-    pub(crate) said: BTreeMap<u64, &'static str>,
+    pub(crate) said: BTreeMap<u64, String>,
+    /// The history of files (`app::history`); none in a test with no state folder.
+    pub(crate) history: Option<skra::history::History>,
     /// The texts that the open list of kept texts shows (`app::kept`).
     pub(crate) kept: crate::kept::Kept,
     /// The files whose journals wait for the hub's word what they may keep (`app::private`).
@@ -363,6 +365,10 @@ impl App {
             files.pieces.clone(),
         )?;
         app.keep_texts_in(&files.streams);
+        // the pieces and the history are in one folder of the state
+        if let Some(dir) = files.pieces.as_deref().and_then(std::path::Path::parent) {
+            app.keep_history(b, dir, &files.streams)?;
+        }
         Ok(app)
     }
 
@@ -518,6 +524,7 @@ impl App {
             panes: crate::pane::Panes::new(),
             unsaved: Default::default(),
             said: Default::default(),
+            history: None,
             changed: Default::default(),
             kept: Default::default(),
             private: Default::default(),
@@ -836,6 +843,7 @@ impl App {
                 Msg::Trouble => shown = true,
                 Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
                 Msg::Private(told) => self.private_told(told),
+                Msg::Loses(doc, word) => shown |= self.loses_told(*doc, *word),
                 Msg::Copied(told) => self.copies_told(told),
                 Msg::Offered(number) => self.offer_came(*number),
                 Msg::Closed(path) => self.journals_left([path.clone()]),

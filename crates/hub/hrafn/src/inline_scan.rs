@@ -74,7 +74,7 @@ fn outer_loop<'t>(function: Node<'t>, row: usize, loops: &[String]) -> Option<No
     }
 }
 
-/// The name nodes under NODE on rows FROM to TO: (row, column, name).
+/// The name nodes under NODE on rows FROM to TO: (row, column, name). A loop: a file can nest deeper than a stack holds.
 fn names(
     node: Node,
     text: &str,
@@ -83,19 +83,23 @@ fn names(
     lists: &Lists,
     out: &mut Vec<(usize, usize, String)>,
 ) {
-    if node.end_position().row < from || node.start_position().row > to {
-        return;
-    }
-    if has(&lists.names, node.kind()) && !not_a_value(node, lists) {
-        let p = node.start_position();
-        if let Ok(s) = node.utf8_text(text.as_bytes()) {
-            out.push((p.row, p.column, s.to_owned()));
-        }
-        return;
-    }
     let mut cur = node.walk();
-    for c in node.children(&mut cur) {
-        names(c, text, from, to, lists, out);
+    let mut todo = vec![node];
+    while let Some(node) = todo.pop() {
+        if node.end_position().row < from || node.start_position().row > to {
+            continue;
+        }
+        if has(&lists.names, node.kind()) && !not_a_value(node, lists) {
+            let p = node.start_position();
+            if let Ok(s) = node.utf8_text(text.as_bytes()) {
+                out.push((p.row, p.column, s.to_owned()));
+            }
+            continue;
+        }
+        let first = todo.len();
+        todo.extend(node.children(&mut cur));
+        // the first child comes off first: the names are in the order of the file
+        todo[first..].reverse();
     }
 }
 

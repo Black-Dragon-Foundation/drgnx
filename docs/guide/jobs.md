@@ -270,7 +270,6 @@ comes from these keys:
 | `freeze-max` | `10m` | the longest pause of a job: after it the job goes on (on a machine that you use now, it is stopped) |
 | `near-end` | 0.9 | a job past this share of its usual time is acted on only when no other job runs, until it runs longer than nearly all its earlier runs (their p95); but when the memory is short, a job that uses more than its start was planned with (`need` in `jobs why J`) can be paused, never stopped |
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
-| `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
 | `history` | see below | how many past runs each estimate reads (a project may not change it) |
 | `link` | `{ ping-s = 10, lost-s = 45 }` | the hub's link to a runner: a ping every `ping-s` seconds each way, and a link with no frame for `lost-s` seconds (at least twice `ping-s`) is lost; a change applies at the next link (a machine's own) |

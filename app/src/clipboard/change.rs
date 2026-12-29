@@ -71,13 +71,16 @@ impl App {
         if let Some(id) = self.keep_piece(how, origin, taken, private) {
             return Ok(id);
         }
-        Err(if private == Some(Private::Denied) {
-            "Secret text is not kept."
-        } else if self.pieces.paused() {
-            "Nothing new is kept now."
-        } else {
-            "This text is too large to keep."
-        })
+        let bytes = taken.text.as_bytes();
+        Err(
+            if private == Some(Private::Denied) || stig::secret::content(bytes) {
+                "Secret text is not kept."
+            } else if self.pieces.paused() {
+                "Nothing new is kept now."
+            } else {
+                "This text is too large to keep."
+            },
+        )
     }
 
     /// The selected piece of tab TAB gets a pin, or loses the one that it has.

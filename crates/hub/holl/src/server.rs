@@ -691,6 +691,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             "server",
         );
     }
+    let checkpoints = crate::private::checkpoints(&front, hub_dir.join("checkpoints"));
     // before the schema task's first look, which applies the deny-list: its search reads the hub's older store folders
     front.writer.db.set_hub_folder(hub_dir.clone());
     annall::done(
@@ -698,6 +699,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             home,
             config: paths::config_dir(&env),
             hub: hub_dir.clone(),
+            checkpoints,
         }),
         "server",
     );
@@ -1023,7 +1025,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         // one owner for every base written, so none is queued behind the store's stop
         let shots = crate::clock::Shots::new(&tree, "bases:put");
         git = git.with_bases(
-            dirs.hub.join("checkpoints"),
+            dirs.checkpoints.clone(),
             Arc::new(move |row| {
                 let w = writer.clone();
                 shots.spawn("bases:put", async move {

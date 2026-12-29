@@ -708,6 +708,100 @@ fn a_secret_text_is_in_no_file_of_the_store() {
     .unwrap();
 }
 
+/// A made-up key id: the content rule knows it, the name rule says nothing of its file.
+const KEY: &str = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+
+// Proves: a text that holds a secret is no piece, whatever its file: a copy, a cut and a text of another program, and it
+// is still pasted.
+#[test]
+fn a_copied_token_is_in_no_file_of_the_store() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app) = stored(b, &rt, dir.path(), ("a.txt", KEY));
+        stub.answer(ASKS, says("normal"));
+        keys(&mut app, b, &["shift+end", "ctrl+c"]);
+        assert_eq!(common::clipboard(), Some((KEY.to_owned(), false)));
+        keys(&mut app, b, &["end", "enter", "ctrl+v"]);
+        assert_eq!(app.window_rows(1), [KEY, KEY], "a copy is pasted");
+        keys(&mut app, b, &["shift+home", "ctrl+x", "ctrl+v"]);
+        assert_eq!(app.window_rows(1), [KEY, KEY], "and a cut");
+        let outside = format!("{KEY} from a page");
+        common::set_clipboard(&outside);
+        common::offer(&mut app, b, 1);
+        keys(&mut app, b, &["enter", "ctrl+v", OPEN]);
+        assert_eq!(texts(&app), [""; 0]);
+        shows(&mut app, 1, "Secret text \u{b7} not kept");
+        app.end_pieces(b);
+        assert!(!bytes_have(b, &store(dir.path()), KEY));
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Proves: a deletion that holds a secret is not handed over when its text closes.
+#[test]
+fn a_deleted_token_is_not_handed_over() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("{KEY}\na line of twenty letters and more");
+        let (stub, mut app) = stored(b, &rt, dir.path(), ("a.txt", &text));
+        stub.answer(ASKS, says("normal"));
+        keys(&mut app, b, &["shift+end", "delete", "down", "home"]);
+        keys(&mut app, b, &["shift+end", "delete"]);
+        save(b, &rt, &mut app);
+        let file = eitri::fs::canonicalize(b, dir.path().join("proj/a.txt")).unwrap();
+        app.close_file_tab(1, &file).unwrap();
+        common::turn(&mut app, b, 1);
+        let left = app.pieces().left().iter();
+        let left: Vec<String> = left.map(|r| r.text.to_string()).collect();
+        assert_eq!(left, ["a line of twenty letters and more"]);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Proves: a text of another program that goes into a file is judged as a copy from that file is: it is on the disk only
+// when the hub says that the file is normal.
+#[test]
+fn a_paste_from_another_program_goes_by_the_file_that_got_it() {
+    saman::entry(|b| {
+        // none: the hub does not answer
+        for word in [Some("denied"), Some("ignored"), None, Some("normal")] {
+            let rt = pool();
+            let dir = tempfile::tempdir().unwrap();
+            // a name that says nothing: only the hub knows that the file is on the user's list
+            let (stub, mut app) = stored(b, &rt, dir.path(), ("plan.md", "x"));
+            match word {
+                Some(word) => stub.answer(ASKS, says(word)),
+                None => stub.hold(ASKS),
+            }
+            common::set_clipboard("a-line-of-a-page");
+            common::offer(&mut app, b, 1);
+            keys(&mut app, b, &["ctrl+v"]);
+            rows_are(b, &rt, &mut app, &["a-line-of-a-pagex"]);
+            let judged = |app: &App| {
+                let rows = app.pieces().rows();
+                rows.iter().all(|p| !app.pieces().asked(p.id))
+            };
+            match word {
+                Some("denied") => until_app(b, &rt, &mut app, |app| texts(app).is_empty()),
+                Some(_) => {
+                    until_app(b, &rt, &mut app, |app| judged(app));
+                    assert_eq!(texts(&app), ["a-line-of-a-page"], "{word:?}");
+                }
+                None => assert_eq!(texts(&app), ["a-line-of-a-page"]),
+            }
+            app.end_pieces(b);
+            let disk = bytes_have(b, &store(dir.path()), "a-line-of-a-page");
+            assert_eq!(disk, word == Some("normal"), "{word:?}");
+            drop((stub, app, rt));
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_text_of_a_normal_file_is_on_the_disk_after_the_answer() {
     saman::entry(|b| {
@@ -776,13 +870,13 @@ fn a_kept_text_of_a_private_file_has_the_mark_and_is_no_piece() {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
             let (stub, mut app, file) = in_file(b, &rt, dir.path(), "TOKEN=abc\ntwo");
-            stub.answer(ASKS, says(word));
-            keys(&mut app, b, &["shift+end", "ctrl+c", "home"]);
+            // a private file has no kept text of its own: the text is kept while the file is normal, and the file is
+            // private when the kept text is copied
+            stub.answer(ASKS, says("normal"));
             let known = |app: &App| {
                 let rows = app.pieces().rows();
                 rows.iter().all(|p| !app.pieces().asked(p.id))
             };
-            until_app(b, &rt, &mut app, |app| known(app));
             common::type_keys(&mut app, b, 1, "my ");
             eitri::fs::write(b, &file, "theirs\ntwo").unwrap();
             until_app(b, &rt, &mut app, |app| {
@@ -790,18 +884,21 @@ fn a_kept_text_of_a_private_file_has_the_mark_and_is_no_piece() {
             });
             command(&mut app, b, 1, "file.keep-disk");
             rows_are(b, &rt, &mut app, &["theirs", "two"]);
+            stub.answer(ASKS, says(word));
+            keys(&mut app, b, &["shift+end", "ctrl+c", "home"]);
+            until_app(b, &rt, &mut app, |app| known(app));
             command(&mut app, b, 1, "file.show-kept");
             until_app(b, &rt, &mut app, |app| {
                 app.palette_text(1).contains("you kept the file")
             });
             keys(&mut app, b, &["ctrl+c"]);
-            let copied = Some(("my TOKEN=abc\ntwo".to_owned(), secret));
+            let kept = "my TOKEN=abc\ntwo".to_owned();
+            let copied = Some((kept.clone(), secret));
             until_app(b, &rt, &mut app, |app| {
                 common::turn(app, b, 1);
                 common::clipboard() == copied
             });
-            let newest = texts(&app).first().cloned();
-            assert_eq!(newest, copied.map(|c| c.0).filter(|_| !secret), "{word}");
+            assert_eq!(texts(&app).first() == Some(&kept), !secret, "{word}");
             drop((stub, app, rt));
         }
     })

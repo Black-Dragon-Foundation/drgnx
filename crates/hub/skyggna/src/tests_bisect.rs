@@ -150,8 +150,14 @@ impl Prober for Script {
 
 /// Nine states as trees in a shadow repository: a `state` file naming each, `app.py` changing at every state, a file
 /// that comes at state 4.
-fn history(b: &saman::Blocking, d: &Path) -> (PathBuf, PathBuf, Vec<Candidate>) {
-    let (root, src) = (d.join("cp"), d.join("src"));
+fn history(
+    b: &saman::Blocking,
+    d: &Path,
+) -> (eykt::snapshot::Checkpoints, PathBuf, Vec<Candidate>) {
+    let (root, src) = (
+        eykt::snapshot::Checkpoints::unguarded(d.join("cp")),
+        d.join("src"),
+    );
     eitri::fs::create_dir_all(b, &src).unwrap();
     let mut out = Vec::new();
     for i in 0..9 {
@@ -189,7 +195,7 @@ fn history(b: &saman::Blocking, d: &Path) -> (PathBuf, PathBuf, Vec<Candidate>) 
 }
 
 /// [`history`] under D, made on a blocking thread (the tests run on a runtime).
-async fn made(d: &Path) -> (PathBuf, PathBuf, Vec<Candidate>) {
+async fn made(d: &Path) -> (eykt::snapshot::Checkpoints, PathBuf, Vec<Candidate>) {
     let d = d.to_path_buf();
     crate::clock::blocking(move |b| history(b, &d))
         .await
@@ -342,7 +348,10 @@ fn cancel_stops_the_runs() {
 fn narrowing_a_step_of_several_hunks_on_real_trees() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let (root, src) = (d.path().join("cp"), d.path().join("src"));
+        let (root, src) = (
+            eykt::snapshot::Checkpoints::unguarded(d.path().join("cp")),
+            d.path().join("src"),
+        );
         eitri::fs::create_dir_all_async(&src).await.unwrap();
         eitri::fs::write_async(
             src.join("a.py"),
