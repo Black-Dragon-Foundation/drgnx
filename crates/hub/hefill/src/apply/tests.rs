@@ -62,7 +62,7 @@ fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
     // the handles name the lines as the call leaves them, and what was replaced where the count differs
     assert_eq!(
         out,
-        vec![at(2, 4, (2, 2)), at(6, 7, (5, 5)), at(10, 10, (8, 9))]
+        vec![at(2, 4, (2, 3)), at(6, 7, (5, 5)), at(10, 10, (8, 9))]
     );
 }
 
