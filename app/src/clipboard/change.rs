@@ -11,7 +11,7 @@ use super::act::taken_of;
 use super::owner::{Act, Private};
 use super::page;
 use super::rows::{Row, RowId};
-use super::view::{TEXT_HERE, View, is_small};
+use super::view::{Asks, TEXT_HERE, View, is_small};
 use crate::frame::{App, Changed};
 
 /// The text of a piece that the user edits.
@@ -243,6 +243,48 @@ impl App {
         let piece = self.end_edit(&mut v, keep);
         self.clip.open.insert(tab, v);
         piece
+    }
+
+    /// The user goes out of the edit in tab TAB of window OS. New words go only after a question.
+    pub(super) fn leave_edit(&mut self, os: u64, tab: u64) {
+        let Some(mut v) = self.clip.open.remove(&tab) else {
+            return;
+        };
+        self.read_edit(&mut v);
+        let other = v.edit.as_ref().is_some_and(|e| *e.text != *e.row.text);
+        if other {
+            v.asks = Some(Asks::Edit);
+        }
+        self.clip.open.insert(tab, v);
+        if other {
+            // the answer that changes nothing takes the keyboard
+            self.docs.documents().clear_focus(os);
+        } else {
+            self.drop_edit(os, tab);
+        }
+    }
+
+    /// The edit in tab TAB ends, and its text goes.
+    pub(super) fn drop_edit(&mut self, os: u64, tab: u64) {
+        if let Some(v) = self.clip.open.get_mut(&tab) {
+            v.asks = None;
+        }
+        self.end_edit_of(tab, false);
+        self.docs.documents().want_list(os, &page::tag(tab));
+    }
+
+    /// The question in tab TAB is answered with no: nothing changed, and the keys are where they were.
+    pub(super) fn answer_no(&mut self, os: u64, tab: u64) {
+        let Some(v) = self.clip.open.get_mut(&tab) else {
+            return;
+        };
+        v.asks = None;
+        let docs = self.docs.documents();
+        if v.edit.is_some() {
+            docs.focus_view(os, v.core.text.clone());
+        } else {
+            docs.want_list(os, &page::tag(tab));
+        }
     }
 
     /// The text of EDIT is a new piece, when the user changed it. The error says why it cannot be one.

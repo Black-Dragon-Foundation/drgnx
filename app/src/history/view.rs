@@ -31,10 +31,13 @@ use crate::edit::now_ms;
 use crate::explorer::DEADLINE;
 use crate::frame::App;
 use crate::link::Link;
+use crate::parts::Says;
 use crate::strip::name_of;
 
 /// A list with more rows than this has its notes under it, not under its last row.
 const SHORT: usize = 16;
+/// The hub is asked for the names of so many agents of a project, those of the newest rows.
+const NAMELESS: usize = 32;
 
 const AGAIN: &str = "The text changed here. Look again.";
 
@@ -88,6 +91,8 @@ pub(crate) struct Pasts {
     /// An undo in the selection runs, and so many more keys came for it.
     pub(super) undo: Option<u32>,
     pub(super) pending: Option<(TabId, Pending)>,
+    /// The names of agents that the hub said: a writer has one name in all views.
+    names: BTreeMap<WriterId, String>,
     /// The made-up history of a picture.
     pub(super) held: Option<Arc<Held>>,
 }
@@ -147,6 +152,10 @@ pub(super) struct View {
     hub_no: u64,
     /// The hub was asked for the file with this text on the disk.
     hub_for: Option<Option<[u8; 32]>>,
+    /// The agents in the rows of a project that have no name yet, each one with a file that it wrote; and whether the hub was
+    /// asked for them.
+    nameless: Vec<(WriterId, PathBuf)>,
+    names_asked: bool,
     private: Option<Privacy>,
 }
 
@@ -193,6 +202,8 @@ impl View {
             hub: Arc::default(),
             hub_no: 0,
             hub_for: None,
+            nameless: Vec::new(),
+            names_asked: false,
             private: None,
         }
     }
@@ -310,9 +321,11 @@ fn says(item: &Item, n: usize, all: usize) -> String {
 /// What the hub knows of the file PATH (its name in the project ROOT), and its word on the file.
 async fn ask_hub(link: &Link, root: &Path, path: &Path) -> (Option<HubMarks>, Option<Privacy>) {
     let word = crate::private::word_of(link, path.to_path_buf()).await;
-    let Ok(rel) = path.strip_prefix(root) else {
-        return (None, word);
-    };
+    (marks_of(link, root, path).await, word)
+}
+
+async fn marks_of(link: &Link, root: &Path, path: &Path) -> Option<HubMarks> {
+    let rel = path.strip_prefix(root).ok()?;
     let params = MarksParams {
         worktree: root.to_string_lossy().into_owned(),
         path: rel.to_string_lossy().into_owned(),
@@ -326,7 +339,7 @@ async fn ask_hub(link: &Link, root: &Path, path: &Path) -> (Option<HubMarks>, Op
         Ok(told) => told.marks,
         Err(e) => {
             tracing::debug!("the hub did not say what it knows of a file: {e}");
-            return (None, word);
+            return None;
         }
     };
     let mut out = HubMarks::default();
@@ -369,7 +382,7 @@ async fn ask_hub(link: &Link, root: &Path, path: &Path) -> (Option<HubMarks>, Op
             }
         }
     }
-    (Some(out), word)
+    Some(out)
 }
 
 impl Pasts {
@@ -406,7 +419,7 @@ impl Pasts {
     /// The hub is there again, or not any more: each view asks it.
     pub(crate) fn hub_changed(&mut self) {
         for v in self.open.values_mut() {
-            v.hub_for = None;
+            (v.hub_for, v.names_asked) = (None, false);
         }
     }
 }
@@ -830,6 +843,14 @@ impl App {
         v.running = None;
         match got {
             Ok((done, doc)) => {
+                let mut nameless = match v.span {
+                    Span::Project => done.nameless(),
+                    _ => Vec::new(),
+                };
+                nameless.truncate(NAMELESS);
+                if v.nameless != nameless {
+                    (v.nameless, v.names_asked) = (nameless, false);
+                }
                 // the row that is there for the asked one, unless the user went on
                 if let Some(asked) = &mut v.asked
                     && (&v.picked, &v.choices) == (&asked.picked, &asked.choices)
@@ -852,17 +873,19 @@ impl App {
         self.all_dirty();
     }
 
-    /// The hub is asked what it knows of the file of V: at the start, after each save, and when it is there again.
+    /// The hub is asked what it knows of the file of V: at the start, after each save, and when it is there again. For the
+    /// rows of a project it is asked for the names of the agents that nobody named yet.
     fn ask_past_hub(&mut self, tab: u64, v: &mut View) {
-        let Some(path) = v.file.clone() else {
-            return;
-        };
         if let Some(held) = &self.past.held {
             if v.hub_no == 0 {
                 (v.hub, v.hub_no) = (Arc::new(held.marks.clone()), 1);
             }
             return;
         }
+        self.ask_names(v);
+        let Some(path) = v.file.clone() else {
+            return;
+        };
         let doc = self.doc_of_tab(TabId(tab));
         let disk = doc.and_then(|doc| self.docs.docs().text_doc(doc, |d| d.disk()).ok());
         let Some(disk) = disk.filter(|disk| v.hub_for.as_ref() != Some(disk)) else {
@@ -872,8 +895,7 @@ impl App {
             return;
         };
         v.hub_for = Some(disk);
-        let project = self.project.as_ref().map(|p| p.root().to_path_buf());
-        let root = project.unwrap_or_else(|| self.project_of(&path));
+        let root = self.root_of(&path);
         let back = self.back_here();
         let pool = link.pool().clone();
         pool.spawn("app:history-marks", async move {
@@ -881,10 +903,18 @@ impl App {
             back.run(move |app| {
                 app.past.last += 1;
                 let number = app.past.last;
+                if let Some(marks) = &marks {
+                    app.past.names.extend(marks.names.clone());
+                }
                 let Some(v) = app.past.open.get_mut(&tab) else {
                     return;
                 };
                 v.private = word;
+                let names = &app.past.names;
+                let marks = marks.map(|m| HubMarks {
+                    names: names.clone(),
+                    ..m
+                });
                 if let Some(marks) = marks.filter(|m| *m != *v.hub) {
                     (v.hub, v.hub_no) = (Arc::new(marks), number);
                 }
@@ -892,6 +922,57 @@ impl App {
             });
         })
         .detach("a question ends with the hub's answer");
+    }
+
+    /// The folder of the project that the file PATH is in.
+    fn root_of(&self, path: &Path) -> PathBuf {
+        let project = self.project.as_ref().map(|p| p.root().to_path_buf());
+        project.unwrap_or_else(|| self.project_of(path))
+    }
+
+    /// The hub is asked who the agents of V are that have no name yet, one time for each list of them.
+    fn ask_names(&mut self, v: &mut View) {
+        let Some((_, path)) = v.nameless.first().filter(|_| !v.names_asked) else {
+            return;
+        };
+        let Some(link) = self.link.clone().filter(|l| l.connection().is_some()) else {
+            return;
+        };
+        let root = self.root_of(path);
+        v.names_asked = true;
+        let nameless = v.nameless.clone();
+        let back = self.back_here();
+        let pool = link.pool().clone();
+        pool.spawn("app:history-names", async move {
+            let mut names = BTreeMap::new();
+            for (writer, path) in nameless {
+                // the answer for one file has all of its agents
+                if !names.contains_key(&writer)
+                    && let Some(marks) = marks_of(&link, &root, &path).await
+                {
+                    names.extend(marks.names);
+                }
+            }
+            back.run(move |app| app.names_told(names));
+        })
+        .detach("a question ends with the hub's answer");
+    }
+
+    /// The hub said the NAMES of agents: each view of a project has them.
+    fn names_told(&mut self, names: BTreeMap<WriterId, String>) {
+        let past = &mut self.past;
+        past.names.extend(names);
+        for v in past.open.values_mut() {
+            if v.span == Span::Project && v.hub.names != past.names {
+                past.last += 1;
+                let marks = HubMarks {
+                    names: past.names.clone(),
+                    marks: v.hub.marks.clone(),
+                };
+                (v.hub, v.hub_no) = (Arc::new(marks), past.last);
+            }
+        }
+        self.all_dirty();
     }
 
     /// What the user has to know of the list: of the selected change, and why the list ends.
@@ -1011,6 +1092,9 @@ impl App {
         let docs = self.docs.docs();
         let old = v.core.text.get().and_then(|view| docs.view_cursor(view));
         let old = old.filter(|_| v.shown.as_ref() == Some(&now));
+        let own = self.view_of_tab(TabId(tab));
+        let own = own.filter(|_| v.file.is_some() && v.span != Span::Project);
+        let own = own.and_then(|view| docs.view_cursor(view)).map(|c| c.0);
         let keys = v.core.text.get().is_some() && docs.keys_view(v.os) == v.core.text.get();
         let mine = v.front
             && !docs.text_focused(v.os)
@@ -1036,6 +1120,8 @@ impl App {
         v.spot = waits.unwrap_or(0);
         let line = match (waits, old) {
             (None, Some((line, _))) => Some(line),
+            // the text of now: the user stays where the cursor is in it
+            _ if spots.is_empty() => own,
             _ => spots.get(v.spot).map(|s| s.lines.start),
         };
         if let Some(line) = line {
@@ -1165,13 +1251,11 @@ impl App {
         page.info_here = v.items.len() > SHORT;
         page.back_key = words::shown_key(&self.chord_of("history.back"));
         page.more_open = v.more;
-        page.question = v.asks.as_ref().map_or_else(String::new, |(path, whole)| {
-            let name = name_of(path);
-            if *whole {
-                format!("Delete the history of all files of {name}? The files and their unsaved text stay.")
-            } else {
-                format!("Delete the history of {name}? The file and its unsaved text stay.")
-            }
+        page.question = v.asks.as_ref().map_or_else(Says::default, |(path, whole)| {
+            // the changes were counted for what the view shows
+            let same = *whole == (v.span == Span::Project);
+            let all = v.done.as_ref().filter(|_| same).and_then(|d| d.all);
+            words::forget(&name_of(path), *whole, all)
         });
         if let Some(row) = row {
             (page.time, page.words) = (words::clock(row.time_ms).1, row.words.clone());

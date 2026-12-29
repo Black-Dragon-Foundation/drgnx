@@ -31,7 +31,7 @@ use super::target::Target;
 use crate::frame::App;
 use crate::link::Msg;
 use crate::models::Keep;
-use crate::parts::{ENTER, plural};
+use crate::parts::{ENTER, Says, plural};
 
 /// A search through more bytes than this runs on a thread of its own.
 const SEARCH_HERE: usize = 256 << 10;
@@ -178,6 +178,8 @@ pub(super) enum Asks {
     Row(RowId),
     /// Each piece that has no pin.
     All,
+    /// The new words of the edit.
+    Edit,
 }
 
 /// One view.
@@ -279,13 +281,15 @@ fn blank_page() -> Page {
         from: String::new(),
         place: false,
         note: String::new(),
+        note_failed: false,
         everywhere: false,
         act: "Paste".to_owned(),
         act_cmd: "clipboard.paste",
         act_off: true,
         no_text: true,
-        asks: String::new(),
-        asks_all: false,
+        asks: Says::default(),
+        asks_no: "",
+        asks_yes: "",
         outside: false,
         desktop: String::new(),
         filters_open: false,
@@ -1395,15 +1399,31 @@ impl App {
             .or_else(|| still.clone().filter(|_| kind == Some(Kind::Gone)))
             .or_else(|| row.and_then(rows::note))
             .or_else(|| off.filter(|_| text.is_some()));
-        let asks = match (v.asks, row) {
+        let (asks, asks_no, asks_yes) = match (v.asks, row) {
             (Some(Asks::Row(id)), Some(r)) if r.id == id => {
-                format!("Delete \u{201c}{}\u{201d}?", here.words(r))
+                let more = if small.is_some() {
+                    "There is no way back after this list closes."
+                } else {
+                    "Enter brings it back until you close the Clipboard. After that there is no way back."
+                };
+                let what = format!("Delete \u{201c}{}\u{201d}?", here.words(r));
+                (Says::asks(what, more), "Keep it", "Delete")
             }
-            (Some(Asks::All), _) => match self.pieces.unpinned().len() {
-                1 => "Delete the 1 piece that is not pinned? It does not come back.".to_owned(),
-                n => format!("Delete all {n} pieces? They do not come back. Pinned pieces stay."),
-            },
-            _ => String::new(),
+            (Some(Asks::All), _) => {
+                let what = match self.pieces.unpinned().len() {
+                    1 => "Delete the 1 piece that is not pinned?".to_owned(),
+                    n => format!("Delete all {n} pieces?"),
+                };
+                let more = "There is no way back. Pinned pieces stay.";
+                (Says::asks(what, more), "Keep them", "Delete")
+            }
+            (Some(Asks::Edit), _) => {
+                let more =
+                    "Your new words go, and there is no way back. The piece stays as it was.";
+                let says = Says::asks("Drop your edit?", more);
+                (says, "Keep editing", "Drop the edit")
+            }
+            _ => (Says::default(), "", ""),
         };
         let (none, none_more) = self.why_none(v);
         let (from, when) = text.map(|r| here.from_line(r)).unwrap_or_default();
@@ -1434,13 +1454,15 @@ impl App {
             when,
             place: text.is_some_and(|r| matches!(r.origin, Some(Origin::File { .. }))),
             everywhere: still.is_some() && note == still,
+            note_failed: note.is_some() && note == row.and_then(rows::failed),
             note: note.unwrap_or_default(),
             act,
             act_cmd,
             act_off,
             no_text: text.is_none(),
             asks,
-            asks_all: v.asks == Some(Asks::All),
+            asks_no,
+            asks_yes,
             outside: self.settings().get(OUTSIDE).unwrap_or_default(),
             desktop: format!("On this desktop{desktop}, drgnx cannot see their older copies."),
             filters_open: v.filters_open,

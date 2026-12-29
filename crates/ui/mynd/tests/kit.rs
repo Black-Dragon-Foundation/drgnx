@@ -1004,3 +1004,22 @@ fn the_box_of_a_marked_row_is_filled_and_has_its_number() {
         }
     }
 }
+
+// Proves: in a selected row the letter of a writer keeps the ink that its own colour needs, as in a row at rest: in high
+// contrast 7:1 or more.
+#[test]
+fn the_letter_of_a_writer_can_be_read_in_a_selected_row() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.list_row(|ui| {
+                ui.initial("claude", Token::A2);
+            })
+            .shows(State::Selected);
+        });
+        let c = |x: Token| t.colour(x).to_argb();
+        let ink = runs(&prims)[0].2;
+        assert_eq!(ink, c(Token::Editor), "{theme}");
+        let got = contrast(ink, c(Token::A2));
+        assert!(theme != "high-contrast" || got >= 7.0, "{theme}: {got}");
+    }
+}

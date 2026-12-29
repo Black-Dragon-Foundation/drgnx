@@ -756,6 +756,11 @@ fn the_scenes_of_the_clipboard_show_their_states() {
                 "clipboard-deletednohit-dark",
                 "Deletions below 20 characters are only in History.",
             ),
+            ("clipboard-deletednohit-dark", "Look in History"),
+            ("clipboard-editasks-dark", "Drop your edit?"),
+            ("clipboard-editasks-dark", "there is no way back."),
+            ("clipboard-narroweditasks-dark", "Keep editing"),
+            ("clipboard-asks-dark", "there is no way back."),
             ("clipboard-nocopied-dark", "Nothing copied yet."),
             ("clipboard-nooutside-dark", "Nothing from outside yet."),
             ("clipboard-nohere-dark", "Nothing from this project yet."),
@@ -915,10 +920,24 @@ fn the_scenes_of_the_history_show_their_states() {
             ),
             ("history-undone-dark", "This change is undone already."),
             ("clipboard-nohit-dark", "Look in History"),
+            // the line of a change is its line in the text that shows
+            ("history-out-dark", "line 132"),
+            ("history-selection-dark", "line 132"),
+            // what the change did, and not a text of its time, which is not known
+            ("history-gap-dark", "the change of 14:05"),
+            ("history-gap-dark", "nothing kept since 14:12"),
+            ("history-undone-dark", "the change of 13:58"),
+            // a writer has the same name in the file and in the project, and each row has its file
+            ("history-project-dark", "Claude changed 6 lines"),
+            ("history-asks-dark", "there is no way back."),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             let text = facts["text"].as_str().expect("the text");
             assert!(text.contains(said), "{name} has no {said}: {text}");
+            assert!(!text.contains("line 139"), "{name}: {text}");
+            if name == "history-project-dark" {
+                assert!(!text.contains("an agent"), "{text}");
+            }
         }
     })
     .unwrap();

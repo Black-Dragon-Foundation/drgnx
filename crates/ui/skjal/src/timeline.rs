@@ -33,7 +33,7 @@ pub struct Change {
     pub writer: WriterId,
     pub made: Made,
     pub group: Option<[u8; 16]>,
-    /// The line (from 0) of the change in the text before it.
+    /// Its line (from 0) in the text of now, once the list is settled; before a gap, in the text of its time.
     pub line: u64,
     /// From the last place of the text to the first, with the text that went and the text that came. Of a change of many
     /// lines, only the lines that differ.
@@ -319,12 +319,17 @@ impl Timeline {
         self.gaps.last().map_or(0, |g| g.at)
     }
 
-    /// Goes back from `now`, the text with all changes: each change gets the line of the text before it, and a change
-    /// that does not fit the text after it is a gap.
+    /// Goes back from `now`, the text with all changes: each change gets its line in the text of now, and a change that does
+    /// not fit the text after it is a gap.
     pub fn settle(&mut self, now: &Rope) {
         let mut text = now.clone();
+        let mut lines: Vec<u32> = (0..=text.row_of_offset(text.len())).collect();
         for i in (self.reach()..self.changes.len()).rev() {
-            if take_back(&mut text, &self.changes[i]).is_none() {
+            // its first place is at the same char before and after it
+            let first = self.changes[i].edits.last();
+            let row = first.map(|e| text.row_of_offset(text.offset_of_char(e.at)));
+            let line = row.and_then(|row| lines.get(row as usize).copied());
+            if take_back(&mut text, &self.changes[i], Some(&mut lines)).is_none() {
                 let time = |i: usize| self.changes.get(i).map(|c| c.time_ms);
                 let from_ms = time(i).unwrap_or_default();
                 self.gaps.push(Gap {
@@ -335,10 +340,8 @@ impl Timeline {
                 });
                 return;
             }
-            let change = &mut self.changes[i];
-            if let Some(first) = change.edits.last() {
-                let row = text.row_of_offset(text.offset_of_char(first.at));
-                change.line = u64::from(row);
+            if let Some(line) = line {
+                self.changes[i].line = u64::from(line);
             }
         }
     }
@@ -353,7 +356,7 @@ impl Timeline {
         }
         let mut text = now.clone();
         for change in self.changes[at..].iter().rev() {
-            take_back(&mut text, change).ok_or(Stop::Gap)?;
+            take_back(&mut text, change, None).ok_or(Stop::Gap)?;
         }
         // a secret that came back can have gone with an older change
         let secret = self.changes[at..].iter().any(masks)
@@ -389,8 +392,9 @@ pub(crate) fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
-/// `text`, which the change is the last one of, is the text before it; none when the change does not fit.
-fn take_back(text: &mut Rope, change: &Change) -> Option<()> {
+/// `text`, which the change is the last one of, is the text before it; none when the change does not fit. LINES has the
+/// line in the text of now of each of its lines.
+fn take_back(text: &mut Rope, change: &Change, mut lines: Option<&mut Vec<u32>>) -> Option<()> {
     // from the first place to the last: what is before each one is as it was already
     for e in change.edits.iter().rev() {
         let end = e.at + chars(&e.ins);
@@ -404,9 +408,33 @@ fn take_back(text: &mut Rope, change: &Change) -> Option<()> {
                 return None;
             }
         }
+        if let Some(lines) = &mut lines {
+            lines_back(lines, text, at.start, e);
+        }
         text.replace(at, e.del.as_bytes()).ok()?;
     }
     Some(())
+}
+
+/// LINES, which has the line in the text of now of each line of `text`, has those of the text before the edit `e` at the byte
+/// `at`. A line that the edit took out has the place where it was.
+fn lines_back(lines: &mut Vec<u32>, text: &Rope, at: usize, e: &StepEdit) {
+    let count = |s: &str| s.matches('\n').count();
+    let (went, came) = (count(&e.del), count(&e.ins));
+    if went == came {
+        return;
+    }
+    let row = text.row_of_offset(at);
+    // whole lines came in before the line that was there
+    let whole = e.ins.ends_with('\n') && text.offset_for_row(row) == Some(at);
+    let row = row as usize;
+    let old = (0..=went).map(|i| match i {
+        i if i == went && (went > 0 || whole) => came,
+        i => i.min(came),
+    });
+    let old: Vec<u32> = old.filter_map(|i| lines.get(row + i).copied()).collect();
+    let end = (row + came + 1).min(lines.len());
+    lines.splice(row.min(end)..end, old);
 }
 
 /// Whether two texts are one, as far as they were kept.

@@ -202,13 +202,11 @@ impl App {
                 self.docs.documents().want_list(os, &page::tag(tab));
             }
             "clipboard.delete-yes" if v.asks == Some(Asks::All) => self.delete_all(os, tab),
+            "clipboard.delete-yes" if v.asks == Some(Asks::Edit) => self.drop_edit(os, tab),
             "clipboard.delete" | "clipboard.delete-yes" => {
                 self.delete_piece(os, tab, id == "clipboard.delete-yes");
             }
-            "clipboard.delete-no" => {
-                v.asks = None;
-                self.docs.documents().want_list(os, &page::tag(tab));
-            }
+            "clipboard.delete-no" => self.answer_no(os, tab),
             _ => return Err(villa::Error::unavailable("The editor cannot do this yet.")),
         }
         Ok(())
@@ -681,8 +679,9 @@ impl App {
         true
     }
 
-    /// Esc: an edit is dropped and a name is not given; then the last thing that opened closes, then the search is empty, then
-    /// the keys go back to the target. The small list closes at once.
+    /// Esc: a question is answered with no, an edit is dropped (after a question when its text changed) and a name is not
+    /// given; then the last thing that opened closes, then the search is empty, then the keys go back to the target. The small
+    /// list closes at once.
     fn step_back(&mut self, os: u64, tab: u64) {
         let Some(v) = self.clip.open.get_mut(&tab) else {
             return;
@@ -691,17 +690,20 @@ impl App {
             self.docs.documents().want_list(os, &page::tag(tab));
             return;
         }
-        if v.edit.is_some() && v.asks.is_none() {
-            self.end_edit_of(tab, false);
-            self.docs.documents().want_list(os, &page::tag(tab));
+        if v.asks.is_some() {
+            self.answer_no(os, tab);
             return;
         }
-        if v.small.is_some() && v.asks.is_none() {
+        if v.edit.is_some() {
+            self.leave_edit(os, tab);
+            return;
+        }
+        if v.small.is_some() {
             self.close_small(os);
             return;
         }
         let words = v.core.words;
-        if v.asks.take().is_some() || std::mem::take(&mut v.text_open) {
+        if std::mem::take(&mut v.text_open) {
             self.docs.documents().want_list(os, &page::tag(tab));
         } else if v.filters_open || v.more_open {
             (v.filters_open, v.more_open) = (false, false);
