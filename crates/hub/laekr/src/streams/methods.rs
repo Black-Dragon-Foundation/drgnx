@@ -863,8 +863,15 @@ pub async fn text(f: &dyn Host, c: &Caller, p: TextParams) -> Result<Text, Error
         .map_or(TEXT_DEFAULT_BYTES as usize, |m| m as usize)
         .clamp(1, REPLY_BUDGET);
     let svc = service(f)?;
-    let path = p.path.clone();
-    let (mut t, doc, names) = svc.text(p, door::asks(c)).await.map_err(wire)?;
+    let (stream, path) = (p.stream, p.path.clone());
+    let got = svc.text(p, door::asks(c)).await;
+    if got.is_err() && door::asks(c) {
+        // the deny list speaks before the reason why there is no text: that one is the user's, who can save the file
+        let (doc, names) = svc.names_at(stream, path.clone()).await.map_err(wire)?;
+        let kept = door::judge(f, svc, c, &names, Some(&path)).await?;
+        kept.refuse_path(doc)?;
+    }
+    let (mut t, doc, names) = got.map_err(wire)?;
     if let Some(names) = &names {
         let kept = door::judge(f, svc, c, names, Some(&path)).await?;
         kept.refuse_path(doc)?;
