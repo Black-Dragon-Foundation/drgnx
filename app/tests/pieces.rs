@@ -763,13 +763,13 @@ fn a_kept_text_of_a_private_file_has_the_mark_and_is_no_piece() {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
             let (stub, mut app, file) = in_file(b, &rt, dir.path(), "TOKEN=abc\ntwo");
-            stub.answer(ASKS, says(word));
-            keys(&mut app, b, &["shift+end", "ctrl+c", "home"]);
+            // a private file has no kept text of its own: the text is kept while the file is normal, and the file is
+            // private when the kept text is copied
+            stub.answer(ASKS, says("normal"));
             let known = |app: &App| {
                 let rows = app.pieces().rows();
                 rows.iter().all(|p| !app.pieces().asked(p.id))
             };
-            until_app(b, &rt, &mut app, |app| known(app));
             common::type_keys(&mut app, b, 1, "my ");
             eitri::fs::write(b, &file, "theirs\ntwo").unwrap();
             until_app(b, &rt, &mut app, |app| {
@@ -777,18 +777,21 @@ fn a_kept_text_of_a_private_file_has_the_mark_and_is_no_piece() {
             });
             command(&mut app, b, 1, "file.keep-disk");
             rows_are(b, &rt, &mut app, &["theirs", "two"]);
+            stub.answer(ASKS, says(word));
+            keys(&mut app, b, &["shift+end", "ctrl+c", "home"]);
+            until_app(b, &rt, &mut app, |app| known(app));
             command(&mut app, b, 1, "file.show-kept");
             until_app(b, &rt, &mut app, |app| {
                 app.palette_text(1).contains("you kept the file")
             });
             keys(&mut app, b, &["ctrl+c"]);
-            let copied = Some(("my TOKEN=abc\ntwo".to_owned(), secret));
+            let kept = "my TOKEN=abc\ntwo".to_owned();
+            let copied = Some((kept.clone(), secret));
             until_app(b, &rt, &mut app, |app| {
                 common::turn(app, b, 1);
                 common::clipboard() == copied
             });
-            let newest = texts(&app).first().cloned();
-            assert_eq!(newest, copied.map(|c| c.0).filter(|_| !secret), "{word}");
+            assert_eq!(texts(&app).first() == Some(&kept), !secret, "{word}");
             drop((stub, app, rt));
         }
     })

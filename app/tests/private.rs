@@ -346,15 +346,22 @@ fn the_question_before_a_text_goes_keeps_its_keys_beside_the_clipboard() {
         put(b, &mut app, "mine");
         eitri::fs::write(b, &file, "TOKEN=def").unwrap();
         says_in_strip(b, &rt, &mut app, "See both");
-        app.run_id(b, 1, "clipboard.open", Value::Null);
-        says_in_strip(b, &rt, &mut app, "Clipboard");
+        for id in ["clipboard.open", "clipboard.filter-deleted"] {
+            app.run_id(b, 1, id, Value::Null);
+            crate::common::turn(&mut app, b, 1);
+        }
+        says_in_strip(b, &rt, &mut app, "Nothing deleted yet.");
+        // in this window the Clipboard is a tab beside the file's; `escape` goes back to the file and its keys
+        keys(&mut app, b, &["escape"]);
         app.run_id(b, 1, "file.keep-disk", Value::Null);
         says_in_strip(b, &rt, &mut app, GONE);
         keys(&mut app, b, &["enter"]);
         says_in_strip(b, &rt, &mut app, "See both");
         assert!(!app.window_text(1).contains(GONE));
-        assert_eq!(app.window_rows(1), ["mineTOKEN=abc"]);
-        assert_eq!(app.pieces().rows().len(), 0, "a private text is no piece");
+        assert_eq!(app.unsaved_tabs(), ["long.txt"]);
+        // the typed text came from another program's clipboard, so it may be a piece; nothing of the file's text is one
+        let pieces = app.pieces().rows();
+        assert!(pieces.iter().all(|p| !p.text.contains("TOKEN")));
         drop((stub, app, rt, file));
     })
     .unwrap();

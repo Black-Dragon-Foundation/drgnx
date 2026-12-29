@@ -378,13 +378,18 @@ fn the_changes_since_a_place_show_no_text_of_a_file_with_a_secret() {
             let since = tree.boundary(b, 1.0).unwrap();
             // made up, and in two parts so that no scanner takes the source for a key
             let keyed = concat!("made-up line\nkey AKIA", "ABCDEFGHIJKLMNOP\n");
+            // no task: the writes go to the trunk, which holds what the wheel gives back
+            let plain = Cause {
+                task: None,
+                ..cause("3")
+            };
             for (name, text) in [("keyed.txt", keyed), ("plain.txt", "plain line\n")] {
                 tree.on_agent_write(
                     b,
                     name,
                     text.as_bytes(),
                     "a1",
-                    cause("3"),
+                    plain.clone(),
                     &Landing::landed(),
                 )
                 .unwrap();
