@@ -8,11 +8,9 @@
 //!   segment of a path, called or not (`Params::Variant` in a pattern uses both). A name node two patterns match counts
 //!   once. A Rust name reached through a path counts a second time as `Q::name`, Q the path's
 //!   last segment ([`qualifier`]).
-//! - **Emacs Lisp** takes the symbol atoms of each top-level form, minus the name the form defines, keywords, `&`
-//!   markers, `t`, `nil` and the special forms and core macros ([`LISP_SKIP`]).
+//!   Emacs Lisp's takes every symbol but keywords, `&` markers, `nil` and the special forms and core macros.
 //! - Org, Markdown and text have none. A name shorter than 2 characters is dropped.
 
-use super::definers;
 use super::ts::Kind;
 use std::collections::{BTreeMap, HashSet};
 use tree_sitter::{CaptureQuantifier, Node, Query, QueryCursor, StreamingIterator, Tree};
@@ -27,37 +25,6 @@ pub struct Ref {
     pub n: u32,
     pub lines: Vec<u32>,
 }
-
-/// Special forms and core macros, which a Lisp form uses but no project defines.
-const LISP_SKIP: &[&str] = &[
-    "and",
-    "catch",
-    "cond",
-    "condition-case",
-    "dolist",
-    "dotimes",
-    "function",
-    "if",
-    "interactive",
-    "lambda",
-    "let",
-    "let*",
-    "or",
-    "pcase",
-    "prog1",
-    "prog2",
-    "progn",
-    "quote",
-    "save-current-buffer",
-    "save-excursion",
-    "save-restriction",
-    "setq",
-    "setq-default",
-    "unless",
-    "unwind-protect",
-    "when",
-    "while",
-];
 
 /// KIND's pack's `queries/tags.scm`, compiled into the hub.
 pub(super) fn tags_source(kind: Kind) -> &'static str {
@@ -78,6 +45,7 @@ pub(super) fn tags_source(kind: Kind) -> &'static str {
         Kind::Go => tags!("go"),
         Kind::Java => tags!("java"),
         Kind::Csharp => tags!("csharp"),
+        Kind::Elisp => tags!("elisp"),
     }
 }
 
@@ -183,41 +151,4 @@ fn qualifier<'t>(n: Node, text: &'t str) -> Option<&'t str> {
     };
     let q = last.utf8_text(text.as_bytes()).ok()?;
     (!matches!(q, "self" | "Self" | "super" | "crate")).then_some(q)
-}
-
-/// The references of an Emacs Lisp file: TREE is its parse of TEXT.
-pub(super) fn of_lisp(tree: &Tree, text: &str) -> Vec<Ref> {
-    let mut tally = Tally::default();
-    let root = tree.root_node();
-    let mut forms = root.walk();
-    for form in root.children(&mut forms) {
-        let head = definers::atoms(text, form.start_byte(), form.end_byte(), 2);
-        let own = match head.as_slice() {
-            [h, name, ..] if definers::definer(&text[h.start..h.end]).is_some() => {
-                Some(&text[name.start..name.end])
-            }
-            _ => None,
-        };
-        let mut stack = vec![form];
-        while let Some(n) = stack.pop() {
-            if n.kind() == "symbol" {
-                let s = &text[n.start_byte()..n.end_byte()];
-                let skip = s.starts_with(':')
-                    || s.starts_with('&')
-                    || matches!(s, "t" | "nil")
-                    || Some(s) == own
-                    || LISP_SKIP.contains(&s)
-                    || definers::definer(s).is_some();
-                if !skip {
-                    tally.add(s, line_of(n));
-                }
-                continue;
-            }
-            let mut c = n.walk();
-            // reversed, so the stack hands them out in source order
-            let kids: Vec<Node> = n.named_children(&mut c).collect();
-            stack.extend(kids.into_iter().rev());
-        }
-    }
-    tally.done()
 }

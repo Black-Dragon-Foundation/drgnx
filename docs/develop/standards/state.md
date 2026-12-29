@@ -58,6 +58,17 @@ a module from naming another store's file, so a writer module has no connection 
 | `sync-transition` | in hub crates, an `async` `transition`, or an `.await`, blocking send, receive or wait inside one |
 | `publish-in-transition` | in hub crates, a `Change` built outside `transition` |
 | `no-content-length-framing` | a string that is a message's header block ending in `Content-Length: …\r\n\r\n` (also in `format!` and `write!`) outside `crates/hub/vor/`: the framing is `vor::frame` (an HTTP head is not one) |
+| `state-owner` | a type a `[[state_type]]` row declares that is not a struct at the top of its `file`, a child module of that file (its tests aside), a `pub` field, a public method that changes it (`&mut self`, or `self` that gives `Self`) and is not one of its `writers`, a trait method of it that changes it, or a writer that is no function of the file. Always enforced: the row is the declaration |
+| `act-then-record` | a call of a function that the row's `only_from` names, in its file, outside its one caller (`set_control` only in `acted`) |
+| `no-blocking-on-plane` | in a file of `[control_plane] entries`, a call of one of its `apis` outside a closure given to one of its `classes` (docs/develop/standards/concurrency.md, "The control plane"). Always enforced |
+
+**State types** (prevention A and C, 2026-12-21). An entity's state type with a lifecycle gets a `[[state_type]]` row in
+`standards.toml` in the commit that adds or changes it: `type`, its one module `file`, and the `writers` that may change it
+from outside. The scanner checks only the shape (private fields, no child module, the changing methods private or
+writers); Rust's privacy then refuses every other write, with no call site to read. A copy that another module holds goes
+in a holder type of the owner module (`serve::act::HeldControl`: readers get the record through `Deref`; only `act.rs`
+changes it). The first rows: the runner's `Fitness` and `LinkFacts` (leidangr) and the controller record's `HeldControl`
+(sleipnir, with `only_from = { set_control = "acted" }`: the record follows the act).
 
 Clippy's `await_holding_lock` and `await_holding_refcell_ref` are denied workspace-wide.
 

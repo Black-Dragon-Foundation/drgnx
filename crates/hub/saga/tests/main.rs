@@ -7,6 +7,7 @@ mod import;
 mod ledger;
 mod memory;
 mod plan;
+mod plan_tick;
 mod record;
 mod records;
 mod research;

@@ -1,11 +1,8 @@
 # The Rust toolchain: one reused `target` folder, cargo's registry as a packages cache, sccache as the compiler cache.
-tools = ["cargo", "rustc", "jq"]
+tools = ["cargo"]
 # the memory peaks name a rustc by its crate and kind: `hrafn:lib`
 unit-from-argv = '--crate-name (\S+)(?:.* --crate-type (\S+))?'
 jobs-env = "CARGO_BUILD_JOBS"
-# one rustc peaks near this (the cold build of a large crate: 2.3 to 4.7 GiB; the typical one lower), MiB, until a
-# job of the key measured its own units
-unit-mib = 2560
 # the stages take part in the machine's jobserver: cargo follows its pool, so the parallelism follows the budget while the
 # job runs. The runner leaves the stage's `-j {jobs}` out (cargo with a count of its own ignores the pool); `{jobs}` still
 # sizes the job's memory.
@@ -15,7 +12,9 @@ jobserver = true
 # first on PATH adds `--message-format json-render-diagnostics` to `build`, `check` and `clippy` (before a `--`), and writes
 # the unit hash (`-` and 16 hex digits, as in `deps/libx-0123456789abcdef.rlib`) of every `compiler-artifact` and
 # `build-script-executed` line, fresh units too, to `used-units` in the target folder, which the output's `trim.prune` reads
-# when the job passes. The shim keeps cargo's exit code (`pipefail`), and its rendered diagnostics stay on stderr.
+# when the job passes. The shim keeps cargo's exit code (`pipefail`), and its rendered diagnostics stay on stderr. It runs
+# cargo with `-v` and drops the `Running` and `Fresh` lines from stderr, so the log keeps one `Dirty CRATE: reason` line for
+# each unit cargo rebuilt (the proof of why a run was cold; no cargo variable gave these lines in the job log).
 used-report = '''
 set -eu
 t=${CARGO_TARGET_DIR:-target}
@@ -46,10 +45,82 @@ while [ "$n" -gt 0 ]; do
   set -- "$@" "$a"
 done
 [ $dashed = 1 ] || set -- "$@" --message-format json-render-diagnostics
-"$REAL_CARGO" "$sub" "$@" | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re)' >> "$USED_UNITS"
+rc=0
+{ "$REAL_CARGO" "$sub" -v "$@" 2>&1 1>&3 | tee "$CARGO_SAID" | { grep --line-buffered -E -v '^ +(Running|Fresh) ' || true; } >&2; } 3>&1 | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re) | "-" + .[1:]' >> "$USED_UNITS" || rc=$?
+# the last line of a job whose tree does not compile says so (`compile-errors` below). A lint that is denied also ends with
+# `could not compile`, so clippy must have shown an error with a code
+if [ "$rc" != 0 ] && grep -Eq '^error: could not compile .* due to ' "$CARGO_SAID" &&
+  { [ "$sub" != clippy ] || grep -Eq '^error\[E[0-9]+\]' "$CARGO_SAID"; }; then
+  echo "drgnx: this tree does not compile" >&2
+fi
+exit "$rc"
 EOF
 chmod +x "$shim/cargo"
-PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" UNIT_RE="-$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"
+PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" CARGO_SAID="$shim/said" UNIT_RE="[-/]$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"
+'''
+
+# What a stage that starts from a build and may not compile runs through: the stage's own command is the script's
+# arguments, and the runner sets `DRGNX_NO_COMPILE=1` (without it the script only runs the command). cargo starts a rustc
+# only for a unit that is not fresh, so the script puts its own program in rustc's place (`RUSTC_WRAPPER`, before the one
+# that was set): the first compile is refused before it starts, and no word of cargo's decides it. A build that a program
+# of the target folder makes (a test that builds) is that program's own and passes. The last line of the job then names the
+# unit and, from cargo's `Dirty` line (`CARGO_TERM_VERBOSE`), why.
+fresh-only = '''
+[ "${DRGNX_NO_COMPILE:-}" = 1 ] || exec "$@"
+set -u -o pipefail
+d=$(mktemp -d)
+cat > "$d/rustc" <<'EOF'
+#!/bin/bash
+# cargo starts this in the place of rustc: a unit that is fresh gets no call, so a compile here is a unit that is not
+name= out= kind=lib prev=
+for a in "$@"; do
+  case $prev in
+    --crate-name) name=$a ;;
+    --out-dir) out=$a ;;
+    --crate-type) kind=$a ;;
+  esac
+  case $a in
+    --print | --print=*) name= && break ;;
+    --test) kind=test ;;
+  esac
+  prev=$a
+done
+# a build that a test of this stage makes is the test's own: it has a program of the target folder above it
+under_a_built_program() {
+  local p=$PPID exe stat
+  while [ "$p" -gt 1 ]; do
+    exe=$(readlink "/proc/$p/exe" 2> /dev/null) || return 1
+    case $exe in "$FRESH_TARGET"/*) return 0 ;; esac
+    read -r stat < "/proc/$p/stat" || return 1
+    stat=${stat##*) }
+    stat=${stat#? }
+    p=${stat%% *}
+  done
+  return 1
+}
+if [ -n "$name" ] && [ -n "$out" ] && ! under_a_built_program; then
+  (set -C && printf '%s\t%s\t%s\n' "${CARGO_PKG_NAME:-$name}" "${CARGO_PKG_VERSION:-}" "$kind" > "$FRESH_SAID/first") 2> /dev/null
+  exit 1
+fi
+exec ${FRESH_WRAPPER:+"$FRESH_WRAPPER"} "$@"
+EOF
+chmod +x "$d/rustc"
+t=${CARGO_TARGET_DIR:-$PWD/target}
+mkdir -p "$t"
+FRESH_TARGET=$(cd "$t" && pwd -P)
+export FRESH_TARGET FRESH_SAID="$d" FRESH_WRAPPER="${RUSTC_WRAPPER:-}"
+export RUSTC_WRAPPER="$d/rustc" CARGO_TERM_VERBOSE=true CARGO_TERM_COLOR=never
+rc=0
+{ "$@" 2>&1 1>&3 | tee "$d/log" | { grep --line-buffered -E -v '^ +Fresh ' || true; } >&2; } 3>&1 || rc=$?
+if [ -s "$d/first" ]; then
+  IFS=$'\t' read -r name version kind < "$d/first"
+  why=$(grep -m1 -E "^ +Dirty $name v$version( \([^)]*\))?: " "$d/log" | sed 's/^[^:]*: //') || why=
+  [ -n "$why" ] || why='no earlier build of this unit'
+  echo "drgnx: not fresh: $name v$version ($kind): $why" >&2
+  [ "$rc" != 0 ] || rc=101
+fi
+rm -rf "$d"
+exit "$rc"
 '''
 
 [outputs.target]
@@ -57,7 +128,7 @@ path = "target"
 point = { env = "CARGO_TARGET_DIR" }
 mtime = true
 reuse = "always"
-trim = { drop-order = ["release", "debug"], prune = { used = "used-units", key = "-[0-9a-f]{16}", dirs = ["debug/deps", "debug/build", "debug/.fingerprint"] } }
+trim = { prune = { used = "used-units", key = "-[0-9a-f]{16}", dirs = ["debug/deps", "debug/build", "debug/.fingerprint"] } }
 
 [caches.cargo-home]
 kind = "packages"
@@ -68,10 +139,13 @@ kind = "compiler"
 env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "{cache:sccache}" }
 # sccache keeps itself at the cache's share (the runner sets it, `<MiB>M`) and trims at write time
 size-env = "SCCACHE_CACHE_SIZE"
+# the variable above makes sccache the compiler's wrapper: with none in the image every build fails
+tool = "sccache"
 
 [units]
 # the workspace members, one unit a line: NAME DIR DEP… (the deps are the members it names by path, of any kind)
-command = ["sh", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r "$0"', '''
+# cargo's own failure is the listing's: in a pipe it would be lost
+command = ["sh", "-c", 'm=$(cargo metadata --no-deps --format-version 1) && printf %s "$m" | jq -r "$0"', '''
 .workspace_root as $r | [.packages[].name] as $n | .packages[] | .name as $me
 | ([.manifest_path | sub("/Cargo.toml$"; "") | ltrimstr($r) | ltrimstr("/")] | map(if . == "" then "." else . end))
   + ([.dependencies[] | select(.path != null) | .name | select(. as $d | $n | index($d)) | select(. != $me)] | unique)
@@ -79,35 +153,66 @@ command = ["sh", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r "$0"
 ''']
 reader = "lines"
 dialect = "args:--package={name}"
-name = "the suite name before ::"
 
 [results]
 parser = "junit"
 report = "target/nextest/ci/junit.xml"
-pass-exits = [4]
-unit = "suite"
+# the last line of a red job (`used-report` writes it): the tree does not compile, so the stages of the same `compiles` stop
+compile-errors = ["drgnx: this tree does not compile"]
 
 # The crates a stage builds with, offline (`deps = true`): `cargo vendor` writes every locked crate unpacked beside a
 # `vendor-config.toml`; a stage reads them as a `cow` CARGO_HOME, whose `config.toml` (written by `prepare`, with the
 # path where the stage sees the folder) replaces the crates.io source with the vendored one.
 [fetch]
 shape = "vendor"
-pins = ["**/Cargo.lock", "**/Cargo.toml"]
-config = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
-# cargo reads which targets a package has from its files: they must exist, and need no content
-tree = ["**/src/lib.rs", "**/src/main.rs", "**/build.rs", "**/src/bin/*.rs"]
+# The locked fetch only unpacks the crates that the lock files list: only a lock changes what it holds, so only the locks
+# are its key. A manifest, a config or a target file changes nothing in it (the resolving fetch reads those: below).
+pins = ["**/Cargo.lock"]
+config = []
+tree = []
 hosts = ["index.crates.io:443", "static.crates.io:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "dns error",
+  "failed to lookup address",
+  "error trying to connect",
+  "tcp connect error",
+  "operation timed out",
+  "connection reset",
+  "tls handshake",
+  "spurious network error",
+  "Timeout was reached",
+  "SSL connect error",
+]
 # The runner downloads the crates of the lock files itself (`[fetch.list]` below, the store of crates first), into
 # `crates/NAME-VERSION.crate`; these steps run after it, with no network: each crate is unpacked into the vendored folder
 # (`vendor/NAME-VERSION/`, with the `.cargo-checksum.json` that cargo reads: no file sums, the package's own sum), and
-# `vendor-config.toml` is the source replacement that `prepare` points at the folder.
-steps = [["sh", "-c", 'set -eu; cd "$0"; mkdir -p vendor; for c in crates/*.crate; do [ -e "$c" ] || continue; n=$(basename "$c" .crate); tar -xzf "$c" -C vendor; printf "\173\"files\":\173\175,\"package\":\"%s\"\175" "$(sha256sum "$c" | cut -d" " -f1)" > "vendor/$n/.cargo-checksum.json"; done; printf "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n" > vendor-config.toml', "{out}"]]
+# `vendor-config.toml` is the source replacement that `prepare` points at the folder. A crate whose vendored folder in the
+# earlier fetch (`{prev}`, the runner's copy of the newest earlier folder of this entry; empty when there is none) has the
+# same `.cargo-checksum.json` is copied from there, not unpacked: the sum is the crate file's own, so the same sum is the
+# same files. The step says how many it kept and unpacked. Last, every vendored file and folder gets one fixed time (the
+# epoch): a copy made again then has the times of the last one, so a build script that watches a folder
+# (`rerun-if-changed`) does not see the unpack as a change and run again.
+steps = [["sh", "-c", 'set -eu; cd "$0"; mkdir -p vendor; k=0; u=0; for c in crates/*.crate; do [ -e "$c" ] || continue; n=$(basename "$c" .crate); j=$(printf "\173\"files\":\173\175,\"package\":\"%s\"\175" "$(sha256sum "$c" | cut -d" " -f1)"); p="$1/vendor/$n"; if [ -f "$p/.cargo-checksum.json" ] && [ "$(cat "$p/.cargo-checksum.json")" = "$j" ]; then cp -R "$p" vendor/; k=$((k+1)); else tar -xzf "$c" -C vendor; printf "%s" "$j" > "vendor/$n/.cargo-checksum.json"; u=$((u+1)); fi; done; echo "vendor: $k kept, $u unpacked"; printf "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n" > vendor-config.toml; find vendor -print0 | xargs -0 touch -h -d @0', "{out}", "{prev}"]]
 # A stage that writes a `Cargo.lock` (`writes`) runs because its lock is stale: it gets `deps-cargo-resolve`, the same
 # vendoring without `--locked`, which resolves on the fetch's own copy of the tree what the manifests need (cargo keeps
 # the locked versions and takes a new one only for a new member or dependency, as `cargo update --workspace` does). Every
 # other stage keeps the locked fetch, where a stale lock stays red.
 lock-files = ["Cargo.lock"]
 resolve-steps = [["sh", "-c", 'syncs=""; for l in $(find . -mindepth 2 -name Cargo.lock -not -path "./target/*"); do syncs="$syncs --sync $(dirname "$l")/Cargo.toml"; done; CARGO_HOME="$0/.home" cargo vendor --versioned-dirs $syncs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
+# `cargo vendor` reads the manifests, the config and the targets of each package (cargo reads which targets a package has
+# from its files: they must exist, and need no content): they are the resolving fetch's inputs, and its key.
+resolve-pins = ["**/Cargo.lock", "**/Cargo.toml"]
+resolve-config = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
+resolve-tree = ["**/src/lib.rs", "**/src/main.rs", "**/build.rs", "**/src/bin/*.rs"]
 use = { mode = "cow" }
 use-env = { CARGO_HOME = "{art}", CARGO_NET_OFFLINE = "true" }
 prepare = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"', "{art}"]]
@@ -138,3 +243,65 @@ source = "source"
 registry = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "checksum"
 line = "https://static.crates.io/crates/{name}/{name}-{version}.crate {checksum} crates/{name}-{version}.crate"
+
+# How a recording maps to compile units (recorded keys). A traced stage's own script (`test/jobs/nextest.sh` in drgnx)
+# keeps cargo's JSON messages of its build step and writes three tables under `$CARGO_TARGET_DIR/drgnx-trace/`; the
+# commands below only print them, because the container ends with the stage's own command. The patterns read what a
+# rustc and a build script leave: the unit hash of a compile, a build script's `rerun-if-*` lines.
+[trace]
+exec-units = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/exec-units.tsv"']
+compile-units = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/compile-units.tsv"']
+unit-edges = ["sh", "-c", 'cat "${CARGO_TARGET_DIR:-target}/drgnx-trace/unit-edges.tsv"']
+# the hash is the `-C extra-filename=-HASH` that cargo gives each rustc: the same hash that names the unit's files and
+# its tables rows (`-C metadata` can differ from it)
+compile-from-argv = '-C extra-filename=-([0-9a-f]{16})'
+# only a rustc is a compile: `sccache` has the same argv and runs no compile on a hit
+compile-exe = '(^|/)rustc$'
+# cargo looks for its config in every parent folder of the tree, up to `/`, and rustup, rustc and libselinux look for
+# files at `/` too (`+stable`, `rust-toolchain(.toml)`, the target json, `selinux`, the std source under `/rustc`): a stat
+# of an absent path there is no escape; a file that exists there stays one
+probe-roots = ["/.cargo", "/+stable", "/rust-toolchain", "/rust-toolchain.toml", "/x86_64-unknown-linux-gnu.json", "/selinux", "/rustc"]
+# the build script's program: `build/PKG-HASH/build-script-build`, or in a newer cargo `build/PKG/HASH/out/build_script_build`
+# (the stage's `compile-exes.tsv` names the exact paths; this reads a path it does not list)
+build-script-from-exe = '/build/(?:[^/]+-|[^/]+/)([0-9a-f]{16})/(?:out/)?build[-_]script'
+rerun-if-changed = '^cargo::?rerun-if-changed=(.*)$'
+# the build step is cargo's own build of the test programs; nextest's build after it runs the same command and finds
+# every unit fresh (the run step runs the programs from the target folder: no archive is made)
+build-step = 'cargo test .*--no-run'
+
+# Output keys (`keys = "output"`): what a test unit's key and view are made of, as facts. After the stage's `build`, the
+# command lists the programs of the build as `UNIT<TAB>KIND<TAB>PATH` lines (KIND `test`: a test program; `bin`: a program
+# that is no test; `out`: a build script's output folder), from nextest's binary list. It keeps that list and cargo's
+# metadata in `$CARGO_TARGET_DIR/drgnx-view/` (`binaries.json`, `cargo-metadata.json`), which the stage's run step reads in
+# place of a build (`cargo nextest run --binaries-metadata ... --cargo-metadata ...`). A path is as the tool prints it: the
+# runner makes it relative to its output folder. `unit` is the package name that the `[units]` listing uses. The listing
+# must take the cargo flags of the stage's `build`, else it builds, and lists, other programs: the stage gives them as
+# `env = { UNIT_KEYS_CARGO_FLAGS = "--locked --features X" }`.
+[unit-keys]
+lists = "{out:target}/drgnx-view"
+executables = ["sh", "-c", '''
+set -eu
+d="${CARGO_TARGET_DIR:-target}/drgnx-view"
+mkdir -p "$d"
+cargo nextest list --workspace ${UNIT_KEYS_CARGO_FLAGS:-} --list-type binaries-only --message-format json > "$d/binaries.json"
+cargo metadata --format-version 1 > "$d/cargo-metadata.json"
+jq -r "$0" "$d/binaries.json"
+''', '''
+def pkg: . as $id
+  | if ($id | test("#"))
+    then ($id | split("#")) as $p
+      | ($p[1] | if test("@") then split("@")[0] else ($p[0] | split("/") | last) end)
+    else ($id | split(" ")[0]) end;
+.["rust-build-meta"] as $m
+| $m["target-directory"] as $t
+| (.["rust-binaries"] | to_entries[] | .value | "\(.["package-id"] | pkg)\ttest\t\(.["binary-path"])"),
+  ($m["non-test-binaries"] | to_entries[] | (.key | pkg) as $u | .value[] | "\($u)\tbin\t\($t)/\(.path)"),
+  ($m["build-script-out-dirs"] | to_entries[] | "\(.key | pkg)\tout\t\($t)/\(.value)")
+''']
+# the tree files that steer every test of the stage; `.cargo/config.toml` is here because its `[env]` table sets the
+# run-time environment of the tests
+stage-files = [".config/nextest.toml", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
+# cargo and nextest start each test program as `RUNNER EXE ARGS` when the target runner variable is set
+view-hook = { env = { x86_64 = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", aarch64 = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER" } }
+# the test listing: the view program checks the program and runs it with no view
+view-skip-args = ["--list"]

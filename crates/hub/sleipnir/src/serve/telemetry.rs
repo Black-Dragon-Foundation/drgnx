@@ -1,15 +1,16 @@
 //! Resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry"): the sampler a runner keeps.
 //!
 //! The [`Engine`] reads the machine's files (`/proc`, a cgroup tree) through descriptors it keeps open (`pread` at
-//! offset 0 each tick, one buffer, nothing allocated per sample), for the runner, each slot, each reservation and each
-//! job; it feeds stored buckets ([`super::telemetry_store`]) at `store_ms` and the viewers that watch, each at its own
+//! offset 0 each tick, one buffer; beside them one link of each block device, `probe::Devices`), for the runner, each
+//! slot, each reservation and each job; it feeds stored buckets ([`super::telemetry_store`]) at `store_ms` and the viewers that watch, each at its own
 //! rate but never below `live_min_ms`. The engine is pure over an injected clock (`now_ms`) and injected roots, so a
 //! test drives it over a fixture tree and a manual clock; [`spawn`] is the thread that drives it for real.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::proto::telemetry::{Level, Marker, Range, Ranged, Sample};
+use hofr::telemetry::{Level, Marker, Range, Sample};
+use jord::linux::{probe, psi};
 
 /// The rates the runner keeps (`runner.conf` `[telemetry]`, applied at once).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +193,8 @@ struct Prev {
     net_tx: Option<f64>,
     /// When the slow files (pressure averages, peak, swap) were last read.
     slow_at: Option<u64>,
+    /// When the refault counters were last read, and the pages they said (of files, of memory in swap).
+    refaults: Option<(u64, [f64; 2])>,
 }
 
 /// The slow files are read once in this many ms.
@@ -239,23 +242,26 @@ fn read<'a>(
     files.text(b, &mut slots[k], dir, name)
 }
 
-const RUNNER_FILES: [&str; 7] = [
+// The pressure files' names are the one PSI reader's (`jord::linux::psi`): this sampler is a view of them, for the
+// wire; no loop decides on what it reads.
+const RUNNER_FILES: [&str; 8] = [
     "meminfo",
-    "pressure/cpu",
-    "pressure/memory",
-    "pressure/io",
+    psi::SYSTEM_CPU,
+    psi::SYSTEM_MEMORY,
+    psi::SYSTEM_IO,
     "stat",
     "diskstats",
     "net/dev",
+    "vmstat",
 ];
 const TARGET_FILES: [&str; 8] = [
     "cpu.stat",
     "memory.current",
     "memory.peak",
     "memory.swap.current",
-    "cpu.pressure",
-    "memory.pressure",
-    "io.pressure",
+    psi::CGROUP_CPU,
+    psi::CGROUP_MEMORY,
+    psi::CGROUP_IO,
     "io.stat",
 ];
 /// A file that was not there is looked for again after this many samplings.
@@ -278,7 +284,8 @@ impl Files {
     ) -> Option<&str> {
         use std::os::unix::fs::FileExt as _;
         if matches!(slot, Slot::Unopened) {
-            *slot = match eitri::open_read(b, std::path::Path::new(&dir.join(name))) {
+            // the kernel's own files only, and `/proc/net` is a link (to this process's network)
+            *slot = match eitri::open_following(b, &dir.join(name)) {
                 Ok(f) => Slot::Open(f),
                 Err(_) => Slot::Missing,
             };
@@ -308,7 +315,7 @@ fn number(text: &str) -> Option<f64> {
     text.trim().parse().ok()
 }
 
-// the stored byte of each metric, in the order of `proto::telemetry::METRICS` (a test holds them equal)
+// the stored byte of each metric, in the order of `hofr::telemetry::METRICS` (a test holds them equal)
 const M_CPU: u8 = 1;
 const M_MEM: u8 = 2;
 const M_MEM_AVAIL: u8 = 3;
@@ -323,13 +330,24 @@ const M_NET_TX: u8 = 11;
 const M_DISK_FREE: u8 = 12;
 const M_RESERVED: u8 = 14;
 const M_USED: u8 = 15;
-const M_HEADROOM: u8 = 16;
+const M_FREE_FOR_JOBS: u8 = 16;
 const M_JOBS: u8 = 17;
 const M_GPU_UTIL: u8 = 18;
 const M_GPU_MEM: u8 = 19;
 const M_GPU_MEM_TOTAL: u8 = 20;
 const M_GPU_TEMP: u8 = 21;
 const M_GPU_POWER: u8 = 22;
+const M_REFAULT_FILE: u8 = 23;
+const M_REFAULT_ANON: u8 = 24;
+
+/// The pages of `/proc/vmstat` that were read again after the kernel dropped them: of files, and of memory in swap.
+fn refaults(t: &str) -> Option<[f64; 2]> {
+    let count = |name: &str| after(t, name, " ").and_then(number);
+    Some([
+        count("workingset_refault_file ")?,
+        count("workingset_refault_anon ")?,
+    ])
+}
 
 /// The seconds of CPU the machine has done (`/proc/stat`'s first line, less idle and iowait).
 fn busy_seconds(t: &str) -> Option<f64> {
@@ -385,20 +403,6 @@ fn net_bytes(t: &str) -> (f64, f64) {
     total
 }
 
-/// Bytes a cgroup's `io.stat` says were read and written.
-fn io_stat_bytes(t: &str) -> f64 {
-    let mut total = 0.0;
-    for kv in t.split_whitespace() {
-        if let Some((k, v)) = kv.split_once('=')
-            && matches!(k, "rbytes" | "wbytes")
-            && let Ok(v) = v.parse::<f64>()
-        {
-            total += v;
-        }
-    }
-    total
-}
-
 /// USER_HZ: the unit `/proc/stat` counts CPU time in.
 const USER_HZ: f64 = 100.0;
 const MIB: f64 = 1024.0 * 1024.0;
@@ -412,11 +416,13 @@ pub struct Engine {
     store: super::telemetry_store::Store,
     gpu: Option<Box<dyn GpuReader>>,
     targets: Vec<Target>,
-    headroom: Option<i64>,
+    free_for_jobs: Option<i64>,
     taken: u64,
     last_sample: Option<u64>,
     watchers: Vec<Watcher>,
     files: Files,
+    /// The machine's block devices, asked for once in a sampling.
+    devices: probe::Devices,
     /// Index 0 is the runner, n the target n - 1.
     books: Vec<Book>,
     scratch: Vec<Reading>,
@@ -424,6 +430,8 @@ pub struct Engine {
     accs: BTreeMap<Level, BTreeMap<String, BTreeMap<u8, Acc>>>,
     /// Records waiting for the next write.
     to_write: Vec<super::telemetry_store::Record>,
+    /// A write opened a new day's file: the thread tells it once.
+    new_day: bool,
     /// Markers not yet handed to the watchers.
     fresh: Vec<Marker>,
     /// What each watcher has waiting, with the time its first sample came.
@@ -449,15 +457,17 @@ impl Engine {
             store: super::telemetry_store::Store::at(store),
             gpu,
             targets: vec![],
-            headroom: None,
+            free_for_jobs: None,
             taken: 0,
             last_sample: None,
             watchers: vec![],
             files: Files::default(),
+            devices: probe::Devices::of(Path::new(probe::SYS)),
             books: vec![runner],
             scratch: Vec::new(),
             accs: BTreeMap::new(),
             to_write: vec![],
+            new_day: false,
             fresh: vec![],
             pending: BTreeMap::new(),
             disk_free_gb: None,
@@ -471,8 +481,9 @@ impl Engine {
         self.rates = rates;
     }
 
-    /// What to sample below the machine, and admission's headroom line (`avail − floor − reserved`, MiB) as of now.
-    pub fn set_targets(&mut self, targets: Vec<Target>, headroom_mib: Option<i64>) {
+    /// What to sample below the machine, and the free for jobs of the controller's last `state` frame, MiB (none before
+    /// the first): the figure the hub shows, exactly.
+    pub fn set_targets(&mut self, targets: Vec<Target>, free_for_jobs_mib: Option<i64>) {
         // a target that stays keeps its open files and its last reading; a gone one's files close; a new one starts empty
         let mut old: Vec<Option<Book>> = std::mem::take(&mut self.books)
             .into_iter()
@@ -498,7 +509,7 @@ impl Engine {
         }
         self.books = books;
         self.targets = targets;
-        self.headroom = headroom_mib;
+        self.free_for_jobs = free_for_jobs_mib;
     }
 
     /// Watcher ID wants LEVEL's samples (IDS, none: all) every ASK_MS; the rate it gets.
@@ -583,15 +594,14 @@ impl Engine {
         out
     }
 
-    /// The history RANGE asks for: the store's, the records waiting to be written and the windows still open.
-    pub fn range(&self, b2: &saman::Blocking, r: &Range) -> Ranged {
-        let mut recs = self.store.read(b2, r.from, r.to);
-        recs.extend(self.to_write.iter().cloned());
+    /// What the answer to RANGE is made of: the store's files, the records waiting to be written and the windows still open.
+    fn held(&self, b2: &saman::Blocking, r: &Range) -> super::telemetry_store::Held {
+        let mut more = self.to_write.clone();
         for (level, ids) in &self.accs {
             for (id, metrics) in ids {
                 for (code, a) in metrics {
-                    if let Some(name) = crate::proto::telemetry::metric_name(*code) {
-                        recs.push(super::telemetry_store::Record::Bucket {
+                    if let Some(name) = hofr::telemetry::metric_name(*code) {
+                        more.push(super::telemetry_store::Record::Bucket {
                             level: *level,
                             id: id.clone(),
                             metric: name,
@@ -601,14 +611,13 @@ impl Engine {
                 }
             }
         }
-        recs.retain(|rec| {
-            let t = match rec {
-                super::telemetry_store::Record::Bucket { b, .. } => b.t,
-                super::telemetry_store::Record::Marker(m) => m.at_ms,
-            };
-            t >= r.from && t < r.to
-        });
-        super::telemetry_store::ranged(recs, r)
+        self.store.held(b2, r, more)
+    }
+
+    /// The history RANGE asks for.
+    #[cfg(test)]
+    pub fn range(&self, b2: &saman::Blocking, r: &Range) -> hofr::telemetry::Ranged {
+        self.store.answer(b2, r, self.held(b2, r))
     }
 
     /// Writes the open windows out. Old day files are disk items: the disk engine removes them past `max-age`.
@@ -617,7 +626,7 @@ impl Engine {
         for (level, ids) in accs {
             for (id, metrics) in ids {
                 for (code, a) in metrics {
-                    if let Some(name) = crate::proto::telemetry::metric_name(code) {
+                    if let Some(name) = hofr::telemetry::metric_name(code) {
                         self.to_write.push(super::telemetry_store::Record::Bucket {
                             level,
                             id: id.clone(),
@@ -633,8 +642,9 @@ impl Engine {
 
     fn write_out(&mut self, b: &saman::Blocking) {
         let recs = std::mem::take(&mut self.to_write);
-        if let Err(e) = self.store.append(b, &recs) {
-            annall::eline!("sleipnir serve: telemetry: {e}");
+        match self.store.append(b, &recs) {
+            Ok(made) => self.new_day |= made,
+            Err(e) => annall::eline!("sleipnir serve: telemetry: {e}"),
         }
     }
 
@@ -650,6 +660,7 @@ impl Engine {
     /// One sampling: every series of the machine and the targets, into the scratch.
     fn sample(&mut self, b2: &saman::Blocking, now_ms: u64) {
         self.scratch.clear();
+        self.devices.forget();
         if self.taken.is_multiple_of(RETRY) {
             for b in &mut self.books {
                 for s in &mut b.slots {
@@ -680,6 +691,17 @@ impl Engine {
                     self.push(Level::Runner, 0, m, v);
                 }
             }
+            let now = read(b2, &mut self.files, &mut self.books[0], 7, RUNNER_FILES[7])
+                .and_then(refaults);
+            if let (Some(now), Some((at, then))) = (now, prev.refaults)
+                && let Some(dt) = prev_dt(at, now_ms)
+            {
+                let page = rustix::param::page_size() as f64;
+                for (k, m) in [(0, M_REFAULT_FILE), (1, M_REFAULT_ANON)] {
+                    self.push(Level::Runner, 0, m, (now[k] - then[k]) * page / MIB / dt);
+                }
+            }
+            prev.refaults = now.map(|n| (now_ms, n));
         }
         let busy = read(b2, &mut self.files, &mut self.books[0], 4, RUNNER_FILES[4])
             .and_then(busy_seconds);
@@ -720,8 +742,8 @@ impl Engine {
             .filter(|t| t.level == Level::Job)
             .count();
         self.push(Level::Runner, 0, M_JOBS, jobs as f64);
-        if let Some(h) = self.headroom {
-            self.push(Level::Runner, 0, M_HEADROOM, h as f64);
+        if let Some(h) = self.free_for_jobs {
+            self.push(Level::Runner, 0, M_FREE_FOR_JOBS, h as f64);
         }
         if self.rates.gpu {
             let gpu = self.gpu.as_mut().and_then(|g| g.read(b2));
@@ -868,7 +890,7 @@ impl Engine {
             7,
             TARGET_FILES[7],
         )
-        .map(io_stat_bytes);
+        .map(|t| probe::io_stat(b, t, &mut self.devices).sum() as f64);
         if let (Some(now), Some(then), Some(dt)) = (bytes, prev.io_bytes, dt) {
             self.push(level, index, M_IO, (now - then) / MIB / dt);
         }
@@ -906,7 +928,7 @@ impl Engine {
                 last: r.value,
             });
             if acc.window != window {
-                if let Some(name) = crate::proto::telemetry::metric_name(r.metric) {
+                if let Some(name) = hofr::telemetry::metric_name(r.metric) {
                     self.to_write.push(super::telemetry_store::Record::Bucket {
                         level: r.level,
                         id: id.to_string(),
@@ -952,7 +974,7 @@ impl Engine {
                         && self.scratch[i].index == ix
                     {
                         let r = &self.scratch[i];
-                        if let Some(name) = crate::proto::telemetry::metric_name(r.metric) {
+                        if let Some(name) = hofr::telemetry::metric_name(r.metric) {
                             values.insert(name.to_string(), r.value);
                         }
                         i += 1;
@@ -1119,14 +1141,29 @@ pub fn now_ms() -> u64 {
 const FLUSH_EVERY_MS: u64 = 60_000;
 
 /// Runs ENGINE on a thread of its own: it sleeps to the next sampling (or the next command), answers what it is told
-/// and hands every frame it makes to EMIT. The sender ends it (`Cmd::Stop`, or dropped); it writes its windows out on
-/// the way.
+/// and hands every frame it makes to EMIT; NEW_DAY hears each new day file. The sender ends it (`Cmd::Stop`, or
+/// dropped); it writes its windows out on the way.
+///
+/// A range can read a busy day's file for seconds, so a second thread answers the ranges, in their order. The sampler gives it
+/// what the answer is made of ([`super::telemetry_store::Held`]), and it ends when the sampler has ended.
 pub fn spawn(
     mut engine: Engine,
-    emit: impl Fn(crate::proto::Frame) + Send + 'static,
+    emit: impl Fn(hofr::Frame) + Send + Sync + 'static,
+    new_day: impl Fn() + Send + 'static,
 ) -> std::io::Result<std::sync::mpsc::Sender<Cmd>> {
-    use crate::proto::Frame;
+    use hofr::Frame;
     use std::sync::mpsc::{RecvTimeoutError, channel};
+    let started = |e: villa::Error| std::io::Error::other(e.to_string());
+    let emit = std::sync::Arc::new(emit);
+    let (ask, asked) = channel::<(u64, Range, super::telemetry_store::Held)>();
+    let (store, answers) = (engine.store.clone(), emit.clone());
+    saman::spawn_thread("serve-history", move |b| {
+        while let Ok((id, range, held)) = saman::recv(b, &asked) {
+            let ranged = store.answer(b, &range, held);
+            answers(Frame::TelemetryRanged { id, ranged });
+        }
+    })
+    .map_err(started)?;
     let (tx, rx) = channel::<Cmd>();
     saman::spawn_thread("serve-telemetry", move |b| {
         let mut flushed = now_ms();
@@ -1146,10 +1183,11 @@ pub fn spawn(
                     engine.watch(id, level, ids, every_ms, now_ms());
                 }
                 Ok(Cmd::Unwatch(id)) => engine.unwatch(id),
-                Ok(Cmd::Range { id, range }) => emit(Frame::TelemetryRanged {
-                    id,
-                    ranged: engine.range(b, &range),
-                }),
+                // the answer is read beside the samples; when that thread is gone, nobody hears it
+                Ok(Cmd::Range { id, range }) => {
+                    let held = engine.held(b, &range);
+                    drop(ask.send((id, range, held)));
+                }
                 Ok(Cmd::Targets(t, h)) => engine.set_targets(t, h),
                 Ok(Cmd::Mark(m)) => engine.mark(m),
                 Ok(Cmd::Rates(r)) => engine.set_rates(r),
@@ -1167,16 +1205,14 @@ pub fn spawn(
                 flushed = now;
                 engine.flush(b);
             }
+            if std::mem::take(&mut engine.new_day) {
+                new_day();
+            }
         }
         engine.flush(b);
     })
-    .map_err(|e| std::io::Error::other(e.to_string()))?;
+    .map_err(started)?;
     Ok(tx)
-}
-
-/// Admission's headroom line for MACHINE under LIMITS: the same budget admission decides on, MiB.
-pub fn headroom_mib(m: &forseti::MachineState, limits: &forseti::Limits) -> i64 {
-    forseti::admit::budget(m, limits).mem_mib
 }
 
 #[cfg(test)]
@@ -1295,6 +1331,31 @@ mod tests {
         (0..=to_ms).flat_map(|t| e.tick(b, t)).collect()
     }
 
+    /// [D] pure (a fixture tree with the kernel's own shape): `/proc/net` is a link into the reader's own process folder, and
+    /// the machine's network is read through it.
+    #[test]
+    fn the_network_is_read_where_proc_net_is_a_link() {
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            eitri::fs::rename(b, t.path("proc/net"), t.path("proc/self-net")).unwrap();
+            eitri::fs::symlink(b, "self-net", t.path("proc/net")).unwrap();
+            let mut e = t.engine(Rates::default());
+            e.watch(1, Level::Runner, vec![], 1000, 0);
+            // a rate needs two readings, and the first of the network is at the second sample
+            let all: Vec<Out> = [0, 2000, 4000]
+                .map(|t| e.tick(b, t))
+                .into_iter()
+                .flatten()
+                .collect();
+            let seen: Vec<String> = values(&all, Level::Runner, "runner")
+                .into_iter()
+                .flat_map(|(_, v)| v.into_keys())
+                .collect();
+            assert!(seen.iter().any(|k| k == "net_rx_mibs"), "{seen:?}");
+        })
+        .unwrap();
+    }
+
     /// [D] pure (a fixture tree): the sampler reads the machine's series, a slot's and a job's from files, a rate
     /// from two readings (CPU seconds over seconds, bytes over seconds), a level from one.
     #[test]
@@ -1340,7 +1401,7 @@ mod tests {
             assert!(m["disk_free_gb"] >= 0.0);
             let r = &values(&all, Level::Reservation, "a3f")[1].1;
             assert_eq!((r["reserved_mib"], r["used_mib"]), (4096.0, 1024.0));
-            assert_eq!(m["headroom_mib"], 1234.0);
+            assert_eq!(m["free_for_jobs_mib"], 1234.0);
         })
         .unwrap();
     }
@@ -1490,6 +1551,9 @@ mod tests {
                     from: 0,
                     to: 2000,
                     step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             );
             let mem = r.series.iter().find(|s| s.metric == "mem_mib").unwrap();
@@ -1497,38 +1561,6 @@ mod tests {
             assert_eq!(ts, [0, 200, 400, 600, 800, 1000]);
         })
         .unwrap();
-    }
-
-    /// [D] pure: the headroom line is admission's own budget.
-    #[test]
-    fn the_headroom_line_matches_admission() {
-        let m = forseti::MachineState {
-            name: "t".into(),
-            profile: forseti::Profile::Dedicated,
-            now: 0,
-            boot_id: "b".into(),
-            mem_total_mib: 32_768,
-            mem_available_mib: 16_384,
-            psi: Default::default(),
-            disk_free_gb: 500,
-            disk_total_gb: 1000,
-            disk_unused_gib: 0,
-            disk_health: Default::default(),
-            on_ac: true,
-            last_start: None,
-            last_start_small: false,
-            running: vec![],
-            features: vec![],
-            reachable: true,
-            others: vec![],
-            island: None,
-        };
-        let l = forseti::Limits::for_profile(forseti::Profile::Dedicated, 32_768, 8);
-        assert_eq!(headroom_mib(&m, &l), forseti::admit::budget(&m, &l).mem_mib);
-        assert_eq!(
-            headroom_mib(&m, &l),
-            16_384 - l.floor_mib as i64 - l.reserve_user_mib as i64
-        );
     }
 
     /// A card that always reads the same.
@@ -1641,6 +1673,9 @@ mod tests {
                     from: 0,
                     to: 1000,
                     step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             );
             assert_eq!(r.markers.len(), 1);
@@ -1654,7 +1689,7 @@ mod tests {
     /// [D] pure: the metric bytes the sampler uses are the format's.
     #[test]
     fn the_sampler_metric_bytes_are_the_formats() {
-        use crate::proto::telemetry::metric_name;
+        use hofr::telemetry::metric_name;
         for (b, n) in [
             (M_CPU, "cpu"),
             (M_MEM, "mem_mib"),
@@ -1670,16 +1705,26 @@ mod tests {
             (M_DISK_FREE, "disk_free_gb"),
             (M_RESERVED, "reserved_mib"),
             (M_USED, "used_mib"),
-            (M_HEADROOM, "headroom_mib"),
+            (M_FREE_FOR_JOBS, "free_for_jobs_mib"),
             (M_JOBS, "jobs"),
             (M_GPU_UTIL, "gpu_util"),
             (M_GPU_MEM, "gpu_mem_mib"),
             (M_GPU_MEM_TOTAL, "gpu_mem_total_mib"),
             (M_GPU_TEMP, "gpu_temp_c"),
             (M_GPU_POWER, "gpu_power_w"),
+            (M_REFAULT_FILE, "workingset_refault_file"),
+            (M_REFAULT_ANON, "workingset_refault_anon"),
         ] {
             assert_eq!(metric_name(b), Some(n));
         }
+    }
+
+    /// [D] pure: the two refault counters of `/proc/vmstat`, and none on a kernel that has only one of them.
+    #[test]
+    fn the_refault_counters_are_read_by_name() {
+        let t = "nr_free_pages 9\nworkingset_refault_anon 12\nworkingset_refault_file 34\nworkingset_activate_anon 5\n";
+        assert_eq!(refaults(t), Some([34.0, 12.0]));
+        assert_eq!(refaults("workingset_refault_file 34\n"), None);
     }
 
     /// [D] pure: the machine's counters parse: whole disks only (not partitions or virtual devices), interfaces but the
@@ -1690,10 +1735,6 @@ mod tests {
         assert_eq!(disk_bytes(disks), (10.0 + 20.0 + 10.0 + 20.0) * 512.0);
         let net = "h\nh\n    lo: 500 1 0 0 0 0 0 0 600 1\n  eth0: 10 1 0 0 0 0 0 0 20 1\n  eth1: 1 1 0 0 0 0 0 0 2 1\n";
         assert_eq!(net_bytes(net), (11.0, 22.0));
-        assert_eq!(
-            io_stat_bytes("8:0 rbytes=5 wbytes=7 rios=1\n8:16 rbytes=1 wbytes=1\n"),
-            14.0
-        );
     }
 
     /// [D] pure (a fixture tree): an amdgpu card's files read as utilisation, VRAM used and total in MiB, the
@@ -1756,7 +1797,7 @@ mod tests {
     #[test]
     fn the_thread_streams_frames_and_answers_a_range() {
         saman::entry(|b| {
-            use crate::proto::Frame;
+            use hofr::Frame;
             let t = Tree::new(b);
             let (tx, rx) = std::sync::mpsc::channel::<Frame>();
             let mut e = t.engine(Rates::default());
@@ -1764,9 +1805,16 @@ mod tests {
                 store_ms: 20,
                 ..Rates::default()
             });
-            let cmds = spawn(e, move |f| {
-                drop(tx.send(f));
-            })
+            let (day_tx, days) = std::sync::mpsc::channel::<String>();
+            let cmds = spawn(
+                e,
+                move |f| {
+                    drop(tx.send(f));
+                },
+                move || {
+                    drop(day_tx.send("a day".to_string()));
+                },
+            )
             .unwrap();
             cmds.send(Cmd::Watch {
                 id: 7,
@@ -1785,6 +1833,7 @@ mod tests {
                 }
             };
             assert_eq!(first.0, 7);
+            saman::recv_timeout(b, &days, wait).expect("the first day's file is told");
             assert!(first.1.iter().all(|s| s.level == Level::Job));
             let now = now_ms();
             cmds.send(Cmd::Range {
@@ -1795,6 +1844,9 @@ mod tests {
                     from: now - 60_000,
                     to: now + 60_000,
                     step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             })
             .unwrap();
@@ -1807,6 +1859,64 @@ mod tests {
             };
             assert_eq!(ranged.0, 8);
             assert!(ranged.1.series.iter().any(|s| s.id == "a3f"));
+            cmds.send(Cmd::Stop).unwrap();
+        })
+        .unwrap();
+    }
+
+    /// [D] (review of 2026-12-28: the read of a busy day stopped the sampler) A range is answered beside the samples: while an
+    /// answer is held, the viewer hears on. (The real clock: the wait only bounds a failure.)
+    #[test]
+    fn a_range_that_takes_long_does_not_stop_the_samples() {
+        saman::entry(|b| {
+            use hofr::Frame;
+            use std::sync::mpsc::channel;
+            let t = Tree::new(b);
+            let ((tx, rx), (begin, began)) = (channel::<Frame>(), channel::<()>());
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let at_gate = gate.clone();
+            let emit = move |f: Frame| {
+                if matches!(f, Frame::TelemetryRanged { .. }) {
+                    begin.send(()).expect("the test waits for it");
+                    at_gate.wait();
+                }
+                drop(tx.send(f));
+            };
+            let cmds = spawn(t.engine(Rates::default()), emit, || {}).unwrap();
+            cmds.send(Cmd::Watch {
+                id: 7,
+                level: Level::Job,
+                ids: vec![],
+                every_ms: 20,
+            })
+            .unwrap();
+            let now = now_ms();
+            cmds.send(Cmd::Range {
+                id: 8,
+                range: Range {
+                    level: Level::Job,
+                    ids: vec![],
+                    from: now - 60_000,
+                    to: now + 60_000,
+                    step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
+                },
+            })
+            .unwrap();
+            let wait = std::time::Duration::from_secs(20);
+            saman::recv_timeout(b, &began, wait).expect("the answer is on its way");
+            while rx.try_recv().is_ok() {}
+            for _ in 0..3 {
+                let f = saman::recv_timeout(b, &rx, wait).expect("the samples go on");
+                assert!(matches!(f, Frame::Telemetry { .. }), "{f:?}");
+            }
+            gate.wait();
+            while !matches!(
+                saman::recv_timeout(b, &rx, wait).expect("the answer"),
+                Frame::TelemetryRanged { id: 8, .. }
+            ) {}
             cmds.send(Cmd::Stop).unwrap();
         })
         .unwrap();
@@ -1831,6 +1941,10 @@ mod tests {
         assert_eq!(Rates::default().clamp(0), 1000);
         assert_eq!(Rates::default().clamp(2), 5);
     }
+
+    // the reads of a thread are the Linux kernel's count
+    #[cfg(target_os = "linux")]
+    mod reads;
 
     /// [D] pure: the K-row. At 5 ms with ten cgroups a tick costs under 2 % of the interval (100 µs); the best of thirty
     /// short batches, so a busy machine (the other tests run beside this one) does not read as a slow sampler.

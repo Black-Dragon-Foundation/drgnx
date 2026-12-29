@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use forseti::disk::{
-    ClassUse, DiskItem, DiskRules, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
-    NoticeStep, Pins, classes, state_of,
+    ClassUse, DiskItem, DiskSource, Evicted, FsReading, HUB_MACHINE, ItemKind, ItemState,
+    NoticeMemory, NoticeStep, Pins, classes, state_of, state_word,
 };
 use sleipnir::sync::guard::{self, Df};
 
@@ -21,33 +21,6 @@ pub use forseti::disk::DiskReport;
 
 /// How long `disk_fs` keeps a machine's btrfs readings, seconds.
 const FS_HISTORY_S: u64 = 30 * 24 * 3600;
-
-/// The machine name the hub's own sources' items are on.
-pub const HUB_MACHINE: &str = "hub";
-
-/// The one way a hub-side producer reports the bytes it owns (2026-11-23-parallel-lines.md §2.1). Its items are
-/// planned with the rest; the register asks `live` before ordering a removal and removes only through `remove`.
-pub trait DiskSource: Send + Sync {
-    /// `streams`, `records`, `recordings`.
-    fn name(&self) -> &'static str;
-    /// Its items now, sized lazily (an `st_blocks` walk).
-    fn items(&self, b: &saman::Blocking, now: u64) -> villa::Result<Vec<DiskItem>>;
-    /// True: keep it (a pin of the source's own).
-    fn live(&self, b: &saman::Blocking, id: &str) -> bool;
-    /// Removes item ID under the source's own root (`eitri`, no link followed): the bytes freed; `Kind::Refused` when
-    /// it won't.
-    fn remove(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64>;
-    /// True: the source only reports the size of what it owns (its owner removes inside it, or the item is a restore
-    /// point): the engine lists its items and never plans one.
-    fn reports_only(&self) -> bool {
-        false
-    }
-    /// The ids of its items that are in use now (a recording, a pinned run, a run of an open task): active pins of the
-    /// pass, so the plan never names them. Asked once a pass, before the plan.
-    fn active(&self, _b: &saman::Blocking) -> BTreeSet<String> {
-        BTreeSet::new()
-    }
-}
 
 /// A write to `jobs.db`, as the queue's owner runs it on the job store's connection.
 pub type DiskOp = super::job::RowOp;
@@ -73,6 +46,8 @@ pub struct MachineDisk {
     /// The items the runner refused to remove, with its reason, until the runner reports the item changed or gone
     /// ([`DiskRegister::report`]); the same refusal again adds no `disk_evictions` row.
     pub refused: BTreeMap<String, String>,
+    /// The hub's sources that did not answer the last pass: what they hold is not known, which is not 0.
+    pub unknown: Vec<String>,
 }
 
 /// One machine's disk as `runners/disk` and `runner disk` show it.
@@ -82,6 +57,8 @@ pub struct DiskView {
     pub free: u64,
     pub total: u64,
     pub ours: u64,
+    /// The runner's count before compression, where its disk holds less ([`DiskReport::counted`]).
+    pub counted: Option<u64>,
     pub quota: Option<u64>,
     pub btrfs_unallocated: Option<u64>,
     /// The quota its last pass could not meet (nothing was removed for it), with the biggest item that stays.
@@ -97,6 +74,12 @@ pub struct DiskView {
     pub items: Vec<(DiskItem, ItemState)>,
     /// The items the runner refused to remove, with its reason ([`MachineDisk::refused`]).
     pub refused: BTreeMap<String, String>,
+    /// The hub's own sources that did not answer at the last pass: what they hold is not known, and not 0.
+    pub unknown: Vec<String>,
+    /// How many items that count for `ours` have a size that the runner did not read yet: `ours` is no total then.
+    pub measuring: u32,
+    /// Why a build there starts from an older result than the last one ([`DiskReport::stuck`]).
+    pub stuck: Vec<String>,
     /// The policy the hub resolves for this machine's disk (the floors, the total and each kind's rules); none when the
     /// hub has no source of policies.
     pub policy: Option<forseti::disk::policy::DiskPolicy>,
@@ -161,7 +144,7 @@ type PendingReclaim = (
 
 /// The policy the hub resolves for MACHINE: its disk's total bytes and its profile in, the resolved policy out.
 pub type PolicyFn =
-    Arc<dyn Fn(&str, u64, forseti::Profile) -> forseti::disk::policy::DiskPolicy + Send + Sync>;
+    Arc<dyn Fn(&str, u64, forseti::MachineRole) -> forseti::disk::policy::DiskPolicy + Send + Sync>;
 
 impl Default for DiskRegister {
     fn default() -> DiskRegister {
@@ -210,7 +193,7 @@ impl DiskRegister {
         let policy = f(
             machine,
             rep.total,
-            rep.profile.unwrap_or(forseti::Profile::Dedicated),
+            rep.role.unwrap_or(forseti::MachineRole::Dedicated),
         );
         (policy.hash != rep.policy_hash).then_some(policy)
     }
@@ -272,7 +255,7 @@ impl DiskRegister {
             let policy = f(
                 machine,
                 r.total,
-                r.profile.unwrap_or(forseti::Profile::Dedicated),
+                r.role.unwrap_or(forseti::MachineRole::Dedicated),
             );
             let kind_key = format!("disk.kinds.{}.", item.kind.name());
             let class_key = format!(
@@ -456,18 +439,13 @@ impl DiskRegister {
             }
             history = Some(b);
         }
+        let policy = policy_of(self.policy.as_ref(), machine, f.total, f.role);
         let m = self.machines.entry(machine.to_string()).or_default();
         let rows: Vec<ItemRow> = f
             .items
             .iter()
             .map(|i| {
-                let state = state_of(
-                    i,
-                    now,
-                    &m.pins.active,
-                    &m.pins.pinned,
-                    &DiskRules::standard(),
-                );
+                let state = state_of(i, now, &m.pins.active, &m.pins.pinned, &policy);
                 let pinned_by = m
                     .user_pins
                     .contains(&i.id)
@@ -537,12 +515,14 @@ impl DiskRegister {
     }
 
     /// The pins for MACHINE: active what RUNNING jobs there use, pinned what NEEDED (queued jobs) name and the
-    /// user's pins. They are kept as the machine's last pins (what `reclaim` is planned with).
+    /// user's pins, with COSTS (the measured cost of each artifact copy there, from the artifact table). They are kept
+    /// as the machine's last pins (what `reclaim` is planned with).
     pub fn pins_for(
         &mut self,
         machine: &str,
         needed: &BTreeSet<String>,
         running: &BTreeSet<String>,
+        costs: BTreeMap<String, u64>,
     ) -> Pins {
         let m = self.machines.entry(machine.to_string()).or_default();
         // storage that may vanish keeps nothing for later: only what runs is kept, while it runs
@@ -561,6 +541,7 @@ impl DiskRegister {
             },
             learned_at: None,
             merged: m.merged.clone(),
+            costs,
         };
         m.pins = pins.clone();
         pins
@@ -665,29 +646,14 @@ impl DiskRegister {
         total: u64,
         quota_gb: Option<u64>,
     ) -> forseti::disk::policy::DiskPolicy {
-        let mut policy = match &self.policy {
-            Some(f) => f(HUB_MACHINE, total, forseti::Profile::Workstation),
-            None => {
-                forseti::disk::policy::resolve(
-                    total,
-                    forseti::Profile::Workstation,
-                    &forseti::disk::policy::hub_defaults(),
-                    Default::default(),
-                )
-                .0
-            }
-        };
-        if let Some(q) = quota_gb {
-            policy.quota = Some(q.saturating_mul(guard::GB));
-            policy.seal();
-        }
-        policy
+        hub_policy_of(self.policy.as_ref(), total, quota_gb)
     }
 
     /// The hub's own sources at NOW under POLICY (the hub machine's, [`DiskRegister::hub_policy`]), with DF the hub's
     /// disk and ACTIVE the ids of what runs (a job folder of a live job): their items planned (below the floor, over the
     /// quota, past their age), each asked `live` again before it goes and removed only through its source. Every
-    /// outcome is recorded as an eviction on [`HUB_MACHINE`]; the items, as the machine's items.
+    /// outcome is recorded as an eviction on [`HUB_MACHINE`]; the items, as the machine's items. The queue runs the
+    /// same pass in two halves, off its owner ([`SourcesPass`], audit M1).
     pub fn run_sources(
         &mut self,
         b: &saman::Blocking,
@@ -696,20 +662,137 @@ impl DiskRegister {
         active: &BTreeSet<String>,
         now: u64,
     ) -> Vec<Evicted> {
+        let ran = self.sources_pass().run_with(b, df, policy, active, now);
+        let done = ran.done.clone();
+        self.sources_done(ran);
+        done
+    }
+
+    /// The hub's own sources as a pass that runs on another thread (the queue's file thread): the sources and the
+    /// policy reader, no state of the register.
+    pub fn sources_pass(&self) -> SourcesPass {
+        SourcesPass {
+            sources: self.sources.clone(),
+            policy: self.policy.clone(),
+        }
+    }
+
+    /// What a [`SourcesPass`] did, into the register: the hub machine's items and disk as its report, and each eviction.
+    pub fn sources_done(&mut self, ran: SourcesRan) {
+        self.report_hub(&ran.owned, ran.df, ran.now, !ran.unknown.is_empty());
+        if let Some(hub) = self.machines.get_mut(HUB_MACHINE) {
+            hub.unknown = ran.unknown;
+        }
+        if !ran.done.is_empty() {
+            self.evicted(HUB_MACHINE, None, &ran.done);
+        }
+    }
+}
+
+/// The policy of the hub's own machine for a disk of TOTAL bytes: POLICY (the hub's source of policies, the settings)
+/// when there is one, else the built-in values of the hub; QUOTA_GB lowers `total` either way.
+/// The policy MACHINE's items are judged by: the hub's source of policies when it has one, else the built-in one for
+/// its disk's TOTAL bytes. ROLE is what the machine reported (none: the hub is shared, any other machine dedicated).
+fn policy_of(
+    src: Option<&PolicyFn>,
+    machine: &str,
+    total: u64,
+    role: Option<forseti::MachineRole>,
+) -> forseti::disk::policy::DiskPolicy {
+    let role = role.unwrap_or(if machine == HUB_MACHINE {
+        forseti::MachineRole::Shared
+    } else {
+        forseti::MachineRole::Dedicated
+    });
+    match src {
+        Some(f) => f(machine, total, role),
+        None => forseti::disk::policy::builtin(total, role),
+    }
+}
+
+fn hub_policy_of(
+    policy: Option<&PolicyFn>,
+    total: u64,
+    quota_gb: Option<u64>,
+) -> forseti::disk::policy::DiskPolicy {
+    let mut policy = match policy {
+        Some(f) => f(HUB_MACHINE, total, forseti::MachineRole::Shared),
+        None => {
+            forseti::disk::policy::resolve(
+                total,
+                forseti::MachineRole::Shared,
+                &forseti::disk::policy::hub_defaults(),
+                Default::default(),
+            )
+            .0
+        }
+    };
+    if let Some(q) = quota_gb {
+        policy.quota = Some(q.saturating_mul(guard::GB));
+        policy.seal();
+    }
+    policy
+}
+
+/// The hub's own sources' pass, for another thread (audit M1: the queue's owner does no file work): it lists, plans and
+/// removes; [`DiskRegister::sources_done`] takes what it did.
+pub struct SourcesPass {
+    sources: Vec<Arc<dyn DiskSource>>,
+    policy: Option<PolicyFn>,
+}
+
+/// What a [`SourcesPass`] did: the disk it read, every item of every source (with its source's index) and each eviction.
+pub struct SourcesRan {
+    pub df: Df,
+    pub owned: Vec<(DiskItem, usize)>,
+    pub done: Vec<Evicted>,
+    /// The sources whose items are not known.
+    pub unknown: Vec<String>,
+    pub now: u64,
+}
+
+impl SourcesPass {
+    /// The pass at NOW over the file system of ROOT (the hub's folder), with ACTIVE the ids of what runs. None: the file
+    /// system could not be read.
+    pub fn run(
+        &self,
+        b: &saman::Blocking,
+        root: &std::path::Path,
+        active: &BTreeSet<String>,
+        now: u64,
+    ) -> Option<SourcesRan> {
+        let df = guard::df(b, root).ok()?;
+        let policy = hub_policy_of(self.policy.as_ref(), df.total, None);
+        Some(self.run_with(b, df, &policy, active, now))
+    }
+
+    /// The pass at NOW with DF the hub's disk and POLICY the hub machine's.
+    fn run_with(
+        &self,
+        b: &saman::Blocking,
+        df: Df,
+        policy: &forseti::disk::policy::DiskPolicy,
+        active: &BTreeSet<String>,
+        now: u64,
+    ) -> SourcesRan {
         let mut owned: Vec<(DiskItem, usize)> = Vec::new();
         let mut pins = forseti::disk::plan::PlanPins {
             active: active.clone(),
             ..Default::default()
         };
+        let mut unknown = Vec::new();
         for (n, s) in self.sources.iter().enumerate() {
             match s.items(b, now) {
                 Ok(items) => owned.extend(items.into_iter().map(|i| (i, n))),
-                Err(e) => tracing::warn!("runners: the disk source {}: {e}", s.name()),
+                Err(e) => {
+                    tracing::warn!("runners: the disk source {}: {e}", s.name());
+                    unknown.push(s.name().to_string());
+                }
             }
             pins.active.extend(s.active(b));
         }
-        // every item of every source is the hub machine's: listed and sized, whoever removes it
-        self.report_hub(&owned, df, now);
+        // every item of every source is the hub machine's: listed and sized, whoever removes it (the register takes
+        // them in `sources_done`)
         // the engine's plan over the items that go through their source (the others only report)
         let entries: Vec<forseti::disk::value::Entry> = owned
             .iter()
@@ -754,24 +837,30 @@ impl DiskRegister {
                 freed: None,
             });
         }
-        if !done.is_empty() {
-            self.evicted(HUB_MACHINE, None, &done);
+        SourcesRan {
+            df,
+            owned,
+            done,
+            unknown,
+            now,
         }
-        done
     }
+}
 
+impl DiskRegister {
     /// The hub's own items ITEMS and its disk DF as the hub machine's report at NOW (round 0: the hub is the one
     /// writer of it, a report is never dropped as late).
-    fn report_hub(&mut self, items: &[(DiskItem, usize)], df: Df, now: u64) {
-        // a hub with nothing of its own to list is not a machine of the register
-        if items.is_empty() && !self.machines.contains_key(HUB_MACHINE) {
+    fn report_hub(&mut self, items: &[(DiskItem, usize)], df: Df, now: u64, unknown: bool) {
+        // a hub with nothing of its own to list, and nothing unknown, is not a machine of the register
+        if items.is_empty() && !unknown && !self.machines.contains_key(HUB_MACHINE) {
             return;
         }
+        let own: Vec<DiskItem> = items.iter().map(|(i, _)| i.clone()).collect();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
-            ours: items.iter().map(|(i, _)| i.bytes).sum(),
-            items: items.iter().map(|(i, _)| i.clone()).collect(),
+            ours: forseti::disk::freed::ours(&own),
+            items: own,
             ..Default::default()
         };
         self.report(HUB_MACHINE, &report, now);
@@ -779,44 +868,41 @@ impl DiskRegister {
 
     /// MACHINE's disk (every machine with none named) as `runners/disk` shows it, at NOW.
     pub fn view(&self, machine: Option<&str>, now: u64) -> Vec<DiskView> {
-        let r = DiskRules::standard();
         self.machines
             .iter()
             .filter(|(name, _)| machine.is_none_or(|m| m == name.as_str()))
             .filter_map(|(name, m)| {
                 let rep = m.report.as_ref()?;
+                let policy = policy_of(self.policy.as_ref(), name, rep.total, rep.role);
                 let items: Vec<DiskItem> = m.items.values().cloned().collect();
                 Some(DiskView {
+                    unknown: m.unknown.clone(),
+                    stuck: rep.stuck.clone(),
                     machine: name.clone(),
                     free: rep.free,
                     total: rep.total,
                     ours: rep.ours,
+                    counted: rep.counted,
                     quota: rep.quota,
                     btrfs_unallocated: rep.btrfs_unallocated,
                     quota_short: rep.quota_short.clone(),
                     fs: rep.fs.clone(),
                     ephemeral: rep.ephemeral,
                     reclaim_still_s: m.reclaim_still_s,
-                    classes: classes(&items, now, &m.pins, &r),
+                    classes: classes(&items, now, &m.pins, &policy),
+                    measuring: items
+                        .iter()
+                        .filter(|i| !forseti::disk::freed::all_read([*i]))
+                        .count() as u32,
                     items: items
                         .into_iter()
                         .map(|i| {
-                            let s = state_of(&i, now, &m.pins.active, &m.pins.pinned, &r);
+                            let s = state_of(&i, now, &m.pins.active, &m.pins.pinned, &policy);
                             (i, s)
                         })
                         .collect(),
                     refused: m.refused.clone(),
-                    policy: self.policy.as_ref().map(|f| {
-                        f(
-                            name,
-                            rep.total,
-                            rep.profile.unwrap_or(if name == HUB_MACHINE {
-                                forseti::Profile::Workstation
-                            } else {
-                                forseti::Profile::Dedicated
-                            }),
-                        )
-                    }),
+                    policy: self.policy.as_ref().map(|_| policy.clone()),
                     values: rep.values.clone(),
                     reasons: rep
                         .states
@@ -829,7 +915,40 @@ impl DiskRegister {
     }
 }
 
-/// The output pool's lines under a machine in `jobs --once` (Task 27's folders, Task 33's view): one per output item
+/// The line of a machine whose disk ROOM is under its stop floor, for `runner list` and `jobs`: the numbers, the largest
+/// items of VIEW (its last report) and whether one of its items may go. None: the disk is over its floor.
+pub fn low_line(room: forseti::attempt::DiskRoom, view: Option<&DiskView>) -> Option<String> {
+    if room.free_mib >= room.stop_mib {
+        return None;
+    }
+    let gb = |mib: u64| mib as f64 / 1024.0;
+    let mut line = format!(
+        "low disk: {:.1} GB free, under its stop floor of {:.1} GB: new builds wait",
+        gb(room.free_mib),
+        gb(room.stop_mib)
+    );
+    let mut items: Vec<&(DiskItem, ItemState)> =
+        view.map_or_else(Vec::new, |v| v.items.iter().collect());
+    items.sort_by_key(|(i, _)| std::cmp::Reverse(i.bytes));
+    let largest: Vec<String> = items
+        .iter()
+        // a size that is not read yet is too low
+        .filter(|(i, _)| i.sizing.settled())
+        .take(3)
+        .map(|(i, _)| format!("{} {:.1} GB", i.id, gb(i.bytes >> 20)))
+        .collect();
+    if !largest.is_empty() {
+        line.push_str(&format!("; the largest there: {}", largest.join(", ")));
+    }
+    // the runner's floor pass takes what no job uses, of any age
+    let may_go = |s: &ItemState| matches!(s, ItemState::Idle | ItemState::Evictable);
+    if view.is_some() && !items.iter().any(|(_, s)| may_go(s)) {
+        line.push_str("; nothing there may go now");
+    }
+    Some(line)
+}
+
+/// The lines of the parts of build results under a machine in `jobs --once` (Task 33's view): one per output item
 /// of VIEW, its id, size and how long it has been idle at NOW.
 pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
     view.items
@@ -842,20 +961,17 @@ pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
                 s if s >= 3600 => format!("{}h", s / 3600),
                 s => format!("{}m", s / 60),
             };
-            format!("output {}: {} MiB, idle {idle}", i.id, i.bytes >> 20)
+            let size = match i.sizing.settled() {
+                true => format!("{} MiB", i.bytes >> 20),
+                false => "is measured".into(),
+            };
+            format!("output {}: {size}, idle {idle}", i.id)
         })
         .collect()
 }
 
-/// A state as `disk_items.state` and the CLI write it.
-pub fn state_word(s: ItemState) -> &'static str {
-    match s {
-        ItemState::Active => "active",
-        ItemState::Idle => "idle",
-        ItemState::Evictable => "evictable",
-        ItemState::Pinned => "pinned",
-    }
-}
+#[cfg(test)]
+mod source_tests;
 
 #[cfg(test)]
 mod tests {
@@ -900,6 +1016,72 @@ mod tests {
             hosted: false,
             ..Default::default()
         }
+    }
+
+    /// [D] pure: a disk under its stop floor is never silent: the numbers, the largest items first, and that none may go
+    #[test]
+    fn a_disk_under_its_floor_names_its_largest_items() {
+        let room = |free_gib: u64| forseti::attempt::DiskRoom {
+            free_mib: free_gib * 1024,
+            stop_mib: 20 * 1024,
+        };
+        assert_eq!(low_line(room(20), None), None);
+        let sized = |id: &str, gib: u64| DiskItem {
+            bytes: gib << 30,
+            ..item(id, ItemKind::Output, 0)
+        };
+        let items = vec![sized("a", 1), sized("b", 9), sized("c", 5), sized("d", 7)];
+        let mut reg = DiskRegister::new();
+        reg.report("r1", &report(15, items), NOW);
+        let mut view = reg.view(Some("r1"), NOW).remove(0);
+        for (_, s) in &mut view.items {
+            *s = ItemState::Active;
+        }
+        let line = low_line(room(15), Some(&view)).unwrap();
+        assert!(
+            line.contains("15.0 GB free, under its stop floor of 20.0 GB"),
+            "{line}"
+        );
+        assert!(
+            line.contains("the largest there: b 9.0 GB, d 7.0 GB, c 5.0 GB;"),
+            "{line}"
+        );
+        assert!(line.ends_with("nothing there may go now"), "{line}");
+    }
+
+    /// [D] pure (review of the flat folder, 2026-12-28) A size that the runner did not read yet is no number in any view: it is
+    /// too low. The view counts what is not read, and it carries what the runner says of results that are stuck.
+    #[test]
+    fn a_size_that_is_not_read_is_no_number_in_a_view() {
+        let mut late = item("late", ItemKind::Output, 0);
+        late.sizing = forseti::disk::Sizing::Measuring;
+        let mut strange = item("strange", ItemKind::Unknown, 0);
+        strange.sizing = forseti::disk::Sizing::Measuring;
+        let read = item("read", ItemKind::Output, 0);
+        let mut reg = DiskRegister::new();
+        let rep = DiskReport {
+            stuck: vec!["b2/target: why".into()],
+            ..report(15, vec![late, read, strange])
+        };
+        reg.report("r1", &rep, NOW);
+        let view = reg.view(Some("r1"), NOW).remove(0);
+        assert_eq!(view.measuring, 1, "an unknown folder does not count");
+        assert_eq!(view.stuck, ["b2/target: why"]);
+        let room = forseti::attempt::DiskRoom {
+            free_mib: 15 * 1024,
+            stop_mib: 20 * 1024,
+        };
+        let line = low_line(room, Some(&view)).unwrap();
+        assert!(line.contains("the largest there: read 0.9 GB"), "{line}");
+        assert!(!line.contains("late"), "{line}");
+        let lines = pool_lines(&view, NOW);
+        assert_eq!(
+            lines,
+            [
+                "output late: is measured, idle 0m",
+                "output read: 953 MiB, idle 0m"
+            ]
+        );
     }
 
     /// [D] pure (spec §6.2): a report with an older `round` than the last one kept is dropped, whole: a late report
@@ -948,7 +1130,7 @@ mod tests {
     fn with_state(id: &str, kind: ItemKind, state: forseti::disk::state::ItemState) -> DiskReport {
         DiskReport {
             states: [(id.to_string(), state)].into(),
-            profile: Some(forseti::Profile::Dedicated),
+            role: Some(forseti::MachineRole::Dedicated),
             ..report(500, vec![item(id, kind, 20 * DAY)])
         }
     }
@@ -985,14 +1167,9 @@ mod tests {
         use forseti::disk::value::ItemValue;
         let mut reg = DiskRegister::new();
         reg.set_policy_source(Arc::new(
-            |_machine: &str, total: u64, profile: forseti::Profile| {
-                forseti::disk::policy::resolve(
-                    total,
-                    profile,
-                    &Default::default(),
-                    Default::default(),
-                )
-                .0
+            |_machine: &str, total: u64, role: forseti::MachineRole| {
+                forseti::disk::policy::resolve(total, role, &Default::default(), Default::default())
+                    .0
             },
         ));
         let kept = forseti::disk::state::ItemState::Kept {
@@ -1026,7 +1203,7 @@ mod tests {
         use forseti::disk::policy::{DiskPolicy, Notice};
         let mut reg = DiskRegister::new();
         reg.set_policy_source(Arc::new(
-            |_machine: &str, _total: u64, _profile: forseti::Profile| {
+            |_machine: &str, _total: u64, _role: forseti::MachineRole| {
                 let mut p = DiskPolicy {
                     notices: vec![
                         Notice {
@@ -1105,29 +1282,25 @@ mod tests {
         saman::lock(c).query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    // [D] a fresh runtime.db (Task 33): `jobs --once` lists each output folder of the pool with its size and idle time,
+    // [D] a fresh runtime.db (Task 33): `jobs --once` lists each part of a result with its size and idle time,
     // and nothing else of the machine's items
     #[test]
-    fn the_output_pool_lists_each_output_with_its_idle_time() {
+    fn the_parts_of_results_are_listed_with_their_idle_time() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let (mut reg, _c) = on_db(b, d.path());
-            let mut out = item(
-                "pool/p/private/author/tc/target/o1",
-                ItemKind::Output,
-                3 * DAY,
-            );
+            let mut out = item("part:a3f.1.target", ItemKind::Output, 3 * DAY);
             out.bytes = 5120 << 20;
             let build = item("build:x", ItemKind::BuildDir, 3600);
-            let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
+            let mut second = item("part:b7c.2.build", ItemKind::Output, 7200);
             second.bytes = 1024 << 20;
             reg.report("desk", &report(500, vec![out, build, second]), NOW);
             let view = reg.view(Some("desk"), NOW).remove(0);
             assert_eq!(
                 pool_lines(&view, NOW),
                 [
-                    "output pool/p/private/author/tc/target/o1: 5120 MiB, idle 3d",
-                    "output pool/p/q/r/s/t/o2: 1024 MiB, idle 2h",
+                    "output part:a3f.1.target: 5120 MiB, idle 3d",
+                    "output part:b7c.2.build: 1024 MiB, idle 2h",
                 ]
             );
         })
@@ -1288,7 +1461,7 @@ mod tests {
         reg.user_pin("desk", "cache:c", true).unwrap();
         let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
         let running: BTreeSet<String> = ["slot:s".to_string(), "build:b".to_string()].into();
-        let p = reg.pins_for("desk", &needed, &running);
+        let p = reg.pins_for("desk", &needed, &running, BTreeMap::new());
         assert_eq!(p.active, running);
         assert_eq!(
             p.pinned,
@@ -1296,13 +1469,13 @@ mod tests {
         );
         // a pin the user takes back leaves the pins the runner plans with
         reg.user_pin("desk", "cache:c", false).unwrap();
-        let p = reg.pins_for("desk", &needed, &running);
+        let p = reg.pins_for("desk", &needed, &running, BTreeMap::new());
         assert_eq!(p.pinned, ["artifacts/a".to_string()].into());
         assert!(reg.user_pin("desk", "nope", true).is_err());
         assert!(reg.user_pin("elsewhere", "cache:c", true).is_err());
     }
 
-    // [D] pure (`runner pin` on a pool folder): the runner hears the user's pin as the user's, apart from what a queued job
+    // [D] pure (`runner pin` on a part of a result): the runner hears the user's pin as the user's, apart from what a queued job
     // needs, so the plan keeps it over the owner's quota; `off` takes it back out of both sets
     #[test]
     fn the_runner_hears_the_users_pin_apart_from_a_queued_one() {
@@ -1320,14 +1493,14 @@ mod tests {
         );
         reg.user_pin("desk", "output:o", true).unwrap();
         let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
-        let p = reg.pins_for("desk", &needed, &BTreeSet::new());
+        let p = reg.pins_for("desk", &needed, &BTreeSet::new(), BTreeMap::new());
         assert_eq!(p.user, ["output:o".to_string()].into());
         assert_eq!(
             p.pinned,
             ["artifacts/a".to_string(), "output:o".to_string()].into()
         );
         reg.user_pin("desk", "output:o", false).unwrap();
-        let p = reg.pins_for("desk", &needed, &BTreeSet::new());
+        let p = reg.pins_for("desk", &needed, &BTreeSet::new(), BTreeMap::new());
         assert!(p.user.is_empty(), "{:?}", p.user);
         assert_eq!(p.pinned, ["artifacts/a".to_string()].into());
     }
@@ -1414,10 +1587,10 @@ mod tests {
         );
         let needed: BTreeSet<String> = ["artifacts/a".to_string()].into();
         let running: BTreeSet<String> = ["slot:s".to_string()].into();
-        let p = reg.pins_for("vm", &needed, &running);
+        let p = reg.pins_for("vm", &needed, &running, BTreeMap::new());
         assert!(p.pinned.is_empty(), "{p:?}");
         assert_eq!(p.active, running, "what runs is still kept while it runs");
-        let d = reg.pins_for("desk", &needed, &running);
+        let d = reg.pins_for("desk", &needed, &running, BTreeMap::new());
         assert_eq!(d.pinned, needed);
         assert!(reg.view(Some("vm"), NOW)[0].ephemeral);
     }
@@ -1450,10 +1623,10 @@ mod tests {
         let mut reg = DiskRegister::new();
         reg.report("desk", &report(500, vec![]), NOW);
         reg.set_merged("desk", ["slot:m".to_string()].into());
-        let p = reg.pins_for("desk", &BTreeSet::new(), &BTreeSet::new());
+        let p = reg.pins_for("desk", &BTreeSet::new(), &BTreeSet::new(), BTreeMap::new());
         assert_eq!(p.merged, ["slot:m".to_string()].into());
         assert!(
-            reg.pins_for("other", &BTreeSet::new(), &BTreeSet::new())
+            reg.pins_for("other", &BTreeSet::new(), &BTreeSet::new(), BTreeMap::new())
                 .merged
                 .is_empty()
         );

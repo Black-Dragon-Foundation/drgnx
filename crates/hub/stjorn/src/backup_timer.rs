@@ -23,12 +23,7 @@ pub const SETTLE: u64 = 300;
 /// After a failed copy, how long before the next try (seconds).
 pub const RETRY_AFTER: u64 = 3600;
 
-/// A local calendar day (a number that differs from every other day's) and the minute in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Local {
-    pub day: i64,
-    pub minute: u32,
-}
+pub use stund::{Local, local};
 
 /// Whether a copy is due now: it is 03:00 or later and no good copy was made today, and the last try (if any) is not
 /// recent.  A hub that was down at 03:00 therefore copies at its first tick after it starts.
@@ -80,24 +75,6 @@ pub fn next_wait_secs(now: u64) -> u64 {
         l.attempt.map(|(at, _)| now.saturating_sub(at)),
         up_secs(),
     )
-}
-
-/// SECS (unix) in the machine's local time.
-pub fn local(secs: u64) -> Local {
-    let t = secs as libc::time_t;
-    // SAFETY: `tm` is plain data, zeroed is a valid value; localtime_r writes only into it.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
-    if !ok {
-        return Local {
-            day: (secs / 86400) as i64,
-            minute: ((secs % 86400) / 60) as u32,
-        };
-    }
-    Local {
-        day: i64::from(tm.tm_year) * 366 + i64::from(tm.tm_yday),
-        minute: (tm.tm_hour * 60 + tm.tm_min) as u32,
-    }
 }
 
 /// The last copy made or tried, and the last good one (unix seconds).
@@ -244,9 +221,7 @@ fn up_secs() -> u64 {
         .elapsed()
         .as_secs();
     #[cfg(feature = "test-hooks")]
-    if let Some(n) = std::env::var("DRGNX_TEST_BACKUP_SETTLE_SECS")
-        .ok()
-        .and_then(|n| n.parse::<u64>().ok())
+    if let Some(n) = stig::var("DRGNX_TEST_BACKUP_SETTLE_SECS").and_then(|n| n.parse::<u64>().ok())
     {
         return if up >= n { up.max(SETTLE) } else { 0 };
     }

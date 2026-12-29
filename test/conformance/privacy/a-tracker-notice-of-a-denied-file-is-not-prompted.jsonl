@@ -1,0 +1,17 @@
+{"scenario": "privacy/a-tracker-notice-of-a-denied-file-is-not-prompted", "requires": ["v1", "test-hooks"], "doc": "Two tracker notices wait for a session, the first about a record of a denied file, planted past every other door (so no sweep of the list has retired it). The session's next free moment gives it the second one and not the first: the mock's prompts hold the open notice's word and not the denied one's."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/a.log\"], provider = \"claude\" } }\n", "mode": "600"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/repo/secret.md"}]}, "mode": "0600"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/repo"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a", "name": "$string"}}, "within_ms": 30000}
+{"do": "sqlite", "path": "$DATA/work.db", "sql": ["insert into entity (n,id,kind,title,data,origin,ver,created_tx,updated_tx) values (9001,'note:secret','note','n','{\"path\":\"$ROOT/repo/secret.md\"}','recorded',1,1,1)", "insert into entity (n,id,kind,title,data,origin,ver,created_tx,updated_tx) values (9002,'note:open','note','n','{\"path\":\"$ROOT/repo/open.md\"}','recorded',1,1,1)", "insert into message (id,sender,recipient,text,state,at,entity) values (9001,'tracker','$a','DENIEDMARK','queued',1.0,9001)", "insert into message (id,sender,recipient,text,state,at,entity) values (9002,'tracker','$a','SHOWNMARK','queued',1.0,9002)"]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$a", "text": "say one"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "file", "path": "$ROOT/a.log", "contains": "SHOWNMARK", "within_ms": 30000}
+{"do": "file_grep", "paths": ["$ROOT/a.log"], "absent": "DENIEDMARK"}
+{"do": "sql_expect", "sql": "select state from message where id = 9001", "rows": [["queued"]]}
+{"do": "sql_expect", "sql": "select count(*) from card where title like '%was not sent%'", "rows": [[1]], "within_ms": 30000}

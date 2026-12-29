@@ -9,15 +9,18 @@
 //! killed the job (written before the kill; `evicted` for an eviction), `disturbed` when the scheduler paused or
 //! evicted it (its red is then `Suspect`), and `result.json`.
 
-use super::jobwait;
-use super::parse::{self, Parser};
-use super::podman::DEADLINE_ENV;
-use super::probe::CgroupStat;
-use super::progress::{self, GuardLimits, Tracker};
-use super::result::{ResultJson, RowResult};
-use super::slices;
+use crate::jobs::parse::{self, Parser};
+use crate::jobs::phases;
+use crate::jobs::result::{DiskEnd, ResultJson, RowResult};
 use forseti::classify::{ExitEvidence, infra};
+use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
+use jord::linux::jobwait;
+use jord::linux::podman::{self, DEADLINE_ENV};
+use jord::linux::probe::CgroupStat;
+use jord::linux::progress::{self, GuardLimits, Tracker};
+use jord::linux::psi;
+use jord::linux::{run, slices};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
@@ -26,6 +29,8 @@ use std::time::Duration;
 
 /// The spec's file name in the attempt's folder.
 pub const SPEC: &str = "job.json";
+/// The attempt's record, which `serve` writes.
+pub const META: &str = "attempt.json";
 /// The kill reason's file name.
 pub const KILL_REASON: &str = "kill_reason";
 /// The state logs' start offsets.
@@ -55,13 +60,13 @@ pub struct JobExec {
     pub log: PathBuf,
     /// The `check.log` files of the job's state dirs.
     pub state_logs: Vec<PathBuf>,
-    /// The attempt's writable layer over its tree ([`crate::linux::overlay`]): removed once the job is judged.
+    /// The attempt's writable layer over its tree ([`jord::linux::overlay`]): removed once the job is judged.
     #[serde(default)]
-    pub overlay: Option<crate::linux::overlay::Overlay>,
+    pub overlay: Option<jord::linux::overlay::Overlay>,
     /// The preset's report, where the stage writes it: the parser reads it, not the log, and a report the stage did
     /// not write is a red that names it.
     #[serde(default)]
-    pub report: Option<crate::linux::overlay::ReportFile>,
+    pub report: Option<jord::linux::overlay::ReportFile>,
     /// The job gets keys: refused unless its service can't swap.
     pub keyed: bool,
     pub parser: Parser,
@@ -77,6 +82,9 @@ pub struct JobExec {
     /// limit (too few cold runs, or a host that does not read CPU time).
     #[serde(default)]
     pub cpu_s: Option<u64>,
+    /// How many runs of its history `cpu_s` came from, for a stop's words (0: not known).
+    #[serde(default)]
+    pub cpu_runs: u32,
     /// The preset's `unit-from-argv` pattern: how the peaks name a process's unit (none: its first path argument).
     #[serde(default)]
     pub unit_from_argv: Option<String>,
@@ -84,9 +92,56 @@ pub struct JobExec {
     #[serde(default)]
     pub helper: Option<HelperSpec>,
     /// The file the job's cache stats command writes (it runs after the job, inside its container: argv carries it), and
-    /// the reader of its text: job-exec reads it once the job has ended ([`super::cachestats`]).
+    /// the reader of its text: job-exec reads it once the job has ended ([`crate::jobs::cachestats`]).
     #[serde(default)]
-    pub cache_stats: Option<super::cachestats::StatsFile>,
+    pub cache_stats: Option<crate::jobs::cachestats::StatsFile>,
+    /// Why the job is not recorded (recorded keys): its slot does not hold the tree the hub keyed. The recorder reads it.
+    #[serde(default)]
+    pub no_trace: Option<forseti::recorded::NoTraceReason>,
+    /// The container is made before the command and its layers are the runner's own mounts
+    /// ([`jord::linux::ownmount`]): job-exec runs the create, mounts them with the container's label, then runs `argv`
+    /// (which starts it), and unmounts them when the command has ended. None: `argv` runs the container itself.
+    #[serde(default)]
+    pub own: Option<OwnStart>,
+}
+
+/// A container that starts after the runner's own mounts of its layers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnStart {
+    /// `podman create ...`, after `podman`.
+    pub create: Vec<String>,
+    pub mounts: Vec<jord::linux::ownmount::OwnMount>,
+}
+
+/// How the container named CONTAINER of REQ (under CAPS, placed by RA) starts: the command line (`podman run …`), or, with
+/// layers of the runner's own, `podman start -a CONTAINER` and what comes before it ([`JobExec::own`]).
+pub fn container_start(
+    req: &podman::ContainerReq,
+    caps: &podman::Caps,
+    ra: &podman::RunnerArgs,
+    container: &str,
+) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
+    let mut args = vec![];
+    let (words, mounts) = podman::built(req, caps, ra).map_err(podman::Refusal::into_error)?;
+    for a in words {
+        args.push(
+            a.into_string()
+                .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
+        );
+    }
+    let mut argv = vec!["podman".to_string()];
+    if mounts.is_empty() {
+        argv.append(&mut args);
+        return Ok((argv, None));
+    }
+    argv.extend(["start".into(), "-a".into(), container.into()]);
+    Ok((
+        argv,
+        Some(OwnStart {
+            create: args,
+            mounts,
+        }),
+    ))
 }
 
 /// What the job helper serves the job: `sleipnir job-helper` in the job's own service, ended with job-exec.
@@ -103,7 +158,7 @@ pub struct HelperSpec {
     pub hub_allow: Option<PathBuf>,
     /// A networked job's relay sidecar (its container name), which the helper starts before the job.
     #[serde(default)]
-    pub net: Option<crate::linux::podman::JobNet>,
+    pub net: Option<jord::linux::podman::JobNet>,
     /// The sidecar's `podman` arguments (`linux::podman::sidecar_argv`).
     #[serde(default)]
     pub sidecar_argv: Vec<String>,
@@ -118,6 +173,35 @@ pub struct HelperSpec {
     pub proxy_v6_fd: Option<i32>,
     #[serde(default)]
     pub proxy_port: Option<u16>,
+    /// A traced stage's recording (recorded keys): the helper listens for the shim and sends the result at its end.
+    #[serde(default)]
+    pub record: Option<RecordSpec>,
+}
+
+/// What the helper needs to record a traced stage (docs/develop/sleipnir.md, "The recorder").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordSpec {
+    /// The attempt's nonce: the shim sends it back, so only this attempt's container is taken.
+    pub nonce: u64,
+    /// Why the stage is not traced (no access, network or keys, a listing that differs): the helper then records nothing
+    /// and says so.
+    #[serde(default)]
+    pub untraced: Option<forseti::recorded::NoTraceReason>,
+    /// The job's mounts with their classes.
+    pub mounts: njosn::MountTable,
+    /// The stage's facts and tables (the preset's).
+    pub trace: forseti::recorded::TraceSpec,
+    /// Where the stage's script writes its tables, on the host (none: the stage has no output to write them in).
+    #[serde(default)]
+    pub tables_dir: Option<PathBuf>,
+    /// Container path prefix to host path prefix, for the files the tables name (a dep file).
+    #[serde(default)]
+    pub maps: Vec<(PathBuf, PathBuf)>,
+    /// For an output folder that is the lower layer of the job's own layer: its container path prefix and the lower
+    /// folder on the host. A file that the job did not write (a unit that cargo found fresh) is there, not in `maps`'
+    /// upper folder.
+    #[serde(default)]
+    pub lowers: Vec<(PathBuf, PathBuf)>,
 }
 
 /// The record of key requests that got no key in time (the helper writes it before `drgnx-key` exits 75).
@@ -157,13 +241,107 @@ pub fn kill_reason(b: &saman::Blocking, dir: &Path, reason: &str) -> io::Result<
     write_atomic(b, dir, KILL_REASON, reason.as_bytes())
 }
 
-/// The mark the ladder leaves in the attempt's folder when it freezes the job for other programs' memory load. The job's
-/// time box keeps running while it is frozen; if the box ends it, the verdict is `infra: external-load`, not `timeout`.
-pub const FROZEN_FOR_LOAD: &str = "frozen-for-load";
+/// The record of what the runner's controller did to the attempt (the allocator design, 5.3.5), in its folder: the one
+/// store of the attempt's slow and freeze state. `serve` is its one writer, and writes it after the act took (a slow, a
+/// freeze, a thaw: act, check, then record; an act that failed writes nothing); a `serve` that starts again reads it
+/// back, and job-exec reads the frozen time from it. A `serve` killed between a freeze and its record finds the job by
+/// its `disturbed` mark (`paused`) at its start and lets it go.
+pub const CONTROL: &str = "control";
 
-/// Marks the attempt in DIR frozen for other programs' load ([`FROZEN_FOR_LOAD`]).
-pub fn frozen_for_load(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
-    write_atomic(b, dir, FROZEN_FOR_LOAD, b"")
+/// The controller's record of one attempt ([`CONTROL`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Control {
+    /// How many times the controller froze it: the cooldown after the next thaw doubles with each.
+    pub freezes: u32,
+    /// How many times the controller acted on it (slowed or froze it): a job acted on before goes later in the rank.
+    pub acted: u32,
+    /// Its `memory.high` is held at its use and its CPU weight at 1.
+    pub slowed: bool,
+    /// Frozen since this time (the wall clock, ms); none: not frozen now.
+    pub frozen_since_ms: Option<u64>,
+    /// The time of its freezes that ended, ms.
+    pub frozen_ms: u64,
+    /// The pressure the freeze was for, and its value then (percent): what the hub is told again after a restart.
+    pub signal: Option<forseti::control::Signal>,
+    pub pct: u32,
+    /// The job's need at the freeze, MiB.
+    pub need_mib: u64,
+    /// A freeze for the disk: the job's disk work then, MB/s; none: another freeze, or it was not measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_mbs: Option<u64>,
+    /// The controller killed it (a shed or the one-job kill): it is never acted on again while it ends.
+    pub killed: bool,
+    /// No new freeze of it before this time (the wall clock, ms; 0: none): its cooldown after a thaw or a refused
+    /// freeze, kept here so a restart of `serve` keeps it.
+    pub cool_until_ms: u64,
+    /// The user's `jobs pause` holds it, and who paused it: only the hub's `thaw` lets it go. This record is the pause's
+    /// one store (a restart reads it here), written only after the pause took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_user: Option<String>,
+    /// Paused by the user since this time (the wall clock, ms); its time joins `frozen_ms` at the resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_since_ms: Option<u64>,
+    /// The priority that the hub gave it during its run (the highest of the jobs that wait for it), once its weights
+    /// follow it; none: the priority of its offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prio: Option<forseti::Priority>,
+}
+
+impl Control {
+    /// The attempt is held now, by the controller's freeze or by the user's pause: its processes stand still.
+    pub fn held(&self) -> bool {
+        self.frozen_since_ms.is_some() || self.by_user.is_some()
+    }
+
+    /// BY paused it at NOW_MS (the user's `jobs pause`).
+    pub fn paused(&mut self, by: String, now_ms: u64) {
+        self.by_user = Some(by);
+        self.paused_since_ms = Some(now_ms);
+    }
+
+    /// The user's pause ended at NOW_MS: its time is frozen time from here on.
+    pub fn resumed(&mut self, now_ms: u64) {
+        self.by_user = None;
+        if let Some(since) = self.paused_since_ms.take() {
+            self.frozen_ms += now_ms.saturating_sub(since);
+        }
+    }
+
+    /// The record in DIR; an attempt with none (or one that does not read) has had nothing done to it.
+    pub fn read(b: &saman::Blocking, dir: &Path) -> Control {
+        eitri::fs::read_to_string(b, dir.join(CONTROL))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes the record in DIR (atomically: job-exec reads it while the job runs).
+    pub fn write(&self, b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+        let text = serde_json::to_string(self).map_err(io::Error::other)?;
+        write_atomic(b, dir, CONTROL, text.as_bytes())
+    }
+
+    /// All the time it was held at NOW_MS (the wall clock): the freezes and the pauses that ended and the one that stands
+    /// (the freezer takes only one at a time).
+    pub fn frozen_total_ms(&self, now_ms: u64) -> u64 {
+        let since = self.frozen_since_ms.or(self.paused_since_ms);
+        self.frozen_ms + since.map_or(0, |s| now_ms.saturating_sub(s))
+    }
+}
+
+/// The time box of a job with a limit of TIMEOUT_S seconds whose record is CTL, at NOW_MS: frozen time is not run time,
+/// so the box grows by all the time it was frozen (the allocator design, 5.3.5). job-exec is the one owner of the job's
+/// time: it ends the job at this box. `serve` reads the box only to see that job-exec did not.
+pub fn time_box(timeout_s: u64, ctl: &Control, now_ms: u64) -> Duration {
+    Duration::from_secs(timeout_s.max(1)) + Duration::from_millis(ctl.frozen_total_ms(now_ms))
+}
+
+/// The wall clock, ms since the epoch.
+pub fn wall_ms() -> u64 {
+    stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The mark the scheduler leaves in the attempt's folder before it pauses or evicts the job.
@@ -205,6 +383,16 @@ fn own_cgroup(b: &saman::Blocking) -> io::Result<PathBuf> {
     Ok(Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/')))
 }
 
+/// The disk counters of the job slice at DIR now that its command has ended; AFTER is the look at its other files.
+fn disk_end(b: &saman::Blocking, dir: &Path, after: &CgroupStat) -> DiskEnd {
+    DiskEnd {
+        at_ms: wall_ms(),
+        wait_us: psi::total(b, &psi::cgroup(dir, psi::Kind::Io), true),
+        read: after.io.read,
+        written: after.io.written,
+    }
+}
+
 /// The job slice's directory: the parent of job-exec's own service, which must be SLICE.
 fn job_slice_dir(b: &saman::Blocking, slice: &str) -> Result<PathBuf, String> {
     let own = own_cgroup(b).map_err(|e| format!("job-exec's cgroup: {e}"))?;
@@ -231,14 +419,6 @@ fn read_log(b: &saman::Blocking, p: &Path) -> Vec<u8> {
         }
     }
     out
-}
-
-/// Whether the command was killed (exit 137 or SIGKILL) in a slice that had reached its `memory.max`: the kernel killed
-/// it for the slice's limit, whatever `memory.events` counted (a victim in a sub-cgroup that is not counted up, or a count
-/// that was not read). A slice that never reached its limit was killed by something else (systemd-oomd).
-fn at_its_cap(seen: &Seen, after: &CgroupStat) -> bool {
-    let killed = seen.exit_code == Some(128 + 9) || seen.signal == Some(9);
-    killed && after.limit > 0 && after.peak >= after.limit
 }
 
 /// The xattrs `systemd-oomd` sets on a cgroup it kills (its `oomd-util.c`): `user.oomd_ooms` counts the kills of that
@@ -300,7 +480,7 @@ fn who_killed(
 ) -> Option<String> {
     let name = container?;
     let since = format!("{}s", since.as_secs() + 5);
-    let out = match super::run::limited(
+    let out = match run::limited(
         b,
         program,
         &[
@@ -341,31 +521,30 @@ struct Seen {
     killer: Option<String>,
     /// systemd-oomd's xattrs were on the job's cgroup after a SIGKILL ([`oomd_marked`]).
     oomd_marked: bool,
+    /// A traced job's helper ended without its recording.
+    recorder_gone: bool,
+    /// The job slice's own `memory.events` `oom` grew: the job hit its own limit.
     oom: bool,
+    /// The job slice's `oom_kill` (or `oom_group_kill`) grew: the kernel's OOM killer ended processes of the job.
+    oom_kill: bool,
+    /// The work slice's `oom` grew: a crowd of jobs hit the work slice's limit.
+    work_oom: bool,
     timed_out: bool,
     /// A kill reason appeared while the command ran (the scheduler, the disk watch): the job is stopped whole.
     stopped: bool,
     signal: Option<i32>,
     exit_code: Option<i32>,
     setup: Option<String>,
-    /// The most of the job's non-reclaimable memory ([`CgroupStat::used_bytes`]) any look at its slice found, bytes. The
+    /// The most of the job's non-reclaimable memory, with what is in swap ([`CgroupStat::need_with_swap_bytes`]), that any look at its slice found, bytes. The
     /// one source of the row's peak: no cgroup file holds the peak of memory without the page cache (`memory.peak` counts
     /// it, and a build's written files make it many GiB).
     mem_peak: u64,
-    /// The peak the attempt's [`MEM_PEAK`] file says, bytes.
-    peak_told: u64,
 }
-
-/// The file in the attempt's folder that holds the job's peak so far, MiB (written when it grew by [`PEAK_STEP_BYTES`]):
-/// what `serve` reads for a probe's reservation, which follows the probe's peak.
-pub const MEM_PEAK: &str = "mem-peak";
-
-/// The growth of a job's peak that is told in [`MEM_PEAK`]: 64 MiB.
-const PEAK_STEP_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The job helper, running: dropping its stdin ends it.
 struct Helper {
-    child: std::process::Child,
+    child: draugr::StdChild,
+    stdout: Option<io::BufReader<std::process::ChildStdout>>,
 }
 
 impl Helper {
@@ -387,7 +566,7 @@ impl Helper {
         let spec = draugr::Spec {
             program: exe,
             args,
-            env: crate::tool::tool_env(b, &[]),
+            env: jord::tool::tool_env(b, &[]),
             cwd: None,
             stdin_null: false,
             pass_fds: vec![],
@@ -399,13 +578,13 @@ impl Helper {
             ..draugr::Opts::default()
         };
         let mut child =
-            draugr::spawn_std(b, &spec, &opts).map_err(|e| format!("the job helper: {e}"))?;
+            draugr::spawn_direct(b, &spec, &opts).map_err(|e| format!("the job helper: {e}"))?;
         let mut line = String::new();
-        let read = child
-            .stdout
-            .take()
-            .map(io::BufReader::new)
-            .map(|mut r| io::BufRead::read_line(&mut r, &mut line));
+        // the pipe stays open: a traced job's recording comes on it at the end
+        let mut stdout = child.stdout.take().map(io::BufReader::new);
+        let read = stdout
+            .as_mut()
+            .map(|r| io::BufRead::read_line(r, &mut line));
         if !matches!(read, Some(Ok(_))) || !line.starts_with("ready ") {
             // the helper never came up: it is stopped and reaped, and if that fails there is nothing left to hold
             drop(child.kill());
@@ -415,21 +594,111 @@ impl Helper {
                 dir.join("helper.log").display()
             ));
         }
-        Ok(Helper { child })
+        Ok(Helper { child, stdout })
     }
 
-    /// Ends the helper: its stdin closes, it zeroes its keys and exits.
-    fn end(mut self) {
+    /// Ends the helper: its stdin closes, it zeroes its keys, sends a traced job's recording and exits. A helper that
+    /// had ended before its stdin closed died (killed, crashed): that is told, with whatever it had sent.
+    fn end(mut self) -> HelperEnd {
+        let early = matches!(self.child.try_wait(), Ok(Some(_)));
         drop(self.child.stdin.take());
-        if let Err(e) = self.child.wait() {
-            tracing::debug!(error = %e, "waiting for the job helper");
+        let recorded = self.stdout.take().and_then(recorded_in);
+        let clean = match self.child.wait() {
+            Ok(st) => st.success(),
+            Err(e) => {
+                tracing::debug!(error = %e, "waiting for the job helper");
+                false
+            }
+        };
+        HelperEnd {
+            recorded,
+            died: early || !clean,
         }
+    }
+}
+
+/// The recording that a traced job's helper sent (`recorded <json>`): the last one on OUT.
+#[cfg(target_os = "linux")]
+fn recorded_in(
+    out: io::BufReader<std::process::ChildStdout>,
+) -> Option<forseti::recorded::Recorded> {
+    let mut recorded = None;
+    for line in io::BufRead::lines(out).map_while(Result::ok) {
+        if let Some(json) = line.strip_prefix(crate::helper::RECORDED)
+            && let Ok(r) = serde_json::from_str(json.trim())
+        {
+            recorded = Some(r);
+        }
+    }
+    recorded
+}
+
+/// A system with no job helper has no recording: a job there never starts one.
+#[cfg(not(target_os = "linux"))]
+fn recorded_in(
+    _out: io::BufReader<std::process::ChildStdout>,
+) -> Option<forseti::recorded::Recorded> {
+    None
+}
+
+/// How the helper ended.
+struct HelperEnd {
+    /// The recording that a traced job's helper sent (`recorded <json>`).
+    recorded: Option<forseti::recorded::Recorded>,
+    /// It ended before its stdin closed, or with a failure status.
+    died: bool,
+}
+
+/// An attempt that must not run (WHY: its slot can't be held at its inputs): `infra: setup`, WHY in its log and in a
+/// `result.json` of DIR. The process's exit code: 0 when the result is written, else 2.
+pub fn setup_failed(b: &saman::Blocking, dir: &Path, why: &str) -> std::process::ExitCode {
+    use io::Write;
+    use std::process::ExitCode;
+    annall::eline!("sleipnir job-exec: {}: {why}", dir.display());
+    let Ok(spec) = JobExec::read(b, dir) else {
+        return ExitCode::from(2);
+    };
+    if let Err(e) = eitri::open_append(b, Path::new(&spec.log), Some(0o644))
+        .map_err(io::Error::from)
+        .and_then(|mut f| writeln!(f, "sleipnir job-exec: the attempt can't start: {why}"))
+    {
+        annall::eline!("sleipnir job-exec: {}: {e}", spec.log.display());
+    }
+    let r = ResultJson {
+        verdict: Verdict::Infra(infra::SETUP.into()),
+        step: None,
+        infra: Some(format!("infra: {}", infra::SETUP)),
+        counts: Default::default(),
+        rows: vec![],
+        failing: vec![],
+        machine: spec.machine,
+        grant: spec.grant,
+        wall_s: 0.0,
+        cpu_s: 0.0,
+        mem_peak_mib: 0,
+        peak_with_cache_mib: 0,
+        io_mib: 0,
+        written_mib: 0,
+        disk_end: None,
+        mem_overshoot_mib: None,
+        peaks: vec![],
+        cache: None,
+        recorded: None,
+        phases: vec![],
+        disturbed: false,
+        log: spec.log.display().to_string(),
+    };
+    match r.write(b, dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(2),
     }
 }
 
 /// Runs SPEC from the attempt's folder DIR and writes `result.json` there; the result.
 pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let t0 = stund::Instant::now();
+    let setup_lap = stund::Lap::start();
+    let mut rows: Vec<forseti::phase_row::PhaseRow> = vec![];
     let offsets: Vec<(PathBuf, u64)> = spec
         .state_logs
         .iter()
@@ -448,6 +717,16 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let before = slice
         .as_ref()
         .ok()
+        .and_then(|d| CgroupStat::read(b, d).ok())
+        .unwrap_or_default();
+    // the work slice (the job slice's parent) holds the crowd's stop: its `oom` counts what the job slice's own does not
+    let work_dir = slice
+        .as_ref()
+        .ok()
+        .and_then(|d| d.parent())
+        .map(Path::to_path_buf);
+    let work_before = work_dir
+        .as_deref()
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
     let killed =
@@ -517,6 +796,12 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     };
     let period = Duration::from_secs(period);
     let mut next = period;
+    // the frozen time of the last thaw the guard was started again for
+    let mut thawed_ms = Control::read(b, dir).frozen_ms;
+    // the setup ends here: the command starts (or never will)
+    rows.push(phases::row(name::SETUP, &setup_lap));
+    let command_lap = stund::Lap::start();
+    let commanded = seen.setup.is_none();
     if seen.setup.is_none() {
         let deadline = stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
@@ -533,7 +818,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         let job = draugr::Spec {
             program: (&spec.argv[0]).into(),
             args: spec.argv[1..].iter().map(Into::into).collect(),
-            env: crate::tool::tool_env(b, &env),
+            env: jord::tool::tool_env(b, &env),
             cwd: spec.cwd.clone(),
             stdin_null: true,
             pass_fds: vec![],
@@ -545,8 +830,18 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             stderr: draugr::Redirect::Inherit,
             ..draugr::Opts::default()
         };
-        match draugr::spawn_std(b, &job, &opts) {
-            Err(e) => seen.setup = Some(format!("{}: {e}", spec.argv[0])),
+        // a container with layers of the runner's own is made and its layers mounted first; the command starts it
+        let made = match &spec.own {
+            Some(o) => jord::linux::ownmount::create_and_mount(b, &o.create, &env, &o.mounts)
+                .map(|_| ())
+                .map_err(|e| format!("the container's own mounts: {e}")),
+            None => Ok(()),
+        };
+        let spawned = made.and_then(|()| {
+            draugr::spawn_direct(b, &job, &opts).map_err(|e| format!("{}: {e}", spec.argv[0]))
+        });
+        match spawned {
+            Err(e) => seen.setup = Some(e),
             Ok(mut child) => {
                 // the loop waits for a word, not a tick: the command's end (a pidfd), a file made in the attempt's folder
                 // (the scheduler's kill reason) and a write of the slice's `memory.events` (a limit counted); the three
@@ -589,27 +884,29 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         .ok()
                         .and_then(|d| CgroupStat::read(b, d).ok());
                     if let Some(s) = &looked {
-                        seen.mem_peak = seen.mem_peak.max(s.used_bytes());
-                        // a peak that grew by a step is a fact `serve` reads: a probe's reservation follows it. A write on
-                        // a growth, never on a clock: a job that holds its memory writes nothing.
-                        if seen.mem_peak >= seen.peak_told.saturating_add(PEAK_STEP_BYTES) {
-                            seen.peak_told = seen.mem_peak;
-                            let mib = (seen.mem_peak / (1024 * 1024)).to_string();
-                            if let Err(e) = write_atomic(b, dir, MEM_PEAK, mib.as_bytes()) {
-                                annall::eline!("sleipnir job-exec: {MEM_PEAK}: {e}");
-                            }
-                        }
+                        seen.mem_peak = seen.mem_peak.max(s.need_with_swap_bytes());
                     }
                     if looked.is_some_and(|s| killed(&s)) {
-                        seen.oom = true;
+                        seen.oom_kill = true;
                         break;
                     }
-                    if t0.elapsed() >= Duration::from_secs(spec.timeout_s.max(1)) {
+                    // frozen time is not run time: the controller's record says how long the job was frozen, and the
+                    // box and the progress guard leave that time out (a write of the record wakes this wait)
+                    let ctl = Control::read(b, dir);
+                    let boxed = time_box(spec.timeout_s, &ctl, wall_ms());
+                    if t0.elapsed() >= boxed {
                         seen.timed_out = true;
                         break;
                     }
                     let at = t0.elapsed();
-                    if at >= next {
+                    if !ctl.held() && ctl.frozen_ms != thawed_ms {
+                        // a thaw: the guard starts again from now, so the frozen time is no stall
+                        thawed_ms = ctl.frozen_ms;
+                        last = progress::read(b, at, slice_dir, &logs, &last);
+                        tracker = Tracker::new(last);
+                        next = at + period;
+                    }
+                    if !ctl.held() && at >= next {
                         next = at + period;
                         last = progress::read(b, at, slice_dir, &logs, &last);
                         let stopped = tracker.see(last, &limits);
@@ -640,33 +937,56 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                     }
                     // wait for the next word; the bounds with no event are the guard's next reading, the time box and the
                     // look at the job's memory ([`jobwait::PEAK_EVERY`])
-                    let at = t0.elapsed();
-                    let within = jobwait::PEAK_EVERY
-                        .min(next.saturating_sub(at))
-                        .min(Duration::from_secs(spec.timeout_s.max(1)).saturating_sub(at));
+                    let within = wait_bound(t0.elapsed(), next, boxed, ctl.held());
                     match &wait {
                         Some(w) => {
                             w.until(b, within);
                         }
+                        // timer: deadline — a kernel with no pidfd gives the job's end no event; the wait is the loop's bound
                         None => stund::sleep_blocking(within.min(jobwait::NO_PIDFD_EVERY)),
                     }
                 }
             }
         }
     }
+    if commanded {
+        rows.push(phases::row(name::COMMAND, &command_lap));
+    }
+    // the container has ended: the layers of the runner's own are unmounted (`volatile`: no sync, milliseconds) before
+    // the results are read from their uppers and the store of results keeps or drops them
+    if let Some(o) = &spec.own {
+        jord::linux::ownmount::unmount_all(b, &o.mounts);
+    }
+    let results_lap = stund::Lap::start();
+    let mut recorded = None;
     if let Some(h) = helper {
-        h.end();
+        let ended = h.end();
+        // a traced job whose helper left no recording lost it: the run is not a fair sample
+        if spec.helper.as_ref().is_some_and(|h| h.record.is_some()) {
+            match ended.recorded {
+                Some(r) if !ended.died => recorded = Some(r),
+                _ => seen.recorder_gone = true,
+            }
+        }
     }
     let after = slice
         .as_ref()
         .ok()
         .and_then(|d| CgroupStat::read(b, d).ok())
         .unwrap_or_default();
-    seen.oom |= killed(&after) || at_its_cap(&seen, &after);
+    let disk_end = slice.as_ref().ok().map(|d| disk_end(b, d, &after));
+    let work_after = work_dir
+        .as_deref()
+        .and_then(|d| CgroupStat::read(b, d).ok())
+        .unwrap_or_default();
+    seen.oom |= after.oom > before.oom;
+    seen.oom_kill |= killed(&after);
+    seen.work_oom = work_after.oom > work_before.oom;
     // a SIGKILL that no limit counted and nothing of ours sent: ask podman whether somebody killed the container
     let sigkilled = seen.exit_code == Some(128 + 9) || seen.signal == Some(9);
     if sigkilled
         && !seen.oom
+        && !seen.oom_kill
         && !seen.stopped
         && !seen.timed_out
         && seen.setup.is_none()
@@ -684,8 +1004,10 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             );
         }
     }
-    let stop_slice = seen.oom || seen.timed_out || seen.stopped;
+    let stop_slice = seen.oom || seen.oom_kill || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
+    result.recorded = recorded;
+    result.disk_end = disk_end;
     result.peaks = end_peaks(b, peaks);
     // the per-process peaks are a lower bound that a short spike between two looks cannot escape
     let biggest = result.peaks.iter().map(|p| p.peak_mib).max().unwrap_or(0);
@@ -694,7 +1016,13 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     result.cache = spec
         .cache_stats
         .as_ref()
-        .and_then(|p| super::cachestats::of_file(b, p));
+        .and_then(|p| crate::jobs::cachestats::of_file(b, p));
+    // the rows the runner's serve noted before the launch, then this part's own
+    result.phases = phases::read(b, dir);
+    result.phases.extend(rows);
+    result
+        .phases
+        .push(phases::row(name::RESULTS_WRITE, &results_lap));
     if let Err(e) = result.write(b, dir) {
         annall::eline!("sleipnir job-exec: result.json: {e}");
     }
@@ -711,7 +1039,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     }
     // what the stage wrote in its tree goes with the attempt, now that its report is read
     if let Some(o) = &spec.overlay {
-        crate::linux::overlay::remove(b, o);
+        jord::linux::overlay::remove(b, o);
     }
     result
 }
@@ -723,15 +1051,16 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
         stall_s: spec.stall_s.unwrap_or(progress::STALL_S),
         silent_s: spec.silent_s.unwrap_or(progress::SILENT_S),
         cpu_s: spec.cpu_s,
+        cpu_runs: spec.cpu_runs,
         ..GuardLimits::defaults(spec.timeout_s.max(1))
     }
 }
 
 /// A line of job-exec's own at the end of the attempt's LOG.
-fn note_in_log(b: &saman::Blocking, log: &Path, line: &str) {
+pub(crate) fn note_in_log(b: &saman::Blocking, log: &Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = eitri::open_append(b, std::path::Path::new(&log), None)
-        && let Err(e) = writeln!(f, "sleipnir job-exec: {line}")
+        && let Err(e) = writeln!(f, "{}{line}", forseti::classify::RUNNER_NOTE)
     {
         annall::eline!("sleipnir job-exec: {line}: {e}");
     }
@@ -777,12 +1106,12 @@ fn start_peaks(_slice: Option<&Path>, _pattern: Option<&str>) -> Option<PeakWatc
 }
 
 #[cfg(target_os = "linux")]
-fn end_peaks(b: &saman::Blocking, w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+fn end_peaks(b: &saman::Blocking, w: Option<PeakWatch>) -> Vec<crate::jobs::result::Peak> {
     w.map(|w| w.end(b)).unwrap_or_default()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn end_peaks(_b: &saman::Blocking, _w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+fn end_peaks(_b: &saman::Blocking, _w: Option<PeakWatch>) -> Vec<crate::jobs::result::Peak> {
     vec![]
 }
 
@@ -796,7 +1125,7 @@ const TAIL_BYTES: usize = 4096;
 /// The step a failed attempt ended in, from its LOG: the last step mark names it (step 1 of 1 when there is none), and
 /// what follows the mark, less the marks themselves, is its output: the last [`TAIL_LINES`] lines that fit in
 /// [`TAIL_BYTES`].
-fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> super::result::StepEnd {
+fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> crate::jobs::result::StepEnd {
     let text = String::from_utf8_lossy(log);
     let (mut index, mut of) = (1, 1);
     let mut lines: Vec<&str> = vec![];
@@ -821,7 +1150,7 @@ fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> super::result
         tail.push((*l).to_string());
     }
     tail.reverse();
-    super::result::StepEnd {
+    crate::jobs::result::StepEnd {
         index,
         of,
         exit,
@@ -840,7 +1169,7 @@ fn judge_run(
     wall: Duration,
 ) -> ResultJson {
     // the preset's report when it names one (where the stage wrote it), else the log
-    let (text, missing) = crate::linux::overlay::report_text(b, spec.report.as_ref(), &spec.log);
+    let (text, missing) = jord::linux::overlay::report_text(b, spec.report.as_ref(), &spec.log);
     if let Some(why) = &missing {
         note_in_log(b, &spec.log, why);
     }
@@ -849,7 +1178,10 @@ fn judge_run(
         &text.unwrap_or_else(|| read_log(b, &spec.log)),
     );
     let reason = read_kill_reason(b, dir);
-    let oom = seen.oom || at_its_cap(seen, after);
+    // the verdict follows `memory.events` only (spec 5.3.7): the job's own `oom` is an `oom`; the kernel's kill with no
+    // `oom` of the job, in a work slice whose `oom` grew, is a crowd's stop (`contention-oom`, no censored row)
+    let contention = seen.oom_kill && !seen.oom && seen.work_oom;
+    let oom = seen.oom || (seen.oom_kill && !contention);
     // a key that never came is the runner's failure, known from the helper's record, never from the exit code alone
     let key_missed = eitri::fs::present(b, dir.join(KEY_TIMEOUT));
     let ev = ExitEvidence {
@@ -858,13 +1190,12 @@ fn judge_run(
             (Some(_), _) => Some(infra::SETUP.to_string()),
             (None, Some(r)) if r != EVICTED => Some(r),
             (None, None) if key_missed => Some(format!("infra: {}", infra::KEY_NOT_DELIVERED)),
-            // frozen for another program's load until its time box ran out: the machine's end, never the job's `timeout`
-            (None, None) if seen.timed_out && eitri::fs::present(b, dir.join(FROZEN_FOR_LOAD)) => {
-                Some(format!("infra: {}", infra::EXTERNAL_LOAD))
-            }
+            // the recorder of a traced job ended before the job: its recording is gone
+            (None, None) if seen.recorder_gone => Some(format!("infra: {}", infra::RECORDER)),
             _ => None,
         },
         oom_kill_grew: oom,
+        contention_oom: contention,
         oomd_line: None,
         oomd_marked: seen.oomd_marked,
         killer: seen.killer.clone(),
@@ -916,29 +1247,105 @@ fn judge_run(
         grant: spec.grant,
         wall_s: wall.as_secs_f64(),
         cpu_s: after.cpu_usec.saturating_sub(before.cpu_usec) as f64 / 1e6,
-        // a job the kernel killed at its limit held at least the limit: the looks every TICK miss a spike that reaches it
-        // between two of them, and a row that learned less would size the next run under the cap that killed this one
-        mem_peak_mib: seen.mem_peak.max(after.used_bytes()).max(if oom {
-            spec.grant.mem_cap_mib * 1024 * 1024
-        } else {
-            0
-        }) / (1024 * 1024),
+        // the need peak; only a job that hit its own limit (`oom`) held at least the limit live at the end (`memory.max`
+        // read then, which the grant may no longer name): the looks every TICK miss a spike that reaches it between two
+        // of them, and a row that learned less would size the next run under the cap that killed this one
+        mem_peak_mib: seen
+            .mem_peak
+            .max(after.need_with_swap_bytes())
+            .max(if seen.oom { after.limit } else { 0 })
+            / (1024 * 1024),
         peak_with_cache_mib: after.peak / (1024 * 1024),
         io_mib: after
-            .io_bytes
-            .saturating_sub(before.io_bytes)
+            .io
+            .sum()
+            .saturating_sub(before.io.sum())
             .div_ceil(1024 * 1024),
+        written_mib: after
+            .io
+            .written
+            .saturating_sub(before.io.written)
+            .div_ceil(1024 * 1024),
+        disk_end: None,
         mem_overshoot_mib: None,
         peaks: vec![],
         cache: None,
+        recorded: None,
+        phases: vec![],
         disturbed,
         log: spec.log.display().to_string(),
     }
 }
 
+/// How long job-exec's wait may last at AT (the job's run time): the look at the job's memory
+/// ([`jobwait::PEAK_EVERY`]), the time box BOXED and the progress guard's next reading NEXT, which a FROZEN job does not
+/// read: its reading is no bound (it stays in the past while the job is frozen, and a bound of zero is a spin). The thaw
+/// writes the `control` record, a file moved into the attempt's folder, which wakes the wait.
+fn wait_bound(at: Duration, next: Duration, boxed: Duration, frozen: bool) -> Duration {
+    let guard = if frozen {
+        Duration::MAX
+    } else {
+        next.saturating_sub(at)
+    };
+    jobwait::PEAK_EVERY.min(guard).min(boxed.saturating_sub(at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod oom;
+    #[cfg(target_os = "linux")]
+    mod rk;
+
+    /// [D] The end of a job has its slice's own counters, from a folder with the kernel's files: the time that ALL its
+    /// processes waited (`full`, not `some`), and what it read and wrote, each apart.
+    #[test]
+    fn the_end_of_a_job_has_its_slices_disk_counters() {
+        saman::entry(|b| {
+            let clock =
+                stund::Manual::with_wall(std::time::UNIX_EPOCH + Duration::from_millis(5_250));
+            let _clock = clock.on_this_thread();
+            let d = tempfile::tempdir().unwrap();
+            let file = |name: &str, text: &str| {
+                eitri::replace_file(b, &d.path().join(name), text.as_bytes()).unwrap();
+            };
+            file("memory.current", "0\n");
+            file(
+                "io.stat",
+                "4095:1 rbytes=3000 wbytes=500 rios=3 wios=1 dbytes=0 dios=0\n",
+            );
+            let zero = "avg10=0.00 avg60=0.00 avg300=0.00";
+            let pressure = format!("some {zero} total=9000\nfull {zero} total=4000\n");
+            file(psi::Kind::Io.cgroup_name(), &pressure);
+            let after = CgroupStat::read(b, d.path()).unwrap();
+            let end = DiskEnd {
+                at_ms: 5_250,
+                wait_us: 4000,
+                read: 3000,
+                written: 500,
+            };
+            assert_eq!(disk_end(b, d.path(), &after), end);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (the freeze hang of 2026-12-21: job-exec's main thread spun at 83 % of a core while its job was frozen)
+    /// A frozen job's guard is not read, so its passed reading is no bound: the wait still waits (the look at the memory,
+    /// the box); an unfrozen job's passed reading is due at once.
+    #[test]
+    fn a_frozen_jobs_wait_never_spins_on_the_guards_passed_reading() {
+        let (at, next, boxed) = (
+            Duration::from_secs(100),
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+        assert_eq!(wait_bound(at, next, boxed, true), jobwait::PEAK_EVERY);
+        assert_eq!(wait_bound(at, next, boxed, false), Duration::ZERO);
+        // the box bounds a frozen job's wait too
+        let near = Duration::from_millis(100_300);
+        assert_eq!(wait_bound(at, next, near, true), Duration::from_millis(300));
+    }
 
     fn spec(log: &Path) -> JobExec {
         JobExec {
@@ -965,9 +1372,12 @@ mod tests {
             stall_s: None,
             silent_s: None,
             cpu_s: None,
+            cpu_runs: 0,
             unit_from_argv: None,
             helper: None,
             cache_stats: None,
+            no_trace: None,
+            own: None,
         }
     }
 
@@ -1031,75 +1441,6 @@ mod tests {
                 Duration::from_secs(1),
             );
             assert_eq!(r.step, None);
-        })
-        .unwrap();
-    }
-
-    /// [D] (proof run 10i: `cargo clippy` killed by its own slice at 4167 MiB, recorded `infra: oomd/killed` at 2052 MiB)
-    /// A command that ended 137 in a slice that had reached its `memory.max` was killed for that limit, whatever
-    /// `memory.events` counted: the verdict is `oom`, and its peak is the cap, not the lower figure the looks saw between
-    /// two ticks. A 137 in a slice that never reached its limit is still systemd-oomd's, and its peak is what was seen.
-    #[test]
-    fn a_kill_at_the_slices_limit_is_oom_with_the_cap_as_its_peak() {
-        saman::entry(|b| {
-            let d = tempfile::tempdir().unwrap();
-            let log = d.path().join("a3f.1.log");
-            eitri::replace_file(b, std::path::Path::new(&log), "Checking foo\n".as_bytes())
-                .unwrap();
-            let mut s = spec(&log);
-            s.grant.mem_cap_mib = 4167;
-            let mib = 1024 * 1024;
-            let seen = Seen {
-                exit_code: Some(137),
-                mem_peak: 2052 * mib,
-                ..Default::default()
-            };
-            let at_cap = CgroupStat {
-                limit: 4167 * mib,
-                peak: 4167 * mib,
-                ..CgroupStat::default()
-            };
-            let judge = |after: &CgroupStat| {
-                judge_run(
-                    b,
-                    d.path(),
-                    &s,
-                    &seen,
-                    &CgroupStat::default(),
-                    after,
-                    Duration::from_secs(1),
-                )
-            };
-            let r = judge(&at_cap);
-            assert_eq!(r.verdict, Verdict::Oom);
-            assert_eq!(r.mem_peak_mib, 4167);
-            // the slice never reached its limit: the kill is not the limit's, and with no oomd line it is not oomd's
-            // either: it came from outside
-            let below = CgroupStat {
-                peak: 3000 * mib,
-                ..at_cap
-            };
-            let r = judge(&below);
-            assert_eq!(
-                r.verdict,
-                Verdict::Infra("killed from outside (sender unknown)".into())
-            );
-            assert_eq!(r.mem_peak_mib, 2052);
-            // a kill the slice counted (`memory.events`) is the cap too, with no limit read
-            let counted = Seen {
-                oom: true,
-                ..Default::default()
-            };
-            let r = judge_run(
-                b,
-                d.path(),
-                &s,
-                &counted,
-                &CgroupStat::default(),
-                &CgroupStat::default(),
-                Duration::from_secs(1),
-            );
-            assert_eq!((r.verdict, r.mem_peak_mib), (Verdict::Oom, 4167));
         })
         .unwrap();
     }
@@ -1320,7 +1661,7 @@ mod tests {
         let mut s = spec(&log);
         s.parser = Parser::from_name("junit").unwrap();
         let host = d.path().join("tree.upper/junit.xml");
-        s.report = Some(crate::linux::overlay::ReportFile {
+        s.report = Some(jord::linux::overlay::ReportFile {
             rel: "junit.xml".into(),
             host: host.clone(),
         });
@@ -1385,7 +1726,7 @@ mod tests {
                 ..Default::default()
             };
             let r = judge(&killed);
-            assert_eq!((r.verdict, r.disturbed), (Verdict::Evicted, true));
+            assert_eq!((r.verdict, r.disturbed), (Verdict::Shed, true));
         })
         .unwrap();
     }
@@ -1447,7 +1788,7 @@ mod tests {
             kill_reason(b, d.path(), EVICTED).unwrap();
             assert_eq!(
                 judge_run(b, d.path(), &s, &killed, &st, &st, Duration::from_secs(1)).verdict,
-                Verdict::Evicted
+                Verdict::Shed
             );
             // a setup refusal is infra: setup, never red
             eitri::fs::remove_file(b, d.path().join(KILL_REASON)).unwrap();
@@ -1476,34 +1817,102 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] pure (design §5.5, "Other programs' load"): a job the ladder froze for another program's memory load, whose
-    /// time box then ran out, ends `infra: external-load`: the machine's, never a `timeout` of the job's own, and never red.
-    /// A job that was not frozen keeps its `timeout`.
+    /// [D] (the allocator design, 5.3.5, "Frozen time is not run time"): a job with a 600 s limit, frozen 120 s by the
+    /// controller, has a box of 720 s; while it is frozen the box grows with the freeze. The record `serve` writes is what
+    /// job-exec reads, through the file in the attempt's folder.
     #[test]
-    fn a_frozen_jobs_time_box_ends_external_load_not_timeout() {
+    fn frozen_time_is_not_run_time() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let log = d.path().join("a3f.1.log");
-            eitri::replace_file(b, std::path::Path::new(&log), "ok 1 a\n".as_bytes()).unwrap();
-            let s = spec(&log);
-            let st = CgroupStat::default();
-            let boxed = Seen {
-                timed_out: true,
-                ..Default::default()
-            };
-            let run = |b: &saman::Blocking| {
-                judge_run(b, d.path(), &s, &boxed, &st, &st, Duration::from_secs(9))
-            };
-            assert_eq!(run(b).verdict, Verdict::Timeout);
-            frozen_for_load(b, d.path()).unwrap();
-            let r = run(b);
             assert_eq!(
-                (r.verdict, r.infra.as_deref()),
-                (
-                    Verdict::Infra("external-load".into()),
-                    Some("infra: external-load")
-                )
+                time_box(600, &Control::read(b, d.path()), 1_000_000),
+                Duration::from_secs(600),
+                "a job never frozen has its own box"
             );
+            let thawed = Control {
+                freezes: 1,
+                acted: 1,
+                frozen_ms: 120_000,
+                ..Control::default()
+            };
+            thawed.write(b, d.path()).unwrap();
+            let read = Control::read(b, d.path());
+            assert_eq!(read, thawed);
+            assert_eq!(time_box(600, &read, 1_000_000), Duration::from_secs(720));
+            let frozen = Control {
+                frozen_since_ms: Some(1_000_000),
+                ..thawed
+            };
+            assert_eq!(
+                time_box(600, &frozen, 1_030_000),
+                Duration::from_secs(750),
+                "a freeze that stands counts up to now"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] (desktop, 2026-12-22: two jobs the user had paused ended `infra: stuck (stall)` after 20 minutes) A user's pause
+    /// holds the job as a freeze does: the guard does not read it, and its time is not run time, while it stands and after.
+    #[test]
+    fn a_users_pause_is_not_run_time() {
+        let mut c = Control::default();
+        assert!(!c.held());
+        c.paused("you".into(), 1_000_000);
+        assert!(c.held(), "the guard leaves a paused job alone");
+        assert_eq!(time_box(600, &c, 1_030_000), Duration::from_secs(630));
+        c.resumed(1_120_000);
+        assert!(!c.held());
+        assert_eq!(c.by_user, None);
+        assert_eq!(c.frozen_ms, 120_000, "the guard starts again at the resume");
+        assert_eq!(time_box(600, &c, 9_000_000), Duration::from_secs(720));
+    }
+
+    /// [D] The record of an attempt that runs while the runner is updated: what the runner before this one wrote (2026-12-28)
+    /// reads as it was, frozen or paused by the user. A record that this one writes has the names that the older job-exec
+    /// reads, and no other, so the way back works too.
+    #[test]
+    fn the_record_of_the_runner_before_reads_and_goes_back() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let frozen = serde_json::json!({
+                "freezes": 6, "acted": 7, "slowed": true, "frozen_since_ms": 1_000_000, "frozen_ms": 120_000,
+                "signal": "mem-full-work", "pct": 12, "need_mib": 4501, "for_prio": "P1", "disk_mbs": 180,
+                "killed": false, "cool_until_ms": 0, "prio": "P3"
+            });
+            let paused = serde_json::json!({
+                "freezes": 0, "acted": 0, "slowed": false, "frozen_since_ms": null, "frozen_ms": 120_000,
+                "signal": null, "pct": 0, "need_mib": 0, "killed": false, "cool_until_ms": 0,
+                "by_user": "you", "paused_since_ms": 1_000_000
+            });
+            for old in [frozen, paused] {
+                let file = d.path().join(CONTROL);
+                eitri::replace_file(b, &file, old.to_string().as_bytes()).unwrap();
+                let read = Control::read(b, d.path());
+                assert!(read.held(), "{read:?}");
+                // 600 s of its own, 120 s of the pauses before and 30 s of this one
+                assert_eq!(time_box(600, &read, 1_030_000), Duration::from_secs(750));
+                read.write(b, d.path()).unwrap();
+                let text = eitri::fs::read_to_string(b, &file).unwrap();
+                let new: serde_json::Value = serde_json::from_str(&text).unwrap();
+                // no job is paused for a priority any more: that one name is read and dropped
+                let mut kept = old.clone();
+                kept.as_object_mut().unwrap().remove("for_prio");
+                assert_eq!(new, kept);
+            }
+            // a pause for a priority, which had no signal, is now a pause of the machine's controller, not of the user,
+            // so the thaw rule lets the job go
+            let priority = serde_json::json!({
+                "freezes": 1, "acted": 0, "slowed": false, "frozen_since_ms": 1_000_000, "frozen_ms": 0,
+                "signal": null, "pct": 0, "need_mib": 4501, "for_prio": "P1", "killed": false,
+                "cool_until_ms": 0, "prio": "P3"
+            });
+            let file = d.path().join(CONTROL);
+            eitri::replace_file(b, &file, priority.to_string().as_bytes()).unwrap();
+            let read = Control::read(b, d.path());
+            assert_eq!(read.frozen_since_ms, Some(1_000_000), "{read:?}");
+            assert_eq!(read.by_user, None, "{read:?}");
+            assert_eq!(read.signal, None, "{read:?}");
         })
         .unwrap();
     }
@@ -1537,7 +1946,7 @@ mod tests {
             };
             let seen = Seen {
                 exit_code: Some(0),
-                mem_peak: mid.used_bytes(),
+                mem_peak: mid.need_bytes(),
                 ..Default::default()
             };
             let r = judge_run(
@@ -1579,14 +1988,14 @@ mod tests {
                 ),
             );
             let s = CgroupStat::read(b, &cg).unwrap();
-            assert_eq!(s.used_mib(), 1700, "{s:?}");
+            assert_eq!(s.need_mib(), 1700, "{s:?}");
             // no `kernel` line: current − file − anon
             put(
                 "memory.stat",
                 &format!("anon {}\nfile {}\nshmem 0\n", 1000 * MIB, 3500 * MIB),
             );
             let s = CgroupStat::read(b, &cg).unwrap();
-            assert_eq!(s.used_mib(), 1500, "{s:?}");
+            assert_eq!(s.need_mib(), 1500, "{s:?}");
         })
         .unwrap();
     }

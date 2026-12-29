@@ -1,7 +1,7 @@
 //! skald: the language pack format (docs/develop/packs.md; design `language-packs-design.md` §3).
 //!
-//! A pack is a folder with one manifest, `pack.eld`, plus tree-sitter queries and fixtures. This crate reads the
-//! manifest as data (huginn: nothing is evaluated; every unknown field is refused with its path), holds the reserved
+//! A pack is a folder with one manifest, `pack.toml`, plus tree-sitter queries and fixtures. This crate reads the
+//! manifest as data (TOML: nothing is evaluated; every unknown field is refused with its path), holds the reserved
 //! names, and checks the rules a pack that is not built in must meet: the command rules, the claim rules, install
 //! digests and the `highlights.scm` predicate subset. Fetching, building and loading grammars is the pack job's
 //! (Task 2a), not this crate's.
@@ -17,11 +17,18 @@
 pub mod builtin;
 pub mod check;
 pub mod dir;
+pub mod fetch;
 pub mod highlights;
+pub mod installed;
 pub mod job;
+pub mod lock;
 pub mod manifest;
+pub mod operate;
+#[cfg(test)]
+mod read_tests;
 pub mod registry;
 pub mod reserved;
+pub mod state;
 
 pub use check::{Claims, Problem, ProblemKind, Source, check};
 pub use dir::{Report, check_dir};

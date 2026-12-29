@@ -86,6 +86,8 @@ pub struct Hit {
 #[derive(Default)]
 pub(crate) struct Layout {
     pub placed: HashMap<BlockId, Placed>,
+    /// Where each window's last frame drew the caret of its focused field, and that field (window device px).
+    pub carets: HashMap<u64, (BlockId, Rect)>,
     pub anchors: HashMap<BlockId, Anchor>,
     pub heights: HashMap<BlockId, Heights>,
     /// Layout passes per block (a test's look at what a change laid out).

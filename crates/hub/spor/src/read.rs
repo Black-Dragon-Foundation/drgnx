@@ -14,6 +14,49 @@ use crate::engine::DocEngine;
 use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
 use crate::types::Cause;
 
+/// The start of the reason of a `Base` that waits for a deny list that reads: no mark, the next pass looks at it again.
+pub const NO_LIST: &str = "the deny list has a problem, so no file is read";
+
+/// The start of the reason of a `Base` and of a row of typing that the hub keeps no text of.
+pub const WITHHELD: &str = "no text of it is kept";
+
+/// The start of the reason of the row that says: nobody can tell now whether the file is private, so its typing is not
+/// taken and the next pass asks again. That pass drops the row ([`Store::drop_unasked`]).
+pub const UNASKED: &str = "the hub cannot tell whether it is private";
+
+/// Why a text is not known, when the file changed outside the editor.
+pub const CHANGED_OUTSIDE: &str =
+    "it changed outside the editor, and the hub has no record of that change yet";
+
+/// The error of a read of a text that is not known. Not `Refused`: an agent's write takes that kind for a file held as
+/// bytes and goes on without a word.
+fn unknown_text(name: &str, why: &str) -> villa::Error {
+    villa::Error::invalid(format!(
+        "The text of {name} is not known: {why}. Save the file in the editor, or choose in the strip above it."
+    ))
+}
+
+/// Which `journal_base` rows `j` make a text not known. `?2`, `?3`, `?4`: the reasons [`NO_LIST`], [`UNASKED`] and
+/// [`WITHHELD`], as patterns. `?5`: the question is whether a take of the disk is refused.
+///
+/// The stream's text of a file with a withheld row is never known until a version of the file stands after the row (a
+/// `Base` or a take of the disk, from a time when the file was normal). A take of the disk is such a version, so it is
+/// refused only while the file is not the full truth (`unsaved`), as for the newest row of the other two reasons.
+const STANDS: &str = "((why like ?2 or why like ?3 or (why like ?4 and unsaved)) and not exists(\
+     select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+     and (k.segment, k.offset) > (j.segment, j.offset)) \
+     or (why like ?4 and not ?5 and not exists(\
+     select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
+     and (k.segment, k.offset) > (j.segment, j.offset) and k.why is null and k.anchor is not null)))";
+
+/// The files of a stream for a walk over all of it. A file that is left out is neither gone nor empty: the walk does
+/// nothing to it, on the disk or in a tree that it writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Walk {
+    pub files: BTreeMap<PathBuf, DocId>,
+    /// Each file whose text the store does not have, with why.
+    pub left_out: BTreeMap<PathBuf, String>,
+}
 /// A document as a version of its stream had it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocAt {
@@ -61,7 +104,8 @@ impl Store {
         let (prefix, _) = self.parts(s)?;
         let mut start = prefix.events.len();
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select count, cause_json from causes where stream = ?1 order by rowid")
             .map_err(db)?;
         let rows = st
@@ -161,6 +205,18 @@ impl Store {
     /// The document `doc` of stream `s` as version `v` had it: its text and the events that an edit against that text
     /// names as its parents. A document that `v` does not have yet is empty with no parents.
     pub fn doc_at(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        doc: DocId,
+        v: &Version,
+    ) -> villa::Result<DocAt> {
+        self.known_text(b, s, doc)?;
+        self.doc_at_any(b, s, doc, v)
+    }
+
+    /// [`Store::doc_at`] also for a document whose text is not known: for the intake, which makes it known again.
+    pub fn doc_at_any(
         &mut self,
         b: &saman::Blocking,
         s: StreamId,
@@ -282,6 +338,141 @@ impl Store {
         Ok(eng)
     }
 
+    /// Whether the text of `doc` is not known ([`Store::why_not_known`]). An answer over many files leaves such a file
+    /// out and names it; a read of the file itself is refused.
+    pub fn not_known(&self, doc: DocId) -> villa::Result<bool> {
+        Ok(self.why_not_known(doc)?.is_some())
+    }
+
+    /// Why the text of `doc` is not known, or none: an editor's journal of it has a mark (`unknown`,
+    /// [`Store::mark_unknown`]), a `Base` row says that the hub cannot say now whether the file is private ([`NO_LIST`],
+    /// [`UNASKED`]), or a row says that typing was kept out of the store ([`WITHHELD`]).
+    pub fn why_not_known(&self, doc: DocId) -> villa::Result<Option<String>> {
+        self.why_of(doc, false)
+    }
+
+    /// Whether a take of the disk into `doc` is refused: the file is not the full truth of its text.
+    pub fn not_known_for_disk(&self, doc: DocId) -> villa::Result<bool> {
+        Ok(self.why_of(doc, true)?.is_some())
+    }
+
+    fn why_of(&self, doc: DocId, disk: bool) -> villa::Result<Option<String>> {
+        // the mark is keyed by the journal's document, which its `Base` rows tie to the stream's
+        self.first_why(
+            &format!(
+                "select why from unknown u where u.doc = ?1 or exists(\
+                 select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.stream_doc = ?1) \
+                 union all select why from journal_base j where stream_doc = ?1 and {STANDS}"
+            ),
+            (
+                doc.0 as i64,
+                format!("{NO_LIST}%"),
+                format!("{UNASKED}%"),
+                format!("{WITHHELD}%"),
+                disk,
+            ),
+        )
+    }
+
+    /// Whether the text of the file at `rel`, which stream `s` has no document for, is not known.
+    pub fn not_known_at(&self, stream: StreamId, rel: &Path) -> villa::Result<bool> {
+        Ok(self.why_not_known_at(stream, rel, false)?.is_some())
+    }
+
+    /// [`Store::not_known_for_disk`] for the file at `rel`, which no document of the store has.
+    pub fn not_known_for_disk_at(&self, stream: StreamId, rel: &Path) -> villa::Result<bool> {
+        Ok(self.why_not_known_at(stream, rel, true)?.is_some())
+    }
+
+    /// [`Store::why_not_known`] for the file at `rel`, which no document of the store has.
+    fn why_not_known_at(
+        &self,
+        stream: StreamId,
+        rel: &Path,
+        disk: bool,
+    ) -> villa::Result<Option<String>> {
+        // a journal's rows name its stream: a file at this path in another repository is not this one
+        let parent = self.stream(stream)?.parent.unwrap_or(stream);
+        self.first_why(
+            &format!(
+                "select why from unknown u where exists(\
+                 select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.rel = ?1 \
+                 and j.stream in (?6, ?7)) \
+                 union all select why from journal_base j where rel = ?1 and stream in (?6, ?7) and {STANDS}"
+            ),
+            (
+                rel.to_string_lossy().into_owned(),
+                format!("{NO_LIST}%"),
+                format!("{UNASKED}%"),
+                format!("{WITHHELD}%"),
+                disk,
+                stream.0 as i64,
+                parent.0 as i64,
+            ),
+        )
+    }
+
+    fn first_why(
+        &self,
+        sql: &str,
+        params: impl urdr::sql::Params,
+    ) -> villa::Result<Option<String>> {
+        let mut st = self.owned.conn().prepare(sql).map_err(db)?;
+        let why = st
+            .query_map(params, |r| r.get::<_, String>(0))
+            .map_err(db)?
+            .next()
+            .transpose()
+            .map_err(db)?;
+        Ok(why)
+    }
+
+    /// Refuses a document that is [`Store::not_known`], by its file's path in stream `s`.
+    fn known_text(&mut self, b: &saman::Blocking, s: StreamId, doc: DocId) -> villa::Result<()> {
+        let Some(why) = self.why_not_known(doc)? else {
+            return Ok(());
+        };
+        let mut name = self
+            .paths(b, s)?
+            .into_iter()
+            .find(|(_, d)| *d == doc)
+            .map(|(p, _)| p);
+        // a file that the stream removed since: the path it was made at
+        if name.is_none() {
+            name = self.list(b, s)?.iter().find_map(|e| match &e.op {
+                Op::Create { doc: d, path, .. } if *d == doc => Some(path.clone()),
+                _ => None,
+            });
+        }
+        let name = name.map_or_else(
+            || format!("document {}", doc.0),
+            |p| p.display().to_string(),
+        );
+        if !self.not_known_for_disk(doc)? {
+            return Err(no_history(&name));
+        }
+        Err(unknown_text(&name, &why))
+    }
+
+    /// Whether the file at `path` of stream `s` is not known only because the hub keeps no text of it: the file on the
+    /// disk is the full truth, and a reader that is allowed to read it can answer from there.
+    pub fn kept_out_of_history(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<bool> {
+        self.paths_update(b, s)?;
+        match self
+            .pathidx
+            .get(&s)
+            .and_then(|i| i.paths.get(path).copied())
+        {
+            Some(doc) => Ok(self.not_known(doc)? && !self.not_known_for_disk(doc)?),
+            None => Ok(self.not_known_at(s, path)? && !self.not_known_for_disk_at(s, path)?),
+        }
+    }
+
     /// The bytes of the document at `path` in stream `s` now, or none when no document is there.
     pub fn text(
         &mut self,
@@ -295,13 +486,78 @@ impl Store {
             .get(&s)
             .and_then(|i| i.paths.get(path).copied())
         else {
-            return Ok(None);
+            let name = path.display().to_string();
+            return match self.why_not_known_at(s, path, false)? {
+                Some(_) if !self.not_known_for_disk_at(s, path)? => Err(no_history(&name)),
+                Some(why) => Err(unknown_text(&name, &why)),
+                None => Ok(None),
+            };
         };
-        let bytes = self.doc_is_bytes(b, s, doc)?;
-        let eng = self.engine(b, s, doc)?;
-        Ok(Some(chars_to_bytes(eng.text(), bytes)?))
+        self.known_text(b, s, doc)?;
+        self.held(b, s, doc).map(Some)
     }
 
+    fn held(&mut self, b: &saman::Blocking, s: StreamId, doc: DocId) -> villa::Result<Vec<u8>> {
+        let bytes = self.doc_is_bytes(b, s, doc)?;
+        let eng = self.engine(b, s, doc)?;
+        chars_to_bytes(eng.text(), bytes)
+    }
+
+    /// [`Store::text`] also for a text that is not known: for the store's own comparisons, never for a reader.
+    pub(crate) fn text_held(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<Option<Vec<u8>>> {
+        match self.paths(b, s)?.get(path).copied() {
+            Some(doc) => self.held(b, s, doc).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The one place that says which files a walk over all of stream `s` reads, and which it leaves out.
+    pub fn walk(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<Walk> {
+        let mut walk = Walk::default();
+        for (path, doc) in self.paths(b, s)? {
+            match self.why_not_known(doc)? {
+                Some(why) => {
+                    walk.left_out.insert(path, why);
+                }
+                None => {
+                    walk.files.insert(path, doc);
+                }
+            }
+        }
+        Ok(walk)
+    }
+
+    /// Whether a walk leaves out the one file at `path` of stream `s`, also one that the stream has no document for.
+    pub fn left_out(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<bool> {
+        match self.paths(b, s)?.get(path).copied() {
+            Some(doc) => self.not_known(doc),
+            None => self.not_known_at(s, path),
+        }
+    }
+
+    /// The hub puts `bytes` (none: no file) in the worktree of stream `s` at `path`, a file that a walk leaves out.
+    pub fn note_kept(&mut self, s: StreamId, path: &Path, bytes: Option<&[u8]>) {
+        let at = (s, path.to_path_buf());
+        match bytes {
+            Some(bytes) => self.kept.insert(at, skra::content_hash(bytes)),
+            None => self.kept.remove(&at),
+        };
+    }
+
+    /// Whether `bytes` are those that the hub itself put at `path`: then nobody changed the file.
+    pub fn is_kept(&self, s: StreamId, path: &Path, bytes: &[u8]) -> bool {
+        self.kept.get(&(s, path.to_path_buf())) == Some(&skra::content_hash(bytes))
+    }
     /// Where the position `pos` of the text of `doc` at version `from` is in the text now.
     pub fn transform_pos(
         &mut self,
@@ -334,6 +590,13 @@ impl Store {
         }
         Ok(at)
     }
+}
+
+/// The error of a read of the history of a file that the hub keeps no text of, while the disk has its text.
+pub fn no_history(name: &str) -> villa::Error {
+    villa::Error::invalid(format!(
+        "{name}: drgnx keeps no history of this file, because it is private or ignored."
+    ))
 }
 
 /// The bytes of a text: its UTF-8, or one byte for each char of a document held as bytes.

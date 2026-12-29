@@ -6,10 +6,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [features]
 # block_on_paused, for tests on a paused clock (tokio's test-util)
 test-util = ["tokio/test-util"]
+# `log_scope`: a test's own log on a thread, carried as the clock is (the in-process runner's `serve` writes to its own
+# file). Only `annall/test-support` turns it on, and only dev-dependencies turn that on (this crate's own too): a product
+# build has no scoped path.
+log-scope = []
 
 [dependencies]
 villa.workspace = true
@@ -22,7 +27,7 @@ pollster.workspace = true
 # the UI thread's wait on a descriptor (`ui::wait_readable`)
 rustix = { workspace = true, features = ["event"] }
 
-# `Handle::task_dump` (`ratatoskr debug stacks`). Linux only: tokio refuses the feature elsewhere, and the cfg
+# `Handle::task_dump` (`drgnx debug stacks`). Linux only: tokio refuses the feature elsewhere, and the cfg
 # `tokio_unstable` that makes `runtime::Handle::dump` exist is set for Linux builds by `.cargo/config.toml`. The feature
 # brings tokio's `backtrace` dependency.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -32,6 +37,11 @@ tokio = { workspace = true, features = ["taskdump"] }
 stund = { workspace = true, features = ["test-hooks"] }
 trybuild.workspace = true
 annall = { workspace = true, features = ["test-support"] }  # the conformance test's log capture (annall depends on saman: a dev-dependency cycle)
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p saman --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

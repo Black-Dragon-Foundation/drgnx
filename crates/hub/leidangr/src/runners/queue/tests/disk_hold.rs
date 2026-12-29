@@ -42,6 +42,50 @@ fn a_runner_whose_disk_is_at_its_floor_is_offered_nothing_until_a_room_says_it_h
     .unwrap();
 }
 
+// [D] pure: a job that its runner stopped for a full disk goes again when what it had written fits over the floor, not at
+// the first free byte, and its wait says the numbers; the runner gets no strike
+#[test]
+fn a_job_stopped_for_a_full_disk_goes_again_when_its_need_fits() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            set_disk("r1", 60 * 1024, 20 * 1024);
+            ready(&q, "r1", 8001, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let r = current(&q, "x1");
+            admitted(&q, "r1", &r, 256, 101);
+            started(&q, "r1", &r, 101);
+            let disk_full = forseti::disk::hold::Full {
+                free_mib: 19 * 1024,
+                stop_mib: 20 * 1024,
+                wrote_mib: 12 * 1024,
+            };
+            let result = json!({ "verdict": { "Infra": "disk" }, "disk_full": disk_full });
+            set_disk("r1", 25 * 1024, 20 * 1024);
+            frame(&q, "r1", Frame::Finished { r, result }, 102);
+            for now in 103..106 {
+                ready(&q, "r1", 8001, &[], &[], now);
+                assert_eq!(placed(&q, now), None, "{now}: 5 GB over the floor");
+            }
+            let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(why.contains("25.0 GB free"), "{why}");
+            assert!(
+                why.contains("needs 12.0 GB over the floor of 20.0 GB"),
+                "{why}"
+            );
+            assert_eq!(q.runner_on_owner("r1").unwrap().strikes, 0);
+            set_disk("r1", 32 * 1024, 20 * 1024);
+            ready(&q, "r1", 8001, &[], &[], 106);
+            assert_eq!(placed(&q, 106).as_deref(), Some("r1"));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a job that the runner refused for disk (its need with what admitted jobs reserve) is not offered again until a
 // room says the disk covers that need, though the hub's own count of the job's need fits
 #[test]
@@ -59,15 +103,6 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
             assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
             let r = current(&q, "x1");
             // the runner: 60 GiB free, but the jobs it admitted reserve 30 GiB of it and this job needs 15 GiB more
-            let mut out = forseti::attempt::RoomOut::new(9, 64);
-            let room = out.refused_disk(
-                "x1",
-                45 * 1024,
-                forseti::attempt::DiskRoom {
-                    free_mib: 60 * 1024,
-                    stop_mib: 20 * 1024,
-                },
-            );
             frame(
                 &q,
                 "r1",
@@ -83,7 +118,6 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
                 },
                 101,
             );
-            send_room(&q, "r1", room, 101);
             for now in 101..106 {
                 ready(&q, "r1", 8001, &[], &[], now);
                 assert_eq!(
@@ -94,20 +128,8 @@ fn a_disk_refusal_keeps_the_job_off_until_a_room_covers_what_the_runner_said() {
             }
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
             assert!(why.contains("reserved by jobs admitted before it"), "{why}");
-            // a newer room: 90 GiB free covers 45 GiB above the 20 GiB floor
-            let mut more = out.clone();
-            let room = more
-                .changed(
-                    8001,
-                    false,
-                    vec![],
-                    Some(forseti::attempt::DiskRoom {
-                        free_mib: 90 * 1024,
-                        stop_mib: 20 * 1024,
-                    }),
-                )
-                .unwrap();
-            send_room(&q, "r1", room, 106);
+            // a newer state: 90 GiB free covers 45 GiB above the 20 GiB floor
+            set_disk("r1", 90 * 1024, 20 * 1024);
             ready(&q, "r1", 8001, &[], &[], 106);
             assert_eq!(placed(&q, 106).as_deref(), Some("r1"));
         })

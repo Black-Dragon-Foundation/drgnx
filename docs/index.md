@@ -24,11 +24,14 @@ any other way, a documentation page and a conformance test. Feature code starts 
 
 ## How the code is organised
 
+The [interactive architecture map](architecture/map.html) shows the whole system. Click a box to go inside it, down to
+the crates.
+
 One Cargo workspace:
 
 | Path | What it holds |
 |---|---|
-| `crates/core` | text and models: the row and patch format (`rodd`), the line model (`hlidskjalf`), the settings data reader (`huginn`), the editor's text (`vefr`, [develop/text.md](develop/text.md)), the event record and the editor's journal (`skra`, [develop/streams.md](develop/streams.md)) |
+| `crates/core` | text and models: the row and patch format (`rodd`), the line model (`hlidskjalf`), the editor's text (`vefr`, [develop/text.md](develop/text.md)), the event record and the editor's journal (`skra`, [develop/streams.md](develop/streams.md)), and the log of what was copied and cut (`skra::pieces`, [develop/clipboard.md](develop/clipboard.md)) |
 | `crates/ui` | drawing and the native shell: the compositor library (`glitnir`; its per-frame choice of compositor, CPU or GPU: [develop/render-plan.md](develop/render-plan.md)), the transient GPU path (`logi`), the Wayland and macOS shell (`skel`), the view model (`sja`), the reactive engine (`tafl`, [develop/engine.md](develop/engine.md)), the workbench model (`smidja`), documents and views (`skjal`, [develop/documents.md](develop/documents.md)), the UI's documents over models (`mynd`, [develop/ui.md](develop/ui.md)), the accessibility tree (`greidi`), a recording test compositor (`recorder`) |
 | `crates/hub` | the hub (`ratatoskr`) and its services: the sandbox (`gleipnir`), code search (`hrafn`), the model gateway (`bifrost`), the MCP server (`mimir`), the ACP client (`hermod`), the runners (`sleipnir`), storage (`urdr`), and the rest |
 | `crates/ext` | the extension API (WIT) and its hosts (to come) |
@@ -43,17 +46,24 @@ some of them still describe that version's Emacs side, and they are revised as t
 
 User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
-codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [the agent workbench](guide/workbench.md) (one session for each outside agent process, joined to its hooks); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
+codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [the agent workbench](guide/workbench.md) (one session for each outside agent process, joined to its hooks); [your agent's tools](guide/agents.md) (`drgnx agents setup`, and the hook that points an agent from
 grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
 [writing style](guide/writing-style.md) (`ai.writing-style`: one style of prose for every agent, and your own style files);
-[memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);
-[store files](guide/stores.md) (updates, backups, a refused file, `ratatoskr store reset` and `restore`);
-[installing and updating](guide/update.md) (`ratatoskr update`, `update --back`, `store plan`, what is kept);
-[when the hub stops answering](guide/hub-stops-answering.md) (`ratatoskr debug stacks`);
-[runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`ratatoskr jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
+[memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `drgnx memory`);
+[store files](guide/stores.md) (updates, backups, a refused file, `drgnx store reset` and `restore`);
+[installing and updating](guide/update.md) (`drgnx update`, `update --back`, `store plan`, what is kept);
+[when the hub stops answering](guide/hub-stops-answering.md) (`drgnx debug stacks`);
+[runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`drgnx jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
 (`.drgnx/jobs.toml`: a project's builds and tests as data); [zoom](guide/zoom.md) (the four levels, the commands, several displays, `ui.zoom`);
 [folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
 [projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list);
+[the palette](guide/palette.md) (`palette.open`, `palette.quick-open`, the keys of the start page);
+[the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
+[read a file](guide/reading-files.md) (open, scroll, go to a line, what a pane with no text says);
+[type in a file](guide/typing.md) (the keys, undo, save, what is not saved and how it is kept);
+[the Clipboard](guide/clipboard.md) (what you copied, cut and deleted: find it, paste it, delete it, pause it);
+[large files](guide/large-files.md) (what opens at once, what reads again);
+[the text pane](develop/text-pane.md) (what a file's tab shows: who reads the file, who owns what, colours);
 [customising the window](guide/customising.md) (the title row, tabs, status bar and notices as Luau parts you may override; `chrome.reset`, `--default-chrome`; how it works: [develop/workbench.md](develop/workbench.md));
 [drgnx's folders](guide/folders.md) (config, state, cache, data and runtime, the profile, and the GPU driver's cache).
 
@@ -74,6 +84,7 @@ comment on their first pull request. `CONTRIBUTING.md` covers building, the rule
 ## Sponsoring
 
 Sponsorship pays for the time to build drgnx and the machines its tests run on:
+[GitHub Sponsors](https://github.com/sponsors/Black-Dragon-Foundation) or
 [Buy Me a Coffee](https://buymeacoffee.com/upmanyu).
 Grant programmes can read `funding.json` (FLOSS/fund format).
 

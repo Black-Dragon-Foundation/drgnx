@@ -17,7 +17,7 @@ use einherjar::session::life::{Publication, publication, status_of};
 use einherjar::session::turn_core::{
     HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent,
 };
-use fylgja::queue::{Origin, Queued};
+use fylgja::queue::{Origin, Out, Queued};
 use proptest::prelude::*;
 use runstav::methods::agents::SessionStatus;
 
@@ -39,6 +39,8 @@ enum Op {
     Deliver,
     Sending,
     Written,
+    /// The prompt cannot go to the agent (a disk that does not answer).
+    NotSent,
     ToolCompleted,
     Answer {
         cancelled: bool,
@@ -95,6 +97,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Deliver),
         3 => Just(Op::Sending),
         2 => Just(Op::Written),
+        1 => Just(Op::NotSent),
         1 => Just(Op::ToolCompleted),
         3 => (any::<bool>(), any::<bool>()).prop_map(|(cancelled, jobs)| Op::Answer { cancelled, jobs }),
         1 => Just(Op::PromptFailed),
@@ -168,6 +171,7 @@ fn delivery_op() -> impl Strategy<Value = Op> {
         2 => (0u8..3).prop_map(|kind| Op::LaunchFail { kind }),
         3 => Just(Op::Sending),
         2 => Just(Op::Written),
+        1 => Just(Op::NotSent),
         3 => Just(Op::Answer { cancelled: false, jobs: false }),
         2 => Just(Op::Rewind),
         2 => (any::<u8>(), 0u8..4).prop_map(|(which, ev)| Op::Late { which, ev }),
@@ -237,12 +241,7 @@ fn held(holds: &Holds) -> Vec<Source> {
 }
 
 fn item(text: &str, origin: Origin, key: Option<String>) -> Queued {
-    Queued {
-        text: text.to_string(),
-        origin,
-        steer: false,
-        key,
-    }
+    Queued::new(Out::user(text.to_string()), origin).keyed(key)
 }
 
 /// The session, the hub around it, and what the invariants count.
@@ -263,6 +262,8 @@ struct Model {
     /// Exits the shell feeds next (a kill it did).
     exits: Vec<AgentExit>,
     jobs: u32,
+    /// The job results that arrived: each is another job's, with an id of its own.
+    results: u32,
     process_gone: u32,
     processes: u32,
     session_end: u32,
@@ -276,6 +277,8 @@ struct Model {
     delivered: Vec<String>,
     /// The text of the turn that began and has not reached the agent yet.
     starting: Option<String>,
+    /// The text of the turn whose line the shell is writing (after `Sending`).
+    writing: Option<String>,
 }
 
 impl Model {
@@ -294,6 +297,7 @@ impl Model {
             socket_open: true,
             exits: Vec::new(),
             jobs: 0,
+            results: 0,
             process_gone: 0,
             processes: 0,
             session_end: 0,
@@ -303,6 +307,7 @@ impl Model {
             sent: Vec::new(),
             delivered: Vec::new(),
             starting: None,
+            writing: None,
         }
     }
 
@@ -381,7 +386,7 @@ impl Model {
                     self.starting = Some(item.text.clone());
                 }
                 Effect::Turn(TurnEffect::Prompt { .. }) => {
-                    self.delivered.extend(self.starting.take());
+                    self.writing = self.starting.take();
                 }
                 Effect::Turn(TurnEffect::KillProcess) => self.exits.push(AgentExit {
                     signal: Some(9),
@@ -427,6 +432,12 @@ impl Model {
                 r1.life, r2.life
             ));
         }
+        // a turn whose line is being written has left the row, which the shell writes right before the line: it counts as
+        // gone out
+        let line = self.writing.take();
+        if self.core.writes(self.core.turn()) {
+            self.delivered.extend(line);
+        }
         self.row = r1;
         self.core = core_of(&self.row);
         self.timers.clear();
@@ -435,6 +446,16 @@ impl Model {
         // a turn not yet sent is at the queue's front again
         self.starting = None;
         self.effects(fx, self.ended())
+    }
+
+    /// The shell writes the line of TURN's prompt when the core still says so, and steps `Written`.
+    fn written(&mut self, turn: u64) -> Result<(), String> {
+        let line = self.writing.take();
+        if !self.core.writes(turn) {
+            return Ok(());
+        }
+        self.delivered.extend(line);
+        self.proc(TurnEvent::Written { turn })
     }
 
     fn step(&mut self, op: Op) -> Result<(), String> {
@@ -470,7 +491,11 @@ impl Model {
             })),
             Op::Deliver => self.apply(Event::Turn(TurnEvent::QueueEdited(QueueEdit::Deliver))),
             Op::Sending => self.proc(TurnEvent::Sending { turn }),
-            Op::Written => self.proc(TurnEvent::Written { turn }),
+            Op::Written => self.written(turn),
+            Op::NotSent => {
+                self.writing = None;
+                self.proc(TurnEvent::NotSent { turn, jobs: false })
+            }
             Op::ToolCompleted => self.proc(TurnEvent::ToolCompleted),
             Op::Answer { cancelled, jobs } => {
                 if jobs {
@@ -503,7 +528,8 @@ impl Model {
                     return Ok(());
                 }
                 self.jobs -= 1;
-                let job = format!("x{}", self.jobs);
+                let job = format!("x{}", self.results);
+                self.results += 1;
                 self.apply(Event::Wake {
                     item: item("[job done]", Origin::Hub, Some(format!("wake:{job}"))),
                     job,
@@ -537,7 +563,11 @@ impl Model {
                         1 => LaunchFail::ProfileGone { name: "p".into() },
                         _ => LaunchFail::Unrestorable {
                             why: "no such conversation".into(),
-                            notice: "[restarted]".into(),
+                            notice: Some(Box::new(stjorn::cleared::Draft::new(
+                                Default::default(),
+                                "[restarted]".into(),
+                                None,
+                            ))),
                         },
                     };
                     let unrestorable = kind == 2;
@@ -705,7 +735,7 @@ impl Model {
             if self.core.status() == SessionStatus::Busy && self.running.is_some() {
                 let turn = self.core.turn();
                 self.proc(TurnEvent::Sending { turn })?;
-                self.proc(TurnEvent::Written { turn })?;
+                self.written(turn)?;
                 self.proc(TurnEvent::PromptDone {
                     turn,
                     cancelled: false,
@@ -969,9 +999,13 @@ fn holds_keep_their_owners(policy: Policy, ops: &[Op]) -> Result<(), String> {
 }
 
 /// One door, one delivery: after the first launch lands and OPS, the user resumes the session whenever it has no
-/// process and something waits, until the hub settles; every send the session took reached the agent exactly once (a
-/// turn the restart or an exit cut off before its prompt went out is sent once later, one that went out is not sent
-/// again), and none reached it twice at any step.
+/// process and something waits, until the hub settles; every send the session took left the row for the agent exactly once
+/// (a turn the restart or an exit cut off before its prompt left the row is sent once later, one that left it is not sent
+/// again), and none did it twice at any step.
+///
+/// It does not prove that the agent has each prompt: a hub killed after the row's commit and before the line loses it for
+/// the agent, and the model counts it as gone out there ([`Model::restart`]). What the user has then is in the conformance
+/// row `restart/a-killed-hub-never-sends-a-prompt-again`.
 fn each_send_once(policy: Policy, ops: &[Op]) -> Result<(), String> {
     let mut m = Model::new(policy);
     m.step(Op::LaunchOk)?;
@@ -984,7 +1018,7 @@ fn each_send_once(policy: Policy, ops: &[Op]) -> Result<(), String> {
     };
     for op in ops {
         // an agent answers only a prompt it was sent
-        if matches!(op, Op::Answer { .. }) && m.starting.is_some() {
+        if matches!(op, Op::Answer { .. }) && (m.starting.is_some() || m.writing.is_some()) {
             continue;
         }
         m.step(op.clone())?;
@@ -997,10 +1031,15 @@ fn each_send_once(policy: Policy, ops: &[Op]) -> Result<(), String> {
             m.row.life,
             Life::Exited { .. } | Life::LaunchFailed { .. } | Life::Closed { .. }
         );
-        if !down || m.row.queue.is_empty() {
+        if m.row.queue.is_empty() {
             break;
         }
-        m.apply(Event::Resume)?;
+        // a prompt that could not go is the user's to deliver; without a process, its resume runs the queue
+        if down {
+            m.apply(Event::Resume)?;
+        } else {
+            m.step(Op::Deliver)?;
+        }
     }
     m.check()?;
     twice(&m)?;
@@ -1021,7 +1060,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
     #[test]
-    fn each_send_reaches_the_agent_once(policy in keeping_policy(), ops in proptest::collection::vec(delivery_op(), 0..48)) {
+    fn each_send_leaves_the_row_for_the_agent_once(policy in keeping_policy(), ops in proptest::collection::vec(delivery_op(), 0..48)) {
         each_send_once(policy, &ops).map_err(TestCaseError::fail)?;
     }
 
@@ -1049,4 +1088,49 @@ proptest! {
     fn stop_works_from_every_state(policy in policy(), ops in proptest::collection::vec(op(), 0..48)) {
         stop_after(policy, &ops).map_err(TestCaseError::fail)?;
     }
+}
+
+/// A policy that keeps the session and relaunches nothing.
+fn waits_after_an_exit() -> Policy {
+    Policy {
+        after_exit: AfterExit::Wait,
+        relaunch_limit: 0,
+        close_idle: None,
+    }
+}
+
+/// A job's result waits behind the hub's own Stop, then another job's result arrives: it lifts that hold.
+#[test]
+fn a_second_jobs_result_lifts_the_hubs_hold_over_the_first_that_waits() {
+    let ops = [
+        Op::LaunchOk,
+        Op::Answer {
+            cancelled: false,
+            jobs: true,
+        },
+        Op::Wake,
+        Op::HubStop,
+        Op::JobStart,
+    ];
+    assert_eq!(run(waits_after_an_exit(), &ops), Ok(()));
+}
+
+/// The same, with the first result queued before the launch landed and an error's hold beside the hub's.
+#[test]
+fn a_second_jobs_result_lifts_the_hubs_hold_beside_an_errors() {
+    let ops = [
+        Op::Answer {
+            cancelled: false,
+            jobs: true,
+        },
+        Op::Wake,
+        Op::JobStart,
+        Op::LaunchOk,
+        Op::HubStop,
+        Op::Answer {
+            cancelled: true,
+            jobs: false,
+        },
+    ];
+    assert_eq!(run(waits_after_an_exit(), &ops), Ok(()));
 }

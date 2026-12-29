@@ -6,6 +6,7 @@
 //! Nothing here changes a memory's validity: a finding is a note for an agent or the user to act on.
 
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::Home;
 
 use norn::lifecycle::validity::{CandidateWhy, State};
 use norn::recorded::{self, Record};
@@ -254,7 +255,7 @@ fn anchor_findings(
         let mut changed = false;
         for a in &w.anchors {
             match a {
-                Anchor::File(p) => match locate(b, root, &repos, p) {
+                Anchor::File { path, .. } => match locate(b, root, &repos, path) {
                     None => found.push((w.id.clone(), Finding::AnchorGone(a.as_text()))),
                     Some((repo, rel)) => {
                         if let Some((since, stat)) = changed_since(b, &repo, &rel, w.confirmed) {
@@ -310,6 +311,11 @@ fn check_in(c: &urdr::Connection, now: f64) -> Result<(Found, Vec<AnchorWork>), 
             State::Active {
                 valid_from,
                 confirmed_at,
+            }
+            | State::Stale {
+                valid_from,
+                confirmed_at,
+                ..
             } => confirmed_at.unwrap_or(*valid_from),
             _ => continue,
         };
@@ -458,15 +464,18 @@ fn settled(mut found: Vec<(String, Finding)>) -> Vec<(String, Finding)> {
 }
 
 /// The weekly check's findings, each with the id of the record it is about, read from the store and the files at ROOT
-/// (the org folder; anchor files are looked up under it and its repositories) as they are at NOW.
+/// (the org folder; anchor files are looked up under it and its repositories) as they are at NOW. ROOT none (no org
+/// folder is known, [`crate::records::memories::memory_root`]): the anchor files are not looked up, and the findings of
+/// the store alone stand.
 pub async fn memory_check(
     db: &CoordDb,
-    root: &Path,
+    root: Option<&Path>,
     now: f64,
 ) -> villa::Result<Vec<(String, Finding)>> {
-    let root = root.to_path_buf();
-    memory_check_with(db, now, move |b, work| {
-        anchor_findings(b, &root, &work, now)
+    let root = root.map(Path::to_path_buf);
+    memory_check_with(db, now, move |b, work| match &root {
+        Some(root) => anchor_findings(b, root, &work, now),
+        None => Vec::new(),
     })
     .await
 }
@@ -494,7 +503,7 @@ pub async fn research_check(
     root: &Path,
     now: f64,
 ) -> villa::Result<Vec<(String, Finding)>> {
-    Ok(memory_check(db, root, now)
+    Ok(memory_check(db, Some(root), now)
         .await?
         .into_iter()
         .filter(|(id, _)| !id.starts_with("memory:"))
@@ -522,7 +531,7 @@ pub async fn record_notes(db: &CoordDb, findings: Vec<(String, Finding)>) -> vil
                     Record {
                         id,
                         kind: "note".into(),
-                        project: None,
+                        home: Home::like(&target),
                         title: Some(text.chars().take(120).collect()),
                         status: None,
                         body: Some(text),
@@ -594,7 +603,6 @@ pub async fn propose_derived(db: &CoordDb) -> villa::Result<Vec<String>> {
                             anchors: Vec::new(),
                             do_not_recall: false,
                             derived_from: vec![a.id.clone(), b.id.clone()],
-                            mirror: None,
                         },
                         Some(CandidateWhy::Derived {
                             sources: vec![a.id.clone(), b.id.clone()],
@@ -616,12 +624,24 @@ const LAST: &str = "note:health-last";
 /// The hub's weekly run: when a week has passed since the stored last-run time (or there is none), the check, its notes
 /// and the derived candidates, then the time stored. The findings it made; empty when it was not due. The stored time is
 /// the hub's alone.
-pub async fn weekly(db: &CoordDb, root: &Path, now: f64) -> villa::Result<Vec<(String, Finding)>> {
+pub async fn weekly(
+    db: &CoordDb,
+    root: Option<&Path>,
+    now: f64,
+) -> villa::Result<Vec<(String, Finding)>> {
     let last: Option<f64> = db
         .read(|c| Ok(urdr::graph::entity::by_id(c, LAST)?.and_then(|e| e.data["at"].as_f64())))
         .await
         .map_err(vil)?;
     if last.is_some_and(|t| now - t < WEEK_SECS) {
+        return Ok(Vec::new());
+    }
+    // no memory, nothing to check: an idle hub with no memory writes nothing (not even the time of this look)
+    let any = db
+        .read(|c| Ok(!mem::list(c, None, Some("active"))?.is_empty()))
+        .await
+        .map_err(vil)?;
+    if !any {
         return Ok(Vec::new());
     }
     let findings = memory_check(db, root, now).await?;
@@ -635,7 +655,7 @@ pub async fn weekly(db: &CoordDb, root: &Path, now: f64) -> villa::Result<Vec<(S
                 Record {
                     id: LAST.into(),
                     kind: "note".into(),
-                    project: None,
+                    home: Home::HUB,
                     title: Some("the last memory check".into()),
                     status: None,
                     body: None,
@@ -658,7 +678,7 @@ pub async fn weekly(db: &CoordDb, root: &Path, now: f64) -> villa::Result<Vec<(S
 pub async fn recall_at_5(
     db: &CoordDb,
     search: &dyn crate::recall::Search,
-    root: &Path,
+    root: Option<&Path>,
     jsonl: &str,
 ) -> villa::Result<f64> {
     let (mut hit, mut total) = (0_usize, 0_usize);
@@ -680,8 +700,9 @@ pub async fn recall_at_5(
                 task: None,
                 k: 5,
                 tier: crate::recall::Tier::Records,
-                root: root.to_path_buf(),
+                root: root.map(Path::to_path_buf),
                 scope: None,
+                kept: Default::default(),
             },
         )
         .await?;

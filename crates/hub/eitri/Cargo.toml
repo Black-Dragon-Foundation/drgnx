@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [features]
 # The slow-disk gate of `fs::disk` for the hub's own tests. Never on in a release build.
@@ -19,6 +20,8 @@ villa.workspace = true
 tracing.workspace = true
 # the `&Blocking` token every blocking call takes, and the `FS` class the async forms run on
 saman.workspace = true
+# the ids of the safe write's texts (`safe`)
+sha2.workspace = true
 
 # the watch owner (`watch`): inotify directly on Linux and Android, notify's FSEvents on macOS
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
@@ -28,11 +31,18 @@ inotify.workspace = true
 notify.workspace = true
 
 [dev-dependencies]
+# the one reader of the process environment (`stig` depends on eitri: a dev-dependency may close that cycle)
+stig.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 stund.workspace = true
 # the token's call rule: a crate-root call without the token does not compile (tests/ui.rs)
 trybuild.workspace = true
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p eitri --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

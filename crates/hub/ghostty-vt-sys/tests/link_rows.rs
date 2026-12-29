@@ -192,6 +192,11 @@ fn no_libstdcxx_reference() {
     );
 }
 
+/// How long the offline build may take: the test ends itself with its reason before nextest's end for this test
+/// (`.config/nextest.toml`, 15 minutes) ends it with none.
+#[cfg(target_os = "linux")]
+const BUILD_BOUND: Duration = Duration::from_secs(840);
+
 /// Linux only: macOS has no network namespace to build in (`unshare` is util-linux). The build reads the same pinned
 /// tarballs there, so this row on Linux covers both.
 #[cfg(target_os = "linux")]
@@ -213,7 +218,7 @@ fn builds_offline() {
     .is_ok_and(|o| o.status.success());
     if !can {
         assert!(
-            std::env::var_os("DRGNX_REQUIRE_NETNS").is_none(),
+            stig::var_os("DRGNX_REQUIRE_NETNS").is_none(),
             "DRGNX_REQUIRE_NETNS is set and this machine cannot make a network namespace"
         );
         tracing::warn!(
@@ -223,11 +228,11 @@ fn builds_offline() {
     }
     // The same crate, built in a network namespace of its own (no interface at all) from the pinned tarballs.
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let tarballs = std::env::var_os("GHOSTTY_VT_TARBALLS")
+    let tarballs = stig::var_os("GHOSTTY_VT_TARBALLS")
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("tarballs"));
     let target = std::env::temp_dir().join(format!("ghostty-offline-{}", std::process::id()));
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".into());
     let mut args: Vec<std::ffi::OsString> =
         ["--net", "--map-root-user", "--"].map(Into::into).to_vec();
     args.push(cargo.into());
@@ -261,9 +266,15 @@ fn builds_offline() {
             ("CARGO_TARGET_DIR", target.as_os_str()),
             ("GHOSTTY_VT_TARBALLS", tarballs.as_os_str()),
         ],
-        Duration::from_secs(3600),
+        BUILD_BOUND,
     )
-    .expect("unshare (util-linux)")
+    .unwrap_or_else(|e| {
+        panic!(
+            "the offline build did not end in {} s (it builds the engine with Zig from source in an empty cache, 270 s to 680 s \
+             on a loaded runner), or `unshare` (util-linux) is missing: {e}",
+            BUILD_BOUND.as_secs()
+        )
+    })
     .status;
     if let Err(e) = eitri::fs::remove_dir_all(b, &target) {
         tracing::warn!("removing {}: {e}", target.display());

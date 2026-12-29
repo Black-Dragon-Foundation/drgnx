@@ -64,7 +64,7 @@ fn entries(text: &str) -> Result<Vec<Vec<&str>>, String> {
 /// replaces its value; a patch to a row the bundle lacks is only a Loader warning, and changes nothing.  A file that
 /// cannot be read or is not a patch list stops the boot (`index.ts:536-545`).
 fn read(b: &saman::Blocking, argv: &[String]) -> Result<Overlay, String> {
-    let sandbox = std::env::var("DSH_PERMISSION_MODE").unwrap_or_else(|_| "workspace-write".into());
+    let sandbox = stig::var("DSH_PERMISSION_MODE").unwrap_or_else(|| "workspace-write".into());
     let policy = if sandbox == "danger-full-access" {
         "never"
     } else {

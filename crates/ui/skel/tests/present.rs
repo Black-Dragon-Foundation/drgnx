@@ -1,9 +1,7 @@
 //! T1 tests of the presenter against nh-recorder (manual clock): damage, viewport, frame callbacks, idle trim.
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use glitnir::geom::Rect;
 use skel::api::{NHSHELL_ACK_CONTENT, ShellBackend, WindowDesc};
 use skel::event::*;
@@ -73,14 +71,7 @@ fn window(shell: &mut WaylandShell) -> u64 {
 }
 
 fn draw(shell: &mut WaylandShell, id: u64, w: i32, h: i32, damage: &[Rect]) -> u32 {
-    let b = shell.present_begin(id, w, h).unwrap();
-    assert!(!b.pixels.is_null());
-    assert_eq!(b.stride % 256, 0);
-    // SAFETY: the buffer is `stride * h` writable bytes.
-    unsafe { std::ptr::write_bytes(b.pixels, 0x80, (b.stride * b.h) as usize) };
-    shell.present_commit(id, damage).unwrap();
-    shell.flush().unwrap();
-    b.age
+    fill(shell, id, (w, h), GREY, damage)
 }
 
 #[allow(clippy::module_inception)]
@@ -104,7 +95,7 @@ mod present {
             );
             let (w, h) = shell.present_buffer_size(id, 200, 100);
             assert_eq!((w, h), (300, 150));
-            // a buffer that was never written is committed whole; the first reuse carries the host's own damage
+            // the first picture is committed whole; the ones after it with the host's own damage
             draw(
                 &mut shell,
                 id,
@@ -148,7 +139,8 @@ mod present {
     #[test]
     fn every_commit_is_made() {
         saman::entry(|b| {
-            // a commit while the previous frame is pending is made at once; a new buffer goes out with full damage
+            // a commit while the previous frame is pending is made at once. It goes out in a new buffer, and what differs
+            // from the picture on the screen is only the host's damage
             let rec = Recorder::start_clock(b, "sway", "manual");
             let mut shell = rec.open(b);
             let id = window(&mut shell);
@@ -168,7 +160,63 @@ mod present {
             );
             let log = wait_buffer_commits(b, &rec, 2);
             assert_eq!(log.len(), 2);
-            assert!(log[1].contains("\"rect\":[0,0,200,100]}]"), "{}", log[1]);
+            assert!(log[0].contains("\"rect\":[0,0,200,100]}]"), "{}", log[0]);
+            assert!(log[1].contains("\"rect\":[50,50,10,10]}]"), "{}", log[1]);
+        })
+        .unwrap();
+    }
+
+    /// A window closes, or takes another size, while a picture of it is painted: the paint's memory is mapped until the
+    /// paint ends, and gone after it.
+    #[test]
+    fn memory_stays_until_the_last_lease_ends() {
+        saman::entry(|b| {
+            let rec = Recorder::start_clock(b, "sway", "manual");
+            let mut shell = rec.open(b);
+            let all = [Rect::new(Px(0), Px(0), Px(200), Px(100))];
+            // closed
+            let id = window(&mut shell);
+            draw(&mut shell, id, 200, 100, &all);
+            let mut leases = shell.present_begin(id, 200, 100).unwrap();
+            assert_eq!(mapped_buffers(b), 2, "the target and the source");
+            shell.window_destroy(id).unwrap();
+            shell.flush().unwrap();
+            assert_eq!(mapped_buffers(b), 2, "a paint has them still");
+            let canvas = leases.canvas();
+            canvas.target.px.fill(7);
+            assert_eq!(canvas.source.unwrap().px[0], GREY);
+            assert!(!shell.present_open(id, &leases));
+            shell.present_drop(id, leases);
+            assert_eq!(mapped_buffers(b), 0, "nobody has them");
+            // resized: the picture that is painted now is shown, and the next one has the new size and no source
+            let id = window(&mut shell);
+            draw(&mut shell, id, 200, 100, &all);
+            let mut leases = shell.present_begin(id, 200, 100).unwrap();
+            assert_eq!(
+                shell.present_begin(id, 300, 150).err(),
+                Some(skel::api::ShellError::State),
+                "one picture at a time"
+            );
+            assert_eq!(mapped_buffers(b), 2);
+            leases.canvas().target.px.fill(GREY);
+            assert!(shell.present_open(id, &leases));
+            shell.present_commit(id, leases, &all).unwrap();
+            // the first buffer's release comes with the frame
+            present(b, &rec);
+            sync(b, &shell);
+            let next = shell.present_begin(id, 300, 150).unwrap();
+            assert!(next.source_memory().is_none(), "nothing of this size");
+            assert_eq!(
+                mapped_buffers(b),
+                2,
+                "the one on the screen and the new one"
+            );
+            shell.present_commit(id, next, &[]).unwrap();
+            // the release of the one that was on the screen, and housekeeping
+            present(b, &rec);
+            sync(b, &shell);
+            shell.dispatch_main().unwrap();
+            assert_eq!(mapped_buffers(b), 1, "the old size is gone");
         })
         .unwrap();
     }

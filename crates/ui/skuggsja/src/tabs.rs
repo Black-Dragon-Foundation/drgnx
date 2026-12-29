@@ -30,10 +30,14 @@ pub fn tab_cells(col: u32, tab_width: u32) -> u32 {
 
 /// The columns TEXT takes from column 0, tabs expanded.
 pub fn cols(text: &str, tab_width: u32) -> u32 {
+    cols_from(text, 0, tab_width)
+}
+
+/// The column where TEXT ends when it starts at column COL, tabs expanded.
+pub fn cols_from(text: &str, mut col: u32, tab_width: u32) -> u32 {
     if text.is_ascii() && !text.contains('\t') {
-        return u32::try_from(text.len()).unwrap_or(u32::MAX);
+        return col.saturating_add(u32::try_from(text.len()).unwrap_or(u32::MAX));
     }
-    let mut col = 0u32;
     for g in text.graphemes(true) {
         col += if g == "\t" {
             tab_cells(col, tab_width)

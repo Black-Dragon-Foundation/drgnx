@@ -43,7 +43,7 @@ impl Tool<()> for Echo {
                     text: a.text,
                     structured: None,
                 },
-                Err(e) => ToolResult::Err(e.to_string()),
+                Err(e) => ToolResult::Err(e.into()),
             }
         })
     }

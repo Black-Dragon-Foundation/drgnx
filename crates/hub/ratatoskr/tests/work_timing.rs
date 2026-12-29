@@ -1,7 +1,7 @@
 //! Timing rows for the Work space's hub side (`#[ignore]`: they run through `test/timing-rust.sh`, never in a plain
 //! `cargo test`; docs/develop/work-space.md).
 
-use ratatoskr::work::shell_read::parse;
+use holl::work::shell_read::parse;
 
 const CORPUS: &str = include_str!("../../starf/src/work/shell_read/corpus.txt");
 

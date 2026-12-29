@@ -6,24 +6,19 @@ shell calls go into `trait ShellBackend`. The macOS backend (`src/macos/`) still
 printed-list texts (`macos/lisp.rs`) until it is ported to typed calls.
 
 - Dependencies are locked (`Cargo.lock`, with each crate's SHA-256) and the build runs `--locked`: cargo fetches them
-  from crates.io, or builds offline from `vendor/` when the release's `nidhogg-vendor-<version>.tar.zst` is unpacked
-  in `nidhogg/` (it holds `vendor/`, made by `cargo vendor-filterer` for Linux and macOS, x86_64 and aarch64, and the
-  `.cargo/config.toml` that points cargo at it; `nidhogg/ci/vendor.sh`). Nothing is vendored in git. Third-party crates are limited to wayland-client, wayland-backend,
+  from crates.io. Third-party crates are limited to wayland-client, wayland-backend,
   wayland-protocols, xkbcommon, rustix and their dependencies, plus the image decoders Glitnir depends on (png, gif,
   image-webp and theirs, the same versions as `../glitnir/Cargo.lock`), the macOS backend's objc2 crates, and resvg
   (feature `svg`, on with `macos`; with text and the system's fonts, no raster images) and its dependencies.
-  `check.sh` builds and tests `svg` on Linux too: it is pure Rust.
-- `check.sh [--container DISTRO] [--test NAME]` runs fmt, clippy `-D warnings`, tests and cargo-deny; `--full` adds
-  the vendor-drift check (when a `vendor/` is unpacked) and the release build. The archive's exports are checked by `nidhogg/glue/check.sh --full`.
-  The glue builds from the same crates; after a relock, its `Cargo.lock` takes this one's packages (its check says
-  so).
-  `check.sh --container DISTRO --relock` regenerates `Cargo.lock` (needs the network).
+  The runner checks build and test `svg` on Linux too: it is pure Rust.
+- The crate takes the workspace's checks (`ratatoskr jobs check WORKTREE tag=T fmt clippy build nextest`) and the workspace's
+  `deny.toml`.
 
 ## The shell API
 
 `src/api.rs` (the `ShellBackend` trait), `src/caps.rs` (`NhShellCaps`), `src/event.rs` (`ShellEvent`, the records) and
-`src/lib.rs` (`open`, which gives the glue a `Box<dyn ShellBackend>`) name no windowing backend. The tree check
-(`nidhogg/test/tree-test.sh`) and the test `api::no_wayland_names_in_ffi` keep `wayland_` out of everything but
+`src/lib.rs` (`open`, which gives the glue a `Box<dyn ShellBackend>`) name no windowing backend. The test
+`api::no_wayland_names_in_ffi` keeps `wayland_` out of everything but
 `src/wayland/`. `caps::profile_names_map`
 checks that each global of the recorder's `mutter` profile has a field in `NhShellCaps` (`caps::GLOBAL_FIELDS` is the
 name table; `wl_shm` and `wl_output` have no field).
@@ -67,11 +62,11 @@ scale: `scale120` = 120 x (Xft DPI / 96), and server-side decorations always (`s
 | `set_size` (popups) | `setFrame:display:` on the panel, placed again from the anchor; never "redraw all" | `XMoveResizeWindow`, placed again from the anchor; never "redraw all" | fits |
 | events: `TOUCH` (39; down, motion, up, cancel per point, posted per touch frame), `PINCH` (40; begin, update, end; cumulative scale) | no touch screens (`TOUCH` never sent); `magnifyWithEvent:` (`magnification` summed into the scale) | XInput2 2.2 `XI_TouchBegin`/`Update`/`End` (no frames: one record each); XInput2 2.4 `XI_GesturePinchBegin`/`Update`/`End` | fits |
 | `set_input_region`, `set_mapped` | `ignoresMouseEvents` for an empty region (a hit-test override otherwise); `orderOut:` / `orderFront:` | `XShapeCombineRectangles` (input); `XUnmapWindow` / `XMapWindow` | fits |
-| `present_begin`, `present_commit`, `present_bare`, `window_dirty`, `window_ready` (inline presenting on the host's thread: a buffer from the window's pool, its damage, a bare commit; the pacer says when the next frame may go) | the window's `CALayer.contents`, paced by the display link | MIT-SHM puts with the Present extension (`PresentPixmap`, `PresentCompleteNotify` paces) | fits |
+| `present_begin`, `present_open`, `present_commit`, `present_drop`, `present_bare`, `window_dirty`, `window_ready` (inline presenting: leases on a buffer from the window's pool and on the picture before it (`glitnir::pool`), its damage, a bare commit; the pacer says when the next frame may go. The leases may go to a paint thread; the calls stay on the host's) | the window's `CALayer.contents`, paced by the display link | MIT-SHM puts with the Present extension (`PresentPixmap`, `PresentCompleteNotify` paces) | fits |
 | OS layers (`shell::Native`: each `glitnir::layer` a window commits is a sync subsurface of the window, committed before the root; scrolling tiles move by `wp_viewport` crops) | a `CALayer` per layer in one `CATransaction` (not yet: macOS waits for its rebuild on `glitnir::layer`) | none: the layers are drawn into the window's buffer | fits |
 | commit-time state: `set_position`, `stack`, `set_input_region`, `set_mapped` (off), `set_alpha`, `set_geometry` and the re-arm are recorded and sent with the window's next commit | the recorded layer properties are set inside the window's `CATransaction`; `NSWindow` calls stay on the main thread | the recorded requests go out right before the window's `PresentPixmap` | fits |
 | events: `KEY`, `MODIFIERS`, `BUTTON`, `POINTER_*`, `SCROLL` | `keyDown:` (`keyCode`, `characters`), `flagsChanged:`, mouse and `scrollWheel:` (`v120` 0, the precise deltas in `dx`, `dy`) | XInput2 key and button events through xkb (`v120` from wheel buttons) | fits |
-| events: `CONFIGURE`, `CLOSE`, `SCALE`, `FOCUS`; a floating top-level's `CONFIGURE` that the compositor sent before it read a size the window chose itself (the commit carrying that window geometry asks for a frame callback on the main queue: a configure before its `done`, or while the size waits for its commit, that asks for a size the window had, until a configure asks for the new size; not a `wl_display.sync`, which mutter answers before a configure it sends at its repaint) comes with 0 x 0, the window's choice: the last size asked wins | `windowDidResize:`, `windowShouldClose:`, `windowDidChangeBackingProperties:`, `windowDidBecomeKey:` (which, with the Dock's return and either end of a full-screen transition, gives the Emacs view back its first responder when AppKit left the window holding it, so keys reach the text input system) | `ConfigureNotify`, `WM_DELETE_WINDOW`, an Xft DPI change, `FocusIn` | fits |
+| events: `CONFIGURE`, `CLOSE`, `SCALE`, `FOCUS`; a floating top-level's `CONFIGURE` that the compositor sent before it read a size the window chose itself (the commit carrying that window geometry asks for a frame callback on the main queue: a configure before its `done`, or while the size waits for its commit, that asks for a size the window had, until a configure asks for the new size; not a `wl_display.sync`, which mutter answers before a configure it sends at its repaint) comes with 0 x 0, the window's choice: the last size asked wins | `windowDidResize:`, `windowShouldClose:`, `windowDidChangeBackingProperties:`, `windowDidBecomeKey:` (which, with the Dock's return and either end of a full-screen transition, gives the host view back its first responder when AppKit left the window holding it, so keys reach the text input system) | `ConfigureNotify`, `WM_DELETE_WINDOW`, an Xft DPI change, `FocusIn` | fits |
 | events: `FRAME_DONE` | the display link (`presented_ns` 0 unless known) | after `XShmPutImage` completes (`presented_ns` 0) | fits |
 | events: `FRAME_READY` (21, inline mode: the window's pacer lets it present) | the display link: ready when the layer may show the next bitmap (always, once drawn); child windows show in the root's walk | idle after `XShmCompletion` of the last put; children's puts in the root's walk | fits |
 | events: `OUTPUT_ADD`, `OUTPUT_CHANGE`, `OUTPUT_REMOVE`, `ENTER_OUTPUT`, `LEAVE_OUTPUT` | `NSScreen`, `didChangeScreenParameters`, `windowDidChangeScreen:` | RandR monitors (a window's monitor from its position) | fits |
@@ -88,6 +83,7 @@ scale: `scale120` = 120 x (Xft DPI / 96), and server-side decorations always (`s
 | `set_alpha` | `alphaValue` | `_NET_WM_WINDOW_OPACITY` | fits |
 | `selection_own`, `selection_disown`, `selection_owned` | `NSPasteboard` `declareTypes:owner:` with the copied bytes per type; no system primary selection, so `PRIMARY` stays inside the process | `SetSelectionOwner` on `CLIPBOARD` or `PRIMARY`, answering `SelectionRequest` from the copy (INCR for large data) | fits |
 | `selection_types`, `selection_read` | the pasteboard's `types` and `dataForType:` (synchronous, the timeout never runs out) | `ConvertSelection` to `TARGETS` or the type, waiting for `SelectionNotify` up to the timeout | fits |
+| `selection_ask` (a read with no wait: the bytes when they are there, else a read for a thread of the host, which ends when the offer goes or the host drops its stop) | `dataForType:`, always at once | `ConvertSelection`, with the wait on the host's thread | fits |
 | events: `SELECTION` | the pasteboard's `changeCount`, checked when the app becomes active | `XFixesSelectionNotify` | fits |
 | drop target (Rust only): `selection_types`, `selection_read` with `SEL_DND` (our own drag's bytes without a round trip), `dnd_status`, `dnd_finish`; events `DND_ENTER`, `DND_MOTION`, `DND_LEAVE`, `DND_DROP` (32–35) | `NSDraggingDestination`: `draggingEntered:`, `draggingUpdated:` (its return value is the status), `draggingExited:`, `performDragOperation:` reading the dragging pasteboard | XDND target: `XdndEnter`, `XdndPosition` answered by `XdndStatus`, `XdndLeave`, `XdndDrop`; `ConvertSelection` of `XdndSelection`; `XdndFinished` | fits |
 | drag source (Rust only): `drag_start` (with the press still held), `drag_cancel`; events `DRAG_ACTION`, `DRAG_DROPPED`, `DRAG_DONE` (36–38; `DRAG_DONE` comes before `DISCONNECTED`) | `beginDraggingSessionWithItems:event:source:` with the held mouse-down event; `draggingSession:endedAtPoint:operation:` is `DRAG_DROPPED` and `DRAG_DONE` together (operation none: cancelled) | XDND source: own `XdndSelection` and grab the pointer from the held press; `XdndStatus` gives the action, `XdndDrop` sent is dropped, `XdndFinished` is done | fits |
@@ -99,7 +95,7 @@ Result: every row fits; the API needed no change beyond the two platform calls.
 
 ## Frame parameters
 
-Every frame parameter of Emacs's table either has its effect on a frame of the shell or is accepted, stored and
+Every frame parameter of the host's table either has its effect on a frame of the shell or is accepted, stored and
 listed here as a no-op with its reason (`frame-parameter` returns what was set either way).
 
 | Parameter | On the shell |
@@ -111,12 +107,12 @@ listed here as a no-op with its reason (`frame-parameter` returns what was set e
 | `inhibit-idle` | non-nil holds an idle inhibitor (`zwp_idle_inhibit_manager_v1`) on the frame's surface, nil releases it; a compositor without the protocol ignores it |
 | `fullscreen` | `fullboth` and `maximized` as asked; `fullwidth` and `fullheight` maximize (a client cannot fill one direction) |
 | `width`, `height`, `min-width`, `min-height` | the size; the compositor is told the smallest size (one column and one line, the bars and our title bar: `xdg_toplevel.set_min_size`), as GTK's size hints |
-| `border-width`, `internal-border-width`, `child-frame-border-width`, `right-divider-width`, `bottom-divider-width`, `left-fringe`, `right-fringe`, `line-spacing`, `tab-bar-lines`, `menu-bar-lines`, `tool-bar-lines` | Emacs's own layout, redrawn |
-| `font`, `font-backend`, colours (`foreground-color`, `background-color`, `cursor-color`, `border-color`), `cursor-type`, `screen-gamma`, `no-special-glyphs`, `borders-respect-alpha-background` | Emacs's drawing |
+| `border-width`, `internal-border-width`, `child-frame-border-width`, `right-divider-width`, `bottom-divider-width`, `left-fringe`, `right-fringe`, `line-spacing`, `tab-bar-lines`, `menu-bar-lines`, `tool-bar-lines` | the host's own layout, redrawn |
+| `font`, `font-backend`, colours (`foreground-color`, `background-color`, `cursor-color`, `border-color`), `cursor-type`, `screen-gamma`, `no-special-glyphs`, `borders-respect-alpha-background` | the host's drawing |
 | `name`, `title` | the window's title (`xdg_toplevel.set_title`) and our title bar |
 | `visibility` | shown or hidden; `icon` minimizes |
 | `parent-frame`, `z-group` (child frames), `no-accept-focus` | none on Wayland: child windows are `Unsupported` |
-| `nhwl-popup` (Nidhogg's own, with `parent-frame`, at creation) | the frame is a popup frame, the window of a menu level: an `xdg_popup` of the parent's window, made when the frame is shown and destroyed when it is hidden (its popup frames first). The value is `(X Y W H . PLIST)`, the rectangle it sits beside in device pixels of the parent's native area; PLIST has `:gravity` (`bottom-right` by default, or `top`, `bottom`, `left`, `right`, `top-left`, `bottom-left`, `top-right`), `:adjust` (a list of `flip-x`, `flip-y`, `slide-x`, `slide-y`; all by default) and `:grab` (it takes the keyboard and pointer, so a click elsewhere dismisses it). A new X or Y moves the shown popup; the other fields apply when it is shown next. A resize gives the popup the new size. Keys and pointer events on it go to its frame; the keyboard moving between a top-level and its own popups is no focus change for Emacs. The compositor dismissing it is a `delete-frame` event for the frame |
+| `nhwl-popup` (Nidhogg's own, with `parent-frame`, at creation) | the frame is a popup frame, the window of a menu level: an `xdg_popup` of the parent's window, made when the frame is shown and destroyed when it is hidden (its popup frames first). The value is `(X Y W H . PLIST)`, the rectangle it sits beside in device pixels of the parent's native area; PLIST has `:gravity` (`bottom-right` by default, or `top`, `bottom`, `left`, `right`, `top-left`, `bottom-left`, `top-right`), `:adjust` (a list of `flip-x`, `flip-y`, `slide-x`, `slide-y`; all by default) and `:grab` (it takes the keyboard and pointer, so a click elsewhere dismisses it). A new X or Y moves the shown popup; the other fields apply when it is shown next. A resize gives the popup the new size. Keys and pointer events on it go to its frame; the keyboard moving between a top-level and its own popups is no focus change for the host. The compositor dismissing it is a `delete-frame` event for the frame |
 | `auto-raise`, `auto-lower`, `unsplittable` | generic |
 | `mouse-color` | no-op: a compositor's cursor (`wp_cursor_shape_v1`) has no colour |
 | `icon-name` | no-op: Wayland has no icon title |
@@ -127,5 +123,5 @@ listed here as a no-op with its reason (`frame-parameter` returns what was set e
 | `override-redirect` | no-op: Wayland has no override-redirect windows |
 | `inhibit-double-buffering` | no-op: the backing is single, and the shell's buffers are its own |
 | `wait-for-wm` | no-op: the first configure is always awaited |
-| `tool-bar-position` | no-op: the tool bar is Emacs-drawn, on top |
+| `tool-bar-position` | no-op: the tool bar is drawn by the host, on top |
 | `scroll-bar-width`, `scroll-bar-height`, `vertical-scroll-bars`, `horizontal-scroll-bars`, `scroll-bar-foreground`, `scroll-bar-background` | no-op: the shell has no toolkit scroll bars |

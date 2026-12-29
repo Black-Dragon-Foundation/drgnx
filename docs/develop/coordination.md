@@ -10,25 +10,22 @@ working from the old one. So the shared state is explicit, versioned, and **enfo
 ## The store (`work.db`)
 
 The tables below are those of schema 6, the shape the compat views keep for the readers ([The writer](#the-writer-runtimecratesnorn-runtimecratesurdr)
-has the schema 7 mapping). Only the hub writes them. The operations are named after the Lisp functions the hub's
-writers (`norn::write`) were ported from (`drgnx-coord-claim`, `-heartbeat`, `-release-stale`, `-decisions-since`, …):
-those functions are gone, and each name below is the rule, which `norn::write::{tasks,decisions,messages,cards,agents,
+has the schema 7 mapping). Only the hub writes them. The operations keep the names they had (`claim`, `heartbeat`, `release-stale`, `decisions-since`, …):
+each name below is the rule, which `norn::write::{tasks,decisions,messages,cards,agents,
 review,event,prune}` implements.
 
-The editor has no Lisp reader of these tables: the Work and Job views that used them are gone, and what is shown of
-coordination comes from the hub.
+No client reads these tables: what is shown of coordination comes from the hub.
 
 Schema 6 (Ratatoskr): every `data` column (`node`, `job`, `jtask`, `card`, `event`) is JSON text, checked by the
 database (`check (data is null or json_valid(data))`), written and read through the record schemas of
-`core/drgnx-records.el` (`drgnx-records-node-data`, `-job-data`, `-card-data`, `-event-data`). A nil value leaves its
-key out, so a missing key and a nil are the same. Three facts that used to be matched in printed text are columns now:
+`norn`. A null value leaves its
+key out, so a missing key and a null are the same. Three facts that used to be matched in printed text are columns now:
 `event.turn` (1 for a turn's `start` and `stop`), `message.answers` (the id of the question message it answers) and
-`card.ref` (an `ask` card's question event). No SQL matches printed Lisp any more (`drgnx-work-db/no-sql-matches-printed-lisp`).
-`meta` `compat-read` is `6`: the level a reader understands (`drgnx-work-db-compat-read`).
+`card.ref` (an `ask` card's question event). No SQL matches printed text.
+`meta` `compat-read` is `6`: the level a reader understands.
 
 **No migration.** There is one schema (`norn::schema`); a `work.db` of another schema is deleted and made again by
 the hub, and its records are imported again from the docs ([store.md](store.md#one-schema-no-migrations-before-launch)).
-The Emacs-era migration of schema 5 to 6 is gone with the Lisp that ran it.
 
 | Table | What |
 |---|---|
@@ -62,26 +59,13 @@ The Emacs-era migration of schema 5 to 6 is gone with the Lisp that ran it.
 - **Messages:** states only move forward. A reply (the recipient writing back to the sender) marks what it answers
   `acted`. Limits against chatty loops: an agent's undelivered queue holds `drgnx-coord-queue-limit` (20); one
   agent sends another at most `drgnx-coord-pair-rate` (6) a minute. Beyond either a message is `held` with its
-  reason (`queue full`, `too many between these two`); the user's own Emacs, which sends with no sender, counts as the sender
+  reason (`queue full`, `too many between these two`); the user's own editor, which sends with no sender, counts as the sender
   `user` for both that limit and the replies it makes. Escalations to `user` are never held as a full queue.
 
 ### Reading work.db
 
-Every function of the editor that reads the store reads through `(drgnx-work-db-read)`: a
-read-only handle (`sqlite-open` with the read-only flag, `busy_timeout` 5000), cached per file, that never migrates
-and never writes. Closing it never checkpoints, so a reader that outlives the writer leaves the WAL as it is.
-`drgnx-work-db-close-all` closes the readers first, then the writers.
-
-- A missing file, or a schema below `drgnx-work-db-schema-version`, reads as an empty database: the hub makes and
-  migrates work.db, and no Lisp opens it read-write ("Who opens work.db" below).
-- A newer schema is read when its `meta` `compat-read` is at most `drgnx-work-db-compat-read`; otherwise
-  `drgnx-work-db-too-new` is signalled ("work.db is schema N, which this drgnx cannot read: update drgnx").
-- A select inside a transaction keeps the transaction's handle. A function that reads and then writes may read on the
-  writer: it is named, with the reason, in `drgnx-work-db--writer-reads`. The test
-  `drgnx-work-db/readers-use-the-read-only-path` walks the sources and fails on any other `sqlite-select` on
-  `(drgnx-work-db)`, direct or through a `let`-bound handle.
-- The Work space's change stamps (`data_version`, `total_changes()`) run on the read handle: `data_version` moves when
-  the writer in the same Emacs commits.
+Clients do not open work.db: they read through the hub's methods ("Who opens work.db" below). A newer schema is
+read when its `meta` `compat-read` is at most the level a reader understands.
 
 ### Events, the registry and review marks
 
@@ -127,8 +111,8 @@ and never writes. Closing it never checkpoints, so a reader that outlives the wr
 
 ## The writer (`crates/hub/norn`, `crates/hub/urdr`)
 
-Ratatoskr writes the coordination tables through `norn`, on schema 7, and is their only writer (the Lisp writers
-were deleted with the Lisp runtime; `crates/hub/norn/tests/parity.rs` keeps their frozen results as the
+Ratatoskr writes the coordination tables through `norn`, on schema 7, and is their only writer
+(`crates/hub/norn/tests/parity.rs` keeps the frozen results of the writers it replaced as the
 conformance data). Rules:
 
 - **One writer, the graph writer.** `norn::store::CoordDb` is a thin wrapper over `urdr::graph::WriterHandle`: every
@@ -137,14 +121,16 @@ conformance data). Rules:
   it; [store.md](store.md#the-writer-task-1)). The writer's opening rule (`norn::schema::open_rule`) makes a
   missing file, and a file of another schema again ([store.md](store.md#one-schema-no-migrations-before-launch)); the
   hub hands its writer to `CoordDb::with_graph`, `CoordDb::spawn` (tests) starts one of its own beside the path.
-  Nothing here opens a second write connection.
+  `CoordDb::end` stops that one and joins it, so its lease is free when it returns (every clone's next write is
+  refused), and `CoordDb::register` ends it with a stop tree (a test's front does). Nothing here opens a second write
+  connection.
 - **Every write has an author.** The writer inserts the request's `tx` row first, from the `TxMeta` the caller gives
   `write`; the author is never an argument:
   - a coordination tool: the session's identity (`Identity::tx_meta`): class `agent` (a session drgnx runs) or `ext`
     (an outside agent), actor `agent:SID` / `ext:KIND:PID-HASH`, its session, profile and job, tool `mcp:<name>`;
   - an editor method (`cards/settle`, `messages/*`, `events/add`, `review/mark`) from the user's connection: actor
     `user`, class `user`, tool `proto:<method>`; a seam method (`coord/*`) and a service connection's write actor
-    `hub`, class `system` (`ratatoskr/src/coord.rs`, `tx_meta`);
+    `hub`, class `system` (`holl/src/coord.rs`, `tx_meta`);
   - the gateway's `spend` rows and the rate card of a held report: actor `hub`, class `system`.
 
   The rows of the kept tables a write made (`event`, `message`, `card`, `review_mark`, `agent`, `job`; `spend` from
@@ -152,8 +138,8 @@ conformance data). Rules:
   (see "Excise" below).
 - **Writers take the transaction.** Each `norn::write::*` writer takes `&mut WTx` (`urdr::graph::Tx`), runs its SQL
   through `tx.sql()` and the entity and link primitives with `&mut tx`; readers take the read connection (`&Tx`,
-  a plain `Connection`) and read the kept tables and the compat views. `CoordDb::read` runs on a read-only connection
-  of its own, outside any transaction.
+  a plain `Connection`) and read the kept tables and the compat views. `CoordDb::read` runs on a reader thread of
+  the file's read lane, outside any transaction.
 - **Hub keys are `meta`.** `write::meta` (`log-version`, `seen:AGENT`, `held:AGENT`, `rate-told:AGENT`,
   `event-pruned`) reads and writes the `meta` table, through the class guard (`setting:` keys are the user's). Since
   schema 23 `meta` is the one table of the keys and the schema number (`kv` and the read-only view are gone).
@@ -174,9 +160,10 @@ conformance data). Rules:
 - **Not ready.** While the graph writer is not ready (the opening rule failed or waits) a
   write is `NotReady` with the opening rule's text, and a read too. There is no read-only mode for a newer schema: a
   file of another schema is made again.
-- **Follows the file.** The hub's 2 s schema tick calls the writer's `tick` and `CoordDb::tick`: the writer runs its
-  rule again while not ready and opens a replaced file (R-T14-2); the read connection opens when not open and again
-  when the file's `(dev, inode)` changed. A read or write that finds the store not open asks the writer to look once
+- **Follows the file.** The hub's 2 s schema tick calls the writer's `tick`: the writer runs its rule again while not
+  ready and opens a replaced file (R-T14-2). The reads follow the file on their own: they run on the file's read lane
+  (`urdr::Reopen`), which opens at the first read and again when the file's `(dev, inode)` changed, checked on each
+  read. A read or write that finds the store not open asks the writer to look once
   itself first, so a `work.db` made or migrated after the hub started is used by the next call, the front's methods
   and the coordination tools alike, not 2 s later.
 - **Excise.** `write::CoordBlanker` (`write::blankers()`, added to every `urdr::graph::excise::excise` call) blanks
@@ -190,7 +177,7 @@ conformance data). Rules:
   `events/add`); every `event` row goes through `write::event::event` (`urdr/tests/one_write_path.rs` checks it).
   `write::meta` keeps `log-version`, `seen:AGENT` and `held:AGENT`.
 - **Messages, cards, review marks and agents.** `write::messages` (`send`, `mark`, `message_prompt`, `notice`),
-  `write::cards`, `write::review` and `write::agents` implement the rules of the old Lisp writers of the same names: `send`
+  `write::cards`, `write::review` and `write::agents` implement the rules below: `send`
   is held by the log version (an answer with the versions, never a write; a version from the future is an error),
   holds a message for a full queue (20, never for `user`) or a chatty pair (6 a minute), closes what the other side
   sent, and writes its `question` or `message` event in the same transaction; `mark` goes forward only and never from
@@ -203,11 +190,11 @@ conformance data). Rules:
   `running` claims go stale, so `needs-input` and `in-review` keep theirs), `write::decisions` (`held_check`,
   `decide`: the version check, 6 decisions a minute per agent, `current` versus `proposed`, `replaces`, the author's
   own `seen`) and `write::prune` (30 days and 100,000 rows; questions, answers and decisions are kept; the
-  `event-pruned` meta key) keep the old Lisp rules. Each takes the time as an argument. The readers are
+  `event-pruned` meta key) keep their rules. Each takes the time as an argument. The readers are
   `read::{jobs,tasks,decisions}`.
 - **Parity.** `test/fixtures/coord-parity/CASE.input.json` (`setup`, `clock`, `calls`, optionally `tables`, the tables
-  to compare besides `event` and `meta`) and `CASE.expect.json` (results and tables) are frozen: the Lisp writers
-  that produced them are deleted, and the files are edited by hand only when a rule changes on purpose.
+  to compare besides `event` and `meta`) and `CASE.expect.json` (results and tables) are frozen: the writers
+  that produced them are gone, and the files are edited by hand only when a rule changes on purpose.
   `norn/tests/parity.rs` replays each input against the Rust writers with the same clock, on a schema-7 database: a
   schema-6 file made from `test/fixtures/work-db-6.sql` and the case's `setup`, opened by the graph writer's opening
   rule, every call one write of it, the tables compared **through the compat views and the kept tables** (the new `tx`
@@ -222,40 +209,29 @@ work.db has one writer: the hub (Ratatoskr). Every write below is a transaction 
 
 | Writes | Through | Who calls | `tx` actor |
 |---|---|---|---|
-| a card settled, a message sent or marked, an event, a review mark and its event | the front's `cards/settle`, `messages/send`, `messages/mark`, `events/add`, `review/mark` (`ratatoskr/src/coord.rs` on `norn::write`) | the editor (a user connection) | `user` |
-| jobs, tasks, leases, decisions, agents, cards, held counts, the daily prune | the hub's own runner and timers on `norn::write` (no wire method: the Lisp job runner's `coord/*` seam is gone) | the hub itself | `hub` (class `system`) |
-| what the coordination tools write | `norn::tools` on the same `CoordDb` (`Front.tools`) | agents, through the MCP hosting | `agent:SID` (or the outside agent's `ext:…`) |
+| a card settled, a message sent or marked, an event, a review mark and its event | the front's `cards/settle`, `messages/send`, `messages/mark`, `events/add`, `review/mark` (`holl/src/coord.rs` on `norn::write`) | the editor (a user connection) | `user` |
+| jobs, tasks, leases, decisions, agents, cards, held counts, the daily prune | the hub's own runner and timers on `norn::write` (no wire method) | the hub itself | `hub` (class `system`) |
+| what the coordination tools write | `verk` on the same `CoordDb` (`Front.tools`) | agents, through the MCP hosting | `agent:SID` (or the outside agent's `ext:…`) |
 
 A service connection's write is the hub's (`hub`, class `system`); an agent socket's is its session's. No other
-process writes these tables: an editor, the CLI and any Lisp reach them only through the hub's methods.
+process writes these tables: an editor, the CLI and any client reach them only through the hub's methods.
 
-The front's methods take the Lisp keywords as params (`messages/send` `{recipient, text, job?, seen?, answers?,
+The front's methods take the operations' keywords as params (`messages/send` `{recipient, text, job?, seen?, answers?,
 question?}`; a `sender` is refused from every caller, `invalid-params` with path `sender`: a message's sender is its
-connection's) and answer the Lisp results typed: `messages/send` is `{ok, id, state}` or `{held, version, changes}`
+connection's) and answer the results typed: `messages/send` is `{ok, id, state}` or `{held, version, changes}`
 (the decisions after `seen`, newest first, as `decisions_since` reads them). Each is one transaction; each committed one is counted in `status`'s `store.writes`, sends its new events to subscribers and wakes
 delivery.
 
 ### Who opens work.db
 
 The hub (Ratatoskr) makes work.db (or makes it again, when it has another schema) before it serves; from then on its writer
-thread is the file's one writer. No Lisp opens it read-write:
-
-- `(drgnx-work-db)`, the read-write, migrating handle, signals `drgnx-work-db-not-the-writer` ("work.db is written by
-  the drgnx hub") unless `drgnx-work-db-gate-hub-standin` is bound, which only a test's seeding does
-  (`drgnx-work-fixture-as-hub`, `test/fixtures/work-fixture.el`): it stands in for the hub, work.db's one writer.
-  The editor, the CLI and the test runner get the error, so a write that slipped in fails instead of taking the write
-  lock.
-- Everything the editor reads goes through `(drgnx-work-db-read)`, which reads schema 7 through the compat views
-  (`core/drgnx-work-db.el`).
-- No Lisp write to `work.db` is left: the Lisp coordination writers, the coordination server's and the gateway's
-  direct writes were deleted with the Lisp runtime.
-- `drgnx-work-db/the-writer-refuses-outside-local-mode` is the guard's test.
+thread is the file's one writer. No client opens it read-write: the editor, the CLI and the tests read schema 7
+through the hub's methods and the compat views, and write through the hub's calls only.
 
 ### The editor writes through the hub
 
-The Work space (`modules/tools/drgnx-work-*.el`) writes nothing to `work.db`; its writes are hub calls
-(`drgnx-hub-call`, asynchronous: a path the user did not wait on never waits). The Work space that made these calls
-before it is gone; the review view makes the last two:
+A client writes nothing to `work.db`; its writes are hub calls (asynchronous: a path the user did not wait on never
+waits). The review view makes these:
 
 | Where | Call |
 |---|---|
@@ -269,7 +245,7 @@ itself after a write. Reads stay on the read-only path.
 ## The tracker (`crates/hub/norn/src/tracker`)
 
 Tasks agents share, besides a job's tasks. `tracker::op(tx, caller, TaskOp)` runs one op in the caller's tx (the
-`work op=task_write` tool and `tasks/write` call it through `tracker::op_or_roll_back`) and adds one `event` of kind `task`
+`work` ops `task_create` to `task_label` and `tasks/write` call it through `tracker::op_or_roll_back`) and adds one `event` of kind `task`
 (`summary` "OP ID: TITLE", the title after the op; `data {op, id, ver[, parts]}`). The answer is `Done {id, title, ver,
 lease, parts}`, `Conflict {id, ver, changed_since, next}`, `LeaseLost {by, how, tx, note, next}` or `Proposed
 {card}`; a refusal is `WriteError::Refused` with what to do instead, and rolls the request back. A conflict or a lost
@@ -286,7 +262,7 @@ commits, and the caller answers with the kept answer.
   "no such task" (never "forbidden"); one a read grant shows is refused as another project's. A parsed entity (a
   plan's or a board's task, origin `parsed`) is the file's: "this comes from FILE; add a note or a task that relates
   to it", for the user too, since the next scan would overwrite it. A job's task (`data.job`) answers "use
-  work op=claim, work op=update or work op=complete".
+  work op=job_claim, work op=job_update or work op=job_complete".
 - **Versions:** `update`, `reassign` and `split` take the `ver` the caller read; a stale one answers `Conflict` with
   each field changed since (its value, who, their class, the tx). `label` (add and remove, never a whole list),
   `link`, `unlink` and the lease ops need none, so concurrent label adds lose nothing.
@@ -378,18 +354,20 @@ counts them for an actor; the tool calls the hub's `notify()` after `COMMIT`.
 ## The tools (`crates/hub/norn/src/tools`)
 
 The coordination tools are an MCP server (stdio through the bridge, protocol 2025-06-18: initialize, ping,
-tools/list, tools/call) that runs inside the hub on `mimir`; there is no server process per agent and none in Emacs.
+tools/list, tools/call) that runs inside the hub on `mimir`; there is no server process per agent.
 A tool's errors are `isError` results.
 
 ### How an agent reaches the tools
 
 Every agent session the hub starts gets the coordination tools in ACP's `mcpServers` as Ratatoskr's bridge:
-`<data>/bin/ratatoskr mcp-bridge --socket PATH`, with an empty environment. PATH is the `mcp.sock` of a session the
+`<data>/bin/drgnx mcp-bridge --socket PATH`, with an empty environment. An agent under bwrap does not see the data
+folder, so its command is `/run/gleipnir/helper`: the hub's own program, which bwrap always binds read-only
+(`agents::session::bridge_program`). PATH is the `mcp.sock` of a session the
 hub minted for it (`mcp/session`, called by the hub's own session start just before `session/new` or `session/load`):
 the socket is the identity, and it names the session's **id** (`s-…` — a name like "claude · drgnx" repeats across hubs
 and editors), its job and task. A session's end closes the socket (`mcp/session-close`). When the
 session cannot be made the agent starts without the coordination tools and says why in its transcript. An agent
-outside drgnx runs `ratatoskr mcp-bridge --outside --kind KIND` (`drgnx coord mcp --kind KIND` execs it) and gets an
+outside drgnx runs `drgnx mcp-bridge --outside --kind KIND` (`drgnx coord mcp --kind KIND` execs it) and gets an
 identity of its own (below). Messages are addressed to a session's id (or its name).
 
 | Tool | Does |
@@ -400,7 +378,7 @@ identity of its own (below). Messages are addressed to a session's id (or its na
 | `ack {id}` | acted on (only a message addressed to the caller); the hub is told only when the state moved |
 | `work op=decisions {since}` | the log since a version, and the current version (recorded as the agent's `seen`, written only when it moved) |
 | `work op=decide {kind, subject, task?, paths?, reason, replaces?, seen_version}` | current inside its own task, else proposed |
-| `work op=claim`, `work op=update`, `work op=complete` `{task, …, seen_version}` | the lease and the status; `work op=update` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
+| `work op=job_claim`, `work op=job_update`, `work op=job_complete` `{task, …, seen_version}` | the lease and the status; `work op=job_update` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
 | `work op=task_status {job?}` | the job's tasks |
 | `work op=status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, counts, steps, estimate_days?, actual_days?, forecast_days?, critical_path?}], next_cursor?}` (the last four from the tasks' estimates and actuals: [records.md](records.md), "Estimates and actuals"; `path` the plan's view file, `status` its own;
 `counts` its tasks by status, `{done, in_review, blocked, waiting, running, open, all}`: `done` every closed task
@@ -418,7 +396,7 @@ reports what it does with four more tools. Their events feed the Work space:
 | Tool | Does |
 |---|---|
 | `hello {name?, cwd?, branch?, plan?, task?}` | registers the agent (an `agent` row): kind, name, cwd, worktree (`git rev-parse --show-toplevel` of the cwd), branch (given, else the cwd's), plan, task, pid. `base` is `git rev-parse HEAD` of the cwd at its first hello, kept by later ones (taken again only when the agent shows up in another worktree). A first hello writes a `start` event. Answers `{agent, version, cwd, worktree, base}` (the identity and the decision log's version), and a `note` when the identity is a fallback |
-| `work op=report_edit {paths, summary?, claim?, tool?}` | an `edit` event, data `{root, paths: [RELATIVE…], more?: N, claim?: true, tool?}`; `tool` is what made the edit (`edit`, `write`, `shell`, `script`, `formatter`, `generator`). The hub then links the reporter's lane (the one its agent holds, whose worktree holds the root), and the task the lane works on, to each file: `touched` → `file:<path relative to the lane's worktree>` (made in the lane's project when new; a file touched again gets a new link, so `work op=graph who_touched` lists the newest edit first, a lane's agent from its `data.agent`). The org's edit hook reports the same through `records/edited` ([records.md](records.md), "Edit provenance"). With `claim: true` the paths are views a command changed: the view watcher does not apply that change within 120 s ([records.md](records.md), "Who edits a view"). `paths` is best an array of strings. A string takes one path per line; only a string with no newline is split on commas (so a name with a comma needs the array or lines). At most 1,000 paths; more are refused before any is looked at. Each must lie inside the agent's worktree (else its cwd), or the whole report is refused and nothing is written |
+| `work op=report_edit {paths, summary?, claim?, tool?}` | an `edit` event, data `{root, paths: [RELATIVE…], more?: N, claim?: true, tool?}`; `tool` is what made the edit (`edit`, `write`, `shell`, `script`, `formatter`, `generator`). The hub then links the reporter's lane (the one its agent holds, whose worktree holds the root), and the task the lane works on, to each file: `touched` → `file:<path relative to the lane's worktree>` (made in the lane's project when new; a file touched again gets a new link, so `work op=graph_who_touched` lists the newest edit first, a lane's agent from its `data.agent`). The org's edit hook reports the same through `records/edited` ([records.md](records.md), "Edit provenance"). With `claim: true` the paths are views a command changed: the view watcher does not apply that change within 120 s ([records.md](records.md), "Who edits a view"). `paths` is best an array of strings. A string takes one path per line; only a string with no newline is split on commas (so a name with a comma needs the array or lines). At most 1,000 paths; more are refused before any is looked at. Each must lie inside the agent's worktree (else its cwd), or the whole report is refused and nothing is written |
 | `work op=report_test {command, passed?, failed?, summary?}` | a `test` event, data `{command, passed?, failed?}`. The counts must be whole numbers, 0 or more. With no summary, the summary is `N passed, M failed: COMMAND` |
 | `work op=ask {question, options?, task?}` | a message to `user` starting `[escalation]`, sent as a question, so its event is a `question` and it is open until answered. Options are an array of strings (best; `items` declared) or one per line, at most 20; an option holding a `\|` (the separator drgnx writes them with) is refused. Any line of the question starting `Options:` is dropped: that line is drgnx's to write. For one of drgnx's agents, a task it holds (`task`, else its session's) goes to `needs-input`. The answer comes back as a message (`work op=inbox`) |
 
@@ -442,7 +420,7 @@ never from an argument or an environment variable:
 - **A job agent's row is the hub's.** The runner registers it (kind `job`: cwd and worktree the task folder, branch,
   base). For an agent with such a row, `hello` changes nothing of it, runs no git and answers the hub's cwd, worktree
   and base; `work op=report_edit` resolves paths against that row; the Work space keeps showing the task folder's edits.
-- **Agents outside drgnx** connect through `ratatoskr mcp-bridge --outside --kind KIND` (KIND a short lower-case name:
+- **Agents outside drgnx** connect through `drgnx mcp-bridge --outside --kind KIND` (KIND a short lower-case name:
   `claude`, `codex`, `zed`…) and speak as `ext:KIND:PID-HASH`. PID is the agent's process: the bridge's parent. HASH is
   6 hex digits of a SHA-1 of that process's start time, to the second, so a pid used again by another process later is
   another agent. Both are read when the bridge attaches (`mcp/attach`).
@@ -457,15 +435,15 @@ never from an argument or an environment variable:
 
 **What an outside agent may write:** unbound, only its own events and messages, within the report limit. Bound by
 the user (below), also plans, specs and decision records in its project, as the matrix allows.
-- A bound agent may call `work op=claim`, `work op=update` and `work op=complete` (`job::outside_task_gate`): each asks the
-  matrix's `graph.change` on a task it did not make (`work op=complete` asks `task.done`), so an Allow reads as an Ask (a
-  card). `work op=claim` first asks `write::process::claim_overlap`, the check a dispatch asks: a task of the same wave
+- A bound agent may call `work op=job_claim`, `work op=job_update` and `work op=job_complete` (`job::outside_task_gate`): each asks the
+  matrix's `graph.change` on a task it did not make (`work op=job_complete` asks `task.done`), so an Allow reads as an Ask (a
+  card). `work op=job_claim` first asks `write::process::claim_overlap`, the check a dispatch asks: a task of the same wave
   that is claimed or dispatched, and owns a path the task owns, refuses the claim. `report_submit` answers
   `report_submit ends a drgnx job's task: …`. Jobs are started by the user and run by drgnx's own agents.
-- Unbound, `work op=claim`, `work op=update`, `work op=complete`, `work op=plan`, `work op=plan_write`, `work op=records`, `work op=records_write` and
+- Unbound, `work op=job_claim`, `work op=job_update`, `work op=job_complete`, `work op=plan`, `work op=plan_write`, `work op=records`, `work op=records_write` and
   `work op=decide` answer `T needs the user's
-  binding for KIND agents in this folder (ratatoskr outside bind --kind KIND --root DIR --role worker); until then
-  report with work op=report_edit and work op=note` (`norn::tools::identity::outside_refusal`; DIR is the bridge's folder).
+  binding for KIND agents in this folder (drgnx outside bind --kind KIND --root DIR --role worker); until then
+  report with work op=report_edit and work op=note` (`norn::identity::outside_refusal`; DIR is the bridge's folder).
 - `escalate` answers `ask the user with work op=ask`.
 - `work op=send` counts against the same limit as the reports.
 - A `task` that names a job's task (`JOB#N`) is refused in `hello` and `work op=ask`.
@@ -473,7 +451,7 @@ the user (below), also plans, specs and decision records in its project, as the 
   environment. `work op=agents` and recipient lookup ignore a leaked job too.
 
 **Binding an outside agent** (`norn::bindings`, `stjorn/src/outside.rs`). An outside agent's rights come
-only from the user's binding: `ratatoskr outside bind --kind KIND --root DIR --role manager|worker|chat` (the
+only from the user's binding: `drgnx outside bind --kind KIND --root DIR --role manager|worker|chat` (the
 methods `outside/bind`, `outside/unbind`, `outside/bindings`, user class only; their handlers refuse any other
 caller too, because the tools' `Hub::exec` checks no registry class). DIR is resolved to its project's top-level (a
 linked worktree's main repository, `norn::project::resolve`); `/`, the home folder and a folder in no repository are
@@ -486,17 +464,25 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   bridge in a project goes into the hub's `Bound` table (by id, each bridge with its guard's ticket; its guard leaves
   when the connection ends). A bound bridge is served the plan and record tools as well
   (`Sessions::outside_list_at`); the role read here only picks that list, and the bridge's `--tier core|process|full`
-  (`mcp/attach`'s `tier`, `process` when left out; `norn::tools::tools_for_tier`) picks its size.
+  (`mcp/attach`'s `tier`, `process` when left out; `verk::tools_for_tier`) picks its size.
 - **One list for sessions and outside agents.** A caller of a tool is one string, the actor: a session's `sid` or an
   outside agent's `ext:` id (`tools::plan::actor`). The hub side resolves it with `outside::who_for` (a session's columns,
   or an outside agent's binding read now with the caps) and `manager::gate_in`; `debug::agent::tool` and the
-  record-conflict door (`records::tool_call`) take both. `norn::tools::session_tools(sets, role)` is the one list a hub
-  session is served (`Sessions::caller_for` makes the caller it is served from); the unit test
+  record-conflict door (`records::tool_call`) take both. `verk::session_tools(sets, role)` is the one list a hub
+  session is served (`Sessions::caller_for` makes the caller it is served from). A hub session's role has one record,
+  its `asession` row (`chat`, `worker` or `manager`; a chat in a project and a plain chat alike are `chat`): the start
+  writes the row before the launch opens the socket, each bind reads the role from it (`Sessions::recorded_who`), and
+  each tool call's role check (`verk::Hub::session_role`) reads it again, so a call before the launch is done, or while
+  a restored session resumes, is judged by the record; `agents/role` changes the row, and the socket keeps no copy.
+  In the agents' table the one view of the row is the session's cell (`SessionCell::record`, written from the row a
+  launch reads); `Session::role` and `Agents::who` read it, and `record_role`, the one writer of a role change, writes
+  the row and then that view in the same call, so a role change is seen at once, with no rotation to carry it. The
+  unit test
   `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
   `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six
   tools and the conflict tools (`OUTSIDE_FULL_TOOLS`). The debugger's six (`OUTSIDE_DEBUG_TOOLS`) follow the hub
   sessions' rule: a `full` bridge gets them only when `Sessions::debug_wanted` holds for its home folder
-  (`norn::tools::outside_tools_at(tier, debug)`). What a caller is served has one owner, `norn::tools::surface`:
+  (`verk::outside_tools_at(tier, debug)`). What a caller is served has one owner, `verk::surface`:
   `Surface::of(&Caller)` is a pure function of the caller's state (kind, tier, role, tracker, debug, loaded rare tools)
   and the table, computed at each request and never stored. `Surface::resolve` answers a call with its body or a
   `Refusal` (one type, one text, one wire shape: a tool result with `isError`), `facade::render` makes the tool list
@@ -505,6 +491,10 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   (`Sessions::outside_watch`), whose state is a `watch` channel of its `Caller`; `Sessions::debug_seen` gives a seat
   whose folder begins to debug the debugger, and its client is told `tools/list_changed`. A tool is never taken back
   mid-connection.
+  A success of a served tool carries a mark in `result._meta["drgnx/result"]`: `disposable` (`code`, `change`, `tools`:
+  the same call gives the answer again) or `keep` (`work`, `memory`, `hub`, `tx`: the answer is the state of the work). The
+  mark is a constant of the tool (`verk::table::result_mark`, `ToolRow::result`, put on by `facade::marked`), no state.
+  The gateway (`bifrost`) and a client read it to choose which old results to clear.
 - **The folder is checked** (`outside::folder_check`): the bridge process (the connection's peer pid) must work in
   the folder its hello named, both as truenames (symlinks resolved). The hub reads that process's working directory
   (`peer::cwd_of`: `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS). A mismatch
@@ -518,7 +508,7 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   no plan, and whether it acts on its own record ([The matrix in the hub](#the-matrix-in-the-hub-drgnx-ratatoskrsrcmatrix_gaters)).
 - **What it reaches:** through the tools' `exec` only `plans/get`, `plans/write`, `records/read` and
   `records/write` (`outside::outside_methods()`, composed from per-area slices: today `OUTSIDE_RECORD_METHODS`, and
-  the tool names likewise from `norn::tools::outside_tool_names()`; an area adds a slice and one line to each
+  the tool names likewise from `verk::outside_tool_names()`; an area adds a slice and one line to each
   composing function; any other method answers `M is not open to an outside agent`). Its
   scope is its project (`outside::scope_of`): records of that project, records of no project whose file lies under its
   root, and records of no project it wrote itself. The scope is checked before the matrix, so a record outside it
@@ -593,29 +583,27 @@ closed at once, and it has no terminal. It is killed after 3 seconds, and its an
 anything.
 
 **The command** an outside agent's MCP config holds is `<checkout>/bin/drgnx coord mcp --kind KIND` (stdio), which
-execs `ratatoskr mcp-bridge --outside --kind KIND`.
+execs `drgnx mcp-bridge --outside --kind KIND`.
 
 ### The tools in Ratatoskr (`crates/hub/norn/src/tools`)
 
 Ratatoskr serves the same tools in its own process, on `mimir`, one `Coord` per hub (the store, the hub, the report
-limit, the clock). Each tool is the Lisp tool of the same name, ported with the Lisp as the oracle: the rules, the
-answers (JSON in the Lisp's key order; an empty list is `null`, as the Lisp's nil) and the error texts are the
-Lisp's. `tests/tools.rs` replays the cases `gen.el` makes by running the Lisp tools
-(`test/fixtures/coord-parity/tools-*.json`). `report.rs` has `hello`, `work op=report_edit`, `work op=report_test`, `work op=ask` and
+limit, the clock). The rules, the
+answers (JSON in a fixed key order; an empty list is `null`) and the error texts of each tool are frozen in
+`test/fixtures/coord-parity/tools-*.json`, which `tests/tools.rs` replays. `report.rs` has `hello`, `work op=report_edit`, `work op=report_test`, `work op=ask` and
 `work op=agents`; `job.rs` and `read.rs` have the rest. The hub's `Front` holds the one `Coord` (`Front.tools`, on the
-front's writer) and the list (`Front.tool_list`, `norn::tools::tools()`); its `Hub` (`coord::ToolHub`) answers
+front's writer) and the list (`Front.tool_list`, `verk::tools()`); its `Hub` (`coord::ToolHub`) answers
 `sessions()` from the front's own session table, at once, and `notify()` with the front's `events`, the record views
 and delivery.
 
 **Who an agent is.** A call's context is `(Arc<Coord>, Identity)`, and the identity comes from the connection, never
 from an argument or an environment variable (`DRGNX_AGENT` is never read):
 - `Identity::Session {agent, job, task, home}`: a session's own `mcp.sock` (hub.md, "Sessions and their sockets"). Its
-  job and task are what `DRGNX_JOB` and `DRGNX_TASK` were; `home` is the folder the session started in, the Lisp
-  server's `default-directory`.
+  job and task are what `DRGNX_JOB` and `DRGNX_TASK` were; `home` is the folder the session started in.
 - `Identity::Outside {id, kind, home, role}`: an outside bridge; `role` is the user's binding as `mcp/attach` read it
   (`None`: unbound; `with_role`, `outside_role`), and the hub reads the binding again at every call that needs it.
   `Identity::outside(KIND, PID, START, HOME)` makes
-  `ext:KIND:PID-HASH` from the bridge's peer process, as the Lisp did for itself: PID the agent's process, HASH 6 hex
+  `ext:KIND:PID-HASH` from the bridge's peer process: PID the agent's process, HASH 6 hex
   of sha1 over its start time to the second (`ext:KIND:PID` without one; `hello` then says so in `note`). An outside
   agent has no job and no task. With no `home` (a bridge that named no folder), `hello` and `work op=report_edit` answer "No
   folder is known for you".
@@ -625,19 +613,18 @@ from an argument or an environment variable (`DRGNX_AGENT` is never read):
 - the identity is checked on every call: `user` in any case, or an id that is not plain, refuses every tool;
 - an argument named `agent`, `from`, `sender`, `as`, `identity`, `session` or `sid` is refused twice: by the tool's check (`agent:
   tools never take an identity`, a tool error with its path, before the typed check that would also refuse it as an
-  unknown key) and again in the call, with the Lisp text (`No tool takes `agent': you are …`).
+  unknown key) and again in the call, with the text (`No tool takes `agent': you are …`).
 
 **The report limit** (`guard::REPORT_RATE`, 20 a minute per identity) counts in the hub's memory across all of an
 agent's connections; a held report writes nothing. The `rate` card and the store's `rate-told:ID` stamp are written in
-one transaction, at most once an hour per identity, also across a hub restart. A failed write tells nobody, as in
-the Lisp.
+one transaction, at most once an hour per identity, also across a hub restart. A failed write tells nobody.
 
 **git** (`hello`'s worktree, base and branch; `work op=report_edit`'s root): the root-owned git of `draugr::git` with its
 overrides (no fsmonitor, no hook, no pager, no `ext::`, `--no-optional-locks`), in a minimal environment
 (`PATH`, `HOME`, the locale, `TMPDIR`), stdin closed, killed after 3 s (manager's call 10). The worktree is looked up
-on each call; the Lisp server found it once.
+on each call.
 
-**Writes by `job.rs`** (`work op=send`, `work op=decide`, `work op=claim`, `work op=update`, `work op=complete`,
+**Writes by `job.rs`** (`work op=send`, `work op=decide`, `work op=job_claim`, `work op=job_update`, `work op=job_complete`,
 `escalate`) are one transaction each: the writer, then the agent's `held:ID` count (a held write adds one, any other
 write clears it), then `coord/notify`. A write made from an old `seen_version` is held, nothing written, and the answer
 is `HELD: …` with the decisions since (`changes`, newest first). A recipient is `user`, an agent of the caller's job,
@@ -651,21 +638,21 @@ measured by `tools_schema::the_tool_list_fits_the_budget` against the 24,000-byt
 tools and 36,000 bytes (about 9k tokens) for the 21 with the tracker set.
 
 **The tracker and graph tools** (`tools/tracker.rs`, `tools/graph.rs`; storage §6.1, §6.4) are `RichTool`s behind the
-same guard: `norn::tools::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 above with `tracker: false`.
+same guard: `verk::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 above with `tracker: false`.
 - **The caller** comes from the identity (`Caller::from_identity`) with the project of its folder, resolved once and
   kept in `Coord::projects()`. Writes register a new project; reads use only one the store knows. It is never an
   argument.
 - **Answers** are text plus `structuredContent` (`Authored` text: `{text, by, class, tx, project, trust}`), a
   `resource_link` (`drgnx://entity/ID`) per entity named only when the call has `links: true`, and `_meta["dev.drgnx/notices"] = n`, with a last text line
   `notices: n (work op=inbox)` only when n > 0. Lists hold 50 rows and a `next_cursor` (`o:N`). The rows of a list or
-  graph answer (`work op=task` find, ready and mine; `work op=graph` neighbors, path, history and who_touched) are only in
+  graph answer (`work op=task_find`, `task_ready` and `task_mine`; `work op=graph_neighbors`, `graph_path`, `graph_history` and `graph_who_touched`) are only in
   `structuredContent`, where every text field carries its `trust`; the text is the header ("3 tasks (rows in the
   structured result)", with `; more: cursor o:50` on a full page), so an outside agent's context holds each row once
   (Claude Code hands `structuredContent` to the model, checked 2026-11-23). These tools declare an `outputSchema`, which
-  `mimir` needs to send `structuredContent` at all. `work op=task get` and the write answers keep their one task in the
+  `mimir` needs to send `structuredContent` at all. `work op=task_get` and the write answers keep their one task in the
   text, and untrusted text there, the caller's own included, is fenced.
-- `work op=task_write` and `work op=note` take an optional `req`; a repeat returns the first answer. A caller without a project
-  (a folder that is no git repository) writes nothing: `work op=task_write create` and `work op=note` are refused ("you have no
+- The `work` task ops that write and `work op=note` take an optional `req`; a repeat returns the first answer. A caller without a project
+  (a folder that is no git repository) writes nothing: `work op=task_create` and `work op=note` are refused ("you have no
   project"). `work op=access` makes (or
   finds) one open `access` card per session and target and answers `{requested: card}` for a known project and an
   unknown one alike. `work op=grants` (no arguments; `tools/graph.rs`) answers the caller's own active grants,
@@ -681,21 +668,21 @@ same guard: `norn::tools::tools_for(ToolSets { tracker })` lists 22 tools, or th
   names there are; the text is the pack's as the job's approval froze it (`orchestration.md`, "The rule pack").
 - `hello` keeps its first text item and adds a second one and `structuredContent.brief`; `work op=decide` takes
   `about: [id]`.
-- `work op=task find` takes `kind` (`task`, the default, `plan`, `spec`, `decision` or `run`; a spec or decision of no project
+- `work op=task_find` takes `kind` (`task`, the default, `plan`, `spec`, `decision` or `run`; a spec or decision of no project
   shows as a stub to an agent: `work op=records` reads it in full) and ranks by words (FTS) and says `vectors: "behind N"` while entities in the caller's scope (its
   project and the projects granted to it) lack a vector; the vector half
   waits for the embedder (Task 12b).
-- **Notes read back.** `work op=task get` with `include: ["notes"]` lists the notes about the task that the caller may
+- **Notes read back.** `work op=task_get` with `include: ["notes"]` lists the notes about the task that the caller may
   read in full, each note by its own scope: an agent's note about a hub-imported task (no project, a stub to the
-  agent) is there, another project's note is not. `work op=task get` of a note's id (`note:…`) answers
+  agent) is there, another project's note is not. `work op=task_get` of a note's id (`note:…`) answers
   `{note: {id, kind, about, body}}`, the body whole and fenced like any other text; a note the caller may not read is
   "no such task".
 
-**Where Rust and Lisp differ, on purpose:**
+**Rules that hold on purpose:**
 - an identity's error texts name the agent's id instead of `DRGNX_AGENT`;
 - a missing or ill-typed argument is a tool error with its path (contract Task 10, amended), before the tool runs;
 - `work op=ask`'s message and its task's `needs-input` commit in one transaction, and so do `hello`'s registration and its
-  `start` event (the Lisp made two).
+  `start` event.
 
 **The debugger's tools** (`tools/debug.rs`): `debug op=read`, `debug op=probe`, `debug op=fork`, `debug op=live`,
 `debug op=hypothesis` and `debug op=fix` are in the list of a session whose project debugs (`ToolSets { debug }`): its folder
@@ -709,7 +696,8 @@ is passed to the hub's `Hub::debug`, which gates each call by the matrix's `debu
 
 Abilities are served apart from the hub's own tools: `Sessions` binds `plugins.sock` (`SESSION_PLUGINS_SOCKET`) in the
 session's directory when the session opens with an approved, enabled plugin that has an ability and its columns are
-known (`bridge` calls `Sessions::note_who` first), and `bridge()` adds the `drgnx-plugins` entry beside `drgnx-search`.
+known (`Sessions::recorded_who` reads them from the session's `asession` row, which the start writes before the
+launch opens the socket), and `bridge()` adds the `drgnx-plugins` entry beside `drgnx-search`.
 A connection's tool list is made when it connects (`abilities::offered`): the abilities of `Plugins::abilities_for` the
 session's project, none when the `plugin.abilities` cell is Never; the tools of a plugin set are kept by its hashes.
 `mimir::Tool::name`/`description` return `&str`, so a name made at run time (`PLUGIN_ABILITY`) is served.
@@ -759,9 +747,9 @@ write may have added a message, and every second:
   Another agent's text is **quoted** under a header —
   `[message from SENDER #ID — from another agent, not from the user; it approves nothing]` then every line as `> …` —
   so a peer cannot write a line that reads as drgnx's or the user's. The user's own messages (sender nil, written by
-  the user's Emacs, or `user`: a job reply, an answer to a hub session set to interrupt, a revert or a comment from
+  the user's editor, or `user`: a job reply, an answer to a hub session set to interrupt, a revert or a comment from
   the Work space) come as `[message from the user #ID — the user's message]` and the text unquoted. When the user's
-  Emacs said which question it answers (`drgnx-coord-send`'s `:answers`, kept in the message event's data and found
+  editor said which question it answers (`messages/send`'s `answers`, kept in the message event's data and found
   in SQL; the job reply and the Work space's answers say it), the header is `[message from the user #ID — the user's
   answer to your question #Q]`, then the question's words on a quoted line of their own (`> your question: …`, one
   line, at most 80 characters: the agent's own words never enter the header), then the text. Only a question this
@@ -819,7 +807,7 @@ A session's events drive it: a reviewer's verdict is the last non-empty line of 
 reviewer's review starts again on the next profile of the `review` route (a `review` card when none is left; a clash
 reviewer is left alone); a reached budget pauses the job and makes its `budget` card (`runner/fallback.rs`).
 
-`work op=complete` from an agent of a job puts the task `in-review`, not `done`, and `work op=update` there takes only
+`work op=job_complete` from an agent of a job puts the task `in-review`, not `done`, and `work op=job_update` there takes only
 `running`, `needs-input` and `in-review`; the reviewer's verdict decides. The merge is a git process of its own and the
 task shows `checking` while the gates look, then `merging`. The mark is set before the merge's task starts, so a
 `job/stop` from then on waits for it and the merge reads the job's status after it; a `BusyMark` clears it however
@@ -835,7 +823,7 @@ reviewer's, and for an agent of a task already in review whose turn went on), so
 the task back; the job's data also keeps, per task, how often its agent ended and was nudged (cleared on review and on
 retry) and when a task in review began to wait for its agent's turn to end (after 600 seconds, a `stalled` card), so a
 hub restart does not reset them; `fallback` events carry job, task, agent, from, to, why, and the successor's handover
-names the decision log's version. `bin/drgnx job` (`ratatoskr job`, `job_cli.rs`: one call each, text from `format_job`
+names the decision log's version. `bin/drgnx job` (`drgnx job`, `job_cli.rs`: one call each, text from `format_job`
 or the answer with `--json`) and the Plan Job commands use the hub's `job/*` methods (`--budget` must be a number, else
 exit 2). A proposal with a budget lists in its data the profiles of its routes whose gateway chain has a provider
 without a `price`, and warns (the proposal card, `warnings` in the summary): the gateway cannot count what they spend.
@@ -876,7 +864,7 @@ proposal).
 
 #### Review, merge, fallback, budget (Task 16b)
 
-- **Review hand-off.** A task that calls `work op=complete` is `in-review`. Once its worker's turn is over (the worker
+- **Review hand-off.** A task that calls `work op=job_complete` is `in-review`. Once its worker's turn is over (the worker
   ends; a turn that goes on 10 minutes after it is a `stalled` card) a task of its own looks at the task's changes in
   the trusted repository (`RunGit::prepare` writes a snapshot task's `<task folder>.bundle`, then `diffs`): none is a
   `review` card ("finished with no commits"); `clash::before_review` may hold the review (a new against-decision clash
@@ -920,7 +908,7 @@ proposal).
 
 ### Jobs as tools, waking instead of polling (Ratatoskr)
 
-`norn/src/tools/jobs.rs` has the four job tools. They reach `exec/*` through `norn::tools::Hub::exec` as the calling
+`norn/src/tools/jobs.rs` has the four job tools. They reach `exec/*` through `verk::Hub::exec` as the calling
 session (`ToolHub::exec` in `coord.rs` calls `agent_core::serve` with an agent caller carrying the session id; the hub's
 own `Front` is bound once it is in its `Arc`). `job_result` and `job_log` of a running job of the caller are refused and
 counted (`Hub::wait_refused` → `Session::refuse_wait`); the permission gate refuses `execute` tool calls that wait
@@ -987,6 +975,11 @@ reuses a live one, and `agents/stop` and `agents/kill` close it. Test builds run
   links too: its commits start at the first `step.head` it recorded (a hint, skipped when git does not know it).
   `runner::effects::dependents` follows the effects to a fixed point (decision, its commits, later commits that
   touch their lines, those commits' decisions), also `computed`.
+- **Accepting.** `decisions::accept` is the one exit of a `proposed` decision (an outside manager's, or an agent's
+  outside its own task): it becomes `current`, the decision it replaces becomes `replaced`, the log version moves and one
+  event says so. It is the user's act; no tool of an agent calls it. The door is the wire method `decisions/accept`
+  (class `user`; `stjorn::runner::effects::decision_accept`, which refuses a decision that is not proposed with
+  `invalid-params`) and the CLI `drgnx decision accept N`.
 - **Withdrawing.** `decisions::withdraw` sets a decision `withdrawn` and `notes::withdraw` a finding; both move the
   decision log's version and write one event, so `held_check` holds every reader at its next write and
   `decisions_since` reports the decision. A note with no status is live. `work::conclusions::after(session, seq)`
@@ -1118,7 +1111,8 @@ and the UI says "stops after its current step", never "pauses".
    unsaved. A chat gets no `wheel-save`: its worktree is the user's checkout, so the give saves nothing there.
 4. **What the agent is sent:** for each file the editor tracks in the worktree (a registered buffer: its document holds
    the user's unsaved typing), the edit history's diff since the boundary (`history::Hub::changes_since`), so an agent
-   change made before it is never in it; for every other file, the worktree's diff against the snapshot at held. As
+   change made before it is never in it; a file whose text has a secret inside (`stig::secret::content`, over the whole
+   text before and after) is only named, `# not shown: P: it has a secret inside (a key or a token)`; for every other file, the worktree's diff against the snapshot at held. As
    the first prompt, a user message keyed `wheel:edits` and headed "Edits by you
    while you held the wheel": the unified diff up to 200 lines, else only its `diff --git` and `@@` lines with "Read
    these files again before you change them". Nothing changed (a chat's give reads only the edit history: its
@@ -1147,7 +1141,7 @@ limit (`amount` in a `Unit`).
   browser rows (after `network`): `browser` is Ask in Cautious, Allow for managers and workers in Balanced (Ask for
   chat) and Allow everywhere in Autonomous; `browser.web` is Allow only in Autonomous, Ask otherwise;
   `browser.private` is Ask in every column of every preset. The job and runner controls (after `job.keys`; the user's
-  own connection never reaches the gate, an agent's session does, through `ratatoskr::runners::controls::gate_control`):
+  own connection never reaches the gate, an agent's session does, through `holl::runners::controls::gate_control`):
   `job.move` (`jobs move`), `job.force` (`jobs start --force`) and `job.send-mode` (`jobs project send`) are Allow for
   managers and workers under Balanced and Autonomous, Ask under Cautious, Never for chat; `job.urgent` (the `urgent`
   priority of a check, by the request or a stage word; `exec/bump` stays the user's connection's) is Allow for the manager under Balanced and Autonomous, Never for every
@@ -1188,6 +1182,14 @@ limit (`amount` in a `Unit`).
     asker's own; another agent's or outside agent's tx is refused. The hub's tx may name any agent as the asker (it
     relays the agent it serves). The card changes nothing by itself.
   - Both rows are in `OUTSIDE_NEVER`: an outside agent never accepts and never changes a level.
+- **The UI's agent API** (two rows; the tool `work op=ui_call`, `ratatoskr::ui_agent`, [the agent API](ui.md)):
+  - `ui.read` gates `ui.panes`, `ui.read`, `ui.subscribe`, `ui.poll` and `ui.unsubscribe`: Ask in every column under
+    Cautious; Allow for a manager and a worker (Ask for chat) under Balanced; Allow everywhere under Autonomous.
+  - `ui.run` gates `ui.commands` and `ui.run`, the commands of an object that the agent may run: Never under Cautious;
+    Ask for a manager and a worker under Balanced; Allow for them under Autonomous; Never for a chat. It is in
+    `OUTSIDE_ASK_AT_MOST`: an outside agent gets at most an Ask.
+  - A call that the row allows reaches the editor with the grant `*` (every command the editor offers for the object);
+    one that it does not is refused with the matrix's reason, or waits on its card.
 
 Tests: `cargo test -p norn matrix` (the Balanced table cell by cell, the browser rows in every preset, the Ask cap
 in every layer, combination, overrides, narrowing as a property test and for the browser rows, units, time presets).
@@ -1296,14 +1298,17 @@ its title is `ID wants METHOD on RECORD`; so another call is another card.
   branch is there and where its tip is are read from its ref files (`.git/refs/heads/…`, `.git/packed-refs`), which
   the agent writes, as `eitri::read_regular` reads (`runner::git::agent_text`): no link followed below the task folder,
   a FIFO or device refused without blocking, 64 MiB at most; anything else counts as no ref.
-- **The gate reads the trusted repository only** (never a task folder; this removes the VC-guard refusals of the Lisp
-  gate in snapshot mode). A snapshot bundle is first imported: `git bundle verify`, `fetch` with
+- **The gate reads the trusted repository only** (never a task folder). A snapshot bundle is first imported: `git bundle verify`, `fetch` with
   `fetch.fsckObjects`/`transfer.fsckObjects`, a branch that descends from the task's base, and the ref written
   compare-and-swap. The changed set is `git diff --raw -z` of base..tip; each path's diff hash covers its mode, blob ids
   and status, so a mark made before the tip moved does not count.
 - **Verdicts.** Paths under the lock's protected list (`.claude`, `.codex`, `.gemini`, `.envrc`, `.git/hooks`,
   `mise.toml`) are refused (`Never`). Files not all accepted against the current diff hash wait (`Never` with the
-  count). `.github/`, `Makefile*`, `build.rs` and `*.sh` ask as `code.ci-config` (a card under Balanced). Otherwise
+  count). `.github/`, `Makefile*`, `build.rs`, `*.sh`, a cargo configuration (`.cargo/config.toml`, `.cargo/config`,
+  at any depth, and a `.cargo` folder or link), a toolchain file (`rust-toolchain.toml`, `rust-toolchain`, at any
+  depth), the job pack and the project's presets
+  (`vordr::jobs::holds_commands`) ask as `code.ci-config` (a card under Balanced): one judge,
+  `runner::git::is_ci_or_build`, for this gate, `tx commit` and a paired chat. Otherwise
   `Allow`. The tip checked is remembered; `HubGit::merge` merges exactly that tip with `merge --no-ff` and refuses a
   branch that moved since the check; a conflict is aborted and listed.
 - **Trial merges** (`trial_merge`) merge the branches in order into a scratch worktree (hooks off) and list the
@@ -1314,13 +1319,11 @@ its title is `ID wants METHOD on RECORD`; so another call is another card.
 ## Tests
 
 The store, the tools, delivery and the runner are tested in Rust and by the conformance rows against a real hub
-(`test/conformance/{coord,mcp,messages,delivery,agents,…}`, [runtime.md](runtime.md)); the editor's side by
-`agents-mirror-test.el` and `agents-mirror-permission-test.el` (mirrors,
-reattaching). The mock agent's `coord TOOL JSON` prompt calls a tool of the server it was given;
+(`test/conformance/{coord,mcp,messages,delivery,agents,…}`, [runtime.md](runtime.md)). The mock agent's `coord TOOL JSON` prompt calls a tool of the server it was given;
 `[drgnx task ID]` does a task, `[drgnx review ID]` reviews one (`MOCK_ACP_VERDICT=fail`), `MOCK_ACP_RATE_LIMIT` answers
 every prompt with a 429.
 
 The Rust tools: `crates/hub/norn/tests/tools.rs` (identity names refused on every tool, `user` never an
 identity, no identity reads only, outside agents kept off the job tools, the report limit and its card, path rules,
-`hello`'s cwd, a planted git hook and fsmonitor that never run, and the frozen cases of the old Lisp tools replayed)
-and the unit tests of `norn::tools::{identity, guard, report}`.
+`hello`'s cwd, a planted git hook and fsmonitor that never run, and the frozen cases replayed)
+and the unit tests of `verk::{identity, guard, report}`.

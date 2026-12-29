@@ -3,15 +3,15 @@
 
 use crate::support;
 
-use ratatoskr::proc::{Command, Io};
+use holl::proc::{Command, Io};
 use runstav::paths;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use support::{BIN, Hub, Root, ping};
+use support::{BIN, FAILED_AFTER, Hub, Root, ping};
 #[cfg(feature = "test-hooks")]
 use {
     serde_json::{Value, json},
-    support::{Client, FAILED_AFTER, mock_binary},
+    support::{Client, mock_binary},
 };
 
 fn mode(b: &saman::Blocking, p: &Path) -> u32 {
@@ -26,7 +26,7 @@ fn mode(b: &saman::Blocking, p: &Path) -> u32 {
 fn methods_prints_the_registry_in_code() {
     saman::entry(|b| {
         let run = |flag: &str| {
-            let out = ratatoskr::proc::Command::new(BIN)
+            let out = holl::proc::Command::new(BIN)
                 .args(["methods", flag])
                 .output(b)
                 .unwrap();
@@ -38,7 +38,7 @@ fn methods_prints_the_registry_in_code() {
         let table = run("--markdown");
         assert!(table.starts_with("| Method | Class |"), "{table}");
         assert_eq!(table, runstav::registry::markdown_table());
-        let out = ratatoskr::proc::Command::new(BIN)
+        let out = holl::proc::Command::new(BIN)
             .arg("methods")
             .output(b)
             .unwrap();
@@ -49,7 +49,7 @@ fn methods_prints_the_registry_in_code() {
 
 #[test]
 fn peer_uid_is_checked() {
-    use ratatoskr::conn::peer_allowed;
+    use holl::conn::peer_allowed;
     assert!(peer_allowed(1000, 1000));
     assert!(!peer_allowed(1001, 1000), "another user");
     assert!(!peer_allowed(0, 1000), "root is another uid too");
@@ -119,7 +119,7 @@ fn two_hubs_started_together_serve_exactly_one() {
 #[test]
 fn the_path_is_statted_not_proc_self_exe() {
     saman::entry(|b| {
-        use ratatoskr::idle::ExeWatch;
+        use holl::idle::ExeWatch;
         let dir = tempfile::tempdir().unwrap();
         let sleep = ["/usr/bin/sleep", "/bin/sleep"]
             .into_iter()
@@ -193,7 +193,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
         let root = Root::new(b);
         let socket = root.socket(b);
         let stop = |extra: &[&str]| {
-            ratatoskr::proc::Command::new(BIN)
+            holl::proc::Command::new(BIN)
                 .arg("stop")
                 .args(extra)
                 .env_clear()
@@ -258,14 +258,25 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
         assert_eq!(mode(b, &socket), 0o600);
         assert_eq!(mode(b, socket.parent().unwrap()), 0o700);
         // no temporary file of the cap's is left beside it
-        let names: Vec<String> = eitri::fs::read_dir(b, socket.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+        let names = || -> Vec<String> {
+            eitri::fs::read_dir(b, socket.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        let of_service = |names: &[String], service: &str| {
+            let suffix = format!(".{service}.ctl.sock");
+            names.iter().filter(|n| n.ends_with(&suffix)).count()
+        };
+        let there = names();
         assert_eq!(
-            names.len(),
-            4,
-            "socket, control socket, cap and lock only: {names:?}"
+            (
+                there.len(),
+                of_service(&there, "index"),
+                of_service(&there, "runners")
+            ),
+            (6, 1, 1),
+            "socket, control socket, each service's control socket, cap and lock only: {there:?}"
         );
         hub.term();
         let status = hub.wait_exit(b);
@@ -274,6 +285,12 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
         assert!(
             !eitri::fs::present(b, &socket),
             "the socket is removed at stop"
+        );
+        let left = names();
+        assert_eq!(
+            (of_service(&left, "index"), of_service(&left, "runners")),
+            (0, 0),
+            "each service removes its own"
         );
         // the log never holds the cap
         for e in eitri::fs::read_dir(b, root.log_dir()).unwrap() {
@@ -604,6 +621,150 @@ fn a_listed_log_file_that_is_gone_is_not_there() {
     .unwrap();
 }
 
+/// The hub's config folder under ROOT, which a new home does not have ([`Root::new`]).
+#[cfg(feature = "test-hooks")]
+fn config_folder(root: &Root) -> std::path::PathBuf {
+    root.dir.path().join("h/c")
+}
+
+/// The config folder of ROOT made, with one personal file opted in: the opt-ins' file comes into it whole.
+#[cfg(feature = "test-hooks")]
+fn opt_a_file_in(b: &saman::Blocking, root: &Root) {
+    let home = root.dir.path().join("h");
+    let notes = home.join("org/reading.org");
+    eitri::fs::create_dir_all(b, home.join("org")).unwrap();
+    eitri::fs::write(b, &notes, "* to read\n").unwrap();
+    let whole = home.join("allow.json");
+    eitri::fs::write(
+        b,
+        &whole,
+        json!({"version": 1, "paths": [notes]}).to_string(),
+    )
+    .unwrap();
+    eitri::fs::set_permissions(b, &whole, std::fs::Permissions::from_mode(0o600)).unwrap();
+    eitri::fs::create_dir_all(b, config_folder(root)).unwrap();
+    eitri::fs::rename(
+        b,
+        &whole,
+        config_folder(root).join("personal-notes-allow.json"),
+    )
+    .unwrap();
+}
+
+/// A hub of ROOT whose start has ended (each of its tasks waits), and a client that hears its events.
+#[cfg(feature = "test-hooks")]
+fn settled_hub(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
+    let socket = root.socket(b);
+    let mut hub = Hub::start_with(b, root, 1, &["--test-sequencer"]);
+    hub.wait_ready(b, &socket);
+    let seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut c = Client::gated(b, &socket, &seq);
+    c.hello(b, &socket);
+    c.send(json!({"id": 1, "method": "subscribe"}));
+    assert_eq!(c.answer(1).0["result"], json!(true));
+    c.send(json!({"id": 2, "method": "__test_barrier"}));
+    let (settled, _) = c.answer(2);
+    assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
+    (hub, c)
+}
+
+/// The text of the next notice of the opt-ins that C hears. The sequencer holds what a task of the hub writes until a
+/// barrier, and a barrier does not wait for the OS's word of a change: so barriers are asked until one gives the notice.
+#[cfg(feature = "test-hooks")]
+fn opt_ins_notice(c: &mut Client) -> String {
+    let mut id = 100;
+    skuld::wait_until("the notice of the opt-ins", 30, || {
+        id += 1;
+        c.send(json!({"id": id, "method": "__test_barrier"}));
+        let (_, before) = c.answer(id);
+        before
+            .iter()
+            .find(|v| v["data"]["key"] == "privacy-opt-ins")
+            .map(|v| v["data"]["text"].as_str().unwrap_or_default().to_owned())
+    })
+}
+
+/// A new home has no config folder. The opt-ins that the user makes in it later, with the folder, are applied at once: the
+/// hub hears of the folder's making (it had stopped to look, and to copy, at its start).
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_opt_ins_apply_when_the_config_folder_is_made_after_the_start() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        assert!(!eitri::fs::is_dir(b, config_folder(&root)));
+        let (hub, mut c) = settled_hub(b, &root);
+        opt_a_file_in(b, &root);
+        assert_eq!(
+            opt_ins_notice(&mut c),
+            "personal-file opt-ins changed: +1 / −0"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// The config folder is removed and made again while the hub runs (a sync tool does it): the hub hears of the new one.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_opt_ins_apply_when_the_config_folder_is_made_again() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        eitri::fs::create_dir_all(b, config_folder(&root)).unwrap();
+        let (hub, mut c) = settled_hub(b, &root);
+        eitri::fs::remove_dir_all(b, config_folder(&root)).unwrap();
+        // the hub has looked after the folder went, so only the new folder can tell it
+        c.send(json!({"id": 3, "method": "__test_barrier"}));
+        assert_eq!(c.answer(3).0["result"]["busy"], json!([]));
+        opt_a_file_in(b, &root);
+        assert_eq!(
+            opt_ins_notice(&mut c),
+            "personal-file opt-ins changed: +1 / −0"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// A home with no config folder has its nightly copy too. The copy is due at the hub's first look: it has settled (the
+/// test's setting) and it is noon where the hub runs, whatever the time of the machine.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_hub_with_no_config_folder_makes_its_nightly_copy() {
+    saman::entry(|b| {
+        let mut root = Root::new(b);
+        let utc_hour = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            / 3600
+            % 24;
+        root.extra.extend([
+            ("DRGNX_TEST_BACKUP_SETTLE_SECS".into(), "0".into()),
+            // POSIX counts hours west of UTC
+            ("TZ".into(), format!("NOON{}", utc_hour - 12)),
+        ]);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let backups = root.dir.path().join("d/backup");
+        // a checked copy is renamed into place
+        skuld::wait_until("the nightly copy of work.db", 30, || {
+            eitri::fs::read_dir(b, &backups)
+                .ok()?
+                .filter_map(Result::ok)
+                .any(|e| {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with("work-") && name.ends_with(".db")
+                })
+                .then_some(())
+        });
+        assert!(!eitri::fs::is_dir(b, config_folder(&root)));
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 // a slow start names its step: each phase of the start says, in the log, how long it took and how long the start had run
 #[cfg(feature = "test-hooks")]
 #[test]
@@ -613,12 +774,16 @@ fn the_start_logs_each_of_its_phases_with_the_time_it_took() {
         let socket = root.socket(b);
         let mut hub = Hub::start_with(b, &root, 1, &[]);
         hub.wait_ready(b, &socket);
-        let text = log_text(b, root.log_dir());
+        // the log's own thread writes the lines: the hub can answer before the last phase's line is in the file
+        let text = skuld::wait_until("the last phase in the log", 30, || {
+            let text = log_text(b, root.log_dir());
+            text.contains("start: the gateway listens").then_some(text)
+        });
         let mut at = 0;
         for phase in [
             "the stores opened",
             "the settings read",
-            "the jobs, the disk sources and the streams opened",
+            "the disk sources and the streams opened",
             "the plugins read",
             "the gateway listens",
         ] {
@@ -703,7 +868,7 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
         assert!(closed < stopping, "the connections close first: {log}");
         // and it names the request that holds the thread (here the hold's own `read`)
         assert!(
-            log.contains("running the request from crates/hub/ratatoskr/src/server.rs:"),
+            log.contains("running the request from crates/hub/holl/src/server.rs:"),
             "the note names what runtime.db's thread runs: {log}"
         );
         // released: the queued write is written, then the hub ends as asked
@@ -806,12 +971,10 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
         };
         for name in [
             "stores/runtime.db's thread",
-            "stores/search.db's thread",
             "stores/decisions.db's thread",
             "stores/work.db's writer thread",
             "work-db",
             "proc-rows",
-            "runners-queue",
             "search-projects",
             "wake:run",
             "wake:watch",
@@ -820,6 +983,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             "machines:run",
             "say:run",
             "lifecycle:bounds",
+            "server:watch-deny-list",
             "server:watch-schema",
             "coord:broadcast-events",
             "records:mirrors",
@@ -831,7 +995,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             "idle:run",
             "control:publish",
             "server:backup-copy",
-            "server:embed-round",
+            "server:embed-step",
             "hub-control",
             "terminals",
             "stall-watchdog",
@@ -839,7 +1003,8 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             "session-sockets",
             "settings:watch",
             "streams:note",
-            "search:shots",
+            "service:index",
+            "service:runners",
             "browser:nevers",
             "browser:host-addrs-thread",
         ] {
@@ -853,7 +1018,13 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             .lines()
             .find(|l| l.contains("stop: the tree ended"))
             .unwrap_or_else(|| panic!("the stop says what ran after the tree: {log}"));
-        for thread in ["runners-queue", "queue-files", "jobs-writer", "urdr-writer"] {
+        for thread in [
+            "runners-queue",
+            "queue-files",
+            "queue-disk",
+            "jobs-writer",
+            "urdr:work.db",
+        ] {
             assert!(
                 !line.contains(thread),
                 "the thread {thread} still runs after the tree: {line}"
@@ -866,13 +1037,110 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
 
 /// `ratatoskr stop`/`ensure` in ROOT's environment, with ARGS.
 #[cfg(feature = "test-hooks")]
-fn cli(b: &saman::Blocking, root: &Root, args: &[&str]) -> ratatoskr::proc::Output {
-    ratatoskr::proc::Command::new(BIN)
+fn cli(b: &saman::Blocking, root: &Root, args: &[&str]) -> holl::proc::Output {
+    holl::proc::Command::new(BIN)
         .args(args)
         .env_clear()
         .envs(root.vars())
         .output(b)
         .unwrap()
+}
+
+/// `ensure` in ROOT, then `stop` of the hub it started (none: nothing to stop): what `ensure` answered. The socket's folder
+/// is there first, as after any earlier start: the wait for the new hub watches it.
+#[cfg(feature = "test-hooks")]
+fn ensure_then_stop(b: &saman::Blocking, root: &Root) -> holl::proc::Output {
+    paths::private_dir(b, root.socket(b).parent().unwrap()).unwrap();
+    let budget = FAILED_AFTER.as_secs().to_string();
+    let out = cli(b, root, &["ensure", "--timeout", &budget]);
+    let stopped = cli(b, root, &["stop", "--timeout", &budget]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    out
+}
+
+// [D] the real binary (the fleet's update row of 2026-12-23): a data folder that others can read is one in which the
+// update's lock is not believed. An `ensure` makes it private, says so, and starts the hub; the next one says nothing. The
+// folder above it keeps its mode
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_ensure_makes_a_data_folder_that_others_can_read_private() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let data = root.dir.path().join("d");
+        let open = std::fs::Permissions::from_mode(0o755);
+        eitri::fs::set_permissions(b, &data, open.clone()).unwrap();
+        eitri::fs::set_permissions(b, root.dir.path(), open).unwrap();
+        let out = ensure_then_stop(b, &root);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert_eq!(mode(b, &data), 0o700, "{said}");
+        assert_eq!(mode(b, root.dir.path()), 0o755, "not the folder above it");
+        let line = format!("{} is now private (mode 700, it was 755)", data.display());
+        assert_eq!(said.matches(&line).count(), 1, "{said}");
+        let out = ensure_then_stop(b, &root);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert!(!said.contains("is now private"), "{said}");
+    })
+    .unwrap();
+}
+
+// [D] the real binary: what an `ensure` waited for is in the log of the hub that it started, which the hub writes; the
+// `ensure` of an update (its pid in the variable) says it to the update too, and a user's own says nothing
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_waits_of_an_ensure_are_in_the_hubs_log() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        paths::private_dir(b, root.socket(b).parent().unwrap()).unwrap();
+        let out = ensure_then_stop(b, &root);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert!(!said.contains(kvedja::supervise::WAITED), "{said}");
+        let first = root.logs(b).matches(kvedja::supervise::WAITED).count();
+        assert!(first > 0, "{}", root.logs(b));
+        let budget = FAILED_AFTER.as_secs().to_string();
+        let out = holl::proc::Command::new(BIN)
+            .args(["ensure", "--timeout", &budget])
+            .env_clear()
+            .envs(root.vars())
+            .env(
+                kvedja::supervise::UPDATE_PID_VAR,
+                std::process::id().to_string(),
+            )
+            .output(b)
+            .unwrap();
+        let stopped = cli(b, &root, &["stop", "--timeout", &budget]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains(kvedja::supervise::WAITED), "{said}");
+    })
+    .unwrap();
+}
+
+// [D] the real binary: an update's lock that cannot be read ends the `ensure` with its own words, and no hub starts beside
+// an update that may run
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_ensure_that_cannot_read_the_updates_lock_starts_no_hub() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let data = root.dir.path().join("d");
+        paths::private_dir(b, &data).unwrap();
+        // a link is never followed to a lock
+        let elsewhere = root.dir.path().join("elsewhere");
+        eitri::fs::write(b, &elsewhere, "").unwrap();
+        eitri::fs::symlink(b, &elsewhere, data.join("update.lock")).unwrap();
+        let out = ensure_then_stop(b, &root);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("the update's lock cannot be read"), "{said}");
+        assert!(
+            !eitri::fs::present(b, data.join(urdr::graph::WORK_DB)),
+            "a hub started"
+        );
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1046,7 +1314,7 @@ fn image_of(b: &saman::Blocking, pid: u32) -> std::path::PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn image_of(pid: u32) -> std::path::PathBuf {
+fn image_of(_b: &saman::Blocking, pid: u32) -> std::path::PathBuf {
     use std::os::unix::ffi::OsStringExt;
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: the buffer is valid for the length passed.

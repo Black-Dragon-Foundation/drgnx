@@ -1,4 +1,4 @@
-//! The editor's key names to libghostty-vt's keys (W3C codes). Emacs sends presses only, with no physical key codes,
+//! The editor's key names to libghostty-vt's keys (W3C codes). The host sends presses only, with no physical key codes,
 //! so a printable key is named by its character on a US layout; anything the table lacks goes as unidentified with its
 //! text, which the encoder sends as it is.
 

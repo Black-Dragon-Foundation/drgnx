@@ -191,6 +191,26 @@ fn a_task_held_by_the_machine_is_not_named_busy_for_its_time() {
     });
 }
 
+/// The same, in the order that a loaded host gives: the woken task runs and the watchdog adds the hold before the settle
+/// reads its start value (the gate cand17 failed so, 5.014 s). The test makes that order: the hold comes between the wake
+/// and the settle, by the clock's hook. The hold counts: it is read before the wake.
+#[test]
+fn a_hold_that_comes_between_the_wake_and_the_settle_is_counted() {
+    on_virtual(async {
+        spawn("held", async move {
+            sleep(ms(10)).await;
+            let began = stund::real::instant();
+            while began.elapsed() < Duration::from_secs(6) {
+                tokio::task::yield_now().await;
+            }
+        });
+        super::after_next_wake(|| crate::stall::add_machine_held(3000));
+        let a = advance(ms(10)).await;
+        assert_eq!(a.woken, 1);
+        assert!(a.busy.is_empty(), "{a:?}");
+    });
+}
+
 /// A wait named by an instant ends when an advance passed that instant, wherever in the wait's making the advance came: a
 /// time left, read before the advance and turned into a deadline after it, ends one advance late and never.
 #[test]
@@ -214,6 +234,38 @@ fn a_wait_until_an_instant_that_an_advance_passed_ends_at_once() {
         advance(ms(500)).await;
         let heard = stund::real::timeout(Duration::from_secs(5), rx).await;
         assert!(heard.is_ok(), "the waiter ended with the advance");
+    });
+}
+
+/// A wait that begins while an advance ends, after its last look for a due sleeper and before the clock stands at the
+/// target, ends with that advance: no later advance comes to end it. A task the advance does not wait for (the search
+/// engine's owner, spawned untracked) made its idle wait in that window under load, and the idle stop never came (gate
+/// c53-all2, `search_engine::an_idle_stop_is_not_a_crash`). The clock's hook makes that order: it runs after the look.
+#[test]
+fn a_wait_made_while_an_advance_ends_is_not_lost() {
+    on_virtual(async {
+        type Wait = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+        let at = now() + ms(1000);
+        let wait: Arc<Mutex<Option<Wait>>> = Arc::default();
+        let made = wait.clone();
+        super::after_next_wake(move || {
+            let mut w: Wait = Box::pin(sleep_until(at));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            if w.as_mut().poll(&mut cx).is_pending() {
+                *saman::lock(&made) = Some(w);
+            }
+        });
+        let a = advance(ms(1000)).await;
+        assert_eq!((a.now_ms, a.woken), (1000, 0), "{a:?}");
+        let left = saman::lock(&wait).take();
+        if let Some(mut w) = left {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(
+                w.as_mut().poll(&mut cx).is_ready(),
+                "the wait until 1000 ms still waits with the clock at 1000 ms: its wake was lost"
+            );
+        }
+        assert_eq!(sleepers(), 0, "no sleeper is left in the queue");
     });
 }
 
@@ -600,6 +652,7 @@ fn a_store_threads_answer_is_a_real_wait() {
                 urdr::StoreSpec {
                     path: dir.path().join("a.db"),
                     mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+                    must_exist: false,
                     schema: Some(&TABLE_T),
                 },
             )
@@ -683,6 +736,7 @@ fn a_barrier_waits_for_a_store_answer_that_takes_longer_than_busy_after() {
             urdr::StoreSpec {
                 path: dir.path().join("a.db"),
                 mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&TABLE_T),
             },
         )
@@ -718,8 +772,23 @@ fn a_real_wait_that_never_ends_holds_the_barrier_until_the_callers_deadline() {
             real(std::future::pending::<()>()).await;
         });
         advance(Duration::ZERO).await;
-        let r = stund::real::timeout(BUSY_AFTER + Duration::from_secs(2), barrier()).await;
+        let r =
+            stund::real::timeout(BUSY_AFTER + Duration::from_secs(2), settle_barrier(&[])).await;
         assert!(r.is_err(), "the barrier answered {r:?}");
+    });
+}
+
+#[test]
+#[should_panic(expected = "hung at ")]
+fn a_test_s_own_barrier_ends_and_names_the_real_wait_that_never_ends() {
+    // a unit test has no gate with a deadline of its own: its barrier ends the test and says who waits, and where
+    on_virtual(async {
+        spawn("hung", async move {
+            real(std::future::pending::<()>()).await;
+        });
+        advance(Duration::ZERO).await;
+        let left = stund::real::timeout(Duration::from_secs(5), barrier_within(ms(200))).await;
+        assert!(left.is_ok(), "the barrier did not end");
     });
 }
 

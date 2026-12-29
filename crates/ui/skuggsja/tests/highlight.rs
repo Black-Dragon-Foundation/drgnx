@@ -36,8 +36,8 @@ macro_rules! tests {
 }
 
 fn grammars(b: &saman::Blocking) -> Grammars {
-    let lock = std::env::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
-    let dir = std::env::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+    let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+    let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
     Grammars::load_lock(b, Path::new(&lock), Path::new(&dir)).expect("the pack job's grammars")
 }
 
@@ -55,6 +55,7 @@ fn cfg() -> DisplayCfg {
         tab_width: 4,
         width: Lp(640.0),
         cell: Lp(8.0),
+        last_empty: false,
     }
 }
 
@@ -166,9 +167,9 @@ async fn the_first_paint_never_waits_for_the_parse(tok) {
     );
 }
 
-async fn a_missing_grammar_shows_text_and_says_why_once_per_session(tok) {
+async fn a_missing_grammar_shows_text_and_says_why_once_per_session(_tok) {
     let b = Buffer::from_bytes(SRC.as_bytes());
-    let none = Grammars::load(tok, Vec::new());
+    let none = Grammars::default();
     let h = Highlighter::start(&b, "rust", &none, &pool(), LIMIT);
     let why = h.off().expect("a reason").clone();
     assert_eq!(
@@ -233,6 +234,34 @@ async fn a_parse_of_an_old_version_is_dropped(tok) {
     assert_eq!(h.stats().parses, 1, "only the new version was installed");
 }
 
+async fn the_colours_go_with_their_text_while_it_is_parsed(tok) {
+    let mut b = Buffer::from_bytes(SRC.as_bytes());
+    let mut h = Highlighter::start(&b, "rust", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the first parse").await;
+    let words = |h: &Highlighter, b: &Buffer, part: std::ops::Range<usize>| -> Vec<String> {
+        h.spans(part)
+            .into_iter()
+            .filter(|(_, t)| *t == Token::Kw)
+            .map(|(r, _)| b.slice(r))
+            .collect()
+    };
+    assert_eq!(words(&h, &b, 0..b.len_chars()), ["fn", "let"]);
+    // an edit left of each word, one at the end of a word, and one that takes a part of a word
+    edit(&mut b, 1, 0, "/**/");
+    edit(&mut b, 2, 6, "x");
+    let at = b.slice(0..b.len_chars()).find("let").expect("the word");
+    b.apply(
+        Edit { at: at + 1, del: 1, ins: String::new() },
+        Stamp { writer: WriterKey([1; 16]), seq: 3 },
+    )
+    .expect("a delete");
+    h.sync(&b);
+    assert!(!h.ready(&b), "no parse ran");
+    assert_eq!(words(&h, &b, 0..b.len_chars()), ["fnx", "lt"]);
+    let line = b.line_chars(1).expect("the second line");
+    assert_eq!(words(&h, &b, line), ["lt"], "a part of the text");
+}
+
 async fn the_installed_grammars_highlight_a_real_file(tok) {
     let buf = Buffer::from_bytes(BIG_RUST_FILE);
     let b = &buf;
@@ -259,4 +288,63 @@ async fn the_installed_grammars_highlight_a_real_file(tok) {
         .any(|(l, _)| l.spans.iter().any(|(_, t)| *t == Token::Kw));
     assert!(kw, "a keyword token in the visible lines");
 }
+}
+
+#[test]
+fn segments_follow_the_later_span_and_cover_the_row() {
+    let spans = [(1..6, Token::Fn), (3..5, Token::Kw)];
+    assert_eq!(
+        skuggsja::highlight::segments(&spans, 8),
+        [
+            (0..1, None),
+            (1..3, Some(Token::Fn)),
+            (3..5, Some(Token::Kw)),
+            (5..6, Some(Token::Fn)),
+            (6..8, None),
+        ]
+    );
+}
+
+tests! {
+
+async fn a_finished_parse_calls_the_wake(tok) {
+    let g = grammars(tok);
+    let buf = Buffer::from_bytes(SRC.as_bytes());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wake: skuggsja::highlight::Wake = std::sync::Arc::new(move || {
+        saman::delivered(tx.send(()), "the wake");
+    });
+    let mut h = Highlighter::start_waking(&buf, "rust", &g, &pool(), LIMIT, Some(wake));
+    settle(&mut h, &buf, "the parse").await;
+    rx.try_recv().expect("the parse never called the wake");
+}
+
+}
+
+#[test]
+fn a_file_above_the_limit_shows_no_colour_and_is_told_once() {
+    assert!(HighlightOff::above_limit(10, 10).is_none());
+    let off = HighlightOff::above_limit(11, 10).expect("above the limit");
+    let mut told = Told::default();
+    assert!(told.say(&off));
+    let other = HighlightOff::above_limit(99, 10).expect("above the limit");
+    assert!(!told.say(&other), "once for a session, not once for a file");
+}
+
+/// Each set of colour rules is reached by a file: the packs' manifests give its language to some file name.
+#[test]
+fn each_query_set_can_be_reached_by_a_file_name() {
+    for (pack, _) in skuggsja::highlight::builtin_queries() {
+        let m = skald::builtin::get(pack).expect("a query set is of a built-in pack");
+        let mut names = m
+            .files
+            .extensions
+            .iter()
+            .map(|e| format!("a.{e}"))
+            .chain(m.files.names.iter().cloned());
+        assert!(
+            names.any(|n| skald::builtin::language_of(Path::new(&n)) == Some(pack)),
+            "no file name gives {pack}"
+        );
+    }
 }

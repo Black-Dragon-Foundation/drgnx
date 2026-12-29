@@ -1,4 +1,4 @@
-//! The chunks and symbols of the languages Hrafn already parsed (Rust, C, shell, Lisp, Org, Markdown) stay what they
+//! The chunks and symbols of the languages Hrafn already parsed (Rust, C, shell, Org, Markdown) stay what they
 //! were: a chunk's content key names its vectors, so a change here would re-embed every project. The golden was made
 //! by the chunker before symbols gained lines and signatures (a missing golden is written, and the test fails once).
 //!
@@ -17,7 +17,6 @@ const FILES: &[&str] = &[
     "merge.rs",
     "gnu.c",
     "changes.sh",
-    "memo.el",
     "projects.org",
     "search.md",
 ];

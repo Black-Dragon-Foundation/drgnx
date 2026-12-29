@@ -1,5 +1,7 @@
 //! test-pattern: pure (A). A handle in, its text form out, and the other way.
 
+const MAIN: crate::handle::Checkout = crate::handle::Checkout::main();
+
 use super::*;
 
 fn sample() -> Handle {
@@ -9,17 +11,17 @@ fn sample() -> Handle {
 #[test]
 fn a_handle_round_trips_through_its_text() {
     let h = sample();
-    assert_eq!(Handle::parse(&h.fmt()), Some(h.clone()));
+    assert_eq!(Handle::parse(&h.text(&MAIN)), Some(h.clone()));
     let plain = Handle::of("docs/a b/c.md", None, "text\n", 1, 1);
-    assert_eq!(Handle::parse(&plain.fmt()), Some(plain.clone()));
+    assert_eq!(Handle::parse(&plain.text(&MAIN)), Some(plain.clone()));
     // the text form is as the plan names it
     assert_eq!(
-        h.fmt(),
+        h.text(&MAIN),
         format!("H:src/a.rs#alpha:3-42@{}", h.hash),
         "a symbol handle"
     );
     assert_eq!(
-        plain.fmt(),
+        plain.text(&MAIN),
         format!("H:docs/a b/c.md:1-1@{}", plain.hash),
         "a range handle"
     );
@@ -28,7 +30,7 @@ fn a_handle_round_trips_through_its_text() {
 #[test]
 fn a_path_with_a_colon_or_a_hash_round_trips() {
     let h = Handle::of("odd:dir/f#1.rs", Some("f"), "x\n", 5, 9);
-    assert_eq!(Handle::parse(&h.fmt()), Some(h));
+    assert_eq!(Handle::parse(&h.text(&MAIN)), Some(h));
 }
 
 #[test]
@@ -57,5 +59,61 @@ fn a_text_that_is_no_handle_is_none() {
         assert_eq!(Handle::parse(text), None, "{text}");
     }
     // a well-formed text is a handle
-    assert!(Handle::parse(&sample().fmt()).is_some());
+    assert!(Handle::parse(&sample().text(&MAIN)).is_some());
+}
+
+mod cost;
+mod place;
+
+/// The proofs that a handle (12 hex) or a place (6 hex) can end in: the text's hash alone, with the window of its place,
+/// and with no window that tells its place.
+fn proofs(hex: &str) -> [String; 3] {
+    [
+        hex.to_owned(),
+        format!("{hex}.3.c0553094c0553094"),
+        format!("{hex}.0"),
+    ]
+}
+
+#[test]
+fn an_answer_of_a_linked_checkout_ends_a_handle_and_a_place_with_the_tag_after_the_whole_proof() {
+    let tag = checkout_tag("/work/p/.claude/worktrees/w");
+    let linked = Checkout::linked(tag.clone());
+    for proof in proofs("3189a804665c") {
+        let handle = Handle {
+            path: "my docs/a.md".to_owned(),
+            symbol: Some("impl Tool<Ctx> for Change".to_owned()),
+            start: 1,
+            end: 4,
+            hash: proof,
+        };
+        let plain = handle.text(&MAIN);
+        let said = handle.text(&linked);
+        assert_eq!(said, format!("{plain}~{tag}"));
+        assert_eq!(untagged(&said), (plain.as_str(), Some(tag.as_str())));
+        assert_eq!(untagged(&plain), (plain.as_str(), None));
+    }
+    for proof in proofs("f7d8db") {
+        let plain = MAIN.place("src/a.rs", 170, &proof);
+        assert_eq!(plain, format!("src/a.rs:170@{proof}"));
+        let said = linked.place("src/a.rs", 170, &proof);
+        assert_eq!(said, format!("{plain}~{tag}"));
+        assert_eq!(untagged(&said), (plain.as_str(), Some(tag.as_str())));
+    }
+}
+
+#[test]
+fn a_text_that_is_no_handle_or_place_has_no_tag_to_take() {
+    for text in [
+        "a@b.example",
+        "src/a.rs:3@f7d8dbf7",
+        "src/a.rs@f7d8db",
+        "src/a.rs:x@f7d8db",
+        "src/a.rs:1-4@3189a804665c",
+        "a",
+    ] {
+        assert!(!is_proven(text), "{text}");
+        let with = format!("{text}~4cae7738a7c2");
+        assert_eq!(untagged(&with), (with.as_str(), None));
+    }
 }

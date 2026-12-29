@@ -1,4 +1,4 @@
-{"scenario": "perf/mcp-tool-call", "requires": ["v1", "perf"], "doc": "The baseline of a tool call over a session socket: tools/call read_inbox on an initialized MCP connection, 100 times (--perf records every sample, no budget)."}
+{"scenario": "perf/mcp-tool-call", "requires": ["v1", "perf"], "doc": "The baseline of a tool call over a session socket: tools/call `work op=inbox` on an initialized MCP connection, 100 times (--perf records every sample, no budget)."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
@@ -10,4 +10,4 @@
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "hello", "args": {}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$string"}, {"type": "text", "text": "$string"}], "isError": "$absent"}}}
-{"do": "measure", "name": "read-inbox-call", "repeat": 100, "steps": [{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_inbox", "arguments": {}}}}, {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "$string"}], "isError": "$absent"}}}]}
+{"do": "measure", "name": "read-inbox-call", "repeat": 100, "steps": [{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "inbox", "args": {}}}}}, {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": "$any", "isError": "$absent"}}}]}

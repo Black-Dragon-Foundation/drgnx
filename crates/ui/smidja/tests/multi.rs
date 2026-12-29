@@ -1,6 +1,5 @@
 //! Task 8: several OS windows, tear-out, monitors (§4.8, §8.1, §8.3).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 fn two_monitors() -> (Draft, WinId, WinId) {

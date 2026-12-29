@@ -14,9 +14,10 @@ use crate::host::Host;
 use crate::matrix_gate::ActionCtx;
 use crate::runner::effects::Scope;
 use norn::bindings;
+use norn::grants;
+use norn::identity::Identity;
 use norn::matrix::Who;
 use norn::store::{CoordError, Tx};
-use norn::tools::Identity;
 use runstav::methods::Empty;
 use runstav::methods::outside::{BindParams, BindingRow, Bindings, UnbindParams};
 use runstav::registry::Class;
@@ -130,6 +131,22 @@ impl Bound {
             .and_then(|l| l.last())
             .map(|(_, a)| a.clone())
     }
+
+    /// The attached bridge of an agent of KIND whose process is the first of PIDS that has one (`ext:KIND:PID[-HASH]`).
+    pub fn of_process(&self, kind: &str, pids: &[u32]) -> Option<OutsideActor> {
+        let live = saman::lock(&self.live);
+        pids.iter().find_map(|pid| {
+            let tag = format!("ext:{kind}:{pid}");
+            live.by_id
+                .iter()
+                .find(|(id, _)| {
+                    id.strip_prefix(tag.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+                })
+                .and_then(|(_, bridges)| bridges.last())
+                .map(|(_, a)| a.clone())
+        })
+    }
 }
 
 /// Whether the bridge process PEER works in HOME, the folder its hello named (both as truenames): `Err` names both
@@ -175,7 +192,7 @@ pub struct Attached {
     pub who: Identity,
     pub guard: Option<BoundGuard>,
     /// How many tools the bridge asked for (`mcp-bridge --tier`; `process` unless the front sets it).
-    pub tier: norn::tools::ToolTier,
+    pub tier: verk::ToolTier,
 }
 
 /// The binding's role for KIND in ROOT, read now.
@@ -241,12 +258,12 @@ impl Attached {
         Attached {
             who,
             guard,
-            tier: norn::tools::ToolTier::default(),
+            tier: verk::ToolTier::default(),
         }
     }
 
     /// This attachment serving TIER's tools (`mcp/attach`'s `tier`; left out: `process`).
-    pub fn at(self, tier: Option<norn::tools::ToolTier>) -> Attached {
+    pub fn at(self, tier: Option<verk::ToolTier>) -> Attached {
         Attached {
             tier: tier.unwrap_or_default(),
             ..self
@@ -387,6 +404,7 @@ fn row(b: bindings::Binding) -> BindingRow {
         root: b.root.to_string_lossy().into_owned(),
         role: b.role,
         at: b.at,
+        reads: None,
     }
 }
 
@@ -400,7 +418,7 @@ fn users_only(c: &Caller) -> Result<(), Error> {
 
 /// `$HOME` as a truename.
 async fn home_dir() -> Option<PathBuf> {
-    let home = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())?;
+    let home = stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())?;
     eitri::fs::canonicalize_async(home).await.ok()
 }
 
@@ -445,8 +463,10 @@ pub async fn bind_in(
             ))
         })?;
     not_home(&found.root)?;
-    let (kind, top, role) = (p.kind.as_str().to_owned(), found.root, p.role);
-    f.writer()
+    let (kind, top, role, own) = (p.kind.as_str().to_owned(), found.root, p.role, found.n);
+    let now = crate::clock::wall_secs();
+    let bound = f
+        .writer()
         .write(c, "outside/bind", move |tx| {
             let b = bindings::bind(tx, &kind, &top, role)?;
             // a binding entity another writer once touched never counts (`role_for`): say so, and write nothing
@@ -456,23 +476,51 @@ pub async fn bind_in(
                     b.id
                 )));
             }
-            Ok(b)
+            let reads = read_around(tx, own, &top, now)?;
+            Ok((b, reads))
         })
         .await
-        .map(row)
-        .map_err(fail)
+        .map(|(b, reads)| BindingRow { reads, ..row(b) })
+        .map_err(fail);
+    // a role that moved changes what the live bridges of the binding are served (the manager's tools)
+    f.outside_refresh();
+    bound
+}
+
+/// The project of the repository TOP (`n`: OWN) reads the records of the project folder around it, if that folder is
+/// a registered project: the plans of a folder are about the repositories in it. A read grant, so it gives no write;
+/// only the user's bind makes it. The folder's path when this call made the grant.
+fn read_around(
+    tx: &mut norn::store::WTx<'_>,
+    own: i64,
+    top: &Path,
+    now: f64,
+) -> Result<Option<String>, CoordError> {
+    let Some(around) = norn::project::around(tx.sql(), top)?.filter(|n| *n != own) else {
+        return Ok(None);
+    };
+    if grants::project_reads(tx.sql(), own, around, now)? {
+        return Ok(None);
+    }
+    let (who, what) = (grants::Who::Project(own), grants::What::Project(around));
+    grants::create(tx, who, what, grants::Access::Read, None)?;
+    Ok(urdr::graph::entity::by_n(tx.sql(), around)?
+        .and_then(|e| e.data["path"].as_str().map(str::to_owned)))
 }
 
 /// `outside/unbind`: the binding's agents' next call has no role.
 pub async fn unbind(f: &dyn Host, c: &Caller, p: UnbindParams) -> Result<bool, Error> {
     users_only(c)?;
     let id = p.id.as_str().to_owned();
-    f.writer()
+    let unbound = f
+        .writer()
         .write(c, "outside/unbind", move |tx| {
             Ok(bindings::unbind(tx, &id)?)
         })
         .await
-        .map_err(fail)
+        .map_err(fail);
+    f.outside_refresh();
+    unbound
 }
 
 /// `outside/bindings`.

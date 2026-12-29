@@ -45,7 +45,7 @@ pub struct Evidence {
 
 /// E's class when its run ended without a test result: its only failing row is the job's own
 /// ([`crate::rows::JOB_ROW`]: exit non-zero with no failing test, `error`; out of time, `timeout`; the machine's,
-/// `infra`).  Such a run is neither red nor green to any gate: the run is missing.
+/// `infra`; somebody's stop, `stopped`).  Such a run is neither red nor green to any gate: the run is missing.
 pub fn no_result(e: &Evidence) -> Option<crate::rows::Class> {
     use crate::rows::{Class, JOB_ROW, Verdict};
     let mut fails = e.rows.iter().filter(|r| r.verdict == Verdict::Fail);
@@ -66,6 +66,7 @@ pub fn no_rerun(
         .iter()
         .filter(|e| e.facts.tree_key == key && e.facts.selector == selector)
         .filter_map(|e| no_result(e).map(|c| (c, e.job.as_str())))
+        .filter(|(c, _)| *c != Class::Stopped)
         .collect();
     if let Some((c, job)) = ended.iter().find(|(c, _)| *c == Class::Error) {
         return Some((*c, (*job).to_owned()));

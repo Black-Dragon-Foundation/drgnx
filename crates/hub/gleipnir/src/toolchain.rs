@@ -12,22 +12,7 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-/// File names (relative to a root) that hold credentials; [`hide_list`] hides the ones that exist, and a link
-/// leading to a file of one of these names gives nothing.
-pub const SECRET_FILES: &[&str] = &[
-    ".npmrc",
-    "etc/npmrc",
-    ".yarnrc",
-    ".yarnrc.yml",
-    ".pypirc",
-    ".netrc",
-    ".git-credentials",
-    ".env",
-    "credentials",
-    "credentials.toml",
-    "credentials.json",
-    "auth.json",
-];
+use stig::secret::{NAMES, PLACES};
 
 /// Read-only roots under the home: directories and single files, as sorted true names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -115,20 +100,21 @@ pub fn roots(
     Roots { dirs, files }
 }
 
-/// How deep [`hide_list`] looks below a directory root for the dot-names of [`SECRET_FILES`]: `root/NAME`,
-/// `root/a/NAME` and `root/a/b/NAME` (GL-T3-3). It reads every directory down to `root/a/b` once.
+/// How deep [`hide_list`] looks below a directory root for the dot-names of [`NAMES`]: `root/NAME`, `root/a/NAME` and
+/// `root/a/b/NAME` (GL-T3-3). It reads every directory down to `root/a/b` once.
 pub const SCAN_DEPTH: usize = 3;
 
 /// The credential files inside the directory roots, as true names:
-/// - each existing `root/SECRET_FILES[i]` (the fixed places: `etc/npmrc`, `credentials.toml`, …);
-/// - each file or link named like one of the dot-names of [`SECRET_FILES`] (`.npmrc`, `.pypirc`, `.env`, …) down to
+/// - each existing `root/NAME` of the fixed names and places of the one list ([`stig::secret`]: `etc/npmrc`,
+///   `credentials.toml`, …);
+/// - each file or link named like one of the dot-names of [`NAMES`] (`.npmrc`, `.pypirc`, `.env`, …) down to
 ///   [`SCAN_DEPTH`], following no link while walking. The plain names (`credentials`, `auth.json`, …) are common
 ///   file names inside packages, and hiding a package's own data file would break it, so they count only at their
-///   fixed place.
+///   fixed place. The list's patterns (`*.pem`, …) do not count here: a toolchain's certificates are such files.
 pub fn hide_list(b: &saman::Blocking, roots: &Roots) -> Vec<PathBuf> {
     let mut out = BTreeSet::new();
     for root in &roots.dirs {
-        for name in SECRET_FILES {
+        for name in NAMES.iter().chain(PLACES) {
             let p = root.join(name);
             if let Ok(t) = eitri::fs::canonicalize(b, &p) {
                 out.insert(t);
@@ -141,9 +127,7 @@ pub fn hide_list(b: &saman::Blocking, roots: &Roots) -> Vec<PathBuf> {
 
 /// The dot-names [`hide_list`] looks for at every depth.
 fn scanned(name: &std::ffi::OsStr) -> bool {
-    SECRET_FILES
-        .iter()
-        .any(|s| s.starts_with('.') && !s.contains('/') && name == *s)
+    NAMES.iter().any(|s| s.starts_with('.') && name == *s)
 }
 
 /// Every entry of `dir` named by [`scanned`], and the directories below it down to [`SCAN_DEPTH`]. A link is
@@ -233,16 +217,13 @@ impl Ctx {
         })
     }
 
-    /// A file from a link into no layout: an executable regular file, not directly in `~`, not a credential
-    /// name, and not in a config area.
+    /// A file from a link into no layout: an executable regular file, not directly in `~`, not a secret file's name,
+    /// and not in a config area.
     fn program_file_ok(&self, b: &saman::Blocking, p: &Path) -> bool {
         if p.parent() == Some(self.home.as_path()) {
             return false;
         }
-        let name_secret = SECRET_FILES.iter().any(|s| {
-            let s = Path::new(s);
-            p.file_name() == s.file_name() && p.ends_with(s)
-        });
+        let name_secret = stig::secret::named(&p.to_string_lossy());
         if name_secret || !self.plain_dir_ok(p) {
             return false;
         }

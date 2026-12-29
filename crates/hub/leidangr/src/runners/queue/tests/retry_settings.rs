@@ -57,6 +57,7 @@ fn a_project_table_that_does_not_decode_keeps_the_users_counts() {
             q.read_sizing(Arc::new(move || user.clone()));
             let of = |project: Value| {
                 q.core(move |st| {
+                    let project = crate::runners::sizing_table::ProjectSizing::of(&project);
                     let s = st.settings_of("r1", Some(&project));
                     (s.infra_setup_max, s.stall_max)
                 })

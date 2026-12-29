@@ -38,7 +38,15 @@ fn no_old_state_file(b: &saman::Blocking, d: &Path, when: &str) {
 
 /// A serve that starts again beside the runner folder of D.
 fn again(b: &saman::Blocking, d: &Path, up: Up) -> Started {
-    serve_up(b, d, Profile::Dedicated, Shared::default(), None, None, up)
+    serve_up(
+        b,
+        d,
+        MachineRole::Dedicated,
+        Shared::default(),
+        None,
+        None,
+        up,
+    )
 }
 
 /// [D] (the restart story of a hold: the record is the memory) A running attempt the hub's list does not name is held,
@@ -116,7 +124,7 @@ fn a_held_attempt_past_its_grace_is_reaped_and_its_record_closed() {
             l.meta.record.phase = Phase::Held { launched, until: 0 };
         }
         assert!(s.reap_held() == Next::Go);
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         assert_eq!(
             phase(&s),
             Some(Phase::Cancelling {
@@ -147,7 +155,7 @@ fn a_cancelled_attempt_is_kept_for_the_hub_and_closed_by_its_done() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, up) = running_j1(b, d.path());
         s.handle(b, Frame::Cancel { r: jr() });
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         assert!(matches!(
             phase(&s),
             Some(Phase::Cancelling {
@@ -187,6 +195,54 @@ fn a_cancelled_attempt_is_kept_for_the_hub_and_closed_by_its_done() {
             }
         );
         no_old_state_file(b, d.path(), "collected");
+    })
+    .unwrap();
+}
+
+/// [D] (the hub's stop cuts its links and waits for no runner) A result that went out just before the link's end, and that no
+/// `done` answered, goes again: the next `serve` lists the attempt as finished, and its attach sends the same `finished`.
+/// The hub's `done` then closes it. The hub's half is
+/// `a_build_that_ends_while_the_hub_restarts_is_ended_once_and_a_queued_job_stays_queued`.
+#[test]
+fn a_result_that_no_done_answered_goes_again_after_the_next_hello() {
+    let finished = |out: &Out| {
+        out.take().into_iter().find_map(|f| match f {
+            Frame::Finished { r, result } => Some((r, result)),
+            _ => None,
+        })
+    };
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        let first = finished(&out).expect("the first `finished`");
+        drop(s);
+
+        let (mut s2, out2, _, _) = again(b, d.path(), up);
+        hello(b, &mut s2);
+        let listed = out2.take().into_iter().find_map(|f| match f {
+            Frame::HelloOk { attempts, .. } => attempts.into_iter().find(|a| a.r == jr()),
+            _ => None,
+        });
+        assert_eq!(listed.map(|a| a.state), Some(hofr::AttemptState::Finished));
+        s2.handle(
+            b,
+            Frame::Attach {
+                r: jr(),
+                log_offset: 0,
+            },
+        );
+        assert!(s2.pump(b, true) == Next::Go);
+        assert_eq!(finished(&out2), Some(first), "the same end, once more");
+        s2.handle(b, Frame::Done { r: jr() });
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Closed {
+                why: Release::Collected
+            }
+        );
     })
     .unwrap();
 }
@@ -239,6 +295,69 @@ fn the_hello_lists_no_attempt_whose_record_is_closed() {
     .unwrap();
 }
 
+/// [D] (fault: an attempt the hub forgot was listed at every hello for a day, "which the hub never gave it: ignored") A
+/// kept result is in no `serve`'s memory (it is not live), so the hub's list must reach it in its folder: one the list does
+/// not name is closed as dropped by the hub and is listed no more; one the list names stays kept for the hub's `done`.
+#[test]
+fn a_kept_attempt_the_hubs_list_does_not_name_is_closed() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Kept {
+                cause: Cause::Cancelled
+            }
+        );
+        // the hub names it: kept still
+        s.handle(
+            b,
+            Frame::Named {
+                attempts: vec![jr()],
+            },
+        );
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Kept {
+                cause: Cause::Cancelled
+            },
+            "a kept attempt the hub names waits for its done"
+        );
+        drop(s);
+        // a serve that starts again, and a hub that does not name it
+        let (mut s2, out2, _, _) = again(b, d.path(), up.clone());
+        hello(b, &mut s2);
+        out2.take();
+        s2.handle(b, Frame::Named { attempts: vec![] });
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Closed {
+                why: Release::HubDropped
+            },
+            "the hub's list does not name it: closed"
+        );
+        drop(s2);
+        let (mut s3, out3, _, _) = again(b, d.path(), up);
+        hello(b, &mut s3);
+        let listed = out3
+            .take()
+            .into_iter()
+            .find_map(|f| match f {
+                Frame::HelloOk { attempts, .. } => Some(attempts),
+                _ => None,
+            })
+            .expect("a hello-ok");
+        assert!(
+            listed.iter().all(|a| a.r != jr()),
+            "an attempt the hub dropped is not listed again"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] A cancel of an attempt that never launched ends it at once: it is collecting with no launch, then its result
 /// (cancelled) is kept for the hub.
 #[test]
@@ -272,6 +391,89 @@ fn a_cancel_before_the_start_ends_the_attempt_and_keeps_its_result() {
             }
         );
         no_old_state_file(b, d.path(), "cancelled before its start");
+    })
+    .unwrap();
+}
+
+/// Puts a large `tmp`, a layer and a file that the job gave back into the attempt's folder.
+fn with_scratch(b: &saman::Blocking, d: &Path) -> std::path::PathBuf {
+    let dir = attempts::dir(&d.join("root"), "j1", 1);
+    for f in ["tmp/nested/storage/layer", "cow/deps/upper/x"] {
+        let f = dir.join(f);
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &f, vec![7u8; 1 << 20]).unwrap();
+    }
+    eitri::fs::write(b, dir.join("returned.tar"), b"tar").unwrap();
+    dir
+}
+
+fn assert_only_the_records(b: &saman::Blocking, dir: &Path) {
+    for gone in ["tmp", "cow"] {
+        assert!(!eitri::fs::present(b, dir.join(gone)), "{gone} goes");
+    }
+    for stays in [attempts::META, attempts::LOG, RESULT, "returned.tar"] {
+        assert!(eitri::fs::present(b, dir.join(stays)), "{stays} stays");
+    }
+}
+
+/// [D] (desktop, 2026-12-25: seven ended jobs held 16 GB each in their `tmp` for a day, and the disk was full) The scratch of
+/// an attempt goes when the hub collects it, not a day later; before that it stays. Its log, its result and what it gives
+/// back stay for their keep time.
+#[test]
+fn the_scratch_of_an_attempt_goes_when_the_hub_collects_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        let dir = with_scratch(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        assert!(
+            eitri::fs::present(b, dir.join("tmp")),
+            "kept until the hub has the result"
+        );
+        s.handle(b, Frame::Done { r: jr() });
+        assert_only_the_records(b, &dir);
+    })
+    .unwrap();
+}
+
+/// [D] The restart story of the scratch: the closed record is the memory. A `serve` that ended between the close and the
+/// removal leaves the scratch, and the next one removes it at its first settle.
+#[test]
+fn the_scratch_of_a_closed_attempt_goes_after_a_restart() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        s.handle(b, Frame::Done { r: jr() });
+        drop(s);
+        let dir = with_scratch(b, d.path());
+        let (mut s2, _, _, _) = again(b, d.path(), up);
+        hello(b, &mut s2);
+        assert!(s2.tick(b) == Next::Go);
+        assert_only_the_records(b, &dir);
+    })
+    .unwrap();
+}
+
+/// [D] An attempt that the hub's list does not name closes with no `done`: its scratch goes with the close.
+#[test]
+fn the_scratch_of_an_attempt_that_the_hub_dropped_goes() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        let dir = with_scratch(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        drop(s);
+        let (mut s2, _, _, _) = again(b, d.path(), up);
+        hello(b, &mut s2);
+        s2.handle(b, Frame::Named { attempts: vec![] });
+        assert_only_the_records(b, &dir);
     })
     .unwrap();
 }

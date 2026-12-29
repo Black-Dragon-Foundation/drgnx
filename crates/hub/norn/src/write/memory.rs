@@ -13,16 +13,19 @@
 
 use std::collections::BTreeSet;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use urdr::Connection;
-use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
+use urdr::graph::{Tx, WriteError};
 
 use super::selfcontained::self_contained;
 use crate::lifecycle::validity::{self, CandidateWhy, Event, InvalidWhy, State};
 use crate::lifecycle::{Reason, Refused};
 use crate::recorded::{self, Record};
 use crate::scope::Caller;
+
+pub mod anchors;
 
 fn bad(text: impl Into<String>) -> Refused {
     Refused::Store(urdr::graph::WriteError::Refused(text.into()))
@@ -109,7 +112,7 @@ impl Scope {
 }
 
 /// Where a memory came from: the session, the actor, and the user's own words.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Source {
     pub session: Option<String>,
     pub actor: String,
@@ -118,18 +121,53 @@ pub struct Source {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Anchor {
-    File(String),
-    Symbol { path: String, name: String },
+    /// A file, with the hash of its content when the memory was written or confirmed, when that is known.
+    File {
+        path: String,
+        hash: Option<String>,
+    },
+    Symbol {
+        path: String,
+        name: String,
+        hash: Option<String>,
+    },
     Commit(String),
     Flag(String),
     Crate(String),
 }
 
+/// TEXT and the hash at its end (`@` and [`ANCHOR_HASH_HEX`] hex digits), when it has one.
+fn hashed(text: &str) -> (String, Option<String>) {
+    match text.rsplit_once('@') {
+        Some((head, hash))
+            if !head.is_empty()
+                && hash.len() == ANCHOR_HASH_HEX
+                && hash.chars().all(|c| c.is_ascii_hexdigit()) =>
+        {
+            (head.to_owned(), Some(hash.to_owned()))
+        }
+        _ => (text.to_owned(), None),
+    }
+}
+
+/// The hex digits of an anchor's hash ([`hex12`]).
+pub const ANCHOR_HASH_HEX: usize = 12;
+
 impl Anchor {
+    /// The file PATH, with no hash.
+    pub fn file(path: impl Into<String>) -> Anchor {
+        Anchor::File {
+            path: path.into(),
+            hash: None,
+        }
+    }
+
     pub fn as_text(&self) -> String {
+        let at =
+            |hash: &Option<String>| hash.as_ref().map_or_else(String::new, |h| format!("@{h}"));
         match self {
-            Anchor::File(p) => format!("file:{p}"),
-            Anchor::Symbol { path, name } => format!("symbol:{path}#{name}"),
+            Anchor::File { path, hash } => format!("file:{path}{}", at(hash)),
+            Anchor::Symbol { path, name, hash } => format!("symbol:{path}#{name}{}", at(hash)),
             Anchor::Commit(c) => format!("commit:{c}"),
             Anchor::Flag(f) => format!("flag:{f}"),
             Anchor::Crate(c) => format!("crate:{c}"),
@@ -142,12 +180,17 @@ impl Anchor {
             return None;
         }
         Some(match k {
-            "file" => Anchor::File(v.to_owned()),
+            "file" => {
+                let (path, hash) = hashed(v);
+                Anchor::File { path, hash }
+            }
             "symbol" => {
-                let (path, name) = v.split_once('#')?;
+                let (path, rest) = v.split_once('#')?;
+                let (name, hash) = hashed(rest);
                 Anchor::Symbol {
                     path: path.to_owned(),
-                    name: name.to_owned(),
+                    name,
+                    hash,
                 }
             }
             "commit" => Anchor::Commit(v.to_owned()),
@@ -157,11 +200,12 @@ impl Anchor {
         })
     }
 
-    /// The entity this anchor links to (`file:`, `symbol:`, `commit:`); flags and crates have none.
+    /// The entity this anchor links to (`file:`, `symbol:`, `commit:`); flags and crates have none. The hash is no part
+    /// of it: one entity for a file, whatever its content.
     fn entity(&self) -> Option<(&'static str, String)> {
         match self {
-            Anchor::File(_) => Some(("file", self.as_text())),
-            Anchor::Symbol { .. } => Some(("symbol", self.as_text())),
+            Anchor::File { path, .. } => Some(("file", format!("file:{path}"))),
+            Anchor::Symbol { path, name, .. } => Some(("symbol", format!("symbol:{path}#{name}"))),
             Anchor::Commit(_) => Some(("commit", self.as_text())),
             _ => None,
         }
@@ -184,8 +228,6 @@ pub struct MemoryFields {
     pub do_not_recall: bool,
     /// The memories this one is derived from (the weekly check's candidates).
     pub derived_from: Vec<String>,
-    /// What the mirror's front matter keeps for a byte-stable render; only adoption sets it.
-    pub mirror: Option<Value>,
 }
 
 /// A memory as the store holds it.
@@ -283,7 +325,7 @@ pub fn anchors_from_text(text: &str) -> Vec<Anchor> {
             && !tok.starts_with('-')
             && tok.rsplit('/').next().is_some_and(|f| f.contains('.'))
         {
-            Anchor::File(tok.trim_start_matches("./").to_owned())
+            Anchor::file(tok.trim_start_matches("./"))
         } else if (7..=40).contains(&tok.len())
             && tok.chars().all(|c| c.is_ascii_hexdigit())
             && tok.chars().any(|c| c.is_ascii_digit())
@@ -300,16 +342,41 @@ pub fn anchors_from_text(text: &str) -> Vec<Anchor> {
     out
 }
 
+/// The `data` of a memory's entity, as a write makes it (its body is the entity's body).  `wanted` and `modified`
+/// change later by themselves.
+#[derive(Serialize)]
+pub struct MemoryData {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub mem_type: String,
+    pub description: String,
+    pub why: Option<String>,
+    pub how: Option<String>,
+    pub source: Source,
+    pub scope: String,
+    pub authority: String,
+    pub anchors: Vec<String>,
+    pub do_not_recall: bool,
+    pub derived_from: Vec<String>,
+    pub wanted: Vec<String>,
+}
+
 fn data_of(f: &MemoryFields, wanted: &[String]) -> Value {
-    json!({
-        "name": f.name, "type": f.mem_type.as_str(), "description": f.description,
-        "why": f.why, "how": f.how,
-        "source": {"session": f.source.session, "actor": f.source.actor, "words": f.source.words},
-        "scope": f.scope.as_text(), "authority": f.authority.as_str(),
-        "anchors": f.anchors.iter().map(Anchor::as_text).collect::<Vec<_>>(),
-        "do_not_recall": f.do_not_recall, "derived_from": f.derived_from,
-        "mirror": f.mirror, "wanted": wanted,
-    })
+    let data = MemoryData {
+        name: f.name.clone(),
+        mem_type: f.mem_type.as_str().to_owned(),
+        description: f.description.clone(),
+        why: f.why.clone(),
+        how: f.how.clone(),
+        source: f.source.clone(),
+        scope: f.scope.as_text(),
+        authority: f.authority.as_str().to_owned(),
+        anchors: f.anchors.iter().map(Anchor::as_text).collect(),
+        do_not_recall: f.do_not_recall,
+        derived_from: f.derived_from.clone(),
+        wanted: wanted.to_vec(),
+    };
+    serde_json::to_value(data).expect("strings, booleans and lists")
 }
 
 /// E as a memory; [`Refused::Corrupt`] when its state cannot be read.
@@ -359,7 +426,6 @@ pub fn of(e: &Ent) -> Result<Memory, Refused> {
             .collect(),
         do_not_recall: d["do_not_recall"].as_bool().unwrap_or(false),
         derived_from: list("derived_from"),
-        mirror: d.get("mirror").filter(|m| !m.is_null()).cloned(),
     };
     Ok(Memory {
         id: e.id.clone(),
@@ -402,6 +468,41 @@ pub fn find(conn: &Connection, scope: &Scope, name: &str) -> Result<Option<Memor
     }
 }
 
+/// How alike two memories are: the share of the words of their names and descriptions that both have (0 to 1).
+fn likeness(a: &MemoryFields, b: &MemoryFields) -> f64 {
+    let words = |f: &MemoryFields| -> BTreeSet<String> {
+        format!("{} {}", f.name.replace(['-', '_', '.'], " "), f.description)
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 3)
+            .map(str::to_owned)
+            .collect()
+    };
+    let (x, y) = (words(a), words(b));
+    let both = x.intersection(&y).count() as f64;
+    let any = x.union(&y).count() as f64;
+    if any == 0.0 { 0.0 } else { both / any }
+}
+
+/// The active memory of F's scope that F is most likely a second copy of: another name, and at least [`NEAR`] of the
+/// words of the name and the description the same. A memory is one fact: the writer updates that one instead.
+pub fn near(conn: &Connection, f: &MemoryFields) -> Result<Option<Memory>, Refused> {
+    let mut best: Option<(f64, Memory)> = None;
+    for m in list(conn, Some(&f.scope), Some("active"))? {
+        if m.fields.name == f.name {
+            continue;
+        }
+        let s = likeness(&m.fields, f);
+        if s >= NEAR && best.as_ref().is_none_or(|(b, _)| s > *b) {
+            best = Some((s, m));
+        }
+    }
+    Ok(best.map(|(_, m)| m))
+}
+
+/// The likeness (see [`near`]) from which a new memory is held for the user's or the agent's second look.
+pub const NEAR: f64 = 0.6;
+
 /// Every live memory, by name; of SCOPE when it is given, in STATE (its word) when it is given. A row whose state
 /// cannot be read is left out and logged by name.
 pub fn list(
@@ -418,8 +519,7 @@ pub fn list(
     for id in ids {
         match read(conn, &id) {
             Ok(Some(m)) => {
-                if scope.is_none_or(|s| *s == m.fields.scope)
-                    && state.is_none_or(|w| w == m.state.word())
+                if scope.is_none_or(|s| *s == m.fields.scope) && state.is_none_or(|w| m.state.is(w))
                 {
                     out.push(m);
                 }
@@ -503,6 +603,22 @@ pub fn write(
     put(tx, f, candidate, caller)
 }
 
+/// The memory ID is as old as its file says: confirmed and modified AT, not when the hub wrote it.
+pub fn dated(tx: &mut Tx<'_>, id: &str, caller: &Caller, at: f64) -> Result<(), Refused> {
+    validity::transition(tx, id, Event::Confirm, caller, at)?;
+    let e = live_row(tx, id)?;
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            data_patch: Some(json!({ "modified": at })),
+            ..Changes::default()
+        },
+    )?;
+    Ok(())
+}
+
 /// A memory the adoption of a file made: the same record, without the self-contained rule (a file that was written
 /// before the rule stays as it was). The only caller is the records' adoption.
 pub fn adopt(
@@ -515,9 +631,21 @@ pub fn adopt(
         return Err(bad(format!("{:?} is not a memory name", f.name)));
     }
     check_authority(&f, false)?;
+    // a second adoption of the same text changes nothing (the import is run again at the switch)
+    if let Some(cur) = find(tx.sql(), &f.scope, &f.name)?
+        && cur.fields.description == f.description
+        && cur.fields.body == f.body
+        && cur.fields.mem_type == f.mem_type
+        && cur.state.is_active()
+    {
+        return Ok(Written {
+            id: cur.id,
+            created: false,
+        });
+    }
     let w = put(tx, f, None, caller)?;
     if let Some(at) = confirmed_at {
-        validity::transition(tx, &w.id, Event::Confirm, caller, at)?;
+        dated(tx, &w.id, caller, at)?;
     }
     Ok(w)
 }
@@ -538,18 +666,26 @@ fn put(
     if f.anchors.is_empty() {
         f.anchors = anchors_from_text(&f.body);
     }
+    // a write says what is true of the files now: the next look pins their content
+    for a in &mut f.anchors {
+        anchors::clear(a);
+    }
     let existing = find(tx.sql(), &f.scope, &f.name)?;
     let (id, created) = match existing {
         Some(cur) => {
             match (&cur.state, &candidate) {
                 (State::Invalid { .. } | State::Superseded { .. }, _) => {
+                    let why = match &cur.state {
+                        State::Invalid { reason, .. } => format!(" ({})", invalid_text(reason)),
+                        _ => String::new(),
+                    };
                     return Err(bad(format!(
-                        "memory {} is {}: it keeps its history; write the new one under another name",
+                        "memory {} is {}: it keeps its history; write the new one under another name{why}",
                         f.name,
                         cur.state.word()
                     )));
                 }
-                (State::Active { .. }, Some(_)) => {
+                (State::Active { .. } | State::Stale { .. }, Some(_)) => {
                     return Err(bad(format!(
                         "memory {} is active: a captured candidate does not change it",
                         f.name
@@ -563,9 +699,6 @@ fn put(
                 });
             }
             f.source.words = f.source.words.or(cur.fields.source.words.clone());
-            if f.mirror.is_none() {
-                f.mirror = cur.fields.mirror.clone();
-            }
             let e = live_row(tx, &cur.id)?;
             let data = data_of(&f, &cur.wanted);
             entity::update(
@@ -573,14 +706,16 @@ fn put(
                 e.n,
                 None,
                 Changes {
-                    title: Some(Some(f.name.clone())),
+                    title: Some(Some(title_of(&f.name, &f.description))),
                     body: Some(Some(f.body.clone())),
                     data_patch: Some(with_modified(data, now)),
                     ..Changes::default()
                 },
             )?;
             // a candidate that was written again as a plain write is confirmed by the writer
-            if candidate.is_none() && matches!(cur.state, State::Candidate { .. }) {
+            if candidate.is_none()
+                && matches!(cur.state, State::Candidate { .. } | State::Stale { .. })
+            {
                 validity::transition(tx, &cur.id, Event::Confirm, caller, now)?;
             } else if let (Some(why), State::Candidate { .. }) = (candidate, &cur.state) {
                 validity::transition(tx, &cur.id, Event::Propose(why), caller, now)?;
@@ -589,6 +724,13 @@ fn put(
         }
         None => {
             let id = memory_id(&f.scope, &f.name);
+            // `find` does not give a deleted memory: say why its name is taken
+            if entity::by_id(tx.sql(), &id)?.is_some_and(|e| e.retired_tx.is_some()) {
+                return Err(bad(format!(
+                    "memory {} was deleted: it keeps its history; write the new one under another name",
+                    f.name
+                )));
+            }
             let state = match candidate {
                 Some(why) => State::Candidate {
                     proposed_by: caller.actor.clone(),
@@ -604,8 +746,8 @@ fn put(
                 EntityNew {
                     id: id.clone(),
                     kind: "memory".into(),
-                    project: None,
-                    title: Some(f.name.clone()),
+                    home: scope_home(tx, &f.scope)?,
+                    title: Some(title_of(&f.name, &f.description)),
                     status: None,
                     body: Some(f.body.clone()),
                     priority: None,
@@ -626,6 +768,45 @@ fn put(
     Ok(Written { id, created })
 }
 
+/// The title of a memory's entity: its name and its description. It is derived text for the search; a person sees
+/// `name`. The entity embedder makes the memory's vector from the
+/// title and the body, so the meaning route (`stjorn::recall`) finds a memory by what its description says too.
+pub fn title_of(name: &str, description: &str) -> String {
+    if description.trim().is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}. {}", description.trim())
+    }
+}
+
+/// Give each memory the title its name and description make ([`title_of`]): a row from before the title held the
+/// description is not found by its words. The schema step's pass calls it ([`crate::backfill`]).
+pub(crate) fn retitle(tx: &mut Tx<'_>) -> Result<(), WriteError> {
+    let rows: Vec<(i64, Option<String>, String, String)> = tx
+        .sql()
+        .prepare(
+            "select n, title, coalesce(json_extract(data, '$.name'), ''), \
+             coalesce(json_extract(data, '$.description'), '') from entity where kind = 'memory' order by n",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    for (n, title, name, description) in rows {
+        let made = title_of(&name, &description);
+        if !name.is_empty() && title.as_deref() != Some(made.as_str()) {
+            entity::update(
+                tx,
+                n,
+                None,
+                Changes {
+                    title: Some(Some(made)),
+                    ..Changes::default()
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn with_modified(mut data: Value, now: f64) -> Value {
     if let Value::Object(m) = &mut data {
         m.insert("modified".into(), json!(now));
@@ -642,13 +823,22 @@ fn live_row(tx: &Tx<'_>, id: &str) -> Result<Ent, Refused> {
         })
 }
 
-fn ensure_end(tx: &mut Tx<'_>, kind: &str, id: &str) -> Result<i64, Refused> {
+/// The project a memory's scope names; `org` is for every project.
+fn scope_home(tx: &Tx<'_>, scope: &Scope) -> Result<Home, Refused> {
+    Ok(match scope {
+        Scope::Org => Home::HUB,
+        Scope::Project(name) => Home::named(tx.sql(), name)?,
+    })
+}
+
+/// The record at the far end of a memory's link, made when there is none: in HOME, the memory's.
+fn ensure_end(tx: &mut Tx<'_>, home: Home, kind: &str, id: &str) -> Result<i64, Refused> {
     Ok(recorded::ensure(
         tx,
         Record {
             id: id.to_owned(),
             kind: kind.to_owned(),
-            project: None,
+            home,
             title: id.split_once(':').map(|(_, t)| t.to_owned()),
             status: None,
             body: None,
@@ -677,7 +867,7 @@ fn relink(tx: &mut Tx<'_>, id: &str, f: &MemoryFields) -> Result<(), Refused> {
     }
     for a in &f.anchors {
         if let Some((kind, aid)) = a.entity() {
-            let dst = ensure_end(tx, kind, &aid)?;
+            let dst = ensure_end(tx, scope_home(tx, &f.scope)?, kind, &aid)?;
             recorded::link(tx, n, "anchors", dst, Origin::Recorded, None)?;
         }
     }
@@ -781,7 +971,9 @@ pub fn forget(tx: &mut Tx<'_>, id: &str, reason: &str, caller: &Caller) -> Resul
 /// Memory ID confirmed: a candidate becomes active, an active memory gets `confirmed_at`.
 pub fn confirm(tx: &mut Tx<'_>, id: &str, caller: &Caller) -> Result<State, Refused> {
     let now = tx.at();
-    validity::transition(tx, id, Event::Confirm, caller, now)
+    let state = validity::transition(tx, id, Event::Confirm, caller, now)?;
+    anchors::unpin(tx, id)?;
+    Ok(state)
 }
 
 /// A candidate dropped with a reason.
@@ -829,7 +1021,7 @@ pub fn rename(
         e.n,
         None,
         Changes {
-            title: Some(Some(new_name.to_owned())),
+            title: Some(Some(title_of(new_name, &cur.fields.description))),
             data_patch: Some(json!({ "name": new_name })),
             ..Changes::default()
         },
@@ -938,7 +1130,7 @@ pub fn entity_write(
                 EntityNew {
                     id: id.clone(),
                     kind: "entity".into(),
-                    project: None,
+                    home: Home::HUB,
                     title: Some(name.to_owned()),
                     status: None,
                     body: None,
@@ -955,7 +1147,7 @@ pub fn entity_write(
             )?;
         }
     }
-    entity_read(tx.sql(), &id)?.ok_or_else(|| Refused::Missing { kind: "entity", id })
+    entity_read(tx.sql(), &id)?.ok_or(Refused::Missing { kind: "entity", id })
 }
 
 fn entity_of(e: &Ent) -> EntityRec {
@@ -1096,7 +1288,7 @@ pub fn recap_write(tx: &mut Tx<'_>, r: Recap, caller: &Caller) -> Result<String,
         Record {
             id: id.clone(),
             kind: "recap".into(),
-            project: task.project,
+            home: Home::like(&task),
             title: Some(format!("recap of {}", r.task)),
             status: Some("recorded".into()),
             body: Some(r.objective.clone()),
@@ -1140,7 +1332,7 @@ pub fn dead_end_add(
         Record {
             id: id.clone(),
             kind: "dead_end".into(),
-            project: task_row.project,
+            home: Home::like(&task_row),
             title: Some(
                 text.lines()
                     .next()

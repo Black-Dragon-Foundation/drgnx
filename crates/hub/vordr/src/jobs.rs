@@ -16,34 +16,67 @@ use std::ops::Range;
 use forseti::Canon;
 use toml_edit::{Document, Item, TableLike, Value};
 
+mod defaults;
+mod flags;
+mod output;
+mod refusal;
+mod trace;
+
 /// The pack's file in a tree.
 pub const FILE: &str = ".drgnx/jobs.toml";
 
-/// The schema version this reader knows.
-pub const VERSION: i64 = 1;
+/// The folder of the project's own presets in a tree: `NAME.toml` in it is a preset, and a preset holds commands.
+pub const PRESETS_DIR: &str = ".drgnx/presets/";
+
+/// Whether PATH (below the tree's root) decides which commands the runners run: the pack, a preset of the project, or
+/// their folders themselves (a link or a file at one takes the place of all below it).
+pub fn holds_commands(path: &str) -> bool {
+    let presets = PRESETS_DIR.trim_end_matches('/');
+    path == FILE
+        || path == presets
+        || FILE
+            .rsplit_once('/')
+            .is_some_and(|(folder, _)| path == folder)
+        || path
+            .strip_prefix(PRESETS_DIR)
+            .is_some_and(|f| f.ends_with(".toml") && !f.contains('/'))
+}
+
+/// The newest schema version this reader knows. Version 2 added the stage keys `trace` and `facts` and the preset's
+/// `[trace]` table (recorded keys).
+pub const VERSION: i64 = 2;
+
+/// The oldest schema version this reader still takes: the hub reads the present and the previous format, so a pack that
+/// was valid one release ago keeps working.
+pub const OLDEST: i64 = 1;
 
 /// Every field of a stage, an artifact, a toolchain or a cache (TOML names): `forseti::artifact::FIELDS`, the list the
 /// key's property row walks, so a field is added in one place.
 pub use forseti::artifact::FIELDS;
+pub use output::{load, load_with_output_keys};
+pub use refusal::{Of, Refusal};
 
-/// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
+/// The row parsers a stage may name (`sleipnir::jobs::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
 pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 
-/// The test-output readers a stage's `progress` may name (`sleipnir::linux::testrun::READERS`; a hub row keeps the two
+/// The test-output readers a stage's `progress` may name (`sleipnir::jobs::testrun::READERS`; a hub row keeps the two
 /// equal).
 pub const PROGRESS: [&str; 1] = ["nextest"];
 
-/// The readers of a compiler cache's `stats` output that a cache may name (`sleipnir::linux::cachestats::READERS`; a hub
+/// The readers of a compiler cache's `stats` output that a cache may name (`sleipnir::jobs::cachestats::READERS`; a hub
 /// row keeps the two equal).
 pub const STATS_READERS: [&str; 1] = ["cache-json"];
 
 /// Why the parser P is refused: the removed tool-named parsers say what replaces them.
 pub fn parser_refusal(p: &str) -> String {
-    if matches!(p.split(':').next(), Some("libtest" | "libtest-json")) {
+    if matches!(
+        p.split(':').next(),
+        Some("libtest" | "libtest-json" | "domr")
+    ) {
         format!(
-            "the row parser `{p}` is gone: read a test tool's output as a JUnit report (`junit`) or by a `regex:PATTERN` \
-             over its lines"
+            "the row parser `{p}` is gone: read a test tool's or a project runner's output as a JUnit report (`junit`) or \
+             by a `regex:PATTERN` over its lines"
         )
     } else {
         format!(
@@ -53,7 +86,7 @@ pub fn parser_refusal(p: &str) -> String {
     }
 }
 
-const TOP: &[&str] = &[
+pub(crate) const TOP: &[&str] = &[
     "jobs",
     "project",
     "toolchains",
@@ -67,15 +100,22 @@ const TOP: &[&str] = &[
     "default-pipeline",
     "tools",
 ];
-const STAGE_ONLY: &[&str] = &[
+pub(crate) const STAGE_ONLY: &[&str] = &[
+    "trace",
+    "facts",
     "host",
     "split",
     "preset",
     "outputs-pool",
     "outputs-share",
+    "outputs-from",
+    "may-build",
     "tmp",
     "split-select",
-    "record-max-age",
+    "keep-going",
+    "scope-from",
+    "scope-features",
+    "compiles",
     "units",
     "key-extra-deps",
     "key-whole-tree",
@@ -87,8 +127,14 @@ const STAGE_ONLY: &[&str] = &[
     "deps",
     "prune",
     "progress",
+    "keys",
+    "build",
+    "view-extra",
+    "view-extra-all",
+    "view-git",
 ];
-const ARTIFACT_ONLY: &[&str] = &[
+pub(crate) const ARTIFACT_ONLY: &[&str] = &[
+    "trace",
     "kind",
     "keep",
     "retain",
@@ -100,9 +146,28 @@ const ARTIFACT_ONLY: &[&str] = &[
     "pinned",
     "closure",
     "key-toolchain",
+    "net-errors",
+    "after",
 ];
-const TOOLCHAIN: &[&str] = &["image", "env"];
-const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
+pub(crate) const TOOLCHAIN: &[&str] = &["image", "env"];
+pub(crate) const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
+/// The keys a stage and an artifact both take besides their fields: the values of each are checked in place.
+pub(crate) const ENTRY_EXTRA: &[&str] = &["flaky", "recheck"];
+/// The placeholder words that stand alone (`{rows}`) and the ones that name something after a `:` (`{art:NAME}`).
+pub(crate) const PLACEHOLDERS: &[&str] = &[
+    "rows",
+    "src",
+    "out",
+    "build",
+    "jobs",
+    "deadline",
+    "island",
+    "scope",
+    "scope-features",
+    // a fetch's newest earlier folder of the same entry: only in a fetch's `steps`
+    "prev",
+];
+pub(crate) const NAMED_PLACEHOLDERS: &[&str] = &["art", "cache", "key"];
 const STATS: &[&str] = &["command", "reader"];
 const EXPECT: &[&str] = &["min-ran", "max-skipped"];
 const GATE: &[&str] = &["stages", "max-age"];
@@ -110,6 +175,23 @@ const GATE: &[&str] = &["stages", "max-age"];
 /// `parser`, `os` and `expect` have values that stay allowed; those are checked in place.)
 const RESERVED: &[&str] = &["matrix", "matrices", "sync", "sparse", "shards", "bisect"];
 const LATER: &str = "is not built yet (after launch)";
+/// Keys that a recording replaces (recorded keys): a pack that sets one is refused, with the message that names the
+/// replacement. (`key-paths` and `key-whole-tree` stay for an untraced stage, until the first traced gate passes.)
+const GONE: &[(&str, &str)] = &[(
+    "record-max-age",
+    "`record-max-age` is gone: a pass record has no age limit; for a gate stage whose inputs are not files, use `[gate] max-age`",
+)];
+/// The keys of a declared key that mean nothing on a traced stage: its keys are the files that each unit read. (An
+/// artifact's `inputs` stay.)
+const DECLARED_KEYS: &[&str] = &[
+    "key-ignore",
+    "inputs",
+    "key-extra-deps",
+    "key-extra-files",
+    "key-global-dirs",
+    "key-paths",
+    "key-whole-tree",
+];
 
 /// One refusal: where, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,9 +293,21 @@ pub struct Entry {
     pub preset: Option<String>,
     /// The stage's declared outputs are pooled and reused (`outputs-pool`, true unless it says `false`).
     pub outputs_pool: bool,
-    /// `outputs-share = "WORD"`: stages with the same word build alike, so a free pool folder of one is warm for another
-    /// (`build`, `nextest`; `clippy` names its own). Empty: none named.
+    /// `outputs-share = "WORD"`: stages with the same word build alike, so the result of one is a start for another
+    /// (`build`, `nextest`; `clippy` names its own). Empty: none named, the stage is its own share.
     pub outputs_share: String,
+    /// `outputs-mode = "keep" | "scratch"` (keep unless it says `scratch`): the old key, read for one more install with a note.
+    /// A scratch stage starts from the newest result of its `outputs-share` and leaves none; a command artifact may say it too.
+    pub outputs_mode: forseti::OutputsMode,
+    /// `outputs-from = "STAGE"`: the stage starts from the result that STAGE of the same check built, and from no other. It
+    /// needs STAGE too ([`JobPack`] adds that at load).
+    pub outputs_from: Option<String>,
+    /// `may-build = true` beside `outputs-from`: the stage may compile over that result. Without it the runner stops the
+    /// stage at the first unit that is not fresh, and it runs one time more as a build.
+    pub may_build: bool,
+    /// An artifact's `after`: the stages that end before the artifact is built, so the pool folder it views is the one they
+    /// left. Each stage that uses the artifact needs them too ([`JobPack`] adds them at load).
+    pub after: Vec<String>,
     /// `tmp = "disk"`: the job's `/tmp` is a folder of its job folder, not a tmpfs (no memory, no tmpfs quota).
     pub tmp_disk: bool,
     pub inputs: Vec<String>,
@@ -236,6 +330,11 @@ pub struct Entry {
     /// An artifact's `closure`: the packages (of its preset's lock) that it builds. Its key holds their external
     /// packages and not the whole lock ([`crate::closure`]).
     pub closure: Vec<String>,
+    /// How many words the reader put before the stage's own command in `run` (`deps`, `prune`).
+    pub wrapped: usize,
+    /// `compiles = "WORD"`: stages of one check with the same word compile the same code for the same platform, so when one
+    /// does not compile the others stop. Empty: none named. Not in the stage's key.
+    pub compiles: String,
     /// The entry as the file wrote it.
     pub raw: Canon,
     /// The line it starts on.
@@ -278,6 +377,10 @@ pub struct JobPack {
     /// The project's own presets (`.drgnx/presets/`), set by the caller that read them: they win over the built-in
     /// ones by name.
     pub presets: Vec<crate::preset::Preset>,
+    /// The words of the file that are still accepted and that no program reads: a later release refuses them.
+    pub notes: Vec<LintError>,
+    /// What no job can run with, each with whose it is: a check that uses that entry is refused ([`JobPack::refused`]).
+    pub refusals: Vec<Refusal>,
 }
 
 /// The reading state of one file: its text (for lines) and the refusals so far. A preset file reads with it too.
@@ -285,9 +388,21 @@ pub(crate) struct Cx<'a> {
     pub(crate) file: &'a str,
     pub(crate) text: &'a str,
     pub(crate) errs: Vec<LintError>,
+    /// What is accepted and not read ([`JobPack::notes`]).
+    pub(crate) notes: Vec<LintError>,
+    /// What refuses a part of the pack only ([`Cx::refuse`]).
+    pub(crate) refusals: Vec<Refusal>,
 }
 
 impl Cx<'_> {
+    pub(crate) fn note(&mut self, span: Option<Range<usize>>, msg: impl Into<String>) {
+        self.notes.push(LintError {
+            file: self.file.to_string(),
+            line: self.line(span),
+            msg: msg.into(),
+        });
+    }
+
     pub(crate) fn line(&self, span: Option<Range<usize>>) -> u32 {
         let at = span.map_or(0, |s| s.start).min(self.text.len());
         1 + self.text.as_bytes()[..at]
@@ -312,7 +427,9 @@ impl Cx<'_> {
                 continue;
             }
             let span = t.get_key_value(k).and_then(|(key, _)| key.span());
-            if RESERVED.contains(&k) {
+            if let Some((_, msg)) = GONE.iter().find(|(g, _)| *g == k) {
+                self.err(span, (*msg).to_string());
+            } else if RESERVED.contains(&k) {
                 self.err(span, format!("`{k}` {LATER}"));
             } else {
                 self.err(span, format!("unknown key `{k}` in {what}"));
@@ -410,7 +527,7 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
     for (k, v) in t.iter() {
         match v.as_str() {
             Some(s) => {
-                placeholders(cx, v.span(), s, true);
+                placeholders(cx, v.span(), s, true, false);
                 out.push((k.to_string(), s.to_string()));
             }
             None => cx.err(v.span(), format!("`{what}.{k}` is a string")),
@@ -419,54 +536,61 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
     out
 }
 
-/// A `{name}` in S that the pack may not use: unknown names are refused, the ones that ship later say so. `{key:NAME}`
-/// is allowed only where KEYS_OK (an `env` value). `${…}` and text that is no placeholder (`{ }`, `{1,2}`) pass.
-fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool) {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'{'
-            && (i == 0 || b[i - 1] != b'$')
-            && let Some(end) = s[i + 1..].find('}')
-        {
-            let name = &s[i + 1..i + 1 + end];
-            let word = name.bytes().next().is_some_and(|c| c.is_ascii_lowercase())
-                && name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b':' | b'_' | b'-'));
-            if word {
-                let head = name.split([':', '.']).next().unwrap_or("");
-                match head {
-                    "rows" | "src" | "out" | "build" | "jobs" | "deadline" | "island" => {}
-                    "art" | "cache" if name.contains(':') => {}
-                    "key" if name.contains(':') && keys_ok => {}
-                    "key" => cx.err(span.clone(), "`{key:NAME}` is allowed only in `env`"),
-                    "cell" | "shard" | "shards" | "input" => {
-                        cx.err(span.clone(), format!("`{{{name}}}` {LATER}"))
-                    }
-                    _ => cx.err(span.clone(), format!("unknown placeholder `{{{name}}}`")),
-                }
+/// A `{name}` in S that the entry may not use ([`Cx::refuse`]): unknown names, and the ones that ship later. `{key:NAME}`
+/// is allowed only where KEYS_OK (an `env` value), `{prev}` only where PREV_OK (a fetch's `steps`). What is a placeholder
+/// is the runner's own rule ([`forseti::placeholder`]).
+pub(crate) fn placeholders(
+    cx: &mut Cx,
+    span: Option<Range<usize>>,
+    s: &str,
+    keys_ok: bool,
+    prev_ok: bool,
+) {
+    for name in forseti::placeholder::names(s) {
+        let head = name.split([':', '.']).next().unwrap_or("");
+        match head {
+            "prev" if prev_ok => {}
+            "prev" => cx.refuse(
+                span.clone(),
+                "`{prev}` is a fetch's earlier folder: it is allowed only in a fetch artifact's `steps`",
+            ),
+            h if PLACEHOLDERS.contains(&h) => {}
+            "art" | "cache" if name.contains(':') => {}
+            "key" if name.contains(':') && keys_ok => {}
+            "key" => cx.refuse(span.clone(), "`{key:NAME}` is allowed only in `env`"),
+            "cell" | "shard" | "shards" | "input" => {
+                cx.refuse(span.clone(), format!("`{{{name}}}` {LATER}"))
             }
-            i += end + 2;
-            continue;
+            _ => cx.refuse(
+                span.clone(),
+                format!(
+                    "unknown placeholder `{{{name}}}` ({})",
+                    forseti::placeholder::literal_way(name)
+                ),
+            ),
         }
-        i += 1;
+    }
+}
+
+/// [`placeholders`] of each string of ITEM, a command that is no `env` value.
+pub(crate) fn command_placeholders(cx: &mut Cx, item: &Item, prev_ok: bool) {
+    let mut all = vec![];
+    collect_strings(item, &mut all);
+    for s in all {
+        placeholders(cx, item.span(), &s, false, prev_ok);
     }
 }
 
 /// `{build}` and a bare `{out}` in S, a stage's string: only an artifact build has a build folder and an output; the
-/// runner would refuse the job, so the pack is refused here, at the stage's line.
+/// runner would refuse the job, so the stage is refused here, at its line.
 fn artifact_only(cx: &mut Cx, span: Option<Range<usize>>, s: &str) {
+    let used = forseti::placeholder::names(s);
     for name in ["build", "out"] {
-        let p = format!("{{{name}}}");
-        let used = s
-            .match_indices(&p)
-            .any(|(i, _)| i == 0 || s.as_bytes()[i - 1] != b'$');
-        if used {
-            cx.err(
+        if used.contains(&name) {
+            cx.refuse(
                 span.clone(),
                 format!(
-                    "`{p}` is an artifact build's folder: a stage writes its build output to the outputs its preset \
+                    "`{{{name}}}` is an artifact build's folder: a stage writes its build output to the outputs its preset \
                      declares (`{{out:NAME}}`, with `preset = \"NAME\"`)"
                 ),
             );
@@ -612,16 +736,10 @@ fn stats_def(cx: &mut Cx, item: &Item) -> Option<StatsDef> {
     })
 }
 
-fn entry(
-    cx: &mut Cx,
-    t: &dyn TableLike,
-    span: Option<Range<usize>>,
-    artifact: bool,
-) -> Option<Entry> {
-    let what = if artifact { "an artifact" } else { "a stage" };
-    let extra: &[&str] = if artifact { ARTIFACT_ONLY } else { STAGE_ONLY };
-    // the fields a stage or an artifact has: the schema's, less what belongs to toolchains and caches alone
-    let own: Vec<&str> = FIELDS
+/// The fields a stage or an artifact has: the schema's, less what belongs to toolchains and caches alone (each then adds
+/// its own: [`STAGE_ONLY`], [`ARTIFACT_ONLY`], and both [`ENTRY_EXTRA`]).
+pub(crate) fn entry_fields() -> Vec<&'static str> {
+    FIELDS
         .iter()
         .copied()
         .filter(|f| {
@@ -642,19 +760,35 @@ fn entry(
                     | "refresh"
                     | "pinned"
                     | "closure"
+                    | "after"
                     | "deps"
                     | "stats"
+                    | "keys"
+                    | "build"
+                    | "view-extra"
+                    | "view-extra-all"
+                    | "view-git"
             )
         })
-        .collect();
-    cx.keys(t, &[&own, extra, &["flaky", "recheck"]], what);
+        .collect()
+}
+
+fn entry(
+    cx: &mut Cx,
+    t: &dyn TableLike,
+    span: Option<Range<usize>>,
+    artifact: bool,
+) -> Option<Entry> {
+    let what = if artifact { "an artifact" } else { "a stage" };
+    let extra: &[&str] = if artifact { ARTIFACT_ONLY } else { STAGE_ONLY };
+    cx.keys(t, &[&entry_fields(), extra, ENTRY_EXTRA], what);
     let line_of = |k: &str, t: &dyn TableLike| t.get_key_value(k).and_then(|(key, _)| key.span());
     let Some(name) = t.get("name").and_then(str_of) else {
         cx.err(span, format!("{what} needs a `name`"));
         return None;
     };
     let name = name.to_string();
-    // reserved values: flaky other than hold, recheck other than 0, a parser ktap, os macos
+    // reserved values: flaky other than hold, recheck other than 0, a parser ktap
     if let Some(v) = t.get("flaky").and_then(str_of)
         && v == "hold"
     {
@@ -681,6 +815,18 @@ fn entry(
         cx.err(
             span.clone(),
             format!("the artifact `{name}` needs a `kind` (command, image or fetch)"),
+        );
+    }
+    // a job of its own containers is a stage's (the nested-containers design): an artifact is built for every stage
+    // that uses it, so it never gets the namespace's capabilities
+    if artifact
+        && t.get("features")
+            .and_then(|i| i.as_array())
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("nested-containers")))
+    {
+        cx.err(
+            line_of("features", t),
+            "`nested-containers` is for a stage's job, never an artifact's build",
         );
     }
     let parser = t.get("parser").and_then(str_of).map(String::from);
@@ -710,8 +856,11 @@ fn entry(
     {
         cx.err(line_of("select", t), e.to_string());
     }
-    if t.get("os").and_then(str_of) == Some("macos") {
-        cx.err(line_of("os", t), format!("`os = \"macos\"` {LATER}"));
+    if t.get("os").and_then(str_of) == Some("macos") && t.get("toolchain").is_some() {
+        cx.err(
+            line_of("toolchain", t),
+            "`os = \"macos\"` with a toolchain: a Mac runner runs no container; the stage uses the Mac's own tools",
+        );
     }
     if let Some(e) = t.get("expect") {
         match e.as_table_like() {
@@ -775,38 +924,8 @@ fn entry(
             ),
         );
     }
-    // steps and run hold placeholders; so do dir and env
-    for k in ["run", "steps", "dir"] {
-        if let Some(v) = t.get(k) {
-            let mut all = vec![];
-            collect_strings(v, &mut all);
-            for s in all {
-                placeholders(cx, v.span(), &s, false);
-            }
-        }
-    }
-    let env_item = t.get("env");
-    if let Some(e) = env_item {
-        env_pairs(cx, e, "env");
-    }
-    if !artifact {
-        for k in ["run", "dir"] {
-            if let Some(v) = t.get(k) {
-                let mut all = vec![];
-                collect_strings(v, &mut all);
-                for s in all {
-                    artifact_only(cx, v.span(), &s);
-                }
-            }
-        }
-        if let Some(e) = env_item.and_then(|e| e.as_table_like()) {
-            for (_, v) in e.iter() {
-                if let Some(s) = v.as_str() {
-                    artifact_only(cx, v.span(), s);
-                }
-            }
-        }
-    }
+    let fetch = artifact && kind.as_deref() == Some("fetch");
+    defaults::commands(cx, t, artifact, fetch);
     let uses = match t.get("uses") {
         Some(u) => uses_of(cx, u),
         None => vec![],
@@ -822,6 +941,7 @@ fn entry(
             );
         }
     }
+    let outputs_mode = output::mode(cx, t, &name);
     let e = Entry {
         name,
         kind,
@@ -841,6 +961,10 @@ fn entry(
             .and_then(str_of)
             .map(String::from)
             .unwrap_or_default(),
+        outputs_mode,
+        outputs_from: t.get("outputs-from").and_then(str_of).map(String::from),
+        may_build: t.get("may-build").and_then(|b| b.as_bool()) == Some(true),
+        after: list(cx, "after"),
         tmp_disk: t.get("tmp").and_then(str_of) == Some("disk"),
         inputs,
         key_ignore: list(cx, "key-ignore"),
@@ -856,10 +980,24 @@ fn entry(
         refresh: t.get("refresh").and_then(str_of).map(String::from),
         pinned: t.get("pinned").and_then(str_of).map(String::from),
         closure: list(cx, "closure"),
+        wrapped: 0,
+        compiles: String::new(),
         raw: like_canon(cx, t),
         line: cx.line(span),
     };
+    if let Some(u) = t.get("units").and_then(|u| u.as_table_like()) {
+        crate::preset::unread_units_keys(cx, u);
+        if let Some(command) = u.get("command") {
+            command_placeholders(cx, command, false);
+        }
+    }
     networked_checks(cx, t, &e, artifact);
+    if artifact && let Some((key, _)) = t.get_key_value("git") {
+        cx.err(
+            key.span(),
+            "only a stage may set `git`: an artifact's build gets no git dir, so fetch the source that it needs",
+        );
+    }
     closure_checks(cx, t, &e);
     if e.host && e.toolchain.is_some() {
         cx.err(
@@ -936,6 +1074,7 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
         "refresh",
         "pinned",
         "key-toolchain",
+        "net-errors",
     ] {
         if !fetch && t.get(k).is_some() {
             cx.err(line_of(k), format!("only a fetch artifact has `{k}`"));
@@ -1027,7 +1166,7 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
     }
 }
 
-fn collect_strings(item: &Item, out: &mut Vec<String>) {
+pub(crate) fn collect_strings(item: &Item, out: &mut Vec<String>) {
     if let Item::Value(v) = item {
         collect_value(v, out);
     }
@@ -1098,12 +1237,15 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
     out
 }
 
-/// Reads TEXT (FILE's content): the pack, or every refusal with its line.
-pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
+/// Reads TEXT (FILE's content): the pack, or every refusal with its line. OUTPUT_KEYS: whether a stage may have them, and
+/// recorded keys.
+fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintError>> {
     let mut cx = Cx {
         file,
         text,
         errs: vec![],
+        notes: vec![],
+        refusals: vec![],
     };
     let doc = match Document::parse(text.to_string()) {
         Ok(d) => d,
@@ -1115,11 +1257,18 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     let root = doc.as_table();
     cx.keys(root, &[TOP], "the pack");
     let version = root.get("jobs").and_then(|v| v.as_integer());
-    if version != Some(VERSION) {
-        cx.err(
+    match version {
+        Some(v) if (OLDEST..=VERSION).contains(&v) => {}
+        Some(v) if v > VERSION => cx.err(
+            root.get("jobs").and_then(|v| v.span()),
+            format!(
+                "the pack needs format {v}: this hub reads formats {OLDEST} and {VERSION}; install a newer hub (`drgnx update`)"
+            ),
+        ),
+        _ => cx.err(
             root.get("jobs").and_then(|v| v.span()),
             format!("`jobs = {VERSION}` (the schema version) is the pack's first line"),
-        );
+        ),
     }
     let project = root
         .get("project")
@@ -1133,12 +1282,14 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     if let Some(ts) = root.get("toolchains").and_then(|t| t.as_table_like()) {
         for (n, it) in ts.iter() {
             toolchains.extend(toolchain(&mut cx, n, it));
+            cx.own(Of::Toolchain(n.to_string()));
         }
     }
     let mut caches = vec![];
     if let Some(cs) = root.get("caches").and_then(|t| t.as_table_like()) {
         for (n, it) in cs.iter() {
             caches.extend(cache(&mut cx, n, it));
+            cx.own(Of::Cache(n.to_string()));
         }
     }
     let read = |cx: &mut Cx, key: &str, artifact: bool| -> Vec<Entry> {
@@ -1164,7 +1315,11 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
             }
         };
         for (t, span) in tables {
-            out.extend(entry(cx, t, span, artifact));
+            let e = entry(cx, t, span, artifact);
+            if let Some(e) = &e {
+                cx.own(Of::Entry(e.name.clone()));
+            }
+            out.extend(e);
         }
         out
     };
@@ -1183,6 +1338,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     }
     crate::deps::expand(&mut cx, &mut stages, &mut artifacts);
     crate::used::expand(&mut cx, &mut stages);
+    crate::compiles::take(&mut cx, &mut stages);
     let mut pipelines = vec![];
     if let Some(p) = root.get("pipelines").and_then(|t| t.as_table_like()) {
         for (n, it) in p.iter() {
@@ -1213,13 +1369,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         gate = Some(ga);
     }
     let defaults = match root.get("defaults") {
-        Some(d) => {
-            if let Some(t) = d.as_table_like() {
-                let own: Vec<&str> = FIELDS.to_vec();
-                cx.keys(t, &[&own, STAGE_ONLY], "`[defaults]`");
-            }
-            item_canon(&mut cx, d).unwrap_or(Canon::Plist(vec![]))
-        }
+        Some(d) => defaults::read(&mut cx, d),
         None => Canon::Plist(vec![]),
     };
     let policy_files = root
@@ -1242,7 +1392,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
             );
         }
     }
-    let pack = JobPack {
+    let mut pack = JobPack {
         default_pipeline,
         tools,
         version: version.unwrap_or(0),
@@ -1257,19 +1407,29 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         policy_files,
         replaced: vec![],
         presets: vec![],
+        notes: std::mem::take(&mut cx.notes),
+        refusals: vec![],
     };
     pack.check_refs(&mut cx);
     pack.check_jobs_flags(&mut cx);
+    pack.check_trace(&mut cx, output_keys);
+    pack.check_output(&mut cx, output_keys);
     if cx.errs.is_empty() {
+        pack.refusals = cx.refusals;
+        pack.add_after_needs();
+        pack.add_outputs_needs();
         Ok(pack)
     } else {
-        Err(cx.errs)
+        Err(cx.all())
     }
 }
 
-/// The refusals of TEXT, if any.
+/// The refusals of TEXT, if any: those of the whole pack, or those of its parts ([`JobPack::refusals`]).
 pub fn lint(text: &str, file: &str) -> Vec<LintError> {
-    load(text, file).err().unwrap_or_default()
+    match load(text, file) {
+        Ok(pack) => pack.refusals.into_iter().map(|r| r.error).collect(),
+        Err(all) => all,
+    }
 }
 
 /// The strings of V, in order (a command is a list, or a list of lists).
@@ -1281,58 +1441,47 @@ fn leaves<'a>(v: &'a Canon, out: &mut Vec<&'a str>) {
     }
 }
 
-/// The literal jobs flag in ARGV (`-j 8`, `-j8`, `--jobs 8`, `--jobs=8`, `--build-jobs 8`): its text. A `{jobs}` or any
-/// other placeholder is not literal.
-fn literal_jobs_flag(argv: &[&str]) -> Option<String> {
-    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    for (i, a) in argv.iter().enumerate() {
-        let next = argv.get(i + 1).copied().unwrap_or("");
-        if matches!(*a, "-j" | "--jobs" | "--build-jobs") && number(next) {
-            return Some(format!("{a} {next}"));
-        }
-        let glued = a
-            .strip_prefix("--jobs=")
-            .or_else(|| a.strip_prefix("--build-jobs="))
-            .or_else(|| a.strip_prefix("-j"));
-        if glued.is_some_and(number) {
-            return Some((*a).to_string());
-        }
+/// The refusal for a key that a format older than MIN does not have: the pack names its own format first.
+fn needs_version(key: &str, min: i64) -> String {
+    format!("`{key}` needs `jobs = {min}`")
+}
+
+/// The string at KEY of a resolved entry.
+fn str_of_canon<'a>(c: &'a Canon, key: &str) -> Option<&'a str> {
+    match c.get(key) {
+        Some(Canon::Str(s)) => Some(s),
+        _ => None,
     }
-    None
 }
 
 impl JobPack {
-    /// A stage whose preset says where `{jobs}` goes (`jobs-flag`, `jobs-env`) names no literal `-j N`, `--jobs N` or
-    /// `--build-jobs N`: the number is the grant's (job-sizing design §8). A project preset is not read here (the
-    /// caller sets those after the load), so a stage on one is not checked.
-    fn check_jobs_flags(&self, cx: &mut Cx) {
-        for e in &self.stages {
-            let Some(name) = e.preset.as_deref() else {
-                continue;
-            };
-            let Some(p) = crate::preset::builtin(name) else {
-                continue;
-            };
-            if p.jobs.flag.is_empty() && p.jobs.env.is_none() {
-                continue;
+    /// A stage that uses an artifact that comes `after` stages needs those stages too: the artifact is built in the folder
+    /// they leave, so it is built after them, and the stage that uses it runs after the artifact.
+    fn add_after_needs(&mut self) {
+        let after: std::collections::BTreeMap<String, Vec<String>> = self
+            .artifacts
+            .iter()
+            .filter(|a| !a.after.is_empty())
+            .map(|a| (a.name.clone(), a.after.clone()))
+            .collect();
+        for s in &mut self.stages {
+            for u in &s.uses {
+                for n in after.get(&u.artifact).into_iter().flatten() {
+                    if *n != s.name && !s.needs.contains(n) {
+                        s.needs.push(n.clone());
+                    }
+                }
             }
-            let Ok(merged) = self.merged(&e.name) else {
-                continue;
-            };
-            let Some(cmd) = merged.get("run") else {
-                continue;
-            };
-            let mut argv = vec![];
-            leaves(cmd, &mut argv);
-            if let Some(flag) = literal_jobs_flag(&argv) {
-                cx.errs.push(LintError {
-                    file: cx.file.to_string(),
-                    line: e.line,
-                    msg: format!(
-                        "`{}` runs the preset `{name}`, which gives the job's `{{jobs}}` to the tool: `{flag}` fixes a number the grant should choose; remove it",
-                        e.name
-                    ),
-                });
+        }
+    }
+
+    /// A stage that starts from another stage's result needs that stage.
+    fn add_outputs_needs(&mut self) {
+        for s in &mut self.stages {
+            if let Some(from) = s.outputs_from.clone().filter(|f| *f != s.name)
+                && !s.needs.contains(&from)
+            {
+                s.needs.push(from);
             }
         }
     }
@@ -1361,7 +1510,8 @@ impl JobPack {
                     ),
                 );
             }
-            for c in &e.caches {
+            // a stage's preset may declare it: [`JobPack::resolved`] refuses the rest, when the project's own presets are known
+            for c in e.caches.iter().filter(|_| e.preset.is_none()) {
                 if !self.caches.iter().any(|x| &x.name == c) {
                     bad(
                         e.line,
@@ -1377,6 +1527,55 @@ impl JobPack {
                     bad(
                         e.line,
                         format!("`{}` needs `{n}`, which the pack does not have", e.name),
+                    );
+                }
+            }
+            if e.outputs_mode == forseti::OutputsMode::Scratch && e.outputs_share.is_empty() {
+                bad(
+                    e.line,
+                    format!(
+                        "`{}` is `outputs-mode = \"scratch\"` and names no `outputs-share`: a scratch views the folder of its share",
+                        e.name
+                    ),
+                );
+            }
+            if let Some(from) = &e.outputs_from {
+                let why = match self.stages.iter().find(|s| s.name == *from) {
+                    None => Some("is not a stage of the pack".to_string()),
+                    Some(s) if s.name == e.name => Some("is the stage itself".into()),
+                    // the result of a build only: a chain has no one build to run again
+                    Some(s) if s.outputs_from.is_some() => {
+                        Some("starts from another stage's result itself".into())
+                    }
+                    Some(s) if !s.outputs_pool || !e.outputs_pool => {
+                        Some("and this stage must both keep `outputs-pool`".into())
+                    }
+                    Some(s) if s.toolchain != e.toolchain => Some("has another toolchain".into()),
+                    Some(_) => None,
+                };
+                if let Some(why) = why {
+                    bad(
+                        e.line,
+                        format!(
+                            "`{}` has `outputs-from = \"{from}\"`: `{from}` {why}",
+                            e.name
+                        ),
+                    );
+                }
+            } else if e.may_build {
+                bad(
+                    e.line,
+                    format!("`{}` has `may-build` and no `outputs-from`", e.name),
+                );
+            }
+            for n in &e.after {
+                if !has_stage(n) {
+                    bad(
+                        e.line,
+                        format!(
+                            "`{}` comes `after` `{n}`, which is not a stage of the pack",
+                            e.name
+                        ),
                     );
                 }
             }
@@ -1451,19 +1650,16 @@ impl JobPack {
 
     /// NAME as a key and a job read it: `[defaults]` merged under it (a table merges key by key, the entry wins), its
     /// toolchain and caches inlined as tables under `toolchain` and `caches`; a stage that names a preset has it
-    /// inlined too ([`crate::preset::resolve`]).
+    /// inlined too ([`JobPack::resolved`]).
     pub fn resolve(&self, name: &str) -> villa::Result<Canon> {
-        let entry = self.merged(name)?;
-        match self.stages.iter().find(|s| s.name == name) {
-            Some(stage) if stage.preset.is_some() => {
-                Ok(crate::preset::resolve(self, stage, entry)?.entry)
-            }
-            _ => Ok(entry),
+        if self.stages.iter().any(|s| s.name == name) {
+            return Ok(self.resolved(name)?.entry);
         }
+        self.merged(name)
     }
 
-    /// [`JobPack::resolve`] before the preset.
-    pub(crate) fn merged(&self, name: &str) -> villa::Result<Canon> {
+    /// [`JobPack::resolve`] before the preset: only what the pack itself says.
+    pub fn merged(&self, name: &str) -> villa::Result<Canon> {
         let e = self.entry(name).ok_or_else(|| {
             villa::Error::not_found(format!("the pack has no stage or artifact `{name}`"))
         })?;
@@ -1478,21 +1674,34 @@ impl JobPack {
                 })?;
             set(&mut kv, "toolchain", toolchain_canon(tc));
         }
-        if !e.caches.is_empty() {
-            let mut list = vec![];
-            for c in &e.caches {
-                let def = self.caches.iter().find(|x| &x.name == c).ok_or_else(|| {
-                    villa::Error::invalid(format!("the cache `{c}` is not declared"))
-                })?;
-                list.push(cache_canon(def));
+        // the entry's list, or the one of `[defaults]`
+        let names = crate::preset::words(kv.iter().find(|(k, _)| k == "caches").map(|(_, v)| v));
+        if !names.is_empty() {
+            let of_preset = e.preset.is_some() && self.stages.iter().any(|s| s.name == name);
+            if let Some(c) = names
+                .iter()
+                .find(|c| !of_preset && !self.caches.iter().any(|x| &x.name == *c))
+            {
+                return Err(villa::Error::invalid(format!(
+                    "the cache `{c}` is not declared"
+                )));
             }
+            let list = names.iter().map(|c| self.cache_table(c)).collect();
             set(&mut kv, "caches", Canon::List(list));
         }
         Ok(Canon::Plist(kv))
     }
+
+    /// The cache NAME as the pack declares it; only its name when the pack does not (a stage's preset may declare it).
+    pub(crate) fn cache_table(&self, name: &str) -> Canon {
+        self.caches.iter().find(|c| c.name == name).map_or_else(
+            || Canon::Plist(vec![("name".into(), Canon::Str(name.into()))]),
+            cache_canon,
+        )
+    }
 }
 
-fn set(kv: &mut Vec<(String, Canon)>, key: &str, v: Canon) {
+pub(crate) fn set(kv: &mut Vec<(String, Canon)>, key: &str, v: Canon) {
     match kv.iter_mut().find(|(k, _)| k == key) {
         Some(slot) => slot.1 = v,
         None => kv.push((key.to_string(), v)),
@@ -1646,6 +1855,11 @@ pub fn merge_overlay(repo: JobPack, overlay: JobPack) -> JobPack {
         .cloned()
         .collect();
     out.policy_files.extend(more);
+    out.notes.extend(overlay.notes.iter().cloned());
+    // a refusal goes with the entry or the table that the overlay replaced
+    out.refusals
+        .retain(|r| !r.of.as_ref().is_some_and(|of| overlay.has(of)));
+    out.refusals.extend(overlay.refusals);
     out.replaced = replaced;
     out
 }
@@ -1653,6 +1867,9 @@ pub fn merge_overlay(repo: JobPack, overlay: JobPack) -> JobPack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod rk;
+    mod uk;
 
     const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -1789,7 +2006,6 @@ check = ["unit", "fuzz-smoke"]
             "flaky = \"report\"",
             "recheck = 2",
             "bisect = \"exit\"",
-            "os = \"macos\"",
             "expect = { log-has = \"x\" }",
             "inputs = [\"git+https://example.org/x\"]",
             "run = [\"x\", \"{cell.arch}\"]",
@@ -1814,6 +2030,19 @@ check = ["unit", "fuzz-smoke"]
         // the values that stay allowed
         let ok = hello_c() + "\n[[stage]]\nname = \"calm\"\nflaky = \"hold\"\nrecheck = 0\n";
         assert!(refused(&ok).is_empty());
+    }
+
+    /// [D] pure: a Mac stage runs on the Mac's own tools, so a toolchain image is refused, at the stage's line
+    #[test]
+    fn a_mac_stage_with_a_toolchain_image_is_refused() {
+        let stage = "\n[[stage]]\nname = \"mac\"\nos = \"macos\"\nrun = [\"true\"]\n";
+        assert!(refused(&(hello_c() + stage)).is_empty());
+        let e = refused(&(hello_c() + stage + "toolchain = \"gcc\"\n"));
+        assert!(
+            e.iter()
+                .any(|e| e.msg.contains("a Mac runner runs no container")),
+            "{e:?}"
+        );
     }
 
     /// [D] pure
@@ -2041,6 +2270,34 @@ max-age = { everything = "24h" }
         assert!(refused(&add("run = [\"sh\", \"-c\", \"echo ${HOME} {rows}\"]")).is_empty());
     }
 
+    /// [D] pure: the pack is refused where the runner would refuse the job, by the runner's own rule for what a placeholder
+    /// is: also after a `$`, and also in the command that lists a stage's units. The words say how to write the braces, and
+    /// text that the runner leaves alone passes
+    #[test]
+    fn a_brace_of_another_language_is_refused_with_the_way_to_write_it() {
+        let add = |extra: &str| hello_c() + &format!("\n[[stage]]\nname = \"p\"\n{extra}\n");
+        for extra in [
+            "run = [\"sh\", \"-c\", \"echo ${name}\"]",
+            "run = [\"sh\", \"-c\", \"{ echo {name}; }\"]",
+            "run = [\"true\"]\nenv = { T = \"${name}\" }",
+            "run = [\"true\"]\nsplit = \"units\"\nunits = { command = [\"node\", \"-e\", \"${name}\"], reader = \"lines\" }",
+        ] {
+            let e = refused(&add(extra));
+            assert_eq!(e.len(), 1, "{extra}: {e:?}");
+            assert!(e[0].msg.contains("`{{name}}`"), "{extra}: {e:?}");
+            assert!(e[0].line >= 46, "{extra}: the stage's own line: {e:?}");
+        }
+        let e = refused(&add("run = [\"sh\", \"-c\", \"echo ${out}\"]"));
+        assert!(e.len() == 1 && e[0].msg.contains("{out:NAME}"), "{e:?}");
+        for extra in [
+            "run = [\"sh\", \"-c\", \"echo ${{name}} {{.Dir}} ${NAME} {1,2} { x }\"]",
+            "run = [\"sh\", \"-c\", \"echo {foo_bar}\"]",
+        ] {
+            let e = refused(&add(extra));
+            assert!(e.is_empty(), "{extra}: {e:?}");
+        }
+    }
+
     /// [D] pure: only an artifact build has a build folder and an output: a stage that names `{build}` or `{out}` (in
     /// its `run` or its `env`) is refused at its line, pointing at its preset's outputs; `{out:NAME}` stays allowed, and
     /// the artifact's own `{build}` (hello-c's) passes
@@ -2070,6 +2327,18 @@ max-age = { everything = "24h" }
             refused(&hello_c().replace("parser = \"tap\"", "parser = \"regex:^(?P<name>x)$\""))
                 .is_empty()
         );
+    }
+
+    /// [D] pure: a project's own runner is no built-in parser; its old name is refused with the generic replacement
+    #[test]
+    fn the_removed_project_runner_parser_is_refused_naming_regex() {
+        let e = refused(&hello_c().replace("parser = \"tap\"", "parser = \"domr\""));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].msg.contains("`domr` is gone") && e[0].msg.contains("regex:PATTERN"),
+            "{e:?}"
+        );
+        assert!(!PARSERS.contains(&"domr"));
     }
 
     /// [D] pure (D4): a stage's `progress` names one of the test-output readers; another name is refused by name, at the
@@ -2249,6 +2518,42 @@ max-age = { everything = "24h" }
     }
 
     /// [D] pure: `key-toolchain` is `true` or `false`, and only a fetch artifact has it: a command artifact and a stage
+    /// [D] pure (incremental deps-cargo, B14 design note): `{prev}`, the runner's copy of the newest earlier folder of the
+    /// same fetch, is named only in a fetch artifact's steps; a stage, a command artifact, a fetch's `env` that names it
+    /// is refused at its line
+    #[test]
+    fn prev_is_named_only_in_a_fetchs_steps() {
+        let fetch = |steps: &str, extra: &str| {
+            hello_c()
+                + &format!(
+                    "\n[[artifact]]\nname = \"pull\"\nkind = \"fetch\"\ntoolchain = \"gcc\"\nhosts = [\"crates.io:443\"]\n{extra}\nsteps = [{steps}]\n"
+                )
+        };
+        let ok = refused(&fetch("[\"sh\", \"-c\", \"cp -R {prev}/a {out}/a\"]", ""));
+        assert!(ok.is_empty(), "{ok:?}");
+        for (what, text) in [
+            (
+                "a fetch's env",
+                fetch("[\"get\"]", "env = { P = \"{prev}\" }"),
+            ),
+            (
+                "a stage",
+                hello_c() + "\n[[stage]]\nname = \"p\"\nrun = [\"ls\", \"{prev}\"]\n",
+            ),
+            (
+                "a command artifact",
+                hello_c().replace("kind = \"command\"", "kind = \"command\"\ndir = \"{prev}\""),
+            ),
+        ] {
+            let e = refused(&text);
+            assert!(
+                e.iter()
+                    .any(|e| e.msg.contains("`{prev}`") && e.msg.contains("fetch")),
+                "{what}: {e:?}"
+            );
+        }
+    }
+
     /// refuse it with its line
     #[test]
     fn key_toolchain_is_for_a_fetch_artifact_only() {
@@ -2327,6 +2632,34 @@ max-age = { everything = "24h" }
         }
     }
 
+    /// [D] pure (the nested-containers design, 8): `nested-containers` is for a stage's job, never an artifact's build;
+    /// a stage takes it
+    #[test]
+    fn nested_containers_on_an_artifact_is_refused() {
+        let text = hello_c().replace(
+            "kind = \"command\"",
+            "kind = \"command\"\nfeatures = [\"nested-containers\"]",
+        );
+        let e = refused(&text);
+        let line = text
+            .lines()
+            .position(|l| l.starts_with("features"))
+            .unwrap() as u32
+            + 1;
+        assert!(
+            e.iter().any(|e| e.line == line
+                && e.msg.contains("nested-containers")
+                && e.msg.contains("stage")),
+            "{e:?}"
+        );
+        let stage = hello_c().replace(
+            "[[stage]]\nname",
+            "[[stage]]\nfeatures = [\"nested-containers\"]\nname",
+        );
+        assert!(stage.contains("nested-containers"), "{stage}");
+        assert!(load(&stage, FILE).is_ok(), "{:?}", load(&stage, FILE).err());
+    }
+
     /// [D] pure: only a stage and a fetch artifact may declare `hosts`
     #[test]
     fn hosts_on_a_command_or_image_artifact_is_refused() {
@@ -2341,6 +2674,23 @@ max-age = { everything = "24h" }
                 .any(|e| e.line == line && e.msg.contains("only a stage or a fetch artifact")),
             "{e:?}"
         );
+    }
+
+    /// [D] pure: `git` is for a stage. An artifact's build gets no git dir, so the key is refused there, at its line, and
+    /// never read with no effect
+    #[test]
+    fn git_on_an_artifact_is_refused() {
+        let text = hello_c().replace("kind = \"command\"", "kind = \"command\"\ngit = \"ro\"");
+        let e = refused(&text);
+        let line = text.lines().position(|l| l.starts_with("git")).unwrap() as u32 + 1;
+        assert!(
+            e.iter()
+                .any(|e| e.line == line && e.msg.contains("only a stage may set `git`")),
+            "{e:?}"
+        );
+        let stage = hello_c().replace("[[stage]]\nname", "[[stage]]\ngit = \"ro\"\nname");
+        assert!(stage.contains("git = \"ro\""), "{stage}");
+        assert!(load(&stage, FILE).is_ok(), "{:?}", load(&stage, FILE).err());
     }
 
     /// [D] pure: `pinned = "none"` (or a fetch with no pins that is not `files`) without a `refresh` is a finding
@@ -2540,18 +2890,21 @@ max-age = { everything = "24h" }
             field(env, "CARGO_HOME"),
             Some(&Canon::Str("{art:deps-cargo-resolve}".into()))
         );
-        // both fetches see the manifests and the locks: a change of either is a new artifact
-        for name in ["deps-cargo", "deps-cargo-resolve"] {
-            let pins = &p.entry(name).unwrap().pins;
-            assert!(
-                pins.contains(&"**/Cargo.toml".to_string()),
-                "{name}: {pins:?}"
-            );
-            assert!(
-                pins.contains(&"**/Cargo.lock".to_string()),
-                "{name}: {pins:?}"
-            );
+        // the locked fetch is the list of the lock files, unpacked: only the locks change its crates, so only they are
+        // its key (a manifest edit with the same lock is the same artifact; the manager, 2026-12-21). It needs no config
+        // and no tree. The resolving fetch runs `cargo vendor` over the manifests: they, the config and the target files
+        // are its inputs too.
+        let locked = p.entry("deps-cargo").unwrap();
+        assert_eq!(locked.pins, ["**/Cargo.lock"], "deps-cargo");
+        let raw = |e: &Entry, k: &str| strs_of(field(&e.raw, k));
+        assert_eq!(raw(locked, "config"), Vec::<String>::new(), "deps-cargo");
+        assert_eq!(raw(locked, "tree"), Vec::<String>::new(), "deps-cargo");
+        let res = p.entry("deps-cargo-resolve").unwrap();
+        for want in ["**/Cargo.lock", "**/Cargo.toml"] {
+            assert!(res.pins.contains(&want.to_string()), "{:?}", res.pins);
         }
+        assert!(raw(res, "config").contains(&".cargo/config.toml".to_string()));
+        assert!(raw(res, "tree").contains(&"**/src/lib.rs".to_string()));
     }
 
     fn name_cmd(stage: &str) -> &'static str {

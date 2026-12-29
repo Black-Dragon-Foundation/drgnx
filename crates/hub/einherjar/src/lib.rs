@@ -25,7 +25,6 @@ use dromi::launch;
 use eykt::{clock, disk, stages, stall};
 use fylgja::{config, explain, grants, identity, queue, transcript};
 use las as lock;
-use leidangr::exec;
 use spegill as recording;
 use stjorn::{brief, budget, hook_points, manager, matrix_gate, orch, runner, say, supervisor};
 use stofn::proc;
@@ -57,6 +56,7 @@ pub mod history;
 pub mod host;
 pub mod net;
 pub mod pair;
+pub mod past;
 pub mod port;
 pub mod probe;
 pub mod rewind;
@@ -82,6 +82,7 @@ pub use session::turn_core::HoldSource;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use stjorn::cleared::Out;
 
 /// A step as the hub announces it: a closed row of the `step` table (`agent-step` to the editors too).
 pub type StepEvent = AgentStep;
@@ -92,6 +93,25 @@ struct StepBus(tokio::sync::broadcast::Sender<StepEvent>);
 impl Default for StepBus {
     fn default() -> StepBus {
         StepBus(tokio::sync::broadcast::channel(1024).0)
+    }
+}
+
+/// The count of session clean-ups that run now: each runs in a task of its own, which no caller cuts, and the hub's end
+/// ([`Hub::shutdown`]) waits for all of them.
+struct Cleanups(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Default for Cleanups {
+    fn default() -> Cleanups {
+        Cleanups(Arc::new(tokio::sync::watch::Sender::new(0)))
+    }
+}
+
+/// One clean-up that runs: counted until it drops.
+pub(crate) struct Cleaning(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Drop for Cleaning {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
     }
 }
 
@@ -110,6 +130,8 @@ pub struct Hub {
     /// What the jail of each session that resumes a past session gets of its CLI's file, by sid: written by the
     /// resume (`put_grant`, before the launch; `drop_grant` when it did not start), read by the launch.
     grants: Mutex<HashMap<String, dromi::Grant>>,
+    /// The session clean-ups that run now.
+    cleanups: Cleanups,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -125,6 +147,11 @@ impl Hub {
     /// Session SID's grant is no more (its resume did not start).
     pub fn drop_grant(&self, sid: &str) {
         lock(&self.grants).remove(sid);
+    }
+
+    /// The sessions that hold a past session's grant.
+    pub fn granted(&self) -> Vec<String> {
+        lock(&self.grants).keys().cloned().collect()
     }
 
     /// The grant of session SID, when it resumes a past session.
@@ -151,16 +178,9 @@ impl Hub {
         self.db.get()
     }
 
-    /// S serves its sid from now on, its cell in the table, unless the cell has a newer launch of it (a launch of an
-    /// older epoch that lands late is not the session's).  Whoever waits on the cell looks again.
-    pub fn insert(&self, s: Arc<Session>) {
-        let cell = s.cell().clone();
-        self.insert_cell(cell.clone());
-        cell.install(s);
-    }
-
-    /// CELL is its session's in the table from now on (a new session's, with or without a process).
-    pub fn insert_cell(&self, cell: Arc<session::SessionCell>) {
+    /// CELL is its session's in the table from now on, in place of any other.
+    #[cfg(test)]
+    pub(crate) fn insert_cell(&self, cell: Arc<session::SessionCell>) {
         lock(&self.cells).insert(cell.id.clone(), cell);
     }
 
@@ -230,9 +250,10 @@ impl Hub {
         self.find_process(id).ok()?.take_gateway()
     }
 
-    /// Who the session SID is, for the matrix's columns (none for a session the hub does not hold).
+    /// Who the session SID is, for the matrix's columns, as its row says now (none for a session the hub does not hold).
     pub fn who(&self, sid: &str) -> Option<norn::matrix::Who> {
-        self.find_process(sid).ok().map(|s| s.who())
+        // its cell's view of its row: known while no process serves it too (a restored session that resumes)
+        self.find_cell(sid).ok().and_then(|c| c.who())
     }
 
     /// The worktree session SID works in (none for a session the hub does not hold).
@@ -286,19 +307,14 @@ impl Hub {
 
     /// The user's message to a session.
     pub fn send(&self, id: &str, text: String) -> Result<(), Error> {
-        self.prompt(id, text, Origin::User)
+        self.prompt(id, Out::user(text), Origin::User)
     }
 
     /// TEXT from ORIGIN to session ID, through its cell's one door ([`session::SessionCell::prompt`]): a turn when it
     /// is idle, else queued (or steered, where the profile's mode says); a session with no process is resumed for it.
     /// It never cancels a turn.
-    pub fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error> {
-        let item = queue::Queued {
-            text,
-            origin,
-            steer: false,
-            key: None,
-        };
+    pub fn prompt(&self, id: &str, text: Out, origin: Origin) -> Result<(), Error> {
+        let item = queue::Queued::new(text, origin);
         self.find_cell(id)?.prompt(item, false).map(drop)
     }
 
@@ -317,22 +333,17 @@ impl Hub {
         &self,
         front: &dyn Host,
         id: &str,
-        text: String,
+        out: Out,
         key: String,
-    ) -> Result<(), Error> {
+    ) -> Result<session::Woke, Error> {
         let cell = self.cell(front, id).await?;
         let job = key.strip_prefix("wake:").unwrap_or(&key).to_owned();
-        let item = queue::Queued {
-            text,
-            origin: Origin::Hub,
-            steer: false,
-            key: Some(key),
-        };
+        let item = queue::Queued::new(out, Origin::Hub).keyed(Some(key.clone()));
         let ev = session::life::Event::Wake {
             job: job.clone(),
             item,
         };
-        cell.door(front, ev, Some(&job)).await.map(drop)
+        cell.woken(front, ev, &job, &key).await
     }
 
     /// Pause: cancel the turn once the tool call running now completes, and hold the queue.
@@ -393,7 +404,21 @@ impl Hub {
             .collect()
     }
 
-    /// The hub ends: every session's process group goes, its rows, transcript and queue stay for the next start.
+    /// A clean-up that runs from now until the answer drops.
+    /// How many clean-ups run now: for the rows that look at it.
+    #[cfg(feature = "test-support")]
+    pub fn cleanups_running(&self) -> usize {
+        *self.cleanups.0.borrow()
+    }
+
+    pub(crate) fn cleaning(&self) -> Cleaning {
+        self.cleanups.0.send_modify(|n| *n += 1);
+        Cleaning(self.cleanups.0.clone())
+    }
+
+    /// The hub ends: every session's process group goes, its rows, transcript and queue stay for the next start.  A
+    /// session whose process has already left its cell is not in that list: its clean-up, which ends its network, is
+    /// waited for.
     pub async fn shutdown(&self) {
         let ends: Vec<_> = self
             .processes()
@@ -405,6 +430,8 @@ impl Hub {
         for e in ends {
             annall::done(e.await, "mod");
         }
+        let mut running = self.cleanups.0.subscribe();
+        annall::done(running.wait_for(|n| *n == 0).await.map(drop), "mod");
     }
 
     /// After a restart: the recorded sessions resumed, their queued prompts delivered.

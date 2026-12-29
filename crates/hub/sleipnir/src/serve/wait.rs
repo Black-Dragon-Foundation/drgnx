@@ -1,7 +1,7 @@
 //! How long the serve loop may sleep (runners repair, batch 8): the loop wakes on an event, or at the next deadline that
 //! no event can replace, never on a fixed 100 ms beat.
 
-use super::{LINK_LOST_AFTER, PING_EVERY, READY_EVERY, Serve, TICK, UNITS_WAIT_S};
+use super::{READY_EVERY, Serve, TICK, UNITS_WAIT_S};
 use forseti::attempt::Phase;
 use std::time::Duration;
 
@@ -21,30 +21,6 @@ pub(super) enum NoTrigger {
     Platform,
 }
 
-/// The pressures that offers were refused for, each with its limit: the runner reads `ready` on the beat while any is
-/// still over its limit, and the hub offers a refused job again when its own figure has fallen (a refusal for CPU and one
-/// for IO are two holds, each ended by its own figure: the concurrency audit, C15).
-#[derive(Debug, Default)]
-pub(super) struct PressureHolds(std::collections::BTreeMap<&'static str, f64>);
-
-impl PressureHolds {
-    /// An offer was refused because figure WHAT was over LIMIT.
-    pub(super) fn refused(&mut self, what: &'static str, limit: f64) {
-        self.0.insert(what, limit);
-    }
-
-    /// The machine was read as PSI: each figure that is under its limit now, or that is not given, is let go
-    /// ([`forseti::Psi::holds`]).
-    pub(super) fn read(&mut self, psi: &forseti::Psi) {
-        self.0.retain(|what, limit| psi.holds(what, *limit));
-    }
-
-    /// Whether a figure is still over its limit: `ready` is read on the beat.
-    pub(super) fn any(&self) -> bool {
-        !self.0.is_empty()
-    }
-}
-
 /// How many times an attempt's end may fail before the runner gives it up (`Closed{Swept}`).
 pub(super) const END_TRIES: u32 = 5;
 
@@ -55,6 +31,14 @@ pub(super) fn grace_wait(until: u64, now: u64) -> Duration {
         0 => TICK,
         s => Duration::from_secs(s),
     }
+}
+
+/// How many seconds of the job's time are left at NOW for the build that attempt phase P runs, with the listing of its
+/// programs; none while it runs neither. The run that follows has its own time box (job-exec's).
+pub(super) fn build_left(p: &super::phase::Phase<Box<super::Prepared>>, now: u64) -> Option<u64> {
+    let begun = p.begun()?;
+    let limit = p.prep().meta.spec.timeout_s.max(1);
+    Some((begun + limit).saturating_sub(now))
 }
 
 /// Whether a pump pass looks at a unit: a loop with folder watches asks after a unit when its own `cgroup.events` word
@@ -77,18 +61,33 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if self.ready_due && !self.running("ready") {
             return Duration::ZERO;
         }
+        // an owed look at what ended goes now; one its class refused waits for a call's end (an event)
+        if self.look_due && !self.look_refused {
+            return Duration::ZERO;
+        }
         let now = super::now_s();
         let left = |every: Duration, since: super::Instant| every.saturating_sub(since.elapsed());
         // the deadlines a protocol sets: the link's bounds (the cleanup has no timer: it runs on events)
-        let mut wait = left(LINK_LOST_AFTER, self.last_frame).min(left(PING_EVERY, self.last_ping));
+        let link = self.sizing.link.sane();
+        let mut wait = left(link.lost(), self.last_heard()).min(left(link.ping(), self.last_ping));
         for l in self.live.values() {
             if let Phase::Held { until, .. } = l.meta.record.phase {
                 wait = wait.min(grace_wait(until, now));
             }
         }
-        for (_, since) in self.parked.values() {
+        for since in self.parked.values().filter_map(|p| p.since()) {
             let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
             wait = wait.min(Duration::from_secs(s).max(TICK));
+        }
+        // timer: a deadline that the job sets (its time box, `timeout`): a one-shot, set only while its build runs. The
+        // build's end is an event; its use of the job's time is none
+        for s in self.parked.values().filter_map(|p| build_left(p, now)) {
+            wait = wait.min(Duration::from_secs(s).max(TICK));
+        }
+        // timer: no-event-source: no event says that a disk works again after a file error in the output folders, or that the
+        // system gives a thread again; one one-shot deadline, set only while such an error is open ([`Serve::look_later`])
+        if let Some(d) = self.look_again {
+            wait = wait.min(d.remaining(super::Instant::now()));
         }
         // Each beat below is a DEBT row of `platform_tests/idle.rs` (its owner plan, and a test that it still beats).
         // timer: no-event-yet: a failed end is tried again after `testfeed::EVERY`; no event says that the failure passed
@@ -107,25 +106,35 @@ impl<W: std::io::Write + 'static> Serve<W> {
             wait = wait.min(TICK);
         }
         if let Some(every) = self.disk.next_check
-            && self.room.disk_waiting()
+            && self.disk_waited()
         {
             wait = wait.min(left(every, self.disk.last_pass));
         }
-        // timer: peer-may-vanish: a process outside drgnx's jobs frees memory with no event (a pressure trigger fires when
-        // pressure rises, never when it falls), and only a job refused for room has a reason to look; with none waiting
-        // there is no timer, and the read that finds the room grown ends the wait (proof run ipf8b)
-        if self.room.room_waiting() {
-            wait = wait.min(left(READY_EVERY, self.last_ready));
-        }
-        // timer: no-event-source: a job refused for a pressure over its limit waits for that figure to fall, and no event says
-        // that it fell (a pressure trigger fires when pressure rises, never when it falls); the read that finds it under the
-        // limit ends the wait, with no job running or room waiting (the install proof of 2026-12-16)
-        if self.pressure_over.any() {
-            wait = wait.min(left(READY_EVERY, self.last_ready));
+        // timer: deadlines the design sets: the settle after a start of a job with no history rows ends at a time (5.3.3),
+        // and the controller's bounded re-read (5.3.8), armed once per window only while it is not in `fill` and a job
+        // waits: no kernel event exists for falling pressure (psi.rst: a trigger fires when a stall rises over its
+        // threshold, never when it falls), and memory freed outside drgnx says nothing
+        for at in [
+            self.link.settle_at(),
+            self.link.window_at,
+            self.link.reread_at(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            wait = wait.min(Duration::from_millis(
+                at.saturating_sub(super::control_link::ctl_ms()),
+            ));
         }
         // the measured use of a started attempt: a timer only where no pressure trigger exists
         if !self.started().is_empty() && !self.platform.pressure_trigger() {
             wait = wait.min(left(READY_EVERY, self.last_ready));
+        }
+        // timer: no-event-source: the disk's minutes are read at each whole minute of the clock, only while a job runs. The
+        // kernel's counters (`io.pressure`, `io.stat`) notify nobody, and a pressure trigger fires when a stall rises over
+        // its threshold: no event says that a minute was calm
+        if let Some(left) = self.disk_minute_wait() {
+            wait = wait.min(left);
         }
         // timer: no-event-source: no folder watch could be made (no inotify), so no event says that a log grew or a unit
         // ended; the units and the logs are looked at on the beat (the file-watch owner plan moves this)
@@ -167,7 +176,32 @@ impl<W: std::io::Write + 'static> Serve<W> {
         b: &saman::Blocking,
         wake: impl Fn() -> bool + Send + 'static,
     ) {
-        self.platform.arm_pressure(b, Box::new(wake));
+        // one trigger for each signal of the controller's targets, as early as the smallest hold target; the window is the
+        // probe's (2 s)
+        if let Err(e) = self
+            .platform
+            .arm_pressure(b, &self.control_watches(), Box::new(wake))
+        {
+            annall::eline!("sleipnir serve: no memory-pressure trigger: {e}");
+        }
+    }
+
+    /// Arms the platform's source of presence: each change of the machine's sessions is an [`super::Event::Presence`].
+    pub(super) fn arm_presence(
+        &self,
+        b: &saman::Blocking,
+        wake: impl Fn(jord::sessions::Seen) -> bool + Send + 'static,
+    ) {
+        if let Err(e) = self.platform.arm_presence(b, Box::new(wake)) {
+            annall::eline!("sleipnir serve: no source of presence: {e}");
+        }
+    }
+
+    /// The machine's sessions changed: the mode follows, and a change of it is sent as a `ready` at once.
+    pub(super) fn presence_event(&mut self, seen: &jord::sessions::Seen) {
+        if self.presence.apply(seen) {
+            self.ready_due = true;
+        }
     }
 
     /// The platform's pressure trigger fired: the next tick reads `ready`.

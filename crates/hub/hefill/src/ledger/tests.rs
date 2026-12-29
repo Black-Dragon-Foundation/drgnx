@@ -1,5 +1,7 @@
 //! test-pattern: pure (A). Ledger entries and file text in, the parts of a read out.
 
+const MAIN: crate::handle::Checkout = crate::handle::Checkout::main();
+
 use super::*;
 
 /// A file of N lines, `line 1` to `line N`.
@@ -228,9 +230,9 @@ fn a_range_past_the_end_of_the_file_is_cut_to_it() {
 #[test]
 fn every_unchanged_answer_names_the_fresh_read() {
     let h = Handle::of("a.rs", Some("alpha"), "x\n", 3, 42);
-    let text = unchanged_text(3, 42, 7, &h);
+    let text = unchanged_text(3, 42, 7, &h, Some(&MAIN));
     assert!(text.starts_with("3-42 unchanged since call 7"), "{text}");
-    assert!(text.contains(&h.fmt()), "{text}");
+    assert!(text.contains(&h.text(&MAIN)), "{text}");
     assert!(text.ends_with("read fresh=true for the text"), "{text}");
     assert!(!text.contains('\n'));
 }

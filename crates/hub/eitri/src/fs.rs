@@ -60,6 +60,100 @@ pub async fn write_async(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io:
     on_fs("eitri-write", move |b| write(b, path, bytes)).await
 }
 
+/// A folder made whole beside its place: its files are written with no sync, one sync of the file system puts all of
+/// them on disk, and the folder takes its place in one rename. So a folder that a crash cut short is never at its place.
+/// It writes into its own new folder only, never over a file of a project.
+pub struct Staged {
+    tmp: std::path::PathBuf,
+    dir: std::path::PathBuf,
+    /// What `publish` moved aside from `dir`.
+    old: Option<std::path::PathBuf>,
+}
+
+impl Staged {
+    /// A new, empty folder that is to become DIR; what an earlier process left of one for DIR goes.
+    pub fn start(b: &Blocking, dir: &Path) -> io::Result<Staged> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = absolute(dir)?;
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+        else {
+            return Err(io::Error::other("the folder has no name"));
+        };
+        std::fs::create_dir_all(parent)?;
+        let prefix = format!("{name}.drgnx-new-");
+        let ours = format!("{prefix}{}-", std::process::id());
+        for entry in std::fs::read_dir(parent)? {
+            let left = entry?.file_name();
+            let Some(left) = left.to_str() else { continue };
+            if left.starts_with(&prefix) && !left.starts_with(&ours) {
+                crate::remove_tree(b, parent, Path::new(left))?;
+            }
+        }
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = parent.join(format!("{ours}{n}"));
+        std::fs::create_dir(&tmp)?;
+        Ok(Staged {
+            tmp,
+            dir,
+            old: None,
+        })
+    }
+
+    /// The file at REL holds BYTES; none: there is no file at REL.
+    pub fn put(&self, _b: &Blocking, rel: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
+        use std::path::Component;
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(io::Error::other("a path that leaves the folder"));
+        }
+        let at = self.tmp.join(rel);
+        let Some(bytes) = bytes else {
+            return match std::fs::remove_file(&at) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        };
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&at, bytes)
+    }
+
+    /// Every file that was put is on disk.
+    pub fn sync(&self, _b: &Blocking) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        disk::gate(&self.dir);
+        crate::write::sync_fs(&self.tmp).map_err(io_of)
+    }
+
+    /// The folder at its place. What was there is moved aside, and goes when this value is dropped, so that the call is
+    /// two renames; drop it where a thread may wait for the disk. It syncs nothing: after a crash the folder is whole or
+    /// not there.
+    pub fn publish(&mut self, _b: &Blocking) -> io::Result<()> {
+        let mut aside = self.tmp.clone().into_os_string();
+        aside.push(".old");
+        match std::fs::rename(&self.dir, &aside) {
+            Ok(()) => self.old = Some(aside.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        std::fs::rename(&self.tmp, &self.dir)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // after `publish` nothing is at `tmp`
+        for gone in [Some(&self.tmp), self.old.as_ref()].into_iter().flatten() {
+            if let (Some(parent), Some(name)) = (gone.parent(), gone.file_name())
+                && let Err(e) = crate::tree::remove_tree(parent, Path::new(name))
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!("a folder that is not used stays: {e}");
+            }
+        }
+    }
+}
+
 /// [`write`] for a file others must not read: the new file has exactly MODE (less the umask).
 pub fn write_mode(
     _b: &Blocking,
@@ -159,6 +253,28 @@ pub fn rename(_b: &Blocking, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io
         crate::write::rename_socket(&from, &to)
     } else {
         crate::write::rename_file(&from, &to)
+    };
+    done.map_err(io_of)
+}
+
+/// [`rename`] with no directory sync (a socket is synced still): for a caller that makes its many renames durable with
+/// one [`crate::sync_fs`] after them.
+pub fn rename_unsynced(
+    _b: &Blocking,
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(to.as_ref());
+    use std::os::unix::fs::FileTypeExt;
+    let (from, to) = (absolute(from.as_ref())?, absolute(to.as_ref())?);
+    let kind = std::fs::symlink_metadata(&from)?.file_type();
+    let done = if kind.is_dir() {
+        crate::write::rename_dir_unsynced(&from, &to)
+    } else if kind.is_socket() {
+        crate::write::rename_socket(&from, &to)
+    } else {
+        crate::write::rename_file_unsynced(&from, &to)
     };
     done.map_err(io_of)
 }
@@ -354,6 +470,7 @@ pub async fn remove_dir_async(path: impl AsRef<Path>) -> io::Result<()> {
 /// The folder at PATH and all it holds removed (`std`'s own walk; [`crate::remove_tree`] is the one that follows no link
 /// on the way down).
 pub fn remove_dir_all(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<()> {
+    saman::plane::check("eitri::fs::remove_dir_all");
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     std::fs::remove_dir_all(path)
@@ -414,6 +531,14 @@ pub async fn present_async(path: impl AsRef<Path>) -> bool {
     exists_async(path).await.unwrap_or(false)
 }
 
+/// Whether this process may write the file at PATH, a link followed: the system's word, which knows the owner, the groups
+/// and a disk that is mounted read only.
+pub fn may_write(_b: &Blocking, path: impl AsRef<Path>) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    rustix::fs::access(path.as_ref(), rustix::fs::Access::WRITE_OK).is_ok()
+}
+
 /// Whether PATH is a folder, a link followed (`Path::is_dir`'s answer).
 pub fn is_dir(b: &Blocking, path: impl AsRef<Path>) -> bool {
     metadata(b, path).is_ok_and(|m| m.is_dir())
@@ -450,13 +575,33 @@ pub async fn is_symlink_async(path: impl AsRef<Path>) -> bool {
 pub fn read_dir(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<Entries> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
-    Ok(std::fs::read_dir(path)?.collect::<Vec<_>>().into_iter())
+    let all = std::fs::read_dir(path)?.collect::<Vec<_>>();
+    // one unit of the control plane's work meter per entry (prevention D, the scale check)
+    saman::plane::spend(all.len() as u64);
+    Ok(all.into_iter())
 }
 
 /// [`read_dir`] for an async caller.
 pub async fn read_dir_async(path: impl AsRef<Path>) -> io::Result<Entries> {
     let path = path.as_ref().to_path_buf();
     on_fs("eitri-read-dir", move |b| read_dir(b, path)).await
+}
+
+/// The link FROM moved to TO as a link, with no directory sync (the caller commits both parents): its text must still
+/// be TARGET (else `Escapes`), and TO must be free (never replaced). The one rename of a link; every other rename refuses
+/// one ([`crate::write::place_link_unsynced`]).
+pub fn place_link_unsynced(
+    _b: &Blocking,
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+    target: impl AsRef<Path>,
+) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(to.as_ref());
+    use std::os::unix::ffi::OsStrExt;
+    let (from, to) = (absolute(from.as_ref())?, absolute(to.as_ref())?);
+    crate::write::place_link_unsynced(&from, &to, target.as_ref().as_os_str().as_bytes())
+        .map_err(io_of)
 }
 
 /// Where the link at PATH points.
@@ -579,10 +724,12 @@ pub async fn open_async(path: impl AsRef<Path>) -> io::Result<std::fs::File> {
 pub mod disk {
     use std::hash::{Hash, Hasher};
     use std::path::Path;
-    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
     /// The held path's hash (never 0), or 0 when none is held.
     static HELD: AtomicU64 = AtomicU64::new(0);
+    /// How many more calls on the held path go on before one is held ([`slow_after`]).
+    static PASS: AtomicU32 = AtomicU32::new(0);
     /// 0: held, nobody waiting; 1: a call is waiting; 2: released.
     static STATE: AtomicU8 = AtomicU8::new(0);
     /// The hash of the thread that waits on the held path (0: none yet).
@@ -605,15 +752,27 @@ pub mod disk {
 
     /// Hold PATH: calls on it wait until [`Slow::release`].
     pub fn slow(path: &Path) -> Slow {
+        slow_after(path, 0)
+    }
+
+    /// Hold PATH from its call number CALLS + 1 on: the first CALLS calls on it go on (a test holds the `remove_file`
+    /// that comes after a `metadata`).
+    pub fn slow_after(path: &Path, calls: u32) -> Slow {
         STATE.store(0, Ordering::SeqCst);
         WAITER.store(0, Ordering::SeqCst);
+        PASS.store(calls, Ordering::SeqCst);
         HELD.store(key(path), Ordering::SeqCst);
         Slow(())
     }
 
-    pub(super) fn gate(path: &Path) {
+    pub(crate) fn gate(path: &Path) {
         let held = HELD.load(Ordering::SeqCst);
-        if held != 0 && held == key(path) {
+        if held != 0
+            && held == key(path)
+            && PASS
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_err()
+        {
             WAITER.store(thread_key(std::thread::current().id()), Ordering::SeqCst);
             STATE.fetch_max(1, Ordering::SeqCst);
             while STATE.load(Ordering::SeqCst) != 2 {

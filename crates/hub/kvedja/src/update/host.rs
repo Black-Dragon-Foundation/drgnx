@@ -5,21 +5,30 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use runstav::methods::hub::HubStatus;
+use runstav::methods::hub::{HubStatus, StoreOutcome};
 use runstav::paths::{self, Env};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use straumr::Cursor;
 
-use super::plan::{Applied, StorePlan};
+use super::busy::NotIdle;
+use super::plan::{Act, Applied, StorePlan};
 use super::swap::Layout;
 use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
-use crate::client::Client;
+use crate::client::{Client, Process, Wait, moves_services};
+use crate::lock::HoldError;
+use runstav::stores::Kind;
 
 /// How long one quick call to the hub may take.
 const CALL: Duration = Duration::from_secs(10);
 /// How long `ensure` may take for the new hub.
 const START: Duration = Duration::from_secs(60);
+/// A start of the new hub that took this long says what it waited for.
+const SLOW_START: Duration = Duration::from_secs(5);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
+/// How long one `agents setup --check` may take: it reads a few files of the user's.
+const KIT_CHECK: Duration = Duration::from_secs(60);
 
 /// How long the build of a commit may take on the runners (a cold build of the hub and both bundles): the check waits on
 /// the hub's events, so this only bounds a check that never ends.
@@ -35,14 +44,40 @@ pub struct RealHost<'a> {
     held: std::sync::Mutex<Option<crate::lock::Lock>>,
 }
 
-impl RealHost<'_> {
+/// What an `ensure` SAID on stderr, apart: its lines on what it waited for, and the rest.
+fn waits_of(said: &str) -> (Vec<&str>, String) {
+    let (waits, rest): (Vec<&str>, Vec<&str>) = said
+        .lines()
+        .partition(|l| l.starts_with(crate::supervise::WAITED));
+    (waits, rest.join("\n").trim().to_owned())
+}
+
+impl<'a> RealHost<'a> {
+    /// The host of ENV's hub, that holds no lock yet.
+    pub fn new(env: &'a Env, json: bool) -> RealHost<'a> {
+        RealHost {
+            env,
+            json,
+            held: Default::default(),
+        }
+    }
+
+    /// Whether the hub's lock stands free (no hub process holds it).
+    fn lock_free(&self, b: &saman::Blocking) -> bool {
+        let lock = paths::lock_path(&paths::socket_path(b, self.env));
+        matches!(
+            crate::lock::holder(b, &lock),
+            Ok(crate::lock::Holder::Nobody)
+        )
+    }
+
     /// The binary that asks the hub things: the install's stable path when it is there, else this one.
     fn me(&self, b: &saman::Blocking, layout: Option<&Layout>) -> PathBuf {
         layout
-            .map(Layout::stable)
+            .map(|l| l.stable_of(b))
             .filter(|p| eitri::fs::present(b, p))
             .or_else(|| std::env::current_exe().ok())
-            .unwrap_or_else(|| PathBuf::from("ratatoskr"))
+            .unwrap_or_else(|| PathBuf::from(super::swap::PROGRAM))
     }
 
     fn output(
@@ -171,6 +206,12 @@ impl Host for RealHost<'_> {
         self.ask_green(b, &top.to_string_lossy())
     }
 
+    fn pack_errors(&self, b: &saman::Blocking, commit: &str) -> villa::Result<Vec<String>> {
+        let cwd = std::env::current_dir()
+            .map_err(|e| villa::Error::io(format!("the folder the update runs in: {e}")))?;
+        pack_errors_in(b, &cwd, commit)
+    }
+
     /// The build of COMMIT: the runners' `install-bundle` stage, run as the `jobs check` the user would type in the worktree
     /// that holds exactly COMMIT (the same one `green` asks about). The check waits on the hub's events and writes the
     /// stage's output folder into the product's own state folder; `stage` then checks every file against its manifest.
@@ -235,11 +276,22 @@ impl Host for RealHost<'_> {
         b: &saman::Blocking,
         bin: &Path,
         accept_loss: bool,
+        copies: Option<&[(Kind, u32)]>,
     ) -> villa::Result<Vec<Applied>> {
         let lock_fd = LOCK_FD.to_string();
+        let list = copies.map(|copies| {
+            copies
+                .iter()
+                .map(|(kind, number)| format!("{}={number}", kind.name()))
+                .collect::<Vec<_>>()
+                .join(",")
+        });
         let mut args = vec!["store", "apply", "--json", "--held-lock-fd", &lock_fd];
         if accept_loss {
             args.push("--accept-loss");
+        }
+        if let Some(list) = &list {
+            args.extend(["--copies", list]);
         }
         // the child gets the update's lock as it is, and takes none: no hub can start between the backup and the swap
         let held = {
@@ -271,10 +323,12 @@ impl Host for RealHost<'_> {
         serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("store apply: {e}")))
     }
 
-    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()> {
-        let path = paths::lock_path(&paths::socket_path(b, self.env));
-        let lock = crate::lock::acquire(b, &path, &crate::lock::System)
-            .map_err(|e| villa::Error::invalid(format!("the hub's lock cannot be taken: {e:?}")))?;
+    fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError> {
+        // the one that holds it takes it again: a roll back after the links failed
+        if saman::lock(&self.held).is_some() {
+            return Ok(());
+        }
+        let lock = crate::lock::hold(b, self.env)?;
         *saman::lock(&self.held) = Some(lock);
         Ok(())
     }
@@ -283,48 +337,22 @@ impl Host for RealHost<'_> {
         hub_from(self.status(b).ok(), self.lock_free(b))
     }
 
-    /// The wait is on the hub's events: this connection hears the hub's events (`subscribe`: sessions) and the job store's
-    /// commits (`bus/subscribe`), and reads `status.busy` once at the start and once after each event. No hub, or a hub
-    /// whose `status` is not read, has nothing known to be busy.
+    /// The wait is on the hub's events: this connection hears the hub's events (`subscribe`: sessions), the job store's
+    /// commits and the moves of the hub's services (`bus/subscribe`), and reads `status.busy` once at the start and once
+    /// after each event.
     fn wait_idle(
         &self,
         b: &saman::Blocking,
         wait: Duration,
-        told: &mut dyn FnMut(&[String]),
-    ) -> Result<(), Vec<String>> {
-        let Ok(client) = Client::user(b, self.env, Duration::from_secs(2)) else {
-            return Ok(());
-        };
+        told: &mut dyn FnMut(&NotIdle),
+    ) -> Result<(), NotIdle> {
         let mut wire = BusyWire {
-            client,
+            host: self,
+            b,
+            client: None,
             heard: false,
         };
-        // the connection hears the hub's events only once it asked for them; a hub that has no change bus (an older one)
-        // still tells its sessions' events
-        annall::done(
-            wire.ask("subscribe", json!({})).map(drop),
-            "wait for idle: subscribe",
-        );
-        annall::done(
-            wire.ask(
-                "bus/subscribe",
-                json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
-            )
-            .map(drop),
-            "wait for idle: bus/subscribe",
-        );
-        match super::busy::until_idle(&mut wire, wait, &mut eykt::clock::real_now, told) {
-            Ok(done) => done,
-            Err(_) => Ok(()),
-        }
-    }
-
-    fn lock_free(&self, b: &saman::Blocking) -> bool {
-        let lock = paths::lock_path(&paths::socket_path(b, self.env));
-        matches!(
-            crate::lock::holder(b, &lock, &crate::lock::System),
-            Ok(crate::lock::Holder::Nobody)
-        )
+        super::busy::until_idle(&mut wire, wait, &mut eykt::clock::real_now, told)
     }
 
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()> {
@@ -334,13 +362,20 @@ impl Host for RealHost<'_> {
         }
     }
 
-    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
-        // the files are final: the lock goes, so the hub that starts can take it
+    fn start(
+        &self,
+        b: &saman::Blocking,
+        program: &Path,
+        leases: Vec<urdr::Lease>,
+    ) -> villa::Result<()> {
+        // the files are final: the leases and the lock go, so the hub that starts can take them
+        drop(leases);
         saman::lock(&self.held).take();
         // the update holds its lock through this `ensure`: it says whose it is, so that it does not wait for itself, while
         // every other `ensure` waits for the update to end (`supervise::wait_update`)
-        let bin = self.me(b, Some(layout));
-        let out = stofn::proc::Command::new(&bin)
+        let bin = program;
+        let begun = eykt::clock::real_now();
+        let out = stofn::proc::Command::new(bin)
             .args(["ensure", "--timeout", &START.as_secs().to_string()])
             .env(
                 crate::supervise::UPDATE_PID_VAR,
@@ -349,13 +384,18 @@ impl Host for RealHost<'_> {
             .deadline(START + Duration::from_secs(10))
             .output(b)
             .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
-        if out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let (waits, rest) = waits_of(&said);
+        let ok = out.status.success();
+        if !ok || begun.elapsed() >= SLOW_START {
+            for line in waits {
+                self.say(line);
+            }
+        }
+        if ok {
             Ok(())
         } else {
-            Err(villa::Error::invalid(format!(
-                "ensure: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
+            Err(villa::Error::invalid(format!("ensure: {rest}")))
         }
     }
 
@@ -367,26 +407,15 @@ impl Host for RealHost<'_> {
     ) -> villa::Result<Checked> {
         let st = self.status_of_new_hub(b)?;
         let commit = st.runtime.map(|r| r.commit).unwrap_or_default();
-        let mut surprises = Vec::new();
-        for s in st.store.map(|s| s.stores).unwrap_or_default() {
-            let planned = plan
-                .rows
-                .iter()
-                .any(|r| (r.file == s.file || s.file.ends_with(&r.file)) && !r.act.warns());
-            match s.outcome.as_str() {
-                "refused" => surprises.push(format!("{} refused", s.file)),
-                "rebuilt" if !planned => surprises.push(format!("{} rebuilt", s.file)),
-                _ => {}
-            }
-        }
+        let stores = st.store.map(|s| s.stores).unwrap_or_default();
         Ok(Checked {
             commit,
             build_id: None,
-            surprises,
+            surprises: surprises(plan, &stores),
         })
     }
 
-    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>> {
         super::editor::check(b, layout)
     }
 
@@ -429,6 +458,78 @@ impl Host for RealHost<'_> {
         }
     }
 
+    fn canary_verdict(
+        &self,
+        b: &saman::Blocking,
+        _layout: &Layout,
+        name: &str,
+    ) -> villa::Result<()> {
+        // the connection hears the hub's events once it asked for them; the row is read after that, so that a check
+        // that ended before is seen in the row and one that ends later is the event (no gap between the two)
+        let mut client = Client::user(b, self.env, CALL)?;
+        client.call("subscribe", json!({}), CALL)?;
+        let mut wait = Wait::Until(eykt::clock::real_now() + CALL);
+        let process = client.follow_process("runners/list", &[], &mut wait)?;
+        let list = client.call("runners/list", json!({}), CALL)?;
+        let row = list
+            .get("runners")
+            .and_then(Value::as_array)
+            .and_then(|rs| {
+                rs.iter()
+                    .find(|r| r.get("name").and_then(Value::as_str) == Some(name))
+            });
+        let Some(row) = row else {
+            return Err(villa::Error::not_found(format!("no runner {name}")));
+        };
+        let state = row.get("state").cloned().unwrap_or(Value::Null);
+        let kind = state
+            .as_str()
+            .or_else(|| state.get("kind").and_then(Value::as_str))
+            .unwrap_or("");
+        if kind == "ready" {
+            return Ok(());
+        }
+        ended_check(&mut client, name, process, kind, CHECK)
+    }
+
+    fn kit_drift(
+        &self,
+        b: &saman::Blocking,
+        layout: &Layout,
+    ) -> villa::Result<Vec<super::kits::KitDrift>> {
+        use crate::agents_kit::setup::{Scope, kinds_set_up};
+        let Some(home) = self.env.home().filter(|h| h.starts_with('/')) else {
+            return Ok(vec![]);
+        };
+        // the kits whose user files hold drgnx's server: one that the user took out is not asked about
+        let kinds = kinds_set_up(b, Path::new(home), &Scope::User, &layout.stable_of(b))?;
+        // the new version's own setup answers: its texts and entries are the ones to compare with
+        let bin = self.me(b, Some(layout));
+        let mut out = vec![];
+        for kind in kinds {
+            let answer = self.output(
+                b,
+                &bin,
+                &[
+                    "agents",
+                    "setup",
+                    "--kind",
+                    kind.name(),
+                    "--user",
+                    "--check",
+                ],
+                KIT_CHECK,
+            )?;
+            out.extend(super::kits::drift_of(
+                kind.name(),
+                answer.status.code(),
+                &String::from_utf8_lossy(&answer.stdout),
+                &String::from_utf8_lossy(&answer.stderr),
+            )?);
+        }
+        Ok(out)
+    }
+
     fn terminal(&self) -> bool {
         !self.json && std::io::IsTerminal::is_terminal(&std::io::stdin())
     }
@@ -466,37 +567,91 @@ impl Host for RealHost<'_> {
 }
 
 /// The hub's connection for the wait for idle ([`Host::wait_idle`]).
-struct BusyWire {
-    client: Client,
+struct BusyWire<'a> {
+    host: &'a RealHost<'a>,
+    b: &'a saman::Blocking,
+    /// None: not made yet, or the hub could not be read by the last one.
+    client: Option<Client>,
     /// An event came while a call waited for its answer: the next wait for a change returns at once, so that no event
     /// that raced with the `status` read is lost.
     heard: bool,
 }
 
-impl BusyWire {
-    /// METHOD with PARAMS; the events that come before the answer are noted.
-    fn ask(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+impl BusyWire<'_> {
+    fn connect(&self) -> villa::Result<Client> {
+        let mut client = Client::user(self.b, self.host.env, Duration::from_secs(2))?;
+        // the connection hears the hub's events only once it asked for them; a hub that has no change bus (an older one)
+        // still tells its sessions' events
+        annall::done(
+            client.call("subscribe", json!({}), CALL).map(drop),
+            "wait for idle: subscribe",
+        );
+        // the end and the return of the jobs service change what it can say of its jobs
+        let from = [
+            Cursor::start("jobs".into()),
+            Cursor::start("services".into()),
+        ];
+        annall::done(
+            client
+                .call("bus/subscribe", json!({"cursors": from}), CALL)
+                .map(drop),
+            "wait for idle: bus/subscribe",
+        );
+        Ok(client)
+    }
+
+    /// What the hub's `status` names as busy.
+    fn read(&mut self, client: &mut Client) -> villa::Result<Vec<String>> {
+        // what comes while the read is under way is read again: the next `changed` says so
+        self.heard = false;
         let heard = &mut self.heard;
-        self.client
-            .call_keeping(method, params, CALL, &mut |_, _| *heard = true)
+        busy_of(&client.call_keeping("status", json!({}), CALL, &mut |_, _| *heard = true)?)
     }
 }
 
-impl super::busy::BusyHub for BusyWire {
+/// What the `status` ANSWER of a hub names as busy. Only the part that every version writes in the same way is read, so a
+/// hub of another version, whose `status` has other fields, still says it.
+fn busy_of(answer: &Value) -> villa::Result<Vec<String>> {
+    let unread =
+        |why: String| villa::Error::invalid(format!("the hub's status is not read: {why}"));
+    if !answer.get("pid").is_some_and(Value::is_u64) {
+        return Err(unread("it names no pid".into()));
+    }
+    match answer.get("busy") {
+        // nothing busy is written as no field
+        None => Ok(vec![]),
+        Some(busy) => Vec::deserialize(busy).map_err(|e| unread(format!("`busy`: {e}"))),
+    }
+}
+
+impl super::busy::BusyHub for BusyWire<'_> {
     fn busy(&mut self) -> villa::Result<Vec<String>> {
-        // what comes while the read is under way is read again: the next `changed` says so
-        self.heard = false;
-        let v = self.ask("status", json!({}))?;
-        let st: HubStatus = serde_json::from_value(v)
-            .map_err(|e| villa::Error::invalid(format!("the hub's status is not read: {e}")))?;
-        Ok(st.busy)
+        let mut client = match self.client.take() {
+            Some(client) => client,
+            None if self.host.lock_free(self.b) => return Ok(vec![]),
+            None => self.connect()?,
+        };
+        let busy = self.read(&mut client)?;
+        self.client = Some(client);
+        Ok(busy)
     }
 
-    fn changed(&mut self, within: Duration) -> villa::Result<bool> {
+    fn changed(&mut self, within: Duration) -> bool {
         if std::mem::take(&mut self.heard) {
-            return Ok(true);
+            return true;
         }
-        Ok(self.client.event(within)?.is_some())
+        let Some(client) = &mut self.client else {
+            stund::real::sleep_blocking(within);
+            return false;
+        };
+        match client.event(within) {
+            Ok(event) => event.is_some(),
+            // the hub closed the connection: it is looked for again
+            Err(_) => {
+                self.client = None;
+                true
+            }
+        }
     }
 }
 
@@ -516,6 +671,69 @@ fn answered_within<T>(
     }
 }
 
+/// How long a runner's health check may take, for the update that waits for its verdict: the check's own limit, and a
+/// little. (The runner may also wait for a canary that it refused for its battery: that wait has no limit of its own, and
+/// the update reports it as a missing verdict.)
+const CHECK: Duration = Duration::from_secs(leidangr::runners::health::CHECK_WAIT_S + 30);
+
+/// The end of runner NAME's health check, as CLIENT hears it in WITHIN. PROCESS made the check: when that process of the jobs
+/// service ends, the verdict comes no more. KIND is the runner's state now.
+fn ended_check(
+    client: &mut Client,
+    name: &str,
+    process: Option<Process>,
+    kind: &str,
+    within: Duration,
+) -> villa::Result<()> {
+    let end = eykt::clock::real_now() + within;
+    loop {
+        let left = end.saturating_duration_since(eykt::clock::real_now());
+        let Some((event, data)) = client.event(left)? else {
+            return Err(villa::Error::timeout(format!(
+                "no canary verdict in {} s (its state is {kind})",
+                within.as_secs()
+            )));
+        };
+        if let Some(answer) = health_end(name, &event, &data) {
+            return answer;
+        }
+        if moves_services(&event, &data)
+            && let Some(process) = process
+        {
+            let mut ended = None;
+            let mut wait = Wait::Until(eykt::clock::real_now() + CALL);
+            client.still(process, &mut wait, &mut |event, data| {
+                ended = ended.take().or_else(|| health_end(name, &event, &data));
+            })?;
+            if let Some(answer) = ended {
+                return answer;
+            }
+        }
+    }
+}
+
+/// What the event EVENT with DATA says of runner NAME's health check: none when it is another event or another runner's;
+/// Ok on a pass; an error with the reason on a failure or an unknown.
+fn health_end(name: &str, event: &str, data: &Value) -> Option<villa::Result<()>> {
+    if event != "runners/health-ended" {
+        return None;
+    }
+    let ended: runstav::methods::runners::HealthEnded =
+        serde_json::from_value(data.clone()).ok()?;
+    if ended.name != name {
+        return None;
+    }
+    use runstav::methods::runners::HealthVerdict;
+    Some(match ended.verdict {
+        HealthVerdict::Pass => Ok(()),
+        HealthVerdict::Fail => Err(villa::Error::invalid(ended.reason)),
+        HealthVerdict::Unknown => Err(villa::Error::invalid(format!(
+            "the check could not tell: {}",
+            ended.reason
+        ))),
+    })
+}
+
 /// The running hub, from what its `status` said and whether its lock stands free. The lock is the truth about a running
 /// hub: an older hub answers a `status` this build cannot read (another shape, no `runtime`), and that is still a hub
 /// that has to be stopped. Its commit is then unknown (empty) and no session is known to be busy.
@@ -532,6 +750,45 @@ pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
         build_id: None,
         busy,
     })
+}
+
+/// What the new hub's opens of STORES did that PLAN did not say. A store that the plan showed as refused is none: the user
+/// said yes to it (`streams.db` of a newer version, after a roll back).
+fn surprises(plan: &StorePlan, stores: &[StoreOutcome]) -> Vec<String> {
+    let planned = |s: &StoreOutcome, as_said: &dyn Fn(Act) -> bool| {
+        plan.rows
+            .iter()
+            .any(|r| (r.file == s.file || s.file.ends_with(&r.file)) && as_said(r.act))
+    };
+    let refused = |a: Act| matches!(a, Act::RefusedNewer | Act::RefusedForeign);
+    stores
+        .iter()
+        .filter(|s| match s.outcome.as_str() {
+            "refused" => !planned(s, &refused),
+            "rebuilt" => !planned(s, &|a| !a.warns()),
+            _ => false,
+        })
+        .map(|s| format!("{} {}", s.file, s.outcome))
+        .collect()
+}
+
+/// Why this binary cannot read the project file that the clean worktree CWD holds at COMMIT (`.drgnx/jobs.toml`): it is the
+/// installed hub's, so it reads the file as the hub would. A stage that no job can run stops no install; the check of that
+/// stage is refused, and `jobs pack lint` names it. Empty: the pack is read, or there is no clean worktree at COMMIT here or
+/// no project file in it (the build step then says what is missing).
+pub fn pack_errors_in(b: &saman::Blocking, cwd: &Path, commit: &str) -> villa::Result<Vec<String>> {
+    let Some(top) = clean_worktree_at(b, cwd, commit) else {
+        return Ok(vec![]);
+    };
+    let file = ".drgnx/jobs.toml";
+    let path = top.join(file);
+    if !eitri::fs::present(b, &path) {
+        return Ok(vec![]);
+    }
+    let text = eitri::fs::read_to_string(b, &path)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+    let errs = vordr::jobs::load(&text, file).err().unwrap_or_default();
+    Ok(errs.iter().map(ToString::to_string).collect())
 }
 
 /// The worktree that holds exactly COMMIT, found from CWD: CWD's repository top, when its HEAD is COMMIT and no file
@@ -620,28 +877,28 @@ pub fn build_check(top: &Path, commit: &str, state: &Path, arches: &[String]) ->
 /// `update`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, args: &Args) -> i32 {
     let layout = Layout::new(&paths::data_dir(env));
-    let host = RealHost {
-        env,
-        json: args.json,
-        held: Default::default(),
-    };
-    let end = super::run(b, &host, env, &layout, args);
+    let host = RealHost::new(env, args.json);
+    let (end, phases) = super::run_timed(b, &host, env, &layout, args);
     if args.json {
-        let doc = match &end {
+        let mut doc = match &end {
             UpdateEnd::Done { warnings } => json!({"ok": true, "warnings": warnings}),
             UpdateEnd::Refused { at, code, why } => {
                 json!({"ok": false, "code": code, "at": format!("{at:?}"), "why": why})
             }
             UpdateEnd::RolledBack { why } => json!({"ok": false, "code": 6, "rolled_back": why}),
         };
+        doc["phases"] = json!(phases);
         annall::out_line(&doc.to_string());
     } else {
+        for r in &phases {
+            annall::out_line(&format!("  phase {}", r.line()));
+        }
         match &end {
             UpdateEnd::Refused { at, why, .. } => {
-                annall::err_line(&format!("ratatoskr update: stopped at {at:?}: {why}"));
+                annall::err_line(&format!("drgnx update: stopped at {at:?}: {why}"));
             }
             UpdateEnd::RolledBack { why } => {
-                annall::err_line(&format!("ratatoskr update: rolled back: {why}"));
+                annall::err_line(&format!("drgnx update: rolled back: {why}"));
             }
             UpdateEnd::Done { .. } => {}
         }

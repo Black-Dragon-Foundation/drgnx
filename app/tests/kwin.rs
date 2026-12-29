@@ -3,7 +3,7 @@
 //!
 //! `#[ignore]`: it needs `kwin_wayland`, `dbus-run-session` and `kscreen-doctor` (the GUI image
 //! `localhost/drgnx-gui`) and `/dev/udmabuf` for KWin's software device (`kb/memory/kwin-needs-render-node.md`). Run it
-//! there with `cargo nextest run -p drgnx --test kwin --run-ignored only`.
+//! there with `cargo nextest run -p drgnx --test it -E 'test(/^kwin::/)' --run-ignored only`.
 
 use raun::proc::TestChild;
 use std::ffi::OsStr;
@@ -70,7 +70,7 @@ fn the_real_window_opens_on_kwin_and_idles() {
             eitri::fs::present(b, run.path().join(socket))
         });
 
-        let editor = TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &[], &env)
+        let editor = TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx-editor")), &[], &env)
             .expect("spawn drgnx");
         wait_for("the first frame to be presented", || {
             count(b, home.path(), "first-presented") == 1

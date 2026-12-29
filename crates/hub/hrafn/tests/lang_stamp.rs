@@ -17,8 +17,8 @@ const PY: &str = "def make_widget(n):\n    \"\"\"Makes one.\"\"\"\n    return n\
 
 /// A new set of the test run's pack grammars (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`).
 fn built(b: &saman::Blocking) -> ParserSet {
-    let lock = std::env::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
-    let grammars = std::env::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
+    let lock = stig::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
+    let grammars = stig::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
     ParserSet::of_grammars(
         skald::registry::Grammars::load_lock(b, Path::new(&lock), Path::new(&grammars)).unwrap(),
     )

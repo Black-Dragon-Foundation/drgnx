@@ -2,15 +2,30 @@
 //! ports for what stays above it ([`Mcp`], the sessions' MCP sockets; the edit history, [`crate::history`]).
 //! `ratatoskr::Front` implements them.  Each port method returns owned values or `Arc`s, never a guard.
 
+use hattr::host::Boxed;
 use runstav::methods::mcp::{SessionAnswer, SessionParams};
 use runstav::wire::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, Weak};
-use stjorn::host::Boxed;
 
-/// The servers a session's MCP socket serves (name, tools) and those it should serve and does not (name, why).
-pub type Served = (Vec<(String, Option<usize>)>, Vec<(String, String)>);
+/// The MCP servers of a session: those it has, and those it should have and has not.
+pub struct Served {
+    pub up: Vec<ServerUp>,
+    pub failed: Vec<ServerDown>,
+}
+
+/// A server, with its tool count where it is fixed.
+pub struct ServerUp {
+    pub name: String,
+    pub tools: Option<usize>,
+}
+
+/// A server that is missing, and why.
+pub struct ServerDown {
+    pub name: String,
+    pub why: String,
+}
 
 /// The hub as the sessions see it.
 pub trait Host: starf::host::Host {
@@ -27,8 +42,10 @@ pub trait Host: starf::host::Host {
     fn hub_cell(&self) -> &Arc<HubCell>;
     /// The projects' edit histories (none: the hub has no state folder).
     fn edit_history(&self) -> Option<Arc<dyn crate::history::EditHistory>>;
-    /// The watcher's events for the git worktree ROOT a session works in reach its project's history.
-    fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()>;
+    /// Whether the overlay of the session KEY holds the file at the absolute PATH.
+    fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool>;
+    /// The session SID works in the git worktree ROOT: the hub follows that checkout until the session ends.
+    fn watch_folder<'a>(&'a self, root: &'a Path, sid: &'a str) -> Boxed<'a, ()>;
     /// A revert a crash cut short is finished.
     fn finish_pending_reverts(&self) -> Boxed<'_, ()>;
     /// A gateway registration for a session's profile: CHAIN, booked under JOB, as AGENT in SCOPE, with the
@@ -43,6 +60,24 @@ pub trait Host: starf::host::Host {
     ) -> Boxed<'a, Result<runstav::methods::gateway::Registration, Error>>;
     /// The gateway registration TOKEN ends.
     fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>>;
+    /// How a session's sandbox runs in a systemd scope of its own (the job runner's unit helpers).
+    fn session_units(&self) -> SessionUnits;
+    /// The other CLIs' past sessions: the one writer of their index.
+    fn past(&self) -> &Arc<fylgja::past::History>;
+    /// The hub's disks, so that the index's scan waits while one is saturated.
+    fn past_disks(&self) -> urdr::disk::Disks;
+}
+
+/// The job runner's unit helpers a session's launch uses ([`Host::session_units`]): plain functions, so a launch takes
+/// them onto a blocking thread.
+#[derive(Clone, Copy)]
+pub struct SessionUnits {
+    /// The user's systemd answers here.
+    pub systemd_user: fn(&saman::Blocking) -> bool,
+    /// SPEC run in a scope of its own for session SID with the memory cap MEMORY.
+    pub scope: fn(&saman::Blocking, draugr::Spec, &str, &str) -> draugr::Spec,
+    /// The name of session SID's scope unit.
+    pub unit_name: fn(&str) -> String,
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -70,8 +105,11 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn edit_history(&self) -> Option<Arc<dyn crate::history::EditHistory>> {
         (**self).edit_history()
     }
-    fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
-        (**self).watch_folder(root)
+    fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool> {
+        (**self).overlay_holds(key, path)
+    }
+    fn watch_folder<'a>(&'a self, root: &'a Path, sid: &'a str) -> Boxed<'a, ()> {
+        (**self).watch_folder(root, sid)
     }
     fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
         (**self).finish_pending_reverts()
@@ -88,6 +126,15 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>> {
         (**self).unregister_gateway(token)
+    }
+    fn session_units(&self) -> SessionUnits {
+        (**self).session_units()
+    }
+    fn past(&self) -> &Arc<fylgja::past::History> {
+        (**self).past()
+    }
+    fn past_disks(&self) -> urdr::disk::Disks {
+        (**self).past_disks()
     }
 }
 
@@ -141,17 +188,14 @@ pub trait Mcp: Send + Sync {
     fn socket_of(&self, sid: &str) -> Option<PathBuf>;
     fn search_socket_of(&self, sid: &str) -> Option<PathBuf>;
     fn plugins_socket_of(&self, sid: &str) -> Option<PathBuf>;
-    /// Who session SID is, for its tools' matrix columns.
-    fn note_who(&self, sid: &str, who: norn::matrix::Who);
-    /// `mcp/session`: a session's sockets bound.
+    /// `mcp/session`: a session's sockets bound, serving who its `asession` row says it is (its role, its abilities'
+    /// columns), read at each bind.
     fn open(&self, p: SessionParams) -> Boxed<'_, Result<SessionAnswer, Error>>;
     /// Session SID's sockets go.
     fn close<'a>(&'a self, sid: &'a str) -> Boxed<'a, Result<bool, Error>>;
-    fn mark_manager(&self, sid: &str);
-    /// A session made a manager after its socket opened: the socket serves the manager tools now.
+    /// A session made a manager after its socket opened (its row says so now): the socket serves the manager tools.
     fn manager_tools<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()>;
     fn mark_before_tool(&self, sid: &str);
-    fn mark_project_chat(&self, sid: &str);
     /// Set when the plugins that run for session SID differ from the ones it started with.
     fn plugins_flag(&self, sid: &str) -> Arc<AtomicBool>;
     fn served(&self, sid: &str) -> Served;

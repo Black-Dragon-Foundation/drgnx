@@ -83,6 +83,8 @@ pub struct Extras {
     bells: Vec<Value>,
     idle: Vec<IdleRec>,
     exports: Vec<Value>,
+    /// The next exports get no handle, as from a compositor that refuses one.
+    pub(crate) export_mute: bool,
     store: Store,
     store_path: Option<PathBuf>,
     live: Vec<Live>,
@@ -250,6 +252,9 @@ impl Dispatch<ZxdgExporterV2, ()> for State {
                 );
                 return;
             }
+            if state.extras.export_mute {
+                return;
+            }
             let handle = format!("rec-{}", state.extras.exports.len() + 1);
             exported.handle(handle.clone());
             state
@@ -373,7 +378,7 @@ impl Dispatch<XdgSessionManagerV1, ()> for State {
                 return;
             }
         };
-        // the client's pid: a row reads its own Emacs's sessions, not another client's on the same display
+        // the client's pid: a row reads its own host's sessions, not another client's on the same display
         let pid = client.get_credentials(dh).ok().map(|c| c.pid);
         state.log_session(
             "get_session",

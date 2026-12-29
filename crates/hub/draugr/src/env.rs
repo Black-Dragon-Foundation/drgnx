@@ -10,7 +10,7 @@ pub fn build(
     allow_prefixes: &[&str],
     set: &[(&str, &OsStr)],
 ) -> Vec<(OsString, OsString)> {
-    build_from(std::env::vars_os(), allow, allow_prefixes, set)
+    build_from(stig::vars(), allow, allow_prefixes, set)
 }
 
 /// [`build`] over SOURCE instead of this process's environment (the hub's overlay of the login shell's variables).
@@ -46,7 +46,7 @@ mod tests {
     #[test]
     fn a_key_canary_never_reaches_the_child() {
         saman::block_on_current(async {
-            let parent = std::env::vars_os().chain([
+            let parent = stig::vars().into_iter().chain([
                 ("OPENROUTER_API_KEY".into(), "canary".into()),
                 ("DRGNX_PROC_TEST_KEEP".into(), "kept".into()),
             ]);

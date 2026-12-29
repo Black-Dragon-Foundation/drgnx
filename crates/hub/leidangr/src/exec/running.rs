@@ -65,6 +65,7 @@ impl Inner {
                 return pguard::Stop {
                     rule: pguard::Rule::Wall,
                     minutes: l.wall_s / 60,
+                    cpu: None,
                 };
             }
             let at = crate::clock::now() - t0;
@@ -117,6 +118,12 @@ impl Inner {
             .run("leidangr-owner-tag", container::owner_tag)
             .await
             .map_err(|e| setup(format!("the hub's owner tag is not read: {e}")))?;
+        // the attempt this launch is, as the job store has it since before the launch
+        let attempt = match self.queue.job(id).await {
+            Ok(Some(j)) => j.attempt,
+            Ok(None) => return Err(setup("the job store does not hold the job")),
+            Err(e) => return Err(setup(format!("the job's attempt: {}", e.message()))),
+        };
         // the mount is the session's worktree, never a folder the request names; the command runs in its CWD inside
         let worktree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
         let subdir = spec
@@ -164,6 +171,7 @@ impl Inner {
                 .clone()
                 .ok_or_else(|| setup("the relay's binaries were not found next to the hub"))?;
             let at = net::RelayHost {
+                attempt,
                 shell: &shell,
                 podman: &podman,
                 px_dir: &px_dir,
@@ -185,7 +193,10 @@ impl Inner {
             if let (Some(_), Starter::Session(sid), Some(cards), Some(events)) =
                 (n, &spec.starter, &self.hooks.cards, jn.take_events())
             {
-                let task = cards(id.to_string(), sid.clone(), jn.web().clone(), events).await;
+                let web = jn.web().clone();
+                let task = super::hostgrants::start(cards.as_ref(), id, sid, web, events)
+                    .await
+                    .0;
                 jn.set_asker(task);
             }
             relay = Some(jn);
@@ -201,7 +212,14 @@ impl Inner {
         // the container runs in the job's slice beside its scope, so the slice holds all the job uses
         let slice = self.hooks.systemd.then(|| unit::job_slice_name(id));
         let args = match container::argv(&req, &caps, &owner, slice.as_deref()) {
-            Ok(a) => a,
+            // the container is beside the job's scope, so the scope's own end does not reach it: podman holds its limit
+            Ok(a) => {
+                let a = container::of_attempt(a, attempt);
+                match spec.time_box() {
+                    Some(t) => container::ended_after(a, unit::box_limit_s(t)),
+                    None => a,
+                }
+            }
             Err(e) => {
                 if let Some(r) = relay {
                     r.end().await;
@@ -463,7 +481,7 @@ impl Inner {
         {
             let deadline = (now() + t.as_secs_f64()).ceil() as u64;
             inner.env.push((
-                sleipnir::linux::podman::DEADLINE_ENV.into(),
+                jord::linux::podman::DEADLINE_ENV.into(),
                 deadline.to_string().into(),
             ));
         }
@@ -478,7 +496,7 @@ impl Inner {
         if name.is_some() {
             let (s, m) = (slice.clone(), memory.to_string());
             let set = crate::clock::blocking(move |b| {
-                sleipnir::linux::slices::set(b, &s, &[("MemoryMax", m)])
+                jord::linux::slices::set(b, &s, &[("MemoryMax", m)])
             })
             .await
             .map_err(|e| e.to_string())
@@ -492,7 +510,12 @@ impl Inner {
         let wrapped = wrap(
             inner,
             dir,
-            name.as_deref().map(|n| (n, memory, slice.as_str())),
+            name.as_deref().map(|n| unit::Scope {
+                name: n,
+                memory,
+                slice: &slice,
+                time_box: spec.time_box(),
+            }),
             spec.user.nice,
             &self.hooks.shell_env,
         );
@@ -530,28 +553,6 @@ impl Inner {
                 pump,
             }
         });
-        // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).
-        if let Some(fd) = status {
-            let log = dir.join("log");
-            let read = crate::clock::blocking(move |b| {
-                gleipnir::read_status(
-                    fd,
-                    &|_| {
-                        eitri::fs::read_to_string(b, &log)
-                            .map(|t| t.lines().next().unwrap_or("").to_string())
-                            .unwrap_or_default()
-                    },
-                    Duration::from_secs(20),
-                )
-            })
-            .await
-            .map_err(|e| setup(format!("reading the sandbox status: {e}")))?;
-            if let Err(e) = read {
-                let _group_ended =
-                    draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
-                return Err(e);
-            }
-        }
         let read = saman::blocking::FS
             .run("leidangr-start-time", move |b| draugr::start_time(b, pid))
             .await
@@ -564,6 +565,13 @@ impl Inner {
                 return Err(e);
             }
         };
+        // the boot it starts in: a restarted hub's job store takes a process of another boot as gone (none read: the same)
+        let boot_id = saman::blocking::FS
+            .run("leidangr-boot-id", draugr::boot_id)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
         let started = now();
         let mut meta = Meta {
             id: id.to_string(),
@@ -587,6 +595,9 @@ impl Inner {
         let mut proc = crate::runners::job::Proc {
             pid,
             start_time,
+            // the job's process leads its own group (draugr's spawn)
+            pgid: pid,
+            boot_id,
             unit: meta.unit.clone(),
             relay: meta.relay.clone(),
             keyed: meta.keyed,
@@ -604,9 +615,19 @@ impl Inner {
         // a test looks at the table of stop handles here, before the job store is asked for the launch: the handle is
         // there, whatever the order of a stop and the launch afterwards
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(h) = &self.hooks.launched_hold {
+        if let Some(h) = &self.hooks.doubles.launched_hold {
             h(id).await;
         }
+        // beside the record: until its wrapper has the word, the folder says that nothing of the job ran
+        let held = (dir.to_path_buf(), unit::token(pid, start_time));
+        let written = saman::blocking::FS
+            .run("leidangr-hold", move |b| unit::hold(b, &held.0, &held.1))
+            .await;
+        if !matches!(written, Ok(Ok(()))) {
+            tracing::warn!("job {id}: a restart takes it as one that ran: {written:?}");
+        }
+        #[cfg(feature = "test-hooks")]
+        launch_held("before-record").await;
         if let Err(e) = self.queue.launched(id, proc.clone()).await {
             saman::lock(&self.nets).remove(id);
             let _group_ended =
@@ -615,6 +636,35 @@ impl Inner {
                 "the job's process is not kept: {}",
                 e.message()
             )));
+        }
+        // the store holds the process: the command starts now, and never before. A wrapper that is gone already (a stop
+        // came first) is the watch's to record
+        #[cfg(feature = "test-hooks")]
+        launch_held("after-record").await;
+        if let Err(e) = unit::go(&mut child, &unit::token(pid, start_time)).await {
+            tracing::info!("job {id}: its wrapper ended before its command: {e}");
+        }
+        // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).
+        if let Some(fd) = status {
+            let log = dir.join("log");
+            let read = crate::clock::blocking(move |b| {
+                gleipnir::read_status(
+                    fd,
+                    &|_| {
+                        eitri::fs::read_to_string(b, &log)
+                            .map(|t| t.lines().next().unwrap_or("").to_string())
+                            .unwrap_or_default()
+                    },
+                    Duration::from_secs(20),
+                )
+            })
+            .await
+            .map_err(|e| setup(format!("reading the sandbox status: {e}")))?;
+            if let Err(e) = read {
+                let _group_ended =
+                    draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
+                return Err(e);
+            }
         }
         meta.entity = self.record_start(&meta).await;
         if meta.entity.is_some() {
@@ -654,7 +704,7 @@ impl Inner {
         let Some(file) = progress::file_of(argv) else {
             return;
         };
-        if self.hooks.editors.is_none() {
+        if self.hooks.events.is_none() {
             return;
         }
         saman::lock(&self.progress).insert(id.to_owned(), (file, progress::Watch::default()));
@@ -663,7 +713,7 @@ impl Inner {
         self.tasks.spawn("exec:progress", async move {
             // a job's progress file is another program's: nothing announces a write to it
             let mut due = stund::Schedule::every("a job's progress file", progress::EVERY);
-            while me.end(&id).await.is_none() && me.look_progress(&id, false).await {
+            while matches!(me.end(&id).await, Ok(None)) && me.look_progress(&id, false).await {
                 due.next().await;
             }
             // a job that left the table without its end (lost) takes its watch with it
@@ -699,11 +749,24 @@ impl Inner {
             all.remove(id);
         }
         drop(all);
-        if let Some(ed) = &self.hooks.editors {
+        if let Some(ed) = &self.hooks.events {
             for e in events {
                 ed.broadcast("exec-progress", e);
             }
         }
         !last
+    }
+}
+
+/// `DRGNX_TEST_LAUNCH_HELD` (test-hooks): a launch stops for good at POINT while a file of that name is in the folder
+/// that the variable names, and takes the file with it, so a test kills this process at exactly that point.
+#[cfg(feature = "test-hooks")]
+async fn launch_held(point: &str) {
+    let Some(dir) = stig::var_os("DRGNX_TEST_LAUNCH_HELD") else {
+        return;
+    };
+    let file = std::path::Path::new(&dir).join(point);
+    if eitri::fs::remove_file_async(file).await.is_ok() {
+        std::future::pending::<()>().await;
     }
 }

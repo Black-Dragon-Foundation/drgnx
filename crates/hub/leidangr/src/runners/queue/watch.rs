@@ -2,8 +2,8 @@
 //! a ring under a lock of its own that is held for one push or one copy and never across any other call. (What the owner
 //! does now is its report, `Queue::owner_report`.)
 
+use hofr::Frame;
 use saman::lock;
-use sleipnir::proto::Frame;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 #[cfg(any(test, feature = "test-support"))]
@@ -146,7 +146,7 @@ mod tests {
     // [D] no secret in a dump: a job's key travels in a `key` frame, and the ring names the frame and never shows it
     #[test]
     fn a_key_frame_is_named_in_the_ring_and_its_value_is_never_in_it() {
-        use sleipnir::proto::{JobRef, Key, Nonce};
+        use hofr::{JobRef, Key, Nonce};
         let w = Watch::default();
         let key = Frame::Key(Key {
             r: JobRef {

@@ -2,7 +2,7 @@
 ; Gleipnir's Seatbelt base: OpenAI Codex's published base policy, unchanged below this header. Source: openai/codex,
 ; codex-rs/sandboxing/src/seatbelt_base_policy.sbpl at commit 8c076942cb70fba8e5c4732c23f1faabc4aed484,
 ; https://github.com/openai/codex. Copyright 2025 OpenAI, licensed under the Apache License, Version 2.0; its text is
-; LICENSES/Apache-2.0.txt. Gleipnir adds its own rules after it (gleipnir::sbpl::profile).
+; LICENSES/third-party/Apache-2.0.txt. Gleipnir adds its own rules after it (gleipnir::sbpl::profile).
 
 (version 1)
 

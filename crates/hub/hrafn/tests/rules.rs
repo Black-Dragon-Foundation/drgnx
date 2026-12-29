@@ -25,6 +25,23 @@ fn decide(r: &Rules, path: &str) -> Decision {
     saman::entry(|b| r.decide(b, path, &allow_all)).unwrap()
 }
 
+/// Catches: a refusal of `.drgnx/search.toml` that does not say where to look or what to write there, and one that shows
+/// what the file holds.
+#[test]
+fn a_rules_file_that_does_not_read_names_its_line_and_the_repair_and_quotes_nothing() {
+    for (text, line, repair) in [
+        ("ignore = [\"a\"]\nhunter2 hunter2\n", 2, "not TOML"),
+        ("\n\nhunter2 = [\"a\"]\n", 3, "take the other key out"),
+        ("\nignore = \"hunter2\"\n", 2, "a list of strings"),
+        ("ignore = [\n  \"a\",\n  7,\n]\n", 3, "a string in quotes"),
+    ] {
+        let why = hrafn::rules::parse_toml(text).unwrap_err().to_string();
+        assert!(why.contains(&format!("line {line}: ")), "{why}");
+        assert!(why.contains(repair), "{why}");
+        assert!(!why.contains("hunter2"), "{why}");
+    }
+}
+
 fn none() -> RuleSet {
     RuleSet::default()
 }
@@ -345,6 +362,33 @@ fn why_says_what_the_index_holds() {
     .unwrap();
 }
 
+/// A file that the search keeps out by its name says which list and which pattern of it did that.
+#[test]
+fn why_names_the_list_and_the_pattern_of_a_secret_name() {
+    saman::entry(|b| {
+        let d = repo(b, &[("src/credentials.rs", "fn a() {}\n")]);
+        let why =
+            |p: &str| files::why(b, d.path(), &GitCli, &Config::default(), &allow_all, p).unwrap();
+        for (path, pattern) in [
+            ("k/server.pem", "*.pem"),
+            ("auth.json", "auth.json"),
+            ("app/.env.local", ".env.*"),
+            ("home/id_rsa", "id_rsa*"),
+            ("h/.ssh/config", ".ssh/"),
+            ("_netrc", "netrc"),
+            ("n/etc/npmrc", "etc/npmrc"),
+        ] {
+            let d = why(path);
+            assert_eq!(d.verdict, Verdict::Ignored, "{path}");
+            let rule = d.rule.unwrap_or_default();
+            assert!(rule.contains("names of secret files"), "{path}: {rule}");
+            assert!(rule.contains(&format!("`{pattern}`")), "{path}: {rule}");
+        }
+        assert_eq!(why("src/credentials.rs").verdict, Verdict::Index);
+    })
+    .unwrap();
+}
+
 async fn store_of(d: &Path) -> CodeStore {
     crate::open_store_on(&d.join(".git/code.db")).await.unwrap()
 }
@@ -498,7 +542,9 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     .unwrap();
     let mut snap = Snapshot::default();
     let cfg = Config::default();
-    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
+    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap)
+        .unwrap()
+        .files;
     let rows: Vec<(&str, bool)> = l
         .iter()
         .filter(|x| x.parsed)
@@ -516,7 +562,9 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     );
     // an edit of the file takes effect at the next listing, with the same snapshot
     eitri::replace_file(b, &toml, b"ignore = [\"a.rs\"]\n").unwrap();
-    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
+    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap)
+        .unwrap()
+        .files;
     assert_eq!(names(&l), [".drgnx/search.toml", "data/t.json", "notes/n.md"]);
 }).unwrap();
 }

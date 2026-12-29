@@ -13,6 +13,8 @@ pub struct StepFlow {
     pub hub: Option<Arc<crate::host::HubCell>>,
     /// The session's tool call running and its steps claimed, for the hold over its tree's watcher events.
     pub(super) flight: Arc<crate::history::Flight>,
+    /// The trees taken before the session's calls.
+    pub(super) starts: Arc<crate::history::Starts>,
 }
 
 impl Default for StepFlow {
@@ -22,6 +24,7 @@ impl Default for StepFlow {
             written: tokio::sync::watch::channel(0).0,
             hub: None,
             flight: Arc::default(),
+            starts: Arc::default(),
         }
     }
 }
@@ -172,6 +175,8 @@ pub async fn write_steps(
     };
     let mut local = 0u64;
     let mut turn_start = true;
+    // the history's place from before the turn's tree: never after a tree of the turn, however late its step is written
+    let mut turn_mark = None;
     while let Some(first) = rx.recv().await {
         let mut batch = vec![first];
         while batch.len() < STEP_BATCH {
@@ -247,6 +252,16 @@ pub async fn write_steps(
             )
             .await;
             turn_start = c.turn_id.is_some();
+            turn_mark = c.mark.or(turn_mark);
+            // the tree after this step: what a later call that told the hub too late is measured from
+            if let (Some(snap), Some(tree), Some(mark)) = (&sink.snap, &snapshot, turn_mark) {
+                ctx.flow.starts.after(crate::history::Start {
+                    checkpoints: snap.root().to_path_buf(),
+                    tree: tree.to_owned(),
+                    mark,
+                    before_run: false,
+                });
+            }
             let step = Step {
                 id,
                 session: ctx.session.clone(),
@@ -498,6 +513,96 @@ pub(super) async fn anchor(
     (snapshot, head, history_op)
 }
 
+/// The most a call waits for the tree before it: a shell step must not get slow.
+const CALL_TREE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl super::Session {
+    /// Takes the tree before the call TOOL runs, so that its claim tells its changes from ones made outside it. A call
+    /// that only reads needs none; without one in time, its claim says that the changes are possibly not only the agent's.
+    pub(super) async fn note_start(&self, tool: Option<&Value>) {
+        let Some(tool) = tool else {
+            return;
+        };
+        let kind = tool.get("kind").and_then(Value::as_str);
+        if matches!(
+            kind,
+            Some("read" | "search" | "fetch" | "think" | "switch_mode")
+        ) {
+            return;
+        }
+        let (Some(call), Some(snap), Some(hubs)) = (
+            tool.get("toolCallId").and_then(Value::as_str),
+            self.snap.as_ref(),
+            self.history.clone(),
+        ) else {
+            return;
+        };
+        self.flow.starts.forget(call);
+        // timer: deadline: a git that waits (a slow or lost file system) tells nobody, so only the clock can end this wait
+        let got = crate::clock::timeout(CALL_TREE_WITHIN, self.tree_of_call(snap, hubs)).await;
+        match got {
+            Ok(Some(start)) => self.flow.starts.before(call, start),
+            Ok(None) => {}
+            Err(late) => tracing::warn!(sid = %self.id, "no tree before a call in time ({late})"),
+        }
+    }
+
+    async fn tree_of_call(
+        &self,
+        snap: &crate::timeline::Snap,
+        hubs: Arc<dyn crate::history::EditHistory>,
+    ) -> Option<crate::history::Start> {
+        // `RATATOSKR_TEST_CALL_TREE_DELAY_MS` (test-hooks): the tree before a call comes that late, as from a slow git,
+        // for a scenario that stops the turn meanwhile
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) =
+            stig::var("RATATOSKR_TEST_CALL_TREE_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
+        {
+            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        // the history's place first: what comes after it is newer than the tree
+        let mark = self.mark_of(hubs).await?;
+        let (checkpoints, tree) = snap.call_tree(&self.id, &self.cwd).await?;
+        Some(crate::history::Start {
+            checkpoints,
+            tree,
+            mark,
+            before_run: true,
+        })
+    }
+
+    /// The history's place now ([`crate::history::TreeHistory::mark`]); none without a history, or when it does not
+    /// answer in time.
+    pub(super) async fn history_mark(&self) -> Option<i64> {
+        let hubs = self.history.clone()?;
+        // timer: deadline: a store that waits on a slow or lost disk tells nobody, so only the clock can end this wait
+        match crate::clock::timeout(CALL_TREE_WITHIN, self.mark_of(hubs)).await {
+            Ok(mark) => mark,
+            Err(late) => {
+                tracing::warn!(sid = %self.id, "no place of the history before a turn in time ({late})");
+                None
+            }
+        }
+    }
+
+    async fn mark_of(&self, hubs: Arc<dyn crate::history::EditHistory>) -> Option<i64> {
+        let (cwd, cause) = (self.cwd.clone(), self.call_cause());
+        crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.mark(b, &cause).ok())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// What names the stream of this session's claims.
+    fn call_cause(&self) -> spor::Cause {
+        spor::Cause {
+            session: Some(self.id.clone()),
+            task: self.task.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// The steps a session closes, claimed in order as they close, then on to the writer task (TX): a tool step that may
 /// have written files (any kind but read, search, fetch, think) claims its edits in the project's edit history
 /// ([`crate::history::TreeHistory::claim`]): the files it named, the watcher's events held while its call ran, and, when GIT
@@ -530,6 +635,7 @@ pub async fn claim_steps(
     while let Some(c) = rx.recv().await {
         if let (true, Some(hub)) = (c.open.may_write(), &found) {
             let named = named_rels(&ctx.cwd, &c).await;
+            let reports = reports(&ctx.cwd, &c).await;
             let cause = spor::Cause {
                 session: Some(ctx.session.clone()),
                 step: Some(c.open.key.to_string()),
@@ -537,8 +643,21 @@ pub async fn claim_steps(
                 ..Default::default()
             };
             let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
+            let start = ctx.flow.starts.take(c.open.tool_id.as_deref());
             let r = crate::clock::blocking(move |b| {
-                hub.claim(b, &named, plain_git, &sid, cause, end).err()
+                hub.claim(
+                    b,
+                    crate::history::StepClaim {
+                        named: &named,
+                        reports: &reports,
+                        plain_git,
+                        sid: &sid,
+                        cause,
+                        end,
+                        start: start.as_ref(),
+                    },
+                )
+                .err()
             })
             .await;
             if let Ok(Some(e)) = r {
@@ -565,26 +684,61 @@ pub(super) async fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
     let mut rels: Vec<String> = Vec::new();
     let root = resolve_async(cwd).await;
     for p in named {
-        let p = Path::new(p);
-        let rel = if p.is_absolute() {
-            match resolve_async(p).await.strip_prefix(&root) {
-                Ok(r) => r.to_path_buf(),
-                Err(_) => continue,
-            }
-        } else {
-            p.to_path_buf()
-        };
-        let inside = rel
-            .components()
-            .all(|k| matches!(k, std::path::Component::Normal(_)));
-        if let (true, Some(r)) = (inside, rel.to_str())
-            && !r.is_empty()
-            && !rels.iter().any(|x| x == r)
+        if let Some(r) = rel_of(&root, p).await
+            && !rels.contains(&r)
         {
-            rels.push(r.to_owned());
+            rels.push(r);
         }
     }
     rels
+}
+
+/// PATH relative to ROOT (resolved); none when it is outside.
+async fn rel_of(root: &Path, p: &str) -> Option<String> {
+    let p = Path::new(p);
+    let rel = if p.is_absolute() {
+        resolve_async(p)
+            .await
+            .strip_prefix(root)
+            .ok()?
+            .to_path_buf()
+    } else {
+        p.to_path_buf()
+    };
+    let inside = rel
+        .components()
+        .all(|k| matches!(k, std::path::Component::Normal(_)));
+    let r = rel.to_str()?;
+    (inside && !r.is_empty()).then(|| r.to_owned())
+}
+
+/// What the diffs of step C said, a file and a version at a time.
+async fn reports(cwd: &Path, c: &ClosedStep) -> Vec<crate::history::Report> {
+    let root = resolve_async(cwd).await;
+    let mut out = Vec::new();
+    let versions = c
+        .earlier
+        .iter()
+        .map(|d| (d, false))
+        .chain([(&c.diffs, true)]);
+    for (diffs, last) in versions {
+        let mut files: std::collections::BTreeMap<String, Vec<(Option<String>, String)>> =
+            Default::default();
+        for (path, old, new) in diffs {
+            if let Some(rel) = rel_of(&root, path).await {
+                files
+                    .entry(rel)
+                    .or_default()
+                    .push((old.clone(), new.clone()));
+            }
+        }
+        out.extend(
+            files
+                .into_iter()
+                .map(|(path, edits)| crate::history::Report { path, edits, last }),
+        );
+    }
+    out
 }
 
 /// The newest record of the edit history this session caused at or before END: what a revert to the step restores the

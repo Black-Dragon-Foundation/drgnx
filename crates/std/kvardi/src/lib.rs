@@ -6,8 +6,8 @@
 //!
 //! The scale is four zoom levels on top of the display's own: [`Scale`] holds the display's `output` scale and the
 //! `app`, `window`, `pane` and `panel` zooms, and [`Scale::effective`] is their product. Each display has its own
-//! output scale ([`Screens`]); a window takes the scale of the display that holds most of it, and its zoom is
-//! remembered per display and per window preset.
+//! output scale ([`Screens`]). A window's `output` scale is the one that the compositor prefers for it; the display
+//! that holds most of the window says where its zoom is remembered, per display and per window preset.
 
 mod screens;
 pub mod snap;
@@ -119,6 +119,70 @@ impl Scale {
     /// The scale a length is multiplied by: the product of the display's scale and the four zooms.
     pub fn effective(&self) -> f32 {
         self.output * self.app * self.window * self.pane * self.panel
+    }
+}
+
+/// A place in a window in device px: what the shell gives for the pointer.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct DevicePos {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// A place in a window in the window's logical px, before any zoom. It stays true when the window moves to a display of
+/// another scale.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct WindowPos {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// How far under its pixel a device place may come back from the window's logical px.
+const ROUND_TRIP: f64 = 1.0 / 512.0;
+
+impl Scale {
+    /// The pointer's place from the shell, as the window keeps it.
+    pub fn window_pos(&self, at: DevicePos) -> WindowPos {
+        let out = f64::from(self.output);
+        WindowPos {
+            x: at.x / out,
+            y: at.y / out,
+        }
+    }
+
+    /// The device pixel that AT is in.
+    pub fn pixel(&self, at: WindowPos) -> (Px, Px) {
+        // a place that went through `window_pos` may come back a hair under its pixel
+        let px = |v: f64| Px((v * f64::from(self.output) + ROUND_TRIP).floor() as i32);
+        (px(at.x), px(at.y))
+    }
+
+    /// The logical place of this scale that the pixel at AT stands for: the pixel's centre, as near from below as an
+    /// [`Lp`] can say it. For a pixel from 0 up, a rectangle that [`Lp::to_px`] paints over it holds the place, and no
+    /// other does: what is under the pointer is what is painted there. Before the window (a drag that left it) an edge at
+    /// an exact half rounds the other way, and nothing is painted there.
+    pub fn lp_at(&self, at: WindowPos) -> (Lp, Lp) {
+        let (x, y) = self.pixel(at);
+        let scale = f64::from(self.effective());
+        // the largest length that `to_px` does not round past the pixel: an edge is right of the place when, and only
+        // when, it is painted past the pixel
+        let lp = |p: Px| {
+            let centre = f64::from(p.0) + 0.5;
+            let mut v = (centre / scale) as f32;
+            while f64::from(v) * scale >= centre {
+                v = v.next_down();
+            }
+            while f64::from(v.next_up()) * scale < centre {
+                v = v.next_up();
+            }
+            Lp(v)
+        };
+        (lp(x), lp(y))
+    }
+
+    /// A length of the window's logical px (a touchpad's scroll) as a logical length of this scale.
+    pub fn lp_len(&self, len: f64) -> Lp {
+        Lp((len * f64::from(self.output) / f64::from(self.effective())) as f32)
     }
 }
 

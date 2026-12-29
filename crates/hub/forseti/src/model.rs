@@ -8,8 +8,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub use crate::reserve::Reservation;
-
 /// A job's id, as its scheduler writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct JobId(pub String);
@@ -196,11 +194,13 @@ pub enum RunnerTrust {
     Shared,
 }
 
-/// A machine's profile: `dedicated` (nobody sits at it) or `workstation` (someone's daily machine).
+/// What a machine is for: `dedicated` (a pure runner, nobody sits at it) or `shared` (a person works on it too). The
+/// record's one fact about the machine's use; the limits and the reserves follow from it ([`Limits::for_role`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Profile {
-    Workstation,
+#[serde(rename_all = "lowercase")]
+pub enum MachineRole {
     Dedicated,
+    Shared,
 }
 
 /// The OS a job runs on, and a runner offers: container jobs are `linux`; a Mac runner's host jobs `macos`.
@@ -211,6 +211,10 @@ pub enum Os {
     Linux,
     Macos,
 }
+
+/// The feature a Mac runner offers for the identity of its build tools (`mac-id:HEX`): the hub keys a Mac stage's pass
+/// by it.
+pub const MAC_ID: &str = "mac-id:";
 
 /// What a job is and what it needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -238,8 +242,6 @@ pub struct JobSpec {
     pub timeout_s: u64,
     pub restartable: bool,
     pub writes_tree: bool,
-    /// A priority the starter asked for; the scheduler decides whether it holds.
-    pub priority: Option<Priority>,
     /// The user's words when an agent starts a job for the user.
     pub for_user: Option<String>,
     pub gate: Option<String>,
@@ -267,8 +269,9 @@ pub struct JobSpec {
     #[serde(default)]
     pub derived: Derived,
     /// The artifacts the job uses: the queue makes each present (or waits for its build) before the job starts.
+    /// A list of 300 KB that the job's spec and its pack share, and every job that reads the same list from the file.
     #[serde(default)]
-    pub artifacts: Vec<ArtifactUse>,
+    pub artifacts: std::sync::Arc<Vec<ArtifactUse>>,
 }
 
 /// A job's use of one artifact (`docs/develop/forseti.md`, "Artifact keys"; the index is `ratatoskr`'s `artifacts`).
@@ -292,6 +295,23 @@ pub struct ArtifactUse {
     pub build: Option<Box<JobSpec>>,
 }
 
+/// The build whose results a job starts from (`outputs-from` of its stage): it reads the result `JOB/OUTPUT` of each output
+/// that it declares, and no other result can take that place (docs/develop/forseti.md, "Results of builds").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartFrom {
+    pub job: String,
+    /// The whole input key that the build ran on ([`Derived::result_key`]).
+    pub key: String,
+    /// The stage may compile (`may-build`), or it compiled in its last attempt and runs one time as a build. False: its
+    /// runner stops it at the first unit that is not fresh.
+    #[serde(default)]
+    pub may_build: bool,
+    /// The script of the stage's preset that stops its tool there (`fresh-only`): the runner gives it the command as its
+    /// arguments. None: the preset has no such script, or the stage may compile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_only: Option<String>,
+}
+
 /// A job's derived fields ([`JobSpec::derived`]): the hub fills them at submit, from the frozen tree and the pack.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Derived {
@@ -299,17 +319,16 @@ pub struct Derived {
     /// bigger keeps its own expected time and memory.
     pub tree_bucket: Option<u8>,
     /// The progress guard's stall and silent limits in seconds, when the starter or the pack names them (none: the
-    /// defaults, `sleipnir::linux::progress`).
+    /// defaults, `jord::linux::progress`).
     pub stall_s: Option<u64>,
     pub silent_s: Option<u64>,
     /// The CPU time the job may use, in CPU seconds: the hub sets it at each offer from the job's history on that
     /// runner ([`crate::history::cpu_limit_s`]); none: no limit but the pack's wall time box.
     #[serde(default)]
     pub cpu_s: Option<u64>,
-    /// The job writes the disk hard (a build, a cold test build): only such jobs wait on IO pressure
-    /// ([`crate::admit::admit`]'s IO gate). The pack declares it.
+    /// How many runs of the history `cpu_s` came from ([`crate::history::CpuLimit::runs`]), for a stop's words.
     #[serde(default)]
-    pub io_heavy: bool,
+    pub cpu_runs: u32,
     /// The selector dialect that renders `select` (`dialect::Dialect::name`): part of a suite's history key, so two
     /// dialects' selections never share a history.
     #[serde(default)]
@@ -328,7 +347,7 @@ pub struct Derived {
     #[serde(default)]
     pub container: bool,
     /// The job was started past its soft holds (`jobs start --force`): the hub sets it at each offer, and the machine's
-    /// admission reads its limits as [`Limits::forced`] gives them. The job's record names who forced it.
+    /// admission passes its battery rule for it. The job's record names who forced it.
     #[serde(default)]
     pub forced: bool,
     /// The programs the job's image must have (its pack's and its stage's `tools`): the executor looks each up in the
@@ -342,17 +361,14 @@ pub struct Derived {
     /// first path argument.
     #[serde(default)]
     pub unit_from_argv: Option<String>,
-    /// The reader of the job's test output (the stage's `progress`, `sleipnir::linux::testrun::READERS`): its runner
+    /// The reader of the job's test output (the stage's `progress`, `sleipnir::jobs::testrun::READERS`): its runner
     /// tells the hub how far the run is. None: no reader.
     #[serde(default)]
     pub progress: Option<String>,
-    /// The job takes part in the machine's jobserver ([`crate::jobserver`]): it gets its fifo and `MAKEFLAGS`, so its
-    /// build parallelism follows the budget while it runs. The pack declares it.
+    /// The job takes part in the machine's jobserver ([`crate::alloc`]): it gets its fifo and `MAKEFLAGS`, so its build
+    /// parallelism follows the controller's token total while it runs. The pack declares it.
     #[serde(default)]
     pub jobserver: bool,
-    /// The memory one unit of the job's work takes, MiB ([`crate::admit::jobs_for`]); none: the default.
-    #[serde(default)]
-    pub unit_mib: Option<u64>,
     /// The jobs of its check that wait for this one, transitively (a build before nextest and conformance): the
     /// jobserver's order of spare tokens ([`crate::alloc`]) puts the job on the critical path first.
     #[serde(default)]
@@ -368,18 +384,33 @@ pub struct Derived {
     /// with none gets no build folder and mounts none.
     #[serde(default)]
     pub outputs: Vec<crate::outputs::OutputDecl>,
+    /// `(path, git blob id)` of the lock files that `outputs` reuse by ([`crate::Reuse::Lock`]), from the tree the hub
+    /// froze ([`crate::outputs::lock_blobs`]): the runner's admission and its launch key a result by these, so the two
+    /// never ask for different folders (the manager's call, 2026-12-21).
+    #[serde(default)]
+    pub lock_blobs: Vec<(String, String)>,
     /// The preset's report, relative to the stage's folder (`junit.xml`, `target/nextest/ci/junit.xml`): the runner's
     /// parser reads it where the stage wrote it, and a report the stage did not write is its red.
     #[serde(default)]
     pub report: Option<String>,
-    /// The stage opted out of the output pool (`outputs-pool = false`): its outputs are folders of its own attempt.
-    /// By default a stage's declared outputs are pooled ([`crate::outputs`]).
+    /// The stage leaves no result (`outputs-pool = false`): its outputs are folders of its own attempt. By default what a
+    /// stage's declared outputs hold is kept as the result of its build ([`crate::results`]).
     #[serde(default)]
     pub unpooled: bool,
-    /// The stage's `outputs-share`: stages with the same word build alike, so a free folder of one is warm for another
-    /// (`build` and `nextest`; `clippy` writes other files and names another). Empty: the stages that name none.
+    /// The stage's `outputs-share`: stages with the same word build alike, so the result of one is a start for another
+    /// (`build` and `nextest`; `clippy` writes other files and names another); a stage that names none is its own share. Empty: a job of no stage.
     #[serde(default)]
     pub outputs_share: String,
+    /// The stage's `outputs-mode`: what it leaves of its outputs ([`crate::OutputsMode`]). `scratch`: no result.
+    #[serde(default)]
+    pub outputs_mode: crate::OutputsMode,
+    /// The whole input key of the job's own outputs ([`crate::stage::StageId::whole_key`]): what a later job must name to
+    /// start from them. Empty: no other job starts from them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub result_key: String,
+    /// The build that the job starts from; none: it starts from the closest result, or empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_from: Option<StartFrom>,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,
@@ -394,17 +425,29 @@ pub struct Derived {
     /// gate's are the base pack's. Empty: the job has no network.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// A fetch's network lines: the plain substrings of its preset's `[fetch] net-errors` that a line of a failed
+    /// step's output holds when the network failed it ([`crate::classify::fetch_network`]). Empty for every other job.
+    #[serde(default)]
+    pub net_errors: Vec<String>,
     /// A networked entry's identity: the full SHA-256 (64 hex digits) over its command or steps, `env`, toolchain and
-    /// hosts. Empty for an entry with no hosts.
+    /// hosts, then `+PATH=BLOB` for each script that it runs, BLOB the git blob id of the content that this job gets. Empty
+    /// for an entry with no hosts.
     #[serde(default)]
     pub net_hash: String,
-    /// An author's networked entry: the base pack's `net_hash` of the entry of that name; none when the base has none.
-    /// A gate's entry is the base's, so it needs none.
+    /// The same of the base commit: the base pack's entry of that name over the base's files; none when the base has none.
+    /// A gate's entry is the base's, so only its scripts can differ.
     #[serde(default)]
     pub net_base: Option<String>,
     /// A fetch artifact's tree: the files it keeps (see [`FetchKeep`]); none for every other job.
     #[serde(default)]
     pub fetch: Option<FetchKeep>,
+    /// The stage is traced (recorded keys): the facts it names and the tables of its preset. None: not traced.
+    #[serde(default)]
+    pub trace: Option<crate::recorded::TraceSpec>,
+    /// The digest of the hub's frozen listing ([`crate::passkey::listing_digest`]) for a traced stage: the runner
+    /// recomputes it from its slot and records only when the two are equal.
+    #[serde(default)]
+    pub listing_digest: Option<String>,
 }
 
 /// What a fetch artifact's tree holds: only these files of the tree under test, nothing else. Globs, as the pack's
@@ -434,6 +477,20 @@ impl JobSpec {
     /// Whether the job is marked heavy.
     pub fn heavy(&self) -> bool {
         self.weight == Weight::Heavy
+    }
+
+    /// The digest (`sha256:…`) of the image that the job's own container runs in, as the job's key names it: its
+    /// toolchain's. The hub sends this image and the runner starts no other, so a pass is of the image its key names.
+    /// None: the job names no toolchain, its image is an image artifact (run by its image ID and label), or no container
+    /// of its own runs it (a `host` stage, an image build).
+    pub fn image_digest(&self) -> Option<&str> {
+        let d = &self.derived;
+        let no_container = d.host || d.build.as_ref().is_some_and(|b| b.kind == "image");
+        let by_id = self
+            .artifacts
+            .iter()
+            .any(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"));
+        d.toolchain.as_deref().filter(|_| !no_container && !by_id)
     }
 }
 
@@ -491,37 +548,6 @@ impl Expected {
     }
 }
 
-/// Pressure (PSI `avg10`, in percent): system memory and CPU `some`, IO `full`, and the user's apps' memory `some`
-/// where the machine has them apart.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Psi {
-    pub mem_some10: f64,
-    pub cpu_some10: f64,
-    pub io_full10: f64,
-    pub app_mem_some10: Option<f64>,
-}
-
-impl Psi {
-    /// The reading a [`WaitReason::Pressure`] names by WHAT (`memory`, `app memory`, `cpu`, `io`); none: the machine did
-    /// not give it, or WHAT is no figure of it.
-    pub fn figure(&self, what: &str) -> Option<f64> {
-        match what {
-            "memory" => Some(self.mem_some10),
-            "app memory" => self.app_mem_some10,
-            "cpu" => Some(self.cpu_some10),
-            "io" => Some(self.io_full10),
-            _ => None,
-        }
-    }
-
-    /// Whether a refusal for the figure WHAT over LIMIT still stands on this reading: the figure is read and not under the
-    /// limit. A figure the machine does not give holds nothing: the one rule of the runner (which stops reading for it) and
-    /// the hub (which holds the job off the runner for it), so neither waits for a reading that never comes.
-    pub fn holds(&self, what: &str, limit: f64) -> bool {
-        self.figure(what).is_some_and(|v| v >= limit)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunningJob {
     pub id: JobId,
@@ -537,24 +563,15 @@ pub struct RunningJob {
     pub long_build: bool,
 }
 
-/// A machine's last start: when, and whether its job was small ([`crate::admit::small`]: two small jobs in a row need
-/// no gap between their starts). The scheduler keeps it; [`MachineState`] carries it into admission.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LastStart {
-    pub at: Option<u64>,
-    pub small: bool,
-}
-
 /// One machine as its probe read it at `now`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MachineState {
     pub name: String,
-    pub profile: Profile,
+    pub role: MachineRole,
     pub now: u64,
     pub boot_id: String,
     pub mem_total_mib: u64,
     pub mem_available_mib: u64,
-    pub psi: Psi,
     pub disk_free_gb: u64,
     pub disk_total_gb: u64,
     /// The running jobs' declared disk need they have not yet written, GB: admission counts it as taken
@@ -565,16 +582,9 @@ pub struct MachineState {
     #[serde(default)]
     pub disk_health: crate::disk::DiskHealth,
     pub on_ac: bool,
-    pub last_start: Option<u64>,
-    /// The job started at `last_start` was small ([`crate::admit::small`]): a small job after it needs no gap.
-    #[serde(default)]
-    pub last_start_small: bool,
     pub running: Vec<RunningJob>,
     pub features: Vec<String>,
     pub reachable: bool,
-    /// Other schedulers' reservations on this machine (jobq's legacy slot reservations among them). The probe drops
-    /// those whose process is gone; the budget counts the rest by [`crate::count_others`].
-    pub others: Vec<Reservation>,
     /// The runner's timing island (its profile's `island`) and the timing job on it; none on a machine without one.
     #[serde(default)]
     pub island: Option<Island>,
@@ -595,7 +605,11 @@ pub enum Verdict {
     Crash,
     Timeout,
     Oom,
-    Evicted,
+    /// The runner's controller killed it to save the machine (the machine's, never the job's fault): it runs again.
+    Shed,
+    /// The kernel's OOM killer ended it in a crowd's stop at the work slice, not at its own limit: the machine's
+    /// contention, not the job's size. It runs again; its peak is no censored row.
+    ContentionOom,
     Suspect(String),
     /// Not the job's fault: a named reason without the `infra: ` prefix (`runner lost`, `disk`, `oomd/killed`, …).
     Infra(String),
@@ -611,7 +625,8 @@ impl fmt::Display for Verdict {
             Verdict::Crash => f.write_str("crash"),
             Verdict::Timeout => f.write_str("timeout"),
             Verdict::Oom => f.write_str("oom"),
-            Verdict::Evicted => f.write_str("evicted"),
+            Verdict::Shed => f.write_str("shed"),
+            Verdict::ContentionOom => f.write_str("contention-oom"),
             Verdict::Suspect(why) => write!(f, "suspect: {why}"),
             Verdict::Infra(why) => write!(f, "infra: {why}"),
             Verdict::Cancelled => f.write_str("cancelled"),
@@ -629,9 +644,13 @@ pub enum WaitReason {
         need_mib: u64,
         free_mib: i64,
     },
-    /// Its runner's memory ladder stops admissions (it is at `tight` or above). Held off that runner like
-    /// [`WaitReason::NoRoom`] until its `room` frame says the stop is over; the health canary is never refused for it.
-    LadderStop,
+    /// The machine has the memory free, but the job goes over the ceiling that the machine sets for all its jobs: they
+    /// hold or still take USED_MIB, the job takes NEED_MIB, and the ceiling is CEILING_MIB.
+    OverCeiling {
+        need_mib: u64,
+        used_mib: u64,
+        ceiling_mib: u64,
+    },
     HeadProtection(JobId),
     State {
         dir: PathBuf,
@@ -668,6 +687,15 @@ pub enum WaitReason {
         value: f64,
         limit: f64,
     },
+    /// The machine's controller holds: its signal WHAT's pressure is VALUE %, over the TARGET % of the machine's MODE
+    /// (the allocator design, 5.6: `jobs why` names the signal, its value and the target of the mode).
+    Over {
+        #[serde(deserialize_with = "pressure_name")]
+        what: PressureName,
+        value: f64,
+        target: f64,
+        mode: crate::ceiling::Mode,
+    },
     Gap {
         secs: u64,
     },
@@ -676,6 +704,26 @@ pub enum WaitReason {
     /// until it finishes an attempt, answers another offer, says a newer room or reads more free CPU. The refusal took no
     /// admission, so it is no attempt.
     Busy,
+    /// The job's least memory, NEED_MIB, is more than the machine's one ceiling for a job, CEILING_MIB
+    /// ([`crate::ceiling::machine`]): it never fits there, whatever is free (R-G 2 part 2). A refusal, not a wait.
+    BelowFloor {
+        #[serde(default)]
+        need_mib: u64,
+        #[serde(default)]
+        ceiling_mib: u64,
+    },
+    /// The job fits the runner's last state, but the runner has not asked for a job: it takes none while it settles
+    /// after a start or answers an offer. The hub never words this wait as a lack of memory.
+    NoPull,
+    /// The runner keeps room for a waiting job of priority PRIO (its number, 1 for urgent): it slowed or froze lower jobs
+    /// for it, and holds every other start until the room ends (the priority-room design).
+    PriorityRoom {
+        #[serde(default)]
+        prio: u8,
+    },
+    /// The job named is paused there because memory was short: it goes on before a job of an equal or a lower priority
+    /// starts.
+    PausedFirst(JobId),
     /// The trust table forbids every runner that could take it; the text says why.
     Trust(String),
     /// Fixed to the machine named, which can't take it now: a pin (`on`, or local only), not that machine's own limit.
@@ -692,9 +740,10 @@ pub enum WaitReason {
     Mode,
     /// The machine takes light jobs only now (its light-only mode, until its window opens): a heavy job waits.
     LightOnly,
-    /// The user switched this machine's jobs off (`runner switch --jobs off`): no job runs or is made here until they
-    /// switch it on.
-    JobsOff,
+    /// The user paused the runner (`runner pause NAME`; for this machine also `runner switch --jobs off`): no job runs or
+    /// is made there until they resume it. A record of an older hub names it `JobsOff`.
+    #[serde(alias = "JobsOff")]
+    PausedByUser,
     /// Its runner's health checks got no answer several times in a row (a slow probe, a late tool, no reading), so its
     /// health is not known: WHY, in the words of the last check. Not a failure and not a bench; the next check that
     /// answers ends it.
@@ -713,27 +762,36 @@ pub enum WaitReason {
     /// says why and what to do (`jobs/project-add`, `git fetch --unshallow`).
     NotRegistered(String),
     /// What the job needs is on no allow-list of its project: each entry that is missing, with the words that name it and
-    /// the command that allows it (`drgnx jobs allow PROJECT CLASS VALUE`). Never empty.
+    /// the command that allows it (`ratatoskr jobs allow PROJECT CLASS VALUE`). Never empty.
     NotAllowed(Vec<AllowNeed>),
-    /// The running jobs' expected IO, with this one's, is more than the runner's disk can move.
-    IoBandwidth {
-        need_mbps: f64,
-        free_mbps: f64,
-    },
-    /// Every folder of the stage's output pool is held by a running job (`sleipnir::sync::outputs`); OUTPUT is the
-    /// output's name.
+    /// Every folder of the old output pool for the output OUTPUT was held by a running job. No runner gives this reason now
+    /// (a job starts from a closed result): only old records have it.
     OutputBusy {
         output: String,
     },
-    /// A heavy job whose key has no cold row waits for the machine's probe slot (the job-sizing design §5.4): KEY is
-    /// the history key of the probe that runs.
-    Probe {
-        key: String,
+    /// A folder of the old output pool for the output OUTPUT waited for its merge. No runner gives this reason now: only old
+    /// records have it, and what else they say of it is not read.
+    MergeWaiting {
+        output: String,
     },
-    /// btrfs has under 4 GiB unallocated: an `io_heavy` job waits (Task 28).
-    DiskAlloc,
-    /// The work disk is a network filesystem: an `io_heavy` job never places there.
-    DiskNetwork,
+    /// The result NAME that the job starts from is gone on its runner, for WHY: its build runs again.
+    ResultGone {
+        name: crate::results::Name,
+        why: crate::results::Gone,
+    },
+    /// The result NAME that the job starts from was built from other files than the job's: a fault of the hub, never a
+    /// reason to build again.
+    ResultOfOtherTree {
+        name: crate::results::Name,
+    },
+    /// The result that the job starts from is on this other machine.
+    ResultOn(String),
+    /// The runner could not read the old output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
+    /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
+    /// No runner gives this reason now (such a job gets a private folder): only old records have it.
+    OutputsUnreadable {
+        output: String,
+    },
     /// The work disk went read-only (an `errors=remount-ro` flip): every job that writes there waits.
     DiskReadOnly,
     /// It is held on MACHINE while the artifacts it uses are made present there, each NAME by its way (artifact
@@ -759,9 +817,30 @@ pub enum WaitReason {
         depth: u64,
         age_ms: u64,
     },
+    /// The runner was told to stop the job's attempt ATTEMPT and has not said that it ended: it does not get the job again
+    /// before UNTIL (seconds since the epoch), so one machine never has two attempts of a job. Any other machine may take
+    /// the job at once.
+    LastAttempt {
+        attempt: u32,
+        until: u64,
+    },
+    /// The hub has not put the log of the job's last attempt aside yet: no machine gets the job before, so the next attempt
+    /// never writes into that log.
+    LogAside,
+    /// RUNNING disk jobs run on the machine or wait for their place there, and LIMIT is the number that its disk takes
+    /// well ([`crate::disk_learn`]): a disk job starts there when one of them ends. With KEPT_MIB, the job does not fit
+    /// beside the memory that is kept for a more urgent disk job that waits so. The hub decides it; no runner says it.
+    DiskLimit {
+        #[serde(default)]
+        running: u32,
+        #[serde(default)]
+        limit: u32,
+        #[serde(default)]
+        kept_mib: u64,
+    },
 }
 
-/// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `drgnx jobs allow` takes
+/// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `ratatoskr jobs allow` takes
 /// them, and TEXT, the words that say why and name the command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowNeed {
@@ -802,17 +881,22 @@ pub enum Way {
 /// Why no machine (or one machine, in a refusal) can make an input present (artifact placement spec §8).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Unreach {
-    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it.
+    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it. LOST: the allow-list that may have
+    /// granted it cannot be read, in words.
     NoGrant {
         feature: String,
         machines: Vec<String>,
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<String>,
     },
-    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it.
+    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it. LOST: the list cannot be read, in words.
     NoAllow {
         class: String,
         value: String,
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<String>,
     },
     /// MACHINE's trust (TRUST) may not hold it.
     TrustForbids { machine: String, trust: String },
@@ -846,119 +930,86 @@ fn pressure_name<'de, D: Deserializer<'de>>(d: D) -> Result<PressureName, D::Err
         .ok_or_else(|| serde::de::Error::custom(format!("unknown pressure name {s:?}")))
 }
 
-/// PSI limits for admission, `avg10` in percent: admission needs each reading below its limit.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PsiLimits {
-    pub mem_some10: f64,
-    pub cpu_some10: f64,
-    /// IO `full`: only jobs marked `io_heavy` wait on it. The runner's `--io-pct` sets it ([`Limits::with_io_pct`]).
-    pub io_full10: f64,
-    /// The user's apps' memory `some`, on machines that read it apart: the app gate, which holds every job.
-    pub app_mem_some10: Option<f64>,
-}
-
 /// The memory a light runner keeps for its user, MiB ([`Limits::light_runner`]).
 pub const LIGHT_RESERVE_MIB: u64 = 2048;
 
-/// The smallest reserve a workstation keeps for its user ([`Limits::with_reserve`]).
+/// The smallest reserve a shared machine keeps for its user ([`Limits::with_reserve`]).
 pub const MIN_RESERVE_MIB: u64 = 1024;
 
-/// A machine's thresholds. [`Limits::for_profile`] gives the design's; jobq fills its own from its configuration.
+/// The stop floor of a machine whose disk policy is not read, GB (§4.8).
+pub const DEFAULT_STOP_FLOOR_GB: u64 = 20;
+
+fn default_stop_floor_gb() -> u64 {
+    DEFAULT_STOP_FLOOR_GB
+}
+
+/// A machine's thresholds. [`Limits::for_role`] gives the design's.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Limits {
+    /// The role these limits are for ([`Limits::for_role`]): the one place `serve` keeps the machine's role.
+    pub role: MachineRole,
     /// Memory never given out.
     pub floor_mib: u64,
     /// Memory kept for the person at the machine.
     pub reserve_user_mib: u64,
-    /// Threads kept for the person at the machine (already taken out of `cores_usable`).
+    /// Threads kept for the person at the machine when present (`reserve-threads`): the controller's token cap takes
+    /// them out of the cores (the allocator design, 5.3.4), nothing else does.
     pub reserve_user_threads: u32,
+    /// The machine's cores, all of them: no reserve is taken out here (the allocator design, 5.1).
     pub cores_usable: u32,
-    pub psi: PsiLimits,
-    /// The disk rules (§4.8): admission keeps `stop_below_gb` free after the job's need.
+    /// The controller's IO hold target, IO `full avg10` of the system in percent, as the runner's `--io-pct` set it
+    /// ([`Limits::with_io_pct`]): the ONE store of a machine's IO limit (the manager's call, 2026-12-21). None: the
+    /// control table's value for the role and mode (the allocator design, 5.3.2).
     #[serde(default)]
-    pub disk: crate::disk::DiskRules,
+    pub io_full_pct: Option<f64>,
+    /// The stop floor, GB (§4.8): admission keeps it free after the job's need. A runner sets it from its disk policy's
+    /// `stop_floor` for each offer; this value stands where no policy is read ([`DEFAULT_STOP_FLOOR_GB`]).
+    #[serde(default = "default_stop_floor_gb")]
+    pub disk_stop_gb: u64,
     /// Only light jobs start here (the laptop as a runner).
     #[serde(default)]
     pub light_only: bool,
-    /// CPU overcommit allowed while the running jobs are mostly idle (1.0: none).
-    pub overcommit: f64,
     pub no_jobs_on_battery: bool,
-    /// Admission by count only (a hub with no Linux probe): at most this many jobs.
-    pub fixed_slots: Option<u32>,
-    /// The least time between two starts, unless both are small ([`crate::admit::small`]).
-    #[serde(default = "default_start_gap_s")]
-    pub start_gap_s: u64,
-    /// What the runner's disk can move, MiB/s (the runner's setting `io-mbps`): admission counts the running jobs'
-    /// expected IO against it ([`crate::io::fits`]). None: unknown, nothing is counted and `jobs why` says so.
-    #[serde(default)]
-    pub io_device_mbps: Option<f64>,
-    /// The most memory one job may be given on this machine, MiB (the runner's setting `max_job_mib`): a grant from
-    /// history above it is clamped ([`crate::admit::size`]), a request above it is refused. None: no ceiling.
-    #[serde(default)]
-    pub max_job_mib: Option<u64>,
     /// The laptop-only mode's end (`runner profile local --heavy-until TIME`, unix seconds): until then a light-only
     /// machine takes heavy jobs too, still keeping its floor; after it the rule is back by itself.
     #[serde(default)]
     pub heavy_until: Option<u64>,
 }
 
-fn default_start_gap_s() -> u64 {
-    crate::admit::START_GAP_S
-}
-
 impl Limits {
-    /// The design's values for a profile (runners design §6.5, jobq §5.4):
+    /// The design's values for a role (runners design §6.5):
     ///
-    /// - `dedicated`: floor 2 GiB, no user reserve, every core, PSI limits memory 10 %, CPU 40 %, IO full 10 %,
-    ///   overcommit 1.5;
-    /// - `workstation`: floor 1.5 GiB, the user's 4 GiB and 4 threads, PSI limits memory 2 %, the user's apps 2 %,
-    ///   CPU 20 %, IO full 5 %, no overcommit, no jobs on battery.
+    /// - `dedicated`: floor 2 GiB, no user reserve;
+    /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads (taken by the controller only while the user is
+    ///   present).
     ///
-    /// Both take §4.8's disk rules ([`crate::disk::DiskRules::standard`]) and every job. `mem_total_mib` isn't read
-    /// by F1's values.
-    pub fn for_profile(profile: Profile, _mem_total_mib: u64, cores: u32) -> Limits {
-        match profile {
-            Profile::Dedicated => Limits {
+    /// Both take jobs on battery: the pause is the user's choice ([`Limits::with_battery_ok`]).
+    /// Both count every core, take §4.8's stop floor ([`DEFAULT_STOP_FLOOR_GB`]) and every job.
+    /// `mem_total_mib` isn't read by these values.
+    pub fn for_role(role: MachineRole, _mem_total_mib: u64, cores: u32) -> Limits {
+        match role {
+            MachineRole::Dedicated => Limits {
+                role,
                 floor_mib: 2048,
                 reserve_user_mib: 0,
                 reserve_user_threads: 0,
                 cores_usable: cores.max(1),
-                psi: PsiLimits {
-                    mem_some10: 10.0,
-                    cpu_some10: 40.0,
-                    io_full10: 10.0,
-                    app_mem_some10: None,
-                },
-                disk: crate::disk::DiskRules::standard(),
+                io_full_pct: None,
+                disk_stop_gb: DEFAULT_STOP_FLOOR_GB,
                 light_only: false,
-                overcommit: 1.5,
                 no_jobs_on_battery: false,
-                fixed_slots: None,
-                start_gap_s: crate::admit::START_GAP_S,
-                io_device_mbps: None,
-                max_job_mib: None,
                 heavy_until: None,
             },
-            Profile::Workstation => Limits {
+            MachineRole::Shared => Limits {
+                role,
                 floor_mib: 1536,
                 reserve_user_mib: 4096,
-                // what is taken out of the cores, so that the reserve can be set again from them ([`Limits::with_reserve`])
-                reserve_user_threads: cores.max(1) - cores.saturating_sub(4).max(1),
-                cores_usable: cores.saturating_sub(4).max(1),
-                psi: PsiLimits {
-                    mem_some10: 2.0,
-                    cpu_some10: 20.0,
-                    io_full10: 5.0,
-                    app_mem_some10: Some(2.0),
-                },
-                disk: crate::disk::DiskRules::standard(),
+                reserve_user_threads: 4.min(cores.saturating_sub(1)),
+                cores_usable: cores.max(1),
+                io_full_pct: None,
+                disk_stop_gb: DEFAULT_STOP_FLOOR_GB,
                 light_only: false,
-                overcommit: 1.0,
-                no_jobs_on_battery: true,
-                fixed_slots: None,
-                start_gap_s: crate::admit::START_GAP_S,
-                io_device_mbps: None,
-                max_job_mib: None,
+                no_jobs_on_battery: false,
                 heavy_until: None,
             },
         }
@@ -974,8 +1025,8 @@ impl Limits {
         }
     }
 
-    /// `battery_ok` (the runner's setting): jobs may start on battery. The product default stays "pause"; a run that
-    /// starts on battery is flagged ([`crate::admit::on_battery_run`]).
+    /// `battery_ok` (the runner's setting): jobs may start on battery, the product default; a run that starts on battery
+    /// is flagged ([`crate::admit::on_battery_run`]). False is the user's pause.
     pub fn with_battery_ok(self, ok: bool) -> Limits {
         Limits {
             no_jobs_on_battery: !ok,
@@ -996,25 +1047,11 @@ impl Limits {
         self.light_only && self.heavy_until.is_none_or(|t| now >= t)
     }
 
-    /// These limits with the per-job memory ceiling set to MIB (`runner add --max-job-mib`; the desktop's is 12288);
-    /// none keeps no ceiling. Refused at 0.
-    pub fn with_max_job_mib(self, mib: Option<u64>) -> villa::Result<Limits> {
-        match mib {
-            Some(0) => Err(villa::Error::invalid(
-                "the per-job memory ceiling is at least 1 MiB",
-            )),
-            m => Ok(Limits {
-                max_job_mib: m,
-                ..self
-            }),
-        }
-    }
-
     /// These limits with the reserve for the user set to MIB and THREADS (the `jobs.sizing` keys `reserve-mib` and
     /// `reserve-threads` of the machine; none keeps the profile's value). It holds for every profile: a dedicated machine
-    /// keeps none by default and may be given one. The memory is taken from the budget ([`crate::admit::budget`]), the
-    /// threads out of the cores admission and the jobserver pool count (`cores_usable`, at least one stays). A memory
-    /// reserve above 0 is at least [`MIN_RESERVE_MIB`]; 0 keeps only the floor.
+    /// keeps none by default and may be given one. The controller takes the memory from what is free for jobs and the
+    /// threads from its token cap while the user is present (the allocator design, 5.3.3, 5.3.4); at least one core
+    /// stays. A memory reserve above 0 is at least [`MIN_RESERVE_MIB`]; 0 keeps only the floor.
     pub fn with_reserve(self, mib: Option<u64>, threads: Option<u32>) -> villa::Result<Limits> {
         let mut out = self;
         if let Some(n) = mib {
@@ -1026,32 +1063,13 @@ impl Limits {
             out.reserve_user_mib = n;
         }
         if let Some(t) = threads {
-            let cores = self.cores_usable.saturating_add(self.reserve_user_threads);
-            out.reserve_user_threads = t.min(cores.saturating_sub(1));
-            out.cores_usable = (cores - out.reserve_user_threads).max(1);
+            out.reserve_user_threads = t.min(self.cores_usable.saturating_sub(1));
         }
         Ok(out)
     }
 
-    /// These limits for a job started with `jobs start --force`: its soft holds are passed (the battery rule, the
-    /// pressure limits, the gap between starts). The hard limits stay: memory, cores, the disk floor and the light-only
-    /// mode. The job still runs in its container, under its memory limit and the memory guard.
-    pub fn forced(self) -> Limits {
-        Limits {
-            no_jobs_on_battery: false,
-            start_gap_s: 0,
-            psi: PsiLimits {
-                mem_some10: f64::INFINITY,
-                cpu_some10: f64::INFINITY,
-                io_full10: f64::INFINITY,
-                app_mem_some10: None,
-            },
-            ..self
-        }
-    }
-
-    /// These limits with the IO gate's limit (IO `full avg10`, percent) set to PCT (`runner add --io-pct`; the
-    /// desktop passes 35); none keeps the profile's. Refused outside (0, 100].
+    /// These limits with the controller's IO hold target (IO `full avg10`, percent) set to PCT (`runner add --io-pct`;
+    /// the desktop passes 35); none keeps the role's. Refused outside (0, 100].
     pub fn with_io_pct(self, pct: Option<f64>) -> villa::Result<Limits> {
         let Some(p) = pct else {
             return Ok(self);
@@ -1061,34 +1079,10 @@ impl Limits {
                 "the IO limit is a percent above 0 and at most 100, not {p}"
             )));
         }
-        let mut l = self;
-        l.psi.io_full10 = p;
-        Ok(l)
-    }
-
-    /// Admission by count: at most `n` jobs at once, with no memory, PSI or disk reading (a macOS hub's own machine).
-    pub fn fixed_slots(n: u32) -> Limits {
-        Limits {
-            floor_mib: 0,
-            reserve_user_mib: 0,
-            reserve_user_threads: 0,
-            cores_usable: n.max(1),
-            psi: PsiLimits {
-                mem_some10: 100.0,
-                cpu_some10: 100.0,
-                io_full10: 100.0,
-                app_mem_some10: None,
-            },
-            disk: crate::disk::DiskRules::standard(),
-            light_only: false,
-            overcommit: 1.0,
-            no_jobs_on_battery: false,
-            fixed_slots: Some(n),
-            start_gap_s: crate::admit::START_GAP_S,
-            io_device_mbps: None,
-            max_job_mib: None,
-            heavy_until: None,
-        }
+        Ok(Limits {
+            io_full_pct: Some(p),
+            ..self
+        })
     }
 }
 
@@ -1097,35 +1091,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn limits_for_profile_match_the_design() {
+    fn limits_for_role_match_the_design() {
         // [D] pure
-        let d = Limits::for_profile(Profile::Dedicated, 65536, 24);
+        let d = Limits::for_role(MachineRole::Dedicated, 65536, 24);
         assert_eq!(d.floor_mib, 2048);
         assert_eq!(d.reserve_user_mib, 0);
         assert_eq!(d.reserve_user_threads, 0);
         assert_eq!(d.cores_usable, 24);
         assert!(!d.no_jobs_on_battery);
-        assert_eq!(d.overcommit, 1.5);
-        assert_eq!(d.disk, crate::disk::DiskRules::standard());
+        assert_eq!(d.disk_stop_gb, 20);
         assert!(!d.light_only);
-        assert_eq!(d.fixed_slots, None);
 
-        let w = Limits::for_profile(Profile::Workstation, 32768, 16);
+        // a shared machine counts every core: its reserve threads are the controller's to take, while present (M3)
+        let w = Limits::for_role(MachineRole::Shared, 32768, 16);
         assert_eq!(w.reserve_user_mib, 4096);
         assert_eq!(w.reserve_user_threads, 4);
-        assert_eq!(w.cores_usable, 12);
-        assert!(w.no_jobs_on_battery);
-        assert_eq!(w.overcommit, 1.0);
-        assert_eq!(w.psi.app_mem_some10, Some(2.0));
-
-        let f = Limits::fixed_slots(4);
-        assert_eq!(f.fixed_slots, Some(4));
+        assert_eq!(w.cores_usable, 16);
+        assert!(!w.no_jobs_on_battery, "nothing waits on battery by default");
     }
 
-    /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0), and the budget takes it.
+    /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0).
     #[test]
-    fn a_workstation_reserve_is_set_and_the_budget_takes_it() {
-        let w = Limits::for_profile(Profile::Workstation, 7168, 4);
+    fn a_workstation_reserve_is_set() {
+        let w = Limits::for_role(MachineRole::Shared, 7168, 4);
         let small = w.with_reserve(Some(1024), None).unwrap();
         assert_eq!(small.reserve_user_mib, 1024);
         assert_eq!(small.floor_mib, w.floor_mib);
@@ -1133,54 +1121,34 @@ mod tests {
         let e = w.with_reserve(Some(MIN_RESERVE_MIB - 1), None).unwrap_err();
         assert!(e.message().contains("1024"), "{e}");
         assert_eq!(w.with_reserve(Some(0), None).unwrap().reserve_user_mib, 0);
-
-        // the CI Mac of round 17: 5376 MiB available
-        let m = MachineState {
-            mem_available_mib: 5376,
-            ..crate::testkit::machine(Profile::Workstation)
-        };
-        assert_eq!(crate::admit::budget(&m, &w).mem_mib, 5376 - 1536 - 4096);
-        assert_eq!(crate::admit::budget(&m, &small).mem_mib, 5376 - 1536 - 1024);
     }
 
-    /// [D] A reserve on a dedicated machine lowers its budget by exactly that much, memory and cores; the threads leave
-    /// `cores_usable` (what admission and the jobserver pool count) and one core always stays; a workstation's own
-    /// defaults come back with no setting.
+    /// [D] A reserve on a dedicated machine is kept as set and never leaves the cores (the controller takes it, M3);
+    /// one core always stays for jobs; a shared machine's own defaults come back with no setting.
     #[test]
-    fn a_reserve_on_a_dedicated_machine_lowers_its_budget_by_exactly_that_much() {
-        let d = Limits::for_profile(Profile::Dedicated, 65_536, 24);
-        let m = MachineState {
-            mem_available_mib: 20_000,
-            ..crate::testkit::machine(Profile::Dedicated)
-        };
-        let before = crate::admit::budget(&m, &d);
+    fn a_reserve_never_leaves_the_cores() {
+        let d = Limits::for_role(MachineRole::Dedicated, 65_536, 24);
         let kept = d.with_reserve(Some(2048), Some(2)).unwrap();
         assert_eq!(
             (kept.reserve_user_mib, kept.reserve_user_threads),
             (2048, 2)
         );
-        assert_eq!(kept.cores_usable, 22);
-        let after = crate::admit::budget(&m, &kept);
-        assert_eq!(after.mem_mib, before.mem_mib - 2048);
-        assert_eq!(after.cpu, before.cpu - 2.0);
-        // the pool: one token per core of the budget, so two fewer
-        let pool = |b: crate::admit::Budget| {
-            crate::jobserver::tokens(&crate::jobserver::PoolInput {
-                units: vec![],
-                budget: b,
-                pool_cpu: 0.0,
-                pool_mib: 0,
-                unit_mib: 1,
-                waiting_p12_cores: 0,
-            })
-        };
-        assert_eq!(pool(after) + 2, pool(before));
-        // one core stays, and the profile's own values hold with no setting
-        assert_eq!(d.with_reserve(None, Some(99)).unwrap().cores_usable, 1);
-        let w = Limits::for_profile(Profile::Workstation, 32_768, 16);
+        assert_eq!(kept.cores_usable, 24);
+        assert_eq!(
+            d.with_reserve(None, Some(99)).unwrap().reserve_user_threads,
+            23
+        );
+        let w = Limits::for_role(MachineRole::Shared, 32_768, 16);
         assert_eq!(w.with_reserve(None, None).unwrap(), w);
         let two = w.with_reserve(Some(2048), Some(2)).unwrap();
-        assert_eq!((two.reserve_user_mib, two.cores_usable), (2048, 14));
+        assert_eq!(
+            (
+                two.reserve_user_mib,
+                two.reserve_user_threads,
+                two.cores_usable
+            ),
+            (2048, 2, 16)
+        );
     }
 
     #[test]
@@ -1189,6 +1157,51 @@ mod tests {
         assert!(Priority::P1 > Priority::P2);
         assert_eq!(Priority::P3.max(Priority::P5), Priority::P3);
         assert_eq!(Priority::from_number(4).number(), 4);
+    }
+
+    // [D] pure: the one rule that the hub sends an image by and the runner refuses one by: a stage's and a build's is the
+    // digest of the key; an image artifact, a `host` stage, an image build and a job with no toolchain have none
+    #[test]
+    fn the_image_of_a_job_is_its_toolchains_digest() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let mut stage = crate::testkit::spec("s");
+        stage.derived.toolchain = Some(digest.clone());
+        let build = |kind: &str| {
+            let mut s = stage.clone();
+            s.derived.build = Some(crate::artifact::ArtifactBuild {
+                kind: kind.into(),
+                key: crate::artifact::ArtifactKey("k".into()),
+                name: "n".into(),
+                steps: vec![],
+                keep: None,
+                image: None,
+            });
+            s
+        };
+        assert_eq!(stage.image_digest(), Some(digest.as_str()));
+        assert_eq!(build("command").image_digest(), Some(digest.as_str()));
+        assert_eq!(build("image").image_digest(), None);
+        let mut host = stage.clone();
+        host.derived.host = true;
+        assert_eq!(host.image_digest(), None);
+        let uses = |kind: &str, how: &str| {
+            let mut s = stage.clone();
+            s.artifacts = vec![ArtifactUse {
+                name: "a".into(),
+                kind: kind.into(),
+                use_: how.into(),
+                at: None,
+                key: crate::artifact::ArtifactKey("k".into()),
+                route: None,
+                build: None,
+            }]
+            .into();
+            s.image_digest().is_some()
+        };
+        assert!(!uses("image", "image") && !uses("image", "toolchain"));
+        assert!(uses("image", "ro") && uses("command", "ro"));
+        stage.derived.toolchain = None;
+        assert_eq!(stage.image_digest(), None);
     }
 
     #[test]
@@ -1218,21 +1231,5 @@ mod tests {
             assert_eq!(serde_json::from_str::<WaitReason>(wire).unwrap(), r);
         }
         assert!(serde_json::from_str::<WaitReason>(r#""Occupied""#).is_err());
-    }
-
-    // [D] pure (C15 of the concurrency audit) A refusal for a pressure stands while its figure is read at or over the limit;
-    // a figure that is under it, or that the machine does not give, ends it: one rule for the runner and the hub.
-    #[test]
-    fn a_pressure_refusal_stands_only_on_a_figure_that_is_read_and_not_under_its_limit() {
-        let psi = Psi {
-            cpu_some10: 54.0,
-            io_full10: 2.0,
-            ..Default::default()
-        };
-        assert!(psi.holds("cpu", 40.0));
-        assert!(psi.holds("cpu", 54.0), "at the limit stands");
-        assert!(!psi.holds("io", 5.0), "under the limit");
-        assert!(!psi.holds("app memory", 1.0), "not given: ends the hold");
-        assert!(!psi.holds("swap", 1.0), "no such figure");
     }
 }

@@ -1,15 +1,15 @@
 //! A job's phase in the user's words: `jobs why`, the live view, a check's lines. Every machine of a wait is named,
 //! with the command that ends its refusal where one does.
 
-use super::phase::{Class, Held, How, Phase, Refusal, Requeue, Why};
+use super::phase::{Class, Held, How, Phase, Refusal, Requeue, Site, Why};
 
-/// When a machine was last heard from, as `HH:MM UTC`.
-fn clock(at: u64) -> String {
+/// The time AT (seconds), as `HH:MM UTC`.
+pub fn clock(at: u64) -> String {
     let day = at % 86_400;
     format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
 }
 
-/// One machine's refusal: `r1: benched (`ratatoskr runner unbench r1`)`, with when it was last heard from.
+/// One machine's refusal: `r1: benched (`drgnx runner unbench r1`)`, with when it was last heard from.
 pub fn refusal(r: &Refusal) -> String {
     let mut s = format!(
         "{}: {}",
@@ -17,7 +17,17 @@ pub fn refusal(r: &Refusal) -> String {
         super::super::queue::wait_text(&r.reason)
     );
     if let Class::NeedsUser(cmd) = &r.class {
-        s.push_str(&format!(" (`{cmd}`)"));
+        let second = match &r.reason {
+            forseti::WaitReason::InputUnreachable { why, .. } => match &**why {
+                forseti::Unreach::NoAllow { value, .. } => {
+                    super::super::allow::any_image_way(cmd, value)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let second = second.map(|w| format!(", {w}")).unwrap_or_default();
+        s.push_str(&format!(" (`{cmd}`{second})"));
     }
     if let Some(at) = r.last_seen {
         s.push_str(&format!(", last heard {}", clock(at)));
@@ -28,7 +38,7 @@ pub fn refusal(r: &Refusal) -> String {
 /// EACH machine's refusal, joined; `no machine is known` without any.
 pub fn machines(each: &[Refusal]) -> String {
     if each.is_empty() {
-        return "no machine is known (`ratatoskr runner add HOST`)".into();
+        return "no machine is known (`drgnx runner add HOST`)".into();
     }
     each.iter().map(refusal).collect::<Vec<_>>().join("; ")
 }
@@ -37,8 +47,12 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
     if let Requeue::WaitedFor(name) = r {
         return format!("its runner could not take it now: {name}: it waits there").into();
     }
+    if let Requeue::Killed(why) = r {
+        return format!("its build was killed on its runner (infra: {why}); it runs again").into();
+    }
     let text: &'static str = match r {
         Requeue::WaitedFor(_) => "its runner could not take it now: it waits there",
+        Requeue::Killed(_) => "its build was killed on its runner; it runs again",
         Requeue::RunnerLost => "its runner was lost",
         Requeue::Preempted => "preempted",
         Requeue::Refused => "its runner refused it",
@@ -46,12 +60,22 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
         Requeue::Moved => "moved by you",
         Requeue::Evicted => "evicted for a whole-machine run",
         Requeue::Oom => "ended `oom`: it runs again with more memory or fewer jobs",
-        Requeue::Ladder => "its runner's memory ladder evicted it; it runs again",
+        Requeue::Shed => "its runner shed it for memory; it runs again",
+        Requeue::AfterFreeze => {
+            "its attempt failed after its runner froze it; it runs once more (no fail counted)"
+        }
+        Requeue::AsBuild => {
+            "its tool compiled in place of using its build's result: it runs one time more, as a build"
+        }
         Requeue::Stalled => {
             "its attempt stalled (no progress for its stall limit); it runs once more"
         }
         Requeue::Setup => "its attempt could not start on its runner (infra: setup); it runs again",
-        Requeue::NotStarted => "the hub restarted before its start here, which never ran",
+        Requeue::DiskFull => {
+            "its runner stopped it because the disk was full (infra: disk); it runs again when there is space"
+        }
+        Requeue::NotStarted => "the jobs service restarted before its start here, which never ran",
+        Requeue::HubRestarted => "the jobs service restarted; it is still queued",
         Requeue::Rebooted => "its machine started again while it was frozen: it runs again",
     };
     text.into()
@@ -95,6 +119,28 @@ pub fn waiting(p: &Phase) -> Option<String> {
     }
 }
 
+/// Why a job of PHASE stands still on its machine, in words; none for one that is not frozen.
+pub fn paused(p: &Phase) -> Option<String> {
+    match p {
+        Phase::Frozen { why, .. } => Some(why.text()),
+        _ => None,
+    }
+}
+
+/// What `jobs pause` answers for a job of PHASE after it: the phase, but for a job that still runs on a runner, where the
+/// pause is the runner's to make and its word comes later.
+pub fn pause_answer(p: &Phase) -> String {
+    match p {
+        Phase::Running {
+            site: Site::Runner(r),
+            ..
+        } => {
+            format!("{r} is asked to pause it; it runs until {r} says that it is paused")
+        }
+        _ => phase(p),
+    }
+}
+
 /// PHASE as one line.
 pub fn phase(p: &Phase) -> String {
     match p {
@@ -102,8 +148,17 @@ pub fn phase(p: &Phase) -> String {
         Phase::Held(Held::StatePath { path, holder }) => {
             format!("waits for job {holder}, which holds {}", path.display())
         }
+        Phase::Held(Held::Paused { by, needs, .. }) if needs.is_empty() => {
+            format!("paused by {by}: `jobs resume` lets it go on")
+        }
+        Phase::Held(Held::Paused { by, needs, .. }) => format!(
+            "paused by {by}, and waits for job {}: `jobs resume` lets it go on",
+            needs.join(", job ")
+        ),
         Phase::Held(Held::Inputs { machine, waits }) => {
-            format!("held on {machine} while {} is made there", waits.join(", "))
+            // the phase has the names only; the queue, which has the copies, says each one's way with the same words
+            let each: Vec<_> = waits.iter().map(|name| (name.clone(), None)).collect();
+            super::super::queue::inputs_text(machine, &each)
         }
         Phase::Ready { why: w, .. } => format!("queued: {}", why(w)),
         Phase::Starting { site, .. } => format!("starting on {}", site.name()),
@@ -133,13 +188,26 @@ pub fn phase(p: &Phase) -> String {
                 super::super::queue::wait_text(r)
             ),
             How::Lost(r) => format!("infra: runner {r} lost"),
-            How::HubRestarted => "infra: the hub restarted".into(),
+            How::BuildLost { why } => format!("infra: {why}"),
+            How::HubRestarted => "infra: the jobs service restarted".into(),
+            How::ProcessLost(super::phase::Lost::ProcessGone) => {
+                "infra: the jobs service restarted, and the job's process was gone. Its work can be half done: look at what it wrote, then start it again".into()
+            }
+            How::ProcessLost(super::phase::Lost::Rebooted) => {
+                "infra: the machine started again; the job's process went with it".into()
+            }
+            How::ProcessLost(super::phase::Lost::TimeBoxOver) => {
+                "infra: the job's time box ended while the jobs service was down, and its process is gone"
+                    .into()
+            }
             How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine {
                 need_mib,
                 ceiling_mib,
                 jobs,
+                peak_mib,
             }) => format!(
-                "oom: it needs more than the machine gives: {need_mib} MiB at {jobs} jobs, the ceiling is {ceiling_mib} MiB"
+                "oom: it needs more than the machine gives: {need_mib} MiB at {jobs} jobs, the ceiling is {ceiling_mib} MiB{}",
+                peak_mib.map_or_else(String::new, |p| format!(" (it held {p} MiB)"))
             ),
             How::Oom(forseti::OomEnd::OomRerunsUsed { attempts }) => {
                 format!(

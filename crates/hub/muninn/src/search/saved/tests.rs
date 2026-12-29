@@ -211,6 +211,51 @@ fn saved_put_list_and_delete() {
     .unwrap();
 }
 
+/// The team's searches, as the project file holds them.
+const TEAM_TOML: &str = r#"# the team's searches
+[[search]]
+name = "Unwraps"
+mode = "text"
+query = '\.unwrap\(\)'
+regexp = true
+case = true
+include = ["*.rs"]
+scope = "changed"
+changed_lines = true
+
+[[search]]
+name = "Queue"
+mode = "symbol"
+query = "drgnx-gateway--queue"
+
+[[search]]
+name = "Retries"
+mode = "meaning"
+query = "where do we retry a failed request"
+scope = "branch"
+base = "main"
+"#;
+
+/// A file the user edited by hand (a comment, a row): sharing a search adds one row and keeps the comment and the row.
+#[test]
+fn sharing_a_search_keeps_the_users_comments_and_rows() {
+    saman::entry(|b| {
+        let f = fx();
+        let mine = "# our searches: keep this\n[[search]]\nname = \"Hand\" # written by hand\nquery = \"h\"\n";
+        project_file(b, &f, mine);
+        f.saved.put(b, f.root(), "Mine", text("m"), false).unwrap();
+        let shared = f.saved.share(b, f.root(), "Mine");
+        assert!(shared.is_ok(), "{shared:?}");
+        let body = eitri::fs::read_to_string(b, f.root().join(PROJECT_FILE)).unwrap();
+        assert!(body.starts_with(mine), "{body}");
+        let (got, problems) = read_project(body.as_bytes());
+        assert!(problems.is_empty(), "{problems:?}");
+        let names: Vec<_> = got.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Hand", "Mine"]);
+    })
+    .unwrap();
+}
+
 fn project_file(b: &saman::Blocking, f: &Fx, text: &str) {
     eitri::fs::create_dir_all(b, f.root().join(".drgnx")).unwrap();
     eitri::fs::write(b, f.root().join(PROJECT_FILE), text).unwrap();
@@ -218,13 +263,7 @@ fn project_file(b: &saman::Blocking, f: &Fx, text: &str) {
 
 #[test]
 fn the_project_file_is_read_as_data() {
-    let (got, problems) = read_project(
-        br#";; the team's searches
-(:name "Unwraps" :mode text :query "\\.unwrap\\(\\)" :regexp t :case t :include ("*.rs") :scope changed :changed-lines t)
-(:name "Queue" :mode symbol :query "drgnx-gateway--queue")
-(:name "Retries" :mode meaning :query "where do we retry a failed request" :scope branch :base "main")
-"#,
-    );
+    let (got, problems) = read_project(TEAM_TOML.as_bytes());
     assert_eq!(problems, Vec::<String>::new());
     let names: Vec<_> = got
         .iter()
@@ -260,17 +299,34 @@ fn the_project_file_is_read_as_data() {
 }
 
 #[test]
-fn a_form_that_is_not_a_plist_of_data_is_refused_and_nothing_runs() {
+fn a_search_that_does_not_read_is_refused_with_its_number_and_nothing_runs() {
     saman::entry(|b| {
         let marker = tempfile::tempdir().unwrap();
         let ran = marker.path().join("ran");
         let src = format!(
-            r#"(:name "ok" :query "x")
-"just a string"
-(:name "odd" :query)
-(:name "code" :query (shell-command "touch {}"))
-(:name "unknown" :query "x" :frobnicate t)
-(:name "mode" :mode regex :query "x")
+            r#"[[search]]
+name = "ok"
+query = "x"
+
+[[search]]
+query = "no name"
+
+[[search]]
+name = "odd"
+
+[[search]]
+name = "code"
+query = ["shell-command", "touch {}"]
+
+[[search]]
+name = "unknown"
+query = "x"
+frobnicate = true
+
+[[search]]
+name = "mode"
+mode = "regex"
+query = "x"
 "#,
             ran.display()
         );
@@ -278,11 +334,18 @@ fn a_form_that_is_not_a_plist_of_data_is_refused_and_nothing_runs() {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].0, "ok");
         assert_eq!(problems.len(), 5, "{problems:?}");
+        assert!(problems[0].contains("search 2"), "{problems:?}");
         assert!(!eitri::fs::present(b, &ran));
-        // a reader macro refuses the whole file: `#.` would evaluate in Emacs
-        let (got, problems) = read_project(b"(:name \"a\" :query #.(delete-file \"x\"))");
+        // a file that is not TOML is refused whole, with one problem
+        let (got, problems) = read_project(b"[[search]\nname = \"a\"");
         assert!(got.is_empty());
         assert_eq!(problems.len(), 1);
+        // so is a key of the file that is not `schema` or `search`, and another schema
+        for text in ["extra = 1\n", "schema = 2\n"] {
+            let (got, problems) = read_project(text.as_bytes());
+            assert!(got.is_empty());
+            assert_eq!(problems.len(), 1, "{problems:?}");
+        }
     })
     .unwrap();
 }
@@ -308,7 +371,11 @@ fn a_printed_form_reads_back_the_same() {
 fn project_searches_are_listed_after_the_hubs_and_marked() {
     saman::entry(|b| {
         let f = fx();
-        project_file(b, &f, "(:name \"Shared\" :query \"x\")\n(:name 7)\n");
+        project_file(
+            b,
+            &f,
+            "[[search]]\nname = \"Shared\"\nquery = \"x\"\n[[search]]\nname = 7\n",
+        );
         f.saved.put(b, f.root(), "Mine", text("y"), false).unwrap();
         let (list, problems) = f.saved.list(b, f.root());
         let names: Vec<_> = list.iter().map(|s| (s.name.as_str(), s.project)).collect();
@@ -325,7 +392,7 @@ fn share_writes_the_project_file_atomically_and_keeps_the_rest() {
         project_file(
             b,
             &f,
-            ";; keep this comment\n(:name \"Other\" :query \"o\")\n",
+            "# keep this comment\n[[search]]\nname = \"Other\"\nquery = \"o\"\n",
         );
         f.saved
             .put(b, f.root(), "Mine", text("first"), true)
@@ -338,7 +405,7 @@ fn share_writes_the_project_file_atomically_and_keeps_the_rest() {
         f.saved.share(b, f.root(), "Mine").unwrap();
         let body = eitri::fs::read_to_string(b, &path).unwrap();
         assert!(
-            body.starts_with(";; keep this comment\n(:name \"Other\" :query \"o\")\n"),
+            body.starts_with("# keep this comment\n[[search]]\nname = \"Other\"\nquery = \"o\"\n"),
             "{body}"
         );
         let (got, problems) = read_project(body.as_bytes());
@@ -352,7 +419,7 @@ fn share_writes_the_project_file_atomically_and_keeps_the_rest() {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(left, vec![std::ffi::OsString::from("searches.eld")]);
+        assert_eq!(left, vec![std::ffi::OsString::from("searches.toml")]);
         // the hub's own entry stays (its pin is the user's), marked shared; the project's copy is not listed twice
         let (list, _) = f.saved.list(b, f.root());
         let names: Vec<_> = list
@@ -375,14 +442,14 @@ fn share_creates_the_folder_and_refuses_a_file_it_cannot_read() {
         assert_eq!(f.saved.share(b, f.root(), "Nope"), Err(ShareError::NoSuch));
         f.saved.share(b, f.root(), "Mine").unwrap();
         assert!(eitri::fs::is_file(b, f.root().join(PROJECT_FILE)));
-        project_file(b, &f, "(:name \"broken\" :query \"x\"");
+        project_file(b, &f, "[[search]\nname = \"broken\"\n");
         assert!(matches!(
             f.saved.share(b, f.root(), "Mine"),
             Err(ShareError::Refused(_))
         ));
         assert_eq!(
             eitri::fs::read_to_string(b, f.root().join(PROJECT_FILE)).unwrap(),
-            "(:name \"broken\" :query \"x\""
+            "[[search]\nname = \"broken\"\n"
         );
     })
     .unwrap();

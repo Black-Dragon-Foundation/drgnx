@@ -8,7 +8,7 @@
 //!   each under the innermost definition that holds its first line; ranked by the file's (unpersonalised) rank ×
 //!   `ln(1 + n)`, tests after code. By name only: same-named things elsewhere show up too.
 
-use crate::graph::{Graph, graph_of};
+use crate::graph::{Graph, graph_of, steps};
 use crate::live::Live;
 use crate::query::Scope;
 use crate::store::{CodeStore, StoreError};
@@ -177,12 +177,12 @@ fn render(
 
 /// The map ASK asks of VIEW.
 pub async fn repo_map(store: &CodeStore, view: View, ask: &MapAsk) -> Result<RepoMap, StoreError> {
-    let memo = store.memo();
+    let (memo, now) = (store.memo(), store.version());
     let ask = ask.clone();
     Ok(store
         .handle()
         .read(move |c| {
-            let (g, built) = graph_of(c, &memo, view)?;
+            let (g, built) = graph_of(c, &memo, now, view)?;
             let code_only = !ask.all;
             let focus: Vec<u32> = ask.focus.iter().filter_map(|p| g.node(p)).collect();
             let named = g.named(&ask.names);
@@ -205,7 +205,7 @@ pub async fn repo_map(store: &CodeStore, view: View, ask: &MapAsk) -> Result<Rep
                 })
                 .collect();
             defs.sort_by(|a, b| {
-                b.1.total_cmp(&a.1).then_with(|| {
+                steps(b.1).cmp(&steps(a.1)).then_with(|| {
                     (&g.paths[a.0.0 as usize], &g.names[a.0.1 as usize])
                         .cmp(&(&g.paths[b.0.0 as usize], &g.names[b.0.1 as usize]))
                 })
@@ -324,7 +324,7 @@ pub async fn usages_in(
             .take(20)
             .collect(),
     };
-    let memo = store.memo();
+    let (memo, now) = (store.memo(), store.version());
     let name = match path {
         Some((q, n)) => format!("{q}::{n}"),
         None => name.to_string(),
@@ -333,7 +333,7 @@ pub async fn usages_in(
     let usages = store
         .handle()
         .read(move |c| {
-            let (g, _) = graph_of(c, &memo, view)?;
+            let (g, _) = graph_of(c, &memo, now, view)?;
             let rank = g.rank(false);
             // the files defining the name: only there can a use sit inside its own definition
             let defining: HashSet<String> = c
@@ -383,7 +383,7 @@ pub async fn usages_in(
                 let test = |i: u32| g.class[i as usize] == crate::files::Class::Test;
                 test(a.1)
                     .cmp(&test(b.1))
-                    .then_with(|| b.0.total_cmp(&a.0))
+                    .then_with(|| steps(b.0).cmp(&steps(a.0)))
                     .then_with(|| g.paths[a.1 as usize].cmp(&g.paths[b.1 as usize]))
             });
             out.truncate(k.max(1));

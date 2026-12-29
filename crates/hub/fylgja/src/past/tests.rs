@@ -124,6 +124,30 @@ fn a_scan_finds_the_two_clis_under_their_roots() {
     .unwrap();
 }
 
+// [D] real store (the hub's stop, 2026-12-18: the index's store thread was dropped with no end): `close` ends the thread
+// that a scan opened, and joins it
+#[test]
+fn closing_the_history_ends_the_index_thread() {
+    saman::entry(|b2| {
+        let h = Home::new(b2);
+        h.claude(b2, "5f0c", "count the apples");
+        assert_eq!(h.history.scan(b2).unwrap(), 1);
+        // the store thread is named for its file (`urdr:<file name>`)
+        let urdr = format!("urdr:{}", crate::past::DB);
+        assert!(
+            saman::live_threads().contains(&urdr),
+            "the scan opened the index's store"
+        );
+        h.history.close(b2);
+        assert!(
+            !saman::live_threads().contains(&urdr),
+            "the index's thread ended and was joined: {:?}",
+            saman::live_threads()
+        );
+    })
+    .unwrap();
+}
+
 /// Gemini CLI is no provider (the user, 2026-11-30: Antigravity only): its session folder is not scanned, and no past
 /// session is of it.
 #[test]
@@ -326,7 +350,7 @@ fn the_history_methods_are_the_users_alone() {
         assert_eq!(m.classes, [runstav::registry::Class::User], "{}", m.name);
     }
     // no coordination tool an agent has reads them
-    for t in norn::tools::tools() {
+    for t in verk::tools() {
         let name = t.name();
         assert!(
             !name.contains("history") || name.starts_with("graph_history"),
@@ -689,9 +713,8 @@ fn a_saturated_disk_holds_the_scan_until_the_disk_is_calm() {
             claude_lines("5f0c", "/w/orchard", "count the apples"),
         )
         .unwrap();
-        // the disk of the index's folder, with no hold: another store of the disk says it is saturated
-        let provider: std::sync::Arc<dyn stund::Provider> = std::sync::Arc::new(clock.clone());
-        let disks = urdr::disk::Disks::new(Some(provider), std::time::Duration::ZERO);
+        // the disk of the index's folder: another store of the disk says it is saturated
+        let disks = urdr::disk::Disks::default();
         let other = disks.join(b, &state, "test/other.db").unwrap();
         other.report(
             stund::Instant::ORIGIN + clock.elapsed(),

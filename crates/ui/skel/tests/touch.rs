@@ -2,9 +2,7 @@
 //! point, the touch-down serial a popup grab may use, and the pinch's cumulative scale.  The harness is
 //! `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use skel::api::*;
 use skel::event::*;
 use skel::wayland::WaylandShell;

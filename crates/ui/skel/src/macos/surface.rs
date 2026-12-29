@@ -1,7 +1,7 @@
-//! A window's surfaces: the IOSurfaces of its ring (`crate::ring`), BGRA and premultiplied as the glue's backing is,
+//! A window's surfaces: the IOSurfaces of its ring (`glitnir::slots`), BGRA and premultiplied as the glue's backing is,
 //! tagged with the colour space `ns-use-srgb-colorspace` names (sRGB, else Generic RGB, as `nsterm.m:11130-11138`).
 //!
-//! A publish copies into the picked surface only what it lacks ([`crate::ring::Fill`]), from the frame's backing,
+//! A publish copies into the picked surface only what it lacks ([`glitnir::slots::Fill`]), from the frame's backing,
 //! between `IOSurfaceLock` and `IOSurfaceUnlock`; `macos::layers` then sets it as the layer's contents.  A surface of
 //! another size than the backing is never shown: a new size starts the ring over.  The counters are
 //! `(nhmac-stats)`'s.
@@ -10,8 +10,9 @@
 //! declares its own, so the shell takes no further crates.
 
 use crate::api::SurfaceFrame;
-use crate::ring::{Fill, Paced, Pacer, Pick, Ring};
+use crate::ring::{Paced, Pacer};
 use glitnir::geom::Rect;
+use glitnir::slots::{Fill, Pick, Rules, Slots, disjoint};
 use kvardi::Px;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -293,7 +294,7 @@ fn copy(s: &Cf, fill: &Fill, f: &SurfaceFrame, w: i32, h: i32) -> bool {
 
 /// One window's ring of surfaces.
 pub struct Surfaces {
-    ring: Ring,
+    ring: Slots,
     slots: Vec<Cf>,
     w: i32,
     h: i32,
@@ -310,7 +311,11 @@ pub struct Surfaces {
 impl Default for Surfaces {
     fn default() -> Self {
         Surfaces {
-            ring: Ring::new(RING),
+            ring: Slots::new(Rules {
+                size: RING,
+                into_held: true,
+                into_newest: true,
+            }),
             slots: Vec::new(),
             w: 0,
             h: 0,
@@ -358,7 +363,11 @@ impl Surfaces {
 
     /// Whether the held commit should be published now (`now` in ns): a slot has freed, or the hold reached its bound.
     pub fn due(&self, now: u64) -> bool {
-        self.pacer.owes() && self.pacer.due(self.ring.pick(|i| self.in_use(i)).busy, now)
+        let busy = |p: Pick| p.busy;
+        self.pacer.owes()
+            && self
+                .pacer
+                .due(self.ring.pick(|i| self.in_use(i)).is_some_and(busy), now)
     }
 
     /// Draw commit `f` (its own `damage`, in the layer's pixels; `now` in ns) into a slot the window server does not
@@ -373,18 +382,19 @@ impl Surfaces {
             self.w = w;
             self.h = h;
         }
-        let damage = crate::ring::disjoint(damage, w, h);
-        let pick = self.ring.pick(|i| self.in_use(i));
+        let damage = disjoint(damage, w, h);
+        // macOS may draw into any slot in the end, so there is always one
+        let pick = self.ring.pick(|i| self.in_use(i))?;
         let st = &STATS;
         let damage = match self.pacer.pace(pick, &damage, now) {
             Paced::Hold => {
                 st.held.fetch_add(1, Ordering::Relaxed);
                 return Some(Drew::Held);
             }
-            Paced::Draw(d) => crate::ring::disjoint(&d, w, h),
+            Paced::Draw(d) => disjoint(&d, w, h),
             Paced::Reuse(d) => {
                 st.held_timeouts.fetch_add(1, Ordering::Relaxed);
-                crate::ring::disjoint(&d, w, h)
+                disjoint(&d, w, h)
             }
         };
         let Pick { slot, busy } = pick;
@@ -438,7 +448,7 @@ impl Surfaces {
     /// Whether the next commit would find a slot the window server does not hold (else the pacer holds it).
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub fn free(&self) -> bool {
-        !self.ring.pick(|i| self.in_use(i)).busy
+        self.ring.pick(|i| self.in_use(i)).is_some_and(|p| !p.busy)
     }
 
     /// The surfaces the ring has made so far (at most `RING`).

@@ -1,23 +1,29 @@
-//! `ratatoskr runner …` (`drgnx runner …`): the runners, from a terminal. A user client of the running hub (`ensure`d
+//! `ratatoskr runner …`: the runners, from a terminal. A user client of the running hub (`ensure`d
 //! first): one call each, so the checks are the hub's.
 //!
 //! ```text
 //! runner list [--json]
-//! runner add HOST --trust mine|my-cloud|shared [--name N] [--profile dedicated|workstation]
+//! runner add HOST --trust mine|my-cloud|shared [--name N] [--role dedicated|shared]
 //!                 [--accept all|heavy] [--root DIR] [--prefix P] [--allow-own-account] [--allow-admin]
-//!                 [--reserve-mib N] [--reserve-threads N] [--io-pct N]
+//!                 [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N]
+//!                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--io-pct N]
 //! runner check NAME | bench NAME | unbench NAME
+//! runner pause NAME | resume NAME           (no new job there, health checks wait; `local` is this machine)
 //! runner upgrade NAME   (the hub's own bundle copied and `serve` started from it; every link does this too)
 //! runner trust NAME mine|my-cloud|shared
-//! runner profile NAME dedicated|workstation [--reserve-mib N] [--reserve-threads N] [--island CPUS] [--io-pct N]   (applied at once;
-//!                 the reserve is the machine's `jobs.sizing` keys: these flags write them)
-//! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N] [--jobs on|off]
+//! runner profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N]
+//!                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N]
+//!                 [--battery-ok on|off]
+//!                 (a role, reserve or battery change is applied at once, with no restart; the reserves are the machine's
+//!                 `jobs.sizing` keys: these flags write them, for either role; `--battery-ok off`: no job starts there
+//!                 on battery, on is the default)
+//! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--jobs on|off]
 //!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
-//! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
+//! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace|nested-containers on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
 //! runner audit [--key K] [--job J] [--limit N] [--cursor C]   (the keys sent to jobs and read by them, oldest first, a page at a time; the answer's `next` is the next `--cursor`)
 //! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
-//! runner reclaim NAME [--dry-run]           (its items past their age, not pinned or in use, removed)
+//! runner reclaim NAME [--dry-run]           (its items past their kind's max-age, not pinned or in use, removed; the whole list and its total, a dry run paged)
 //! runner pin NAME ID on|off                 (an item kept, or let go)
 //! runner net [NAME] [--json]                (each runner's interfaces: kind, MTU, addresses with their class; notes)
 //! runner top [NAME] [--every MS]            (live: the machine, its slots and jobs; redrawn until ended)
@@ -38,19 +44,36 @@ use std::time::Duration;
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
-use crate::client::Client;
+use crate::client::{Client, Process, Wait, is_change, moves_services};
 use crate::supervise::ENSURE_TIMEOUT;
 
 /// How long one quick call to the hub may take.
 const CALL: Duration = Duration::from_secs(60);
-/// How long `add` may take: the bundle's copy, the pulls and the bench.
+/// How long the live view waits for a jobs service that starts again: each of its waits ends before that.
+const COMES_BACK: Duration = Duration::from_secs(120);
+/// How long `add`, `upgrade` and `check` may take: the bundle's copy, the pulls, the host's checks and the bench.
 const ADD: Duration = Duration::from_secs(3600);
+
+/// How long the call METHOD that a `runner` command makes may take.
+fn within(method: &str) -> Duration {
+    match method {
+        "runners/add" | "runners/upgrade" | "runners/check" => ADD,
+        _ => CALL,
+    }
+}
 
 /// The width the list is wrapped to.
 pub const WIDTH: usize = 60;
 
 const TRUSTS: [&str; 3] = ["mine", "my-cloud", "shared"];
-const PROFILES: [&str; 2] = ["dedicated", "workstation"];
+const ROLES: [&str; 2] = ["dedicated", "shared"];
+
+/// The reserve flags that take a number, and the wire field each fills.
+const RESERVE_FLAGS: [(&str, &str); 3] = [
+    ("away-reserve-mib", "away_reserve_mib"),
+    ("dedicated-reserve-mib", "dedicated_reserve_mib"),
+    ("dedicated-reserve-threads", "dedicated_reserve_threads"),
+];
 const ACCEPTS: [&str; 2] = ["all", "heavy"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -170,12 +193,6 @@ fn switch_call(opt: &dyn Fn(&str) -> Option<String>, local: bool) -> villa::Resu
         }
         params.insert("heavy_for_min".into(), json!(minutes));
     }
-    if let Some(v) = opt("max-job-mib") {
-        let n = v.parse::<u64>().map_err(|_| {
-            villa::Error::invalid(format!("--max-job-mib is a number of MiB, not {v:?}"))
-        })?;
-        params.insert("max_job_mib".into(), json!(n));
-    }
     if let Some(v) = opt("jobs") {
         let on = one_of("--jobs", v, &["on", "off"])? == "on";
         params.insert("jobs".into(), json!(on));
@@ -205,13 +222,13 @@ pub fn format_top(name: &str, latest: &Latest) -> String {
         return out;
     }
     out.push_str(&format!(
-        "{name}  cpu {:.1}  free {:.0}M  psi {:.1}/{:.1}/{:.1}  room {:.0}M\n",
+        "{name}  cpu {:.1}  avail {:.0}M  psi {:.1}/{:.1}/{:.1}  for jobs {:.0}M\n",
         machine("cpu").unwrap_or(0.0),
         machine("mem_avail_mib").unwrap_or(0.0),
         machine("psi_cpu").unwrap_or(0.0),
         machine("psi_mem").unwrap_or(0.0),
         machine("psi_io").unwrap_or(0.0),
-        machine("headroom_mib").unwrap_or(0.0),
+        machine("free_for_jobs_mib").unwrap_or(0.0),
     ));
     out.push_str(&format!(
         "{:<5} {:<14} {:>5} {:>8} {:>8}\n",
@@ -257,7 +274,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         Some(other) => return Err(villa::Error::invalid(other.unexpected().to_string())),
         None => {
             return Err(villa::Error::invalid(
-                "runner needs a subcommand (list, add, check, bench, trust, profile, unbench, remove, audit, disk, \
+                "runner needs a subcommand (list, add, check, bench, trust, profile, unbench, pause, resume, remove, audit, disk, \
                  top, telemetry, reclaim, pin, cloud, why, uses, graph, switch)",
             ));
         }
@@ -272,7 +289,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "add" => &[
             "trust",
             "name",
-            "profile",
+            "role",
             "accept",
             "root",
             "prefix",
@@ -280,12 +297,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             "allow-admin",
             "reserve-mib",
             "reserve-threads",
+            "away-reserve-mib",
+            "dedicated-reserve-mib",
+            "dedicated-reserve-threads",
             "io-pct",
             "pin",
         ],
         "profile" => &[
+            "role",
             "reserve-mib",
             "reserve-threads",
+            "away-reserve-mib",
+            "dedicated-reserve-mib",
+            "dedicated-reserve-threads",
             "island",
             "io-pct",
             "heavy-until",
@@ -294,7 +318,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "why" => &["at"],
         "uses" => &[],
         "graph" => &["around", "depth", "at"],
-        "switch" => &["battery-ok", "heavy-for", "max-job-mib", "jobs"],
+        "switch" => &["battery-ok", "heavy-for", "jobs"],
         "feature" => &["project"],
         "remove" => &["yes"],
         "audit" => &["key", "job", "limit", "cursor"],
@@ -303,7 +327,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "telemetry" => &["since", "level", "ids", "step", "json"],
         "reclaim" => &["dry-run"],
         "cloud" => &["hub", "regions", "sizes", "project", "member", "yes"],
-        "check" | "bench" | "upgrade" | "trust" | "unbench" | "pin" | "disk-why" => &[],
+        "check" | "bench" | "upgrade" | "trust" | "unbench" | "pause" | "resume" | "pin"
+        | "disk-why" => &[],
         other => {
             return Err(villa::Error::invalid(format!(
                 "unknown runner subcommand {other:?}"
@@ -346,7 +371,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             Err(villa::Error::invalid(format!("usage: runner {usage}")))
         }
     };
-    // a workstation's reserve for its user, a number of MiB (the hub checks the rest)
+    // a machine's reserve for its user, a number of MiB (the hub checks the rest)
     let reserve = || -> villa::Result<Option<u64>> {
         opt("reserve-mib")
             .map(|v| {
@@ -377,6 +402,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
             .transpose()
     };
+    // the three more reserve flags (the away reserve of a shared machine, the two of a dedicated one), each a number
+    let more_reserves = |params: &mut Value| -> villa::Result<()> {
+        for (flag, field) in RESERVE_FLAGS {
+            if let Some(v) = opt(flag) {
+                let n = v.parse::<u64>().map_err(|_| {
+                    villa::Error::invalid(format!("--{flag} is a number, not {v:?}"))
+                })?;
+                params[field] = json!(n);
+            }
+        }
+        Ok(())
+    };
     let by_name = |method: &'static str, words: &[String]| RunnerCommand::Call {
         method,
         params: json!({"name": words[0]}),
@@ -389,8 +426,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "add" => {
             want(
                 1,
-                "add HOST --trust mine|my-cloud|shared [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P] \
-                 [--allow-own-account] [--allow-admin] [--reserve-mib N] [--reserve-threads N] [--io-pct N]",
+                "add HOST --trust mine|my-cloud|shared [--name N] [--role R] [--accept A] [--root DIR] [--prefix P] \
+                 [--allow-own-account] [--allow-admin] [--reserve-mib N] [--reserve-threads N] \
+                 [--away-reserve-mib N] [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--io-pct N]",
             )?;
             let trust = opt("trust").ok_or_else(|| {
                 villa::Error::invalid("runner add needs --trust mine|my-cloud|shared")
@@ -399,12 +437,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             if let Some(v) = opt("name") {
                 params["name"] = json!(v);
             }
-            if let Some(v) = opt("profile") {
-                params["profile"] = json!(
-                    one_of("--profile", v, &PROFILES)
+            if let Some(v) = opt("role") {
+                params["role"] = json!(
+                    one_of("--role", v, &ROLES)
                         .map_err(|e| villa::Error::invalid(e.to_string()))?
                 );
             }
+            more_reserves(&mut params)?;
             if let Some(v) = opt("accept") {
                 params["accept"] = json!(
                     one_of("--accept", v, &ACCEPTS)
@@ -458,6 +497,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             want(1, "unbench NAME")?;
             Ok(by_name("runners/unbench", &words))
         }
+        "pause" => {
+            want(1, "pause NAME")?;
+            Ok(by_name("runners/pause", &words))
+        }
+        "resume" => {
+            want(1, "resume NAME")?;
+            Ok(by_name("runners/resume", &words))
+        }
         "trust" => {
             want(2, "trust NAME mine|my-cloud|shared")?;
             let trust = one_of("trust", words[1].clone(), &TRUSTS)
@@ -468,13 +515,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
         }
         // this machine's own switches: `profile local --heavy-until 2h` (the laptop-only mode, for a while) and
-        // `--battery-ok on|off`, or `switch` with the same options, `--max-job-mib` and `--jobs on|off` (this machine
-        // takes jobs at all)
+        // `--battery-ok on|off`, or `switch` with the same options and `--jobs on|off` (this machine takes jobs at all);
+        // the per-job ceiling is the machine's `jobs.sizing` key `max-job-mib`, no switch
         "profile" if words == ["local"] => switch_call(&opt, true),
         "switch" => {
             want(
                 0,
-                "switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N] [--jobs on|off]",
+                "switch [--battery-ok on|off] [--heavy-for SPAN] [--jobs on|off]",
             )?;
             switch_call(&opt, false)
         }
@@ -519,12 +566,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         }
         "profile" => {
             want(
-                2,
-                "profile NAME dedicated|workstation [--reserve-mib N] [--reserve-threads N] [--island CPUS] [--io-pct N]",
+                1,
+                "profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N] \
+                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N] [--battery-ok on|off]",
             )?;
-            let profile = one_of("profile", words[1].clone(), &PROFILES)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let mut params = json!({"name": words[0], "profile": profile});
+            let mut params = json!({"name": words[0]});
+            if let Some(v) = opt("battery-ok") {
+                params["battery_ok"] = json!(one_of("--battery-ok", v, &["on", "off"])? == "on");
+            }
+            if let Some(v) = opt("role") {
+                params["role"] = json!(
+                    one_of("--role", v, &ROLES)
+                        .map_err(|e| villa::Error::invalid(e.to_string()))?
+                );
+            }
+            more_reserves(&mut params)?;
             if let Some(n) = reserve().map_err(|e| villa::Error::invalid(e.to_string()))? {
                 params["reserve_mib"] = json!(n);
             }
@@ -546,12 +602,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "feature" => {
             want(
                 3,
-                "feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P",
+                "feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace|nested-containers on|off --project P",
             )?;
             let feature = one_of(
                 "feature",
                 words[1].clone(),
-                &["sandbox", "udmabuf", "render", "build-net", "kvm", "ptrace"],
+                &[
+                    "sandbox",
+                    "udmabuf",
+                    "render",
+                    "build-net",
+                    "kvm",
+                    "ptrace",
+                    "fs-matrix",
+                    "nested-containers",
+                ],
             )
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let on = one_of("on|off", words[2].clone(), &["on", "off"])
@@ -835,21 +900,37 @@ fn watch_line(link: &Value) -> Option<String> {
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
-    if runners.is_empty() {
-        return "no runners: drgnx runner add HOST --trust mine\n".into();
-    }
     let mut out = String::new();
+    if runners.is_empty() {
+        out.push_str("no runners: drgnx runner add HOST --trust mine\n");
+    }
+    // this machine's own runner is no row of the list
+    if let Some(why) = list["local_off"].as_str() {
+        for l in wrap(&format!("this machine: {why}"), 0) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
     for r in &runners {
         let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
         let n = |k: &str| r[k].as_u64().unwrap_or(0);
         let state = s("state");
         let ready = state == "ready";
         let dot = if ready { "●" } else { "○" };
-        let profile = match (r["reserve_mib"].as_u64(), r["reserve_threads"].as_u64()) {
-            (Some(n), Some(t)) => format!("{} {n}M {t}T", s("profile")),
-            (Some(n), None) => format!("{} {n}M", s("profile")),
-            (None, Some(t)) => format!("{} {t}T", s("profile")),
-            (None, None) => s("profile"),
+        // the reserve of the machine's own role, as the role's keys say
+        let (mib, threads) = if s("role") == "dedicated" {
+            (
+                r["dedicated_reserve_mib"].as_u64(),
+                r["dedicated_reserve_threads"].as_u64(),
+            )
+        } else {
+            (r["reserve_mib"].as_u64(), r["reserve_threads"].as_u64())
+        };
+        let profile = match (mib, threads) {
+            (Some(n), Some(t)) => format!("{} {n}M {t}T", s("role")),
+            (Some(n), None) => format!("{} {n}M", s("role")),
+            (None, Some(t)) => format!("{} {t}T", s("role")),
+            (None, None) => s("role"),
         };
         let head = format!(
             "{dot} {:<14} {:<9} {profile} · {}",
@@ -859,13 +940,22 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         );
         out.push_str(&head.chars().take(WIDTH).collect::<String>());
         out.push('\n');
-        let mut line = format!(
-            "  {} cores · {}G · {} running · {}G free",
-            n("cores"),
-            n("mem_mib") / 1024,
-            n("jobs"),
-            n("disk_free_gb")
-        );
+        // a runner's machine facts come from its probe: none yet (0 cores) says so, never "0 cores"
+        let mut line = if n("cores") == 0 && s("name") != "local" {
+            format!("  not probed yet · {} running", n("jobs"))
+        } else {
+            format!(
+                "  {} cores · {}G · {} running · {}G free",
+                n("cores"),
+                n("mem_mib") / 1024,
+                n("jobs"),
+                n("disk_free_gb")
+            )
+        };
+        // whether a person works at the machine now (the runner's `ready`); absent until it has reported
+        if let Some(p) = r["presence"].as_str() {
+            line.push_str(&format!(" · {p}"));
+        }
         if let Some(t) = r["checked"].as_f64() {
             line.push_str(&format!(" · {}", clock(t)));
         }
@@ -895,15 +985,35 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
                 out.push('\n');
             }
         }
-        if let Some(why) = r["no_room"].as_str() {
+        for why in ["account_taken", "no_room", "low_disk"]
+            .iter()
+            .filter_map(|k| r[*k].as_str())
+        {
             for l in wrap(why, 2) {
+                out.push_str(&l);
+                out.push('\n');
+            }
+        }
+        if cold_note(r).is_some() {
+            let text = "each job copies the whole tree: this file system neither clones files nor mounts an overlay";
+            for l in wrap(text, 2) {
+                out.push_str(&l);
+                out.push('\n');
+            }
+        }
+        if let Some(by) = r["paused_by"].as_str() {
+            let text = format!(
+                "paused by {by}: no new job (drgnx runner resume {})",
+                r["name"].as_str().unwrap_or("")
+            );
+            for l in wrap(&text, 2) {
                 out.push_str(&l);
                 out.push('\n');
             }
         }
         if let Some(why) = r["stale_bundle"].as_str() {
             let text = format!(
-                "old bundle: {why} (ratatoskr runner upgrade {})",
+                "old bundle: {why} (drgnx runner upgrade {})",
                 r["name"].as_str().unwrap_or("")
             );
             for l in wrap(&text, 2) {
@@ -971,9 +1081,12 @@ pub fn format_net(v: &Value) -> String {
     out
 }
 
-/// `runner disk` as text of at most [`WIDTH`] columns: per runner its free space, what drgnx keeps, the owner's quota
-/// and btrfs's unallocated space when there are any, the use per kind with what may go now, and every item with its
-/// size and state (`active`, `idle`, `evictable`, `pinned`).
+/// What stands in place of a size that the runner did not read yet.
+const MEASURED: &str = "is measured";
+
+/// `runner disk` as text of at most [`WIDTH`] columns: per runner its free space, what drgnx keeps, why a build there may start
+/// from an older result, the owner's quota and btrfs's unallocated space when there are any, the use per kind with what may go
+/// now, and every item with its size and state (`active`, `idle`, `evictable`, `pinned`).
 pub fn format_disk(v: &Value) -> String {
     let machines = v["machines"].as_array().cloned().unwrap_or_default();
     if machines.is_empty() {
@@ -986,13 +1099,29 @@ pub fn format_disk(v: &Value) -> String {
     };
     for m in &machines {
         let n = |k: &str| m[k].as_u64().unwrap_or(0);
+        // a sum with a size that is not read yet is too low: no number is better than that one
+        let sum = |b: u64| match n("measuring") {
+            0 => gb(b),
+            _ => MEASURED.into(),
+        };
         line(format!(
             "{} · {} free of {} · ours {}",
             m["name"].as_str().unwrap_or(""),
             gb(n("free")),
             gb(n("total")),
-            gb(n("ours"))
+            sum(n("ours"))
         ));
+        let stuck = m["stuck"].as_array().into_iter().flatten();
+        for l in stuck.filter_map(Value::as_str).flat_map(|s| wrap(s, 2)) {
+            line(l);
+        }
+        let counted = m["counted"].as_u64();
+        if let Some(c) = counted {
+            line(format!(
+                "  counted before compression {} · ~ is an estimate",
+                sum(c)
+            ));
+        }
         let mut extra = Vec::new();
         if let Some(q) = m["quota"].as_u64() {
             extra.push(format!("quota {}", gb(q)));
@@ -1025,10 +1154,13 @@ pub fn format_disk(v: &Value) -> String {
                 line(l);
             }
         }
-        // on btrfs a size is an upper bound: shared extents are counted twice
+        // a disk that compresses says its bytes as a whole, so each size is an estimate; else a size on btrfs is an upper
+        // bound: shared extents are counted twice
         let btrfs = fs.iter().any(|f| f["btrfs"].is_object());
         let size = |b: u64| {
-            if btrfs {
+            if counted.is_some() {
+                format!("~ {}", gb(b))
+            } else if btrfs {
                 format!("≤ {}", gb(b))
             } else {
                 gb(b)
@@ -1036,12 +1168,18 @@ pub fn format_disk(v: &Value) -> String {
         };
         for c in m["classes"].as_array().cloned().unwrap_or_default() {
             let n = |k: &str| c[k].as_u64().unwrap_or(0);
+            let use_now = match n("measuring") {
+                0 => format!(
+                    "{:>9} {:>9} evictable",
+                    size(n("bytes")),
+                    size(n("evictable_bytes"))
+                ),
+                _ => MEASURED.into(),
+            };
             line(format!(
-                "  {:<15} {:>3} {:>9} {:>9} evictable",
+                "  {:<15} {:>3} {use_now}",
                 c["kind"].as_str().unwrap_or(""),
                 n("items"),
-                size(n("bytes")),
-                size(n("evictable_bytes"))
             ));
             if let Some(b) = c["budget"].as_u64().filter(|b| *b > 0) {
                 line(format!("    budget {}", gb(b)));
@@ -1049,18 +1187,18 @@ pub fn format_disk(v: &Value) -> String {
         }
         for i in m["items"].as_array().cloned().unwrap_or_default() {
             let raw = i["id"].as_str().unwrap_or("");
-            // an output pool folder (`output:<partition>/<output>/oK`) shows as `pool <output>/oK`
-            let id: String = match raw.strip_prefix("output:") {
-                Some(p) => {
-                    let mut tail = p.rsplit('/');
-                    let (k, o) = (tail.next().unwrap_or(""), tail.next().unwrap_or(""));
-                    format!("pool {o}/{k}")
-                }
-                None => raw.chars().take(28).collect(),
+            // the part of a build result (`part:<job>.<attempt>.<output>`) stands whole: it is what `runner pin` takes
+            let id: String = if raw.starts_with("part:") {
+                raw.into()
+            } else {
+                raw.chars().take(28).collect()
+            };
+            let bytes = match i["measuring"].as_bool() {
+                Some(true) => MEASURED.into(),
+                _ => size(i["bytes"].as_u64().unwrap_or(0)),
             };
             line(format!(
-                "    {id:<28} {:>9} {}",
-                size(i["bytes"].as_u64().unwrap_or(0)),
+                "    {id:<28} {bytes:>9} {}",
                 i["state"].as_str().unwrap_or("")
             ));
             if let Some(reason) = i["reason"].as_str() {
@@ -1184,6 +1322,35 @@ fn format_fs(f: &Value) -> Vec<String> {
     out
 }
 
+/// A `reclaim`'s whole list: FIRST is the answer at offset 0; while the list holds fewer than the plan's `total`, NEXT
+/// answers the page at the next offset (a dry run only: a real order is sent once). A page that adds nothing ends it (the
+/// plan changed between the calls). Returns the ids and the total.
+pub fn reclaim_pages(
+    first: &Value,
+    next: &mut dyn FnMut(u64) -> villa::Result<Value>,
+) -> villa::Result<(Vec<String>, u64)> {
+    let ids = |v: &Value| -> Vec<String> {
+        v["ids"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let total = first["total"].as_u64().unwrap_or(0);
+    let mut all = ids(first);
+    while (all.len() as u64) < total {
+        let page = ids(&next(all.len() as u64)?);
+        if page.is_empty() {
+            break;
+        }
+        all.extend(page);
+    }
+    Ok((all, total))
+}
+
 /// What `remove` without `--yes` says.
 fn remove_note(name: &str) -> String {
     format!(
@@ -1199,62 +1366,80 @@ fn cloud_off_note() -> String {
         .into()
 }
 
-/// A stored history as text: a line per series (its level, id and metric, the extremes over the whole span and the
-/// number of points), then the markers.
-pub fn format_history(v: &Value) -> String {
-    let series = v["series"].as_array().cloned().unwrap_or_default();
-    let markers = v["markers"].as_array().cloned().unwrap_or_default();
-    if series.is_empty() && markers.is_empty() {
-        return "no samples in that span\n".into();
+/// The hub as `runner top` follows it, or a test's fake.
+trait TopHub {
+    /// See [`Client::follow_process`]; the runners' states are followed too.
+    fn follow(&mut self) -> villa::Result<Option<Process>>;
+    /// See [`Client::still`].
+    fn still(&mut self, process: Process) -> villa::Result<()>;
+    /// This connection hears runner NAME's LEVEL.
+    fn hear(&mut self, name: &str, level: &str, every_ms: u64) -> villa::Result<()>;
+}
+
+impl TopHub for Client {
+    fn follow(&mut self) -> villa::Result<Option<Process>> {
+        let mut wait = Wait::Until(eykt::clock::real_now() + COMES_BACK);
+        self.follow_process("runners/telemetry/subscribe", &["runners"], &mut wait)
     }
-    let mut out = String::new();
-    for s in &series {
-        let points = s["points"].as_array().cloned().unwrap_or_default();
-        let fold = |k: &str, init: f64, f: fn(f64, f64) -> f64| {
-            points.iter().filter_map(|p| p[k].as_f64()).fold(init, f)
-        };
-        out.push_str(
-            &format!(
-                "{} {} {}: min {:.2} max {:.2} last {:.2} ({} points)",
-                s["level"].as_str().unwrap_or("?"),
-                s["id"].as_str().unwrap_or("?"),
-                s["metric"].as_str().unwrap_or("?"),
-                fold("min", f64::INFINITY, f64::min),
-                fold("max", f64::NEG_INFINITY, f64::max),
-                points
-                    .last()
-                    .and_then(|p| p["last"].as_f64())
-                    .unwrap_or(0.0),
-                points.len(),
-            )
-            .chars()
-            .take(WIDTH)
-            .collect::<String>(),
-        );
-        out.push('\n');
+
+    fn still(&mut self, process: Process) -> villa::Result<()> {
+        let mut wait = Wait::Until(eykt::clock::real_now() + CALL);
+        Client::still(self, process, &mut wait, &mut |_, _| {})
     }
-    for m in &markers {
-        out.push_str(
-            &format!(
-                "@{} {} {} {}",
-                m["at_ms"].as_u64().unwrap_or(0),
-                m["id"].as_str().unwrap_or("?"),
-                m["kind"].as_str().unwrap_or("?"),
-                m["detail"].as_str().unwrap_or(""),
-            )
-            .chars()
-            .take(WIDTH)
-            .collect::<String>(),
-        );
-        out.push('\n');
+
+    fn hear(&mut self, name: &str, level: &str, every_ms: u64) -> villa::Result<()> {
+        let params = json!({"runner": name, "level": level, "every_ms": every_ms});
+        self.call("runners/telemetry/subscribe", params, CALL)
+            .map(drop)
     }
-    // a window that passed the points or the bytes a page holds ends early: the cursor is the start of the rest
-    if v["next"].is_string() {
-        out.push_str(
-            "the window was cut here: ask again with a shorter --since or a larger --step for the rest\n",
-        );
+}
+
+/// The levels of a runner that `runner top` hears, held by a process of the jobs service.
+#[derive(Default)]
+struct Levels {
+    process: Option<Process>,
+    /// A new process of the service does not have the runner's link yet, so it tells nothing.
+    owed: bool,
+}
+
+impl Levels {
+    /// Hears every level of runner NAME from the service's process that runs now.
+    fn watch(&mut self, hub: &mut dyn TopHub, name: &str, every_ms: u64) -> villa::Result<()> {
+        self.process = hub.follow()?;
+        self.hear(hub, name, every_ms)
     }
-    out
+
+    fn hear(&mut self, hub: &mut dyn TopHub, name: &str, every_ms: u64) -> villa::Result<()> {
+        ["runner", "slot", "job"]
+            .into_iter()
+            .try_for_each(|level| hub.hear(name, level, every_ms))
+    }
+
+    /// EVENT with DATA, a change of a store, came. After an end of the service the levels are asked of its next process, again
+    /// at each change of the runners until it has the link to the runner. An error: the service is down.
+    fn moved(
+        &mut self,
+        hub: &mut dyn TopHub,
+        event: &str,
+        data: &Value,
+        name: &str,
+        every_ms: u64,
+    ) -> villa::Result<()> {
+        if moves_services(event, data)
+            && let Some(process) = self.process
+            && let Err(e) = hub.still(process)
+        {
+            if e.kind() != villa::Kind::Unavailable {
+                return Err(e);
+            }
+            self.process = hub.follow()?;
+            self.owed = true;
+        }
+        if self.owed {
+            self.owed = self.hear(hub, name, every_ms).is_err();
+        }
+        Ok(())
+    }
 }
 
 /// `runner top`: subscribes to NAME's runner, slot and job levels and redraws [`format_top`] every EVERY_MS until
@@ -1265,7 +1450,7 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
         return hub;
     }
     let fail = |e: villa::Error| {
-        annall::err_line(&format!("ratatoskr runner: {e}"));
+        annall::err_line(&format!("drgnx runner: {e}"));
         1
     };
     let mut c = match Client::user(b, env, Duration::from_secs(5)) {
@@ -1275,7 +1460,7 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
     let name = match name {
         Some(n) => n,
         None => {
-            let list = match c.call("runners/list", json!({}), CALL) {
+            let list = match c.call_of_command("runners/list", json!({}), CALL) {
                 Ok(l) => l,
                 Err(e) => return fail(e),
             };
@@ -1291,11 +1476,9 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
             }
         }
     };
-    for level in ["runner", "slot", "job"] {
-        let params = json!({"runner": name, "level": level, "every_ms": every_ms});
-        if let Err(e) = c.call("runners/telemetry/subscribe", params, CALL) {
-            return fail(e);
-        }
+    let mut levels = Levels::default();
+    if let Err(e) = levels.watch(&mut c, &name, every_ms) {
+        return fail(e);
     }
     let draw_every = Duration::from_millis(every_ms.max(100));
     let mut latest = Latest::new();
@@ -1321,6 +1504,11 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
                         .unwrap_or_default();
                     seen.insert(key.clone(), s["at_ms"].as_u64().unwrap_or(0));
                     latest.insert(key, values);
+                }
+            }
+            Ok(Some((event, data))) if is_change(&event) => {
+                if let Err(e) = levels.moved(&mut c, &event, &data, &name, every_ms) {
+                    return fail(e);
                 }
             }
             Ok(_) => {}
@@ -1360,7 +1548,7 @@ fn unconfirmed_text(host: &str, keys: &[(String, String)], command: &str) -> Str
 fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Option<i32> {
     let host = params["host"].as_str()?.to_string();
     let probed = Client::user(b, env, Duration::from_secs(5))
-        .and_then(|mut c| c.call("runners/probe-host", json!({"host": host}), ADD));
+        .and_then(|mut c| c.call_of_command("runners/probe-host", json!({"host": host}), ADD));
     // a probe that fails is the add's to report: it hits the same wall and says it in its own words
     let probed = probed.ok()?;
     if probed["host_key"].as_str() != Some("unconfirmed") {
@@ -1377,12 +1565,12 @@ fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Optio
         })
         .collect();
     let mut typed = format!(
-        "ratatoskr runner add {host} --trust {}",
+        "drgnx runner add {host} --trust {}",
         params["trust"].as_str()?
     );
     for (k, flag) in [
         ("name", "--name"),
-        ("profile", "--profile"),
+        ("role", "--role"),
         ("accept", "--accept"),
         ("root", "--root"),
         ("prefix", "--prefix"),
@@ -1402,6 +1590,9 @@ fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Optio
     for (k, flag) in [
         ("reserve_mib", "--reserve-mib"),
         ("reserve_threads", "--reserve-threads"),
+        ("away_reserve_mib", "--away-reserve-mib"),
+        ("dedicated_reserve_mib", "--dedicated-reserve-mib"),
+        ("dedicated_reserve_threads", "--dedicated-reserve-threads"),
         ("io_pct", "--io-pct"),
     ] {
         if let Some(n) = params[k].as_u64() {
@@ -1421,6 +1612,17 @@ fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Optio
     }
     params["pin"] = json!(keys.into_iter().map(|(_, fp)| fp).collect::<Vec<_>>());
     None
+}
+
+/// What `runner add` says of a runner whose pool file system neither clones nor overlays: its probe answered (it lists
+/// `podman`) and lists neither `fs-clone` nor `fs-overlay`. None for any other runner, and for one not probed yet.
+pub fn cold_note(runner: &Value) -> Option<String> {
+    let has = |f: &str| {
+        runner["features"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(f)))
+    };
+    (has("podman") && !has("fs-clone") && !has("fs-overlay")).then(forseti::share::cold_text)
 }
 
 /// `runner …`: the exit code.
@@ -1457,12 +1659,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             });
             ("runners/telemetry/range", params, CALL, json)
         }
-        RunnerCommand::Call { method, params } => (
-            method,
-            params,
-            if method == "runners/add" { ADD } else { CALL },
-            true,
-        ),
+        RunnerCommand::Call { method, params } => (method, params, within(method), true),
         RunnerCommand::Remove { name, yes } => {
             if !yes {
                 annall::out_text(&remove_note(&name));
@@ -1512,9 +1709,20 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     {
         return code;
     }
-    match Client::user(b, env, Duration::from_secs(5))
-        .and_then(|mut c| c.call(method, params, within))
-    {
+    let asked = params.clone();
+    let asked_of_hub = Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| {
+        let a = c.call_of_command(method, params, within)?;
+        if method != "runners/telemetry/range" {
+            return Ok(a);
+        }
+        history::pages(a, &mut |cursor| {
+            let mut p = asked.clone();
+            p["cursor"] = json!(cursor);
+            c.call(method, p, within)
+        })
+    });
+    match asked_of_hub {
+        Ok(a) if method == "runners/reclaim" => reclaim_answer(b, env, &asked, &a),
         Ok(a) => {
             // the graph's chains and holders are lines of words
             let key = match method {
@@ -1538,6 +1746,11 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             if let Some(why) = a["no_room"].as_str() {
                 annall::err_line(&(wrap(why, 0).join("\n")).to_string());
             }
+            if method == "runners/add"
+                && let Some(note) = cold_note(&a)
+            {
+                annall::err_line(&(wrap(&note, 0).join("\n")).to_string());
+            }
             if json_out
                 || !matches!(
                     method,
@@ -1546,7 +1759,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             {
                 annall::out_line(&a.to_string());
             } else if method == "runners/telemetry/range" {
-                annall::out_text(&format_history(&a));
+                annall::out_text(&history::format(&a));
             } else if method == "runners/disk" {
                 annall::out_text(&format_disk(&a));
             } else if method == "runners/net" {
@@ -1557,18 +1770,148 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr runner: {e}"));
+            annall::err_line(&format!("drgnx runner: {e}"));
             1
         }
     }
 }
 
+/// `runner reclaim`'s answer A to the call ASKED, printed whole: a dry run's list is paged past the wire's cap
+/// ([`reclaim_pages`]); a real order is sent once, so a list cut at the cap is said in words, with the plan's total.
+fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i32 {
+    let dry = a["dry_run"].as_bool() == Some(true);
+    let (ids, total) = if dry {
+        let mut next = |offset: u64| {
+            let mut p = asked.clone();
+            p["offset"] = json!(offset);
+            Client::user(b, env, Duration::from_secs(5))
+                .and_then(|mut c| c.call("runners/reclaim", p, CALL))
+        };
+        match reclaim_pages(a, &mut next) {
+            Ok(got) => got,
+            Err(e) => {
+                annall::err_line(&format!("drgnx runner: {e}"));
+                return 1;
+            }
+        }
+    } else {
+        let ids: Vec<String> = a["ids"]
+            .as_array()
+            .map(|v| {
+                v.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (ids, a["total"].as_u64().unwrap_or(0))
+    };
+    if (ids.len() as u64) < total {
+        annall::err_line(&format!(
+            "drgnx runner: {total} item(s) {}; the first {} are listed",
+            if dry {
+                "in the plan"
+            } else {
+                "ordered removed"
+            },
+            ids.len()
+        ));
+    }
+    annall::out_line(&json!({"ids": ids, "dry_run": dry, "total": total}).to_string());
+    0
+}
+
+mod history;
+
+#[cfg(test)]
+mod cold_tests;
+#[cfg(test)]
+mod unread_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A hub whose jobs service is process PIDS.0, then PIDS.1 and so on (none is left: it is down), and which has the link of
+    /// the runner after UNLINKED tries.
+    struct Top {
+        pids: std::collections::VecDeque<u32>,
+        unlinked: usize,
+        heard: Vec<String>,
+    }
+
+    impl TopHub for Top {
+        fn follow(&mut self) -> villa::Result<Option<Process>> {
+            let pid = self.pids.front();
+            pid.map(|p| Some(Process::runners(*p)))
+                .ok_or_else(|| villa::Error::unavailable("down until `services restart runners`"))
+        }
+
+        fn still(&mut self, process: Process) -> villa::Result<()> {
+            match self.pids.front() {
+                Some(p) if process == Process::runners(*p) => Ok(()),
+                _ => Err(villa::Error::unavailable("the runners service restarted")),
+            }
+        }
+
+        fn hear(&mut self, _: &str, level: &str, _: u64) -> villa::Result<()> {
+            if self.unlinked > 0 {
+                self.unlinked -= 1;
+                return Err(villa::Error::not_found("no runner desk"));
+            }
+            self.heard.push(level.into());
+            Ok(())
+        }
+    }
+
+    /// [D] `runner top` while the jobs service ends and comes back: it asks the new process for the levels, again at each
+    /// change of the runners until the link to the runner is there, and never without a change. A service that is down ends it
+    #[test]
+    fn the_view_of_a_runner_goes_on_in_the_next_process_of_the_service() {
+        let mut hub = Top {
+            pids: [1, 2].into(),
+            unlinked: 0,
+            heard: vec![],
+        };
+        let mut levels = Levels::default();
+        let services = json!({"store": "services"});
+        let runners = json!({"store": "runners"});
+        levels.watch(&mut hub, "desk", 100).unwrap();
+        assert_eq!(hub.heard, ["runner", "slot", "job"]);
+        let mut moved = |hub: &mut Top, data: &Value| {
+            levels.moved(hub, "bus/change", data, "desk", 100)?;
+            Ok::<_, villa::Error>(hub.heard.len())
+        };
+        assert_eq!(moved(&mut hub, &services).unwrap(), 3, "the same process");
+
+        hub.pids.pop_front();
+        hub.unlinked = 2;
+        assert_eq!(moved(&mut hub, &services).unwrap(), 3, "no link yet");
+        assert_eq!(moved(&mut hub, &runners).unwrap(), 3, "still none");
+        assert_eq!(moved(&mut hub, &runners).unwrap(), 6);
+        assert_eq!(moved(&mut hub, &runners).unwrap(), 6, "asked once");
+
+        hub.pids.clear();
+        let e = moved(&mut hub, &services).unwrap_err();
+        assert!(e.message().contains("services restart runners"), "{e:?}");
+    }
+
     fn p(args: &[&str]) -> villa::Result<RunnerCommand> {
         parse(args.iter().map(OsString::from))
+    }
+
+    /// [D] pure (the desktop, 2026-12-22: a reclaim of 573 items answered 256, cut to the wire's cap with no word) A dry
+    /// reclaim lists the whole plan: the pages after the first are asked by offset until the list holds the total.
+    #[test]
+    fn a_dry_reclaim_pages_through_the_whole_plan() {
+        let first = json!({"ids": ["a", "b"], "total": 3, "dry_run": true});
+        let mut asked = vec![];
+        let (ids, total) = reclaim_pages(&first, &mut |offset| {
+            asked.push(offset);
+            Ok(json!({"ids": ["c"], "total": 3, "dry_run": true}))
+        })
+        .unwrap();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(total, 3);
+        assert_eq!(asked, [2]);
     }
 
     /// [D] pure: `runner net` takes at most one runner and `--json`; its text shows each interface with its kind, state and
@@ -1661,13 +2004,9 @@ mod tests {
                 params: json!({"battery_ok": true, "heavy_for_min": 0}),
             })
         );
-        assert_eq!(
-            p(&["switch", "--max-job-mib", "12288"]),
-            Ok(RunnerCommand::Call {
-                method: "runners/switch",
-                params: json!({"max_job_mib": 12288}),
-            })
-        );
+        // the per-job ceiling is the `jobs.sizing.machine.NAME.max-job-mib` key only (allocator design 5.8.7)
+        let e = p(&["switch", "--max-job-mib", "12288"]);
+        assert!(e.is_err(), "{e:?}");
         assert_eq!(
             p(&["switch", "--jobs", "off"]),
             Ok(RunnerCommand::Call {
@@ -1688,7 +2027,7 @@ mod tests {
     }
 
     fn runner(name: &str, state: &str) -> Value {
-        json!({"name": name, "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all",
+        json!({"name": name, "host": "h", "trust": "mine", "role": "dedicated", "accept": "all",
             "root": "/r", "prefix": "drgnx", "arch": "x86_64", "os": "Fedora", "cores": 16, "mem_mib": 31744,
             "disk_free_gb": 81, "podman": "5.4", "linger": true, "landlock_abi": 8, "features": [],
             "state": state, "strikes": 0, "jobs": 4, "checked": 50_520.0})
@@ -1715,7 +2054,7 @@ mod tests {
         // a runner not heard for long says it in minutes
         let text = format_list_at(
             &json!({"runners": [{
-            "name": "x", "trust": "mine", "profile": "dedicated", "accept": "all", "state": "ready",
+            "name": "x", "trust": "mine", "role": "dedicated", "accept": "all", "state": "ready",
             "link": {"ping_ms": 2, "skew_ms": 4, "skew_within_ms": 1, "heard_at": 50_000}}]}),
             50_000 + 600,
         );
@@ -1816,7 +2155,7 @@ mod tests {
                 "latency_ms": 4.0, "temp_c": 47.0,
                 "btrfs": {"unallocated": 12_000_000_000u64, "data_total": 300_000_000_000u64,
                           "data_used": 100_000_000_000u64, "meta_total": 10_000_000_000u64,
-                          "meta_used": 5_000_000_000u64, "slack": 200_000_000_000u64, "level": "floor",
+                          "meta_used": 5_000_000_000u64, "slack": 200_000_000_000u64, "level": "low",
                           "reclaim_count": 7, "reclaim_bytes": 4096, "dynamic_reclaim": false, "still_s": 7200},
                 "notes": [{"level": "alarm", "text": "btrfs: 12.0 GB unallocated",
                            "command": "sudo btrfs balance start -dusage=50 /srv"}]
@@ -1831,7 +2170,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
   quota 200.0 GB
   /srv btrfs · 412.0 GB free of 1000.0 GB
     4.0 ms/IO · 47°C
-    btrfs 12.0 GB unallocated (floor)
+    btrfs 12.0 GB unallocated (low)
     data 100.0/300.0 GB (slack 200.0 GB) · meta 5.0/10.0 GB
     reclaim 7 times, 4096 B, still 2h · dynamic reclaim off
     ! btrfs: 12.0 GB unallocated
@@ -1972,13 +2311,27 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         for l in text.lines() {
             assert!(l.chars().count() <= WIDTH, "{l:?} is over {WIDTH} columns");
         }
-        // an output pool folder is named by its output and number, not cut at 28 columns
+        // a disk that compresses: the real bytes first, the count beside them, and each size marked as an estimate
+        let real = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 1u64, "total": 2u64, "ours": 46_000_000_000u64, "counted": 170_000_000_000u64,
+            "classes": [{"kind": "output", "items": 1, "bytes": 5_000_000_000u64, "evictable_bytes": 0}],
+            "items": []
+        }]}));
+        assert!(
+            real.contains("ours 46.0 GB\n  counted before compression 170.0 GB"),
+            "{real}"
+        );
+        assert!(real.contains("~ 5.0 GB"), "{real}");
+        // the part of a build result is named whole, not cut at 28 columns
         let pool = format_disk(&json!({"machines": [{
             "name": "desk", "free": 1u64, "total": 2u64, "ours": 1u64, "classes": [],
-            "items": [{"id": "output:p/private/author/tc1/target/o3", "kind": "cache", "owner": "p",
+            "items": [{"id": "part:x0a1b2c3d4e5f.12.node_modules", "kind": "cache", "owner": "p",
                        "bytes": 9_000_000_000u64, "last_used": 1, "state": "idle"}]
         }]}));
-        assert!(pool.contains("    pool target/o3 "), "{pool}");
+        assert!(
+            pool.contains("    part:x0a1b2c3d4e5f.12.node_modules "),
+            "{pool}"
+        );
         assert!(format_disk(&json!({"machines": []})).starts_with("no disk reports"));
         assert_eq!(
             p(&["disk"]),
@@ -2010,21 +2363,47 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
     }
 
-    /// Pattern D: a workstation's set reserve is shown with its profile, and a runner whose floor and reserve leave no
+    /// Pattern D: a shared machine's set reserve is shown with its role, and a runner whose floor and reserve leave no
     /// room for jobs says so in full, wrapped to the width.
     #[test]
     fn the_list_shows_the_reserve_and_no_room() {
         let mut r = runner("mac", "ready");
-        r["profile"] = json!("workstation");
+        r["role"] = json!("shared");
         r["reserve_mib"] = json!(2048);
         r["no_room"] = json!("mac has no room for jobs: 5376 MiB available");
         let text = format_list(&json!({"runners": [r]}));
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines[0],
-            "● mac            mine      workstation 2048M · all"
-        );
+        assert_eq!(lines[0], "● mac            mine      shared 2048M · all");
         assert_eq!(lines[2], "  mac has no room for jobs: 5376 MiB available");
+    }
+
+    /// [D] pure: a runner whose disk is under its stop floor says so in the list, though it is ready
+    #[test]
+    fn the_list_names_a_low_disk() {
+        let mut r = runner("box", "ready");
+        r["low_disk"] = json!("low disk: 15.0 GB free");
+        let text = format_list(&json!({"runners": [r]}));
+        assert!(
+            text.lines().any(|l| l == "  low disk: 15.0 GB free"),
+            "{text}"
+        );
+    }
+
+    /// Pattern D: the machine line says whether a person works there, from the runner's last `ready`.
+    #[test]
+    fn the_list_shows_whether_a_person_works_at_the_machine() {
+        let mut r = runner("mac", "ready");
+        r["presence"] = json!("present");
+        let text = format_list(&json!({"runners": [r]}));
+        assert!(
+            text.lines().nth(1).unwrap().contains(" · present"),
+            "{text}"
+        );
+        let none = format_list(&json!({"runners": [runner("mac", "ready")]}));
+        assert!(
+            !none.contains("present") && !none.contains("away"),
+            "{none}"
+        );
     }
 
     // [D] pure (runners batch 2): a runner still on an older bundle than the hub's says so and why, with the way to try
@@ -2038,7 +2417,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             flat.contains(
-                "old bundle: the hub's bundle was not copied: disk full (ratatoskr runner upgrade desktop)"
+                "old bundle: the hub's bundle was not copied: disk full (drgnx runner upgrade desktop)"
             ),
             "{text}"
         );
@@ -2051,6 +2430,61 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
     }
 
+    // [D] pure: a runner whose account another runner of drgnx has says so with the hub's words, and so does this machine's
+    // own runner, which is no row: also when the list has no runner
+    #[test]
+    fn the_list_says_that_another_runner_has_the_account() {
+        let why = "this account already has a drgnx runner (the runner in /other of hub hub, process 7, serving)";
+        let mut r = runner("desktop", "unreachable");
+        r["account_taken"] = json!(why);
+        for (list, whose) in [
+            (json!({"runners": [r]}), ""),
+            (json!({"runners": [], "local_off": why}), "this machine: "),
+        ] {
+            let text = format_list(&list);
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains(&format!("{whose}{why}")), "{text}");
+        }
+    }
+
+    // [D] pure: `runner upgrade` copies the bundle and `runner check` runs the checks of an add on the host, so each may take
+    // as long as an add; a call that changes a word at the hub is quick
+    #[test]
+    fn an_upgrade_and_a_check_may_take_as_long_as_an_add() {
+        for method in ["runners/add", "runners/upgrade", "runners/check"] {
+            assert_eq!(within(method), ADD, "{method}");
+        }
+        assert_eq!(within("runners/pause"), CALL);
+    }
+
+    // [D] pure (runner faults, item 4: the user wants to pause a runner): `runner pause NAME` and `runner resume NAME` are
+    // one call each, this machine is `local` as for any runner, and the list says who paused a runner and how it resumes
+    #[test]
+    fn runner_pause_and_resume_are_one_call_each_and_the_list_says_who_paused() {
+        for (word, method) in [("pause", "runners/pause"), ("resume", "runners/resume")] {
+            for name in ["desktop", "local"] {
+                assert_eq!(
+                    p(&[word, name]),
+                    Ok(RunnerCommand::Call {
+                        method,
+                        params: json!({"name": name}),
+                    })
+                );
+            }
+            assert!(p(&[word]).is_err(), "{word} needs a name");
+        }
+        let mut r = runner("desktop", "ready");
+        r["paused_by"] = json!("user");
+        let text = format_list(&json!({"runners": [r]}));
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("paused by user: no new job (drgnx runner resume desktop)"),
+            "{text}"
+        );
+        let none = format_list(&json!({"runners": [runner("desktop", "ready")]}));
+        assert!(!none.contains("paused"), "{none}");
+    }
+
     // [D] pure
     #[test]
     fn the_arguments_become_the_hubs_calls() {
@@ -2060,18 +2494,11 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
         assert_eq!(
             p(&[
-                "add",
-                "desk",
-                "--trust",
-                "mine",
-                "--profile",
-                "workstation",
-                "--root",
-                "/srv/r"
+                "add", "desk", "--trust", "mine", "--role", "shared", "--root", "/srv/r"
             ]),
             Ok(RunnerCommand::Call {
                 method: "runners/add",
-                params: json!({"host": "desk", "trust": "mine", "profile": "workstation", "root": "/srv/r"}),
+                params: json!({"host": "desk", "trust": "mine", "role": "shared", "root": "/srv/r"}),
             })
         );
         // a Mac in another account, or an administrator's: each allowance is its own flag
@@ -2089,43 +2516,71 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"host": "me@mac", "trust": "mine", "allow_own_account": true, "allow_admin": true}),
             })
         );
-        // a workstation's reserve for its user, at add and after; a profile change is applied at once
+        // a shared machine's reserve for its user, at add and after; a role change is applied at once
         assert_eq!(
             p(&[
                 "add",
                 "mac",
                 "--trust",
                 "mine",
-                "--profile",
-                "workstation",
+                "--role",
+                "shared",
                 "--reserve-mib",
                 "2048"
             ]),
             Ok(RunnerCommand::Call {
                 method: "runners/add",
-                params: json!({"host": "mac", "trust": "mine", "profile": "workstation", "reserve_mib": 2048}),
+                params: json!({"host": "mac", "trust": "mine", "role": "shared", "reserve_mib": 2048}),
             })
         );
         assert_eq!(
-            p(&["profile", "mac", "workstation", "--reserve-mib", "1024"]),
+            p(&[
+                "profile",
+                "mac",
+                "--role",
+                "shared",
+                "--reserve-mib",
+                "1024"
+            ]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "mac", "profile": "workstation", "reserve_mib": 1024}),
+                params: json!({"name": "mac", "role": "shared", "reserve_mib": 1024}),
             })
         );
         assert_eq!(
-            p(&["profile", "mac", "dedicated"]),
+            p(&["profile", "mac", "--role", "dedicated"]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "mac", "profile": "dedicated"}),
+                params: json!({"name": "mac", "role": "dedicated"}),
             })
         );
+        // the user sets a reserve on both kinds of machine
+        assert_eq!(
+            p(&[
+                "profile",
+                "mac",
+                "--away-reserve-mib",
+                "8192",
+                "--dedicated-reserve-mib",
+                "2048",
+                "--dedicated-reserve-threads",
+                "2"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/set",
+                params: json!({"name": "mac", "away_reserve_mib": 8192,
+                    "dedicated_reserve_mib": 2048, "dedicated_reserve_threads": 2}),
+            })
+        );
+        assert!(p(&["profile", "mac", "--dedicated-reserve-mib", "lots"]).is_err());
+        assert!(p(&["profile", "mac", "dedicated"]).is_err());
         assert!(p(&["add", "mac", "--trust", "mine", "--reserve-mib", "lots"]).is_err());
         // the desktop's reserve: 2048 MiB and 2 threads on a dedicated machine, written into its `jobs.sizing` by the hub
         assert_eq!(
             p(&[
                 "profile",
                 "desktop",
+                "--role",
                 "dedicated",
                 "--reserve-mib",
                 "2048",
@@ -2134,26 +2589,17 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             ]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "desktop", "profile": "dedicated", "reserve_mib": 2048, "reserve_threads": 2}),
+                params: json!({"name": "desktop", "role": "dedicated", "reserve_mib": 2048, "reserve_threads": 2}),
             })
         );
-        assert!(
-            p(&[
-                "profile",
-                "desktop",
-                "dedicated",
-                "--reserve-threads",
-                "two"
-            ])
-            .is_err()
-        );
-        assert!(p(&["profile", "mac", "big"]).is_err());
+        assert!(p(&["profile", "desktop", "--reserve-threads", "two"]).is_err());
+        assert!(p(&["profile", "mac", "--role", "big"]).is_err());
         // the timing island, as the user names it (the runner checks it against its caches)
         assert_eq!(
-            p(&["profile", "desk", "dedicated", "--island", "0-5,12-17"]),
+            p(&["profile", "desk", "--island", "0-5,12-17"]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "desk", "profile": "dedicated", "island": "0-5,12-17"}),
+                params: json!({"name": "desk", "island": "0-5,12-17"}),
             })
         );
         // the IO gate's limit (Task 23: the desktop's is 35), at add and after
@@ -2163,7 +2609,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 "desktop",
                 "--trust",
                 "mine",
-                "--profile",
+                "--role",
                 "dedicated",
                 "--root",
                 "/srv/builder/runner",
@@ -2174,19 +2620,29 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             ]),
             Ok(RunnerCommand::Call {
                 method: "runners/add",
-                params: json!({"host": "desktop", "trust": "mine", "profile": "dedicated",
+                params: json!({"host": "desktop", "trust": "mine", "role": "dedicated",
                     "root": "/srv/builder/runner", "prefix": "bld-run", "io_pct": 35}),
             })
         );
         assert_eq!(
-            p(&["profile", "desktop", "dedicated", "--io-pct", "35"]),
+            p(&["profile", "desktop", "--io-pct", "35"]),
             Ok(RunnerCommand::Call {
                 method: "runners/set",
-                params: json!({"name": "desktop", "profile": "dedicated", "io_pct": 35}),
+                params: json!({"name": "desktop", "io_pct": 35}),
             })
         );
+        for (word, on) in [("off", false), ("on", true)] {
+            assert_eq!(
+                p(&["profile", "desktop", "--battery-ok", word]),
+                Ok(RunnerCommand::Call {
+                    method: "runners/set",
+                    params: json!({"name": "desktop", "battery_ok": on}),
+                })
+            );
+        }
+        assert!(p(&["profile", "desktop", "--battery-ok", "maybe"]).is_err());
         assert!(p(&["add", "desktop", "--trust", "mine", "--io-pct", "lots"]).is_err());
-        assert!(p(&["profile", "desktop", "dedicated", "--io-pct", "-1"]).is_err());
+        assert!(p(&["profile", "desktop", "--io-pct", "-1"]).is_err());
         // a container feature, per runner and per project
         assert_eq!(
             p(&["feature", "desk", "render", "on", "--project", "drgnx"]),
@@ -2200,6 +2656,21 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             Ok(RunnerCommand::Call {
                 method: "runners/feature",
                 params: json!({"name": "desk", "project": "drgnx", "feature": "build-net", "on": true}),
+            })
+        );
+        // the nested-containers design: the user's grant of one project's nested containers on one runner
+        assert_eq!(
+            p(&[
+                "feature",
+                "desk",
+                "nested-containers",
+                "on",
+                "--project",
+                "drgnx"
+            ]),
+            Ok(RunnerCommand::Call {
+                method: "runners/feature",
+                params: json!({"name": "desk", "project": "drgnx", "feature": "nested-containers", "on": true}),
             })
         );
         assert!(
@@ -2427,7 +2898,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 ("psi_cpu", 1.5),
                 ("psi_mem", 0.0),
                 ("psi_io", 12.0),
-                ("headroom_mib", 1234.0),
+                ("free_for_jobs_mib", 1234.0),
             ],
         );
         put("slot", "s1-0", &[("cpu", 0.3), ("mem_mib", 256.0)]);
@@ -2438,7 +2909,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
         let text = format_top("r1", &latest);
         let want = "\
-r1  cpu 1.0  free 7812M  psi 1.5/0.0/12.0  room 1234M
+r1  cpu 1.0  avail 7812M  psi 1.5/0.0/12.0  for jobs 1234M
 level id               cpu  mem MiB io MiB/s
 slot  s1-0             0.3      256      0.0
 job   a3f              1.0     1024      2.5
@@ -2479,7 +2950,7 @@ job   a3f              1.0     1024      2.5
             ("ssh-ed25519".to_string(), "SHA256:aaa".to_string()),
             ("ssh-rsa".to_string(), "SHA256:bbb".to_string()),
         ];
-        let text = unconfirmed_text("desk", &keys, "ratatoskr runner add desk --trust mine");
+        let text = unconfirmed_text("desk", &keys, "drgnx runner add desk --trust mine");
         assert!(
             text.contains("desk") && text.contains("not known"),
             "{text}"
@@ -2487,9 +2958,7 @@ job   a3f              1.0     1024      2.5
         assert!(text.contains("ssh-ed25519 SHA256:aaa"), "{text}");
         assert!(text.contains("ssh-rsa SHA256:bbb"), "{text}");
         assert!(
-            text.contains(
-                "ratatoskr runner add desk --trust mine --pin SHA256:aaa --pin SHA256:bbb"
-            ),
+            text.contains("drgnx runner add desk --trust mine --pin SHA256:aaa --pin SHA256:bbb"),
             "{text}"
         );
         for l in text.lines() {

@@ -92,8 +92,11 @@ impl StdError for ProxyFailure {}
 #[derive(Clone)]
 struct Dial {
     http: HttpConnector,
-    proxy: Arc<Matcher>,
+    proxy: Rules,
 }
+
+/// The proxy rules that hold at a new connection.
+type Rules = Arc<dyn Fn() -> Arc<Matcher> + Send + Sync>;
 
 type DialFuture = Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, BoxError>> + Send>>;
 
@@ -108,7 +111,7 @@ impl Service<Uri> for Dial {
 
     fn call(&mut self, dst: Uri) -> Self::Future {
         let mut http = self.http.clone();
-        match self.proxy.intercept(&dst) {
+        match (self.proxy)().intercept(&dst) {
             None => {
                 Box::pin(async move { http.call(dst).await.map_err(|e| Box::new(e) as BoxError) })
             }
@@ -173,23 +176,88 @@ pub struct Upstream {
     client: Client<Connector, Full<Bytes>>,
 }
 
+/// The variables that name a proxy, the upper case first. The address in one can hold a password.
+pub const PROXY_VARS: &[&str] = &[
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// The variables that say where the machine's own certificates are: the check of a server reads them.
+pub const CERT_VARS: &[&str] = &["SSL_CERT_FILE", "SSL_CERT_DIR"];
+
+/// What a process that got no proxy in its environment was handed in its place ([`use_proxies`]).
+static HANDED: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+
+/// The value of a name of [`PROXY_VARS`], as it is now.
+type Value = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// From now on each [`Upstream`] of this process takes its proxy rules from VALUE, which gives the value of a name of
+/// [`PROXY_VARS`], and not from the environment: VALUE is asked at each new connection. For a service whose hub hands it
+/// the proxies. The first call counts.
+pub fn use_proxies(value: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
+    HANDED.get_or_init(|| Box::new(value));
+}
+
+/// The proxy variables that this process was handed, as they are now; none in a process that has them in its environment.
+/// For a child that makes connections of its own: it gets them, and no one else.
+pub fn handed_vars() -> Vec<(&'static str, String)> {
+    HANDED.get().map_or_else(Vec::new, |value| vars_of(value))
+}
+
+fn vars_of(value: &Value) -> Vec<(&'static str, String)> {
+    PROXY_VARS
+        .iter()
+        .filter_map(|name| Some((*name, value(name)?)))
+        .collect()
+}
+
+/// The rules of VALUE at each look.
+fn rules_of(value: impl Fn() -> Vec<(&'static str, String)> + Send + Sync + 'static) -> Rules {
+    Arc::new(move || Arc::new(matcher_of(&value())))
+}
+
+/// The rules that VARS say, as [`Matcher::from_env`] reads them from the environment.
+fn matcher_of(vars: &[(&'static str, String)]) -> Matcher {
+    let first = |name: &str| {
+        let found = vars.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+        found.map(|(_, value)| value.clone()).unwrap_or_default()
+    };
+    Matcher::builder()
+        .all(first("ALL_PROXY"))
+        .http(first("HTTP_PROXY"))
+        .https(first("HTTPS_PROXY"))
+        .no(first("NO_PROXY"))
+        .build()
+}
+
 impl Upstream {
-    /// A client whose proxy rules are read once from the environment (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`,
-    /// `NO_PROXY`, upper and lower case).
+    /// A client whose proxy rules are read once from the environment ([`PROXY_VARS`]); in a process that was handed them
+    /// ([`use_proxies`]), at each new connection.
     pub fn new(opts: UpstreamOpts) -> Result<Self, UpstreamError> {
+        if HANDED.get().is_some() {
+            return Self::with_rules(opts, rules_of(handed_vars));
+        }
         Self::with_proxy(opts, Matcher::from_env())
     }
 
     /// As [`Upstream::new`], with the proxy rules given (tests, and a caller that has its own).
     pub fn with_proxy(opts: UpstreamOpts, proxy: Matcher) -> Result<Self, UpstreamError> {
+        let proxy = Arc::new(proxy);
+        Self::with_rules(opts, Arc::new(move || proxy.clone()))
+    }
+
+    fn with_rules(opts: UpstreamOpts, proxy: Rules) -> Result<Self, UpstreamError> {
         let mut http = HttpConnector::new();
         http.set_connect_timeout(Some(opts.connect_timeout));
         http.set_nodelay(true);
         http.enforce_http(false);
-        let connector = tls_connector(Dial {
-            http,
-            proxy: Arc::new(proxy),
-        })?;
+        let connector = tls_connector(Dial { http, proxy })?;
         Ok(Self {
             client: Client::builder(TokioExecutor::new()).build(connector),
         })
@@ -501,6 +569,29 @@ mod tests {
         });
     }
 
+    /// Catches: a service that got the proxies from its hub and reads another rule out of them than the hub does.
+    #[test]
+    fn the_handed_variables_make_the_rules_of_the_environment() {
+        let vars = [
+            ("https_proxy", "http://user:pw@proxy.test:3128".to_string()),
+            ("ALL_PROXY", "http://all.test:1".to_string()),
+            ("NO_PROXY", "inside.test".to_string()),
+        ];
+        let rules = matcher_of(&vars);
+        let through = |url: &str| {
+            let to = rules.intercept(&url.parse::<Uri>().unwrap());
+            to.map(|i| i.uri().host().unwrap_or_default().to_string())
+        };
+        assert_eq!(through("https://a.test/").as_deref(), Some("proxy.test"));
+        assert_eq!(through("http://a.test/").as_deref(), Some("all.test"));
+        assert_eq!(through("https://inside.test/"), None);
+        assert!(
+            matcher_of(&[])
+                .intercept(&"https://a.test/".parse().unwrap())
+                .is_none()
+        );
+    }
+
     #[test]
     fn no_proxy_is_respected() {
         saman::block_on_current(async {
@@ -569,6 +660,47 @@ mod tests {
             go.send(()).unwrap();
             let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
             assert_eq!(&second[..], b"two");
+        });
+    }
+
+    // the rules are asked at each new connection; a proxy's password is in no error
+    #[test]
+    fn a_handed_proxy_is_read_at_each_connection_and_its_password_is_in_no_error() {
+        saman::block_on_current(async {
+            let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = |l: &TcpListener, auth: &str| {
+                format!("http://{auth}127.0.0.1:{}", l.local_addr().unwrap().port())
+            };
+            let (then, later) = (url(&first, ""), url(&second, "user:s3cretword@"));
+            let now = Arc::new(std::sync::Mutex::new(then));
+            let held = now.clone();
+            let rules = rules_of(move || vec![("http_proxy", saman::lock(&held).clone())]);
+            let client = Upstream::with_rules(Default::default(), rules).unwrap();
+            for (listener, next) in [(first, Some(later)), (second, None)] {
+                let proxy = saman::spawn("test:proxy", async move {
+                    let (mut conn, _) = listener.accept().await.unwrap();
+                    let mut head = vec![0; 4096];
+                    let n = conn.read(&mut head).await.unwrap();
+                    conn.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                    String::from_utf8_lossy(&head[..n]).into_owned()
+                });
+                let err = client.send(get("http://cloud.test/")).await.unwrap_err();
+                assert!(!err.to_string().contains("s3cretword"), "{err}");
+                let head = stund::real::timeout(Duration::from_secs(10), proxy)
+                    .await
+                    .expect("the connection goes to the proxy of now")
+                    .unwrap();
+                assert!(head.starts_with("CONNECT cloud.test:80 "), "{head}");
+                if let Some(next) = next {
+                    *saman::lock(&now) = next;
+                } else {
+                    let auth = head.to_ascii_lowercase();
+                    assert!(auth.contains("proxy-authorization: basic "), "{head}");
+                }
+            }
         });
     }
 }

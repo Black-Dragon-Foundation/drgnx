@@ -360,7 +360,7 @@ pub fn font_changes() -> (u32, usize, bool) {
     )
 }
 
-/// How many registered-fonts notifications have come: the driver drops Emacs's own font lists when it changes.
+/// How many registered-fonts notifications have come: the driver drops the host's own font lists when it changes.
 pub fn notes() -> u32 {
     NOTES.load(Ordering::Acquire)
 }
@@ -407,7 +407,7 @@ pub fn key(generation: usize, index: usize) -> usize {
 }
 const NAMED_BASE: usize = 1 << 31;
 
-/// Every listing made so far (leaked: a face's key, held in Emacs's entities, stays good for the session).
+/// Every listing made so far (leaked: a face's key, held in the host's entities, stays good for the session).
 fn listings() -> std::sync::MutexGuard<'static, Vec<&'static [Face]>> {
     static L: OnceLock<std::sync::Mutex<Vec<&'static [Face]>>> = OnceLock::new();
     saman::lock(L.get_or_init(Default::default))
@@ -415,7 +415,7 @@ fn listings() -> std::sync::MutexGuard<'static, Vec<&'static [Face]>> {
 
 /// The current listing and its generation: every face, in Core Text's family order
 /// (`mac_font_create_available_families`).  Listed on the first call, and again after Core Text's
-/// registered-fonts notification (a font installed or removed while Emacs runs; macfont drops its family cache then).
+/// registered-fonts notification (a font installed or removed while the host runs; macfont drops its family cache then).
 /// Faces of a family the listing leaves out follow it once asked for by name (`named`).
 pub fn listing() -> (usize, &'static [Face]) {
     let mut l = listings();

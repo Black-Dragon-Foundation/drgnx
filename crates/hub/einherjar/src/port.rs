@@ -1,13 +1,15 @@
 //! A session as stjorn's port ([`stjorn::host::AgentSession`]): what the moved crates call on a session.
 
 use crate::session::Session;
-use runstav::methods::agents::{DoParams, Entry, SessionStatus, Snapshot};
+use hattr::host::Boxed;
+use runstav::methods::agents::{DoParams, SessionStatus, Snapshot};
 use runstav::methods::matrix::Role;
 use runstav::wire::Error;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use stjorn::host::{AgentSession, Boxed};
+use stjorn::cleared::Out;
+use stjorn::host::{AgentSession, NumberedEntry};
 use stofn::origin::{HoldSource, Origin};
 
 /// A session the hub holds, as stjorn's port.
@@ -62,16 +64,20 @@ impl AgentSession for Held {
     fn snapshot(&self) -> Snapshot {
         self.0.snapshot()
     }
-    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<(u64, Entry)> {
-        self.0.entries_for(mids, cap)
+    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<NumberedEntry> {
+        let entries = self.0.entries_for(mids, cap);
+        entries
+            .into_iter()
+            .map(|(number, entry)| NumberedEntry { number, entry })
+            .collect()
     }
-    fn prompt(&self, text: String, origin: Origin) -> Result<(), Error> {
+    fn prompt(&self, text: Out, origin: Origin) -> Result<(), Error> {
         self.0.prompt(text, origin)
     }
-    fn prompt_keyed(&self, text: String, origin: Origin, key: Option<String>) -> Result<(), Error> {
+    fn prompt_keyed(&self, text: Out, origin: Origin, key: Option<String>) -> Result<(), Error> {
         self.0.prompt_keyed(text, origin, key)
     }
-    fn steer_in(&self, text: String) {
+    fn steer_in(&self, text: Out) {
         self.0.steer_in(text);
     }
     fn do_op(&self, p: DoParams) -> Result<bool, Error> {
@@ -104,7 +110,7 @@ impl AgentSession for Held {
     fn pair_read(&self, path: String) -> Boxed<'_, Result<String, String>> {
         Box::pin(self.0.pair_read(path))
     }
-    fn pair_write(&self, w: norn::tools::pair::PairWrite) -> Boxed<'_, Result<String, String>> {
+    fn pair_write(&self, w: verk::pair::PairWrite) -> Boxed<'_, Result<String, String>> {
         Box::pin(self.0.pair_write(w))
     }
     fn conclusion_recorded(&self, conclusion: &str) {

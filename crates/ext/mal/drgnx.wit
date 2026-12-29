@@ -3,9 +3,10 @@
 // those and of such records, and `result<T?, E>` with E an enum or a record. A 64-bit integer is exact up to 2^53 in Luau;
 // a list is bounded by `Limits.max_list`; a function that can fail returns `result<_, error>`. Anything changed or removed
 // here needs a version bump (the xtask's wit-check).
-package drgnx:api@0.1.0;
+package drgnx:api@0.2.0;
 
-/// The kinds of failure every interface shares (villa's wire names).
+/// The kinds of failure every interface shares (villa's wire names, and `busy` and `limit`). A caller reads a kind that
+/// it does not know as `internal`.
 interface types {
   enum error-kind {
     not-found,
@@ -15,6 +16,10 @@ interface types {
     invalid,
     cancelled,
     internal,
+    /// too much is waiting: try later
+    busy,
+    /// a size or a count limit is reached
+    limit,
   }
 
   /// What an API failure says: its kind, and a sentence for the caller.
@@ -22,6 +27,30 @@ interface types {
     kind: error-kind,
     message: string,
   }
+
+  /// Who asked for a call, with an id (the local user's is empty).
+  variant asker {
+    user(string),
+    agent(string),
+    extension(string),
+  }
+}
+
+/// What the editor says of a call. Each export of an extension gets the call's number; it is good while that call
+/// runs, and in the events that answer it. A number that is 0 is absent. It is information: no function takes a place
+/// back, and the editor judges each call by its own record.
+interface places {
+  use types.{error, asker};
+
+  window: func(call: u64) -> result<u64, error>;
+  tile: func(call: u64) -> result<u64, error>;
+  view: func(call: u64) -> result<u64, error>;
+  document: func(call: u64) -> result<u64, error>;
+  project: func(call: u64) -> result<u64, error>;
+  /// Who started the chain.
+  asked-by: func(call: u64) -> result<asker, error>;
+  /// The extensions that the call went through, the first one first.
+  via: func(call: u64) -> result<list<string>, error>;
 }
 
 /// The command registry (bod): what an extension offers and what it can run.
@@ -112,7 +141,7 @@ interface settings {
 interface ask {
   use types.{error};
 
-  /// Ask: the call returns the question's id at once and never waits. The answer comes later, to `entry.answered`. The
+  /// Ask: the call returns the question's id at once and never waits. The answer comes later, to `entry.event`. The
   /// timeout is in milliseconds, from 1 to 300000: an extension's question always has one; at its end the default is the
   /// answer. The answer is one of the choices.
   choose: func(title: string, body: string, choices: list<string>, default-choice: string, timeout-ms: u32) -> result<u64, error>;
@@ -135,15 +164,36 @@ interface notices {
   dismiss: func(id: u64) -> result<_, error>;
 }
 
-/// Documents (skjal). A document is named by the number the editor gave it when it opened it. Positions are chars.
+/// Documents (skjal). A document is named by the number the editor gave it when it opened it. Positions and lengths are
+/// chars. A number is good only where it came with the call's place or a right covers it; another number is
+/// `not-found`.
 interface buffers {
   use types.{error};
 
-  /// The text of the chars START to END (the end is clamped to the text). At most 1048576 chars at a time.
-  text: func(doc: u64, start: u64, end: u64) -> result<string, error>;
-  /// Replace DEL chars at AT with INS, as an edit by the caller's own writer (an extension is a writer of the document's
-  /// stream). The editor refuses it on a read-only document or past the end of the text.
-  edit: func(doc: u64, at: u64, del: u64, ins: string) -> result<_, error>;
+  /// A part of a text: the version it is of, where the next part starts, and the chars.
+  record part {
+    version: u64,
+    next: u64,
+    text: string,
+  }
+
+  /// One change: replace DEL chars at AT with INS. The positions are those of the version that the edit names, and the
+  /// changes of one edit do not overlap.
+  record change {
+    at: u64,
+    del: u64,
+    ins: string,
+  }
+
+  /// The open documents of the place's project.
+  open: func() -> result<list<u64>, error>;
+
+  /// The chars START to END (the end is clamped to the text) of VERSION (0: the version that is current), at most
+  /// 1048576 bytes: `next` says where to go on, at the same version. A version that is old is `conflict`.
+  text: func(doc: u64, start: u64, end: u64, version: u64) -> result<part, error>;
+  /// Make all CHANGES to VERSION as one undo step by the caller's own writer, or none; the new version. A version that
+  /// is old is `conflict`. The editor refuses a read-only document and a position past the end of the text.
+  edit: func(doc: u64, version: u64, changes: list<change>) -> result<u64, error>;
   /// The document's language (`rust`, `markdown`, `text`).
   language: func(doc: u64) -> result<string, error>;
   /// The names of the writers that edited the document in this session (`ext/<name>` for an extension).
@@ -166,13 +216,78 @@ interface views {
   projection: func(view: u64, start: u32, end: u32) -> result<string, error>;
 }
 
-interface entry {
+/// The UI (mynd): models an extension makes and patches, documents it shows, and the text of a pane. There is no row
+/// type: a list on screen is a document over models. A component's calls are applied at the next frame, a script's at
+/// once.
+interface ui {
   use types.{error};
+
+  /// What one field of a model holds.
+  enum field-kind {
+    %string,
+    number,
+    %bool,
+  }
+
+  /// One field of a model type.
+  record field-def {
+    name: string,
+    kind: field-kind,
+  }
+
+  /// A value: a field's, or an argument of a document.
+  variant value {
+    text(string),
+    number(f64),
+    flag(bool),
+  }
+
+  /// One field set to a value.
+  record field-set {
+    name: string,
+    value: value,
+  }
+
+  /// A change to a model.
+  variant model-op {
+    /// set one field
+    set(field-set),
+    /// put every field back to the type's first value
+    reset,
+  }
+
+  /// Where a shown document goes.
+  enum placement-intent {
+    /// beside the focused pane
+    beside,
+    /// in the focused pane's place
+    replace,
+    /// in a window of its own
+    window,
+  }
+
+  /// An object of a registered model type. All the ops of one `patch` are one version.
+  resource model {
+    constructor(type-name: string);
+    patch: func(ops: list<model-op>) -> result<_, error>;
+  }
+
+  /// Declare a model type: its name and its fields. A name is the extension's own: another extension's cannot be used.
+  register-type: func(name: string, fields: list<field-def>) -> result<_, error>;
+  /// Show a document with arguments; the result is the pane's number.
+  show: func(document: string, args: list<value>, placement: placement-intent) -> result<u64, error>;
+  /// The text of the rows START to END of a pane (marks, as the agent API's `ui.read` gives them).
+  read: func(pane: u64, start: u32, end: u32) -> result<string, error>;
+}
+
+interface entry {
+  use types.{error, error-kind};
 
   /// Called once after instantiation: the extension registers its commands.
   init: func();
-  /// Run a command the extension registered.
-  run: func(name: string) -> result<_, error>;
+  /// Run a command the extension registered, with its arguments as one JSON text. CALL is the call's number for
+  /// `places`.
+  run: func(name: string, args: string, call: u64) -> result<_, error>;
   /// How an answer came.
   enum answered-how {
     /// the user chose
@@ -185,12 +300,57 @@ interface entry {
     cancelled,
   }
 
-  /// An answer to a question the extension asked with `ask.choose`: it always comes, even when the question failed.
-  answered: func(question: u64, choice: string, how: answered-how);
+  /// The answer to `ask.choose`. It always comes, even when the question failed.
+  record answer {
+    question: u64,
+    choice: string,
+    how: answered-how,
+  }
+
+  /// The pane that a `ui.show` opened.
+  record shown {
+    request: u64,
+    pane: u64,
+  }
+
+  /// The text that a `ui.read` read.
+  record read-done {
+    request: u64,
+    text: string,
+  }
+
+  /// The end of a command that the extension ran.
+  record command-done {
+    request: u64,
+    ok: bool,
+    text: string,
+  }
+
+  /// A request that failed.
+  record failure {
+    request: u64,
+    kind: error-kind,
+    message: string,
+  }
+
+  /// What comes later. All numbers (`question`, `request`) come from one space. A new case is a breaking change (a
+  /// component's types match exactly), so it needs a new version of the package.
+  variant outcome {
+    answered(answer),
+    shown(shown),
+    read(read-done),
+    command(command-done),
+    failed(failure),
+  }
+
+  /// An answer to a call: CALL is the number of the call that asked. When the place of that call is gone, an answer
+  /// is `cancelled` with an empty choice, and `places` says that the numbers are 0.
+  event: func(call: u64, what: outcome);
 }
 
 world extension {
   import types;
+  import places;
   import commands;
   import keys;
   import settings;
@@ -198,5 +358,6 @@ world extension {
   import notices;
   import buffers;
   import views;
+  import ui;
   export entry;
 }

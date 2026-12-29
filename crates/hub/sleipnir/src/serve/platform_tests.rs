@@ -3,12 +3,12 @@
 
 use super::platform::fake::{Calls, Fake, Shared, Up};
 use super::*;
-use crate::linux::result::RESULT;
-use crate::proto::FrameReader;
+use crate::jobs::result::RESULT;
 use crate::sync::guard::{GB, Why};
 use crate::sync::register::Register;
 use forseti::disk::{DiskItem, ItemKind};
 use forseti::safety::Level;
+use hofr::FrameReader;
 use std::sync::{Arc, Mutex};
 
 mod load;
@@ -41,28 +41,28 @@ impl Out {
 }
 
 fn serve(b: &saman::Blocking, d: &Path) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    serve_with(b, d, Profile::Dedicated, Shared::default())
+    serve_with(b, d, MachineRole::Dedicated, Shared::default())
 }
 
 /// [`serve`] as PROFILE, with the fake's memory-pressure level shared with the test.
 fn serve_with(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
 ) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    serve_reserving(b, d, profile, pressure, None)
+    serve_reserving(b, d, role, pressure, None)
 }
 
 /// [`serve_with`], with `--reserve-mib`.
 fn serve_reserving(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
 ) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    serve_full(b, d, profile, pressure, reserve_mib, None)
+    serve_full(b, d, role, pressure, reserve_mib, None)
 }
 
 /// A dedicated [`serve`] with `--island ISLAND`.
@@ -74,7 +74,7 @@ fn serve_island(
     serve_full(
         b,
         d,
-        Profile::Dedicated,
+        MachineRole::Dedicated,
         Shared::default(),
         None,
         Some(island),
@@ -85,25 +85,25 @@ fn serve_island(
 fn serve_full(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
 ) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    serve_up(b, d, profile, pressure, reserve_mib, island, Up::default())
+    serve_up(b, d, role, pressure, reserve_mib, island, Up::default())
 }
 
 /// [`serve_full`] over the attempt units UP says are running: a `serve` started again beside what an earlier one left.
 fn serve_up(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
     up: Up,
 ) -> (Serve<Out>, Out, Shared<Calls>, Up) {
-    try_serve_up(b, d, profile, pressure, reserve_mib, island, up).unwrap()
+    try_serve_up(b, d, role, pressure, reserve_mib, island, up).unwrap()
 }
 
 /// The file whose presence in a test's folder makes the fake commit builds for real ([`start_on`]).
@@ -116,7 +116,7 @@ type Started = (Serve<Out>, Out, Shared<Calls>, Up);
 fn try_serve_up(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
@@ -124,23 +124,32 @@ fn try_serve_up(
 ) -> villa::Result<Started> {
     let island = island.map(str::to_string);
     let tweak = move |c: &mut Config| {
-        c.reserve_mib = reserve_mib;
         c.island = island;
     };
-    try_serve_as(b, d, profile, pressure, up, tweak)
+    let (mut s, out, calls, up) = try_serve_as(b, d, role, pressure, up, tweak)?;
+    // the reserve is the machine's `jobs.sizing` keys, which the hub sends in the `machine` frame
+    if let Some(mib) = reserve_mib {
+        let keys = forseti::SizingSettings {
+            reserve_mib: Some(mib),
+            dedicated_reserve_mib: mib,
+            ..Default::default()
+        };
+        s.machine(b, role, keys);
+    }
+    Ok((s, out, calls, up))
 }
 
 /// A `serve` as PROFILE over the units UP, with TWEAK applied to the config before it starts.
 fn try_serve_as(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     up: Up,
     tweak: impl FnOnce(&mut Config),
 ) -> villa::Result<Started> {
     let out = Out::default();
-    let (s, calls) = start_on(b, d, profile, pressure, up.clone(), tweak, out.clone())?;
+    let (s, calls) = start_on(b, d, role, pressure, up.clone(), tweak, out.clone())?;
     Ok((s, out, calls, up))
 }
 
@@ -148,13 +157,14 @@ fn try_serve_as(
 fn start_on<W: Write>(
     b: &saman::Blocking,
     d: &Path,
-    profile: Profile,
+    role: MachineRole,
     pressure: Shared<Option<Level>>,
     up: Up,
     tweak: impl FnOnce(&mut Config),
     out: W,
 ) -> villa::Result<(Serve<W>, Shared<Calls>)> {
     let calls = Shared::<Calls>::default();
+    // (the role comes as the hub sends it: the `machine` frame, applied below)
     // a test that wants the fake to commit finished builds into the runner folder's store (as the real platform does,
     // also at the start, for a build that ended while `serve` was down) leaves this file in D first
     if eitri::fs::present(b, d.join(COMMITS)) {
@@ -168,63 +178,59 @@ fn start_on<W: Write>(
         pressure,
         ..Fake::new(runtime)
     };
+    saman::lock(&calls).avail = Some(fake.avail_mib.clone());
     let mut cfg = Config {
         root: d.join("root"),
         prefix: "t".into(),
         hub_id: "hubA".into(),
-        profile,
         name: "fake".into(),
         watchdog: None,
         allow: Default::default(),
-        reserve_mib: None,
-        reserve_threads: None,
         io_pct: None,
         island: None,
         features: vec![],
         exe: None,
-        scheduler: None,
         light: false,
     };
     tweak(&mut cfg);
-    let s = Serve::with_platform(b, cfg, out, Box::new(fake))?;
+    let mut s = Serve::with_platform(b, cfg, out, Box::new(fake))?;
+    s.machine(b, role, forseti::SizingSettings::default());
     Ok((s, calls))
 }
 
-/// [D] (serve frame loop design: a `ready` may be one read old) a `ready` says when the machine was read for it, on the
-/// runner's clock.
-#[test]
-fn a_ready_says_when_its_values_were_read() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _, _) = serve(b, d.path());
-        let before = now_ms();
-        assert!(s.ready(b) == Next::Go);
-        let after = now_ms();
-        let sampled_ms = wire::ready_sampled(&out.take()).expect("no ready");
-        assert!(
-            (before..=after).contains(&sampled_ms),
-            "{before} <= {sampled_ms} <= {after}"
-        );
-    })
-    .unwrap();
-}
-
+mod act;
+mod admission;
 mod backlog;
 mod cleanup_pass;
 mod copies;
+mod disk_minutes;
+#[cfg(target_os = "linux")]
 mod disk_owners;
 mod disk_pass;
+mod gone_entries;
+mod hand;
 mod idle;
 mod net_watch;
-mod offers;
+mod no_inputs;
+mod one_writer;
+mod own_tree;
 mod parallel_record;
+mod pause;
+mod phases;
 mod pool_per_job;
 mod pool_sizing;
+mod presence;
 mod psi;
+mod pulls;
 mod ready;
 mod record;
+mod refused_starts;
+mod reread;
+mod results;
 mod returned;
-mod stream;
+mod sizes;
+mod time_limit;
+mod trigger;
 mod wire;
 
 /// A link the hub does not read: each write waits until the test lets the link go (drops its end of GATE), and says
@@ -272,7 +278,7 @@ fn a_pong_is_queued_while_the_pipe_is_full() {
         let (mut s, _calls) = start_on(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |_| {},
@@ -318,7 +324,7 @@ fn a_runner_root_inside_a_git_tree_is_refused() {
         let Err(e) = try_serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,
@@ -337,7 +343,7 @@ fn a_runner_root_inside_a_git_tree_is_refused() {
             try_serve_up(
                 b,
                 clean.path(),
-                Profile::Dedicated,
+                MachineRole::Dedicated,
                 Shared::default(),
                 None,
                 None,
@@ -353,7 +359,7 @@ fn jr() -> JobRef {
     JobRef {
         job: "j1".into(),
         attempt: 1,
-        nonce: crate::proto::Nonce([1; 16]),
+        nonce: hofr::Nonce([1; 16]),
     }
 }
 
@@ -391,15 +397,15 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
                 reserve_mib: 128,
             },
             jobs: 1,
-            probe: false,
-            follow: Default::default(),
             expected: None,
+            est: Default::default(),
             bundle: String::new(),
             unit: None,
             record: forseti::attempt::Attempt::restored("j", 1, 0, 0, None),
             input_key: String::new(),
             slot: None,
-            pool_base_mib: None,
+            no_trace: None,
+            test_job: false,
         };
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         s.live.insert(("j1".into(), 1), Live::new(dir, meta));
@@ -420,72 +426,6 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
         for id in &want {
             assert!(ids.contains(id), "{id} is not kept: {ids:?}");
         }
-    })
-    .unwrap();
-}
-
-/// [D] (proof 10e) a running probe holds its ceiling until its job-exec tells a peak; then its reservation is the peak
-/// times the margin (never under the peak, never over the ceiling). A job that is no probe holds its grant whatever its
-/// peak. A restart reads the same file, so the reservation comes back.
-#[test]
-fn a_running_probes_reservation_follows_the_peak_its_job_exec_told() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("root");
-        let meta = |probe: bool| attempts::Meta {
-            hub_id: "hubA".into(),
-            r: jr(),
-            spec: tests_spec(),
-            priority: forseti::Priority::P3,
-            grant: forseti::Grant {
-                cores: 1,
-                mem_cap_mib: 22_528,
-                reserve_mib: 22_528,
-            },
-            jobs: 1,
-            probe,
-            follow: forseti::sizing::ProbeFollow {
-                margin: 2.0,
-                floor_mib: 2048,
-            },
-            expected: None,
-            bundle: String::new(),
-            unit: None,
-            record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(5)),
-            input_key: String::new(),
-            slot: None,
-            pool_base_mib: None,
-        };
-        let dir = attempts::dir(&root, "j1", 1);
-        eitri::fs::create_dir_all(b, &dir).unwrap();
-        let reserve = |m: &attempts::Meta| {
-            work::running_of(
-                std::slice::from_ref(m),
-                |_| Some(0),
-                |m| work::peak_told(b, &root, m),
-            )[0]
-            .reserve_mib
-        };
-        assert_eq!(reserve(&meta(true)), 22_528, "no peak told: the ceiling");
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
-            b"4000",
-        )
-        .unwrap();
-        assert_eq!(
-            reserve(&meta(true)),
-            8000,
-            "the peak 4000 at the hub's margin 2.0, not the runner's own 1.25"
-        );
-        assert_eq!(reserve(&meta(false)), 22_528, "no probe: its grant");
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&dir.join(crate::linux::jobexec::MEM_PEAK)),
-            b"30000",
-        )
-        .unwrap();
-        assert_eq!(reserve(&meta(true)), 30_000, "never under the peak it told");
     })
     .unwrap();
 }
@@ -530,7 +470,7 @@ fn hello_and_probe_come_from_the_platform() {
 }
 
 /// [D] The probe and every ready say the memory the machine has available, so the hub can tell a user whose floor and
-/// reserve leave no room for jobs; a workstation's `--reserve-mib` is the reserve the budget takes.
+/// reserve leave no room for jobs; a shared machine's `--reserve-mib` is the reserve the budget takes.
 #[test]
 fn the_available_memory_and_the_set_reserve_reach_the_hub() {
     saman::entry(|b| {
@@ -538,7 +478,7 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
         let (mut s, out, _, _) = serve_reserving(
             b,
             d.path(),
-            Profile::Workstation,
+            MachineRole::Shared,
             Shared::default(),
             Some(1024),
         );
@@ -551,10 +491,10 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
                 }
             ) == Next::Go
         );
-        // the read at the hello says the room
+        // the look at the hello says the room
         let hello_frames = out.take();
         assert_eq!(
-            wire::room_free(&hello_frames),
+            wire::state_free(&hello_frames),
             Some(16_384 - 1536 - 1024),
             "{hello_frames:?}"
         );
@@ -567,15 +507,9 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
             panic!("no probe-result: {frames:?}");
         };
         assert_eq!(*mem_available_mib, 16_384);
+        // a look that finds the memory as it was says nothing more: the `state` of the hello holds the figure
         assert!(s.ready(b) == Next::Go);
-        let frames = out.take();
-        let Some(Frame::Ready {
-            mem_available_mib, ..
-        }) = frames.first()
-        else {
-            panic!("no ready: {frames:?}");
-        };
-        assert_eq!(*mem_available_mib, 16_384);
+        assert!(wire::states(&out.take()).is_empty());
     })
     .unwrap();
 }
@@ -588,7 +522,7 @@ fn serve_tweaked(
 ) -> (Serve<Out>, Out) {
     let up = Up::default();
     let (s, out, _, _) =
-        try_serve_as(b, d, Profile::Workstation, Shared::default(), up, tweak).unwrap();
+        try_serve_as(b, d, MachineRole::Shared, Shared::default(), up, tweak).unwrap();
     (s, out)
 }
 
@@ -596,14 +530,13 @@ fn serve_tweaked(
 fn heavy_offer() -> Frame {
     let mut spec = super::tests_spec();
     spec.weight = forseti::Weight::Heavy;
-    Frame::Offer {
+    Frame::Job {
         r: jr(),
         spec: Box::new(spec),
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        grant_hint: None,
-        sizing: None,
+        est: Default::default(),
     }
 }
 
@@ -616,7 +549,7 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
         let (mut s, out) = serve_tweaked(b, d.path(), |c| c.light = true);
         hello(b, &mut s);
         // the first read (at the hello) says the room
-        let free = wire::room_free(&out.take());
+        let free = wire::state_free(&out.take());
         assert_eq!(
             free,
             Some(16_384 - 1536 - forseti::LIGHT_RESERVE_MIB as i64)
@@ -649,9 +582,9 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
 }
 
 /// [D] The hub's `rules` change a light `serve`'s admission from the next offer: the laptop-only mode's end lets the
-/// heavy offer in, and the battery switch and the per-job ceiling reach its limits; another runner ignores them.
+/// heavy offer in, and the battery switch reaches its limits. Another runner takes the battery switch only.
 #[test]
-fn rules_change_a_light_serves_admission_and_no_others() {
+fn rules_change_a_light_serves_admission_and_the_battery_of_every_serve() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out) = serve_tweaked(b, d.path(), |c| c.light = true);
@@ -662,17 +595,12 @@ fn rules_change_a_light_serves_admission_and_no_others() {
                 Frame::Rules {
                     battery_ok: true,
                     heavy_until: Some(now_s() + 3600),
-                    max_job_mib: Some(8192),
                 }
             ) == Next::Go
         );
         assert_eq!(
-            (
-                s.limits.no_jobs_on_battery,
-                s.limits.max_job_mib,
-                s.limits.light_only
-            ),
-            (false, Some(8192), true)
+            (s.limits.no_jobs_on_battery, s.limits.light_only),
+            (false, true)
         );
         out.take();
         s.handle(b, heavy_offer());
@@ -687,14 +615,10 @@ fn rules_change_a_light_serves_admission_and_no_others() {
                 Frame::Rules {
                     battery_ok: false,
                     heavy_until: None,
-                    max_job_mib: None,
                 }
             ) == Next::Go
         );
-        assert_eq!(
-            (s.limits.no_jobs_on_battery, s.limits.max_job_mib),
-            (true, None)
-        );
+        assert!(s.limits.no_jobs_on_battery);
 
         let other = tempfile::tempdir().unwrap();
         let (mut s, _) = serve_tweaked(b, other.path(), |_| {});
@@ -703,33 +627,45 @@ fn rules_change_a_light_serves_admission_and_no_others() {
         s.handle(
             b,
             Frame::Rules {
-                battery_ok: true,
+                battery_ok: false,
                 heavy_until: Some(now_s() + 3600),
-                max_job_mib: Some(8192),
             },
         );
-        assert_eq!(s.limits, before);
+        assert_eq!(s.limits, before.with_battery_ok(false));
     })
     .unwrap();
 }
 
-/// [D] The hub's own machine runs two schedulers on one disk, the in-place jobs' and this `serve`'s: a named one keeps its
-/// own reservations apart from the default's; the binary it runs from (the installed bundle, not the hub) names its bundle.
+/// [D] pure: the bundle folder is `<root>/bin/<version>/`, read from the binary's path; a binary elsewhere is in none.
 #[test]
-fn a_serve_with_its_own_scheduler_and_binary_keeps_them() {
+fn the_installed_bundle_is_the_folder_the_binary_runs_from() {
+    assert_eq!(
+        installed_bundle(
+            Path::new("/r"),
+            Path::new("/r/bin/0123456789abcdef/sleipnir")
+        ),
+        Some("/r/bin/0123456789abcdef".into())
+    );
+    assert_eq!(
+        installed_bundle(Path::new("/r"), Path::new("/usr/bin/sleipnir")),
+        None
+    );
+}
+
+/// [D] The binary a `serve` runs from (the installed bundle, not the hub) names its bundle; with no binary given, the
+/// process's own is no bundle.
+#[test]
+fn a_serve_with_its_own_binary_keeps_it() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let exe = d.path().join("root/bin/b1/sleipnir");
         let (s, _) = serve_tweaked(b, d.path(), |c| {
-            c.scheduler = Some("drgnx-hub-runner".into());
             c.exe = Some(exe.clone());
         });
-        assert_eq!(s.scheduler, "drgnx-hub-runner");
-        assert_ne!(s.scheduler, "drgnx-hub");
         assert_eq!(s.bundle, "b1");
         let plain = tempfile::tempdir().unwrap();
         let (s, _) = serve_tweaked(b, plain.path(), |_| {});
-        assert_eq!(s.scheduler, "drgnx-hubA");
+        assert_eq!(s.bundle, "");
     })
     .unwrap();
 }
@@ -752,14 +688,13 @@ fn an_attempt_runs_through_the_platform() {
         out.take();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         let frames = out.take();
@@ -771,7 +706,7 @@ fn an_attempt_runs_through_the_platform() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -791,7 +726,7 @@ fn an_attempt_runs_through_the_platform() {
         );
         // a cancel while it runs is the platform's kill, after the reason is written
         s.handle(b, Frame::Cancel { r: jr() });
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         // the unit is down: the poll that checks units (tick's, every READY_EVERY) pumps the log, then finished; the
         // ended attempt's cleanup goes through the platform
         saman::lock(&up).clear();
@@ -828,16 +763,26 @@ fn spec_with_target() -> forseti::JobSpec {
 
 /// Offers SPEC's attempt to S and starts it; the frames the start gives.
 fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &forseti::JobSpec) {
+    offer_and_start_as(b, s, out, spec, &jr());
+}
+
+/// [`offer_and_start`] for the attempt R.
+fn offer_and_start_as(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    out: &Out,
+    spec: &forseti::JobSpec,
+    r: &JobRef,
+) {
     s.handle(
         b,
-        Frame::Offer {
-            r: jr(),
+        Frame::Job {
+            r: r.clone(),
             spec: Box::new(spec.clone()),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
-            sizing: None,
+            est: Default::default(),
         },
     );
     let frames = out.take();
@@ -848,8 +793,8 @@ fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &fo
     s.handle(
         b,
         Frame::Start {
-            r: jr(),
-            image: Some("img".into()),
+            r: r.clone(),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -886,178 +831,95 @@ fn ended_lend(
         .clone()
 }
 
-/// [D] (the proof run of 2026-12-13: nothing said which folder a cold build got) An attempt's outputs are lent, the
-/// runner keeps what it did in the attempt's folder (`lend.json`), and its result returns it as `lend`: each folder, warm or
-/// cold, and the rule that chose it.
+/// [D] (desktop, 2026-12-24: a borrow of 144 s, and no row said which part of it) The probe of the file system inside a
+/// borrow has a phase row of its own, before the row of the whole borrow.
 #[test]
-fn an_attempt_records_the_folders_it_was_lent_and_returns_them_in_its_result() {
+fn the_probe_inside_a_borrow_has_its_own_phase_row() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _calls, up) = serve(b, d.path());
+        let (mut s, out, _calls, _up) = serve(b, d.path());
         hello(b, &mut s);
         out.take();
         offer_and_start(b, &mut s, &out, &spec_with_target());
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        let kept = eitri::read_string(
-            b,
-            std::path::Path::new(&dir.join(crate::sync::outputs::LEND_FILE)),
-            eitri::SMALL_FILE,
-        )
-        .unwrap();
-        let fact: crate::sync::outputs::Lend = serde_json::from_str(&kept).unwrap();
-        let crate::sync::outputs::Lend::Lent { folders } = fact else {
-            panic!("a pooled stage is lent a folder: {kept}");
-        };
-        assert_eq!(folders.len(), 1);
-        assert_eq!(folders[0].folder, "o1");
-        assert!(!folders[0].warm, "the first folder is new");
-        assert_eq!(folders[0].pick, crate::sync::outputs::Pick::New);
-        let lend = ended_lend(b, &mut s, &out, &up, &dir);
-        assert_eq!(lend["outcome"], "lent", "{lend}");
-        assert_eq!(lend["folders"][0]["folder"], "o1");
+        let phases: Vec<String> = crate::jobs::phases::read(b, &dir)
+            .into_iter()
+            .map(|r| r.phase)
+            .filter(|p| p.starts_with("outputs-"))
+            .collect();
+        assert_eq!(phases, ["outputs-probe", "outputs-borrow"]);
     })
     .unwrap();
 }
 
-/// [D] An attempt that finds every folder held at its start (another job took the last one after its offer) builds in
-/// folders of its own, and its result says so with the typed reason, not only the runner's log.
+/// The folder of the parts under ROOT, broken: it is a file, so no start can be made.
+fn break_parts(b: &saman::Blocking, root: &Path) {
+    eitri::fs::write(b, root.join("parts"), b"").unwrap();
+}
+
+/// [D] A build that gets no start for a file error builds in folders of its own, and its result says so with the
+/// typed reason, not only the runner's log.
 #[test]
-fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
+fn a_build_with_no_start_has_a_private_outputs_fact_in_its_result() {
     saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, _calls, up) = serve(b, d.path());
         let root = d.path().join("root");
-        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
-        one.max_folders = 1;
-        reg.set_policy(b, &one).unwrap();
-        drop(reg);
         let spec = spec_with_target();
-        let decl = spec.derived.outputs[0].clone();
         hello(b, &mut s);
         out.take();
-        // admitted: the folder is free at the offer ...
-        let mut pool = Pool::open(b, &root, 1, 80 * GB).unwrap();
-        let first = pool
-            .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "w", &[])
-            .unwrap();
-        drop(first);
-        s.handle(
-            b,
-            Frame::Offer {
-                r: jr(),
-                spec: Box::new(spec.clone()),
-                priority: forseti::Priority::P3,
-                expected: None,
-                input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
-            },
-        );
-        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
-        // ... and taken by another job before the start
-        // (another job of the same stage: a stage holds at most `max-folders` folders, and takes no other stage's)
-        let held = pool
-            .borrow_all(
-                b,
-                &[(key_of(&spec, &decl, &[]), decl.clone())],
-                d.path(),
-                ("w2", &spec.name, ""),
-                &[],
-            )
-            .unwrap();
-        s.handle(
-            b,
-            Frame::Start {
-                r: jr(),
-                image: Some("img".into()),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: String::new(),
-            },
-        );
+        break_parts(b, &root);
+        offer_and_start(b, &mut s, &out, &spec);
         let dir = attempts::dir(&root, "j1", 1);
         let lend = ended_lend(b, &mut s, &out, &up, &dir);
         assert_eq!(
             lend,
-            serde_json::json!({"outcome": "private", "reason": "busy"})
+            serde_json::json!({"outcome": "private", "reason": "io"})
         );
-        drop(held);
     })
     .unwrap();
 }
 
-/// [D] (the proof run of 2026-12-13: the guard took the warm gate folder under the quota) The guard's plan names the rule
-/// that chose each pool folder (`Why::Folder`), and the newest folder of each stage is a queued pin of the plan.
+/// [D] (the desktop, 2026-12-21: private `target` folders of closed jobs held 75 GiB for a day, until `keep`) When the hub
+/// collects an attempt (`done`), the private folders of its declared outputs go; its log and its records stay for their
+/// keep time.
 #[test]
-fn a_planned_pool_folder_names_its_rule_and_each_stages_newest_is_pinned() {
+fn a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records() {
     saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
         let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, up) = serve(b, d.path());
         let root = d.path().join("root");
         let spec = spec_with_target();
-        let decl = spec.derived.outputs[0].clone();
-        let k = key_of(&spec, &decl, &[]);
-        let mut pool = Pool::open(b, &root, 4, 80 * GB).unwrap();
-        let tree: Vec<(String, String)> = vec![];
-        let mut lend = |stage: &str| {
-            let l = pool
-                .borrow_all(
-                    b,
-                    &[(k.clone(), decl.clone())],
-                    d.path(),
-                    ("w", stage, ""),
-                    &tree,
-                )
-                .unwrap()
-                .remove(0);
-            eitri::replace_file(b, std::path::Path::new(&l.path.join("f")), b"built").unwrap();
-            l
-        };
-        let (old, new) = (lend("build"), lend("build"));
-        let (old_id, new_id) = (old.id.clone(), new.id.clone());
-        pool.release(b, old, "w", &tree).unwrap();
-        pool.release(b, new, "w", &tree).unwrap();
-        use forseti::disk::plan::{Evict, Why as PlanWhy};
-        let mut plan = vec![
-            Evict {
-                id: old_id.clone(),
-                step: 2,
-                why: PlanWhy::Quota,
-                score: None,
-                rule: "disk.quota".into(),
-            },
-            Evict {
-                id: "image:abc".into(),
-                step: 2,
-                why: PlanWhy::Quota,
-                score: None,
-                rule: "disk.quota".into(),
-            },
-        ];
-        super::disk::name_folder_rules(b, &root, &mut plan);
-        assert_eq!(
-            plan[0].why,
-            PlanWhy::Folder(
-                forseti::disk::FolderRule::NotNewest,
-                Box::new(PlanWhy::Quota)
-            )
+        hello(b, &mut s);
+        out.take();
+        // no start can be made: this attempt builds in a folder of its own
+        break_parts(b, &root);
+        offer_and_start(b, &mut s, &out, &spec);
+        let dir = attempts::dir(&root, "j1", 1);
+        let own = dir.join("outputs").join("target");
+        eitri::fs::create_dir_all(b, own.join("debug")).unwrap();
+        eitri::replace_file(b, std::path::Path::new(&own.join("debug/big")), b"built").unwrap();
+        let lend = ended_lend(b, &mut s, &out, &up, &dir);
+        assert_eq!(lend["outcome"], "private", "{lend}");
+        assert!(
+            eitri::fs::present(b, &own),
+            "kept until the hub collects it"
         );
-        assert_eq!(plan[1].why, PlanWhy::Quota, "no pool folder: as it was");
-        let reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let items = reg.items();
-        // a job of no toolchain (a host stage) has none to be dead
-        let kept = crate::sync::outputs::best_per_stage(
-            b,
-            &root,
-            items.iter().map(|i| i.id.as_str()),
-            &BTreeSet::new(),
+        s.look_due = false;
+        s.handle(b, Frame::Done { r: jr() });
+        assert!(
+            !eitri::fs::present(b, &own),
+            "the private output folder goes at the collect"
         );
-        assert_eq!(kept, BTreeSet::from([new_id]), "only the stage's newest");
-        assert!(!kept.contains(&old_id));
+        assert!(
+            s.look_due,
+            "an attempt that leaves the live map owes a look: the parts that it held go there"
+        );
+        assert!(eitri::fs::present(b, dir.join(RESULT)), "the result stays");
+        assert!(
+            eitri::fs::present(b, dir.join(attempts::LOG)),
+            "the log stays"
+        );
     })
     .unwrap();
 }
@@ -1072,21 +934,20 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
         hello(b, &mut s);
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         s.handle(
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1111,7 +972,7 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
         let (mut s2, out2, calls2, _) = serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,
@@ -1129,7 +990,7 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
             "it is listed running"
         );
         assert!(s2.handle(b, Frame::Cancel { r: jr() }) == Next::Go);
-        assert_eq!(saman::lock(&calls2).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls2).killed, vec!["j1_1".to_string()]);
     })
     .unwrap();
 }
@@ -1151,21 +1012,20 @@ fn a_log_chunk_carries_the_runners_read_time() {
         out.take();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         s.handle(
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1251,6 +1111,17 @@ fn offered_with_units(
     out: &Out,
     argv: Option<Vec<String>>,
 ) {
+    offered_with_output(b, s, out, argv, None);
+}
+
+/// [`offered_with_units`] for a stage with output keys: OUTPUT rides on the `units-ask`.
+fn offered_with_output(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    out: &Out,
+    argv: Option<Vec<String>>,
+    output: Option<hofr::OutputSpec>,
+) {
     s.handle(
         b,
         Frame::Hello {
@@ -1261,25 +1132,31 @@ fn offered_with_units(
     out.take();
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: jr(),
             spec: Box::new(super::tests_spec()),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
-            sizing: None,
+            est: Default::default(),
         },
     );
     out.take();
     if let Some(argv) = argv {
-        s.handle(b, Frame::UnitsAsk { r: jr(), argv });
+        s.handle(
+            b,
+            Frame::UnitsAsk {
+                r: jr(),
+                argv,
+                output,
+            },
+        );
     }
     s.handle(
         b,
         Frame::Start {
             r: jr(),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -1310,8 +1187,11 @@ fn a_units_plan_replaces_the_command_and_launches() {
     );
     s.handle(b, Frame::UnitsPlan {
         r: jr(),
+        why: None,
         argv: Some(vec!["only".into(), "a".into()]),
         skip: false,
+        then: None,
+        views: vec![],
     });
     let frames = out.take();
     assert!(
@@ -1331,19 +1211,22 @@ fn a_skipped_plan_passes_without_running() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
-        saman::lock(&calls).units = Some(String::new());
+        saman::lock(&calls).units = Some("a crates/a\n".into());
         offered_with_units(b, &mut s, &out, Some(vec!["list".into()]));
         out.take();
         s.handle(
             b,
             Frame::UnitsPlan {
                 r: jr(),
+                why: None,
                 argv: None,
                 skip: true,
+                then: None,
+                views: vec![],
             },
         );
         assert!(saman::lock(&calls).launched.is_empty());
-        let result = crate::linux::result::ResultJson::read(
+        let result = crate::jobs::result::ResultJson::read(
             b,
             &attempts::dir(&d.path().join("root"), "j1", 1),
         )
@@ -1353,25 +1236,24 @@ fn a_skipped_plan_passes_without_running() {
     .unwrap();
 }
 
-/// [D] A listing that fails says so (`err`), and a plan of none runs the job as it is; an attempt with no units
-/// command starts at once; an empty command is answered with empty text and no platform call.
+/// [D] A plan of none runs the job as it is; an empty command is answered with empty text and no platform call.
 #[test]
-fn a_failed_listing_or_no_plan_runs_the_job_whole() {
+fn no_plan_runs_the_job_whole() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
+        saman::lock(&calls).units = Some("a crates/a\n".into());
         offered_with_units(b, &mut s, &out, Some(vec!["list".into()]));
-        let frames = out.take();
-        assert!(
-            matches!(frames.as_slice(), [Frame::Units { err: Some(_), .. }]),
-            "{frames:?}"
-        );
+        out.take();
         s.handle(
             b,
             Frame::UnitsPlan {
                 r: jr(),
+                why: None,
                 argv: None,
                 skip: false,
+                then: None,
+                views: vec![],
             },
         );
         assert!(matches!(out.take().first(), Some(Frame::Started { .. })));
@@ -1417,7 +1299,7 @@ fn time_alone_runs_no_cleanup() {
     .unwrap();
 }
 
-/// [D] The hello runs a cleanup pass after it took the running attempts on (next to the reservation sweep): a runner
+/// [D] The hello runs a cleanup pass after it took the running attempts on: a runner
 /// that crashed leaves its units and cgroups, and the next link collects them.
 #[test]
 fn the_hello_runs_a_cleanup() {
@@ -1432,30 +1314,37 @@ fn the_hello_runs_a_cleanup() {
     .unwrap();
 }
 
+/// The fake machine's available memory is MIB from now on (`Fake::avail_mib`; the calls' `read` holds no memory figure).
+fn set_avail(calls: &Shared<Calls>, mib: u64) {
+    let avail = saman::lock(calls).avail.clone().expect("a test's serve");
+    *saman::lock(&avail) = mib;
+}
+
 fn offer(b: &saman::Blocking, s: &mut Serve<Out>) {
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: jr(),
             spec: Box::new(super::tests_spec()),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
-            sizing: None,
+            est: Default::default(),
         },
     );
 }
 
-/// [D] A platform with its own memory-pressure event (a Mac's) sets the ladder: at warn no offer is admitted; at
-/// critical a workstation's running attempt is evicted (requeued, no strike), never killed as the runner's fault.
+/// [D] A platform with its own memory-pressure event (a Mac's) is the controller's pressure: at warn the controller holds
+/// (its `state` says so and it pulls no job), and at normal it holds no more.
 #[test]
-fn the_platforms_pressure_event_sets_the_ladder() {
+fn the_platforms_pressure_event_holds_the_offers() {
     saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(std::time::Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
         let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) =
-            serve_with(b, d.path(), Profile::Workstation, pressure.clone());
+        let (mut s, out, _, _) = serve_with(b, d.path(), MachineRole::Shared, pressure.clone());
         s.handle(
             b,
             Frame::Hello {
@@ -1463,103 +1352,57 @@ fn the_platforms_pressure_event_sets_the_ladder() {
                 hub_id: "hubA".into(),
             },
         );
-        *saman::lock(&pressure) = Some(Level::Tight);
-        s.ready(b);
         out.take();
-        offer(b, &mut s);
+        *saman::lock(&pressure) = Some(Level::Tight);
+        clock.advance(std::time::Duration::from_secs(2));
+        s.ready(b);
         let frames = out.take();
         assert!(
-            matches!(frames.first(), Some(Frame::Refuse { .. })),
+            wire::states(&frames)
+                .last()
+                .is_some_and(|(_, _, holds)| *holds),
+            "{frames:?}"
+        );
+        assert!(
+            !frames.iter().any(|f| matches!(f, Frame::Pull { .. })),
             "{frames:?}"
         );
         *saman::lock(&pressure) = Some(Level::Normal);
+        clock.advance(std::time::Duration::from_secs(2));
         s.ready(b);
-        out.take();
-        offer(b, &mut s);
-        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
-        s.handle(
-            b,
-            Frame::Start {
-                r: jr(),
-                image: Some("img".into()),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: String::new(),
-            },
-        );
-        saman::lock(&calls).used_mib = Some(30_000); // above its reserve: only such a job is a victim
-        *saman::lock(&pressure) = Some(Level::Danger);
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
-        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        assert_eq!(
-            crate::linux::jobexec::read_kill_reason(b, &dir).as_deref(),
-            Some(crate::linux::jobexec::EVICTED)
+        let frames = out.take();
+        let last = frames.iter().rev().find_map(|f| match f {
+            Frame::State { frame, .. } => Some(frame.state.clone()),
+            _ => None,
+        });
+        assert!(
+            last.is_some_and(|st| !matches!(
+                st,
+                forseti::control::State::Hold(forseti::control::Reason::Over { .. })
+            )),
+            "{frames:?}"
         );
     })
     .unwrap();
 }
 
-/// [D] The ladder stops an attempt once (the switch proof of 2026-12-12: three "evicted" lines of one build in 4 s, and
-/// every pick a `podman kill` on the control class, where the calls of a loaded machine piled up to its bound of 64): an
-/// attempt whose kill reason is written is on its way out, so the next tick of the ladder at danger does not pick it again.
+/// [D] The controller never acts on the hub's health canary (the fault of 2026-12-08: "the canary `true` ended
+/// evicted" on the desktop, under pressure from other load): over the shed target a running canary, this hub's only
+/// attempt, is neither shed nor killed. It frees nothing, and its end would fail the runner's health check.
 #[test]
-fn the_ladder_picks_an_attempt_once_while_it_is_on_its_way_out() {
+fn the_controller_never_sheds_a_health_canary() {
     saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(std::time::Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
-        let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) =
-            serve_with(b, d.path(), Profile::Workstation, pressure.clone());
-        s.handle(
+        let (mut s, out, calls, _) = serve_with(
             b,
-            Frame::Hello {
-                version: PROTO_VERSION,
-                hub_id: "hubA".into(),
-            },
+            d.path(),
+            MachineRole::Dedicated,
+            Arc::new(Mutex::new(None)),
         );
-        s.ready(b);
-        out.take();
-        offer(b, &mut s);
-        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
-        s.handle(
-            b,
-            Frame::Start {
-                r: jr(),
-                image: Some("img".into()),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: String::new(),
-            },
-        );
-        saman::lock(&calls).used_mib = Some(30_000);
-        *saman::lock(&pressure) = Some(Level::Danger);
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
-        // the settle is over: the ladder may act again, and the attempt has not ended yet
-        s.ladder_state = Default::default();
-        s.ready(b);
-        assert_eq!(
-            saman::lock(&calls).killed,
-            vec!["j1".to_string()],
-            "the attempt is stopping: no second kill of it"
-        );
-    })
-    .unwrap();
-}
-
-/// [D] The memory ladder never weighs the hub's health canary (the fault of 2026-12-08: "the canary `true` ended
-/// evicted" on the desktop, under pressure from other load): at danger a running canary, this hub's only attempt, is
-/// neither evicted nor killed. It frees nothing, and its end would fail the runner's health check.
-#[test]
-fn the_ladder_never_evicts_a_health_canary() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
-        let (mut s, out, calls, _) = serve_with(b, d.path(), Profile::Dedicated, pressure.clone());
+        saman::lock(&calls).psi_trigger = true;
         s.handle(
             b,
             Frame::Hello {
@@ -1574,14 +1417,13 @@ fn the_ladder_never_evicts_a_health_canary() {
         spec.command = vec!["true".into()];
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(spec),
                 priority: forseti::Priority::P1,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
@@ -1589,7 +1431,7 @@ fn the_ladder_never_evicts_a_health_canary() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1597,10 +1439,17 @@ fn the_ladder_never_evicts_a_health_canary() {
                 parser: String::new(),
             },
         );
-        *saman::lock(&pressure) = Some(Level::Danger);
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).killed, Vec::<String>::new());
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        // the fake's job-exec wrote its result at launch; a running canary has none yet
+        eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+        // the memory is short, and 30 % of each window the work slice stalls on it: over the dedicated shed target (20 %)
+        set_avail(&calls, 900);
+        for _ in 0..4 {
+            clock.advance(std::time::Duration::from_secs(2));
+            saman::lock(&calls).read.mem_full_work_us += 600_000;
+            s.ready(b);
+        }
+        assert_eq!(saman::lock(&calls).killed, Vec::<String>::new());
         assert_eq!(crate::linux::jobexec::read_kill_reason(b, &dir), None);
     })
     .unwrap();
@@ -1616,14 +1465,13 @@ fn offer_timing(b: &saman::Blocking, s: &mut Serve<Out>, id: &str) -> JobRef {
     spec.lane = forseti::Lane::Timing { pinned: Some(0) };
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: r.clone(),
             spec: Box::new(spec),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
-            sizing: None,
+            est: super::warm_est(512),
         },
     );
     r
@@ -1650,7 +1498,7 @@ fn the_work_slice_moves_off_the_island_and_back() {
             b,
             Frame::Start {
                 r: r.clone(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1711,7 +1559,7 @@ fn a_restart_restores_the_work_slices_cpus() {
             b,
             Frame::Start {
                 r,
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1732,34 +1580,9 @@ fn a_restart_restores_the_work_slices_cpus() {
     .unwrap();
 }
 
-/// [D] (mem-guard.sh's resume) The ladder lets paused jobs go on one per tick, the oldest paused first (not the first
-/// by name), after three calm ticks; while the pressure holds nothing resumes.
-#[test]
-fn the_ladder_resumes_one_paused_job_per_tick_oldest_first() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let pressure = Arc::new(Mutex::new(Some(Level::Pressure)));
-        let (mut s, _, calls, _) = serve_with(b, d.path(), Profile::Dedicated, pressure.clone());
-        s.paused = vec!["zed".into(), "amy".into()];
-        s.ready(b);
-        s.ready(b);
-        s.ready(b);
-        assert!(saman::lock(&calls).unpaused.is_empty(), "under pressure");
-        *saman::lock(&pressure) = Some(Level::Normal);
-        s.ready(b);
-        s.ready(b);
-        assert!(saman::lock(&calls).unpaused.is_empty(), "two calm ticks");
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).unpaused, ["zed"]);
-        s.ready(b);
-        assert_eq!(saman::lock(&calls).unpaused, ["zed", "amy"]);
-        assert!(s.paused.is_empty());
-    })
-    .unwrap();
-}
-
-/// [D] A `serve` that stops lets what it paused go on, and a `serve` that starts lets go on what an earlier one left
-/// paused (its attempt's `disturbed` mark says `paused`): a frozen job never waits for a ladder that is gone.
+/// [D] A `serve` that stops lets no freeze go (the records and marks say them), and a `serve` that starts lets go on what
+/// an earlier one left paused (its attempt's `disturbed` mark says `paused`) with no record of a controller's freeze and no
+/// mark of the user's: such a job never waits for nothing.
 #[test]
 fn serve_start_resumes_what_was_paused() {
     saman::entry(|b| {
@@ -1778,7 +1601,7 @@ fn serve_start_resumes_what_was_paused() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1786,21 +1609,19 @@ fn serve_start_resumes_what_was_paused() {
                 parser: String::new(),
             },
         );
-        // still running: no result yet, its unit up; the ladder had paused it, then this serve was killed
+        // still running: no result yet, its unit up; it was paused with no record, then this serve was killed
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        eitri::fs::remove_file(b, dir.join(crate::linux::result::RESULT)).unwrap();
+        eitri::fs::remove_file(b, dir.join(crate::jobs::result::RESULT)).unwrap();
         crate::linux::jobexec::disturbed(b, &dir, "paused").unwrap();
-        s.paused = vec!["j9".into()];
         s.end(b);
-        assert_eq!(
-            saman::lock(&calls).unpaused,
-            ["j9"],
-            "a stop lets its pauses go"
+        assert!(
+            saman::lock(&calls).unpaused.is_empty(),
+            "a stop lets nothing go"
         );
         let (_s2, _, calls2, _) = serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,
@@ -1808,8 +1629,8 @@ fn serve_start_resumes_what_was_paused() {
         );
         assert_eq!(
             saman::lock(&calls2).unpaused,
-            ["j1"],
-            "a start lets the left one go"
+            ["j1_1"],
+            "a start lets the left one go, by its run id"
         );
     })
     .unwrap();
@@ -1817,6 +1638,11 @@ fn serve_start_resumes_what_was_paused() {
 
 /// Item REL of KIND, last used at LAST_USED (epoch seconds), made under the runner folder of D and registered.
 fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64) {
+    put_of(b, d, rel, kind, last_used, GB);
+}
+
+/// [`put`], of BYTES.
+fn put_of(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64, bytes: u64) {
     let root = d.join("root");
     eitri::fs::create_dir_all(b, root.join(rel)).unwrap();
     eitri::replace_file(b, std::path::Path::new(&root.join(rel).join("f")), b"bytes").unwrap();
@@ -1825,7 +1651,7 @@ fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64)
         kind,
         owner: "p".into(),
         machine: String::new(),
-        bytes: GB,
+        bytes,
         last_used,
         created: last_used,
         name: None,
@@ -1849,6 +1675,16 @@ fn hello(b: &saman::Blocking, s: &mut Serve<Out>) {
             hub_id: "hubA".into(),
         },
     );
+}
+
+/// REG's policy with an event that reads one size in one go, and at most QUOTA bytes.
+fn one_size_a_read(b: &saman::Blocking, reg: &mut Register, quota: Option<u64>) {
+    let role = forseti::MachineRole::Dedicated;
+    let own = Default::default();
+    let mut p = forseti::disk::policy::resolve(1000 * GB, role, &own, Default::default()).0;
+    p.measure_budget_s = 0;
+    p.quota = quota;
+    reg.set_policy(b, &p).unwrap();
 }
 
 /// [D] §4.8, batch 4: below the stop floor an offer is refused with the numbers (a pass holds no job) and that event
@@ -1907,7 +1743,7 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
         let base = s.disk.last_pass;
         saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 10 * GB, 10 * GB, 90 * GB].into();
         s.disk.last_pass = base - Duration::from_secs(600);
-        s.room.refused_disk("w1", 0, Default::default()); // a job waits for disk: only then has the check a timer
+        s.link.refused("w1", true, false); // a job waits for disk: only then has the check a timer
         assert!(s.tick(b) == Next::Go);
         assert!(
             !eitri::fs::present(b, root.join("artifacts/older")),
@@ -1978,10 +1814,10 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
             let dir = root.join(&rel);
             let mut meta = attempts::Meta {
                 hub_id: "hubB".into(),
-                r: crate::proto::JobRef {
+                r: hofr::JobRef {
                     job: job.into(),
                     attempt: 1,
-                    nonce: crate::proto::Nonce([1; 16]),
+                    nonce: hofr::Nonce([1; 16]),
                 },
                 spec: crate::serve::tests_spec(),
                 priority: forseti::Priority::P3,
@@ -1991,15 +1827,15 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                     reserve_mib: 128,
                 },
                 jobs: 1,
-                probe: false,
-                follow: Default::default(),
                 expected: None,
+                est: Default::default(),
                 bundle: "v1".into(),
                 unit: None,
                 record: forseti::attempt::Attempt::restored("j", 1, 0, 0, Some(0)),
                 input_key: String::new(),
                 slot: None,
-                pool_base_mib: None,
+                no_trace: None,
+                test_job: false,
             };
             // the record says whether the hub took the result: closed, or kept for it
             meta.record.phase = if collected {
@@ -2012,7 +1848,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 }
             };
             attempts::write_meta(b, &dir, &meta).unwrap();
-            eitri::replace_file(b, &dir.join(crate::linux::result::RESULT), b"{}").unwrap();
+            eitri::replace_file(b, &dir.join(crate::jobs::result::RESULT), b"{}").unwrap();
         }
         // plenty of free space: only `keep` (step 6, an idle pass) may take a folder
         s.guard_pass_now();
@@ -2143,14 +1979,25 @@ fn an_active_image_artifacts_image_is_live() {
     .unwrap();
 }
 
-/// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated), the use per kind and
-/// every item; the next is the whole set again (the hub replaces its list; the runner keeps no list of what it sent).
+/// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated, which is the figure of the
+/// runner folder's own reading), the use per kind and every item; the next is the whole set again (the hub replaces its
+/// list; the runner keeps no list of what it sent).
 #[test]
 fn the_disk_report_carries_classes_and_the_whole_item_set() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
         saman::lock(&calls).quota_gb = Some(100);
+        // the runner folder's file system is the first reading, the image store's comes after it
+        let btrfs = |unallocated| forseti::disk::FsReading {
+            fstype: "btrfs".into(),
+            btrfs: Some(forseti::disk::Btrfs {
+                unallocated,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        saman::lock(&calls).fs = vec![btrfs(7 * GB), btrfs(9 * GB)];
         put(b, d.path(), "artifacts/x", ItemKind::Artifact, 0);
         put(b, d.path(), "outputs/y", ItemKind::Output, 0);
         hello(b, &mut s);
@@ -2166,7 +2013,7 @@ fn the_disk_report_carries_classes_and_the_whole_item_set() {
         let r = report(out.take());
         assert_eq!((r.free, r.total), (500 * GB, 1000 * GB));
         assert_eq!(r.quota, Some(100 * GB));
-        assert_eq!(r.btrfs_unallocated, Some(3 * GB));
+        assert_eq!(r.btrfs_unallocated, Some(7 * GB));
         assert_eq!(r.ours, 2 * GB);
         let kinds: Vec<(ItemKind, u32, u64)> = r
             .classes
@@ -2292,33 +2139,22 @@ fn a_quota_line_that_is_no_number_is_unknown_and_says_so() {
     .unwrap();
 }
 
-/// [D] (Tasks 9, 10b) `runner.conf` sets the slot family's most instances (`[slots] max_slots`, 16 without) and what the
-/// disk moves (`[io] device_mbps`, none without): both read the same table subset as the quota, nothing else counts, and
-/// a runner that does not know its disk counts no IO.
+/// [D] (Task 9) `runner.conf` sets the slot family's most instances (`[slots] max_slots`, 16 without): it reads the
+/// same table subset as the quota, and nothing else counts.
 #[test]
-fn the_runner_conf_sets_slots_and_io() {
-    saman::entry(|b| {
-        use super::platform::{io_device_mbps, max_slots};
-        let conf = "[slots]\nmax_slots = 6\n\n[io]\ndevice_mbps = 450\n";
-        assert_eq!(max_slots(conf), 6);
-        assert_eq!(io_device_mbps(conf), Some(450.0));
-        assert_eq!(max_slots(""), crate::sync::slot::DEFAULT_MAX_SLOTS);
-        assert_eq!(
-            max_slots("[slots]\nmax_slots = 0\n"),
-            crate::sync::slot::DEFAULT_MAX_SLOTS
-        );
-        assert_eq!(
-            max_slots("[disk]\nmax_slots = 6\n"),
-            crate::sync::slot::DEFAULT_MAX_SLOTS
-        );
-        assert_eq!(io_device_mbps(""), None);
-        assert_eq!(io_device_mbps("[io]\ndevice_mbps = 0\n"), None);
-        // a platform that does not know the disk leaves admission's limits without a figure
-        let d = tempfile::tempdir().unwrap();
-        let (s, _, _, _) = serve(b, d.path());
-        assert_eq!(s.limits.io_device_mbps, None);
-    })
-    .unwrap();
+fn the_runner_conf_sets_slots() {
+    use super::platform::max_slots;
+    let conf = "[slots]\nmax_slots = 6\n\n[io]\ndevice_mbps = 450\n";
+    assert_eq!(max_slots(conf), 6);
+    assert_eq!(max_slots(""), crate::sync::slot::DEFAULT_MAX_SLOTS);
+    assert_eq!(
+        max_slots("[slots]\nmax_slots = 0\n"),
+        crate::sync::slot::DEFAULT_MAX_SLOTS
+    );
+    assert_eq!(
+        max_slots("[disk]\nmax_slots = 6\n"),
+        crate::sync::slot::DEFAULT_MAX_SLOTS
+    );
 }
 
 /// [D] (spec §6.2) A report carries its round, which grows, the runner's profile, and the hash of the policy the runner
@@ -2340,7 +2176,7 @@ fn a_report_names_its_round_and_the_policy_it_keeps() {
         };
         let first = report(out.take());
         assert!(first.round > 0, "{}", first.round);
-        assert_eq!(first.profile, Some(Profile::Dedicated));
+        assert_eq!(first.role, Some(MachineRole::Dedicated));
         assert_eq!(first.policy_hash, "");
         let policy = forseti::disk::policy::DiskPolicy {
             stop_floor: 33 * GB,
@@ -2396,7 +2232,8 @@ fn a_reclaim_is_planned_by_the_runner_and_answered() {
         let (mut s, out, _, _) = serve(b, d.path());
         hello(b, &mut s);
         out.take();
-        put(b, d.path(), "artifacts/a", ItemKind::Artifact, 1);
+        // a kind with a max-age (recordings: 30 days), unused since the epoch
+        put(b, d.path(), "recordings/a", ItemKind::Recording, 1);
         let plan_of = |frames: Vec<Frame>| {
             frames
                 .into_iter()
@@ -2417,12 +2254,12 @@ fn a_reclaim_is_planned_by_the_runner_and_answered() {
         assert_eq!(order, 3);
         assert_eq!(
             plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-            ["artifacts/a"]
+            ["recordings/a"]
         );
         assert!(
             Register::open(b, &d.path().join("root"))
                 .unwrap()
-                .get("artifacts/a")
+                .get("recordings/a")
                 .is_some()
         );
         s.handle(
@@ -2491,149 +2328,24 @@ fn an_order_from_the_hub_is_rechecked_and_answered() {
     .unwrap();
 }
 
-/// [D] btrfs's unallocated bytes from sysfs: the devices' sizes (512-byte sectors) less each class's `disk_total`, for
-/// the file system the runner folder's mount names (the longest mount point that holds it).
-#[cfg(target_os = "linux")]
+/// [D] pure (runner disk spec §7): the setting `disk.share-copy-cap` moves the most bytes that a build copies where files are
+/// neither cloned nor overlaid; the built-in is 2 GiB.
 #[test]
-fn btrfs_unallocated_is_read_from_sysfs() {
-    saman::entry(|b| {
-        use super::platform::{mount_of, unallocated};
-        let mountinfo = "22 1 0:21 / / rw - ext4 /dev/sda1 rw\n\
-                     40 22 0:35 / /srv rw,relatime shared:1 - btrfs /dev/mapper/luks-1 rw\n";
-        assert_eq!(
-            mount_of(mountinfo, Path::new("/srv/runner")),
-            Some(("btrfs".into(), "/dev/mapper/luks-1".into()))
-        );
-        assert_eq!(
-            mount_of(mountinfo, Path::new("/var/x")),
-            Some(("ext4".into(), "/dev/sda1".into()))
-        );
-        let t = tempfile::tempdir().unwrap();
-        let fsd = t.path().join("0f1e-uuid");
-        eitri::fs::create_dir_all(b, fsd.join("devices/dm-0")).unwrap();
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&fsd.join("devices/dm-0/size")),
-            "2000\n".as_bytes(),
-        )
-        .unwrap();
-        for (class, n) in [("data", 500_000), ("metadata", 20_000), ("system", 4000)] {
-            eitri::fs::create_dir_all(b, fsd.join("allocation").join(class)).unwrap();
-            eitri::replace_file(
-                b,
-                std::path::Path::new(&fsd.join("allocation").join(class).join("disk_total")),
-                format!("{n}\n").as_bytes(),
-            )
-            .unwrap();
-        }
-        assert_eq!(unallocated(b, t.path(), "dm-0"), Some(2000 * 512 - 524_000));
-        assert_eq!(unallocated(b, t.path(), "sdb"), None);
-    })
-    .unwrap();
-}
-
-/// [D] pure (runner disk spec §7): the disk policy sets the output pool, not `runner.conf`: `max-folders` folders a
-/// partition (6 by default) and `folder-cap` a folder (a share of `total` by default).
-#[test]
-fn the_runner_conf_sets_the_output_pool() {
-    use super::platform::pool_limits;
+fn a_setting_moves_the_copy_cap() {
     use forseti::disk::policy::{RawPolicy, Size, resolve};
     const GB: u64 = 1_000_000_000;
-    let raw = RawPolicy {
-        max_folders: Some(3),
-        folder_cap: Some(Size::Bytes(40 * GB)),
+    let cap = |raw: &RawPolicy| {
+        let role = forseti::MachineRole::Dedicated;
+        resolve(1000 * GB, role, raw, Default::default())
+            .0
+            .share_copy_cap
+    };
+    assert_eq!(cap(&RawPolicy::default()), 2 << 30);
+    let set = RawPolicy {
+        share_copy_cap: Some(Size::Bytes(GB)),
         ..RawPolicy::default()
     };
-    let set = resolve(
-        1000 * GB,
-        forseti::Profile::Dedicated,
-        &raw,
-        Default::default(),
-    )
-    .0;
-    assert_eq!(pool_limits(&set), (3, 40 * GB));
-    let builtin = resolve(
-        1000 * GB,
-        forseti::Profile::Dedicated,
-        &RawPolicy::default(),
-        Default::default(),
-    )
-    .0;
-    assert_eq!(pool_limits(&builtin), (6, builtin.folder_cap));
-    assert!(builtin.folder_cap > 0);
-}
-
-/// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool
-/// is held; once one is free again it is admitted.
-#[test]
-fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _, _) = serve(b, d.path());
-        let root = d.path().join("root");
-        // one folder a partition: the policy's `max-folders`
-        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
-        one.max_folders = 1;
-        reg.set_policy(b, &one).unwrap();
-        drop(reg);
-        let mut spec = super::tests_spec();
-        spec.derived.outputs = vec![forseti::OutputDecl {
-            name: "target".into(),
-            path: "target".into(),
-            point: forseti::Point::Env("OUT_DIR".into()),
-            mtime: true,
-            reuse: forseti::Reuse::Always,
-            trim: forseti::TrimDecl::default(),
-        }];
-        let decl = spec.derived.outputs[0].clone();
-        let mut pool = Pool::open(b, &root, 1, 80 * GB).unwrap();
-        // (a job of the same stage: a stage holds at most `max-folders` folders, and takes no other stage's)
-        let held = pool
-            .borrow_all(
-                b,
-                &[(key_of(&spec, &decl, &[]), decl.clone())],
-                d.path(),
-                ("other", &spec.name, ""),
-                &[],
-            )
-            .unwrap();
-        let send = |s: &mut Serve<Out>, spec: &forseti::JobSpec| {
-            s.handle(
-                b,
-                Frame::Offer {
-                    r: jr(),
-                    spec: Box::new(spec.clone()),
-                    priority: forseti::Priority::P3,
-                    expected: None,
-                    input_key: String::new(),
-                    grant_hint: None,
-                    sizing: None,
-                },
-            );
-        };
-        hello(b, &mut s);
-        out.take();
-        send(&mut s, &spec);
-        let frames = out.take();
-        assert!(
-            matches!(
-                frames.first(),
-                Some(Frame::Refuse { reason: Some(forseti::WaitReason::OutputBusy { output }), .. })
-                    if output == "target"
-            ),
-            "{frames:?}"
-        );
-        drop(held);
-        send(&mut s, &spec);
-        let frames = out.take();
-        assert!(
-            matches!(frames.first(), Some(Frame::Admit { .. })),
-            "{frames:?}"
-        );
-    })
-    .unwrap();
+    assert_eq!(cap(&set), GB);
 }
 
 /// [D] A guard pass registers what slots left under `slots-target/` as idle build dirs and removes them: build output
@@ -2684,11 +2396,10 @@ fn the_runner_conf_sets_the_storage_kind() {
 /// [D] (placement spec, decision 2): `build-net = "off"` under `[features]` of `runner.conf` keeps image builds here off
 /// the network: the grant the hub sends for every project (`*`, a `mine` runner's) and one for the project are both
 /// dropped; another value or another table counts for nothing.
-#[cfg(target_os = "linux")]
 #[test]
 fn build_net_off_in_runner_conf_drops_the_grant() {
     use super::platform::build_net_off;
-    use crate::linux::podman::{Feature, allowed_for};
+    use jord::linux::podman::{Feature, allowed_for};
     let off = "[features]\nkvm = [\"a\"]\nbuild-net = \"off\"\n";
     assert!(build_net_off(off));
     for on in [
@@ -2704,10 +2415,13 @@ fn build_net_off_in_runner_conf_drops_the_grant() {
         ("p".to_string(), Feature::Render),
     ];
     assert_eq!(
-        allowed_for("p", &rows, &[], false),
+        allowed_for("p", &rows, &[], false, false),
         vec![Feature::BuildNet, Feature::Render]
     );
-    assert_eq!(allowed_for("p", &rows, &[], true), vec![Feature::Render]);
+    assert_eq!(
+        allowed_for("p", &rows, &[], true, false),
+        vec![Feature::Render]
+    );
 }
 
 /// [D] The `disk` frame carries every filesystem the adapters read and the storage kind.
@@ -2738,6 +2452,7 @@ fn the_disk_report_carries_the_filesystems_and_the_storage_kind() {
             })
             .expect("a disk frame");
         assert_eq!(r.fs.len(), 1);
+        assert_eq!(r.btrfs_unallocated, None, "no btrfs, no figure");
         assert_eq!(
             (r.fs[0].mount.as_str(), r.fs[0].fstype.as_str()),
             ("/srv", "xfs")
@@ -2852,7 +2567,7 @@ fn running_j1(b: &saman::Blocking, d: &Path) -> Started {
         b,
         Frame::Start {
             r: jr(),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -2873,7 +2588,7 @@ fn running_j1(b: &saman::Blocking, d: &Path) -> Started {
 fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _, _) = running_j1(b, d.path());
+        let (mut s, out, calls, _) = running_j1(b, d.path());
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         eitri::replace_file(
             b,
@@ -2907,7 +2622,9 @@ fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
             outbox::CREDIT_WINDOW,
             "the window ends the log until the hub acknowledges"
         );
-        // a ping and a `ready` pass while the log waits
+        // a ping and a look pass while the log waits (the memory moved, so the look has a `state` to say)
+        saman::lock(&calls).psi_trigger = true;
+        saman::lock(&calls).used_mib = Some(500);
         s.handle(b, Frame::Ping { at: 1, ms: 1000 });
         s.ready(b);
         let frames = out.take();
@@ -2916,7 +2633,7 @@ fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
             "{frames:?}"
         );
         assert!(
-            frames.iter().any(|f| matches!(f, Frame::Ready { .. })),
+            frames.iter().any(|f| matches!(f, Frame::State { .. })),
             "{frames:?}"
         );
         s.handle(
@@ -2935,6 +2652,219 @@ fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
             outbox::CREDIT_WINDOW + (1 << 20),
             "the ack opens the window by what it acknowledges"
         );
+    })
+    .unwrap();
+}
+
+/// The disk reports among FRAMES.
+fn reports(frames: Vec<Frame>) -> Vec<forseti::disk::DiskReport> {
+    frames
+        .into_iter()
+        .filter_map(|f| match f {
+            Frame::Disk(r) => Some(*r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [D] (spec §6.3) A job's end reads the new sizes and the hub hears them, also when a class is over its budget and the
+/// pass that starts for it may remove nothing: the pass ends with a report too.
+#[test]
+fn a_pass_that_frees_nothing_still_reports_the_disk() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let mut policy = forseti::disk::policy::builtin(1000 * GB, MachineRole::Dedicated);
+        policy.stop_floor = 1;
+        policy.clean_below = 1;
+        policy.quota = None;
+        policy.hash = "feed".into();
+        // a budget of 1000 bytes: any job folder is over it
+        policy.kinds.get_mut(&ItemKind::JobFolder).unwrap().share = 1e-9;
+        s.handle(
+            b,
+            Frame::DiskPolicy {
+                hash: "feed".into(),
+                policy: Box::new(policy),
+            },
+        );
+        // the folder is in use: no pass may remove it
+        s.handle(
+            b,
+            Frame::Pins {
+                pins: forseti::disk::Pins {
+                    active: ["jobs/x.1".to_string()].into(),
+                    ..Default::default()
+                },
+            },
+        );
+        put_of(b, d.path(), "jobs/x.1", ItemKind::JobFolder, 0, 0);
+        out.take();
+        assert!(s.disk_event() == Next::Go);
+        let sent = reports(out.take());
+        assert_eq!(sent.len(), 1, "a job's end reports once");
+        let last = sent.last().expect("a disk frame");
+        assert!(
+            last.items.iter().any(|i| i.id == "jobs/x.1" && i.bytes > 0),
+            "{:?}",
+            last.items
+        );
+        // a pass that starts all the same and plans nothing ends with a report too
+        assert!(s.guard_pass_now() == Next::Go);
+        assert_eq!(reports(out.take()).len(), 1, "the end of a pass");
+        assert!(
+            eitri::fs::is_dir(b, d.path().join("root/jobs/x.1")),
+            "nothing went"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A job folder's size is read again when its scratch goes: it was read at the job's end, with the scratch there,
+/// and the hub hears the size that stays.
+#[test]
+fn a_job_folder_is_sized_again_when_its_scratch_goes() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let folder = d.path().join("root/jobs/y.1");
+        put_of(b, d.path(), "jobs/y.1", ItemKind::JobFolder, 0, 0);
+        eitri::fs::create_dir_all(b, folder.join("tmp")).unwrap();
+        let big = vec![7u8; 4 << 20];
+        eitri::replace_file(b, &folder.join("tmp/big"), &big).unwrap();
+        assert!(s.disk_event() == Next::Go);
+        let size = |sent: Vec<forseti::disk::DiskReport>| {
+            sent.last()
+                .and_then(|r| r.items.iter().find(|i| i.id == "jobs/y.1"))
+                .map(|i| i.bytes)
+        };
+        let before = size(reports(out.take())).expect("the folder is reported");
+        assert!(before >= 4 << 20, "{before}");
+        s.scratch_owed.insert(folder, vec!["tmp".into()]);
+        assert!(s.remove_gone() == Next::Go);
+        let after = size(reports(out.take())).expect("the folder is reported again");
+        assert!(after < 1 << 20, "{after}");
+    })
+    .unwrap();
+}
+
+/// [D] What no job's event takes is taken at `serve`'s start: an old runner bundle and a build folder from before the
+/// output pool.
+#[test]
+fn a_start_takes_what_no_event_of_a_job_does() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        let legacy = d.path().join("root/slots-target/from-before");
+        eitri::fs::create_dir_all(b, &legacy).unwrap();
+        eitri::replace_file(b, &legacy.join("f"), b"bytes").unwrap();
+        // the running bundle and two older ones: the newest older one stays
+        s.bundle = "v3".into();
+        let bundle = |name: &str| d.path().join("root/bin").join(name);
+        for (name, mtime) in [("v1", Some(1)), ("v2", Some(2)), ("v3", None)] {
+            eitri::fs::create_dir_all(b, bundle(name)).unwrap();
+            eitri::replace_file(b, &bundle(name).join("sleipnir"), b"bytes").unwrap();
+            let Some(secs) = mtime else { continue };
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            let dir = eitri::fs::open(b, bundle(name)).unwrap();
+            dir.set_times(std::fs::FileTimes::new().set_modified(when))
+                .unwrap();
+        }
+        hello(b, &mut s);
+        assert!(!eitri::fs::present(b, bundle("v1")), "the old bundle goes");
+        assert!(eitri::fs::present(b, bundle("v2")), "the one before stays");
+        assert!(!eitri::fs::present(b, &legacy), "the start's pass");
+        assert!(!reports(out.take()).is_empty());
+    })
+    .unwrap();
+}
+
+/// [D] A new telemetry day takes the days past `max-age`, also while a job runs.
+#[test]
+fn a_new_telemetry_day_takes_the_old_days() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        offer(b, &mut s);
+        assert!(!s.live.is_empty(), "a job runs: {:?}", out.take());
+        let old = d.path().join("root/telemetry/2020-01-01.bin");
+        eitri::fs::create_dir_all(b, old.parent().unwrap()).unwrap();
+        eitri::replace_file(b, &old, b"records").unwrap();
+        assert!(s.telemetry_day() == Next::Go);
+        assert!(!eitri::fs::present(b, &old), "the old day is gone");
+    })
+    .unwrap();
+}
+
+/// [D] A disk event that reads while an upkeep pass starts is not lost: that pass does not enforce the quota.
+#[test]
+fn a_disk_event_that_meets_an_upkeep_pass_runs_again_after_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        put_of(b, d.path(), "artifacts/a", ItemKind::Artifact, 0, 4 << 30);
+        put_of(b, d.path(), "artifacts/b", ItemKind::Artifact, 1, 4 << 30);
+        let (mut s, out, calls, _) = serve(b, d.path());
+        {
+            let mut calls = saman::lock(&calls);
+            (calls.quota_gb, calls.disk_used) = (Some(5), Some(7 << 30));
+        }
+        hello(b, &mut s);
+        out.take();
+        s.calls.defer();
+        let pending = |s: &Serve<Out>, label: &str| {
+            s.calls
+                .pending()
+                .into_iter()
+                .find_map(|(id, l, _)| (l == label).then_some(id))
+        };
+        assert!(s.disk_event() == Next::Go);
+        assert!(s.telemetry_day() == Next::Go);
+        let run = |s: &mut Serve<Out>, label: &str| {
+            let id = pending(s, label).expect("the call");
+            let (_, work) = s.calls.take_deferred(id, true).unwrap();
+            let done = work(b);
+            assert!(s.call_done(b, id, Ok(done)) == Next::Go);
+        };
+        run(&mut s, "disk-event");
+        run(&mut s, "guard");
+        assert!(
+            pending(&s, "disk-event").is_some(),
+            "the quota's event runs"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A disk event that the guard's class refuses is not lost: the end of the guard's next call serves it.
+#[test]
+fn a_refused_disk_event_is_served_by_the_guards_next_turn() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        s.calls.defer();
+        let pending = |s: &Serve<Out>, label: &str| {
+            s.calls
+                .pending()
+                .into_iter()
+                .find_map(|(id, l, _)| (l == label).then_some(id))
+        };
+        assert!(s.disk_event() == Next::Go);
+        let refused = pending(&s, "disk-event").expect("the event's call");
+        drop(s.calls.take_deferred(refused, false).unwrap());
+        let full = villa::Error::refused("the class is full");
+        assert!(s.call_done(b, refused, Err(full)) == Next::Go);
+        assert_eq!(pending(&s, "disk-event"), None, "no spin while it is full");
+        assert!(s.guard_timer() == Next::Go);
+        let timer = pending(&s, "guard-timer").expect("the check's call");
+        let (_, work) = s.calls.take_deferred(timer, true).unwrap();
+        let done = work(b);
+        assert!(s.call_done(b, timer, Ok(done)) == Next::Go);
+        assert!(pending(&s, "disk-event").is_some(), "the owed event runs");
     })
     .unwrap();
 }

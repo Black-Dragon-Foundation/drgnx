@@ -192,7 +192,7 @@ mod tests {
         if !root {
             // a lane that is meant to run these as root sets the variable: a skip there is a failure, never a pass
             assert!(
-                std::env::var_os("DRGNX_REQUIRE_ROOT_TESTS").is_none(),
+                stig::var_os("DRGNX_REQUIRE_ROOT_TESTS").is_none(),
                 "{test}: needs uid 0, and DRGNX_REQUIRE_ROOT_TESTS says this lane runs as root"
             );
             tracing::warn!("{test}: needs uid 0; skipped");

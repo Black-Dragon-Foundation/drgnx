@@ -5,6 +5,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// The name of the stream store (`spor`) on the bus: the edits and the agents' overlays.
+pub const STREAMS: &str = "streams";
+
+/// The name of the list of open projects on the bus. It has a store of its own: an editor that does not know
+/// [`Delta::Projects`] does not follow it, so it drops no change of a store that it follows.
+pub const PROJECTS: &str = "projects";
+
 /// A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -48,12 +55,21 @@ pub enum Delta {
     Privacy { projects: BTreeSet<String> },
     /// The plugins: plugins whose approval, switch or hash changed.
     Plugins { names: BTreeSet<String> },
+    /// The language packs (`packs/list`): packs whose state changed.
+    Packs { names: BTreeSet<String> },
     /// The runners' registry: runners added, removed or changed.
     Runners { names: BTreeSet<String> },
     /// The user's presence (the away flag): keys changed.
     Presence { keys: BTreeSet<String> },
     /// The machines the Work space lists (reports, expiries, the local slots): machines added, removed or changed.
     Machines { names: BTreeSet<String> },
+    /// The hub's stall ring (`stalls/list`): the rows (by id) the stall watchdog's judge added or ended.
+    Stalls { ids: BTreeSet<String> },
+    /// The projects the hub has open (store [`PROJECTS`]): the ids of the projects whose entry changed.
+    Projects { ids: BTreeSet<String> },
+    /// The folders the editors watch for the Explorer (`explorer/list` with `watch`): folders whose names changed (a name
+    /// made, removed or renamed in them). The change names the folders; the editor lists them again.
+    Folders { dirs: BTreeSet<String> },
     /// A code index's root state (Hrafn: idle, running, paused, stopped): the roots whose state changed, by store id. The
     /// state is read from `search/status`; the change names only the root.
     State { roots: BTreeSet<String> },
@@ -62,6 +78,10 @@ pub enum Delta {
         streams: BTreeSet<String>,
         docs: BTreeSet<String>,
     },
+    /// The hub's services (the processes it keeps): the ones whose state changed, by name. `services/list` reads them.
+    /// Only the hub's store `services` publishes it: a reader of an older build drops a change of a kind it does not know,
+    /// and its cursor can pass it with no resync.
+    Services { names: BTreeSet<String> },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
     /// The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.
@@ -131,14 +151,21 @@ impl Delta {
         let set = match self {
             Delta::Streams { streams, .. } => Some(streams),
             Delta::Jobs { ids, .. } => Some(ids),
-            Delta::Records { ids } | Delta::Sessions { ids } | Delta::Docs { ids } => Some(ids),
+            Delta::Records { ids }
+            | Delta::Sessions { ids }
+            | Delta::Docs { ids }
+            | Delta::Stalls { ids }
+            | Delta::Projects { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
-            Delta::Plugins { names } | Delta::Runners { names } | Delta::Machines { names } => {
-                Some(names)
-            }
+            Delta::Plugins { names }
+            | Delta::Packs { names }
+            | Delta::Runners { names }
+            | Delta::Machines { names }
+            | Delta::Services { names } => Some(names),
             Delta::State { roots } => Some(roots),
+            Delta::Folders { dirs } => Some(dirs),
             Delta::Snapshot
             | Delta::Pressure { .. }
             | Delta::DiskPressure { .. }
@@ -173,13 +200,18 @@ impl Delta {
             (Delta::Records { ids: a }, Delta::Records { ids: b })
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
             | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
+            | (Delta::Stalls { ids: a }, Delta::Stalls { ids: b })
+            | (Delta::Projects { ids: a }, Delta::Projects { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
             | (Delta::Presence { keys: a }, Delta::Presence { keys: b })
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })
             | (Delta::Privacy { projects: a }, Delta::Privacy { projects: b })
             | (Delta::Plugins { names: a }, Delta::Plugins { names: b })
+            | (Delta::Packs { names: a }, Delta::Packs { names: b })
             | (Delta::Runners { names: a }, Delta::Runners { names: b })
             | (Delta::Machines { names: a }, Delta::Machines { names: b })
+            | (Delta::Services { names: a }, Delta::Services { names: b })
+            | (Delta::Folders { dirs: a }, Delta::Folders { dirs: b })
             | (Delta::State { roots: a }, Delta::State { roots: b }) => {
                 a.extend(b.iter().cloned());
                 true
@@ -310,4 +342,23 @@ pub struct Resync {
 pub enum Delivery {
     Change(Change),
     Resync(Resync),
+}
+
+#[cfg(test)]
+mod services_tests {
+    use super::*;
+
+    fn services(names: &[&str]) -> Delta {
+        Delta::Services {
+            names: names.iter().map(|n| n.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_change_of_services_names_them_and_two_join() {
+        let mut d = services(&["runners"]);
+        assert_eq!(d.entities().collect::<Vec<_>>(), ["runners"]);
+        assert!(d.join(&services(&["index"])));
+        assert_eq!(d, services(&["index", "runners"]));
+    }
 }

@@ -7,50 +7,76 @@ use crate::artifact::store::Store;
 use forseti::ArtifactKey;
 use forseti::artifact::Variant;
 
-/// [D] (decision 5) One serve per hub and runner root at a time: a second serve of the same hub refuses to start while
-/// the first holds the root (a lock the kernel ends with the process); once the first is gone, a new one starts. A serve
-/// of another hub on the same root starts (two hubs may share one runner folder).
+/// [D] (decision 5) One serve per runner root at a time: a second serve of the same hub refuses to start while the first
+/// holds the root (a lock the kernel ends with the process); once the first is gone, a new one starts.
 #[test]
 fn a_second_serve_of_one_hub_refuses_while_the_first_holds_the_root() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let first = serve(b, d.path());
-        let second = try_serve_up(
-            b,
-            d.path(),
-            Profile::Dedicated,
-            Shared::default(),
-            None,
-            None,
-            Up::default(),
-        );
-        assert!(
-            second.is_err(),
-            "a second serve of the same hub started beside the first"
-        );
-        let other_hub = try_serve_as(
-            b,
-            d.path(),
-            Profile::Dedicated,
-            Shared::default(),
-            Up::default(),
-            |c| c.hub_id = "hubB".into(),
-        );
-        assert!(other_hub.is_ok(), "a serve of another hub was refused");
-        drop(other_hub);
-        drop(first);
-        assert!(
-            try_serve_up(
+        let second = || {
+            try_serve_as(
                 b,
                 d.path(),
-                Profile::Dedicated,
+                MachineRole::Dedicated,
                 Shared::default(),
-                None,
-                None,
-                Up::default()
+                Up::default(),
+                |_| {},
             )
-            .is_ok(),
+        };
+        assert!(
+            second().is_err(),
+            "a second serve of the same hub started beside the first"
+        );
+        drop(first);
+        assert!(
+            second().is_ok(),
             "the root stays locked after the first serve ended"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] One account has one runner: a serve of another hub does not start while the first one lives, in the same folder or in
+/// one of its own, and its refusal names the first one's folder, hub and process. Once the first is gone, it starts.
+#[test]
+fn a_serve_of_another_hub_is_refused_while_the_account_has_a_runner() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let first = serve(b, d.path());
+        let other = |root: &str| {
+            let root = d.path().join(root);
+            try_serve_as(
+                b,
+                d.path(),
+                MachineRole::Dedicated,
+                Shared::default(),
+                Up::default(),
+                |c| {
+                    c.hub_id = "hubB".into();
+                    c.root = root;
+                },
+            )
+        };
+        for root in ["root", "root-b"] {
+            let Err(e) = other(root) else {
+                panic!("{root}: a second hub's runner started on the account");
+            };
+            assert_eq!(e.kind(), villa::Kind::Unavailable, "{root}");
+            let holder = [
+                d.path().join("root").display().to_string(),
+                "hubA".to_string(),
+                format!("process {}", std::process::id()),
+                "another account".to_string(),
+            ];
+            for word in &holder {
+                assert!(e.message().contains(word), "{root}: no {word:?} in {e}");
+            }
+        }
+        drop(first);
+        assert!(
+            other("root-b").is_ok(),
+            "the account stays locked after its runner ended"
         );
     })
     .unwrap();
@@ -80,7 +106,7 @@ fn a_restarted_serve_commits_a_build_that_ended_while_it_was_down() {
             let (mut s, out, _, _) = serve_up(
                 b,
                 d.path(),
-                Profile::Dedicated,
+                MachineRole::Dedicated,
                 Shared::default(),
                 None,
                 None,
@@ -118,7 +144,7 @@ fn a_restarted_serve_commits_a_build_that_ended_while_it_was_down() {
         let (mut s, out, _, _) = serve_up(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             None,
             None,
@@ -162,7 +188,7 @@ fn maker_child(
     item: &str,
     ready: &Path,
     script: &str,
-) -> std::process::Child {
+) -> draugr::StdChild {
     let lock = root.join(crate::sync::guard::lock_rel(item));
     eitri::fs::create_dir_all(b, lock.parent().unwrap()).unwrap();
     let body = format!("echo > {}; {script}", ready.display());
@@ -177,13 +203,13 @@ fn maker_child(
             std::ffi::OsString::from("-c"),
             std::ffi::OsString::from(body),
         ],
-        env: crate::tool::tool_env(b, &[]),
+        env: jord::tool::tool_env(b, &[]),
         cwd: None,
         stdin_null: true,
         pass_fds: vec![],
         new_session: false,
     };
-    draugr::spawn_std(b, &spec, &draugr::Opts::default()).unwrap()
+    draugr::spawn_direct(b, &spec, &draugr::Opts::default()).unwrap()
 }
 
 /// A fifo at PATH.

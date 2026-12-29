@@ -6,17 +6,19 @@
 use super::attempts::{LOG, Meta};
 use super::calls::{self, AttemptKey};
 use super::outbox;
-use super::work::{self, Ctx, Returned};
+use super::results::Starts;
+use super::work::{Ctx, Returned};
 use super::{
-    CHUNKS_PER_TICK, KEY_USE_SENT, Next, PoolLent, Serve, note, now_ms, platform, read_some,
-    testfeed,
+    CHUNKS_PER_TICK, KEY_USE_SENT, Next, Serve, note, now_ms, platform, read_some, testfeed,
 };
+use crate::jobs::result::{DiskEnd, RESULT};
 use crate::linux::jobexec::KEY_USE;
-use crate::linux::result::RESULT;
-use crate::proto::{Frame, JobRef, MAX_CHUNK};
 use forseti::Verdict;
 use forseti::classify::infra;
+use hofr::{Frame, JobRef, MAX_CHUNK};
+use jord::linux::unit::UnitState;
 use std::io::{self, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 /// Whether a pump pass may start, SINCE_LAST after the last one started (none: it has not run): once a `TICK` at most.
@@ -43,6 +45,9 @@ struct PumpIn {
     unit_watched: bool,
     /// A look at its unit failed before, and its log says so ([`Live::look_failed`]).
     look_failed: bool,
+    /// The controller killed it (its control record says so, written before the kill): a unit that ends with no result
+    /// then ends `shed`, the controller's own reason, never `killed`.
+    shed: bool,
 }
 
 /// What a pump pass read of one attempt.
@@ -75,12 +80,63 @@ struct PumpOut {
 struct Committed {
     result: serde_json::Value,
     committed: Option<Frame>,
-    pruned: Vec<(String, u64)>,
+}
+
+/// What an attempt did on the disk ([`super::disk_minutes`]), and when it launched, by this machine's clock (none: it never
+/// did, or an earlier `serve` ended it). None for the minutes: nothing measured them.
+struct OnDisk {
+    launched: Option<u64>,
+    minutes: Option<Vec<forseti::disk_learn::Minute>>,
+}
+
+/// What waits for the link's writer at an end.
+enum Waiting {
+    Frame(Frame),
+    /// A `returned` frame whose LEN bytes are read from FILE only when the link takes it: an archive of any size waits as
+    /// its places, not its bytes.
+    Part {
+        frame: Frame,
+        file: PathBuf,
+        len: usize,
+    },
+}
+
+impl Waiting {
+    /// The bytes that follow it on the link.
+    fn payload_len(&self) -> u64 {
+        match self {
+            Waiting::Frame(f) => f.payload().map_or(0, |b| b.len() as u64),
+            Waiting::Part { len, .. } => *len as u64,
+        }
+    }
+
+    /// The frame to send; none when its bytes cannot be read (said: the hub drops a part that does not come whole).
+    fn frame(self, b: &saman::Blocking) -> Option<Frame> {
+        match self {
+            Waiting::Frame(f) => Some(f),
+            Waiting::Part {
+                mut frame,
+                file,
+                len,
+            } => {
+                if let Frame::Returned { offset, bytes, .. } = &mut frame {
+                    bytes.resize(len, 0);
+                    let read =
+                        eitri::fs::open(b, &file).and_then(|f| f.read_exact_at(bytes, *offset));
+                    if let Err(e) = read {
+                        annall::eline!("sleipnir serve: {}: {e}", file.display());
+                        return None;
+                    }
+                }
+                Some(frame)
+            }
+        }
+    }
 }
 
 /// An attempt's end whose rows wait for the link's writer: the rows not yet sent, then `finished` with the result.
 pub(super) struct Ending {
-    rows: std::collections::VecDeque<Frame>,
+    rows: std::collections::VecDeque<Waiting>,
     r: JobRef,
     result: serde_json::Value,
 }
@@ -89,6 +145,45 @@ pub(super) struct Ending {
 struct Finished {
     result: serde_json::Value,
     returned: Vec<Returned>,
+}
+
+/// Puts the views that the wrapper could not make in the attempt in DIR into RESULT, as `view_failures` (a list of
+/// `{unit, step, error}`, by unit), with the units that the wrapper never started: the hub writes no pass for those units.
+/// The wrapper's records are small files in one folder, at most one for each unit; what is not a record is left out. An
+/// attempt with a view table also says `views`: true; one without has no folder of it and says nothing.
+pub(super) fn add_view_failures(b: &saman::Blocking, dir: &Path, result: &mut serde_json::Value) {
+    use jord::viewtable::{
+        FAILURE_BYTES, FAILURES_FOLDER, MOST_FAILURES, TABLE_FOLDER, ViewFailure,
+    };
+    // the hub keeps a record at an output key only for a run that had its views
+    if eitri::fs::present(b, dir.join(TABLE_FOLDER))
+        && let Some(o) = result.as_object_mut()
+    {
+        o.insert("views".into(), true.into());
+    }
+    let mut found: Vec<ViewFailure> = match eitri::fs::read_dir(b, dir.join(FAILURES_FOLDER)) {
+        Ok(entries) => entries
+            .flatten()
+            .take(MOST_FAILURES)
+            .filter_map(|e| {
+                let text = eitri::read_string(b, &e.path(), FAILURE_BYTES).ok()?;
+                serde_json::from_str::<ViewFailure>(&text).ok()
+            })
+            .collect(),
+        Err(_) => vec![],
+    };
+    for f in jord::viewtable::never_seen(b, dir) {
+        if !found.iter().any(|x| x.unit == f.unit) {
+            found.push(f);
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    found.sort_by(|a, b| a.unit.cmp(&b.unit));
+    if let (Some(o), Ok(v)) = (result.as_object_mut(), serde_json::to_value(&found)) {
+        o.insert("view_failures".into(), v);
+    }
 }
 
 /// Appends LINE to the attempt's log in DIR.
@@ -152,15 +247,26 @@ impl Ctx {
     fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn) -> PumpOut {
         let (dir, meta) = (&p.dir, &p.meta);
         let cgroup = (meta.started().is_some() && !p.unit_watched)
-            .then(|| self.platform.job_cgroup(b, &meta.r.job))
+            .then(|| self.platform.job_cgroup(b, &meta.r.run_id()))
             .flatten();
         let mut look_failed = p.look_failed;
         if p.check_unit && meta.started().is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
-            let state = meta.unit.as_deref().map_or(platform::UnitState::Down, |u| {
-                self.platform.unit_state(b, u)
-            });
+            let state = meta
+                .unit
+                .as_deref()
+                .map_or(UnitState::Down, |u| self.platform.unit_state(b, u));
             match state {
-                platform::UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) => {
+                // the controller's kill (shed, the one-job kill) can stop the unit before job-exec writes its result:
+                // the end is then the controller's reason, which the hub requeues, not a kill from outside
+                UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) && p.shed => {
+                    log_line(
+                        b,
+                        dir,
+                        "sleipnir serve: the attempt's unit ended without a result after the controller's kill",
+                    );
+                    self.write_result(b, dir, meta, Verdict::Shed);
+                }
+                UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) => {
                     log_line(
                         b,
                         dir,
@@ -171,7 +277,7 @@ impl Ctx {
                 // a look that failed is no word that the unit ended: the attempt stays as it is, and the next event
                 // (the unit's exit, a frame) looks again; said once in its log (the bit is the owner's, not a file in the
                 // watched folder: a file written there would be a change that asks for one more pass)
-                platform::UnitState::Unknown if !look_failed => {
+                UnitState::Unknown if !look_failed => {
                     log_line(
                         b,
                         dir,
@@ -265,16 +371,21 @@ impl Ctx {
     ///
     /// Two calls, so the hub hears the artifact as soon as it is in the store: [`Ctx::commit`] makes the result whole and
     /// commits (its `committed` frame goes at once), then this settles the books (sizes, the register, what it gives
-    /// back), which no consumer waits for.
+    /// back), which no consumer waits for. PARALLEL: the parallelism a job in the jobserver had (the loop's count). DISK:
+    /// what the job did on the disk. The loop holds both in memory, and an end that no `done` answered goes again after a
+    /// restart: the whole result is written to `result.json` once, so the same one goes. The write syncs, so it never runs
+    /// on the loop.
     fn finish(
         &self,
         b2: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        mut result: serde_json::Value,
-        pruned: Vec<(String, u64)>,
+        (mut result, parallel, disk): (serde_json::Value, Option<serde_json::Value>, OnDisk),
     ) -> Finished {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
+        add_view_failures(b2, dir, &mut result);
+        // it went out before, and no `done` came: the figures of its first time stand, and nothing measures them again
+        let again = result.get("disk_gib").is_some();
         // a private cache's removal and what the attempt gives back
         timed(&who, "private caches", || {
             note(
@@ -284,30 +395,50 @@ impl Ctx {
         });
         let returned = timed(&who, "give back", || self.give_back(b2, dir, &meta.spec));
         // what it took on the disk, for the hub's history (§4.8: the job's disk need learned)
-        let disk_gib = timed(&who, "measure", || {
-            self.measured_gib(b2, dir, meta.slot.as_deref())
-        });
+        let disk_gib = timed(&who, "measure", || self.measured_gib(b2, dir, meta));
         // what the runner did for its outputs (the folders it lent, warm or cold, or why it built in its own): the
         // attempt's fact, so a cold build has its reason
         let lend: Option<serde_json::Value> =
             eitri::fs::read(b2, dir.join(crate::sync::outputs::LEND_FILE))
                 .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .map(|mut l| {
-                    // what the removal of unused units freed at this end, so the job's record has its number
-                    crate::sync::outputs::note_pruned(&mut l, &pruned);
-                    l
-                });
+                .and_then(|b| serde_json::from_slice(&b).ok());
+        // what the disk watch read when it stopped the job for a full disk: the need of its next run
+        let full: Option<serde_json::Value> =
+            eitri::fs::read(b2, dir.join(crate::linux::disk::DISK_FULL))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(o) = result.as_object_mut() {
+            if let Some(p) = parallel.filter(|_| !again) {
+                o.insert("parallel".into(), p);
+            }
+            if let Some(f) = full {
+                o.insert("disk_full".into(), f);
+            }
             if let Some(l) = lend {
                 o.insert("lend".into(), l);
             }
-            o.insert("disk_gib".into(), serde_json::json!(disk_gib));
+            o.entry("disk_gib")
+                .or_insert_with(|| serde_json::json!(disk_gib));
+            // the minutes have it
+            o.remove("disk_end");
+            if let Some(m) = disk.minutes.filter(|_| !again) {
+                o.insert("disk_minutes".into(), serde_json::json!(m));
+            }
+            if let Some(at) = disk.launched.filter(|_| !again) {
+                o.insert("launched_at".into(), serde_json::json!(at));
+            }
             // the sizing facts of the run, for the hub's history (job-sizing design §5.1)
             o.insert("jobs".into(), serde_json::json!(meta.jobs));
-            o.insert("probe".into(), serde_json::json!(meta.probe));
         }
-        // (its reservation file goes with the cleanup that this end runs: `Attempt::owed`, `cleanup::plan`)
+        if !again && result.is_object() {
+            let path = dir.join(RESULT);
+            if let Err(e) = eitri::replace_file(b2, &path, result.to_string().as_bytes()) {
+                annall::eline!(
+                    "sleipnir serve: {}: the whole result is not written: {e}",
+                    path.display()
+                );
+            }
+        }
         Finished { result, returned }
     }
 
@@ -319,7 +450,7 @@ impl Ctx {
         b2: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        pool: Option<PoolLent>,
+        pool: Option<Starts>,
     ) -> Committed {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
         let mut result: serde_json::Value = eitri::fs::read(b2, dir.join(RESULT))
@@ -344,9 +475,24 @@ impl Ctx {
                 ),
             );
         }
-        let pruned = timed(&who, "release pool", || {
-            pool.map_or_else(Vec::new, |p| self.release_pool(b2, p, &result))
+        super::results::not_fresh(b2, dir, &meta.spec, &mut result);
+        let (had_pool, lap) = (pool.is_some(), stund::Lap::start());
+        let layers = timed(&who, "results", || {
+            pool.map_or_else(Vec::new, |p| self.end_results(b2, p, &meta.spec, &result))
         });
+        annall::eline!(
+            "{}",
+            super::disk_line::line(&who, &meta.spec.name, &result, &layers)
+        );
+        // the release has its own phase rows, so a slow end of an attempt says what it was made of
+        if had_pool && let Some(o) = result.as_object_mut() {
+            let rows = o.entry("phases").or_insert_with(|| serde_json::json!([]));
+            if let Some(list) = rows.as_array_mut() {
+                for row in crate::sync::outputs::release_rows(&lap) {
+                    list.push(serde_json::json!(row));
+                }
+            }
+        }
         let mut committed = None;
         if meta.spec.derived.build.is_some() {
             // an artifact build's output is committed only when the job passed (a failure leaves nothing); a key the
@@ -386,11 +532,7 @@ impl Ctx {
                 o.insert("net_refused".into(), serde_json::json!(why));
             }
         }
-        Committed {
-            result,
-            committed,
-            pruned,
-        }
+        Committed { result, committed }
     }
 }
 
@@ -429,7 +571,8 @@ impl<W: Write + 'static> Serve<W> {
             let Some(events) = self.events.clone() else {
                 return;
             };
-            match super::watch::Watch::new(&self.cfg.root, events) {
+            let (folder, unit) = (super::Event::Changed, super::Event::UnitChanged);
+            match super::watch::Watch::new(&self.cfg.root, events, folder, unit) {
                 Ok(w) => self.watch = Some(w),
                 Err(e) => {
                     // no OS word of a change here: the pump falls back to a pass a `TICK`, taking every attempt. Not
@@ -556,6 +699,7 @@ impl<W: Write + 'static> Serve<W> {
                     check_unit,
                     unit_watched,
                     look_failed: l.look_failed,
+                    shed: l.control.killed,
                     key,
                 })
             })
@@ -698,7 +842,7 @@ impl<W: Write + 'static> Serve<W> {
     /// the call took are its own.
     pub(super) fn end_refused(
         &mut self,
-        lent: &std::sync::Mutex<Option<PoolLent>>,
+        lent: &std::sync::Mutex<Option<Starts>>,
         k: &AttemptKey,
         e: &villa::Error,
     ) -> Next {
@@ -717,6 +861,24 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
+        // a job in the jobserver returns the parallelism it had (the pool's tokens, its most compilers, its `{jobs}`)
+        let parallel = l
+            .meta
+            .spec
+            .derived
+            .jobserver
+            .then(|| l.parallel.report(l.meta.jobs));
+        // 0: it ended before it launched
+        let launched = meta.started().filter(|at| *at > 0);
+        let end = serde_json::from_value::<DiskEnd>(c.result["disk_end"].clone()).ok();
+        let held = l.control.frozen_total_ms(super::now_ms());
+        // a machine that measures no minutes says none: the end's counters alone would look like a gap
+        let measures = self.platform.pressure_trigger();
+        let minutes = launched.filter(|_| measures).and_then(|at| {
+            let of = &self.link.disk_minutes;
+            of.ended(&meta.r.run_id(), at, held, end.as_ref())
+        });
+        let disk = OnDisk { launched, minutes };
         if let Some(f) = &c.committed
             && self.send(f) == Next::Stop
         {
@@ -724,12 +886,12 @@ impl<W: Write + 'static> Serve<W> {
         }
         let ctx = self.ctx();
         let k = key.clone();
-        let Committed { result, pruned, .. } = c;
+        let Committed { result, .. } = c;
         self.call(
             &calls::END,
             "finish",
             Some(key),
-            move |b| ctx.finish(b, &dir, &meta, result, pruned),
+            move |b| ctx.finish(b, &dir, &meta, (result, parallel, disk)),
             move |s, b, done| match done {
                 Ok(f) => s.finished(b, &k, f),
                 Err(e) => s.end_failed(&k, &e),
@@ -766,7 +928,7 @@ impl<W: Write + 'static> Serve<W> {
                 k,
                 forseti::attempt::Event::Close(forseti::attempt::Release::Swept),
             );
-            self.live.remove(k);
+            self.forget(k);
             return next;
         }
         self.retest
@@ -811,16 +973,38 @@ impl<W: Write + 'static> Serve<W> {
         key: &AttemptKey,
         chunks: usize,
     ) -> Next {
+        let file = self.cfg.root.join("returned-for-test");
+        let bytes = vec![7u8; chunks * MAX_CHUNK];
+        eitri::replace_file(b, &file, &bytes).unwrap();
         let f = Finished {
             result: serde_json::json!({}),
             returned: vec![Returned {
                 what: "outputs",
-                bytes: vec![7u8; chunks * MAX_CHUNK],
+                file,
+                total: bytes.len() as u64,
+                sha256: hofr::Sha256(crate::sync::sha256(&bytes)),
                 left: vec![],
                 kept: false,
             }],
         };
         self.finished(b, key, f)
+    }
+
+    /// The bytes of returned files that the waiting ends hold in memory (a test reads it).
+    #[cfg(test)]
+    pub(super) fn ending_bytes_for_test(&self) -> usize {
+        self.ending
+            .values()
+            .flat_map(|e| &e.rows)
+            .map(|f| match f {
+                Waiting::Frame(Frame::Returned { bytes, .. })
+                | Waiting::Part {
+                    frame: Frame::Returned { bytes, .. },
+                    ..
+                } => bytes.len(),
+                _ => 0,
+            })
+            .sum()
     }
 
     /// The ends that wait for the link's writer (a test reads how many).
@@ -833,18 +1017,32 @@ impl<W: Write + 'static> Serve<W> {
     /// all went gives its `finished`. A producer of many frames waits for the writer's event ([`super::Event::Drained`]),
     /// as the log pump does: the queue's frames are not for one end to fill (proof run ipf7: 10,137 rows in one loop turn
     /// ended the link with "the link's write queue is full").
+    ///
+    /// A piece of a returned file also waits for the hub's credit: an end whose next piece does not go into
+    /// [`outbox::RETURNED_WINDOW`] stays as it is until the hub took enough (`returned-taken`; the tick that follows it
+    /// comes here again). The ends after it go on.
     pub(super) fn ending_step(&mut self, b: &saman::Blocking) -> Next {
         let keys: Vec<AttemptKey> = self.ending.keys().cloned().collect();
-        for key in keys {
+        'ends: for key in keys {
             loop {
                 if self.backlog.as_ref().is_some_and(|q| q.above_mark()) {
                     return Next::Go;
                 }
-                let Some(frame) = self.ending.get_mut(&key).and_then(|e| e.rows.pop_front()) else {
+                let Some(rows) = self.ending.get_mut(&key).map(|e| &mut e.rows) else {
                     break;
                 };
-                if self.send(&frame) == Next::Stop {
-                    return Next::Stop;
+                let len = rows.front().map_or(0, Waiting::payload_len);
+                if outbox::room(outbox::RETURNED_WINDOW, self.returned_out, 0) < len {
+                    continue 'ends;
+                }
+                let Some(next) = rows.pop_front() else {
+                    break;
+                };
+                if let Some(frame) = next.frame(b) {
+                    self.returned_out += len;
+                    if self.send(&frame) == Next::Stop {
+                        return Next::Stop;
+                    }
                 }
             }
             let Some(e) = self.ending.remove(&key) else {
@@ -864,33 +1062,16 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let r = l.meta.r.clone();
-        // a job in the jobserver returns the parallelism it had (the pool's tokens, its most compilers, its `{jobs}`)
-        let parallel = l
-            .meta
-            .spec
-            .derived
-            .jobserver
-            .then(|| l.parallel.report(l.meta.jobs));
         // what it gives back goes before its rows, through the same queue: a chunk waits for the writer as a row does
         let mut queue = returned_frames(&r, f.returned);
-        let mut result = f.result;
-        if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
-            o.insert("parallel".into(), p);
-            // the file a proof reads on the runner has it too: the frame is the hub's, `result.json` the attempt's
-            let path = l.dir.join(RESULT);
-            let text = result.to_string();
-            if let Err(e) = eitri::replace_file(b, std::path::Path::new(&path), text.as_bytes()) {
-                annall::eline!(
-                    "sleipnir serve: {}: parallel not written: {e}",
-                    path.display()
-                );
-            }
-        }
+        let result = f.result;
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
-        queue.extend(rows.into_iter().map(|row| Frame::Row {
-            r: r.clone(),
-            name: row["name"].as_str().unwrap_or_default().to_string(),
-            verdict: row["verdict"].as_str().unwrap_or_default().to_string(),
+        queue.extend(rows.into_iter().map(|row| {
+            Waiting::Frame(Frame::Row {
+                r: r.clone(),
+                name: row["name"].as_str().unwrap_or_default().to_string(),
+                verdict: row["verdict"].as_str().unwrap_or_default().to_string(),
+            })
         }));
         self.ending.insert(
             key.clone(),
@@ -905,13 +1086,25 @@ impl<W: Write + 'static> Serve<W> {
 
     /// Attempt KEY's end E, its rows all sent: its outputs are given back and `finished` goes.
     fn end_tail(&mut self, b: &saman::Blocking, key: &AttemptKey, e: Ending) -> Next {
-        let Ending { r, mut result, .. } = e;
+        let Ending { r, result, .. } = e;
         // its outputs are given back: its result is kept for the hub (an attempt the hub dropped has none to keep and is
-        // closed), and it is no longer live here
-        if self.attempt_step(key, forseti::attempt::Event::Given) == Next::Stop {
-            return Next::Stop;
-        }
-        self.live.remove(key);
+        // closed), and once that record is on the disk it is no longer live here and `finished` goes
+        let k = key.clone();
+        self.attempt_step_then(b, key, forseti::attempt::Event::Given, move |s, b| {
+            s.end_told(b, &k, r, result)
+        })
+    }
+
+    /// Attempt KEY's record says its end ([`Serve::end_tail`]): it is no longer live here, `finished` goes with R and
+    /// RESULT, and what an end sets off runs (a cleanup, the owed walks, a disk event, a `ready`).
+    fn end_told(
+        &mut self,
+        b: &saman::Blocking,
+        key: &AttemptKey,
+        r: JobRef,
+        mut result: serde_json::Value,
+    ) -> Next {
+        self.forget(key);
         self.end_tries.remove(key);
         if self.send(&Frame::Finished {
             r,
@@ -921,6 +1114,10 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         self.cleanup(b);
+        // what the end left goes on record or away now, after the result went and the slot is free
+        if self.look_at_ended() == Next::Stop {
+            return Next::Stop;
+        }
         // a job's end is a disk event: a pass when a budget is over or the disk is low
         if self.disk_event() == Next::Stop {
             return Next::Stop;
@@ -931,37 +1128,40 @@ impl<W: Write + 'static> Serve<W> {
 
 /// What attempt R gives back, in `returned` frames of at most a chunk each; a part over its limit is only named. The
 /// frames wait in the end's queue ([`Ending`]), so they go as the link's writer takes them.
-fn returned_frames(r: &JobRef, parts: Vec<Returned>) -> std::collections::VecDeque<Frame> {
+fn returned_frames(r: &JobRef, parts: Vec<Returned>) -> std::collections::VecDeque<Waiting> {
     let mut frames = std::collections::VecDeque::new();
     for p in parts {
-        let total = p.bytes.len() as u64;
-        let sha256 = work::sha_of(&p.bytes);
-        let mut offset = 0usize;
+        let total = p.total;
+        let mut offset = 0u64;
         let mut left = Some(p.left);
         loop {
-            let end = if p.kept {
+            let len = if p.kept {
                 0
             } else {
-                (offset + MAX_CHUNK).min(p.bytes.len())
+                (total - offset).min(MAX_CHUNK as u64) as usize
             };
-            frames.push_back(Frame::Returned {
+            let frame = Frame::Returned {
                 r: r.clone(),
                 what: p.what.into(),
-                offset: offset as u64,
+                offset,
                 total,
-                sha256,
+                sha256: p.sha256,
                 left: left.take().unwrap_or_default(),
                 kept: p.kept,
-                bytes: if p.kept {
-                    Vec::new()
-                } else {
-                    p.bytes[offset..end].to_vec()
+                bytes: Vec::new(),
+            };
+            frames.push_back(match len {
+                0 => Waiting::Frame(frame),
+                len => Waiting::Part {
+                    frame,
+                    file: p.file.clone(),
+                    len,
                 },
             });
-            if p.kept || end >= p.bytes.len() {
+            offset += len as u64;
+            if p.kept || offset >= total {
                 break;
             }
-            offset = end;
         }
     }
     frames

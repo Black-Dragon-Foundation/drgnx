@@ -4,8 +4,8 @@
 //! its timeline.
 
 use super::telemetry::{self, Cmd, Engine, Rates, Target};
-use super::{Event, Next, Serve, calls, now_s, work};
-use crate::proto::Frame;
+use super::{Event, Next, Serve, calls, work};
+use hofr::Frame;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Duration;
@@ -28,8 +28,10 @@ impl<W: Write + 'static> Serve<W> {
         };
         let rates = rates_in(b, &self.cfg.root);
         let engine = Engine::new(roots, rates, &self.cfg.root.join("telemetry"), gpu);
+        let days = events.clone();
         let emit = move |f: Frame| drop(events.send(Event::Telemetry(f)));
-        match telemetry::spawn(engine, emit) {
+        let new_day = move || drop(days.send(Event::TelemetryDay));
+        match telemetry::spawn(engine, emit, new_day) {
             Ok(tx) => {
                 self.telemetry = Some(tx);
                 self.telemetry_rates = rates;
@@ -78,7 +80,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// A moment on the timeline: JOB (or a slot) KIND, with DETAIL.
     pub(super) fn mark(&self, id: &str, kind: &str, detail: &str) {
-        self.telemetry_cmd(Cmd::Mark(crate::proto::telemetry::Marker {
+        self.telemetry_cmd(Cmd::Mark(hofr::telemetry::Marker {
             at_ms: telemetry::now_ms(),
             id: id.to_string(),
             kind: kind.to_string(),
@@ -87,7 +89,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Every second: the rates in `runner.conf`, and what to sample: each running job's cgroup and reservation, each
-    /// slot the jobs are on, and admission's headroom line (read on the sample class; one read at a time).
+    /// slot the jobs are on (read on the sample class; one read at a time), and the last `state` frame's free for jobs.
     pub(super) fn telemetry_push(&mut self) {
         if self.telemetry.is_none()
             || self
@@ -105,16 +107,12 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 let rates = rates_in(b, &ctx.cfg.root);
-                let jobs = work::running_of(
-                    &started,
-                    |id| ctx.platform.current_mib(b, id),
-                    |m| work::peak_told(b, &ctx.cfg.root, m),
-                );
+                let jobs = work::running_of(&started, |id| ctx.platform.current_mib(b, id));
                 let mut targets = Vec::new();
                 let mut slots: BTreeMap<String, Vec<String>> = BTreeMap::new();
                 for m in &started {
                     let id = &m.r.job;
-                    if let Some(cgroup) = ctx.platform.job_cgroup(b, id) {
+                    if let Some(cgroup) = ctx.platform.job_cgroup(b, &m.r.run_id()) {
                         targets.push(Target::job(id, cgroup));
                     }
                     if let Some(s) = &m.slot {
@@ -127,24 +125,18 @@ impl<W: Write + 'static> Serve<W> {
                 for r in &jobs {
                     targets.push(Target::reservation(&r.id.0, r.reserve_mib, r.current_mib));
                 }
-                let headroom = ctx
-                    .platform
-                    .machine(b, now_s(), &ctx.limits)
-                    .ok()
-                    .map(|mut m| {
-                        m.running = jobs;
-                        telemetry::headroom_mib(&m, &ctx.limits)
-                    });
-                (rates, targets, headroom)
+                (rates, targets)
             },
             |s, _b, done| {
                 match done {
-                    Ok((rates, targets, headroom)) => {
+                    Ok((rates, targets)) => {
                         if rates != s.telemetry_rates {
                             s.telemetry_rates = rates;
                             s.telemetry_cmd(Cmd::Rates(rates));
                         }
-                        s.telemetry_cmd(Cmd::Targets(targets, headroom));
+                        // free for jobs is the controller's one figure: the last `state` frame's, as the hub shows it
+                        let free = s.link.sent_frame().map(|f| f.free_for_jobs_mib);
+                        s.telemetry_cmd(Cmd::Targets(targets, free));
                     }
                     Err(e) => annall::eline!("sleipnir serve: telemetry's targets: {e}"),
                 }

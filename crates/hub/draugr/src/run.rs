@@ -28,7 +28,8 @@ impl Output {
 /// Start SPEC and wait for it on this thread: its stdout is read to the end, and once DEADLINE has passed on the
 /// installed clock its whole process group is killed. The thread blocks, so the caller shows the [`saman::Blocking`]
 /// token; an async caller awaits [`run_async`]. [`io::ErrorKind::TimedOut`] when the deadline passed before the child
-/// closed its stdout.
+/// closed its stdout. A call on a control-plane thread is a fault that names the caller's line (`saman::plane::check`).
+#[track_caller]
 pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Output> {
     run_with_input(b, spec, Vec::new(), deadline)
 }
@@ -38,22 +39,37 @@ pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Ou
 /// worked is not an end: the one deadline is armed again for another window, so a slow child that works is never
 /// killed, however long it takes (the caller's own time box is the absolute bound). A window with no work kills the
 /// group: [`io::ErrorKind::TimedOut`]. Where progress cannot be read the first window's end kills, as [`run`] does.
+#[track_caller]
 pub fn run_supervised(b: &saman::Blocking, spec: Spec, window: Duration) -> io::Result<Output> {
     run_supervised_with_input(b, spec, Vec::new(), window)
 }
 
 /// [`run_supervised`] with INPUT written to the child's stdin (as [`run_with_input`] does).
+#[track_caller]
 pub fn run_supervised_with_input(
     b: &saman::Blocking,
     spec: Spec,
     input: Vec<u8>,
     window: Duration,
 ) -> io::Result<Output> {
+    saman::plane::check("draugr::run_supervised");
     saman::apart(b, "draugr-run", run_supervised_async(spec, input, window))
         .map_err(io::Error::other)?
 }
 
 async fn run_supervised_async(spec: Spec, input: Vec<u8>, window: Duration) -> io::Result<Output> {
+    let work = |pgid| saman::block_in_place(|b| crate::progress::group_work(b, pgid));
+    supervised(spec, input, window, work).await
+}
+
+/// The supervised run, with WORK as the measure of what the child's group has done: a test steps it, so that what a
+/// window's end does never depends on how much of the CPU a child got.
+async fn supervised(
+    spec: Spec,
+    input: Vec<u8>,
+    window: Duration,
+    work: impl Fn(i32) -> Option<u64>,
+) -> io::Result<Output> {
     let mut child = spawn(spec).await?;
     let pgid = child.id();
     let mut stdout = child.take_stdout();
@@ -76,14 +92,14 @@ async fn run_supervised_async(spec: Spec, input: Vec<u8>, window: Duration) -> i
         Ok::<_, io::Error>(bytes)
     };
     let mut read = Box::pin(async { tokio::join!(write, read) });
-    let mut seen = saman::block_in_place(|b| crate::progress::group_work(b, pgid));
+    let mut seen = work(pgid);
     let (written, bytes) = loop {
         match stund::within(window, &mut read).await {
             Ok(done) => break done,
             Err(over) => {
                 // timer: a hung process gives no event, so this one deadline is a look at its group's work, armed again
                 // while the group works (never a repeating tick)
-                let now = saman::block_in_place(|b| crate::progress::group_work(b, pgid));
+                let now = work(pgid);
                 if now.is_some() && now != seen {
                     seen = now;
                     continue;
@@ -120,12 +136,14 @@ pub async fn run_async(spec: Spec, deadline: Duration) -> io::Result<Output> {
 /// dropped). A child that stops reading early (git failing on its arguments) is not an error here: its status says so.
 /// The run is [`run_with_input_async`] on a thread and a runtime of its own (`saman::apart`), so it runs under any
 /// caller, one inside a `block_on` too.
+#[track_caller]
 pub fn run_with_input(
     b: &saman::Blocking,
     spec: Spec,
     input: Vec<u8>,
     deadline: Duration,
 ) -> io::Result<Output> {
+    saman::plane::check("draugr::run");
     saman::apart(b, "draugr-run", run_with_input_async(spec, input, deadline))
         .map_err(io::Error::other)?
 }
@@ -196,6 +214,46 @@ mod tests {
             stdin_null: true,
             pass_fds: vec![],
             new_session: false,
+        }
+    }
+
+    // [D] a wait on a control-plane thread is a fault of whoever asks for the run: the fault names that line, not this file's
+    #[test]
+    fn a_run_on_a_control_plane_thread_names_the_line_that_asked_for_it() {
+        type Run = fn(&saman::Blocking);
+        const LIMIT: Duration = Duration::from_secs(30);
+        static AT: std::sync::Mutex<(String, u32)> = std::sync::Mutex::new((String::new(), 0));
+        // each on its own line: the line of the call is the answer
+        let runs: [(u32, Run); 4] = [
+            (line!(), |b| drop(run(b, sh("true"), LIMIT))),
+            (line!(), |b| {
+                drop(run_with_input(b, sh("true"), vec![], LIMIT))
+            }),
+            (line!(), |b| drop(run_supervised(b, sh("true"), LIMIT))),
+            (line!(), |b| {
+                drop(run_supervised_with_input(b, sh("true"), vec![], LIMIT))
+            }),
+        ];
+        saman::plane::strict(true);
+        std::panic::set_hook(Box::new(|p| {
+            let at = p.location().map(|l| (l.file().to_string(), l.line()));
+            *saman::lock(&AT) = at.unwrap_or_default();
+        }));
+        let mut seen = vec![];
+        for (_, run) in &runs {
+            let ended = std::panic::catch_unwind(|| {
+                saman::entry(|b| {
+                    let _plane = saman::plane::enter("owner");
+                    run(b);
+                })
+            });
+            seen.push((ended.is_err(), saman::lock(&AT).clone()));
+        }
+        drop(std::panic::take_hook());
+        for ((line, _), (failed, (file, at))) in runs.iter().zip(seen) {
+            assert!(failed, "the run on line {line} is refused");
+            assert!(file.ends_with("draugr/src/run.rs"), "{file}");
+            assert!((*line..*line + 2).contains(&at), "line {line}, named {at}");
         }
     }
 
@@ -293,20 +351,50 @@ mod tests {
         );
     }
 
-    /// A shell that works (CPU) for much longer than the window of the supervised runs below.
-    const WORKS: &str = "i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done; echo done";
-
     /// A child that is slow but works is not killed at the end of a window: the window is armed again while its group
-    /// makes progress; one that stops is killed in one window.
+    /// makes progress; one that stops is killed in one window. The clock and the measure of its work are the test's,
+    /// so the order is the test's too.
     #[test]
     fn a_supervised_child_that_works_outlives_its_window_and_one_that_hangs_does_not() {
+        const WINDOW: Duration = Duration::from_secs(3600);
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        // what each look at the group gives: the start, then the end of each window
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let work = |_| match looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Some(0),
+            // it worked in the first window, and not in the second
+            _ => Some(1),
+        };
+        let seen = |n| looks.load(std::sync::atomic::Ordering::SeqCst) == n;
+        let e = saman::block_on_current(async {
+            let run = supervised(sh("sleep 600"), Vec::new(), WINDOW, work);
+            let steps = async {
+                for look in [1, 2] {
+                    while !(seen(look) && clock.next_due() == Some(WINDOW)) {
+                        tokio::task::yield_now().await;
+                    }
+                    clock.advance(WINDOW);
+                }
+            };
+            tokio::join!(run, steps).0
+        })
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert!(e.to_string().contains("no progress"), "{e}");
+        assert!(
+            seen(3),
+            "one look at its start and one at the end of each of two windows"
+        );
+    }
+
+    /// The measure of the real runs: a child that ends by itself in its window gives its output.
+    #[test]
+    fn a_supervised_child_that_ends_gives_its_output() {
         saman::entry(|b| {
-            let out = run_supervised(b, sh(WORKS), Duration::from_millis(100)).unwrap();
+            let out = run_supervised(b, sh("echo done"), Duration::from_secs(60)).unwrap();
             assert_eq!(out.stdout, b"done\n");
             assert_eq!(out.status.code(), Some(0));
-            let e = run_supervised(b, sh("sleep 600"), Duration::from_millis(300)).unwrap_err();
-            assert_eq!(e.kind(), io::ErrorKind::TimedOut);
-            assert!(e.to_string().contains("no progress"), "{e}");
         })
         .unwrap();
     }

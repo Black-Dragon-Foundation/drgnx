@@ -76,6 +76,7 @@ pub const GRAMMARS: &[&str] = &[
     "c-sharp",
     "cpp",
     "css",
+    "elisp",
     "go",
     "html",
     "java",

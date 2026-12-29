@@ -9,7 +9,9 @@ publish = false
 
 [features]
 # `version --json` says whether this is a test build; ratatoskr's `test-hooks` turns it on.
-test-hooks = ["dromi/test-hooks"]
+test-hooks = ["dromi/test-hooks", "runstav/test-hooks"]
+# `plan::files_of`: the files of a kind, for the tests of the update. Only dev-dependencies turn it on.
+test-support = []
 
 [dependencies]
 annall.workspace = true
@@ -28,7 +30,8 @@ kanna = { path = "../kanna", version = "0.1.0" }  # `browser install|list`
 leidangr = { path = "../leidangr", version = "0.1.0" }  # the runners' commands
 muninn = { path = "../muninn", version = "0.1.0" }  # Hrafn's commands: search, embed, eval
 stjorn = { path = "../stjorn", version = "0.1.0" }  # plugins, records
-sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # `version`: the runner protocol
+jord = { path = "../jord", version = "0.1.0" }  # a job's end without a timer (`supervise`)
+hofr = { path = "../hofr", version = "0.1.0" }  # `version`: the runner protocol
 urdr = { path = "../urdr", version = "0.1.0" }  # `version`: the schema numbers; `store`
 saman.workspace = true
 lexopt.workspace = true  # until the commands read `heiti`
@@ -46,26 +49,31 @@ hattr = { path = "../hattr", version = "0.1.0" }
 hefill = { path = "../hefill", version = "0.1.0" }  # a hit's handle, and the range it names (`mcp`)
 hlaup = { path = "../hlaup", version = "0.1.0" }  # files written and then run
 norn = { path = "../norn", version = "0.1.0" }
+verk = { path = "../verk", version = "0.1.0" }  # the coordination tools' names and tiers (`mcp`)
 skald = { path = "../skald", version = "0.1.0" }  # `packs check`
 vitni = { path = "../vitni", version = "0.1.0" }
 spurn = { path = "../../std/spurn", version = "0.1.0" }  # the terminal's yes or no
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # the job packs' plans, as data
 villa.workspace = true
 serde_json.workspace = true
+skyggna = { path = "../skyggna", version = "0.1.0" }  # `launch::jsonc`, the one JSONC reader: Zed's settings file
 rustix.workspace = true
 tracing.workspace = true
+tempfile.workspace = true  # the doctor's question to the editor: a cache folder that goes with its owner
+
+# the end of the hub's systemd unit (`unit_end`): the user manager's `UnitRemoved` signal
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy"] }
+
+# a user manager on a socket pair (`unit_end`'s tests)
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }
 
 [dev-dependencies]
-tempfile.workspace = true
-urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }  # `Tx::for_test`: the graph tests' write
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }  # `Tx::for_test`: the graph tests' write; `open_fixture`
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
 annall = { workspace = true, features = ["test-support"] }
 norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `schema::make_file`: a test puts a work.db in place
-
-[build-dependencies]
-annall.workspace = true
-villa.workspace = true
 
 [lints]
 workspace = true

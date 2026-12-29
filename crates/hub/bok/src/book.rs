@@ -3,7 +3,6 @@
 //! the sources when a cell runs and when the buffer is saved.
 
 use std::collections::HashMap;
-use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use hrafn::notebook::{Kind, Notebook};
@@ -47,6 +46,8 @@ const NAME_CHARS: usize = 64;
 
 pub struct Book {
     pub path: PathBuf,
+    /// The id of the text that the file held when this book last saw it; none when there was no file.
+    disk: Option<eitri::safe::Id>,
     nb: Notebook,
     shown: HashMap<String, Shown>,
     /// A cell's place, kept in step with the notebook's cells.
@@ -107,6 +108,7 @@ impl Book {
                 MAX_NOTEBOOK_BYTES >> 20
             )));
         }
+        let disk = eitri::safe::id(text.as_bytes());
         let nb = Notebook::parse(text, &mut random_id).map_err(|e| {
             villa::Error::invalid(format!("{}: not a notebook: {e:?}", path.display()))
         })?;
@@ -150,6 +152,7 @@ impl Book {
             .collect();
         Ok(Book {
             path: path.to_path_buf(),
+            disk: Some(disk),
             nb,
             shown,
             index,
@@ -342,39 +345,62 @@ impl Book {
         self.nb.render()
     }
 
-    /// Write the notebook to its file by a temporary file and a rename.
-    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+    /// Write the notebook to its file by the safe write: over the text that the file had when this book last saw it.
+    /// The answer is what to tell of a text that the write set aside.
+    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<Option<String>> {
         let text = self.render();
-        write_text(b, &self.path, &text)
+        let (new, done) = write_text(b, &self.path, self.disk, &text);
+        if let Some(new) = new {
+            self.saved(new);
+        }
+        done
     }
 
     /// What [`Book::save`] writes, and where: the rendered text and the file.  An async caller renders under its lock
-    /// and writes with [`write_text`] on the FS class.
+    /// and writes with [`write_text`] on the FS class, over [`Book::disk`], and then tells [`Book::saved`].
     pub fn rendered(&mut self) -> (PathBuf, String) {
         (self.path.clone(), self.render())
     }
+
+    /// The id of what the file held when this book last saw it; none when there was no file.
+    pub fn disk(&self) -> Option<eitri::safe::Id> {
+        self.disk
+    }
+
+    /// The file holds the text with the id DISK now (none: there is no file).
+    pub fn saw(&mut self, disk: Option<eitri::safe::Id>) {
+        self.disk = disk;
+    }
+
+    /// The file holds what a save wrote, with the id NEW.
+    pub fn saved(&mut self, new: eitri::safe::Id) {
+        self.disk = Some(new);
+    }
 }
 
-/// TEXT written to the notebook file PATH by a temporary file and a rename, its mode kept.
-pub fn write_text(b: &saman::Blocking, path: &Path, text: &str) -> villa::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .ok_or_else(|| villa::Error::invalid("the notebook has no file name"))?;
-    let d = rustix::fs::open(
-        dir,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-    let mode = eitri::fs::metadata(b, path)
-        .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
-        .unwrap_or(0o644);
-    eitri::write_regular(b, d.as_fd(), Path::new(name), text.as_bytes(), mode)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
+/// TEXT written to the notebook file PATH over the text with the id EXPECTED (none: there is no file), by the safe
+/// write: the id of what the file holds now when TEXT is in it (also after a write that landed and then failed), and
+/// whether the write ended, with what to tell of a text that it set aside.
+pub fn write_text(
+    b: &saman::Blocking,
+    path: &Path,
+    expected: Option<eitri::safe::Id>,
+    text: &str,
+) -> (Option<eitri::safe::Id>, villa::Result<Option<String>>) {
+    let new = eitri::safe::id(text.as_bytes());
+    let request = eitri::safe::Request {
+        path,
+        expected,
+        new: Some(text.as_bytes()),
+        mode: expected.is_none().then_some(0o644),
+        op: "notebook-save",
+        root: None,
+    };
+    match eitri::safe::write(b, &request) {
+        Ok(done) => (Some(new), Ok(eitri::safe::kept_note(&done.into_parts().1))),
+        Err(r) if r.is_saved_already(new) => (Some(new), Ok(None)),
+        Err(r) => (r.written.then_some(new), Err((*r).into())),
+    }
 }
 
 #[cfg(test)]

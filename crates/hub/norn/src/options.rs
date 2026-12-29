@@ -208,6 +208,9 @@ pub mod deny {
         "agents.browser-memory-high",
         "agents.browser-program",
         "agents.check-command",
+        "agents.clear-at-least",
+        "agents.clear-keep",
+        "agents.clear-trigger",
         "agents.container-images",
         "agents.default",
         "agents.history",
@@ -217,7 +220,6 @@ pub mod deny {
         "agents.hook-rules-off",
         "agents.hook-search",
         "agents.hook-stop-decisions",
-        "agents.job-cpus",
         "agents.job-memory",
         "agents.local-builds",
         "agents.matrix",
@@ -226,6 +228,7 @@ pub mod deny {
         "agents.net-hosts",
         "agents.no-progress-tokens",
         "agents.openrouter",
+        "agents.outside-manager",
         "agents.plugins",
         "agents.profiles",
         "agents.relaunch-limit",
@@ -239,6 +242,7 @@ pub mod deny {
         "ai.roles",
         "jobs.checks-shown",
         "jobs.ended-days",
+        "jobs.manifests-per-key",
         "jobs.quiet-minutes",
         "jobs.wait-limit",
         "recordings.root",
@@ -281,10 +285,14 @@ pub mod deny {
         "search.no-gpu",
         "search.rerank",
         "search.vram-limit",
+        "store.group-limit",
+        "store.work-db-group-limit",
         "streams.mirror-remote",
         "streams.retention-days",
         "work.loop-records-need-manager",
         "work.only-user-closes",
+        "workbench.file-rules-command",
+        "workbench.format-command",
         "workbench.seen-max-calls",
     ];
 
@@ -306,7 +314,7 @@ pub mod deny {
                 .any(|c| c.is_whitespace() || c.is_control() || CHARACTERS.contains(c))
     }
 
-    /// Emacs's risky endings (`risky-local-variable-p`) and design §4.4's program endings, compared case folded.
+    /// The risky endings (the Emacs-era rule, kept as a real one) and design §4.4's program endings, compared case folded.
     pub const SUFFIXES: &[&str] = &[
         "-args",
         "-arguments",

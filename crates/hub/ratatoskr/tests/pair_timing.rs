@@ -1,7 +1,7 @@
 //! Timing rows for pair mode's hub side (`#[ignore]`: they run through `test/timing-rust.sh`, never in a plain
 //! `cargo test`; docs/develop/hub.md, "Pair mode").
 
-use ratatoskr::pair::writes::hunks;
+use holl::pair::writes::hunks;
 
 /// A 5,000-line file and a whole-file write of it with 20 lines changed in 5 places, one line added and one gone.
 fn texts() -> (String, String) {

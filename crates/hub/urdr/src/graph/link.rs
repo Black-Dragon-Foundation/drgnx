@@ -131,6 +131,7 @@ pub fn stat_bump(tx: &mut Tx<'_>, src: i64, kind: &str, dst: i64) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::entity::Home;
     use crate::graph::entity::{self, EntityNew};
     use crate::graph::guard::Guard;
     use crate::graph::schema::GRAPH_DDL;
@@ -154,7 +155,7 @@ mod tests {
             EntityNew {
                 id: id.into(),
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some(id.into()),
                 status: None,
                 body: None,

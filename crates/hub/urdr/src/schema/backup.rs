@@ -14,14 +14,14 @@ pub struct Backup {
     pub from: u32,
 }
 
-/// The snapshot's path for the file at PATH: `<backup_root>/pre-<commit>/<PATH under the backup root's parent>`, else the
-/// last three components of PATH.
-pub(super) fn dest_of(path: &Path, install: &Install) -> PathBuf {
-    snapshot_path(path, &install.backup_root, install.commit)
+/// The snapshot's path for the file at PATH: `<backup_root>/pre-<commit>/<PATH under the backup root's parent>`, else
+/// the last three components of PATH.
+pub fn snapshot_path(path: &Path, backup_root: &Path, commit: &str) -> PathBuf {
+    place_in(path, backup_root, &format!("pre-{commit}"))
 }
 
-/// [`dest_of`] for a commit that is not this binary's: `ratatoskr update` backs up for the build it installs.
-pub fn snapshot_path(path: &Path, backup_root: &Path, commit: &str) -> PathBuf {
+/// The place of the file at PATH in the folder SET of BACKUP_ROOT ([`snapshot_path`]).
+fn place_in(path: &Path, backup_root: &Path, set: &str) -> PathBuf {
     let base = backup_root.parent();
     let rel: PathBuf = match base.and_then(|b| path.strip_prefix(b).ok()) {
         Some(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
@@ -31,8 +31,70 @@ pub fn snapshot_path(path: &Path, backup_root: &Path, commit: &str) -> PathBuf {
             parts[start..].iter().collect()
         }
     };
-    backup_root.join(format!("pre-{commit}")).join(rel)
+    backup_root.join(set).join(rel)
 }
+
+/// What [`keep`] kept.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    pub backup: Backup,
+    /// Why the kept file does not pass its check; none: it does.
+    pub unchecked: Option<String>,
+}
+
+/// Keep the file at PATH before the user's own command replaces it (`store reset`, `store restore`): its bytes, with its
+/// `-wal` and `-shm`, under the first free number at `<backup_root>/replaced/<path under the data or state root>.<N>`. No
+/// earlier copy is replaced or taken for this one, and the rotation of the `pre-<commit>` sets does not see it. It is no
+/// snapshot, because a file that cannot be read is kept too, and a `-wal` of another file beside it would be read into the
+/// snapshot. The caller holds the hub's lock, so nothing writes the file.
+pub fn keep(b: &saman::Blocking, path: &Path, install: &Install) -> Result<Kept> {
+    let place = place_in(path, &install.backup_root, "replaced");
+    let dir = place
+        .parent()
+        .ok_or_else(|| Error::Io(std::io::Error::other("a backup path has a folder")))?;
+    private_dir(b, dir)?;
+    let mut n = 1;
+    let dest = loop {
+        let dest = sibling(&place, &format!(".{n}"));
+        if !SIDES
+            .iter()
+            .any(|s| eitri::fs::present(b, sibling(&dest, s)))
+        {
+            break dest;
+        }
+        n += 1;
+    };
+    let copied = SIDES.iter().try_for_each(|s| -> Result<()> {
+        let from = sibling(path, s);
+        if eitri::fs::present(b, &from) {
+            eitri::fs::copy(b, &from, sibling(&dest, s))?;
+            flush_path(b, &sibling(&dest, s))?;
+        }
+        Ok(())
+    });
+    if let Err(e) = copied.and_then(|()| flush_path(b, dir)) {
+        for s in SIDES {
+            remove_if_there(b, &sibling(&dest, s))?;
+        }
+        return Err(e);
+    }
+    let checked = open_readonly(&dest).and_then(|c| {
+        let ok: String = c.query_row("pragma integrity_check", [], |r| r.get(0))?;
+        Ok((super::policy::number_in(&c), (ok != "ok").then_some(ok)))
+    });
+    let (from, unchecked) = checked.unwrap_or_else(|e| (0, Some(e.to_string())));
+    Ok(Kept {
+        backup: Backup {
+            bytes: eitri::fs::metadata(b, &dest)?.len(),
+            path: dest,
+            from,
+        },
+        unchecked,
+    })
+}
+
+/// The files of one store file: itself and the two beside it.
+const SIDES: [&str; 3] = ["", "-wal", "-shm"];
 
 fn tmp_of(dest: &Path) -> PathBuf {
     let mut name = dest.as_os_str().to_owned();
@@ -109,35 +171,6 @@ pub fn backup_at(
         remove_if_there(b, &tmp)?;
         return Err(e);
     }
-    Ok(Backup {
-        bytes: eitri::fs::metadata(b, &dest)?.len(),
-        path: dest,
-        from,
-    })
-}
-
-/// Move the unreadable file at PATH into the backup folder (a snapshot cannot be taken of it), with no `-wal` or `-shm`
-/// left behind to be taken for the next file's.
-pub(super) fn move_aside(
-    b: &saman::Blocking,
-    path: &Path,
-    install: &Install,
-    from: u32,
-) -> Result<Backup> {
-    let dest = dest_of(path, install);
-    if let Some(dir) = dest.parent() {
-        private_dir(b, dir)?;
-    }
-    let dest = if eitri::fs::present(b, &dest) {
-        // an earlier snapshot of this install is kept; the unreadable file gets a name beside it
-        let mut name = dest.as_os_str().to_owned();
-        name.push(".unreadable");
-        PathBuf::from(name)
-    } else {
-        dest
-    };
-    eitri::fs::rename(b, path, &dest)?;
-    drop_wal(b, path)?;
     Ok(Backup {
         bytes: eitri::fs::metadata(b, &dest)?.len(),
         path: dest,

@@ -10,17 +10,14 @@ pub struct Buffer {
     rope: Rope,
     version: u64,
     window: Window,
-    /// where the next idle-compaction step starts; `None` before a pass and after one
-    pub(crate) compact_at: Option<usize>,
 }
 
 impl Buffer {
-    pub(crate) fn from_rope(rope: Rope) -> Buffer {
+    pub fn from_rope(rope: Rope) -> Buffer {
         Buffer {
             rope,
             version: 0,
             window: Window::default(),
-            compact_at: None,
         }
     }
 
@@ -33,8 +30,19 @@ impl Buffer {
         &self.rope
     }
 
-    pub(crate) fn rope_mut(&mut self) -> &mut Rope {
-        &mut self.rope
+    /// The text as it is now, for another thread to read. It shares the text and knows no anchor of this buffer.
+    pub fn view(&self) -> Buffer {
+        Buffer::from_rope(self.rope.clone())
+    }
+
+    /// A copy that goes on from this one: it shares the text, it knows the anchors of this buffer, and an edit of it is
+    /// none of this one. For a change that is only shown.
+    pub fn fork(&self) -> Buffer {
+        Buffer {
+            rope: self.rope.clone(),
+            version: self.version,
+            window: self.window.clone(),
+        }
     }
 
     pub(crate) fn window(&self) -> &Window {

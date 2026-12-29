@@ -13,6 +13,7 @@ use super::{
 };
 use crate::search::engine_limits::{self, Limits};
 use crate::search::rerank::LlamaRerank;
+use crate::search::send::{Gate, NotOfFiles};
 use hrafn::rerank::{BoxFuture, RerankError, Reranker, check_installable};
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
@@ -123,7 +124,8 @@ async fn serve(
             return Err(RerankError(why));
         }
     };
-    if let Err(refused_why) = check_installable(&LlamaRerank::new(r.port)).await {
+    let fixed = Gate::not_of_files(NotOfFiles::Fixed);
+    if let Err(refused_why) = check_installable(&LlamaRerank::new(r.port, fixed)).await {
         end(r).await;
         let why = format!("{refused_why}");
         *saman::lock(refused) = Some(why.clone());
@@ -134,15 +136,31 @@ async fn serve(
     Ok(port)
 }
 
-impl Reranker for RerankEngine {
+impl RerankEngine {
+    /// The lane as a reranker of texts that GATE allows.
+    pub fn gated(&self, gate: Gate) -> GatedRerank<'_> {
+        GatedRerank { engine: self, gate }
+    }
+}
+
+/// [`RerankEngine::gated`].
+pub struct GatedRerank<'a> {
+    engine: &'a RerankEngine,
+    gate: Gate,
+}
+
+impl Reranker for GatedRerank<'_> {
     fn score<'a>(
         &'a self,
         query: &'a str,
         docs: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<f32>, RerankError>> {
         Box::pin(async move {
-            let port = self.port().await?;
-            LlamaRerank::new(port).score(query, docs).await
+            // the server's start is a long wait: the gate is asked after it, at the request
+            let port = self.engine.port().await?;
+            LlamaRerank::new(port, self.gate.clone())
+                .score(query, docs)
+                .await
         })
     }
 }
@@ -234,6 +252,9 @@ async fn start(s: &RerankSpec) -> Result<Running, String> {
         let mut tick = crate::clock::real_interval(START_POLL);
         let mut port = None;
         loop {
+            // timer: peer-may-vanish — whether a server that is starting accepts `/health` has no event: llama-server
+            // sends none, and its stderr tail has no change notice. Its exit is an event (the exit task sets `dead`),
+            // read at the same look; the wait is bound by START_WAIT
             tick.tick().await;
             if r.dead.load(Ordering::SeqCst) {
                 return Err(format!(

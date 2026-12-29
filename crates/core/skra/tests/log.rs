@@ -96,7 +96,7 @@ fn torn_tail_is_dropped_on_reopen() {
 #[test]
 fn child_writer() {
     saman::entry(|b| {
-        let Some(d) = std::env::var_os("SKRA_LOG_DIR") else {
+        let Some(d) = stig::var_os("SKRA_LOG_DIR") else {
             return;
         };
         let seg = Segment::open(b, Path::new(&d), "a.seg").expect("the child opens the log");
@@ -125,7 +125,8 @@ fn a_killed_writer_reopens_with_whole_events_only() {
         let d = dir(b, &sb, "killed");
         let spec = draugr::spawn::Spec {
             program: std::env::current_exe().expect("this test binary"),
-            args: ["--exact", "child_writer", "--nocapture"]
+            // the test's name in the one test program `it`: this file's module, then the test
+            args: ["--exact", "log::child_writer", "--nocapture"]
                 .iter()
                 .map(Into::into)
                 .collect(),
@@ -135,7 +136,7 @@ fn a_killed_writer_reopens_with_whole_events_only() {
             pass_fds: Vec::new(),
             new_session: false,
         };
-        let mut child = draugr::spawn::spawn_std(b, &spec, &draugr::spawn::Opts::default())
+        let mut child = draugr::spawn::spawn_direct(b, &spec, &draugr::spawn::Opts::default())
             .expect("start the child");
         let out = child.stdout.take().expect("a piped stdout");
         let mut ready = false;

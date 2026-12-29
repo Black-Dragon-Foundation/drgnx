@@ -102,6 +102,27 @@ pub fn is_abs_path(s: &str) -> bool {
     !first.contains(':') && !s.contains('\0')
 }
 
+/// [`is_abs_path`] of a path as [`crate::path_text`] writes it: a NUL only where a byte that is not UTF-8 is written.
+pub fn is_path_text(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix('/') else {
+        return false;
+    };
+    let first = rest.split('/').next().unwrap_or("");
+    !first.contains(':')
+        && s.split('\0')
+            .skip(1)
+            .all(|p| crate::path_text::escaped(p.as_bytes()).is_some())
+}
+
+named_string!(
+    /// An absolute local path that may hold bytes that are not UTF-8 ([`crate::path_text`]), at most 12288, never a
+    /// remote (TRAMP) name.
+    PathText, max: 12288,
+    pattern: Some("^/[^/:\\u0000]*(\\u0000[89A-F][0-9A-F][^/:\\u0000]*)*(/([^\\u0000]|\\u0000[89A-F][0-9A-F])*)?$"),
+    ok: is_path_text,
+    what: "an absolute local path, a byte that is not UTF-8 as NUL and two hex digits, at most 12288, never remote"
+);
+
 named_string!(
     /// An id: ASCII letters, digits and `._:+-` (not first), at most 128.
     Id, max: 128, pattern: Some("^[A-Za-z0-9][A-Za-z0-9._:+-]*$"),

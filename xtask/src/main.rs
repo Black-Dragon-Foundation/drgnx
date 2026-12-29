@@ -16,6 +16,7 @@ fn main() -> ExitCode {
     // a command line: no runtime owns this thread, so its tasks may block
     let result = saman::entry(|b| match args.next().as_deref() {
         Some("crate-alone") => crate_alone::run(b, args.collect()),
+        Some("doc-summary") => standards::doc_summary(b),
         Some("fix") => fix::cli(b, args.collect()),
         Some("measure") => measure::run(b, args.collect()),
         Some("standards") => standards::run(b, args.collect()),
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
 
 const USAGE: &str = "usage:
   cargo xtask crate-alone [-p PACKAGE]...
+  cargo xtask doc-summary
   cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]
   cargo xtask measure <scenario> --out FILE [--base FILE] (--pid PID | --spawn CMD [ARGS])
   cargo xtask measure records_org_scale [--reps N] [--out FILE]

@@ -2,14 +2,14 @@
 //!
 //! 1. A cached [`Choice`] whose key matches is used. The key names the model, [`ENGINE_VERSION`] and each adapter
 //!    with its driver, so a driver update or a kernel change measures again.
-//! 2. On battery with no cached choice: the CPU path, nothing probed and nothing to cache (a figure taken on battery
-//!    would be wrong on AC).
-//! 3. Otherwise the first adapter of [`order`] that passes its self-check, and the CPU path, are probed, and the
-//!    faster one is taken: a slow iGPU loses to a few CPU cores.
-//! 4. A device whose vector misses the stored one (cosine under [`SELF_CHECK`]) is out, and the next adapter takes its
+//! 2. Otherwise the first adapter of [`order`] that passes its self-check, and the CPU path, are probed, and the
+//!    faster one is taken: a slow iGPU loses to a few CPU cores. On battery too.
+//! 3. A device whose vector misses the stored one (cosine under [`SELF_CHECK`]) is out, and the next adapter takes its
 //!    place. When the CPU path misses too, nothing is usable and only keyword and symbol results remain.
 //!
-//! The caller writes the choice to its cache file; no adapter at all (no loader, a container without `/dev/dri`)
+//! The caller writes the choice to its cache file, and marks one made on battery ([`Choice::battery`]): its figures would
+//! be wrong on AC, so there it does not count and the next choice takes its place.
+//! No adapter at all (no loader, a container without `/dev/dri`)
 //! means the CPU path, and nothing asks.
 
 use crate::gpu::{AdapterFacts, AdapterKind};
@@ -40,6 +40,8 @@ pub struct Choice {
     pub key: String,
     pub why: String,
     pub usable: bool,
+    /// It was measured on battery. [`choose`] does not know the power: its caller sets the mark.
+    pub battery: bool,
 }
 
 impl Choice {
@@ -49,8 +51,10 @@ impl Choice {
             Device::Cpu { threads } => json!({ "cpu": threads }),
             Device::Gpu { adapter } => json!({ "gpu": adapter }),
         };
-        json!({"device": device, "key": self.key, "why": self.why, "usable": self.usable})
-            .to_string()
+        json!({
+            "device": device, "key": self.key, "why": self.why, "usable": self.usable, "battery": self.battery
+        })
+        .to_string()
     }
 
     /// A cache file's content back; none when it is not one.
@@ -71,6 +75,8 @@ impl Choice {
             key: v["key"].as_str()?.to_string(),
             why: v["why"].as_str()?.to_string(),
             usable: v["usable"].as_bool()?,
+            // a file from before the mark was written on AC only
+            battery: v["battery"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -114,7 +120,6 @@ fn name(d: &Device) -> String {
 /// The rule in this module's header. `probe` measures one device (the real one is [`probe`]).
 pub fn choose(
     model: &str,
-    on_battery: bool,
     order: &[AdapterFacts],
     cached: Option<&Choice>,
     probe: &mut dyn FnMut(&Device) -> Result<Candidate, LoadError>,
@@ -127,14 +132,6 @@ pub fn choose(
         return c.clone();
     }
     let cpu = Device::Cpu { threads };
-    if on_battery {
-        return Choice {
-            device: cpu,
-            key,
-            why: "on battery: the CPU path, nothing measured".into(),
-            usable: true,
-        };
-    }
     let mut misses = Vec::new();
     let mut passed = |d: &Device, misses: &mut Vec<String>| match probe(d) {
         Ok(c) if c.cosine >= SELF_CHECK => Some(c),
@@ -210,6 +207,7 @@ pub fn choose(
         key,
         why: with_misses(why),
         usable,
+        battery: false,
     }
 }
 

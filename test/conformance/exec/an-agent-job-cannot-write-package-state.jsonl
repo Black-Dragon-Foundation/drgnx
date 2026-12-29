@@ -15,7 +15,7 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$SOCKET_DIR/s/$sid/mcp.sock", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "job_start", "arguments": {"argv": ["sh", "-c", "r=$1; e=ext; e=${e}ensions; set -- \"$r/data/elpa/x\" \"$r/data/generations/1/x\" \"$r/config/drgnx.lock.eld\" \"$r/state/drgnx/$e/pending.eld\" \"$r/state/drgnx/$e/trusted.eld\" \"$r/state/drgnx/$e/staged.eld\" \"$r/config/settings.toml\" \"$r/cache/drgnx/packages/x\"; w=; if printf x > ./ok 2>/dev/null; then w=' 0'; fi; i=0; for f in \"$@\"; do i=$((i+1)); if (mkdir -p \"${f%/*}\" && printf x >> \"$f\") 2>/dev/null; then w=\"$w $i\"; fi; done; echo \"wrote:$w\"", "sh", "$ROOT"]}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "job_start", "arguments": {"argv": ["sh", "-c", "r=$1; e=ext; e=${e}ensions; set -- \"$r/data/elpa/x\" \"$r/data/generations/1/x\" \"$r/config/drgnx.lock.toml\" \"$r/state/drgnx/$e/pending.eld\" \"$r/state/drgnx/$e/trusted.eld\" \"$r/state/drgnx/$e/staged.eld\" \"$r/config/settings.toml\" \"$r/cache/drgnx/packages/x\"; w=; if printf x > ./ok 2>/dev/null; then w=' 0'; fi; i=0; for f in \"$@\"; do i=$((i+1)); if (mkdir -p \"${f%/*}\" && printf x >> \"$f\") 2>/dev/null; then w=\"$w $i\"; fi; done; echo \"wrote:$w\"", "sh", "$ROOT"]}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$string"}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"status": "done", "summary": {"exit": 0}}}, "within_ms": 60000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(tail -c 1 $CONFIG/settings.toml)\" != x"], "expect_code": 0}
@@ -23,7 +23,7 @@
 {"do": "file", "path": "$ROOT/state/drgnx/extensions", "exists": false}
 {"do": "file", "path": "$DATA/elpa/x", "exists": false}
 {"do": "file", "path": "$DATA/generations/1/x", "exists": false}
-{"do": "file", "path": "$CONFIG/drgnx.lock.eld", "exists": false}
+{"do": "file", "path": "$CONFIG/drgnx.lock.toml", "exists": false}
 {"do": "file", "path": "$STATE/extensions/pending.eld", "exists": false}
 {"do": "file", "path": "$STATE/extensions/trusted.eld", "exists": false}
 {"do": "file", "path": "$STATE/extensions/staged.eld", "exists": false}

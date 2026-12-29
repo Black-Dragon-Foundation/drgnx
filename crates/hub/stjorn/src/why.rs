@@ -2,8 +2,10 @@
 //! (`rests_on`) and on memories it was derived from (`derived_from`); a finding cites sources (`cites`), each with its
 //! grade and its locator. The tree is read from the store at the call; it is never kept.
 
+use norn::kept::KeptOut;
 use norn::store::{CoordDb, CoordError};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// How deep the tree goes: a record, its findings, their sources, and one level more.
 const DEPTH: usize = 4;
@@ -69,10 +71,14 @@ fn node(
     id: &str,
     depth: usize,
     seen: &mut Vec<String>,
+    kept: &KeptOut,
 ) -> Result<Option<WhyNode>, CoordError> {
     let Some(e) = urdr::graph::entity::by_id(conn, id)?.filter(|e| e.retired_tx.is_none()) else {
         return Ok(None);
     };
+    if kept.keeps(&e.id) {
+        return Ok(None);
+    }
     let line = match e.kind.as_str() {
         "finding" => e.data["claim"].as_str().map(str::to_owned),
         "source" => e.data["locator"].as_str().map(str::to_owned),
@@ -87,7 +93,7 @@ fn node(
     if depth < DEPTH && !seen.contains(&e.id) {
         seen.push(e.id.clone());
         for t in targets(conn, &e.id)? {
-            if let Some(n) = node(conn, &t, depth + 1, seen)? {
+            if let Some(n) = node(conn, &t, depth + 1, seen, kept)? {
                 children.push(n);
             }
         }
@@ -101,10 +107,10 @@ fn node(
     }))
 }
 
-/// The tree under the record ID; none when there is no such live record.
-pub async fn why(db: &CoordDb, id: &str) -> villa::Result<Option<WhyNode>> {
+/// The tree under the record ID, without what KEPT keeps out; none when there is no such live record or it is kept out.
+pub async fn why(db: &CoordDb, id: &str, kept: Arc<KeptOut>) -> villa::Result<Option<WhyNode>> {
     let id = id.to_owned();
-    db.read(move |c| node(c, &id, 0, &mut Vec::new()))
+    kept.read(db, move |c, kept| node(c, &id, 0, &mut Vec::new(), kept))
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))
 }

@@ -1,9 +1,10 @@
 //! Highlighting: a tree-sitter parse on the pool, the captures of the pack's `highlights.scm` mapped to the theme's syntax
 //! tokens. The parse is the only kept result (no span cache): a layout asks the tree for the spans of its visible chars.
 //!
-//! The first paint never waits: [`Highlighter::start`] only starts the parse on the pool, and until a tree of the text's
-//! version is installed the spans are empty (plain text). A parse is tagged with the buffer's `local_version` and is
-//! installed only when the document has not moved; a parse of an older version is dropped. After the first parse each
+//! The first paint never waits: [`Highlighter::start`] only starts the parse on the pool, and until the first tree is
+//! installed the spans are empty (plain text). A parse is tagged with the buffer's `local_version` and is installed only
+//! when the document has not moved; a parse of an older version is dropped. While the text after an edit is parsed, the
+//! tree before it gives the spans, moved through the edits. After the first parse each
 //! parse reuses the tree before it (one `InputEdit` found from the old and the new bytes), so a reload costs the changed
 //! part.
 //!
@@ -18,7 +19,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
-use vefr::{Buffer, Rope};
+use vefr::{Buffer, Moved, Rope};
 
 /// Why a document shows no colour.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +48,13 @@ impl fmt::Display for HighlightOff {
                 "The pack of {language} has no highlights the editor knows, so the file shows no colour."
             ),
         }
+    }
+}
+
+impl HighlightOff {
+    /// Why a file of SIZE bytes shows no colour under LIMIT (the setting `view.highlight-above`), when it does not.
+    pub fn above_limit(size: u64, limit: u64) -> Option<HighlightOff> {
+        (size > limit).then_some(HighlightOff::AboveLimit { size, limit })
     }
 }
 
@@ -87,8 +95,15 @@ struct Compiled {
 struct Live {
     tree: Tree,
     rope: Rope,
+    /// The version of the text that the tree stands on.
     version: u64,
+    /// Whether that text was parsed: not for a tree that was moved onto a text read again, whose colours show until the
+    /// parse of that text ends.
+    parsed: bool,
 }
+
+/// A text of at most this many bytes keeps its colours while it is parsed again: moving the tree reads both texts.
+const CARRIED: usize = 4 << 20;
 
 /// What a parse on the pool hands back.
 struct Done {
@@ -106,6 +121,29 @@ struct Pending {
     _task: saman::Task<()>,
 }
 
+/// What a finished parse calls, from the pool: the owner's wake, so that a frame is drawn with the colours.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// The colours of a row of LEN chars from SPANS (chars of the row, in the order they paint, so a later one is over an
+/// earlier one): the pieces of the row in order, each with its token (none: the text's own colour). The pieces cover the
+/// row with no gap.
+pub fn segments(spans: &[(Range<usize>, Token)], len: usize) -> Vec<(Range<usize>, Option<Token>)> {
+    let mut paint: Vec<Option<Token>> = vec![None; len];
+    for (r, t) in spans {
+        for p in paint.iter_mut().take(r.end.min(len)).skip(r.start) {
+            *p = Some(*t);
+        }
+    }
+    let mut out: Vec<(Range<usize>, Option<Token>)> = Vec::new();
+    for (i, t) in paint.into_iter().enumerate() {
+        match out.last_mut() {
+            Some((r, last)) if *last == t => r.end = i + 1,
+            _ => out.push((i..i + 1, t)),
+        }
+    }
+    out
+}
+
 /// The highlighting of one document.
 pub struct Highlighter {
     language: String,
@@ -116,12 +154,16 @@ pub struct Highlighter {
     compiled: Option<Arc<Compiled>>,
     live: Option<Live>,
     pending: Option<Pending>,
-    /// The buffer version the last `sync` saw: spans are given only for a tree of this version.
+    /// The buffer version the last `sync` saw.
     seen: u64,
+    /// The edits from the text that `live` is of to the version `seen`; none when the text does not remember them all, and
+    /// then nothing is coloured.
+    since: Option<Vec<Moved>>,
     /// The query did not compile or the parser failed: nothing more is started.
     broken: bool,
     stats: HlStats,
     off: Option<HighlightOff>,
+    wake: Option<Wake>,
 }
 
 impl Highlighter {
@@ -134,6 +176,18 @@ impl Highlighter {
         pool: &saman::Handle,
         limit: u64,
     ) -> Highlighter {
+        Highlighter::start_waking(buf, language, grammars, pool, limit, None)
+    }
+
+    /// [`Highlighter::start`] with WAKE: each parse that ends calls it.
+    pub fn start_waking(
+        buf: &Buffer,
+        language: &str,
+        grammars: &Grammars,
+        pool: &saman::Handle,
+        limit: u64,
+        wake: Option<Wake>,
+    ) -> Highlighter {
         let mut h = Highlighter {
             language: language.to_string(),
             grammar: None,
@@ -144,9 +198,11 @@ impl Highlighter {
             live: None,
             pending: None,
             seen: buf.local_version(),
+            since: None,
             broken: false,
             stats: HlStats::default(),
             off: None,
+            wake,
         };
         let Ok(grammar) = grammars.get(grammar_of(language)) else {
             h.off = Some(HighlightOff::NoGrammar {
@@ -170,15 +226,16 @@ impl Highlighter {
     /// not, and starts the parse of BUF's version.
     pub fn sync(&mut self, buf: &Buffer) {
         self.seen = buf.local_version();
+        self.since = self
+            .live
+            .as_ref()
+            .and_then(|l| buf.edits_since(l.version).ok());
         if self.grammar.is_none() || self.broken {
             return;
         }
         let size = buf.len_bytes() as u64;
-        if size > self.limit {
-            self.off = Some(HighlightOff::AboveLimit {
-                size,
-                limit: self.limit,
-            });
+        if let Some(off) = HighlightOff::above_limit(size, self.limit) {
+            self.off = Some(off);
             self.live = None;
             if self.pending.take().is_some() {
                 self.stats.dropped += 1;
@@ -219,7 +276,7 @@ impl Highlighter {
                 }
             }
         }
-        if self.live.as_ref().is_some_and(|l| l.version == self.seen) {
+        if self.ready(buf) {
             return;
         }
         self.launch(buf);
@@ -235,7 +292,30 @@ impl Highlighter {
             tree: done.tree,
             rope: done.rope,
             version: done.version,
+            parsed: true,
         });
+        self.since = Some(Vec::new());
+    }
+
+    /// The text was read again: it is BUF now, and its versions start again. The tree of the text before is moved onto
+    /// it, so that what did not change keeps its colour while BUF is parsed.
+    pub fn replaced(&mut self, buf: &Buffer) {
+        self.pending = None;
+        self.broken = false;
+        self.live = self.live.take().and_then(|mut live| {
+            if live.rope.len() > CARRIED || buf.len_bytes() > CARRIED {
+                return None;
+            }
+            // a mapped text that was written in place cannot be read: its tree goes
+            let before = live.rope.to_vec().ok()?;
+            let after = buf.rope().to_vec().ok()?;
+            live.tree.edit(&input_edit(&before, &after));
+            live.rope = buf.rope().clone();
+            live.version = buf.local_version();
+            live.parsed = false;
+            Some(live)
+        });
+        self.sync(buf);
     }
 
     /// Starts the parse of BUF's version on the pool.
@@ -248,10 +328,14 @@ impl Highlighter {
         let rope = buf.rope().clone();
         let old = self.live.as_ref().map(|l| (l.tree.clone(), l.rope.clone()));
         let (compiled, source) = (self.compiled.clone(), self.source);
+        let wake = self.wake.clone();
         let task = self.pool.spawn("highlight:parse", async move {
             // the parse runs on the pool's own worker, in one poll: dropping the task before it runs cancels it
             let result = parse_job(&grammar, compiled, source, old, rope, version);
             saman::delivered(tx.send(result), "the highlight parse");
+            if let Some(wake) = wake {
+                wake();
+            }
         });
         self.pending = Some(Pending {
             version,
@@ -264,7 +348,12 @@ impl Highlighter {
     pub fn ready(&self, buf: &Buffer) -> bool {
         self.live
             .as_ref()
-            .is_some_and(|l| l.version == buf.local_version())
+            .is_some_and(|l| l.parsed && l.version == buf.local_version())
+    }
+
+    /// Whether a parse runs, or its tree waits for the next [`Highlighter::sync`].
+    pub fn waits(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub fn off(&self) -> Option<&HighlightOff> {
@@ -350,16 +439,78 @@ fn point(bytes: &[u8], at: usize) -> Point {
     Point { row, column }
 }
 
+/// A part of the text now, as it was in the text before some edits.
+struct Before {
+    /// Where the part was, with all that was deleted in it.
+    chars: Range<usize>,
+    /// How far the edits left of the part moved it, before the first one of `edits`.
+    shift: isize,
+    /// The edits inside the part, oldest first, each with how far the ones after it and left of the part moved it.
+    edits: Vec<(Moved, isize)>,
+}
+
+impl Before {
+    /// Where CHARS of the text now were before EDITS (oldest first).
+    fn of(chars: Range<usize>, edits: &[Moved]) -> Before {
+        let (mut a, mut b, mut shift) = (chars.start, chars.end, 0);
+        let mut inside = Vec::new();
+        for m in edits.iter().rev() {
+            let end = m.at + m.ins;
+            if end <= a {
+                a = a - m.ins + m.del;
+                b = b - m.ins + m.del;
+                shift += m.ins as isize - m.del as isize;
+            } else if m.at < b {
+                a = a.min(m.at);
+                b = b.max(end) - m.ins + m.del;
+                inside.push((*m, std::mem::take(&mut shift)));
+            }
+        }
+        inside.reverse();
+        Before {
+            chars: a..b,
+            shift,
+            edits: inside,
+        }
+    }
+
+    /// Where the span SPAN of the text before is now, right wherever it is in the part. What came in at its end belongs to
+    /// it, what came in at its start does not.
+    fn now(&self, span: Range<usize>) -> Range<usize> {
+        let (mut s, mut e) = (
+            span.start as isize + self.shift,
+            span.end as isize + self.shift,
+        );
+        for (m, shift) in &self.edits {
+            let (at, del, ins) = (m.at as isize, m.del as isize, m.ins as isize);
+            if s >= at + del {
+                s += ins - del;
+            } else if s >= at {
+                s = at + ins;
+            }
+            if e >= at + del {
+                e += ins - del;
+            } else if e > at {
+                e = at;
+            }
+            s += shift;
+            e += shift;
+        }
+        s.max(0) as usize..e.max(0) as usize
+    }
+}
+
 impl Highlights for Highlighter {
+    /// While the text after an edit is parsed, the tree before it colours it: a span goes with its text, and what is typed
+    /// at the end of a span belongs to it.
     fn spans(&self, chars: Range<usize>) -> Vec<(Range<usize>, Token)> {
-        let (Some(live), Some(compiled)) = (&self.live, &self.compiled) else {
+        let (Some(live), Some(compiled), Some(edits)) = (&self.live, &self.compiled, &self.since)
+        else {
             return Vec::new();
         };
-        if live.version != self.seen {
-            return Vec::new();
-        }
+        let before = Before::of(chars.clone(), edits);
         let rope = &live.rope;
-        let bytes = rope.offset_of_char(chars.start)..rope.offset_of_char(chars.end);
+        let bytes = rope.offset_of_char(before.chars.start)..rope.offset_of_char(before.chars.end);
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(bytes.clone());
         let text = |node: tree_sitter::Node<'_>| {
@@ -375,7 +526,11 @@ impl Highlights for Highlighter {
             let r = c.node.byte_range();
             let (s, e) = (r.start.max(bytes.start), r.end.min(bytes.end));
             if s < e {
-                out.push((rope.char_of_offset(s)..rope.char_of_offset(e), *tok));
+                let now = before.now(rope.char_of_offset(s)..rope.char_of_offset(e));
+                let (s, e) = (now.start.max(chars.start), now.end.min(chars.end));
+                if s < e {
+                    out.push((s..e, *tok));
+                }
             }
         }
         out

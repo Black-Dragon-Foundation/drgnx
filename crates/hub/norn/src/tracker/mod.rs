@@ -169,7 +169,7 @@ pub enum TaskOp {
         kind: LinkName,
         dst: String,
     },
-    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `task_write op=link kind=blocks wait=…`).
+    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `work op=task_link kind=blocks wait=…`).
     Wait {
         src: String,
         dst: String,
@@ -494,6 +494,8 @@ pub(crate) fn task_event(
     };
     event::event(tx, e).map_err(|e| match e {
         CoordError::Refused(t) => WriteError::Refused(t),
+        CoordError::Missing(t) => WriteError::Missing(t),
+        CoordError::Conflict(t) => WriteError::Refused(t),
         CoordError::Sql(t) => WriteError::Sql(t),
         other => WriteError::Sql(other.to_string()),
     })?;
@@ -550,7 +552,7 @@ pub(crate) fn refused(text: impl Into<String>) -> WriteError {
 }
 
 /// A row, or `None` for no row.
-pub(crate) fn opt<T>(r: Result<T, urdr::SqliteError>) -> Result<Option<T>, urdr::SqliteError> {
+pub fn opt<T>(r: Result<T, urdr::SqliteError>) -> Result<Option<T>, urdr::SqliteError> {
     match r {
         Ok(v) => Ok(Some(v)),
         Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),
@@ -605,7 +607,7 @@ pub(crate) fn creator(tx: &Tx<'_>, e: &Ent) -> Result<Option<String>, WriteError
 
 /// Where the hub's `work.only-user-closes` setting is asked: by a project's folder (none: the user's own value), and
 /// never inside a write: the answer reads a file and the project table, so it comes before the write
-/// ([`crate::tools::Coord::closes_for_task`]).
+/// (`verk::Coord::closes_for_task`).
 pub type CloseSource = std::sync::Arc<
     dyn Fn(Option<std::path::PathBuf>) -> mimir::BoxFuture<'static, bool> + Send + Sync,
 >;
@@ -653,13 +655,13 @@ pub(crate) fn live(e: &Ent, now: f64) -> bool {
 /// The entity ID as CALLER may see it (`what` names it in the refusal): missing, retired or out of scope is "no such
 /// WHAT" (never "forbidden", so nothing leaks). The flag is false for a stub (an entity without a project, seen by
 /// an agent).
-pub(crate) fn visible(
+pub fn visible(
     tx: &Tx<'_>,
     caller: &Caller,
     id: &str,
     what: &str,
 ) -> Result<(Ent, bool), WriteError> {
-    let no = || refused(format!("no such {what}: {id}"));
+    let no = || WriteError::Missing(format!("no such {what}: {id}"));
     let Some(e) = entity::by_id(tx.sql(), id)?.filter(|e| e.retired_tx.is_none()) else {
         return Err(no());
     };
@@ -694,7 +696,8 @@ pub(crate) fn from_a_file(e: &Ent, full: bool) -> WriteError {
 /// The refusal for a job's task (call 5).
 pub(crate) fn of_a_job(job: &str) -> WriteError {
     refused(format!(
-        "this task belongs to job {job}; use claim_task, update_task or complete_task"
+        "this task belongs to job {job}: call `work` op=job_claim (not task_claim), job_update (not task_update) or job_complete \
+         (not task_complete)"
     ))
 }
 
@@ -735,6 +738,22 @@ pub(crate) fn writable_task_with(
         return Err(r.into());
     }
     if is_parsed(&e) {
+        let of_a_plan = e.data.pointer("/records/mirror") == Some(&Value::Bool(true));
+        if full
+            && e.kind == "task"
+            && of_a_plan
+            && e.data.get("number").is_some()
+            && ops.iter().any(|o| o.starts_with("status."))
+        {
+            return Err(refused(format!(
+                "this task is of the plan {}: set its status with `drgnx plan status PLAN TASK STATUS` (or `work` \
+                 op=plan_write)",
+                e.data
+                    .pointer("/records/file")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&e.id)
+            )));
+        }
         return Err(from_a_file(&e, full));
     }
     if !jobs && let Some(job) = job_of(&e) {
@@ -833,7 +852,7 @@ pub(crate) fn clean_labels(labels: &[String]) -> Result<Vec<String>, WriteError>
 }
 
 /// E's labels (`data.labels`).
-pub(crate) fn labels_of(e: &Ent) -> Vec<String> {
+pub fn labels_of(e: &Ent) -> Vec<String> {
     e.data
         .get("labels")
         .and_then(Value::as_array)

@@ -12,7 +12,7 @@ use crate::clock::Spawned;
 use crate::shell_env::ShellEnv;
 use ferja::owner::{self, End, Sidecar};
 use gleipnir::{Refusal, Rule};
-use sleipnir::linux::podman;
+use jord::linux::podman;
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -20,10 +20,10 @@ use std::time::Duration;
 
 /// What a job's `why` file starts with when the hub's relay, not the job, ended it.
 pub const INFRA: &str = "infra: proxy";
-/// The reason of a networked job a graceful hub stop ends (channel review S9).
-pub const HUB_STOPPED: &str = "the hub stopped";
-/// The reason of a networked job a restarted hub finds (relay review B3).
-pub const HUB_RESTARTED: &str = "the hub restarted, and a networked job can't keep its relay";
+/// The reason of a networked job a graceful stop of the jobs service ends (channel review S9).
+pub const HUB_STOPPED: &str = "the jobs service stopped. Its work can be half done: look at what it wrote, then start it again";
+/// The reason of a networked job that a restarted jobs service finds (relay review B3).
+pub const HUB_RESTARTED: &str = "the jobs service restarted, and a networked job can't keep its relay. Its work can be half done: look at what it wrote, then start it again";
 /// Where the sidecar listens inside the job's namespace (its `READY` names it).
 pub const LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3128);
 /// How long the sidecar's image check or import may take.
@@ -220,8 +220,9 @@ impl JobNetwork {
 }
 
 /// Where a job's relay runs: the SHELL environment, PODMAN, the relay's binaries in PX_DIR and the OWNER_TAG of its
-/// containers.
+/// containers, for the job's attempt ATTEMPT.
 pub struct RelayHost<'a> {
+    pub attempt: u32,
     pub shell: &'a ShellEnv,
     pub podman: &'a Path,
     pub px_dir: &'a Path,
@@ -251,6 +252,7 @@ pub async fn prepare_net(
 ) -> Result<(JobNetwork, container::JobNet), Refusal> {
     use gleipnir::net::{host, proxy};
     let RelayHost {
+        attempt,
         shell,
         podman,
         px_dir,
@@ -271,7 +273,8 @@ pub async fn prepare_net(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| setup(format!("the allow-list: {e:?}")))?;
     let ra = container::placement(owner_tag, None);
-    let names = container::net_names(&ra, id).map_err(|r| setup(r.message))?;
+    let mut names = container::net_names(&ra, id).map_err(|r| setup(r.message))?;
+    names.labels.push(container::attempt_label(attempt));
     let env = container::podman_env(shell);
     let binary = ferja::image::binary_for(px_dir, podman_arch());
     let (p, e) = (podman.to_path_buf(), env.clone());
@@ -296,7 +299,7 @@ pub async fn prepare_net(
         Sidecar::start(podman, argv, &env),
         crate::clock::blocking(move |b| -> Result<(), Refusal> {
             let info = container::check_limits(b, &checks_shell, &p, Duration::from_secs(30))?;
-            sleipnir::linux::netcheck::net_ready(&info).map_err(|e| setup(e.to_string()))?;
+            jord::linux::netcheck::net_ready(&info).map_err(|e| setup(e.to_string()))?;
             container::ensure_image(b, &checks_shell, &p, &reference, container::PULL_TIMEOUT)
         })
     );

@@ -3,7 +3,7 @@
 //!
 //! The batch's combined commit is the line's HEAD with each member's tip merged in order (`git merge-tree` and
 //! `git commit-tree`: no worktree, no ref).  The pack's groups command runs in a detached worktree of the line's HEAD
-//! (the base's own tool and `test/affected.eld`) over HEAD..combined, as a gate run in its time box; each group it
+//! (the base's own tool and `test/affected.toml`) over HEAD..combined, as a gate run in its time box; each group it
 //! names runs at the combined commit as a gate run, its end recorded as evidence of the batch (`batch:JOB@TREE`).
 
 use std::collections::HashMap;
@@ -93,9 +93,13 @@ const LISTING_TIMEBOX_S: u64 = 300;
 /// The file in the listing's tree the groups command's output goes to (its log keeps its errors).
 const LISTING_OUT: &str = ".drgnx-groups.json";
 
-/// The runs in EVIDENCE made with this machine's env stamp STAMP, here (`vordr::gates::current`).
-fn here(stamp: &str, evidence: &[vordr::evidence::Evidence]) -> Vec<vordr::evidence::Evidence> {
-    vordr::gates::current(evidence, stamp, &crate::exec::local_platform())
+/// The runs in EVIDENCE made with this machine's env stamp STAMP, here on PLATFORM (`vordr::gates::current`).
+fn here(
+    stamp: &str,
+    platform: &str,
+    evidence: &[vordr::evidence::Evidence],
+) -> Vec<vordr::evidence::Evidence> {
+    vordr::gates::current(evidence, stamp, platform)
 }
 
 /// The listing's tree for COMMIT beside the line's tree DIR.
@@ -131,6 +135,7 @@ fn listing_end(
 ) -> Result<Vec<Check>, Class> {
     match status {
         ExecStatus::TimedOut => Err(Class::Timeout),
+        ExecStatus::Stopped => Err(Class::Stopped),
         ExecStatus::Lost | ExecStatus::Infra => Err(Class::Infra),
         ExecStatus::Done if exit == Some(0) => text.and_then(|t| parse(t).ok()).ok_or(Class::Error),
         _ => Err(Class::Error),
@@ -138,9 +143,13 @@ fn listing_end(
 }
 
 /// Whether the listings that ended without groups (ENDS: class and what the run said, oldest first) hold the batch:
-/// an error at once (the same command fails the same way), a timeout or the machine's end the second time.
+/// an error at once (the same command fails the same way), a timeout or the machine's end the second time, a run
+/// that somebody stopped never.
 fn listing_hold(ends: &[(Class, String)]) -> Option<String> {
     let (class, said) = ends.last()?;
+    if *class == Class::Stopped {
+        return None;
+    }
     if *class == Class::Error {
         return Some(format!("the groups command failed (error): {said}"));
     }
@@ -166,10 +175,14 @@ async fn listing(
     let wt = listing_tree(dir, commit);
     let running = saman::lock(&front.groups().running).get(tree).cloned();
     if let Some(id) = running {
-        let Some(done) = front.exec().done(&id).await else {
-            return Ok(Err(Gate::Wait(
-                "the batch's groups are being listed".into(),
-            )));
+        let done = match front.jobs().done(&id).await {
+            Ok(Some(done)) => done,
+            Ok(None) => {
+                return Ok(Err(Gate::Wait(
+                    "the batch's groups are being listed".into(),
+                )));
+            }
+            Err(e) => return Ok(Err(Gate::Wait(e.message().to_string()))),
         };
         saman::lock(&front.groups().running).remove(tree);
         let text = eitri::fs::read_to_string_async(wt.join(LISTING_OUT))
@@ -187,7 +200,7 @@ async fn listing(
                 return Ok(Ok(g));
             }
             Err(class) => {
-                let said = super::gates::log_head(front.exec(), &id).await;
+                let said = front.jobs().log_head(&id).await;
                 let hold = {
                     let mut ends = saman::lock(&front.groups().ends);
                     let e = ends.entry(tree.to_owned()).or_default();
@@ -256,7 +269,7 @@ fn remove_tree(b: &saman::Blocking, dir: &Path, wt: &Path) {
 }
 
 /// The groups gate of JOB's BATCH (in the job's tree DIR, HEAD its line) under PACK: pass when the pack runs no
-/// groups, or every group is green at the combined tree (a failing row the base's `test/frozen.eld` lists is
+/// groups, or every group is green at the combined tree (a failing row the base's `test/frozen.toml` lists is
 /// tolerated), or the user waived it at that tree; otherwise the missing groups start and it waits, or a red holds.
 pub async fn gate(
     front: &dyn Host,
@@ -333,8 +346,8 @@ pub async fn gate(
         return Ok(Gate::Pass);
     }
     // a group counts a run made with this machine's toolchain, here (the stamp runs the tools, off the worker)
-    let stamp = crate::exec::env_stamp_ready().await;
-    let evidence = here(&stamp, &evidence);
+    let (stamp, platform) = (front.jobs().env_stamp().await, front.jobs().platform());
+    let evidence = here(&stamp, &platform, &evidence);
     // a row that failed, then passed on the same tree holds the batch: flakes are fixed at the cause
     let flakes = vordr::gates::flake_holds(pack, &evidence);
     if !flakes.is_empty() {
@@ -402,9 +415,7 @@ pub async fn follow(front: &dyn Host, title: &str, data: serde_json::Value) {
     let r = front
         .writer()
         .db
-        .write(tx, move |tx| {
-            norn::write::evidence::followup(tx, &t, data, None)
-        })
+        .write(tx, move |tx| norn::write::evidence::followup(tx, &t, data))
         .await;
     match r {
         Ok(_) => front.writer().signals.wrote(),
@@ -470,8 +481,11 @@ async fn reruns(
         })
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let stamp = crate::exec::env_stamp_ready().await;
-    let evidence: Vec<_> = evidence.iter().map(|e| here(&stamp, e)).collect();
+    let (stamp, platform) = (front.jobs().env_stamp().await, front.jobs().platform());
+    let evidence: Vec<_> = evidence
+        .iter()
+        .map(|e| here(&stamp, &platform, e))
+        .collect();
     let mut rows: Vec<Option<Vec<String>>> = Vec::new();
     // a one-member batch's tip alone is the batch's tree: its red groups run there once more first (a pass then is a
     // flake, which holds at the next look; a second fail is the tip's red)
@@ -525,7 +539,7 @@ async fn reruns(
                 .map(|(t, r)| {
                     let note = format!(
                         "The affected groups {} fail with your tip alone on job/{job}: {}. Fix them, commit, then \
-                         call complete_task.",
+                         call work op=job_complete.",
                         names.join(", "),
                         r.join(", ")
                     );
@@ -537,7 +551,7 @@ async fn reruns(
             let others: Vec<&str> = tips.iter().map(String::as_str).filter(|t| *t != back).collect();
             let note = format!(
                 "Your tip and {} each pass the affected groups {} alone on job/{job}, but fail together. Once they \
-                 merged, merge job/{job} into your branch, make both work, commit, then call complete_task.",
+                 merged, merge job/{job} into your branch, make both work, commit, then call work op=job_complete.",
                 others.join(", "),
                 names.join(", ")
             );
@@ -584,6 +598,12 @@ mod tests {
             Err(Class::Timeout)
         );
         assert_eq!(listing_end(ExecStatus::Lost, None, None), Err(Class::Infra));
+        assert_eq!(
+            listing_end(ExecStatus::Stopped, None, None),
+            Err(Class::Stopped)
+        );
+        let stopped = (Class::Stopped, "said".to_string());
+        assert_eq!(listing_hold(&[stopped.clone(), stopped]), None);
         assert_eq!(
             listing_end(ExecStatus::Done, Some(2), Some("")),
             Err(Class::Error)

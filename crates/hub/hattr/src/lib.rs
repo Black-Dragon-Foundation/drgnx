@@ -12,6 +12,7 @@
 //! - [`load`]: the file checks, the stack of levels and the fallbacks ([`Settings::load`]).
 //! - [`profiles`]: the agents' settings (`AgentProfile`, routes, OpenRouter restrictions).
 //! - [`providers`]: the AI settings (provider entries, role chains) and the provider table (`ProviderConfig`).
+//! - [`reads`]: the settings by name, for a part of the hub that can run in a service.
 //! - [`overrides`]: the settings an agent or the user sets for a scope, kept in `runtime.db`.
 //!
 //! The editor as the agents' settings tools reach it (`settings/proposed`, `settings/explain`) is the hub's
@@ -19,11 +20,14 @@
 
 pub mod containers;
 pub mod disk;
+pub mod host;
 pub mod load;
 pub mod matrix;
+mod narrow;
 pub mod overrides;
 pub mod profiles;
 pub mod providers;
+pub mod reads;
 pub mod retention;
 mod store;
 pub mod styles;
@@ -39,12 +43,15 @@ mod tests;
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
+use skipan::{Merge, Narrow};
 
 pub use load::{FileState, Kv, Loaded, Problem};
 pub use profiles::{AgentProfile, AgentRoute, OpenRouterRestrictions};
 pub use providers::{ChainStep, ProviderEntry, RoleChain};
+pub use skipan::inside;
 pub use store::{
     BUS_STORE, Confirmed, Current, Explained, LayerValue, Outcome, PENDING_WAIT, Pending, Settings,
+    View,
 };
 
 /// The shipped defaults, embedded at build time: with no file the hub has every preset and built-in profile.
@@ -65,6 +72,8 @@ pub struct RuntimeSetting {
     /// `<area>.<rest>`: the key in a settings file (`agents.profiles`).
     pub name: &'static str,
     pub on_error: OnError,
+    /// How the values of the levels combine.
+    pub merge: Merge,
     pub doc: &'static str,
 }
 
@@ -72,14 +81,25 @@ const fn setting(name: &'static str, on_error: OnError, doc: &'static str) -> Ru
     RuntimeSetting {
         name,
         on_error,
+        merge: Merge::Replace,
         doc,
+    }
+}
+
+impl RuntimeSetting {
+    /// The setting, whose value in a repository's file joins the user's by BY ([`narrow`]).
+    const fn narrowed(self, by: Narrow) -> RuntimeSetting {
+        RuntimeSetting {
+            merge: Merge::Narrow(by),
+            ..self
+        }
     }
 }
 
 const S: OnError = OnError::Strict;
 const L: OnError = OnError::LastGood;
 
-/// The runtime settings (what agents.eld and ai.eld held, and `agents.allow-unsandboxed`).
+/// The runtime settings (the agents' and the AI providers' settings, and `agents.allow-unsandboxed`).
 pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "agents.profiles",
@@ -173,6 +193,26 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many relaunches after-exit relaunch makes in ten minutes.",
     ),
     setting(
+        "agents.outside-manager",
+        S,
+        "Whether an outside agent bound as a manager starts and steers hub-run workers with the manager tools; off: those tools refuse it.",
+    ),
+    setting(
+        "agents.clear-trigger",
+        S,
+        "The input size, in tokens, from which the gateway clears old tool results of a hub-run agent.",
+    ),
+    setting(
+        "agents.clear-keep",
+        S,
+        "How many of the newest tool uses of a hub-run agent keep their results when old ones are cleared.",
+    ),
+    setting(
+        "agents.clear-at-least",
+        S,
+        "The least number of tokens an Anthropic clear of old tool results must free to be worth it.",
+    ),
+    setting(
         "agents.ended-days",
         S,
         "Days an ended session's row is kept.",
@@ -183,7 +223,6 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "The bytes of checkpoints a session keeps.",
     ),
     setting("agents.job-memory", S, "The memory cap of a container job."),
-    setting("agents.job-cpus", S, "The CPUs of a container job."),
     setting(
         "agents.net-hosts",
         S,
@@ -321,6 +360,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many minutes a running job may show no life (no CPU, no output, no test progress) before it is called quiet.",
     ),
     setting(
+        "jobs.manifests-per-key",
+        S,
+        "How many manifests of recorded reads the job store keeps for one unit and one fixed part of its key (at least 1).",
+    ),
+    setting(
         "jobs.checks-shown",
         S,
         "How many ended checks `jobs checks` and the jobs panel list besides the open ones (1 to 200).",
@@ -339,6 +383,16 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "records.adopt",
         S,
         "Whether a folder's record files are adopted (off after `records/forget-root`; a team may set it in the repository).",
+    ),
+    setting(
+        "store.group-limit",
+        S,
+        "At most this many writes in one commit of a hub store (1 to 4096): the first write and the writes queued behind it.",
+    ),
+    setting(
+        "store.work-db-group-limit",
+        S,
+        "At most this many writes in one commit of work.db (1 to 4096).",
     ),
     setting(
         "work.only-user-closes",
@@ -363,7 +417,17 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "workbench.seen-max-calls",
         S,
-        "How many calls an agent's `code read` trusts what it sent earlier: a range sent that many calls ago is sent in full again (the agent's context may have lost it).",
+        "How many calls the hub keeps the record of a range that it sent under an agent's key. A `code read` answers the text every time, whatever this value is.",
+    ),
+    setting(
+        "workbench.format-command",
+        S,
+        "The command `tx check` runs over the changed files of an agent's overlay (it reads the text on its stdin or its path argument and prints the formatted text); none: not run.",
+    ),
+    setting(
+        "workbench.file-rules-command",
+        S,
+        "The command `tx check` runs for the project's own file rules over the changed files of an agent's overlay; its output lines are problems; none: not run.",
     ),
     setting(
         "merge.coarse-above",
@@ -399,8 +463,14 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "search.rules",
         S,
         "A project's rules for what is indexed: include, ignore, no-embed.",
+    )
+    .narrowed(narrow::RULES),
+    setting("search.off", S, "Search off for a project.").narrowed(narrow::EITHER),
+    setting(
+        "search.history-vectors",
+        S,
+        "Whether the commit messages of a project's history get vectors.",
     ),
-    setting("search.off", S, "Search off for a project."),
     setting(
         "search.base",
         S,
@@ -414,7 +484,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "search.battery-engine",
         S,
-        "Whether the local sources embed on battery.",
+        "Whether the local sources embed on battery (default: they do; off, they wait for AC).",
     ),
     setting(
         "search.rerank",
@@ -429,7 +499,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "search.battery-gpu",
         S,
-        "What the local engine does on battery: pause, igpu or dgpu.",
+        "What local search does on battery: dgpu (the chosen GPUs, as on AC; the default), igpu (the integrated GPU) or pause (bulk indexing waits for AC).",
     ),
     setting(
         "search.no-gpu",
@@ -655,10 +725,15 @@ pub struct RuntimeValues {
     /// `wait`, `end` or `relaunch`.
     pub agents_after_exit: String,
     pub agents_relaunch_limit: u32,
+    /// `agents.outside-manager`: whether a bound outside manager starts hub-run workers (on by default).
+    pub agents_outside_manager: bool,
+    /// `agents.clear-trigger`, `agents.clear-keep`, `agents.clear-at-least`: the gateway's rule for old tool results.
+    pub agents_clear_trigger: u32,
+    pub agents_clear_keep: u32,
+    pub agents_clear_at_least: u32,
     pub agents_ended_days: u32,
     pub agents_checkpoint_cap: u64,
     pub agents_job_memory: String,
-    pub agents_job_cpus: u32,
     pub agents_net_hosts: NetHosts,
     pub agents_container_images: Vec<ContainerImage>,
     pub agents_silent_after: SilentAfter,
@@ -713,6 +788,8 @@ pub struct RuntimeValues {
     pub jobs_quiet_minutes: u64,
     /// `jobs.checks-shown`: how many ended checks the checks list shows besides the open ones (1 to 200).
     pub jobs_checks_shown: u64,
+    /// `jobs.manifests-per-key`: how many manifests one `(stage, unit, fixed part)` keeps (at least 1).
+    pub jobs_manifests_per_key: u64,
     /// `jobs.sizing`: the sizing table of the runners' jobs (job-sizing design §5.9) as the user (and a repository,
     /// which may only make the rules safer) wrote it; the queue decodes it (`forseti::SizingSettings::for_machine`).
     pub jobs_sizing: serde_json::Value,
@@ -720,6 +797,10 @@ pub struct RuntimeValues {
     pub recordings_root: Option<String>,
     /// Whether a folder's record files are adopted (`records/forget-root` turns it off for a project).
     pub records_adopt: bool,
+    /// `store.group-limit`: at most this many writes in one commit of a hub store (1 to 4096).
+    pub store_group_limit: u64,
+    /// `store.work-db-group-limit`: at most this many writes in one commit of work.db (1 to 4096).
+    pub store_work_db_group_limit: u64,
     /// Whether only the user closes tasks (an agent's `done` is proposed to the user).
     pub work_only_user_closes: bool,
     /// Whether only the manager writes the loop's records (`dispatch` and `ruling_add`); off by default.
@@ -730,6 +811,10 @@ pub struct RuntimeValues {
     pub work_flake_proof_runs: u32,
     /// `workbench.seen-max-calls`: the calls after which an agent's seen range is sent in full again.
     pub workbench_seen_max_calls: u32,
+    /// `workbench.format-command`: the command `tx check` runs to format the changed files (none: not run). The user's only.
+    pub workbench_format_command: Option<String>,
+    /// `workbench.file-rules-command`: the command `tx check` runs for the project's file rules (none: not run). The user's only.
+    pub workbench_file_rules_command: Option<String>,
     /// `merge.coarse-above`: the bytes above which a file's merge is judged by lines (per project, and per stream).
     pub merge_coarse_above: u64,
     /// `streams.retention-days`: the days a merged or closed stream is kept before its log is compacted.
@@ -745,17 +830,20 @@ pub struct RuntimeValues {
     /// Per project ([`overrides::PER_PROJECT`]).
     pub search_rules: hrafn::rules::RuleSet,
     pub search_off: bool,
+    /// Whether the commit messages of the history get vectors (default: they do). Per project.
+    pub search_history_vectors: bool,
     /// The checkout a project's search base is built from (none: the main checkout). Per project.
     pub search_base: Option<String>,
     /// The bytes of vectors no repo holds that each vector cache keeps (none: twice the held bytes, at least 1 GiB).
     pub search_cache_cap: Option<u64>,
-    /// Whether the local sources (the built-in model, the local engine) embed on battery (default: they wait for AC).
+    /// Whether the local sources (the built-in model, the local engine) embed on battery (default: they do). Off when only
+    /// `search.battery-gpu = "pause"` is set.
     pub search_battery_engine: bool,
     /// `search.rerank`: Whether the top of a search is reranked by the local reranker (default off: the eval sets it).
     pub search_rerank: bool,
     /// `search.gpus`: Which GPUs the local engine pool uses: `all`, `top:N` or `ids:DEVICE,...` (none: the fastest only, and `doctor` offers the others).
     pub search_gpus: Option<String>,
-    /// `search.battery-gpu`: What the local engine does on battery: `pause` (default), `igpu` (the integrated GPU) or `dgpu` (the chosen GPUs).
+    /// `search.battery-gpu`: What local search does on battery: `dgpu` (the chosen GPUs, as on AC; the default), `igpu` (the integrated GPU) or `pause` (bulk indexing waits for AC).
     pub search_battery_gpu: Option<String>,
     /// `search.no-gpu`: What a machine with no usable GPU does: `cpu`, `cpu-idle` or `pack` (none: bulk indexing waits for the choice).
     pub search_no_gpu: Option<String>,
@@ -899,7 +987,7 @@ pub(crate) fn check_max_message(n: u64) -> villa::Result<()> {
 
 /// One entry of `agents.container-images`: a name and its image reference pinned by digest (the shared podman
 /// argv's type).
-pub use sleipnir::linux::podman::ContainerImage;
+pub use jord::linux::podman::ContainerImage;
 
 /// `agents.net-hosts`: the hosts (`host:port`) a granted network reaches, per tier name, in order.
 pub type NetHosts = Vec<(String, Vec<String>)>;

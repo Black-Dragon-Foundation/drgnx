@@ -45,6 +45,17 @@ fn joins_checks_of_two_job_deltas() {
     assert_eq!(a.entities().count(), 4, "jobs and checks are named");
 }
 
+// [D] pure: two changes of the list of open projects join into one that names both
+#[test]
+fn two_changes_of_the_open_projects_join_and_name_both() {
+    let of = |v: &[&str]| Delta::Projects { ids: ids(v) };
+    let mut a = of(&["p1"]);
+    assert!(a.join(&of(&["p2"])));
+    assert_eq!(a, of(&["p1", "p2"]));
+    assert_eq!(a.entities().collect::<Vec<_>>(), ["p1", "p2"]);
+    assert!(!a.join(&Delta::Stalls { ids: ids(&["p3"]) }));
+}
+
 fn at(s: &str, instance: &str, version: u64) -> Cursor {
     Cursor {
         store: store(s),
@@ -557,6 +568,35 @@ fn a_pressure_fact_joins_to_the_newer_and_the_bus_gives_each_stores_last() {
     assert_eq!(facts.len(), 2, "{facts:?}");
     assert_eq!(facts[0].delta, pressure("code/a.db", "normal", 30));
     assert_eq!(facts[1].delta, pressure("vectors/v.db", "saturated", 25));
+}
+
+// [D] pure
+/// Catches: a store that registers after the subscription began and that the other bus never hears of, and a store that comes
+/// back to the bus which it came from.
+#[test]
+fn a_subscription_to_all_but_some_stores_takes_a_later_store_too() {
+    let bus = Bus::new(Limits::default());
+    let early = straumr::Volatile::new(&bus, "early", "i1".into());
+    let theirs = straumr::Volatile::new(&bus, "theirs", "i2".into());
+    let mut sub = bus.subscribe_all_but([store("theirs")]);
+    let head = |d: Option<Delivery>| match d {
+        Some(Delivery::Resync(r)) => (r.store, r.head.version),
+        other => panic!("no resync: {other:?}"),
+    };
+    assert_eq!(head(sub.try_next()), (store("early"), 0));
+    assert!(sub.try_next().is_none());
+
+    theirs.transition(job_delta(&["1"], &[]));
+    assert!(sub.try_next().is_none(), "a store that it does not follow");
+    let late = straumr::Volatile::new(&bus, "late", "i3".into());
+    late.transition(job_delta(&["2"], &[]));
+    assert_eq!(head(sub.try_next()), (store("late"), 1));
+    early.transition(job_delta(&["3"], &[]));
+    match sub.try_next() {
+        Some(Delivery::Change(c)) => assert_eq!((c.store, c.version), (store("early"), 1)),
+        other => panic!("no change: {other:?}"),
+    }
+    assert!(sub.try_next().is_none());
 }
 
 /// Polls F once without a waker that does anything: Some when it is ready.

@@ -58,7 +58,7 @@ async fn open(p: &Path) -> CodeStore {
 fn epoch_is_durable_and_monotonic() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path()).await;
+        let mut s = open(d.path()).await;
         assert_eq!(s.epoch().await.unwrap(), 0, "a new store");
         index(&s, &[("src/a.rs", RS, true)]).await;
         let e1 = s.epoch().await.unwrap();
@@ -69,8 +69,9 @@ fn epoch_is_durable_and_monotonic() {
             snap.get("src/a.rs").map(|e| e.blob.clone()),
             Some(listed("src/a.rs", RS, true).blob)
         );
-        drop(s);
-        let s = open(d.path()).await;
+        // a reopen is an end, joined (the file's lease is free), then an open: a drop on a runtime frees the lease
+        // only later, and the second open is refused (`Leased`, gate c54-all)
+        crate::restart_store(&mut s).await;
         assert_eq!(s.epoch().await.unwrap(), e1, "read back from the store");
         hrafn::reset(&s).await.unwrap();
         let e2 = s.epoch().await.unwrap();
@@ -84,12 +85,12 @@ fn epoch_is_durable_and_monotonic() {
 fn instance_id_is_new_only_at_a_rebuild() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path()).await;
+        let mut s = open(d.path()).await;
         let a = s.instance_id().await.unwrap();
         assert_eq!(a.len(), 36, "a UUID: {a:?}");
         assert_eq!(a.as_bytes()[14], b'4', "version 4: {a}");
-        drop(s);
-        let s = open(d.path()).await;
+        // an end, joined, then an open (the lease rule), as in `epoch_is_durable_and_monotonic`
+        crate::restart_store(&mut s).await;
         assert_eq!(s.instance_id().await.unwrap(), a, "kept across a reopen");
         hrafn::reset(&s).await.unwrap();
         let b = s.instance_id().await.unwrap();

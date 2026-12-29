@@ -33,7 +33,7 @@ curl -sSfL -o /tmp/js-debug.tar.gz https://github.com/microsoft/vscode-js-debug/
 command -v lldb-dap && lldb-dap --help > /dev/null
 
 # CodeLLDB (TCP adapter: codelldb --port PORT), the linux-x64 .vsix (a zip) Install Adapter… fetches, at the same pin
-# and SHA-256 as etc/debug-adapters.eld; it carries its own LLDB.
+# and SHA-256 as etc/debug-adapters.toml; it carries its own LLDB.
 curl -sSfL -o /tmp/codelldb.vsix https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-x64.vsix \
     && echo "1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1  /tmp/codelldb.vsix" | sha256sum -c - \
     && mkdir -p /opt/codelldb && unzip -q /tmp/codelldb.vsix 'extension/*' -d /opt/codelldb && rm /tmp/codelldb.vsix \

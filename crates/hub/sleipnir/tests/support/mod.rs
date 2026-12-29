@@ -3,10 +3,10 @@
 
 #![allow(dead_code)]
 
+use draugr::StdChild as Child;
 use draugr::{Opts, Output, Redirect, Spec};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::Child;
 use std::time::Duration;
 
 /// How long a row waits for a program that runs to its end.
@@ -14,7 +14,8 @@ const RUN_LIMIT: Duration = Duration::from_secs(600);
 
 /// The row's own environment with EXTRA set over it (a name in EXTRA replaces the row's).
 pub fn env_with(extra: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+    let mut env: Vec<(OsString, OsString)> = stig::vars()
+        .into_iter()
         .filter(|(k, _)| !extra.iter().any(|(n, _)| k == n))
         .collect();
     env.extend(
@@ -51,7 +52,8 @@ pub fn start(b: &saman::Blocking, spec: &Spec, stdin: bool, out: Redirect, err: 
         stderr: err,
         ..Opts::default()
     };
-    draugr::spawn_std(b, &spec, &opts).unwrap_or_else(|e| panic!("{}: {e}", spec.program.display()))
+    draugr::spawn_direct(b, &spec, &opts)
+        .unwrap_or_else(|e| panic!("{}: {e}", spec.program.display()))
 }
 
 /// SPEC run to its end: its status, its stdout and the tail of its stderr.

@@ -4,7 +4,7 @@
 //! `protocolVersion: 2` gets it from the Claude and Codex personalities (`v2.rs`: the turn ends at `state_update idle`,
 //! background work is listed, `bg:*` words); every other personality answers 1.
 //!
-//! A prompt's text is a program, one word-line per step (a port of `test/fixtures/mock-acp.el`'s words):
+//! A prompt's text is a program, one word-line per step:
 //!
 //! | line | what the turn does |
 //! |---|---|
@@ -37,6 +37,7 @@
 //! | `crash [TEXT]` | exits 3, "mock crashed[: TEXT]" on stderr (a provider at its limit: `crash 429 rate limit`) |
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
 //! | `mode MODE` (Kimi Code) | a `current_mode_update` to MODE, as Kimi Code sends for a switch |
+//! | `--gate-new FILE`, `--gate-close FILE` | `session/new`, `session/close` answered only once FILE exists (the scenario's handshake; `gated` in the log says it waits) |
 //! | `--no-close` (Antigravity CLI) | the session capabilities lack `close`, and `session/close` is not found |
 //! | `agy:WORD ARGS` (Antigravity CLI) | one update kind each, with every field ACP v1 has: thinking, plan, a tool call with raw input and output, usage with cost, title, commands, mode, options, an update kind of the future, an own extension, an elicitation request; the list is in `agy.rs`. `--no-resume`: loads a session (replaying its history) and does not resume it |
 //! | `error CODE TEXT` | the turn ends with the JSON-RPC error CODE, TEXT (a provider at its limit: `error 429 rate limit`) |
@@ -44,7 +45,7 @@
 //!
 //! `--script FILE`: its non-empty lines are programs (a literal `\n` in a line is a line break: several words); the n-th prompt of the process runs line n (a prompt after
 //! the last line runs its own words).  `--log FILE`: JSONL of `{"initialize"|"session/new"|"session/fork"|
-//! "session/load"|"session/resume"|"session/close"|"authenticate"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"kimi"|"dsh"|"ran": ...}`.
+//! "session/load"|"session/resume"|"session/close"|"gated"|"authenticate"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"kimi"|"dsh"|"ran": ...}`.
 //! Kimi Code's and DeepSeek Harness's `provider:WHAT ARG` tools ask or run as their locks say (`kimi.rs`, `dsh.rs`).  `--llm URL`: each turn first
 //! POSTs a small JSON body to URL (a `ratatoskr-mock llm`), so its log counts one request per turn; `--llm env` POSTs
 //! it to the agent's own gateway (`$ANTHROPIC_BASE_URL/v1/messages`, `$ANTHROPIC_AUTH_TOKEN` as its bearer); `--llm
@@ -104,10 +105,10 @@ fn claude_conversation_exists(b: &saman::Blocking, sid: &str, params: &Value) ->
     let Some(cwd) = params["cwd"].as_str() else {
         return false;
     };
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+    let dir = stig::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os(stig::HOME_VAR).map(|h| PathBuf::from(h).join(".claude")));
+        .or_else(|| stig::var_os(stig::HOME_VAR).map(|h| PathBuf::from(h).join(".claude")));
     let Some(dir) = dir else { return false };
     let mut folder = String::new();
     for c in cwd.chars() {
@@ -361,6 +362,11 @@ impl Agent {
     fn stash(&mut self, m: Value) {
         if m["method"] == "session/cancel" {
             if let Some(s) = m["params"]["sessionId"].as_str() {
+                // where the cancel stands among the prompts: a scenario reads their order in the log
+                self.log(
+                    "cancel",
+                    json!({"sessionId": s, "after_prompts": self.prompts}),
+                );
                 self.cancelled.insert(s.into());
             }
         } else {
@@ -590,6 +596,17 @@ impl Agent {
             return;
         };
         let reply = |result: Value| send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+        let gate = match method.as_str() {
+            "session/new" => flag(&self.argv, "--gate-new"),
+            "session/close" => flag(&self.argv, "--gate-close"),
+            _ => None,
+        };
+        if let Some(path) = gate {
+            self.log("gated", json!({"method": method}));
+            while !eitri::fs::present(b, std::path::Path::new(&path)) {
+                self.sleep(b, "", Duration::from_millis(50));
+            }
+        }
         match method.as_str() {
             // `--exit-on-init FILE`: exits at every initialize, one `{"attempt":N}` line in FILE per start
             "initialize" if self.argv.iter().any(|a| a == "--exit-on-init") => {
@@ -1051,19 +1068,31 @@ impl Agent {
             }
             "tool:edit" => {
                 let path = cwd.join(rest);
+                // as a real agent's edit tool reports it: the old and the new text of what it changed
+                let old = eitri::fs::read_to_string(b2, &path).ok();
                 let r = crate::append_to(b2, &path.to_string_lossy())
                     .and_then(|mut f| f.write_all(b"edited by ratatoskr-mock\n"));
                 let out = match r {
                     Ok(()) => "edited".to_string(),
                     Err(e) => format!("cannot edit: {e}"),
                 };
-                self.tool(
+                let tid = self.tool_id(turn);
+                self.update(
                     sid,
-                    turn,
-                    "edit",
-                    &format!("Edit {rest}"),
-                    json!({"path": rest}),
-                    &out,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": tid, "title": format!("Edit {rest}"),
+                    "kind": "edit", "status": "pending", "rawInput": {"path": rest}}),
+                );
+                let mut content =
+                    vec![json!({"type": "content", "content": {"type": "text", "text": out}})];
+                if let Ok(new) = eitri::fs::read_to_string(b2, &path) {
+                    content.push(
+                        json!({"type": "diff", "path": rest, "oldText": old, "newText": new}),
+                    );
+                }
+                self.update(
+                    sid,
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed",
+                    "content": content}),
                 );
             }
             // a subagent, in the shape only Claude sends
@@ -1087,7 +1116,7 @@ impl Agent {
                 fields.insert("toolCallId".into(), json!(tid));
                 fields.insert("status".into(), json!("pending"));
                 self.update(sid, Value::Object(fields));
-                let out = match std::env::var_os("CLAUDE_CODE_SHELL_PREFIX") {
+                let out = match stig::var_os("CLAUDE_CODE_SHELL_PREFIX") {
                     Some(prefix) => Command::new(prefix)
                         .arg(rest)
                         .current_dir(&cwd)
@@ -1869,10 +1898,10 @@ fn sh(b: &saman::Blocking, cwd: &PathBuf, cmd: &str) -> String {
 /// gateway, as Claude Code reaches it: `$ANTHROPIC_BASE_URL/v1/messages` with `$ANTHROPIC_AUTH_TOKEN` as its bearer.
 fn llm_call(b: &saman::Blocking, url: &str, prompt: &str) -> u16 {
     let (url, auth) = if url == "env" {
-        let Ok(base) = std::env::var("ANTHROPIC_BASE_URL") else {
+        let Some(base) = stig::var("ANTHROPIC_BASE_URL") else {
             return 0;
         };
-        let token = std::env::var("ANTHROPIC_AUTH_TOKEN").unwrap_or_default();
+        let token = stig::var("ANTHROPIC_AUTH_TOKEN").unwrap_or_default();
         (
             format!("{}/v1/messages", base.trim_end_matches('/')),
             format!("Authorization: Bearer {token}\r\nanthropic-version: 2023-06-01\r\n"),

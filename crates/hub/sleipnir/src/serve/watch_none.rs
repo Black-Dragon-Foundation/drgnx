@@ -13,11 +13,19 @@ pub(super) fn takes_pass(_watched: bool, _dirty: bool) -> bool {
     true
 }
 
+/// The word a watch tells for the attempts it names, as on an OS that has one.
+pub(super) type Tell = fn(Vec<AttemptKey>) -> Event;
+
 /// No watch: [`Watch::new`] always refuses.
 pub(super) struct Watch;
 
 impl Watch {
-    pub(super) fn new(_door: &Path, _events: Sender<Event>) -> io::Result<Watch> {
+    pub(super) fn new(
+        _door: &Path,
+        _events: Sender<Event>,
+        _folder: Tell,
+        _unit: Tell,
+    ) -> io::Result<Watch> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "no file watch on this OS",

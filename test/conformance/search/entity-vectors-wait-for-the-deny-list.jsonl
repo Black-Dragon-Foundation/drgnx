@@ -1,0 +1,16 @@
+{"scenario": "search/entity-vectors-wait-for-the-deny-list", "requires": ["v1", "test-hooks"], "doc": "While the user's deny file (personal-notes-deny.json) has a problem, no entity gets a vector (docs/develop/runtime.md, \"The embed chain\"). A hub starts with a file that is not JSON and an embedder that answers, and a note is written. The user repairs the file: the hub hears it, and that alone wakes the embedder, so the note gets its vector with no other write. That nothing is sent before is proven on a virtual clock by the rows of muninn's embedder."}
+{"do": "root"}
+{"do": "spawn", "capture": "tei", "argv": ["$MOCK", "embed", "--log", "$ROOT/tei.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-EMBED-PORT (\\d+)", "name": "port"}}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "text": "ai.providers = { tei = { caps = [\"embed\"], kind = \"tei\", name = \"TEI\", url = \"http://127.0.0.1:$port\" } }\nai.roles = [{ chain = [{ provider = \"tei\" }], role = \"embed\" }]\nsearch.builtin = false\n", "mode": "0600"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "text": "{not json", "mode": "0600"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "h", "args": ["--embed-idle-ms", "300"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "write_file", "path": "$ROOT/in/entities.jsonl", "text": "{\"id\": \"note:open\", \"kind\": \"note\", \"project\": null, \"title\": \"a note in the open\", \"status\": null, \"body\": null, \"priority\": null, \"assignee\": null, \"data\": {}, \"origin\": \"imported\", \"source\": null, \"ver\": 1}\n"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "graph/import", "params": {"dir": "$ROOT/in"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"entities": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"deny_list": {"state": "stopped"}}}}
+{"do": "sql_expect", "sql": "select count(*) from entity_vec", "rows": [[0]]}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "folder", "path": "$HOME/elsewhere"}]}, "mode": "0600"}
+{"do": "sql_expect", "sql": "select e.id from entity e join entity_vec v on v.n = e.n order by e.id", "rows": [["note:open"]], "within_ms": 20000}

@@ -29,8 +29,79 @@ fn the_places_follow_the_priority_and_name_the_head() {
             for l in &lines {
                 assert_eq!(l.total, 3);
                 assert_eq!(l.head.as_deref(), Some("xc"), "{l:?}");
-                assert_eq!(l.head_need_mib, Some(300), "{l:?}");
+                // the head was not looked at by any machine yet: it has no room figure, and the line names none
+                assert_eq!(l.head_need_mib, None, "{l:?}");
             }
+        })
+    })
+    .unwrap();
+}
+
+/// Job ID waits for room on MACHINE: its NoRoom refusal there, with NEED and FREE, as the placement writes it.
+fn waits_for_room(q: &Queue, id: &'static str, machine: &'static str, need: u64, free: i64) {
+    q.hand(move |b, q, st| {
+        let why = Why::Machines(vec![refusal(
+            machine,
+            WaitReason::NoRoom {
+                need_mib: need,
+                free_mib: free,
+            },
+            Class::Transient,
+            None,
+        )]);
+        let fx = st.apply(id, jb::Event::Waits(why), 100);
+        let mut out = vec![];
+        q.carry(b, st, fx, None, 100, &mut out);
+    });
+}
+
+// [D] pure (desktop, 2026-12-22: the queue line said "the head is x1a29a3e811510, it needs 512 MiB" while `jobs why`
+// said "needs 9620 MiB" for the same job): the head's need on every line is the head's own room figure, the need of its
+// NoRoom refusal (the one room formula's answer on that machine), never its declared minimum
+#[test]
+fn the_head_need_is_the_heads_own_room_figure() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let now = crate::clock::wall_secs() as u64;
+            q.submit_on_owner(job("xa", Priority::P3, 512), now);
+            q.submit_on_owner(job("xb", Priority::P5, 512), now + 1);
+            waits_for_room(&q, "xa", "desktop", 9620, -3580);
+            let lines = q.hand(|_, q, st| q.waiter_lines_in(st));
+            for l in &lines {
+                assert_eq!(l.head.as_deref(), Some("xa"), "{l:?}");
+                assert_eq!(l.head_need_mib, Some(9620), "{l:?}");
+            }
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: "shortest first" reads each job's expected time on the machine it waits for (its NoRoom refusal), not on
+// the hub's own machine: xa is short here and long on the desktop, xb the other way round; both wait for the desktop,
+// so xb goes first, in the tick's order and in the lines (one order function for both)
+#[test]
+fn shortest_first_reads_the_expected_time_of_the_machine_the_job_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let now = crate::clock::wall_secs() as u64;
+            q.submit_on_owner(job("xa", Priority::P3, 512), now);
+            q.submit_on_owner(job("xb", Priority::P3, 512), now);
+            for (id, here_s, desktop_s) in [("xa", 10.0, 600.0), ("xb", 1000.0, 60.0)] {
+                let spec = q.spec_on_owner(id).unwrap();
+                for (machine, wall) in [(LOCAL, here_s), ("desktop", desktop_s)] {
+                    let ran = json!({"verdict": "Pass", "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "jobs": 1});
+                    let s = spec.clone();
+                    q.hand(move |_, q, st| q.record_run(st, &s, machine, &ran, 50));
+                }
+                waits_for_room(&q, id, "desktop", 9000, 0);
+            }
+            let lines = q.hand(|_, q, st| q.waiter_lines_in(st));
+            let order: Vec<&str> = lines.iter().map(|l| l.job.as_str()).collect();
+            assert_eq!(order, ["xb", "xa"], "{lines:?}");
         })
     })
     .unwrap();

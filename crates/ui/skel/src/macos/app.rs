@@ -1038,7 +1038,7 @@ impl ShellBackend for MacShell {
         match (on, self.idle_assertion) {
             (true, None) => {
                 self.idle_assertion =
-                    Some(power::hold("Emacs asked to stay awake").ok_or(ShellError::State)?);
+                    Some(power::hold("drgnx asked to stay awake").ok_or(ShellError::State)?);
             }
             (false, Some(id)) => {
                 power::release(id);
@@ -1049,7 +1049,7 @@ impl ShellBackend for MacShell {
         Ok(())
     }
 
-    fn window_export(&mut self, _window: WindowId, _timeout_ms: u32) -> ShellResult<String> {
+    fn window_export(&mut self, _window: WindowId) -> ShellResult<Option<String>> {
         Err(ShellError::Unsupported)
     }
 
@@ -1278,8 +1278,9 @@ impl ShellBackend for MacShell {
         Ok(())
     }
 
-    fn text_input_enable(&mut self, window: WindowId, _on: bool) -> ShellResult {
-        self.win(window).map(drop)
+    fn text_input_enable(&mut self, window: WindowId, _on: bool) -> ShellResult<u32> {
+        // no field has a number here: the system's input context ends a composition with its field
+        self.win(window).map(|_| 0)
     }
 
     fn text_input_cursor(
@@ -1303,6 +1304,7 @@ impl ShellBackend for MacShell {
         &mut self,
         window: WindowId,
         s: &crate::ime::Surrounding,
+        _cause: crate::ime::Cause,
     ) -> ShellResult {
         self.win(window)?;
         super::ime::with(window, |p| {

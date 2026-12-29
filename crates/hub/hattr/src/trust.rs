@@ -82,6 +82,26 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "a spend guard: a repository may not raise it",
     ),
+    (
+        "agents.outside-manager",
+        D,
+        "decides whether an outside agent starts hub-run workers",
+    ),
+    (
+        "agents.clear-trigger",
+        D,
+        "decides what the gateway cuts from an agent's context",
+    ),
+    (
+        "agents.clear-keep",
+        D,
+        "decides what the gateway cuts from an agent's context",
+    ),
+    (
+        "agents.clear-at-least",
+        D,
+        "decides what the gateway cuts from an agent's context",
+    ),
     ("agents.ended-days", A, "how long ended sessions are kept"),
     (
         "agents.checkpoint-cap",
@@ -144,7 +164,6 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "a resource limit of the machine",
     ),
     ("agents.job-memory", D, "a resource limit of the machine"),
-    ("agents.job-cpus", D, "a resource limit of the machine"),
     (
         "agents.plugins",
         D,
@@ -217,6 +236,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "when the machine's queue calls a running job quiet",
     ),
     (
+        "jobs.manifests-per-key",
+        D,
+        "how many manifests of recorded reads the machine's job store keeps",
+    ),
+    (
         "jobs.checks-shown",
         D,
         "how many ended checks the checks list shows",
@@ -231,6 +255,16 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "records.adopt",
         A,
         "a team's choice about its own record files",
+    ),
+    (
+        "store.group-limit",
+        D,
+        "how the machine's hub stores commit",
+    ),
+    (
+        "store.work-db-group-limit",
+        D,
+        "how the machine's work.db commits",
     ),
     (
         "work.only-user-closes",
@@ -256,6 +290,16 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "workbench.seen-max-calls",
         D,
         "how many calls the hub trusts what it told an agent; a repository's file never sets it",
+    ),
+    (
+        "workbench.format-command",
+        D,
+        "a command the hub runs on your machine; a repository's file never names it",
+    ),
+    (
+        "workbench.file-rules-command",
+        D,
+        "a command the hub runs on your machine; a repository's file never names it",
     ),
     (
         "merge.coarse-above",
@@ -289,6 +333,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "the project's own include, ignore and no-embed lists",
     ),
     ("search.off", A, "search off for the project"),
+    (
+        "search.history-vectors",
+        A,
+        "whether the commit messages of the project's history get vectors",
+    ),
     (
         "search.base",
         P,

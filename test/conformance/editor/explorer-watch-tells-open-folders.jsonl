@@ -1,0 +1,29 @@
+{"scenario": "editor/explorer-watch-tells-open-folders", "requires": ["v1"], "doc": "explorer/list with watch true makes the hub publish one change of the bus store `explorer` each time the folder changes (a name made or removed), naming the folder as the call gave it, once for a burst. A change in a folder nobody watches publishes nothing, and a folder listed again with watch false (or left out) publishes nothing after. watch false only ends the watch: nothing is listed, and the total of 0 does not say that the folder is empty."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "explorer", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/resync", "data": {"store": "explorer", "head": {"store": "explorer", "instance_id": "$capture:instance", "version": "$number"}}}, "within_ms": 10000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/w/open $ROOT/w/shut && echo x > $ROOT/w/open/a.txt"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w/open", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"entries": [{"name": "a.txt", "folder": false}], "total": 1}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/shut/hidden.txt && echo x > $ROOT/w/open/b.txt"], "expect_code": 0}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/open"]}}}, "within_ms": 10000, "label": "made"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "rm $ROOT/w/open/b.txt"], "expect_code": 0}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/open"]}}}, "within_ms": 5000, "label": "removed"}
+{"do": "expect_silent", "conn": "e", "for_ms": 600, "after": "removed"}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "explorer/list", "params": {"dir": "$ROOT/w/open"}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"entries": [{"name": "a.txt", "folder": false}], "total": 1}}}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "explorer/list", "params": {"dir": "$ROOT/w/shut", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"entries": [{"name": "hidden.txt", "folder": false}], "total": 1}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/open/c.txt"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/shut/d.txt"], "expect_code": 0}
+{"do": "expect_next", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/shut"]}}}, "within_ms": 10000, "label": "barrier"}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "explorer/list", "params": {"dir": "$ROOT/w/shut", "watch": false}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "result": {"entries": [], "total": 0}}}
+{"do": "send", "conn": "e", "json": {"id": 6, "method": "explorer/list", "params": {"dir": "$ROOT/w/open", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 6, "result": "$any"}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/shut/e.txt"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/open/f.txt"], "expect_code": 0}
+{"do": "expect_next", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/open"]}}}, "within_ms": 10000, "label": "after-the-end"}

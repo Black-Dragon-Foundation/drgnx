@@ -42,6 +42,7 @@ tempfile.workspace = true
 proptest.workspace = true
 eitri.workspace = true
 raun.workspace = true   # the mock's child process
+stig.workspace = true   # the environment of a TLS test's child (tests/tls.rs)
 stund = { workspace = true, features = ["test-hooks"] }   # the throttle and drain tests move a `stund::Manual` clock by hand
 # The TLS tests (tests/tls.rs, tests/common): certificates made at run time, an in-test TLS server.
 rcgen = { workspace = true }

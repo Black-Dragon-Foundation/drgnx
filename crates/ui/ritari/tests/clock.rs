@@ -1,6 +1,5 @@
 //! T0 tests of the frame clock: frame callbacks and presentation feedback wait for `present` in manual mode.
-mod common;
-use common::Env;
+use crate::common::Env;
 use serde_json::json;
 use std::time::Duration;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;

@@ -1,10 +1,11 @@
 //! Opening a project or a file (`drgnx::project`) and the recent list.
 //! test-pattern: real files in a temp folder, real links; the hub link is a socket nobody listens on.
 
-use drgnx::frame::{App, Changed};
+use drgnx::frame::App;
 use drgnx::project::{Project, Recent};
 use drgnx::settings::Files;
 use serde_json::json;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -45,6 +46,19 @@ fn remember_knows_a_root_through_a_symlink(b) {
     assert_eq!(recent.list(b).unwrap(), vec![other.clone(), real.clone()]);
     recent.remember(b, &link).unwrap();
     assert_eq!(recent.list(b).unwrap(), vec![real, other]);
+}
+
+// Proves: the write after an open reads nothing of the root, which is canonical already: a root on a mount that hangs
+// does not hold the jobs behind it.
+fn a_canonical_root_is_remembered_with_no_call_on_it(b) {
+    let d = tempfile::tempdir().unwrap();
+    let root = folder(b, &d.path().join("root"));
+    let recent = Recent::at(d.path().join("recent.toml"));
+    let looked = crate::common::calls_here(b, &root, || {
+        recent.remember_canonical(b, &root).unwrap();
+    });
+    assert!(!looked, "the write looked at the root");
+    assert_eq!(recent.list(b).unwrap(), vec![root]);
 }
 
 fn a_broken_list_uses_the_last_good_copy(b) {
@@ -88,6 +102,17 @@ fn two_opens_at_once_both_land(b) {
     let mut want = roots;
     want.sort();
     assert_eq!(got, want, "every open landed");
+}
+
+// Proves: a root whose name is not UTF-8 is kept in the list's file under its own name.
+fn a_root_whose_name_is_not_utf8_is_remembered_and_forgotten(b) {
+    let d = tempfile::tempdir().unwrap();
+    let odd = folder(b, &d.path().join(std::ffi::OsStr::from_bytes(b"p\xe9")));
+    let recent = Recent::at(d.path().join("recent.toml"));
+    recent.remember(b, &odd).unwrap();
+    assert_eq!(recent.list(b).unwrap(), vec![odd.clone()]);
+    recent.forget(b, &odd).unwrap();
+    assert!(recent.list(b).unwrap().is_empty());
 }
 
 fn a_file_opens_its_project_and_itself(b) {
@@ -145,30 +170,31 @@ fn opening_never_waits_for_the_hub() {
         let f = repo.join("a.md");
         eitri::fs::write(b, &f, "# a\n").unwrap();
         assert_eq!(app.title(), "drgnx");
-        // the commands run at once, with no hub
-        assert_eq!(
-            app.open_command(b, "file.open", json!({"path": f.to_string_lossy()}))
-                .unwrap(),
-            Changed::Redraw
-        );
+        // the commands run with no hub
+        app.open_command(1, "file.open", json!({"path": f.to_string_lossy()}))
+            .unwrap();
+        assert!(crate::common::settle(&mut app, b).redraws());
         assert_eq!(app.title(), "repo");
         assert_eq!(app.project().unwrap().file(), Some(f.as_path()));
         let other = folder(b, &d.path().join("other"));
-        app.open_command(b, "project.open", json!({"path": other.to_string_lossy()}))
+        app.open_command(1, "project.open", json!({"path": other.to_string_lossy()}))
             .unwrap();
-        assert_eq!(app.title(), "other");
         // the list is written on the work pool: it is there once the jobs sent so far ran
-        app.flush_io();
+        crate::common::settle(&mut app, b);
+        assert_eq!(app.title(), "other");
         assert_eq!(app.recent(b).unwrap(), vec![other, repo.clone()]);
         // the recent project at 1 is the repo again
-        app.open_command(b, "project.open-recent", json!({"index": 1}))
+        app.open_command(1, "project.open-recent", json!({"index": 1}))
             .unwrap();
+        crate::common::settle(&mut app, b);
         assert_eq!(app.project().unwrap().root(), repo);
-        assert!(
-            app.open_command(b, "project.open-recent", json!({"index": 9}))
-                .is_err()
-        );
-        assert!(app.open_command(b, "project.open", json!({})).is_err());
+        // a place past the list's end is a notice; a command with no argument is refused at once
+        let before = app.notices().len();
+        app.open_command(1, "project.open-recent", json!({"index": 9}))
+            .unwrap();
+        crate::common::settle(&mut app, b);
+        assert_eq!(app.notices().len(), before + 1);
+        assert!(app.open_command(1, "project.open", json!({})).is_err());
         (app, ex)
     })
     .unwrap();

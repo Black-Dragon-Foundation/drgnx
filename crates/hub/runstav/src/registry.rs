@@ -20,9 +20,9 @@ pub const PROTO: u32 = 1;
 pub const PROTO_MIN: u32 = 1;
 /// The records layout: 2 is JSON (design 4.5).
 pub const RECORDS: u32 = 2;
-/// The work.db schema this code knows: the one number (`norn::schema::SCHEMA` is this). A file of schema 20, 21 or 22 is
+/// The work.db schema this code knows: the one number (`norn::schema::SCHEMA` is this). A file of schema 20 to 23 is
 /// moved forward by the schema manager (a backup first); a file of any other schema is refused.
-pub const SCHEMA: u32 = 23;
+pub const SCHEMA: u32 = 25;
 
 /// What a connection proved (design 4.2): `user` a valid `hello` proof, `agent` the agent socket it came in on,
 /// `service` nothing.
@@ -87,6 +87,9 @@ pub struct Method {
     pub classes: &'static [Class],
     /// It writes work.db.
     pub writes: bool,
+    /// The service that serves it; none: the hub. A row may name one only when no gate of the hub reads its params
+    /// (the hub forwards them undecoded).
+    pub served_by: Option<crate::service::Service>,
     /// How its answer stays inside the reply budget.
     pub size: Size,
     /// The [`Params`] variant its params decode to (one per method: [`Params::VARIANTS`]).
@@ -220,6 +223,7 @@ pub fn methods_json() -> Value {
                 "name": m.name,
                 "classes": m.classes.iter().map(|c| c.name()).collect::<Vec<_>>(),
                 "writes": m.writes,
+                "served_by": served_by(m),
                 "size": size_json(m.size),
                 "doc": m.doc,
                 "params": (m.params)().to_value(),
@@ -237,6 +241,11 @@ pub fn methods_json() -> Value {
         "proto": PROTO, "proto_min": PROTO_MIN, "records": RECORDS, "schema": SCHEMA,
         "methods": methods, "events": events, "envelope": envelope,
     }))
+}
+
+/// METHOD's `served_by` word.
+fn served_by(m: &Method) -> &'static str {
+    m.served_by.map_or("hub", crate::service::Service::name)
 }
 
 /// A size class as the JSON of `ratatoskr methods --json` has it.
@@ -506,9 +515,12 @@ mod tests {
                 "search/packs-reload",
                 "search/pause",
                 "search/extra-gpus",
+                "search/bypass-deny",
                 "search/resume",
                 "search/stop",
             ]);
+            // the user starts a service again
+            want.extend(["services/restart"]);
             // the vector server: a listener, its token
             want.extend(["embed/serve-start", "embed/serve-stop", "embed/serve-token"]);
             want.extend([
@@ -522,7 +534,9 @@ mod tests {
                 "runners/bench",
                 "runners/check",
                 "runners/feature",
+                "runners/pause",
                 "runners/remove",
+                "runners/resume",
                 "runners/set",
                 "runners/unbench",
                 "runners/upgrade",
@@ -532,9 +546,12 @@ mod tests {
                 "jobs/allow",
                 "jobs/force",
                 "jobs/move",
+                "jobs/pause",
+                "jobs/priority",
                 "jobs/project-add",
                 "jobs/project-remove",
                 "jobs/project-send",
+                "jobs/resume",
             ]);
             // paragraph comments: a thread, a reply, a resolve
             want.extend(["comments/add", "comments/reply", "comments/resolve"]);
@@ -542,6 +559,8 @@ mod tests {
             want.extend(["say/end", "say/revise", "say/start"]);
             // the plugins': an approval and a switch-off change what the hub may run
             want.extend(["plugins/approve", "plugins/disable"]);
+            // the packs': a pack comes, is built or goes, and the lock says so
+            want.extend(["packs/add", "packs/install", "packs/remove"]);
             // one hunk staged in git's index
             want.extend(["git/stage-hunk"]);
             // a model installed from a folder (its install row, and the files placed)
@@ -563,6 +582,8 @@ mod tests {
             ]);
             // a revert to here: the files, the steps, the conversation and a commit; and one hunk of a record
             want.extend(["history/revert/apply", "history/revert/hunk"]);
+            // the user accepts a proposed decision: the graph store's record changes
+            want.extend(["decisions/accept"]);
             // a stream forked or a project's streams opened: the stream store gets a row (and a `stream:` entity)
             want.extend(["streams/fork", "streams/open"]);
             // a fork from here, its drop, and the text taken across or redone
@@ -808,6 +829,38 @@ mod tests {
         let table = markdown_table();
         for m in registry() {
             assert!(table.contains(&format!("| `{}` |", m.name)), "{}", m.name);
+        }
+    }
+
+    /// Every row says who serves it, and the hub is the default; a row of a service says its name.
+    #[test]
+    fn every_row_says_who_serves_it() {
+        let printed = methods_json();
+        for m in printed["methods"].as_array().expect("methods") {
+            let row = find(m["name"].as_str().expect("a name")).expect("a row");
+            assert_eq!(m["served_by"], served_by(row), "{}", m["name"]);
+        }
+        let row: Method = crate::methods::method!(
+            "t/elsewhere", Ping(crate::methods::Empty) -> bool,
+            size: Small,
+            classes: [User], writes: false, served_by: Runners,
+            doc: "a row of a service",
+        );
+        assert_eq!(row.served_by, Some(crate::service::Service::Runners));
+        assert_eq!(served_by(&row), "runners");
+        assert_eq!(served_by(find("ping").expect("ping")), "hub");
+    }
+
+    /// The search's own process answers for the index. The hub answers the two that must work without that process: a read of
+    /// a file as it is on disk, and the user's word on a deny list with a problem.
+    #[test]
+    fn the_index_process_serves_the_search_but_two_rows() {
+        let of_the_search = |name: &str| name.starts_with("search/") || name.starts_with("embed/");
+        for m in registry() {
+            let hub =
+                !of_the_search(m.name) || ["search/read", "search/bypass-deny"].contains(&m.name);
+            let index = m.served_by == Some(crate::service::Service::Index);
+            assert_eq!(index, !hub, "{}", m.name);
         }
     }
 

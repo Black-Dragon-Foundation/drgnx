@@ -809,7 +809,6 @@ impl Shell {
                     channel,
                     session: Some(session),
                     message_id,
-                    project: None,
                 };
                 match w
                     .write(&hub(), "work/ask", move |tx| {
@@ -863,9 +862,8 @@ pub async fn start(front: &dyn Host) -> Option<Started> {
     // `RATATOSKR_TEST_ASKS_MARK_DELAY_MS` (test-hooks): the shell's first look at the log comes that late, as on a
     // loaded machine
     #[cfg(feature = "test-hooks")]
-    if let Some(ms) = std::env::var("RATATOSKR_TEST_ASKS_MARK_DELAY_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
+    if let Some(ms) =
+        stig::var("RATATOSKR_TEST_ASKS_MARK_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
     {
         crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
     }

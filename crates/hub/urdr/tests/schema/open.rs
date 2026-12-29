@@ -1,6 +1,6 @@
 //! The clean open (design §4.1 to §4.3): fresh, current, forward in one transaction, and the checks before the commit.
 
-use crate::common::*;
+use super::common::*;
 use rusqlite::Connection;
 use urdr::schema::{
     APPLICATION_ID, By, Class, Opened, Place, RebuildWhy, Refill, RefuseWhy, Root, Schema, Step,
@@ -180,6 +180,7 @@ fn offline(path: std::path::PathBuf, s: &'static Schema) -> urdr::StoreSpec {
     urdr::StoreSpec {
         path,
         mode: urdr::Mode::Offline,
+        must_exist: false,
         schema: Some(s),
     }
 }
@@ -229,6 +230,43 @@ fn offline_keeps_a_file_of_an_older_number_and_refuses_the_rest() {
             })
             .unwrap();
         assert_eq!(schema, "1", "never migrated");
+    })
+    .unwrap();
+}
+
+/// A file that must be there: a missing one and an empty one are refused at each class, nothing is made, and the install's
+/// record says it until the file is back.
+#[test]
+fn a_missing_or_empty_file_that_must_exist_is_refused_and_told() {
+    saman::entry(|b| {
+        for class in [Class::Source, Class::Live, Class::Derived] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = path_in(dir.path());
+            let (s, install) = (t(class), plain(&dir));
+            let cfg = urdr::schema::Cfg {
+                must_exist: true,
+                ..urdr::schema::Cfg::default()
+            };
+            let look = || urdr::schema::open_with(b, &s, &path, &install, cfg).unwrap();
+            let refused = Opened::Refused {
+                found: 0,
+                why: RefuseWhy::Missing(path.clone()),
+            };
+            let (conn, opened) = look();
+            assert!(conn.is_none());
+            assert_eq!(opened, refused);
+            assert!(!eitri::fs::present(b, &path), "{class:?}: nothing is made");
+            eitri::fs::write(b, &path, "").unwrap();
+            assert_eq!(look().1, refused);
+            assert_eq!(eitri::fs::read(b, &path).unwrap(), b"");
+            let told = install.log.outcomes();
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert_eq!(told[0].opened, refused);
+            eitri::fs::remove_file(b, &path).unwrap();
+            drop(open(b, &s, &path, &install).unwrap());
+            assert_eq!(look().1, Opened::Current);
+            assert!(install.log.outcomes().is_empty(), "it is there again");
+        }
     })
     .unwrap();
 }

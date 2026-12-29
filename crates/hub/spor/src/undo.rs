@@ -51,7 +51,8 @@ impl Store {
         self.ensure_view(b, s)?;
         let (_, log) = self.parts(s)?;
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select count, cause_json from causes where stream = ?1 order by rowid")
             .map_err(crate::db)?;
         let rows = st
@@ -233,6 +234,19 @@ impl Store {
         w: WriterId,
         scope: UndoScope,
     ) -> villa::Result<Vec<Event>> {
+        self.undo_by(b, s, &[w], w, scope)
+    }
+
+    /// [`Store::undo_writer`] for one who wrote as several writers (the user: a writer for each editor run): takes back the
+    /// last change of any of `of` in the stream's order, or the events of the group that are theirs, as new events of `by`.
+    pub fn undo_by(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        of: &[WriterId],
+        by: WriterId,
+        scope: UndoScope,
+    ) -> villa::Result<Vec<Event>> {
         let list = self.list(b, s)?;
         let (undone, written) = self.undo_marks(b, s)?;
         let candidates: Vec<EventId> = match &scope {
@@ -240,7 +254,7 @@ impl Store {
                 .iter()
                 .rev()
                 .filter(|e| {
-                    e.id.writer == w
+                    of.contains(&e.id.writer)
                         && is_text(&e.op)
                         && !undone.contains(&e.id)
                         && !written.contains(&e.id)
@@ -249,17 +263,17 @@ impl Store {
                 .collect(),
             UndoScope::Group(ids) => ids
                 .iter()
-                .filter(|i| i.writer == w && !undone.contains(i))
+                .filter(|i| of.contains(&i.writer) && !undone.contains(i))
                 .copied()
                 .collect(),
         };
-        let mut seq = self.next_seq(b, s, w)?;
+        let mut seq = self.next_seq(by)?;
         let (targets, evs) = match scope {
             UndoScope::Last => {
                 let mut found = (Vec::new(), Vec::new());
                 for c in candidates {
                     let mut at = seq;
-                    let evs = self.inverse(b, s, &[c], w, &mut at)?;
+                    let evs = self.inverse(b, s, &[c], by, &mut at)?;
                     if !evs.is_empty() {
                         found = (vec![c], evs);
                         break;
@@ -268,7 +282,7 @@ impl Store {
                 found
             }
             UndoScope::Group(_) => {
-                let evs = self.inverse(b, s, &candidates, w, &mut seq)?;
+                let evs = self.inverse(b, s, &candidates, by, &mut seq)?;
                 (candidates, evs)
             }
         };
@@ -367,7 +381,7 @@ impl Store {
             .filter(|i| !keep.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(b, s, by)?;
+        let mut seq = self.next_seq(by)?;
         let mut evs = self.inverse(b, s, &drop, by, &mut seq)?;
         let resolve = Event {
             id: EventId { writer: by, seq },

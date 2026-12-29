@@ -75,8 +75,8 @@ fn scene(token: &saman::Blocking) -> ExitCode {
     metrics.insert("pss_bytes".to_string(), pss_bytes());
     let report = vag::Report {
         name: "vefr_huge".into(),
-        commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),
-        machine: std::env::var("DRGNX_MACHINE").unwrap_or_else(|_| "unknown".into()),
+        commit: stig::var("DRGNX_COMMIT").unwrap_or_else(|| "unknown".into()),
+        machine: stig::var("DRGNX_MACHINE").unwrap_or_else(|| "unknown".into()),
         metrics,
     };
     let out = std::env::args()

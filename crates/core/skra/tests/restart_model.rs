@@ -25,6 +25,38 @@ fn ev(seq: u64) -> Event {
     }
 }
 
+/// The line that a log gets of a skipped record names the reason, the event and the length, and never the typed text.
+#[test]
+fn a_log_line_of_a_skipped_record_holds_no_typed_text() {
+    let mut event = ev(3);
+    event.op = Op::Insert {
+        doc: DOC,
+        pos: 0,
+        text: "SECRETWORD".to_string(),
+    };
+    for why in [
+        skra::BadWhy::Clash {
+            event: event.clone(),
+        },
+        skra::BadWhy::Unanchored {
+            event: event.clone(),
+        },
+        skra::BadWhy::MissingParent {
+            parent: ev(1).id,
+            event: Some(event.clone()),
+        },
+        skra::BadWhy::Undecodable {
+            why: "an unknown kind".to_string(),
+            bytes: b"SECRETWORD".to_vec(),
+        },
+    ] {
+        let line = why.without_text();
+        assert!(!line.contains("SECRET"), "{line}");
+        assert!(!line.contains("83, 69, 67"), "{line}");
+        assert!(line.contains("10"), "the length: {line}");
+    }
+}
+
 fn folder(b: &saman::Blocking, sb: &raun::Sandbox) -> (PathBuf, PathBuf) {
     let root = sb.home().join("journals");
     let dir = root.join(format!("{:016x}", DOC.0));
@@ -107,7 +139,7 @@ fn a_checked_read_skips_a_whole_frame_that_is_no_record_and_goes_on() {
         );
         assert_eq!(got.bad.len(), 1);
         assert_eq!((got.bad[0].segment, got.bad[0].offset), (0, bad_at));
-        assert!(matches!(got.bad[0].why, skra::BadWhy::Undecodable(_)));
+        assert!(matches!(got.bad[0].why, skra::BadWhy::Undecodable { .. }));
         assert_eq!(
             got.pos.offset,
             seg.next_offset(),

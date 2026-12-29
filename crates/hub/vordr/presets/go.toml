@@ -1,6 +1,6 @@
-# Go: the build cache is the output, so no output folder; `{jobs}` goes to -p.
+# Go: the build cache is the output, so no output folder; `{jobs}` goes to GOMAXPROCS, the default of `go build -p`.
 tools = ["go"]
-jobs-flag = ["-p", "{jobs}"]
+jobs-env = "GOMAXPROCS"
 
 [caches.gocache]
 kind = "compiler"
@@ -11,15 +11,15 @@ kind = "packages"
 env = { GOMODCACHE = "{cache:gomodcache}" }
 
 [units]
-command = ["go", "list", "-f", "{{.ImportPath}} {{.Dir}}", "./..."]
+# each brace of Go's template twice: `{{` is one literal brace to the runner. The folder is absolute, so no file is a
+# package's own and the key of each package holds every file: safe, and an edit runs every package again
+command = ["go", "list", "-f", "{{{{.ImportPath}}}} {{{{.Dir}}}}", "./..."]
 reader = "lines"
 dialect = "args:{dir}"
-name = "the package"
 
 [results]
 parser = "junit"
 report = "junit.xml"
-unit = "package"
 
 # The modules a stage builds with, offline (`deps = true`): `go mod vendor` writes the `vendor/` folder, which a stage
 # sees at `vendor/` (the fetch's module cache is removed).
@@ -28,6 +28,20 @@ shape = "vendor"
 pins = ["**/go.mod", "**/go.sum"]
 config = ["go.work", "go.work.sum"]
 hosts = ["proxy.golang.org:443", "sum.golang.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "i/o timeout",
+  "TLS handshake timeout",
+  "dial tcp",
+]
 steps = [["sh", "-c", 'export GOMODCACHE="$0/.gomod" && go mod vendor -o "$0/.v" && cp -a "$0/.v/." "$0/" && chmod -R u+w "$0/.gomod" && rm -r "$0/.gomod" "$0/.v"', "{out}"]]
 use = { mode = "ro", at = "vendor" }
 use-env = { GOFLAGS = "-mod=vendor", GOPROXY = "off" }

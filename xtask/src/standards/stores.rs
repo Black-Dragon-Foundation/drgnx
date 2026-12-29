@@ -42,6 +42,10 @@ pub struct Store {
     /// change their schema (the drop).
     #[serde(default)]
     pub retired: Vec<String>,
+    /// The types whose fields the store keeps (docs/develop/standards/store.md, "Records"): `record-value` reads each in
+    /// the owner's crate, with every type of the workspace that its fields lead to.
+    #[serde(default)]
+    pub records: Vec<String>,
     /// Who allocates the store's version (data-flow design §8.5).
     pub version: String,
     /// What a restart restores or ends, read from the store.
@@ -53,6 +57,85 @@ pub struct Store {
 #[serde(deny_unknown_fields)]
 pub struct RawGraph {
     pub writers: Vec<String>,
+}
+
+/// The stores whose folder has a number: one file gives their paths (rule `store-path`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorePaths {
+    /// The one file that builds the paths; empty: there is no such rule.
+    #[serde(default)]
+    pub owner: String,
+    /// The database files.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// The constants that hold such a name, as the end of a path in the code (`WORK_DB`, `SCHEMA.file`).
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// What gives the paths or the numbers of the stores, by its type and its name (`Stores::at`): only the files of
+    /// `made_in` use one.
+    #[serde(default)]
+    pub makers: Vec<String>,
+    #[serde(default)]
+    pub made_in: Vec<String>,
+    #[serde(default)]
+    pub folder: Vec<StoreFolder>,
+}
+
+/// A store that is a whole folder.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreFolder {
+    /// The folder's name: only the paths' owner names it.
+    pub name: String,
+    /// The database file in it.
+    pub file: String,
+    /// The file of the crate that keeps the folder: it names the database in the folder that it was given.
+    pub inside: String,
+}
+
+impl StorePaths {
+    /// The store's file or folder in the literal V that the file REL may not put on a path.
+    pub fn literal(&self, rel: &str, v: &str) -> Option<String> {
+        v.split('/')
+            .map(|part| part.trim_end_matches("-wal").trim_end_matches("-shm"))
+            .find(|part| {
+                self.files.iter().any(|f| f == part)
+                    || self
+                        .folder
+                        .iter()
+                        .any(|f| f.name == *part || (f.file == *part && f.inside != rel))
+            })
+            .map(str::to_owned)
+    }
+
+    /// Whether TEXT names one of the stores at all.
+    pub fn in_text(&self, text: &str) -> bool {
+        !self.owner.is_empty()
+            && self
+                .files
+                .iter()
+                .chain(&self.names)
+                .chain(&self.makers)
+                .chain(self.folder.iter().map(|f| &f.name))
+                .any(|n| text.contains(n.as_str()))
+    }
+
+    /// The maker that the path FULL names, when the file REL may not use one.
+    pub fn maker(&self, rel: &str, full: &[String]) -> Option<&String> {
+        if self.owner == rel || self.made_in.iter().any(|f| f == rel) {
+            return None;
+        }
+        let last = full.get(full.len().checked_sub(2)?..)?.join("::");
+        self.makers.iter().find(|m| **m == last)
+    }
+
+    /// Whether NAME, a constant as the code writes it, holds the file name of a store.
+    pub fn constant(&self, name: &str) -> bool {
+        self.names
+            .iter()
+            .any(|n| name == n || name.ends_with(&format!("::{n}")))
+    }
 }
 
 impl Store {
@@ -203,6 +286,7 @@ pub fn check(
     root: &Path,
     stores: &[Store],
     raw: &RawGraph,
+    paths: &StorePaths,
     crates: &BTreeSet<&str>,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -285,6 +369,18 @@ pub fn check(
                     s.name
                 )));
             }
+        }
+    }
+    let owner = Some(&paths.owner).filter(|o| !o.is_empty());
+    for p in owner
+        .into_iter()
+        .chain(paths.folder.iter().map(|f| &f.inside))
+        .chain(&paths.made_in)
+    {
+        if !exists(b, root, p) {
+            out.push(table_finding(format!(
+                "[store_paths]: the path `{p}` does not exist"
+            )));
         }
     }
     for p in &raw.writers {

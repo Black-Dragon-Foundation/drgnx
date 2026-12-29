@@ -70,7 +70,7 @@ fn links_match_the_frozen_lisp_on_the_30_agent_fixture() {
     let ids = placed(&l);
     let frame = serde_json::to_string_pretty(&frame_json(&m, &l, &ids)).expect("a frame") + "\n";
     let frame_path = golden_path("nav-thirty-1600-frame");
-    if std::env::var_os("UPDATE_VEGVISIR_GOLDEN").is_some() {
+    if stig::var_os("UPDATE_VEGVISIR_GOLDEN").is_some() {
         eitri::replace_file(b, &frame_path, frame.as_bytes()).expect("the frame is written");
         // the editor's navigation this was recorded from is gone: its links, as the layout of this crate gives them,
         // are rewritten with the frame (a layout metric moved)

@@ -6,7 +6,7 @@
 //! test-pattern: documents from files in the sandbox's HOME; edit from an extension thread and the UI thread (or save
 //! between edits), then read the text, the versions, the view's version and rows, the file and a restart's text.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use common::engine;
 use mynd::{DocStore, Documents};
 use proptest::prelude::*;
-use skjal::Document;
 use skjal::surface::Surface;
+use skjal::{CloseWhy, DocEvent, DocState, Document};
 use skra::{DocId, WriterId};
 use vefr::Edit;
 
@@ -385,5 +385,246 @@ proptest! {
             .expect("the test thread takes the token")
             .expect("the restart");
         prop_assert_eq!(back.buffer().slice(0..back.buffer().len_chars()), now);
+    }
+}
+
+// ---- the document's state (`skjal::DocState`), moved only by `DocStore::transition` ----
+
+#[test]
+fn every_state_change_is_one_docs_version() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (d, _) = file_doc(b, sb.home(), "a.txt", "");
+        let store = DocStore::new();
+        let doc = store.open(d);
+        assert_eq!(store.doc_state(doc).unwrap(), DocState::Clean { v: None });
+        let before = store.version();
+        store.edit(b, doc, ME, ins(0, "x")).expect("the edit");
+        assert!(
+            matches!(store.doc_state(doc).unwrap(), DocState::Dirty { .. }),
+            "an edit of a clean document makes it dirty"
+        );
+        assert_eq!(
+            store.version(),
+            before + 1,
+            "an edit and its state change are one version"
+        );
+        let before = store.version();
+        let v = store
+            .transition(doc, DocEvent::SaveStarted { upto: None })
+            .expect("a dirty document saves");
+        assert_eq!(v, before + 1, "a state change is one version");
+        assert!(matches!(
+            store.doc_state(doc).unwrap(),
+            DocState::Saving { .. }
+        ));
+        // a refused event is no version
+        let e = store
+            .transition(doc, DocEvent::SaveStarted { upto: None })
+            .expect_err("a save runs already");
+        assert_eq!(e.kind(), villa::Kind::Refused);
+        assert_eq!(store.version(), before + 1, "a refusal publishes nothing");
+        let v = store.close(doc, CloseWhy::User).expect("close");
+        assert_eq!(v, before + 2);
+        assert_eq!(
+            store.doc_state(doc).unwrap(),
+            DocState::Closed {
+                why: CloseWhy::User
+            }
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn restore_gives_dirty_with_unsaved_events_and_clean_without() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (d, p) = file_doc(b, sb.home(), "a.txt", "start");
+        let id = d.id;
+        let store = DocStore::new();
+        store.open(d);
+        store.edit(b, id, ME, ins(0, "x")).expect("the edit");
+        let DocState::Dirty { since } = store.doc_state(id).unwrap() else {
+            panic!("an edit makes the document dirty");
+        };
+        store.sync_journals(b).expect("the journal is on disk");
+        drop(store);
+        let root = sb.home().join("journal");
+        let back = Document::restore(b, &root, id, Some(&p)).expect("the restart");
+        assert_eq!(
+            back.state(),
+            &DocState::Dirty { since },
+            "unsaved events come back dirty"
+        );
+        // a save reaches the file and its save point: the next restart has nothing unsaved
+        let store = DocStore::new();
+        store.open(back);
+        let job = store.save_job(id).expect("the save");
+        let receipt = job.run(b).expect("the file is written");
+        store.saved(id, receipt).expect("the receipt lands");
+        store.sync_journals(b).expect("the journal is on disk");
+        drop(store);
+        let back = Document::restore(b, &root, id, Some(&p)).expect("the second restart");
+        assert!(
+            matches!(back.state(), DocState::Clean { .. }),
+            "nothing unsaved comes back clean: {:?}",
+            back.state()
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_undo_with_nothing_to_take_back_is_no_version() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let doc = docs.open_text(Document::untitled(DocId(5)));
+        let v = docs.open_view(&mut e, doc).expect("the view");
+        let store = docs.store();
+        // what a program writes is not the user's to take back
+        store.edit(b, doc, EXT, ins(0, "x")).expect("the edit");
+        let before = store.version();
+        let got = store.undo(b, docs.view_number(v), false).expect("the undo");
+        assert_eq!(got, skjal::Undone::Nothing);
+        assert_eq!(
+            (store.version(), text_of(&store, doc)),
+            (before, "x".into())
+        );
+    })
+    .unwrap();
+}
+
+/// One step of the state property's random run.
+#[derive(Clone, Debug)]
+enum Op {
+    Edit,
+    SaveOk,
+    SaveFail,
+    DiskChange,
+    Reload,
+    KeepMine,
+    Restart,
+    Close,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => Just(Op::Edit),
+        2 => Just(Op::SaveOk),
+        1 => Just(Op::SaveFail),
+        1 => Just(Op::DiskChange),
+        1 => Just(Op::Reload),
+        1 => Just(Op::KeepMine),
+        2 => Just(Op::Restart),
+        1 => Just(Op::Close),
+    ]
+}
+
+/// Every event number of document ID's journal under ROOT.
+fn journal_ids(b: &saman::Blocking, root: &Path, id: DocId) -> BTreeSet<skra::EventId> {
+    skra::Journal::read_from(b, root, id, skra::JournalPos::default())
+        .map(|(events, _)| events.iter().map(|e| e.id).collect())
+        .unwrap_or_default()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+    /// Random edits, saves (good and failed), outside changes, reloads, restarts and closes keep the state's rules: an
+    /// unsaved event that a state names is in the journal, a good save ends clean, close works from every state but
+    /// closed, and a restart gives the same text and state as restoring twice.
+    #[test]
+    fn doc_state_rules_hold_over_random_events_and_restarts(ops in prop::collection::vec(op(), 1..24)) {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journal");
+        saman::entry(|b| {
+            let (d, p) = file_doc(b, sb.home(), "a.txt", "start");
+            let id = d.id;
+            let mut store = DocStore::new();
+            store.open(d);
+            let mut closed = false;
+            for op in &ops {
+                let state = store.doc_state(id).expect("the document is open");
+                match op {
+                    Op::Edit => {
+                        let r = store.edit(b, id, ME, ins(0, "x"));
+                        prop_assert_eq!(r.is_ok(), !matches!(state, DocState::Closed { .. } | DocState::ReadOnly { .. } | DocState::Opening { .. }), "edit in {}", state.name());
+                    }
+                    Op::SaveOk | Op::SaveFail => {
+                        match store.save_job(id) {
+                            Ok(job) => {
+                                if matches!(op, Op::SaveOk) {
+                                    let receipt = job.run(b).expect("the file is written");
+                                    store.saved(id, receipt).expect("the receipt lands");
+                                    prop_assert!(
+                                        matches!(store.doc_state(id).unwrap(), DocState::Clean { .. }),
+                                        "a good save settles clean, not {:?}", store.doc_state(id)
+                                    );
+                                } else {
+                                    let failed = DocEvent::SaveFailed { kind: villa::Kind::Io, why: "no".into() };
+                                    store.transition(id, failed).expect("a failure ends the save");
+                                    prop_assert!(
+                                        matches!(store.doc_state(id).unwrap(), DocState::Conflicted { why: skjal::Conflict::SaveFailed { .. }, .. }),
+                                        "a failed save is conflicted"
+                                    );
+                                }
+                            }
+                            Err(e) => prop_assert_eq!(e.kind(), villa::Kind::Refused),
+                        }
+                    }
+                    Op::DiskChange => {
+                        // as the watcher tells it: with the hash of what the file holds
+                        let hash = skra::content_hash(&eitri::fs::read(b, &p).expect("the file"));
+                        let why = skjal::Conflict::DiskChanged { hash };
+                        if let Err(e) = store.transition(id, DocEvent::Outside { why }) {
+                            prop_assert_eq!(e.kind(), villa::Kind::Refused);
+                        }
+                    }
+                    // a reload reads the file into the text: with unsaved events in the journal it would be edits, so the
+                    // run reloads a clean document only
+                    Op::Reload => {
+                        if matches!(state, DocState::Clean { .. }) {
+                            store.transition(id, DocEvent::Reloaded { v: None }).expect("a clean document reloads");
+                        }
+                    }
+                    Op::KeepMine => {
+                        if let Err(e) = store.transition(id, DocEvent::KeepMine) {
+                            prop_assert_eq!(e.kind(), villa::Kind::Refused);
+                        }
+                    }
+                    Op::Close => {
+                        let r = store.close(id, CloseWhy::User);
+                        prop_assert_eq!(r.is_ok(), !closed, "close from {}", state.name());
+                        closed = true;
+                    }
+                    Op::Restart if !closed => {
+                        store.sync_journals(b).expect("the journal is on disk");
+                        let unsaved = matches!(state, DocState::Dirty { .. } | DocState::Conflicted { since: Some(_), .. } | DocState::Saving { .. });
+                        drop(store);
+                        let once = Document::restore(b, &root, id, Some(&p)).expect("the restart");
+                        let twice = Document::restore(b, &root, id, Some(&p)).expect("the second restore");
+                        prop_assert_eq!(once.state(), twice.state(), "a restart is the same twice");
+                        prop_assert_eq!(once.buffer().slice(0..once.buffer().len_chars()), twice.buffer().slice(0..twice.buffer().len_chars()));
+                        if !unsaved {
+                            prop_assert!(matches!(once.state(), DocState::Clean { .. }), "nothing unsaved restores clean");
+                        }
+                        store = DocStore::new();
+                        store.open(once);
+                    }
+                    Op::Restart => {}
+                }
+                store.sync_journals(b).expect("the journal is on disk");
+                let ids = journal_ids(b, &root, id);
+                match store.doc_state(id).unwrap() {
+                    DocState::Dirty { since } => prop_assert!(ids.contains(&since), "since is an event of the journal"),
+                    DocState::Conflicted { since: Some(since), .. } => prop_assert!(ids.contains(&since), "since is an event of the journal"),
+                    _ => {}
+                }
+            }
+            Ok::<(), TestCaseError>(())
+        })
+        .expect("the test thread takes the token")?;
     }
 }

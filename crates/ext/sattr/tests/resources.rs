@@ -614,23 +614,51 @@ fn the_cap_is_the_hosts_limit_and_no_wit_function_can_change_it_or_install_anyth
             1 << 20,
         )
         .expect("the WIT");
-        for word in [
-            "limit",
-            "handles",
-            "install",
-            "trust",
-            "grant",
-            "permission",
-        ] {
-            assert!(
-                !wit.lines()
-                    .filter(|l| !l.trim_start().starts_with("//"))
-                    .any(|l| l.to_lowercase().contains(word)),
-                "the API's WIT must not offer `{word}`"
-            );
+        assert_eq!(
+            offered(&wit),
+            Vec::<&str>::new(),
+            "the API's WIT must offer none of these"
+        );
+        // the row still sees a function that offers one, beside the error kinds that name one
+        let kinds = "enum error-kind {\n  limit,\n}\n";
+        assert_eq!(offered(kinds), Vec::<&str>::new());
+        for function in ["set-limit: func(bytes: u64);", "set: func(limit: u64);"] {
+            let with = format!("{kinds}{function}\n");
+            assert_eq!(offered(&with), ["limit"], "{function}");
         }
     })
     .unwrap();
+}
+
+/// The words of WIT that an extension must not be offered. Comments are not read, and neither are the cases of
+/// `error-kind`: a case is what a failed call answers, and it can hold no function, argument or field.
+fn offered(wit: &str) -> Vec<&'static str> {
+    let mut in_kinds = false;
+    let mut code = String::new();
+    for line in wit.lines().map(str::trim) {
+        if line.starts_with("//") {
+            continue;
+        }
+        if in_kinds {
+            in_kinds = line != "}";
+        } else if line == "enum error-kind {" {
+            in_kinds = true;
+        } else {
+            code.push_str(&line.to_lowercase());
+            code.push('\n');
+        }
+    }
+    [
+        "limit",
+        "handles",
+        "install",
+        "trust",
+        "grant",
+        "permission",
+    ]
+    .into_iter()
+    .filter(|word| code.contains(word))
+    .collect()
 }
 
 #[test]

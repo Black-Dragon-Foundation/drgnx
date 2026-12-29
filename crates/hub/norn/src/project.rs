@@ -21,10 +21,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
 pub mod binding;
+pub mod folder;
 
 pub use binding::{Binding, Look, Row, Seen, Why};
 
@@ -121,15 +122,15 @@ const GIT_ENV: [&str; 6] = [
 ];
 
 /// What git said: its output when it succeeded, `None` when it ran and failed (not a repository, no `HEAD`).
-pub(crate) type GitAnswer = villa::Result<Option<String>>;
+pub type GitAnswer = villa::Result<Option<String>>;
 
 /// git ARGS in DIR, blocking: its whole output; `Ok(None)` when it ran and failed, or DIR is not a folder; an error
 /// naming git when git is not the trusted one, cannot start, or takes over [`GIT_TIMEOUT`] (it is killed): no answer
 /// is never read as a "no". `draugr::git`'s overrides, no terminal, stdin closed, a minimal environment. With the
 /// `test-hooks` feature, the hub's seam `DRGNX_TEST_GIT=<program>` runs PROGRAM instead (a git that hangs).
-pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
+pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
     #[cfg(feature = "test-hooks")]
-    if let Some(program) = std::env::var_os("DRGNX_TEST_GIT") {
+    if let Some(program) = stig::var_os("DRGNX_TEST_GIT") {
         return git_at(b, Path::new(&program), dir, args, GIT_TIMEOUT);
     }
     let program = draugr::git::git_program(b).map_err(|e| {
@@ -140,6 +141,19 @@ pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
         ))
     })?;
     git_at(b, &program.path, dir, args, GIT_TIMEOUT)
+}
+
+/// The time (seconds since the epoch) of the last commit that touched FILE; `Ok(None)` when git has none (a file that is
+/// not tracked, or no repository). Blocking (git).
+pub fn commit_time(b: &saman::Blocking, file: &Path) -> villa::Result<Option<f64>> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return Ok(None);
+    };
+    let name = name.to_string_lossy();
+    let Some(out) = git(b, dir, &["log", "-1", "--format=%ct", "--", &name])? else {
+        return Ok(None);
+    };
+    Ok(out.trim().parse::<f64>().ok())
 }
 
 /// The repository DIR is in, as a merge names it: its common git dir, absolute and canonical (one per clone, whatever
@@ -230,7 +244,7 @@ fn first_line(text: &str) -> Option<&str> {
 
 /// `$HOME` as a truename.
 fn home_dir(b: &saman::Blocking) -> Option<PathBuf> {
-    std::env::var_os(stig::HOME_VAR)
+    stig::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
         .and_then(|h| eitri::fs::canonicalize(b, h).ok())
 }
@@ -462,7 +476,7 @@ fn place_with(
                 EntityNew {
                     id: format!("project:{}", row.id),
                     kind: "project".into(),
-                    project: None,
+                    home: Home::ITSELF,
                     title: Some(title.to_owned()),
                     status: None,
                     body: None,
@@ -471,15 +485,6 @@ fn place_with(
                     data: with_path(row.to_data(), main),
                     origin: Origin::Recorded,
                     source: None,
-                },
-            )?;
-            entity::update(
-                tx,
-                ent.n,
-                None,
-                Changes {
-                    project: Some(Some(ent.n)),
-                    ..Changes::default()
                 },
             )?;
             ns.push(ent.n);
@@ -518,6 +523,25 @@ fn place_with(
 fn with_path(mut data: Value, main: &str) -> Value {
     data["path"] = json!(main);
     data
+}
+
+/// The live project whose main checkout is the nearest folder above ROOT: the project folder around a repository,
+/// whose records the repository's agents read. Never ROOT's own project, and never a sister of it.
+pub fn around(conn: &urdr::Connection, root: &Path) -> Result<Option<i64>, urdr::SqliteError> {
+    let mut stmt = conn.prepare(
+        "select n, json_extract(data, '$.path') from entity where kind = 'project' and retired_tx is null",
+    )?;
+    let paths = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(root.ancestors().skip(1).find_map(|above| {
+        paths
+            .iter()
+            .find(|(_, p)| p.as_deref().is_some_and(|p| Path::new(p) == above))
+            .map(|(n, _)| *n)
+    }))
 }
 
 /// The project entity of ROOT (made when new) and its `n`; its slug becomes an alias when no project has it yet (a
@@ -565,6 +589,38 @@ fn alias(tx: &mut Tx<'_>, slug: &str, n: i64) -> Result<(), WriteError> {
         entity::set_alias(tx, slug, n)?;
     }
     Ok(())
+}
+
+/// The `n` of the project whose main checkout is DIR.
+pub fn at(conn: &urdr::Connection, dir: &Path) -> Result<Option<i64>, urdr::SqliteError> {
+    conn.query_row(
+        "select n from entity where kind = 'project' and retired_tx is null and json_extract(data, '$.path') = ?1",
+        [dir.to_string_lossy()],
+        |r| r.get(0),
+    )
+    .map(Some)
+    .or_else(|e| match e {
+        urdr::SqliteError::QueryReturnedNoRows => Ok(None),
+        e => Err(e),
+    })
+}
+
+/// The home of what is about the folder DIR: the project whose main checkout it is, else the one around it.
+pub fn home_at(conn: &urdr::Connection, dir: &Path) -> Result<Home, urdr::SqliteError> {
+    let found = match at(conn, dir)? {
+        Some(n) => Some(n),
+        None => around(conn, dir)?,
+    };
+    Ok(Home::found(
+        found,
+        format_args!("the folder {}", dir.display()),
+    ))
+}
+
+/// The home of what the writer of TX makes about its own work: the project it works in.
+pub fn home_of_writer(tx: &urdr::graph::Tx<'_>) -> Home {
+    let meta = tx.meta();
+    Home::found(meta.project, format_args!("the writer {}", meta.actor))
 }
 
 /// The entity `n` of the project ROOT is in, read only: none while it is in none (or is refused).
@@ -656,7 +712,7 @@ impl ProjectCache {
 }
 
 /// Whether a project is bound to a history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum State {
     Bound,
     /// Not bound yet, and why.
@@ -664,7 +720,7 @@ pub enum State {
 }
 
 /// A project as the door answers it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Identity {
     /// The minted id: `p` and 12 hex. What the settings levels and the search stores are keyed by.
     pub id: String,
@@ -682,11 +738,55 @@ pub struct Identity {
 }
 
 /// What [`Door::place`] found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Placed {
     In(Identity),
     /// The folder matches these projects (their ids): it is in none until the user removes the one it is not.
     Ambiguous(Vec<String>),
+}
+
+/// A repository as [`Door::look_repo`] saw it, for a caller whose own transaction learns it.
+pub struct Seeing(Looked);
+
+impl Seeing {
+    /// The node of the repository's project: the one the table holds, else written now in TX, so that it is written
+    /// with what the caller writes or not at all. None: a folder that no git holds, or one that two projects match.
+    pub fn place(&self, tx: &mut Tx<'_>) -> Result<Option<i64>, WriteError> {
+        let Looked {
+            observed,
+            seen,
+            known,
+            ..
+        } = &self.0;
+        let (n, row) = match known {
+            Some((n, row)) => (*n, row.clone()),
+            None => {
+                let title = observed.title();
+                let main = observed.root().to_string_lossy().into_owned();
+                let Ok((n, row)) = learn(tx, seen, &title, &main)? else {
+                    return Ok(None);
+                };
+                (n, row)
+            }
+        };
+        Ok((!matches!(state_of(&row.binding), State::Provisional(Why::NoGit))).then_some(n))
+    }
+}
+
+/// [`place_seen`] with the repository's slug as its alias.
+fn learn(
+    tx: &mut Tx<'_>,
+    seen: &Seen,
+    title: &str,
+    main: &str,
+) -> Result<Result<(i64, Row), binding::Refused>, WriteError> {
+    let placed = place_seen(tx, seen, title, main)?;
+    if let Ok((n, _)) = &placed
+        && matches!(seen, Seen::Repo(_))
+    {
+        alias(tx, title, *n)?;
+    }
+    Ok(placed)
 }
 
 /// A folder as git shows it and as the table holds it ([`Door::look`]).
@@ -700,7 +800,7 @@ struct Looked {
 }
 
 /// A project with what the table holds of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Info {
     pub id: String,
     /// The name the user registered it under (the runners' registry), if any.
@@ -766,8 +866,12 @@ impl Door {
 
     /// A door to a project table of its own, in DIR (`work.db`, made whole when first used): what a test opens its
     /// project with. The same DIR is the same table, so a project keeps its id across a reopen.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn in_dir(b: &saman::Blocking, dir: &Path) -> Door {
-        Door::new(CoordDb::spawn(b, dir.join(crate::schema::FILE)))
+        Door::new(CoordDb::spawn(
+            b,
+            runstav::stores::Stores::under(dir).file(runstav::stores::Kind::Work),
+        ))
     }
 
     /// The project DIR is in: git is read on a blocking thread, then the table is read, and written only when DIR
@@ -803,6 +907,22 @@ impl Door {
                 binding::Refused::Ambiguous(ids).to_string(),
             )),
         }
+    }
+
+    /// DIR's repository, read and not written ([`Seeing::place`] writes it in the caller's transaction); none for a
+    /// folder that no git repo holds and the table does not know. An error when git could not answer.
+    pub async fn look_repo(&self, dir: &Path) -> villa::Result<Option<Seeing>> {
+        let looked = self.look(dir).await?;
+        if looked.known.is_none() && matches!(looked.seen, Seen::Folder { .. }) {
+            return Ok(None);
+        }
+        if let Some(why) = &looked.git_error {
+            return Err(villa::Error::unavailable(format!(
+                "the project of {}: {why}",
+                dir.display()
+            )));
+        }
+        Ok(Some(Seeing(looked)))
     }
 
     /// DIR as git shows it and as the table holds it (a read: nothing is written).
@@ -884,15 +1004,7 @@ impl Door {
             .db
             .write(
                 TxMeta::new("hub", Class::System, "project:identify"),
-                move |tx| {
-                    let Ok((n, row)) = place_seen(tx, &seen, &title, &main)? else {
-                        return Ok(Err(()));
-                    };
-                    if matches!(seen, Seen::Repo(_)) {
-                        alias(tx, &title, n)?;
-                    }
-                    Ok(Ok((n, row)))
-                },
+                move |tx| Ok(learn(tx, &seen, &title, &main)?.map_err(|_| ())),
             )
             .await
             .map_err(coord)?;
@@ -1089,7 +1201,9 @@ impl Door {
             )
             .await
             .map_err(|e| match e {
-                crate::store::CoordError::Refused(text) => villa::Error::conflict(text),
+                crate::store::CoordError::Refused(text)
+                | crate::store::CoordError::Missing(text)
+                | crate::store::CoordError::Conflict(text) => villa::Error::conflict(text),
                 other => coord(other),
             })
     }
@@ -1122,7 +1236,9 @@ impl Door {
             )
             .await
             .map_err(|e| match e {
-                crate::store::CoordError::Refused(text) => villa::Error::not_found(text),
+                crate::store::CoordError::Refused(text)
+                | crate::store::CoordError::Missing(text)
+                | crate::store::CoordError::Conflict(text) => villa::Error::not_found(text),
                 other => coord(other),
             })
     }
@@ -1209,6 +1325,23 @@ pub(crate) mod tests {
 
     fn repo_of_ref(b: &saman::Blocking, dir: &Path) -> ProjectRef {
         resolve(b, dir).unwrap().expect("a repository")
+    }
+
+    #[test]
+    fn a_folder_inside_a_registered_project_is_that_projects() {
+        let (_d, _p, mut conn) = testkit::db();
+        let org = ProjectRef::fixture("/w/org", "org", &["a"]);
+        let n = testkit::write(&mut conn, hub(), |tx| register(tx, &org)).unwrap();
+        for dir in ["/w/org", "/w/org/docs/plans"] {
+            let home = home_at(&conn, Path::new(dir)).unwrap();
+            assert_eq!(home.project_n(), Some(n), "{dir}");
+        }
+        assert_eq!(
+            home_at(&conn, Path::new("/w/other")).unwrap().project_n(),
+            None
+        );
+        // a project's own entity is its own
+        assert_eq!(entity::by_n(&conn, n).unwrap().unwrap().project, Some(n));
     }
 
     #[test]
@@ -1588,7 +1721,8 @@ pub(crate) mod tests {
             let plain = base.path().join("plain");
             eitri::fs::create_dir_async(&plain).await.unwrap();
             let (a_id, plain_id) = {
-                let door = Door::new(spawn(work.clone()).await);
+                let db = spawn(work.clone()).await;
+                let door = Door::new(db.clone());
                 let a = door.identify(&dir).await.unwrap();
                 assert_eq!(a.state, State::Bound);
                 assert!(a.id.starts_with('p') && a.id.len() == 13, "{}", a.id);
@@ -1610,6 +1744,10 @@ pub(crate) mod tests {
                     door.register_name(&p.id, "alpha").await.is_err(),
                     "a name is one project's"
                 );
+                // the restart: the first store ends, joined, so its lease is free for the next one
+                saman::spawn_blocking("test-coord-end", move |b| db.end(b))
+                    .await
+                    .unwrap();
                 (a.id, p.id)
             };
             let door = Door::new(spawn(work.clone()).await);

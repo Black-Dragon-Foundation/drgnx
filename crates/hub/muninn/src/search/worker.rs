@@ -10,13 +10,14 @@
 //! each batch: over 1.5 GiB it answers the request with the reason and `"exit": true` and exits, and the hub starts
 //! a fresh worker for the next request. It exits after `--idle-ms` (300 s) without a request and at the end of its stdin, so a dead hub leaves no worker.
 //!
-//! Its device: `--device cpu`, or `auto` (`hrafn_embed::device`: a cached choice, the CPU path on battery, otherwise
-//! measured, and the choice written to `--device-cache` unless on battery). With the `test-hooks` feature `gpu:NAME`
+//! Its device: `--device cpu`, or `auto` (`hrafn_embed::device`: a cached choice, otherwise measured, and the choice
+//! written to `--device-cache`; one measured on battery has a mark and counts only there). With the `test-hooks` feature `gpu:NAME`
 //! names an adapter and destroys that device after the first batch, `--test-park` announces `{"parked": n}` before
 //! each later batch of a request and waits for a line, `--test-crash-once FILE` and `--test-crash-always` abort inside
 //! a request, and `--test-power-root DIR` stands for `/sys`.
 
 use super::power;
+use super::send::{Gate, NotOfFiles};
 use hrafn_embed::device::{self, Choice};
 use hrafn_embed::fingerprint::Identity;
 use hrafn_embed::pace::Pacer;
@@ -179,19 +180,17 @@ fn auto(b: &saman::Blocking, spec: &'static ModelSpec, args: &WorkerArgs) -> Cho
     let battery = power::on_battery(b, &root);
     let cached = eitri::fs::read_to_string(b, &args.device_cache)
         .ok()
-        .and_then(|t| Choice::parse(&t));
+        .and_then(|t| Choice::parse(&t))
+        .filter(|c| battery || !c.battery);
     let order = device::order(&adapters());
     let mut probe = |d: &Device| device::probe(b, spec, &args.dir, d);
-    let choice = device::choose(
-        spec.id,
-        battery,
-        &order,
-        cached.as_ref(),
-        &mut probe,
-        args.threads,
-    );
+    let mut choice = device::choose(spec.id, &order, cached.as_ref(), &mut probe, args.threads);
     let measured = cached.as_ref().is_none_or(|c| c.key != choice.key);
-    if !battery && measured {
+    if measured {
+        choice.battery = battery;
+    }
+    // no usable device on battery (a GPU that did not wake) is no answer to keep: the next start looks again
+    if measured && (choice.usable || !battery) {
         let tmp = args.device_cache.with_extension("json.tmp");
         let written = args
             .device_cache
@@ -233,6 +232,7 @@ pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
                 key: String::new(),
                 why: "the CPU path, as asked".into(),
                 usable: true,
+                battery: false,
             },
             false,
         ),
@@ -244,6 +244,7 @@ pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
                 key: String::new(),
                 why: "the adapter the test named".into(),
                 usable: true,
+                battery: false,
             },
             true,
         ),
@@ -546,7 +547,8 @@ pub struct WorkerSpec {
     pub device_cache: PathBuf,
     pub threads: usize,
     pub idle_ms: Option<u64>,
-    /// The sysfs root (`/sys`): on battery the worker starts with `--device cpu`.
+    /// The sysfs root (`/sys`): on battery the worker starts with `--device cpu` when the settings keep it off the GPU
+    /// ([`Core::set_gpu_on_battery`]).
     pub power_root: PathBuf,
     /// Arguments after the hub's own (test-hooks switches); the last `--device` counts.
     pub test_args: Vec<String>,
@@ -671,6 +673,8 @@ pub struct Core {
     live: Mutex<Option<Live>>,
     facts: Arc<Mutex<WorkerFacts>>,
     next: AtomicU64,
+    /// Whether a worker on battery takes the measured device ([`Core::set_gpu_on_battery`]).
+    gpu_on_battery: std::sync::atomic::AtomicBool,
     /// [`WorkerEmbedder::stop`] ran: no request starts a worker again.
     stopped: std::sync::atomic::AtomicBool,
     /// The worker's process under the supervisor (transient: an idle exit is no crash). Each crash is one restart; the
@@ -691,10 +695,11 @@ impl WorkerEmbedder {
                 live: Mutex::new(None),
                 facts: Arc::new(Mutex::new(WorkerFacts::default())),
                 next: AtomicU64::new(1),
+                gpu_on_battery: std::sync::atomic::AtomicBool::new(true),
                 stopped: std::sync::atomic::AtomicBool::new(false),
                 sup: Arc::new(Mutex::new(saman::supervise::Supervised::new(
                     "embed-worker",
-                    saman::supervise::Policy::Transient,
+                    saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient),
                 ))),
             }),
             turns,
@@ -729,8 +734,18 @@ impl Core {
         }
     }
 
-    /// The power rule's mode: the battery is read on a blocking thread (a read it cannot make counts as mains).
+    /// Whether a worker that starts on battery takes the measured device, as on AC (ON, the default), or the CPU path
+    /// ([`super::engine_setup::builtin_gpu_on_battery`] reads it from the settings). Applies at the next request.
+    pub fn set_gpu_on_battery(&self, on: bool) {
+        self.gpu_on_battery.store(on, Ordering::Relaxed);
+    }
+
+    /// The power rule's mode: the battery is read on a blocking thread (a read it cannot make counts as mains), and only
+    /// when the settings keep the worker off the GPU there.
     async fn power_mode(&self) -> Mode {
+        if self.gpu_on_battery.load(Ordering::Relaxed) {
+            return Mode::Auto;
+        }
         let root = self.spec.power_root.clone();
         let battery = crate::clock::blocking(move |b| power::on_battery(b, &root))
             .await
@@ -832,9 +847,10 @@ impl Core {
         id: u64,
         line: &str,
         mode: Option<Mode>,
+        gate: &Gate,
     ) -> Result<(oneshot::Receiver<Reply>, Arc<Mutex<Pending>>), EmbedError> {
         let mut live = saman::lock(&self.live).take();
-        let out = self.attached(&mut live, id, line, mode).await;
+        let out = self.attached(&mut live, id, line, mode, gate).await;
         *saman::lock(&self.live) = live;
         out
     }
@@ -847,6 +863,7 @@ impl Core {
         id: u64,
         line: &str,
         mode: Option<Mode>,
+        gate: &Gate,
     ) -> Result<(oneshot::Receiver<Reply>, Arc<Mutex<Pending>>), EmbedError> {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(EmbedError("the embed worker has ended with the hub".into()));
@@ -872,6 +889,9 @@ impl Core {
             *live = Some(self.spawn(m).await?);
         }
         let l = live.as_mut().expect("started");
+        // the last look, after the wait for a turn and for the worker's start: the line is written next. The worker is
+        // the hub's own child, and what waits in its input is not asked about again.
+        let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
         let (tx, rx) = oneshot::channel();
         {
             let mut p = saman::lock(&l.pending);
@@ -902,16 +922,17 @@ impl WorkerEmbedder {
         texts: &[String],
         instruction: Option<&str>,
         mode: Option<Mode>,
+        gate: &Gate,
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let line = json!({"id": id, "kind": if query { "query" } else { "doc" }, "texts": texts, "instruction": instruction})
             .to_string()
             + "\n";
         for _ in 0..2 {
-            let (core, line) = (self.core.clone(), line.clone());
+            let (core, line, gate) = (self.core.clone(), line.clone(), gate.clone());
             let attached = self
                 .turns
-                .run(async move { core.attach(id, &line, mode).await })
+                .run(async move { core.attach(id, &line, mode, &gate).await })
                 .await
                 .map_err(|e| EmbedError(e.to_string()))??;
             let (reply, pending) = attached;
@@ -938,29 +959,33 @@ impl WorkerEmbedder {
         )))
     }
 
-    /// Document vectors. On battery the worker is the CPU path's, unless OVERRIDING (`search/index` with `now`), which
-    /// takes `--device auto`, so the cached device.
+    /// Document vectors, by the power rule ([`Core::power_mode`]); OVERRIDING (`search/index` with `now`) takes `--device
+    /// auto` whatever the rule says.
     pub async fn embed_docs(
         &self,
         texts: &[String],
         overriding: bool,
+        gate: &Gate,
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
         let mode = if overriding {
             Mode::Auto
         } else {
             self.power_mode().await
         };
-        self.call(false, texts, None, Some(mode)).await
+        self.call(false, texts, None, Some(mode), gate).await
     }
 
     /// A query's vector: a running worker answers it, whatever its device; otherwise one is started by the power rule
-    /// (on battery the CPU path, so a sleeping dGPU stays asleep).
+    /// ([`Core::power_mode`]).
     pub async fn embed_query(
         &self,
         q: &str,
         instruction: Option<&str>,
     ) -> Result<Vec<f32>, EmbedError> {
-        let mut v = self.call(true, &[q.to_string()], instruction, None).await?;
+        let gate = Gate::not_of_files(NotOfFiles::Question);
+        let mut v = self
+            .call(true, &[q.to_string()], instruction, None, &gate)
+            .await?;
         v.pop()
             .ok_or_else(|| EmbedError("the worker gave no vector".into()))
     }
@@ -1090,17 +1115,33 @@ impl super::DocEmbedder for WorkerEmbedder {
         &'a self,
         texts: &'a [String],
         overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(WorkerEmbedder::embed_docs(self, texts, overriding))
+        Box::pin(WorkerEmbedder::embed_docs(self, texts, overriding, gate))
+    }
+}
+
+impl crate::embed::RecordEmbedder for WorkerEmbedder {
+    fn embed_records<'a>(
+        &'a self,
+        texts: &'a [String],
+        judged: &'a crate::embed::Judged,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move { self.embed_docs(texts, false, &judged.gate()).await })
     }
 }
 
 impl Embedder for WorkerEmbedder {
-    fn embed<'a>(
+    fn embed_query<'a>(
         &'a self,
-        texts: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(self.embed_docs(texts, false))
+        q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>> {
+        Box::pin(WorkerEmbedder::embed_query(self, q, instruction))
+    }
+
+    fn embed<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        crate::embed::no_list_to_ask()
     }
 
     /// The fingerprint's hex: the key of the entity vectors the built-in model makes.

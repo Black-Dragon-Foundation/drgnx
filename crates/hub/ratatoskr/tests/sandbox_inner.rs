@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const HELPER: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const HELPER: &str = env!("CARGO_BIN_EXE_drgnx");
 const CANARY: &str = "glp-parent-canary-5b7e";
 
 fn landlock_here(test: &str) -> bool {
@@ -128,7 +128,7 @@ fn run_fd(b2: &saman::Blocking, spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outc
         inherit_group: !o.pgroup && !o.setsid,
         ..draugr::Opts::default()
     };
-    let mut child = draugr::spawn_std(b2, &spec, &opts).unwrap();
+    let mut child = draugr::spawn_direct(b2, &spec, &opts).unwrap();
     drop(spec);
     let mut out = child.stdout.take().unwrap();
     let out = saman::spawn_thread("sandbox-inner-out", move |_b| {
@@ -1048,6 +1048,7 @@ fn rlimits_are_set_before_the_exec_soft_and_hard() {
                 data: Some(128 << 20),
                 cpu_seconds: Some(30),
                 open_files: Some(64),
+                file_size: None,
             },
         );
         let o = run(

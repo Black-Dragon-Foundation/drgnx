@@ -8,15 +8,15 @@
 
 use crate::support;
 
-use ratatoskr::agents_kit::events::{
+use holl::agents_kit::events::{
     self, Changed, agent_id, bash_report, claim_end, edit_tool, guard, named_mirrors, stamp_path,
     stop, stop_asked, user_messages,
 };
-use ratatoskr::agents_kit::hook::{
+use holl::agents_kit::hook::{
     Context, Exempt, Served, command_files, decide, decide_grep, decide_monitor, grep_files, judge,
     judge_run, message, served, worktrees_of,
 };
-use ratatoskr::agents_kit::log::{self, Entry};
+use holl::agents_kit::log::{self, Entry};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -367,8 +367,15 @@ fn a_refusal_names_the_exact_call() {
         ),
         ("cat drgnx/AGENTS.md | grep -n Tests".to_string(), "Read"),
         ("sed -n 1,40p drgnx/AGENTS.md".to_string(), "Read"),
-        ("sed -i s/a/b/ tooling/x.sh".to_string(), "Edit"),
-        ("cat > tooling/x.sh <<EOF\necho\nEOF".to_string(), "Write"),
+        // the edit hook refuses the agent's own tools for these files, so the words name `change`
+        (
+            "sed -i s/a/b/ tooling/x.sh".to_string(),
+            "mcp__drgnx__change op=edit",
+        ),
+        (
+            "cat > tooling/x.sh <<EOF\necho\nEOF".to_string(),
+            "mcp__drgnx__change op=edit",
+        ),
     ] {
         let m = message(&judge(&cmd, Path::new(ORG), &cx), &cx);
         assert!(m.starts_with("Refused: ") && m.contains(word), "{cmd}: {m}");
@@ -510,7 +517,7 @@ fn a_repositorys_worktrees_are_found() {
         let wt = d.path().join("elsewhere/wt");
         eitri::fs::create_dir_all(b, &repo).unwrap();
         let git = |dir: &Path, args: &[&str]| {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -603,7 +610,7 @@ fn the_hook_command_asks_the_running_hub() {
         &["add", "-A"],
         &["commit", "-q", "-m", "one"],
     ] {
-        let st = ratatoskr::proc::Command::new("git")
+        let st = holl::proc::Command::new("git")
             .arg("-C")
             .arg(&repo)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -616,15 +623,15 @@ fn the_hook_command_asks_the_running_hub() {
     let run = |input: &Value| -> (i32, String) {
         eitri::fs::write(b, &input_file, input.to_string()).unwrap();
         let stdin = eitri::fs::open(b, &input_file).unwrap();
-        let child = ratatoskr::proc::Command::new(support::BIN)
+        let child = holl::proc::Command::new(support::BIN)
             .args(["agents", "hook", "pre-bash", "--project"])
             .arg(&proj)
             .env_clear()
             .envs(root.vars())
             .spawn(b,
-                ratatoskr::proc::Io::file(stdin),
-                ratatoskr::proc::Io::Pipe,
-                ratatoskr::proc::Io::Null,
+                holl::proc::Io::file(stdin),
+                holl::proc::Io::Pipe,
+                holl::proc::Io::Null,
             )
             .unwrap();
         let out = child.wait_with_output().unwrap();
@@ -633,7 +640,8 @@ fn the_hook_command_asks_the_running_hub() {
             String::from_utf8_lossy(&out.stdout).into_owned(),
         )
     };
-    let grep_def = json!({"tool_input": {"command": format!("grep -n 'fn alpha' {}/x.rs", repo.display())},
+    // a search needs no grammar, so the hub's search can answer it in a test hub
+    let grep_def = json!({"tool_input": {"command": format!("grep -n 'al.*ha' {}/x.rs", repo.display())},
                           "cwd": proj, "session_id": "s-hook"});
     // no hub: allowed, and the log says so
     assert_eq!(run(&grep_def), (0, String::new()));
@@ -647,16 +655,16 @@ fn the_hook_command_asks_the_running_hub() {
     c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
     let (a, _) = c.answer(1);
     assert!(a.get("error").is_none(), "{a}\nthe hub's stderr:\n{}", hub.stderr_text(b));
-    let (code, out) = run(&grep_def);
+    // the hook allows until the index's first pass ended: it is asked again until the search can answer
+    let (code, out) = skuld::wait_until("the hook refuses the search", 60, || {
+        Some(run(&grep_def)).filter(|(_, out)| !out.is_empty())
+    });
     assert_eq!(code, 0);
     let out: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
     let why = out["hookSpecificOutput"]["permissionDecisionReason"]
         .as_str()
         .unwrap();
-    assert!(
-        why.contains("mcp__drgnx__code op=symbols args={\"name\":\"alpha\""),
-        "{why}"
-    );
+    assert!(why.contains("mcp__drgnx__code op=search args={\"query\":"), "{why}");
     // a folder no root covers is no business of the hook
     let other = json!({"tool_input": {"command": "grep -n 'fn alpha' /etc/x.rs"}, "cwd": proj});
     assert_eq!(run(&other), (0, String::new()));
@@ -670,7 +678,7 @@ fn the_hook_command_asks_the_running_hub() {
     );
     let logged = eitri::fs::read_to_string(b, log::path(&state)).unwrap();
     assert!(
-        logged.contains("\"session\":\"s-hook\"") && logged.contains("deny-def"),
+        logged.contains("\"session\":\"s-hook\"") && logged.contains("deny-regex"),
         "{logged}"
     );
     hub.end(b);
@@ -688,7 +696,7 @@ fn the_hook_command_guards_a_repositorys_worktree() {
         eitri::fs::create_dir_all(b, &repo).unwrap();
         eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
         let git = |args: &[&str]| {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&repo)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -712,34 +720,44 @@ fn the_hook_command_guards_a_repositorys_worktree() {
             "{a}\nthe hub's stderr:\n{}",
             hub.stderr_text(b)
         );
+        // the hub checks a worktree at its first question
+        c.send(
+            json!({"id": 2, "method": "search/symbols", "params": {"root": wt, "name": "alpha"}}),
+        );
+        let (a, _) = c.answer(2);
+        assert!(a.get("error").is_none(), "{a}");
         let input_file = root.dir.path().join("t/hook-input.json");
-        let cmd = format!("grep -n 'fn alpha' {}/x.rs", wt.display());
+        let cmd = format!("grep -n 'al.*ha' {}/x.rs", wt.display());
         eitri::fs::write(
             b,
             &input_file,
             json!({"tool_input": {"command": cmd}, "cwd": proj}).to_string(),
         )
         .unwrap();
-        let child = ratatoskr::proc::Command::new(support::BIN)
-            .args(["agents", "hook", "pre-bash", "--project"])
-            .arg(&proj)
-            .env_clear()
-            .envs(root.vars())
-            .spawn(
-                b,
-                ratatoskr::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
-                ratatoskr::proc::Io::Pipe,
-                ratatoskr::proc::Io::Null,
-            )
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        // the worktree is checked after its first question: the hook is asked again until the search can answer
+        let out = skuld::wait_until("the hook refuses the search", 60, || {
+            let child = holl::proc::Command::new(support::BIN)
+                .args(["agents", "hook", "pre-bash", "--project"])
+                .arg(&proj)
+                .env_clear()
+                .envs(root.vars())
+                .spawn(
+                    b,
+                    holl::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
+                    holl::proc::Io::Pipe,
+                    holl::proc::Io::Null,
+                )
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            Some(out).filter(|out| !out.is_empty())
+        });
         let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
         let why = v["hookSpecificOutput"]["permissionDecisionReason"]
             .as_str()
             .unwrap();
         assert!(
-            why.contains("mcp__drgnx__code op=symbols args={\"name\":\"alpha\"")
+            why.contains("mcp__drgnx__code op=search args={\"query\":")
                 && why.contains("\"worktree\":\""),
             "{why}"
         );
@@ -1077,7 +1095,7 @@ fn an_edit_of_a_mirror_is_refused_with_the_tool_to_use() {
         .as_str()
         .unwrap();
     assert!(
-        why.contains("work op=task_write")
+        why.contains("work op=task_update")
             && why.contains("work op=records_write")
             && why.contains("work op=plan_write"),
         "{why}"
@@ -1200,7 +1218,7 @@ fn the_files_a_shell_command_changed_are_those_newer_than_the_sessions_last_call
         let repo = eitri::fs::canonicalize(b2, d.path()).unwrap().join("repo");
         eitri::fs::create_dir_all(b2, repo.join("src")).unwrap();
         let git = |args: &[&str]| {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&repo)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -1394,6 +1412,65 @@ fn the_native_grep_is_judged_as_the_shells_grep_and_a_glob_is_allowed() {
     assert_eq!((v.rule.as_str(), out), ("relaxed-deny-name", None));
 }
 
+/// A native Read call as the hook gets it.
+fn read_call(tool_input: Value) -> Value {
+    json!({"tool_name": "Read", "cwd": ORG, "tool_input": tool_input})
+}
+
+/// Task 24a. The native Read tool over a served file is refused with the `code op=read` call that has the same lines;
+/// a file Hrafn does not hold (no grammar, ignored, binary) and a path outside the roots are allowed; the relax setting
+/// lets the Read through, named, as it does the searches.
+#[test]
+fn a_read_of_a_rust_file_is_refused_with_the_same_range_as_code_read() {
+    let cx = org(&["runners-a3b"]);
+    let file = format!("{W}/crates/x/src/lib.rs");
+    let (v, out) = decide_grep(
+        &read_call(json!({"file_path": file, "offset": 40, "limit": 21})),
+        &cx,
+    );
+    assert_eq!(v.rule, "deny-read-file", "{v:?}");
+    let out = out.expect("a refusal prints a deny");
+    assert!(
+        out.contains("mcp__drgnx__code op=read")
+            && out.contains("crates/x/src/lib.rs")
+            && out.contains("40-60")
+            && out.contains(W),
+        "{out}"
+    );
+    // the whole file: no lines in the call
+    let (v, out) = decide_grep(&read_call(json!({"file_path": file})), &cx);
+    assert_eq!(v.rule, "deny-read-file");
+    assert!(!out.expect("a deny").contains("\\\"lines\\\""));
+    assert_eq!(
+        grep_files(&read_call(json!({"file_path": file})), &cx),
+        std::slice::from_ref(&file)
+    );
+    // a path the project does not serve
+    let (v, out) = decide_grep(&read_call(json!({"file_path": "/etc/hosts"})), &cx);
+    assert_eq!((v.rule.as_str(), out), ("allow", None));
+    // the relax setting: allowed, and the log names the rule
+    let relaxed = Context {
+        search_relaxed: true,
+        ..org(&["runners-a3b"])
+    };
+    let (v, out) = decide_grep(&read_call(json!({"file_path": file})), &relaxed);
+    assert_eq!((v.rule.as_str(), out), ("relaxed-deny-read-file", None));
+}
+
+/// Task 24a. A file Hrafn does not hold (its grammar is missing, git ignores it, it is binary) is read with the Read tool.
+#[test]
+fn a_read_of_a_file_with_no_grammar_is_allowed() {
+    let file = format!("{W}/crates/x/src/local.dat");
+    let held = org(&["runners-a3b"]);
+    let call = read_call(json!({"file_path": file}));
+    assert_eq!(decide_grep(&call, &held).0.rule, "deny-read-file");
+    let unheld = Context {
+        unheld: vec![file.clone()],
+        ..org(&["runners-a3b"])
+    };
+    assert_eq!(decide_grep(&call, &unheld).0.rule, "allow");
+}
+
 /// B1, decisions 4 and 5. Before a refusal the hook asks Hrafn whether it holds the file: a file it does not hold (git
 /// ignores it, a secret, a binary) is allowed, as a native Grep call and as a shell command. `command_files` and
 /// `grep_files` name the files to ask about.
@@ -1461,7 +1538,7 @@ fn a_grep_for_one_heading_is_allowed_and_a_listing_of_headings_is_refused() {
 /// grep and the native Grep for it), grep stays for docs, kb, plans, files Hrafn does not hold, counts and file lists.
 #[test]
 fn the_search_skill_and_the_hook_say_the_same() {
-    use ratatoskr::agents_kit::texts::TEXTS;
+    use holl::agents_kit::texts::TEXTS;
     let kit = TEXTS
         .iter()
         .find(|t| t.name == "drgnx-search-and-read")
@@ -1548,16 +1625,18 @@ fn hook_call(
 ) -> (i32, String) {
     let input_file = root.dir.path().join("t/hook-input.json");
     eitri::fs::write(b, &input_file, input.to_string()).unwrap();
-    let child = ratatoskr::proc::Command::new(support::BIN)
+    let child = holl::proc::Command::new(support::BIN)
         .args(["agents", "hook", event, "--project"])
         .arg(proj)
         .env_clear()
         .envs(root.vars())
+        // these tests judge the rules; the hook's own deadline would fail them on a loaded machine
+        .env("DRGNX_HOOK_ANSWER_MS", "20000")
         .spawn(
             b,
-            ratatoskr::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
-            ratatoskr::proc::Io::Pipe,
-            ratatoskr::proc::Io::Null,
+            holl::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
+            holl::proc::Io::Pipe,
+            holl::proc::Io::Null,
         )
         .unwrap();
     let out = child.wait_with_output().unwrap();
@@ -1643,12 +1722,12 @@ fn the_stop_decisions_setting_reaches_the_stop() {
 }).unwrap();
 }
 
-/// `agents.hook-search` through a real hub: enforced by default, and `relaxed` lets the same definition grep through
-/// with the log naming `relaxed-deny-def`.
+/// `agents.hook-search` through a real hub: enforced by default, and `relaxed` lets the same grep through with the log
+/// naming `relaxed-deny-regex`.
 #[test]
 fn the_hook_search_setting_changes_the_search_verdict() {
     saman::entry(|b| {
-    // a definition grep inside a served repository, under a hub with SETTINGS: what the hook prints, and its log
+    // a regex grep inside a served repository, under a hub with SETTINGS: what the hook prints, and its log
     let def_grep = |settings: &str| -> (String, String) {
         let (root, proj, hub) = hub_with(b, settings);
         let repo = proj.join("app");
@@ -1659,7 +1738,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
             &["add", "-A"],
             &["commit", "-q", "-m", "one"],
         ] {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&repo)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -1674,8 +1753,15 @@ fn the_hook_search_setting_changes_the_search_verdict() {
         let (a, _) = c.answer(1);
         assert!(a.get("error").is_none(), "{a}\nthe hub's stderr:\n{}", hub.stderr_text(b));
         let input = json!({"tool_name": "Bash", "cwd": proj, "session_id": "s-hs",
-                           "tool_input": {"command": format!("grep -n 'fn alpha' {}/x.rs", repo.display())}});
-        let (code, out) = hook_call(b, &root, &proj, "pre-bash", &input);
+                           "tool_input": {"command": format!("grep -n 'al.*ha' {}/x.rs", repo.display())}});
+        let (code, out) = if settings.is_empty() {
+            // the hook allows until the index's first pass ended
+            skuld::wait_until("the hook refuses the search", 60, || {
+                Some(hook_call(b, &root, &proj, "pre-bash", &input)).filter(|(_, out)| !out.is_empty())
+            })
+        } else {
+            hook_call(b, &root, &proj, "pre-bash", &input)
+        };
         assert_eq!(code, 0);
         let logged =
             eitri::fs::read_to_string(b, log::path(&root.dir.path().join("s/drgnx"))).unwrap();
@@ -1689,7 +1775,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
     );
     let (out, logged) = def_grep("agents.hook-search = \"relaxed\"\n");
     assert_eq!(out, "", "relaxed lets it through");
-    assert!(logged.contains("relaxed-deny-def"), "{logged}");
+    assert!(logged.contains("relaxed-deny-regex"), "{logged}");
 }).unwrap();
 }
 
@@ -1753,4 +1839,53 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
     assert!(!logged.contains("allow-error"), "{logged}");
     hub.end(b);
 }).unwrap();
+}
+
+/// A hook whose project is FOLDER, with a worktree beside it, over the ROOTS that the hub serves.
+fn project(folder: &str, roots: &[&str]) -> Context {
+    let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    let mut all = served(Path::new(folder), &roots);
+    all.push(Served {
+        root: "/w/beside".into(),
+        server: all[0].server.clone(),
+        worktree: true,
+    });
+    Context {
+        served: all,
+        ..org(&[])
+    }
+}
+
+/// The project's own folder is code when the hub serves no code inside it: a name grep in the repository that is the
+/// project is refused as in any repository. A folder with the code inside keeps the exact-string grep for its own files.
+#[test]
+fn a_project_that_is_the_code_refuses_a_name_grep() {
+    let repo = project("/w/repo", &[]);
+    for (dir, cmd, want) in [
+        ("/w/repo", "grep -rn push_numbered crates/", "deny-name"),
+        ("/w/beside", "grep -n -F 'ctx:' src/lib.rs", "deny-name"),
+        (
+            "/w/repo",
+            "grep -rln push_numbered crates/",
+            "allow-literal",
+        ),
+        ("/w/repo", "grep -n -F 'Tests' README.md", "allow-literal"),
+    ] {
+        assert_eq!(judge(cmd, Path::new(dir), &repo).rule, want, "{cmd}");
+    }
+    let outer = project("/w/org", &["/w/org/repo"]);
+    for (cmd, want) in [
+        ("grep -rn push_numbered repo/crates", "deny-name"),
+        ("grep -n -F 'runners' settings.toml", "allow-literal"),
+    ] {
+        assert_eq!(judge(cmd, Path::new("/w/org"), &outer).rule, want, "{cmd}");
+    }
+    // only documents, and nothing inside: Markdown keeps its grep, and any other file counts as code
+    let docs = project("/w/docs", &[]);
+    for (cmd, want) in [
+        ("grep -rn 'the hub' notes/a.md", "allow-literal"),
+        ("grep -n -F 'the hub' list.txt", "deny-name"),
+    ] {
+        assert_eq!(judge(cmd, Path::new("/w/docs"), &docs).rule, want, "{cmd}");
+    }
 }

@@ -24,6 +24,7 @@ glitnir = { path = "../glitnir", version = "0.1.0" }  # the text runs a layout h
 skald = { path = "../../hub/skald", version = "0.1.0" }  # the grammars the pack job built, loaded as the hub loads them
 
 [dev-dependencies]
+stig.workspace = true
 skra = { path = "../../core/skra", version = "0.1.0" }  # a document id for a view
 proptest.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "macros"] }

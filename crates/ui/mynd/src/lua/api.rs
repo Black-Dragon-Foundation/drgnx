@@ -14,6 +14,7 @@ use super::proxy::{Ctx, Handle, StateH, message};
 use super::types::{Pred, Query};
 use crate::block::{Role, Size, Style};
 use crate::form::{Form, Level};
+use crate::link::Site;
 use crate::spatial::Pen;
 use crate::ui::{BlockRef, Ui};
 use crate::value::Icon;
@@ -28,7 +29,8 @@ local d = ...
 local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
-    "excerpts", "minimap", "icon", "switch", "field", "items" }) do
+    "excerpts", "minimap", "icon", "switch", "field", "items", "embed", "keycap", "list_row", "section", "notice",
+    "pane_head", "strip" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -218,6 +220,9 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "group" => {
                 b.group(&s()?);
             }
+            "tag" => {
+                b.tag(&s()?);
+            }
             "focused" => {
                 if truthy(&v) {
                     b.focused();
@@ -228,6 +233,9 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             }
             "drop" => {
                 b.drop_order(num(&v).ok_or_else(|| err("`drop` is a number"))? as u32);
+            }
+            "glyph" => {
+                b.glyph(num(&v).ok_or_else(|| err("`glyph` is a number"))? as f32);
             }
             "role" => {
                 b.role(match s()?.as_str() {
@@ -246,8 +254,15 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     "muted" => Style::Muted,
                     "subtle" => Style::Subtle,
                     "code" => Style::Code,
+                    "compare" => Style::Compare,
                     "heading" => Style::Heading,
+                    "display" => Style::Display,
                     "italic" => Style::Italic,
+                    "label" => Style::Label,
+                    "medium" => Style::LabelMedium,
+                    "name" => Style::LabelStrong,
+                    "small" => Style::Small,
+                    "section" => Style::Section,
                     st => return Err(err(format!("there is no style `{st}`"))),
                 });
             }
@@ -259,19 +274,111 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.centre();
                 }
             }
+            "wrap" => {
+                if truthy(&v) {
+                    b.wrap();
+                }
+            }
+            // a text that a row may make narrower than its words, and the most of a row too narrow that it has
+            "cut" => {
+                if truthy(&v) {
+                    b.cut();
+                }
+            }
+            // a path: its folder is cut, and its last name stays whole
+            "cut_folder" => {
+                if truthy(&v) {
+                    b.cut_folder();
+                }
+            }
+            "share" => {
+                b.share(num(&v).ok_or_else(|| err("`share` is a number"))? as f32);
+            }
+            // the most width of a block of a row
+            "most" => {
+                b.at_most(Lp(num(&v).ok_or_else(|| err("`most` is a number"))? as f32));
+            }
             "flat" => {
                 if truthy(&v) {
                     b.flat();
                 }
             }
+            // a button: the small one, the one beside the first, other words than its command's title, the cap of its key,
+            // and a dot in the place of its icon
+            "quiet" => {
+                if truthy(&v) {
+                    b.quiet();
+                }
+            }
+            "cap" => {
+                b.key_hint(&s()?);
+            }
+            "small" => {
+                if truthy(&v) {
+                    b.small();
+                }
+            }
+            "words" => {
+                b.words(&s()?);
+            }
+            "rest_dot" => {
+                if truthy(&v) {
+                    b.rest_dot();
+                }
+            }
+            "ring_width" => {
+                b.ring_width(num(&v).ok_or_else(|| err("`ring_width` is a number"))? as f32);
+            }
             "fill" => {
                 b.fill(token(&v)?);
             }
             "ring" => {
-                b.ring(token(&v)?);
+                // `ring = "current"`: the block's own colour, where the theme has such rings (high contrast)
+                if matches!(&v, Value::String(s) if s.to_str().is_ok_and(|s| s == "current")) {
+                    b.ring_current();
+                } else {
+                    b.ring(token(&v)?);
+                }
             }
             "round" => {
                 b.round(token(&v)?);
+            }
+            "round_top" => {
+                b.round_top(num(&v).ok_or_else(|| err("`round_top` is a number"))? as f32);
+            }
+            "mark_top" => {
+                b.mark_top(token(&v)?);
+            }
+            "rule_below" => {
+                b.rule_below(token(&v)?);
+            }
+            "gradient" => {
+                b.gradient(token(&v)?);
+            }
+            "struck" => {
+                if truthy(&v) {
+                    b.struck();
+                }
+            }
+            "autofocus" => {
+                if truthy(&v) {
+                    b.autofocus();
+                }
+            }
+            "plain" => {
+                if truthy(&v) {
+                    b.plain();
+                }
+            }
+            "head" => {
+                if truthy(&v) {
+                    b.head();
+                }
+            }
+            "unseen" => {
+                if truthy(&v) {
+                    b.unseen();
+                }
             }
             "colour" => {
                 b.colour(token(&v)?);
@@ -297,9 +404,12 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "hover" => T::Hover,
         "sel" => T::Sel,
         "sel-quiet" => T::SelQuiet,
+        "sel-holds" => T::SelHolds,
+        "control" => T::Control,
         "fg" => T::Fg,
         "muted" => T::Muted,
         "subtle" => T::Subtle,
+        "zero-count" => T::ZeroCount,
         "disabled" => T::Disabled,
         "border" => T::Border,
         "border-subtle" => T::BorderSubtle,
@@ -360,6 +470,7 @@ fn level(o: &Option<Table>) -> mlua::Result<Level> {
         None | Some("in-buffer") => Ok(Level::InBuffer),
         Some("raised") => Ok(Level::Raised),
         Some("overlay") => Ok(Level::Overlay),
+        Some("modal") => Ok(Level::Modal),
         Some(l) => Err(err(format!("there is no level `{l}`"))),
     }
 }
@@ -380,8 +491,32 @@ fn form(v: Option<&Value>) -> mlua::Result<Form> {
     })
 }
 
-/// One `ui.NAME(ARGS)` of a build over UI.
+/// The Luau module and line that called the function running now: the first frame with a line that is not the `ui`
+/// table's own chunk (`MAKE_UI_SRC`, named `drgnx.ui`).
+fn caller_site(vm: &mlua::Lua) -> Option<Site> {
+    (1..16).find_map(|level| {
+        vm.inspect_stack(level, |d| {
+            let line = u32::try_from(d.current_line()?).ok()?;
+            let src = d.source().source?;
+            (src != "drgnx.ui").then(|| Site {
+                module: src.as_ref().into(),
+                line,
+            })
+        })
+        .flatten()
+    })
+}
+
+/// One `ui.NAME(ARGS)` of a build over UI: the blocks it adds record the line of the Luau call.
 fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Result<MultiValue> {
+    let before = std::mem::replace(&mut ui.tree.site, caller_site(&ctx.vm));
+    let r = dispatch(ctx, ui, name, args);
+    ui.tree.site = before;
+    r
+}
+
+/// One `ui.NAME(ARGS)` of a build over UI.
+fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Result<MultiValue> {
     let none = || Ok(MultiValue::new());
     match name {
         "text" | "heading" | "label" => {
@@ -410,6 +545,20 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             apply(ctx, &mut b, o)?;
             none()
         }
+        "keycap" => {
+            let mut b = match args.first() {
+                Some(Value::Function(f)) => {
+                    let (c, f) = (ctx.clone(), f.clone());
+                    ui.keycap_of(move |r: &tafl::Rd| {
+                        c.formula(r, || f.call::<Value>(()).and_then(text_of))
+                    })
+                }
+                Some(v) => ui.keycap(&text_of(v.clone())?),
+                None => return Err(err("`ui.keycap` needs the key's name")),
+            };
+            apply(ctx, &mut b, opts(&args, 1))?;
+            none()
+        }
         "input" => {
             let field = match args.get(1) {
                 Some(Value::String(s)) => s.to_str()?.to_string(),
@@ -428,7 +577,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             apply(ctx, &mut b, opts(&args, 2))?;
             none()
         }
-        "row" | "column" | "card" | "stack" => {
+        "row" | "column" | "card" | "stack" | "list_row" | "pane_head" | "strip" => {
             let f = func(&args, name)?;
             let o = opts(&args, 0);
             let lv = level(&o)?;
@@ -438,6 +587,9 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                     "row" => ui.row(|u| inner(u)),
                     "column" => ui.column(|u| inner(u)),
                     "stack" => ui.stack(|u| inner(u)),
+                    "list_row" => ui.list_row(|u| inner(u)),
+                    "pane_head" => ui.pane_head(|u| inner(u)),
+                    "strip" => ui.strip(|u| inner(u)),
                     _ => ui.card(lv, |u| inner(u)),
                 };
                 id = Some(b.id());
@@ -445,6 +597,39 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             if let Some(id) = id {
                 apply(ctx, &mut ui.block(id), o)?;
             }
+            none()
+        }
+        "section" => {
+            let title = match args.first() {
+                Some(v) => text_of(v.clone())?,
+                None => return Err(err("`ui.section` needs a title")),
+            };
+            let mut b = ui.section_title(&title);
+            apply(ctx, &mut b, opts(&args, 1))?;
+            none()
+        }
+        "notice" => {
+            let Some(Value::String(icon)) = args.first() else {
+                return Err(err("`ui.notice` needs an icon's name, a tone and a text"));
+            };
+            let icon = icon.to_str()?.to_string();
+            let icon = glitnir::icon::names()
+                .find(|n| *n == icon)
+                .ok_or_else(|| err(format!("there is no icon `{icon}`")))?;
+            let tone = match args.get(1).map(|v| text_of(v.clone())).transpose()? {
+                Some(t) if t == "info" => crate::kit::Tone::Info,
+                Some(t) if t == "ok" => crate::kit::Tone::Ok,
+                Some(t) if t == "warn" => crate::kit::Tone::Warn,
+                Some(t) if t == "error" => crate::kit::Tone::Error,
+                _ => return Err(err("a notice's tone is `info`, `ok`, `warn` or `error`")),
+            };
+            let Some(Value::Function(f)) = args.get(2) else {
+                return Err(err("`ui.notice` needs a function that gives its text"));
+            };
+            let (c, f) = (ctx.clone(), f.clone());
+            let text = move |r: &tafl::Rd| c.formula(r, || f.call::<Value>(()).and_then(text_of));
+            let mut b = ui.notice(icon, tone, text);
+            apply(ctx, &mut b, opts(&args, 3))?;
             none()
         }
         "split" => {
@@ -589,6 +774,36 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             ui.spacer();
             none()
         }
+        "embed" => {
+            let Some(Value::String(doc)) = args.first() else {
+                return Err(err("`ui.embed` needs the name of a document"));
+            };
+            // a view that is not there is shown in its place, with the reason: never a blank card
+            let name = doc.to_str()?.to_string();
+            // the objects and collections after the name are the view's arguments, in order
+            let mut given = crate::host::Args::new();
+            for a in args.iter().skip(1) {
+                let Value::Table(t) = a else {
+                    return Err(err(
+                        "`ui.embed` takes objects and collections after the name",
+                    ));
+                };
+                given = match ctx.handle(t, None) {
+                    Some(Handle::Obj(o)) => given.with_any_obj(o),
+                    Some(Handle::List(l)) => given.with_any_list(l),
+                    _ => {
+                        return Err(err(
+                            "`ui.embed`'s argument is not an object or a collection",
+                        ));
+                    }
+                };
+            }
+            if let Err(e) = ui.embed_with(&name, &given) {
+                tracing::warn!("the view `{name}` is not shown: {e}");
+                ui.label(&format!("The view `{name}` is not shown: {e}"));
+            }
+            none()
+        }
         "list" | "each" => {
             let l = list_arg(ctx, &args, name)?;
             let f = func(&args, name)?;
@@ -680,7 +895,17 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 }
                 None => Box::new(|_: &tafl::Rd| Arc::from("")),
             };
-            let out = (ty.matches)(ui.e, l, i, key)
+            let order = match args.get(3) {
+                Some(Value::String(s)) => {
+                    let name = s.to_str()?.to_string();
+                    Some(
+                        (ty.field)(&name)
+                            .ok_or_else(|| err(format!("`{}` has no field `{name}`", l.ty())))?,
+                    )
+                }
+                _ => None,
+            };
+            let out = (ty.matches)(ui.e, l, i, order, key)
                 .ok_or_else(|| err("`ui.match`: the collection's type changed"))?;
             Ok(MultiValue::from_iter([Value::Table(ctx.list(out)?)]))
         }
@@ -825,6 +1050,7 @@ fn decorations(ctx: &Ctx, v: &Value) -> mlua::Result<Vec<(AnyList, RangeFn, Deco
             Some("added") => Deco::Added,
             Some("removed") => Deco::Removed,
             Some("cursor") => Deco::Cursor,
+            Some("link") => Deco::Link,
             Some("presented") => Deco::Presented,
             k => return Err(err(format!("there is no decoration kind `{k:?}`"))),
         };

@@ -18,12 +18,12 @@ impl Runner<'_> {
             step.obj.get("rows").ok_or("sql_expect needs \"rows\"")?,
             false,
         );
-        let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
-        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 0), hub_pid);
+        let mut deadline =
+            hub::Deadline::watching(ms(&step.obj, "within_ms", 0), self.watched_pids(idx));
         loop {
             // the store's folder says when it changed (its file or its log): the watch is made before the look
             let folder = watch_near(b, &path)?;
-            let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let db = urdr::open_probe(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
             drop(db);
             let mut caps = self.caps.clone();
@@ -54,7 +54,7 @@ impl Runner<'_> {
             Some(_) => self.text(b2, idx, step, "path")?,
             None => Self::capture_text(&self.subst(b2, idx, &json!("$DATA/work.db"), true)),
         });
-        let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let db = urdr::open_probe(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let except: Vec<String> = step
             .obj
             .get("except")

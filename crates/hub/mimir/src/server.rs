@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+use crate::fail::Fail;
 use crate::jsonrpc_glue as glue;
 use crate::tool::{Tool, ToolResult, valid_name};
 use crate::version;
@@ -110,8 +111,8 @@ pub trait Provider<Ctx>: Send + Sync + 'static {
     fn tools(&self) -> Arc<[Box<dyn Tool<Ctx>>]>;
 
     /// A call the provider refuses whatever the tools are (an op the caller has no right to, a tool not listed yet):
-    /// the code and the text of a tool error. `None`: the tools decide.
-    fn refuse(&self, _name: &str, _args: &Value) -> Option<(&'static str, String)> {
+    /// the tool error. `None`: the tools decide.
+    fn refuse(&self, _name: &str, _args: &Value) -> Option<Fail> {
         None
     }
 
@@ -338,6 +339,12 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             if let Some(out) = t.output_schema() {
                 entry["outputSchema"] = out;
             }
+            if t.read_only() {
+                entry["annotations"] = json!({"readOnlyHint": true});
+            }
+            if t.always_load() {
+                entry["_meta"] = json!({"anthropic/alwaysLoad": true});
+            }
             listing.push(entry);
         }
         self.tools = tools;
@@ -548,12 +555,8 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             Some(_) => return Err(bad()),
         };
         // a call the provider refuses, whatever the tool is: one text, one shape
-        if let Some((code, text)) = self.provider.as_ref().and_then(|p| p.refuse(name, &args)) {
-            return Ok(json!({
-                "content": [{"type": "text", "text": text}],
-                "isError": true,
-                "_meta": {(ERROR_META): {"code": code}},
-            }));
+        if let Some(fail) = self.provider.as_ref().and_then(|p| p.refuse(name, &args)) {
+            return Ok(failed(&fail));
         }
         let Some(&i) = self.by_name.get(name) else {
             return Err(ErrorObject::new(
@@ -563,11 +566,7 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
         };
         let tool = &self.tools[i];
         if let Err(e) = tool.check(&args) {
-            return Ok(json!({
-                "content": [{"type": "text", "text": e.to_string()}],
-                "isError": true,
-                "_meta": {(ERROR_META): {"code": "invalid-arguments", "path": e.path}},
-            }));
+            return Ok(failed(&Fail::from(e)));
         }
         let structured_allowed = tool.output_schema().is_some();
         let (ctx, tools) = (self.ctx.clone(), self.tools.clone());
@@ -599,10 +598,7 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
                 }
                 Ok(result)
             }
-            Ok(ToolResult::Err(text)) => Ok(json!({
-                "content": [{"type": "text", "text": text}],
-                "isError": true,
-            })),
+            Ok(ToolResult::Err(fail)) => Ok(failed(&fail)),
             Err(e) => {
                 tracing::error!(tool = name, error = %e, "an MCP tool failed");
                 Err(ErrorObject::new(
@@ -612,6 +608,15 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             }
         }
     }
+}
+
+/// FAIL as a tool's result.
+fn failed(fail: &Fail) -> Value {
+    json!({
+        "content": [{"type": "text", "text": fail.to_string()}],
+        "isError": true,
+        "_meta": {(ERROR_META): fail.meta()},
+    })
 }
 
 fn method_not_found(method: &str) -> ErrorObject {
@@ -667,7 +672,7 @@ mod tests {
                         structured: Some(json!({"text": a.text.clone()})),
                         text: a.text,
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(e.into()),
                 }
             })
         }
@@ -687,7 +692,7 @@ mod tests {
             typed::<NoArgs>().check(args)
         }
         fn call<'a>(&'a self, _: &'a Calls, _: Value) -> BoxFuture<'a, ToolResult> {
-            Box::pin(async { ToolResult::Err("it failed".into()) })
+            Box::pin(async { ToolResult::Err(crate::fail::Fail::failed("it failed")) })
         }
     }
 
@@ -729,7 +734,7 @@ mod tests {
                 if args.is_object() {
                     panic!("boom");
                 }
-                ToolResult::Err(String::new())
+                ToolResult::Err(crate::fail::Fail::refused(""))
             })
         }
     }
@@ -824,8 +829,8 @@ mod tests {
             }
         }
 
-        fn refuse(&self, name: &str, _: &Value) -> Option<(&'static str, String)> {
-            (name == "nope").then(|| ("not-served-now", "nope is not served now".to_owned()))
+        fn refuse(&self, name: &str, _: &Value) -> Option<crate::fail::Fail> {
+            (name == "nope").then(|| crate::fail::Fail::refused("nope is not served now"))
         }
 
         fn changed(&self) -> BoxFuture<'_, bool> {
@@ -893,7 +898,7 @@ mod tests {
             send(&mut cw, call(4, "nope", json!({}))).await;
             let a = next().await;
             assert_eq!(a["result"]["isError"], true, "{a}");
-            assert_eq!(a["result"]["_meta"][ERROR_META]["code"], "not-served-now");
+            assert_eq!(a["result"]["_meta"][ERROR_META]["code"], "refused");
             // a write half dropped leaves the duplex open (the read half holds it): end it as a client does
             cw.shutdown().await.unwrap();
             assert_eq!(serving.await.unwrap(), End::ClientClosed);
@@ -1052,9 +1057,9 @@ mod tests {
             assert_eq!(end, End::ClientClosed);
             let expect = [
                 ("text", "text: invalid type: integer `3`, expected a string"),
-                ("extra", "extra: unknown key"),
+                ("extra", "extra: unknown key: the keys are text"),
                 ("text", "text: required, missing"),
-                ("agent", "agent: unknown key"),
+                ("agent", "agent: unknown key: it takes no args"),
             ];
             for (answer, (path, text)) in a[1..].iter().zip(expect) {
                 assert_eq!(
@@ -1062,7 +1067,11 @@ mod tests {
                     json!({
                         "content": [{"type": "text", "text": text}],
                         "isError": true,
-                        "_meta": {"dev.drgnx/error": {"code": "invalid-arguments", "path": path}},
+                        "_meta": {"dev.drgnx/error": {
+                            "code": "invalid-arguments",
+                            "path": path,
+                            "message": text.split_once(": ").map(|(_, why)| why),
+                        }},
                     }),
                     "{answer}"
                 );
@@ -1103,7 +1112,11 @@ mod tests {
             );
             assert_eq!(
                 a[2]["result"],
-                json!({"content": [{"type": "text", "text": "it failed"}], "isError": true})
+                json!({
+                    "content": [{"type": "text", "text": "it failed"}],
+                    "isError": true,
+                    "_meta": {(ERROR_META): {"code": "failed", "message": "it failed"}},
+                })
             );
             // no outputSchema, so no structuredContent
             assert_eq!(
@@ -1383,6 +1396,62 @@ mod tests {
             assert_eq!(a[1]["result"]["tools"][0]["description"], "what a does");
             assert_eq!(a[2]["result"]["content"][0]["text"], "ran plug-b_run");
             assert_eq!(a[3]["error"]["code"], INVALID_PARAMS);
+        });
+    }
+
+    /// A tool that an agent CLI loads at the start.
+    struct Marked;
+
+    impl Tool<Calls> for Marked {
+        fn name(&self) -> &'static str {
+            "marked"
+        }
+        fn description(&self) -> &'static str {
+            "loaded at the start"
+        }
+        fn input_schema(&self) -> Value {
+            typed::<NoArgs>().schema()
+        }
+        fn always_load(&self) -> bool {
+            true
+        }
+        fn call<'a>(&'a self, _: &'a Calls, _: Value) -> BoxFuture<'a, ToolResult> {
+            Box::pin(async { ToolResult::Err(crate::Fail::refused("not run")) })
+        }
+    }
+
+    #[test]
+    fn a_tool_to_load_at_the_start_is_marked_in_the_list_and_no_other() {
+        saman::block_on_current(async {
+            let all: Vec<Box<dyn Tool<Calls>>> = vec![Box::new(Marked), Box::new(Noargs)];
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let (sr, sw) = tokio::io::split(server);
+            let (mut cr, mut cw) = tokio::io::split(client);
+            let input = [init("2025-11-25"), req(1, "tools/list", json!({}))].join("\n") + "\n";
+            let serving = serve(
+                Arc::new(Calls::default()),
+                all.into(),
+                ServerInfo::default(),
+                sr,
+                sw,
+                Limits::default(),
+            );
+            let feeding = async move {
+                cw.write_all(input.as_bytes()).await.unwrap_or_default();
+                cw.shutdown().await.unwrap_or_default();
+            };
+            let reading = async move {
+                let mut out = String::new();
+                cr.read_to_string(&mut out).await.expect("UTF-8");
+                out
+            };
+            let (_, (), out) = tokio::join!(serving, feeding, reading);
+            let list: Value =
+                serde_json::from_str(out.lines().nth(1).expect("the list")).expect("JSON");
+            let tools = &list["result"]["tools"];
+            assert_eq!(tools[0]["name"], "marked");
+            assert_eq!(tools[0]["_meta"], json!({"anthropic/alwaysLoad": true}));
+            assert_eq!(tools[1]["_meta"], Value::Null);
         });
     }
 }

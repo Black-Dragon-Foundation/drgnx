@@ -1,13 +1,13 @@
 //! SVG (design §5.5): resvg renders an image the way `image.c`'s librsvg route (`svg_load_image`) does.  The style
 //! sheet names the face's font and adds the image's `:css`.  `currentColor` is the foreground, inherited as librsvg's
-//! wrapper makes it (an attribute on the root, which a `color` of the image's own overrides).  The image is stretched to the size Emacs
+//! wrapper makes it (an attribute on the root, which a `color` of the image's own overrides).  The image is stretched to the size the host
 //! computed, without keeping its aspect ratio, over an opaque background.  Pure Rust, so it is tested on Linux too.
 
 use resvg::{tiny_skia, usvg};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-/// How Emacs reads an image: the face's font, the image's `:css`, the resolution, the foreground (`0xRRGGBB`), and
+/// How the host reads an image: the face's font, the image's `:css`, the resolution, the foreground (`0xRRGGBB`), and
 /// where relative references resolve (the file's directory or `:base-uri`).
 #[derive(Debug, Clone, Default)]
 pub struct Style {

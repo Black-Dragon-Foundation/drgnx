@@ -23,7 +23,7 @@ pub(crate) fn delete_archived(tx: &WTx<'_>, id: i64, before: f64) -> Result<usiz
     )?)
 }
 
-/// What `drgnx-coord-send` takes.  `sender` `None` is the user's own Emacs.
+/// What `drgnx-coord-send` takes.  `sender` `None` is the user's own editor.
 #[derive(Debug, Clone, Default)]
 pub struct Send {
     pub job: Option<String>,
@@ -56,7 +56,7 @@ pub(crate) fn held_by_version(
     let v = super::meta::version(tx)?;
     match seen {
         Some(s) if s > v => Err(CoordError::Refused(format!(
-            "seen_version {s} is from the future: the decision log is at {v} (call read_decisions)"
+            "seen_version {s} is from the future: the decision log is at {v} (call work op=decisions)"
         ))),
         Some(s) if v > s => Ok(Some((v, s))),
         _ => Ok(None),
@@ -376,8 +376,9 @@ pub struct NoticeChange {
 }
 
 /// `drgnx-coord-notice`: what an agent of `job` that read the log at `seen` is told of `changes` (newest first), the
-/// log being at `v`: the first five, quoted.
-pub fn notice(v: u64, job: &str, changes: &[NoticeChange], seen: u64) -> String {
+/// log being at `v`: the first five, quoted. READ is how the session writes the call that reads the log (`verk`'s table
+/// is the owner of that name).
+pub fn notice(v: u64, job: &str, changes: &[NoticeChange], seen: u64, read: &str) -> String {
     let lines = changes
         .iter()
         .take(5)
@@ -388,7 +389,7 @@ pub fn notice(v: u64, job: &str, changes: &[NoticeChange], seen: u64) -> String 
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "[decision log v{v} — job {job}]\n{lines}\nCall read_decisions (since {seen}) before you go on."
+        "[decision log v{v} — job {job}]\n{lines}\nCall {read} (since {seen}) before you go on."
     )
 }
 
@@ -550,8 +551,8 @@ mod tests {
                 status: "current".into(),
             })
             .collect();
-        let s = notice(9, "j", &ch, 4);
+        let s = notice(9, "j", &ch, 4, "work op=decisions");
         assert_eq!(s.matches("\n> b (current)").count(), 5);
-        assert!(s.ends_with("Call read_decisions (since 4) before you go on."));
+        assert!(s.ends_with("Call work op=decisions (since 4) before you go on."));
     }
 }

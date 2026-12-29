@@ -1,7 +1,7 @@
 //! The api-versioning standard's conformance test: every function of the world is bound, by the generator and by
 //! nothing else (docs/develop/standards/api-versioning.md).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -22,8 +22,16 @@ fn world_functions() -> BTreeSet<String> {
     for item in r.worlds[w].imports.values() {
         if let WorldItem::Interface { id, .. } = item {
             let i = &r.interfaces[*id];
+            let iface = i.name.clone().unwrap_or_default();
             for f in i.functions.keys() {
-                out.insert(format!("{}.{f}", i.name.clone().unwrap_or_default()));
+                // a resource's constructor and methods are bound as `interface.resource.new` and `.method`
+                if let Some(r) = f.strip_prefix("[constructor]") {
+                    out.insert(format!("{iface}.{r}.new"));
+                } else if let Some(m) = f.strip_prefix("[method]") {
+                    out.insert(format!("{iface}.{m}"));
+                } else {
+                    out.insert(format!("{iface}.{f}"));
+                }
             }
         }
     }
@@ -60,11 +68,16 @@ fn generated_luau_binds_every_function() {
     let h = LuauHost::new(&api, "conf", common::LIMITS).expect("starts");
     for f in &wanted {
         let (iface, name) = f.split_once('.').expect("interface.function");
+        // a resource's methods are bound on its handles, not on a table: the generator's own test calls them
+        // (variants.rs), and the equality of BOUND above names them
+        if name.contains('.') && !name.ends_with(".new") {
+            continue;
+        }
         let name = name.replace('-', "_");
         // a function of the Luau API, under the package's versioned table and under the bare interface
         for path in [
             format!("drgnx.{iface}.{name}"),
-            format!("drgnx.api_v0_1_0.{iface}.{name}"),
+            format!("drgnx.api_v0_2_0.{iface}.{name}"),
         ] {
             h.exec(
                 common::user(),
@@ -80,12 +93,12 @@ fn generated_luau_binds_every_function() {
 fn the_exports_have_callers_in_both_hosts() {
     assert_eq!(
         sattr::generated::EXPORTS,
-        ["entry.init", "entry.run", "entry.answered"]
+        ["entry.init", "entry.run", "entry.event"]
     );
     // the callers exist by name: this fails to compile when the generator skips one
-    let _luau = sattr::generated::drgnx_api_v0_1_0::exports::entry::luau_init;
-    let _luau_run = sattr::generated::drgnx_api_v0_1_0::exports::entry::luau_run;
-    let _luau_answered = sattr::generated::drgnx_api_v0_1_0::exports::entry::luau_answered;
+    let _luau = sattr::generated::drgnx_api_v0_2_0::exports::entry::luau_init;
+    let _luau_run = sattr::generated::drgnx_api_v0_2_0::exports::entry::luau_run;
+    let _luau_event = sattr::generated::drgnx_api_v0_2_0::exports::entry::luau_event;
 }
 
 #[test]
@@ -109,7 +122,7 @@ fn no_binding_is_written_by_hand() {
 
 #[test]
 fn the_api_version_is_the_package_version() {
-    assert_eq!(sattr::generated::API_VERSION, "0.1.0");
-    assert!(mal::PACKAGE.ends_with("@0.1.0"));
-    assert!(mal::WIT.contains("package drgnx:api@0.1.0;"));
+    assert_eq!(sattr::generated::API_VERSION, "0.2.0");
+    assert!(mal::PACKAGE.ends_with("@0.2.0"));
+    assert!(mal::WIT.contains("package drgnx:api@0.2.0;"));
 }

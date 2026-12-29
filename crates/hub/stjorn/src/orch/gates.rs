@@ -15,8 +15,7 @@ use vordr::evidence::Evidence;
 use vordr::gates::{State, checks, selector_of, state, trailers, waived};
 use vordr::redfirst::{self, Decision};
 
-use crate::exec::unit::Meta;
-use crate::host::Host;
+use crate::host::{Host, JobMeta as Meta};
 use crate::runner::TaskTree;
 
 /// A run a gate started: the task it is for, the tree key and selector it runs (so it starts once), and a detached
@@ -86,35 +85,36 @@ impl Runs {
         saman::lock(&self.jobs).remove(id)
     }
 
+    /// Puts back a run that was taken and could not be settled.
+    pub fn keep(&self, id: &str, run: Run) {
+        saman::lock(&self.jobs).insert(id.to_owned(), run);
+    }
+
     /// The ids of the runs in flight (claims too), for [`ended_ids`].
     pub fn ids(&self) -> Vec<String> {
         saman::lock(&self.jobs).keys().cloned().collect()
-    }
-
-    /// The runs whose jobs ENDED (never a claim), taken out: what a watcher that lagged behind the job events missed.
-    pub fn take_ended(&self, ended: impl Fn(&str) -> bool) -> Vec<(String, Run)> {
-        let mut jobs = saman::lock(&self.jobs);
-        let ids: Vec<String> = jobs
-            .keys()
-            .filter(|id| !id.starts_with("claim:") && ended(id))
-            .cloned()
-            .collect();
-        ids.into_iter()
-            .filter_map(|id| jobs.remove(&id).map(|r| (id, r)))
-            .collect()
     }
 }
 
 /// Which of the gates' runs in flight have ended, as the runner says (read before the claim: the claim's check is
 /// sync, under the runs' lock; a run added after the read counts as in flight).
-pub async fn ended_ids(front: &dyn Host) -> std::collections::HashSet<String> {
+/// The second answer is false when a job could not be asked about: the ids are not all of the ended ones.
+pub async fn ended_ids(front: &dyn Host) -> (std::collections::HashSet<String>, bool) {
     let mut ended = std::collections::HashSet::new();
+    let mut all = true;
     for id in front.orch().ids() {
-        if front.exec().done(&id).await.is_some() {
-            ended.insert(id);
+        match front.jobs().done(&id).await {
+            Ok(Some(_)) => {
+                ended.insert(id);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("job {id}: whether it ended is not known: {}", e.message());
+                all = false;
+            }
         }
     }
-    ended
+    (ended, all)
 }
 
 /// A command to run again: from the task's job JOB, in REL (relative to the tree's top).
@@ -229,7 +229,7 @@ pub async fn start(
     key: &str,
     rerun: &Rerun,
 ) -> villa::Result<Option<String>> {
-    let done = ended_ids(front).await;
+    let (done, _) = ended_ids(front).await;
     let ended = |id: &str| done.contains(id);
     let Some(claim) = front.orch().claim(task, key, &rerun.selector, ended) else {
         return Ok(None);
@@ -237,17 +237,6 @@ pub async fn start(
     let r = start_claimed(front, task, top, commit, key, rerun, &claim).await;
     front.orch().release(&claim);
     r
-}
-
-/// The first 3 lines of job ID's log, joined with ` / ` (the log is read on a blocking thread).
-pub(super) async fn log_head(exec: &leidangr::exec::Runner, id: &str) -> String {
-    exec.log_bytes_async(id, 0, 4096)
-        .await
-        .text
-        .lines()
-        .take(3)
-        .collect::<Vec<_>>()
-        .join(" / ")
 }
 
 /// [`start`] once CLAIM holds the run's place.
@@ -275,7 +264,7 @@ async fn start_claimed(
             .and_then(|e| e.note.clone())
         {
             Some(note) => note,
-            None => log_head(front.exec(), &job).await,
+            None => front.jobs().log_head(&job).await,
         };
         let cmd = rerun.argv.join(" ");
         return Ok(Some(match class {
@@ -357,7 +346,8 @@ async fn start_claimed(
         },
     );
     // a job that ended before it was added here was missed by the watcher: settled here
-    if front.exec().done(&id).await.is_some()
+    // no answer: the watcher hears its end, or the gap of a new link settles it
+    if matches!(front.jobs().done(&id).await, Ok(Some(_)))
         && let Some(run) = front.orch().take(&id)
     {
         crate::orch::evidence::settle(front, &id, run).await;
@@ -428,10 +418,10 @@ pub fn cleanup(b: &saman::Blocking, run: &Run) {
 /// between the two is busy in the answer, and one that ended before has its evidence in READ's (its end is taken before
 /// it stops being busy), so red first never judges on evidence read before a run's end was recorded (PR 5, macOS: the
 /// run ended and its evidence landed between the gate's read and its look).
-async fn busy_then_read<T, E>(
-    busy: impl std::future::Future<Output = bool>,
+async fn busy_then_read<B, T, E>(
+    busy: impl std::future::Future<Output = B>,
     read: impl std::future::Future<Output = Result<T, E>>,
-) -> Result<(bool, T), E> {
+) -> Result<(B, T), E> {
     let busy = busy.await;
     Ok((busy, read.await?))
 }
@@ -448,7 +438,7 @@ pub async fn before_merge(
     data: &Map<String, Value>,
 ) -> villa::Result<Decision> {
     let (j, t) = (job.to_owned(), tid.to_owned());
-    let (busy, (pack, evidence)) = busy_then_read(front.exec().busy_in_tree(&tree.path), async {
+    let (busy, (pack, evidence)) = busy_then_read(front.jobs().busy_in_tree(&tree.path), async {
         front
             .writer()
             .db
@@ -464,6 +454,11 @@ pub async fn before_merge(
     .await?;
     let Some(pack) = pack else {
         return Ok(Decision::Pass("the job has no rule pack".into()));
+    };
+    // with no answer the tree may be busy: the merge waits, and says why
+    let busy = match busy {
+        Ok(busy) => busy,
+        Err(e) => return Ok(Decision::Wait(e.message().to_string())),
     };
     let tip = judged.map_or_else(|| tree.branch.clone(), str::to_owned);
     let (top, base) = (tree.path.clone(), tree.base.clone());
@@ -525,8 +520,13 @@ pub async fn before_merge(
     // what each job of the evidence ran, read before the (sync) search for the command to repeat
     let mut metas = HashMap::new();
     for e in &evidence {
-        if let Some(m) = front.exec().meta(&e.job).await {
-            metas.insert(e.job.clone(), m);
+        // no answer would choose another command than the job ran: the gate waits
+        match front.jobs().meta(&e.job).await {
+            Ok(Some(m)) => {
+                metas.insert(e.job.clone(), m);
+            }
+            Ok(None) => {}
+            Err(err) => return Ok(Decision::Wait(err.message().to_string())),
         }
     }
     let meta = |id: &str| metas.get(id).cloned();
@@ -563,8 +563,8 @@ pub async fn before_merge(
     // stamp's first read runs the tools, off the worker
     let here = vordr::gates::current(
         &evidence,
-        &crate::exec::env_stamp_ready().await,
-        &crate::exec::local_platform(),
+        &front.jobs().env_stamp().await,
+        &front.jobs().platform(),
     );
     for c in checks(&pack) {
         let sel = selector_of(&c);
@@ -603,7 +603,6 @@ pub async fn before_merge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::unit::Meta;
     use std::path::Path;
     use vordr::evidence::Evidence;
     use vordr::facts::Facts;
@@ -626,24 +625,12 @@ mod tests {
         }
     }
 
-    fn meta(id: &str, cwd: &str, argv: &[&str]) -> Meta {
+    fn meta(cwd: &str, argv: &[&str]) -> Meta {
         Meta {
-            id: id.into(),
-            session: Some("s".into()),
             kind: "cargo".into(),
             argv: argv.iter().map(|a| a.to_string()).collect(),
             cwd: cwd.into(),
-            started: 1.0,
-            timebox_s: Some(600),
-            deadline: None,
-            unit: None,
-            pid: None,
-            start_time: None,
-            entity: None,
             image: None,
-            name: None,
-            relay: None,
-            keyed: false,
         }
     }
 
@@ -671,14 +658,9 @@ mod tests {
         // a claim that never started is let go
         let d = runs.claim("u", "K", "s", none).unwrap();
         runs.release(&d);
-        let e = runs.claim("u", "K", "s", none).unwrap();
-        // the watcher lagged: the runs whose jobs ended are taken out to settle; a claim and a running job stay
-        let ended = runs.take_ended(|id| id == "x1" || id == e);
-        assert_eq!(
-            ended.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
-            vec!["x1"]
-        );
-        assert!(runs.take("x1").is_none());
+        runs.claim("u", "K", "s", none).unwrap();
+        // the end of a run takes it out; a claim stays
+        assert!(runs.take("x1").is_some() && runs.take("x1").is_none());
         assert_eq!(runs.claim("u", "K", "s", none), None, "the claim stays");
     }
 
@@ -686,13 +668,9 @@ mod tests {
     fn the_command_to_rerun_is_the_tasks_own_preferring_the_named_tree() {
         let top = Path::new("/runs/J/1");
         let metas = |id: &str| match id {
-            "a" => Some(meta(
-                "a",
-                "/runs/J/1/runtime",
-                &["cargo", "test", "-p", "x"],
-            )),
-            "b" => Some(meta("b", "/runs/J/1", &["bin/drgnx", "test"])),
-            "c" => Some(meta("c", "/elsewhere", &["make"])),
+            "a" => Some(meta("/runs/J/1/runtime", &["cargo", "test", "-p", "x"])),
+            "b" => Some(meta("/runs/J/1", &["bin/drgnx", "test"])),
+            "c" => Some(meta("/elsewhere", &["make"])),
             _ => None,
         };
         let e = [

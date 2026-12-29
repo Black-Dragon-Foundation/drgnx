@@ -3,9 +3,9 @@
 //! request said; the command stays after the image.
 #![no_main]
 
+use holl::exec::container::{Caps, ContainerReq, JobNet, argv, net_names, placement};
+use holl::settings::ContainerImage;
 use libfuzzer_sys::fuzz_target;
-use ratatoskr::exec::container::{Caps, ContainerReq, JobNet, argv, net_names, placement};
-use ratatoskr::settings::ContainerImage;
 
 const TAG: &str = "0a1b2c3d";
 
@@ -44,7 +44,7 @@ fuzz_target!(|data: &[u8]| {
             image: image.clone(),
         }],
         memory,
-        cpus: 2,
+        cpus: Some(2),
         pids: 512,
         // the job's own sidecar (a job id that has none makes the builder refuse it anyway)
         proxy: Some(JobNet {

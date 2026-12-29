@@ -2,7 +2,7 @@
 //! first), so the checks are the hub's. `bin/drgnx search` runs it with the same arguments.
 //!
 //! - `search index ROOT [--rebuild] [--now]`: `search/index`.
-//! - `search query ROOT QUESTION… [-k N] [--scope code|tests|docs|all] [--mode auto|text|regex|name|pattern|meaning]
+//! - `search query ROOT QUESTION… [-k N] [--scope code|tests|docs|all|auto] [--mode auto|text|regex|name|pattern|meaning]
 //!   [--json]`: `search/query`, printed as the MCP tool prints it, or as the method's answer with `--json`.
 //! - `search symbols ROOT NAME [--match auto|exact|prefix|contains|regex] [--kind K]… [--path GLOB] [--scope S] [-k N]
 //!   [--json]`: `search/symbols`, printed as the MCP `symbols` tool prints it.
@@ -14,6 +14,8 @@
 //!   `find_usages` tool prints it; a page ends with `more: cursor C`, which `--cursor C` takes.
 //! - `search commits ROOT [WORD…] [--path P] [--symbol NAME] [--author A] [-k N] [--json]`: `search/commits`, the
 //!   project's history, printed as the MCP `commits` tool prints it.
+//! - `search bypass-deny [--off]`: `search/bypass-deny`: the search goes on past a problem of the user's deny file, after
+//!   a yes at a terminal.
 //! - `search model import MODEL FROM`: `search/model-import`, MODEL's files from the folder FROM (the air-gapped
 //!   install).
 //! - An agent asks about the code with the `code` tool of the `drgnx` MCP server (`docs/guide/agents.md`); there is no
@@ -32,9 +34,11 @@ use serde_json::json;
 
 use crate::client::Client;
 use crate::mcp::{
-    render, render_commits, render_map, render_outline, render_symbols, render_usages,
+    notice_line, render, render_commits, render_map, render_outline, render_symbols, render_usages,
 };
 use crate::supervise::ENSURE_TIMEOUT;
+
+mod bypass;
 
 /// How long one call to the hub may take: a first query builds the index.
 const CALL: Duration = Duration::from_secs(120);
@@ -139,6 +143,9 @@ pub enum SearchCommand {
     ModelImport { model: String, from: PathBuf },
     /// ROOT's index removed (`search/delete`); asks first unless YES.
     Delete { root: PathBuf, yes: bool },
+    /// The search goes on past a problem of the deny file (`search/bypass-deny`), after a yes at the terminal; with OFF
+    /// it is stopped again.
+    BypassDeny { off: bool },
 }
 
 /// What `search pause|resume|stop` does.
@@ -314,9 +321,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
             Long("no-docs") if name == "outline" => docs = false,
             Long("scope") if asks => {
                 let s = p.value().map_err(e)?.string().map_err(e)?;
-                if !["code", "tests", "docs", "all"].contains(&s.as_str()) {
+                // `auto` is the answer of the agents' search: a question of `search query` only
+                if !["code", "tests", "docs", "all"].contains(&s.as_str())
+                    && !(name == "query" && s == "auto")
+                {
                     return Err(villa::Error::invalid(format!(
-                        "--scope is code, tests, docs or all, not {s:?}"
+                        "--scope is code, tests, docs or all (`query` also auto), not {s:?}"
                     )));
                 }
                 scope = Some(s);
@@ -521,7 +531,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
         }
         "mcp" => {
             return Err(villa::Error::invalid(
-                "search mcp is gone: an agent asks about the code with the `code` tool of the `drgnx` server (`ratatoskr agents setup` writes it)",
+                "search mcp is gone: an agent asks about the code with the `code` tool of the `drgnx` server (`drgnx agents setup` writes it)",
             ));
         }
         other => {
@@ -532,7 +542,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
     })
 }
 
-/// `list`, `status`, `pause`, `resume`, `stop` and `delete` (Hrafn redesign §11A).
+/// `list`, `status`, `pause`, `resume`, `stop` and `delete` (Hrafn redesign §11A), and `bypass-deny`.
 fn parse_manage(name: &str, mut p: lexopt::Parser) -> villa::Result<SearchCommand> {
     use lexopt::Arg::{Long, Value as Word};
     use lexopt::ValueExt;
@@ -540,7 +550,7 @@ fn parse_manage(name: &str, mut p: lexopt::Parser) -> villa::Result<SearchComman
         "pause" => Some(Verb::Pause),
         "resume" => Some(Verb::Resume),
         "stop" => Some(Verb::Stop),
-        "list" | "status" | "delete" => None,
+        "list" | "status" | "delete" | "bypass-deny" => None,
         _ => {
             return Err(villa::Error::invalid(format!(
                 "unknown search subcommand {name:?}"
@@ -548,17 +558,23 @@ fn parse_manage(name: &str, mut p: lexopt::Parser) -> villa::Result<SearchComman
         }
     };
     let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
-    let (mut json, mut all, mut yes, mut words) = (false, false, false, Vec::new());
+    let (mut json, mut all, mut yes, mut off) = (false, false, false, false);
+    let mut words = Vec::new();
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
             Long("json") if matches!(name, "list" | "status") => json = true,
             Long("all") if verb.is_some() => all = true,
             Long("yes") if name == "delete" => yes = true,
+            Long("off") if name == "bypass-deny" => off = true,
             Word(v) => words.push(PathBuf::from(v.string().map_err(e)?)),
             other => return Err(villa::Error::invalid(other.unexpected().to_string())),
         }
     }
-    let max = if name == "list" { 0 } else { 1 };
+    let max = if matches!(name, "list" | "bypass-deny") {
+        0
+    } else {
+        1
+    };
     if words.len() > max {
         return Err(villa::Error::invalid(format!(
             "search {name}: unexpected argument {:?}",
@@ -569,6 +585,7 @@ fn parse_manage(name: &str, mut p: lexopt::Parser) -> villa::Result<SearchComman
     Ok(match (name, verb) {
         ("list", _) => SearchCommand::List { json },
         ("status", _) => SearchCommand::Status { root, json },
+        ("bypass-deny", _) => SearchCommand::BypassDeny { off },
         ("delete", _) => SearchCommand::Delete {
             root: root.ok_or_else(|| {
                 villa::Error::invalid("search delete needs a project root (one at a time)")
@@ -614,11 +631,14 @@ pub fn render_why(a: &w::WhyAnswer) -> String {
     };
     let what = match (a.verdict, a.list) {
         (w::WhyVerdict::Ignored, _) => format!("ignored by {by}"),
+        (w::WhyVerdict::Unknown, _) => {
+            "not known: the index of the project is not ready".to_string()
+        }
         (w::WhyVerdict::NoEmbed, _) => format!("indexed without vectors by {by}"),
         (w::WhyVerdict::Index, w::WhyList::Default) => "indexed: no rule applies".to_string(),
         (w::WhyVerdict::Index, _) => format!("indexed: taken back by {by}"),
     };
-    format!("{what}\n")
+    format!("{what}\n{}", notice_line(a.notice.as_deref()))
 }
 
 /// `search/export`'s text answer: the warning first, then where the pack is.
@@ -746,7 +766,7 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr search: no working directory: {e}"));
+            annall::err_line(&format!("drgnx search: no working directory: {e}"));
             return 1;
         }
     };
@@ -757,8 +777,22 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
     if hub != 0 {
         return hub;
     }
+    if let SearchCommand::BypassDeny { off } = cmd {
+        use std::io::IsTerminal as _;
+        let ask = |p: w::BypassDenyParams| {
+            Client::user(b2, env, Duration::from_secs(5))
+                .and_then(|mut c| c.call("search/bypass-deny", json!(p), CALL))
+                .map_err(|e| e.to_string())
+                .and_then(|a| serde_json::from_value(a).map_err(|e| e.to_string()))
+        };
+        let tty = std::io::stdin().is_terminal();
+        let (mut input, mut out) = (std::io::stdin().lock(), annall::raw_err());
+        return bypass::go(off, tty, ask, &mut input, &mut out);
+    }
     let (method, params, json) = match &cmd {
-        SearchCommand::Eval(_) => unreachable!("handled above"),
+        SearchCommand::Eval(_) | SearchCommand::BypassDeny { .. } => {
+            unreachable!("handled above")
+        }
         SearchCommand::List { json } => ("search/list", json!({}), *json),
         SearchCommand::Status { root, json } => {
             let root = root.as_ref().map_or(cwd.clone(), |r| cwd.join(r));
@@ -976,7 +1010,7 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
         }
     };
     let answer = Client::user(b2, env, Duration::from_secs(5))
-        .and_then(|mut c| c.call(method, params.clone(), CALL));
+        .and_then(|mut c| c.call_of_command(method, params.clone(), CALL));
     match answer {
         Ok(a) if json => {
             annall::out_line(&a.to_string());
@@ -988,12 +1022,12 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
                 0
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr search: {e}"));
+                annall::err_line(&format!("drgnx search: {e}"));
                 1
             }
         },
         Err(e) => {
-            annall::err_line(&format!("ratatoskr search: {e}"));
+            annall::err_line(&format!("drgnx search: {e}"));
             1
         }
     }
@@ -1100,6 +1134,7 @@ mod tests {
             layer,
             list,
             rule: rule.map(str::to_string),
+            notice: None,
         };
         assert_eq!(
             render_why(&a(
@@ -1296,6 +1331,14 @@ mod tests {
                 all: false
             }
         );
+        assert_eq!(
+            p(&["bypass-deny", "--off"]).unwrap(),
+            SearchCommand::BypassDeny { off: true }
+        );
+        assert!(
+            p(&["bypass-deny", "--yes"]).is_err(),
+            "only a person says it"
+        );
         assert!(p(&["resume"]).is_err(), "ROOT or --all");
         assert!(p(&["pause", "/r", "--all"]).is_err(), "not both");
         assert_eq!(p(&["list"]).unwrap(), SearchCommand::List { json: false });
@@ -1309,13 +1352,13 @@ mod tests {
     }
 
     /// Task 23b. No MCP tool pauses, resumes, stops or deletes: an agent gets the index's list and status only. (The
-    /// hub's backend refuses the methods too: `ratatoskr::search::mcp`.)
+    /// hub's backend refuses the methods too: `ratatoskr::search_mcp`.)
     #[test]
     fn mcp_has_no_pause_stop_or_delete() {
         use crate::mcp::{mcp_may_call, tools};
         let all = tools();
         let names: Vec<&str> = all.iter().map(|t| t.name()).collect();
-        for verb in ["pause", "resume", "stop", "delete"] {
+        for verb in ["pause", "resume", "stop", "delete", "bypass-deny"] {
             assert!(names.iter().all(|n| !n.contains(verb)), "{names:?}");
             assert!(!mcp_may_call(&format!("search/{verb}")), "{verb}");
         }

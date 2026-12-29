@@ -21,10 +21,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use forseti::JobTrust;
-use forseti::disk::{DiskItem, DiskRules, ItemKind, state_of};
+use forseti::disk::policy::DiskPolicy;
+use forseti::disk::{DiskItem, ItemKind, state_of};
 use serde_json::Value;
 
-use crate::runners::disk::{DiskSource, state_word};
+use forseti::disk::{DiskSource, state_word};
 
 const DAY: u64 = 24 * 3600;
 const MAX_MANIFEST: u64 = 16 << 20;
@@ -327,7 +328,8 @@ impl RecordingsSource {
     /// The recordings with their state, for `recording list`.
     pub fn list(&self, b: &saman::Blocking, now: u64) -> villa::Result<Vec<Listing>> {
         let pins = self.pinned(b);
-        let rules = DiskRules::standard();
+        // a recording's age is its kind's built-in one: the list reads no machine's floors
+        let policy = DiskPolicy::default();
         let text = |doc: &Value, k: &str| {
             doc.get(k)
                 .and_then(Value::as_str)
@@ -354,7 +356,7 @@ impl RecordingsSource {
                     now,
                     &BTreeSet::new(),
                     &BTreeSet::new(),
-                    &rules,
+                    &policy,
                 ))
             };
             out.push(Listing {
@@ -551,30 +553,25 @@ pub fn add_sources(f: &dyn crate::host::Host, data: &Path) {
     let Some(dirs) = f.dirs().get() else {
         return;
     };
-    let Ok(queue) = f.exec_queue() else {
+    let records = RecordsSource::new(dirs.hub.clone(), data.join("backup"));
+    if f.add_disk_source(Arc::new(records)).is_err() {
         return;
-    };
-    queue.add_disk_source(Arc::new(RecordsSource::new(
-        dirs.hub.clone(),
-        data.join("backup"),
-    )));
+    }
     let settings = f.settings().clone();
-    queue.on_check_ended(Box::new(super::runs::on_check_ended(f.writer().db.clone())));
-    queue.add_disk_source(Arc::new(
-        RecordingsSource::new(
-            Box::new(move || match settings.effective("recordings.root", None) {
-                Some((Value::String(p), _)) if Path::new(&p).is_absolute() => {
-                    Some(PathBuf::from(p))
-                }
-                _ => None,
-            }),
-            Box::new(|| {
-                spegill::status()
-                    .filter(|s| s.mode == runstav::methods::hub::RecordingMode::Record)
-                    .map(|s| PathBuf::from(s.dir))
-            }),
-            dirs.hub.join("recording-pins"),
-        )
-        .with_runs(f.writer().db.clone()),
-    ));
+    let recordings = RecordingsSource::new(
+        Box::new(move || match settings.effective("recordings.root", None) {
+            Some((Value::String(p), _)) if Path::new(&p).is_absolute() => Some(PathBuf::from(p)),
+            _ => None,
+        }),
+        Box::new(|| {
+            spegill::status()
+                .filter(|s| s.mode == runstav::methods::hub::RecordingMode::Record)
+                .map(|s| PathBuf::from(s.dir))
+        }),
+        dirs.hub.join("recording-pins"),
+    )
+    .with_runs(f.writer().db.clone());
+    if f.add_disk_source(Arc::new(recordings)).is_err() {
+        tracing::warn!("the recordings are not in the disk register");
+    }
 }

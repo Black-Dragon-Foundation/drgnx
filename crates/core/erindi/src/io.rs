@@ -6,8 +6,9 @@
 //! idle connection makes no wakeup.
 
 use crate::appears::Appears;
-use crate::bus::Follow;
+use crate::bus::{Follow, HeadMap};
 use crate::conn::{self, Proven, Wire};
+use crate::directed::{Act, Arrived, Channel, Directed, Input};
 use crate::ensure;
 use crate::redial::Machine;
 use crate::route::{Done, Outcome, Route};
@@ -18,19 +19,36 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use stund::Instant;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// What a call in the table carries back to its caller.
 pub(crate) enum Reply {
     Caller(oneshot::Sender<villa::Result<Value>>),
     /// The editor's own `bus/subscribe`: its answer is the cursors it sent, and nothing reads it.
     Subscribe,
+    /// The editor's own `subscribe` on the connection numbered LINK: its answer moves the editor channel.
+    Editor {
+        link: u64,
+    },
 }
+
+/// The methods a hub of another build still answers: the editor can ask what it is and ask it to restart.
+const MISMATCH_OK: [&str; 3] = ["status", "ping", "restart"];
 
 /// How a connected session ended.
 enum Ended {
     Lost(DialFailure),
     Stopped,
+}
+
+/// The channels the I/O task owns the ends of.
+pub(crate) struct Ends {
+    /// The UI side's commands.
+    pub rx: mpsc::UnboundedReceiver<Cmd>,
+    /// The editor channel's requests, to the receiver of `Hub::take_directed`.
+    pub directed: mpsc::Sender<Arrived>,
+    /// The heads of the followed stores: the follow state's one store.
+    pub heads: watch::Sender<HeadMap>,
 }
 
 pub(crate) struct Io {
@@ -41,6 +59,10 @@ pub(crate) struct Io {
     pub(crate) machine: Machine,
     route: Route<Reply>,
     follow: Follow,
+    /// The editor channel's one state, and the number of the connection that it is about.
+    channel: Channel,
+    link: u64,
+    directed: mpsc::Sender<Arrived>,
     /// The OS's word that the socket came: a wait for a hub ends at it.
     appears: Appears,
     /// `ratatoskr ensure` ran already (it runs once).
@@ -52,7 +74,7 @@ impl Io {
     pub(crate) fn new(
         socket: PathBuf,
         opts: Opts,
-        rx: mpsc::UnboundedReceiver<Cmd>,
+        ends: Ends,
         shared: Arc<Shared>,
         machine: Machine,
     ) -> Io {
@@ -60,11 +82,14 @@ impl Io {
             appears: Appears::new(&socket),
             socket,
             opts,
-            rx,
+            rx: ends.rx,
             shared,
             machine,
             route: Route::new(),
-            follow: Follow::default(),
+            follow: Follow::new(ends.heads),
+            channel: Channel::Off,
+            link: 0,
+            directed: ends.directed,
             ensured: false,
             ensure_task: None,
         }
@@ -84,7 +109,7 @@ impl Io {
                     return;
                 }
                 // only `dial` and `session` hold these, and they leave through `failed`
-                State::Handshake { .. } | State::Ready { .. } => {
+                State::Handshake { .. } | State::Ready { .. } | State::Mismatch { .. } => {
                     self.failed(DialFailure::Eof);
                 }
             }
@@ -128,6 +153,9 @@ impl Io {
             Cmd::Follow { stores, tx } => {
                 self.follow.add(&stores, tx);
             }
+            Cmd::Heads { stores } => {
+                self.follow.track(&stores);
+            }
             Cmd::Retry => {
                 self.machine.restart();
                 self.publish();
@@ -150,16 +178,26 @@ impl Io {
         }
     }
 
-    fn resolve(&self, d: Done<Reply>) {
+    fn resolve(&mut self, d: Done<Reply>) {
         self.shared.bytes.release(d.bytes);
         let result = match d.outcome {
             Outcome::Answer(v) => Ok(v),
-            Outcome::Error { code, message } => Err(villa::Error::new(
-                villa::Kind::from_wire(&code).unwrap_or(villa::Kind::Internal),
+            Outcome::Error {
+                code,
                 message,
-            )
-            .with_detail(code)),
+                data,
+            } => {
+                let kind = villa::Kind::from_wire(&code).unwrap_or(villa::Kind::Internal);
+                let error = villa::Error::new(kind, message).with_detail(code);
+                Err(match data {
+                    Some(data) => error.with_source(crate::HubData(data)),
+                    None => error,
+                })
+            }
             Outcome::Timeout => Err(villa::Error::timeout("the hub did not answer in time")),
+            Outcome::Refused => Err(villa::Error::refused(
+                "the hub is another build than the editor: only status, ping and restart go",
+            )),
             Outcome::Lost => Err(villa::Error::unavailable(
                 "the hub connection ended before the answer",
             )),
@@ -167,6 +205,16 @@ impl Io {
         match d.token {
             Reply::Caller(tx) => {
                 saman::delivered(tx.send(result), "erindi: a call's answer");
+            }
+            Reply::Editor { link } => {
+                let ok = match result {
+                    Ok(v) => v == Value::Bool(true),
+                    Err(e) => {
+                        tracing::warn!("the hub did not take the editor's subscription: {e}");
+                        false
+                    }
+                };
+                self.channel.step(Input::Answer { link, ok });
             }
             Reply::Subscribe => {
                 if let Err(e) = result {
@@ -229,18 +277,26 @@ impl Io {
         };
         self.machine.handshake();
         self.publish();
-        let proven = self.meanwhile(conn::handshake(stream, &cap, stuck)).await;
+        let session = self.opts.session.clone();
+        let proven = self
+            .meanwhile(conn::handshake(stream, &cap, stuck, session.as_deref()))
+            .await;
         match proven {
             None => {}
             Some(Err(f)) => self.failed(f),
             Some(Ok(p)) => match self.session(p).await {
                 Ended::Lost(why) => {
-                    for d in self.route.lost() {
+                    self.channel.step(Input::Lost);
+                    // the state says that the connection is gone before any caller learns that its call is lost
+                    let lost = self.route.lost();
+                    self.failed(why);
+                    for d in lost {
                         self.resolve(d);
                     }
-                    self.failed(why);
                 }
-                Ended::Stopped => {}
+                Ended::Stopped => {
+                    self.channel.step(Input::Lost);
+                }
             },
         }
     }
@@ -321,6 +377,11 @@ impl Io {
         self.appears.here().await
     }
 
+    /// Whether the connection takes subscriptions: it is proven and of this build.
+    fn subscribed(&self) -> bool {
+        self.machine.state().is_ready()
+    }
+
     /// The subscription on the next send: every cursor as it stands, before any call that was queued.
     fn subscribe(&mut self) {
         if let Some(sub) = self.follow.subscription() {
@@ -347,9 +408,30 @@ impl Io {
     /// The proven connection, until it ends. The subscription goes first, then the calls queued meanwhile, in order.
     async fn session(&mut self, proven: Proven) -> Ended {
         let Proven { mut wire, hello } = proven;
-        self.machine.ready(hello);
+        self.machine.ready(hello, self.opts.commit.as_deref());
+        if self.machine.state().is_ready() {
+            self.link += 1;
+            self.shared.connection.store(self.link, Ordering::Release);
+        }
         self.publish();
-        self.subscribe();
+        if matches!(self.machine.state(), State::Mismatch { .. }) {
+            // a hub of another build: no subscription, and only status, ping and restart go
+            for d in self.route.refuse_waiting(|m| MISMATCH_OK.contains(&m)) {
+                self.resolve(d);
+            }
+        } else {
+            if let Act::Subscribe = self.channel.step(Input::Ready { link: self.link }) {
+                // the editor's `subscribe` goes before the bus subscription's place: that one is put first after it
+                self.route.submit_first(
+                    Reply::Editor { link: self.link },
+                    "subscribe",
+                    json!({}),
+                    Self::due(self.opts.stuck),
+                    0,
+                );
+            }
+            self.subscribe();
+        }
         self.pump(&mut wire);
         loop {
             let now = Instant::now();
@@ -357,11 +439,29 @@ impl Io {
             tokio::select! {
                 cmd = self.rx.recv() => match cmd {
                     Some(Cmd::Call(Request { method, params, deadline, bytes, reply })) => {
-                        self.route.submit(Reply::Caller(reply), &method, params, Self::due(deadline), bytes);
-                        self.pump(&mut wire);
+                        if matches!(self.machine.state(), State::Mismatch { .. })
+                            && !MISMATCH_OK.contains(&method.as_str())
+                        {
+                            self.shared.bytes.release(bytes);
+                            saman::delivered(
+                                reply.send(Err(villa::Error::refused(
+                                    "the hub is another build than the editor: only status, ping and restart go",
+                                ))),
+                                "erindi: a call refused by a hub of another build",
+                            );
+                        } else {
+                            self.route.submit(Reply::Caller(reply), &method, params, Self::due(deadline), bytes);
+                            self.pump(&mut wire);
+                        }
                     }
                     Some(Cmd::Follow { stores, tx }) => {
-                        if self.follow.add(&stores, tx) {
+                        if self.follow.add(&stores, tx) && self.subscribed() {
+                            self.subscribe();
+                            self.pump(&mut wire);
+                        }
+                    }
+                    Some(Cmd::Heads { stores }) => {
+                        if self.follow.track(&stores) && self.subscribed() {
                             self.subscribe();
                             self.pump(&mut wire);
                         }
@@ -406,6 +506,23 @@ impl Io {
         }
     }
 
+    /// One request of the editor feed: handed to the receiver in `On`, with the link it came on. A full queue drops it and
+    /// counts it; the hub decides what a request that nobody answered means (pair writes end by their time to live).
+    fn directed(&mut self, event: &str, data: &Value) {
+        let Act::Deliver { link } = self.channel.step(Input::Push) else {
+            tracing::debug!("the hub's {event} came outside the editor channel: dropped");
+            return;
+        };
+        let arrived = Arrived {
+            link,
+            what: Directed::decode(event, data),
+        };
+        if self.directed.try_send(arrived).is_err() {
+            self.shared.directed_dropped.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!("the editor channel is full or gone: the hub's {event} is dropped");
+        }
+    }
+
     /// One message of the hub: the answer to a call, or an event of the bus.
     fn message(&mut self, v: &Value) {
         if let Some(id) = v["id"].as_u64() {
@@ -413,6 +530,7 @@ impl Io {
                 Some(e) => Outcome::Error {
                     code: e["code"].as_str().unwrap_or("internal").to_owned(),
                     message: e["message"].as_str().unwrap_or_default().to_owned(),
+                    data: e.get("data").cloned(),
                 },
                 None => Outcome::Answer(v["result"].clone()),
             };
@@ -428,7 +546,8 @@ impl Io {
             Some("bus/resync") => serde_json::from_value(v["data"].clone())
                 .map(straumr::Delivery::Resync)
                 .map_err(|e| e.to_string()),
-            _ => return,
+            Some(other) => return self.directed(other, &v["data"]),
+            None => return,
         };
         match delivery {
             Ok(d) => {

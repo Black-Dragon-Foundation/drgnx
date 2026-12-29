@@ -158,7 +158,7 @@ pub fn passed(
     Ok(matches!(to, Some(State::Proved { .. })))
 }
 
-/// The package a row's name starts with (`norn::tools::x`, `norn tools::x`), or none for a conformance case.
+/// The package a row's name starts with (`verk::x`, `verk x`), or none for a conformance case.
 fn package_of(row: &str) -> Option<&str> {
     if !row.contains("::") && row.contains('/') {
         return None;

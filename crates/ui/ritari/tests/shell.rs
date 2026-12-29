@@ -1,6 +1,5 @@
 //! T0 tests of xdg-shell scripting: configures with states, stale acks, decoration mode per profile, ping.
-mod common;
-use common::{send, Env};
+use crate::common::{send, Env};
 use serde_json::json;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::Proxy;

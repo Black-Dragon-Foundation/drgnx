@@ -1,0 +1,8 @@
+{"scenario": "exec/the-old-domr-kind-is-refused", "requires": ["v1"], "doc": "exec/start takes the kinds cargo, ert, other and container; the old `domr` kind is gone from the wire and is refused with invalid-params before anything starts, while `other` still starts the job."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT", "kind": "domr"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT", "kind": "other"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$string", "text": "$string"}}, "within_ms": 10000}

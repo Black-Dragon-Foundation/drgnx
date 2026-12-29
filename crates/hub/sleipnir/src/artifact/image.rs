@@ -8,7 +8,7 @@
 //!   has it is pulled from by digest, one that lacks it means the runner builds the image from the tree. The registry's
 //!   older image under another tag is never used for this key.
 //! - **Use.** A job runs the image by its ID, and only when the image's label names the key
-//!   ([`crate::linux::podman::ImageRef`]).
+//!   ([`jord::linux::podman::ImageRef`]).
 
 use std::collections::BTreeMap;
 
@@ -505,7 +505,7 @@ pub fn save(b: &saman::Blocking, id: &str, at: &std::path::Path) -> villa::Resul
     let at_s = at
         .to_str()
         .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
-    let out = crate::tool::limited(
+    let out = jord::tool::limited(
         b,
         std::path::Path::new("podman"),
         &["save", "--format", "oci-archive", "-o", at_s, id],
@@ -527,7 +527,7 @@ pub fn load(b2: &saman::Blocking, at: &std::path::Path) -> villa::Result<String>
     let at_s = at
         .to_str()
         .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
-    let out = crate::tool::limited(
+    let out = jord::tool::limited(
         b2,
         std::path::Path::new("podman"),
         &["load", "-q", "-i", at_s],
@@ -554,7 +554,7 @@ pub fn load(b2: &saman::Blocking, at: &std::path::Path) -> villa::Result<String>
 /// The label of image ID (the artifact key it was built for), read from podman; none: it has none.
 pub fn label_of(b: &saman::Blocking, id: &str) -> villa::Result<Option<String>> {
     let format = format!("{{{{ index .Config.Labels \"{}\" }}}}", super::LABEL);
-    let out = crate::tool::limited(
+    let out = jord::tool::limited(
         b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", &format, id],
@@ -573,7 +573,7 @@ pub fn label_of(b: &saman::Blocking, id: &str) -> villa::Result<Option<String>> 
 
 /// The ID podman gives image REFERENCE (`podman image inspect`).
 pub fn id_of(b: &saman::Blocking, reference: &str) -> villa::Result<String> {
-    let out = crate::tool::limited(
+    let out = jord::tool::limited(
         b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", "{{.Id}}", reference],
@@ -610,10 +610,10 @@ pub fn job_argv(
     src: &std::path::Path,
     cache: &std::path::Path,
     dir: &std::path::Path,
-    ra: &crate::linux::podman::RunnerArgs,
+    ra: &jord::linux::podman::RunnerArgs,
     from: Option<&str>,
 ) -> villa::Result<Vec<String>> {
-    use crate::linux::podman::{self, BuildReq};
+    use jord::linux::podman::{self, BuildReq};
     let bad = |why: String| villa::Error::invalid(why);
     let i = b
         .image
@@ -687,11 +687,11 @@ mod tests {
         vec![
             (
                 "test/container/Containerfile.rust",
-                "# base: dev base/dev.txt\nFROM base\nCOPY --chmod=0755 rust-packages.sh \\\n  nidhogg.sh /usr/local/bin/\nCOPY --from=builder /x /y\nADD https://example.org/a.tgz /opt/\nCOPY base/ /etc/base/\nRUN true\n",
+                "# base: dev base/dev.txt\nFROM base\nCOPY --chmod=0755 rust-packages.sh \\\n  tools.sh /usr/local/bin/\nCOPY --from=builder /x /y\nADD https://example.org/a.tgz /opt/\nCOPY base/ /etc/base/\nRUN true\n",
             ),
             ("test/container/base/dev.txt", "base image one\n"),
             ("test/container/rust-packages.sh", "echo packages\n"),
-            ("test/container/nidhogg.sh", "echo nidhogg\n"),
+            ("test/container/tools.sh", "echo tools\n"),
             ("test/container/base/a.cfg", "a\n"),
             ("test/container/base/z/b.cfg", "b\n"),
         ]
@@ -717,7 +717,7 @@ mod tests {
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/container/image-tag.sh");
         let file = t.path().join("test/container/Containerfile.rust");
-        let out = crate::tool::limited(
+        let out = jord::tool::limited(
             b,
             Path::new("/bin/bash"),
             &[script.as_os_str(), file.as_os_str()],
@@ -742,7 +742,7 @@ mod tests {
             assert_eq!(hub, script_tag(b, &files));
             // and after edits to each kind of input: a copied file, a file in a copied folder, the base
             for (path, to) in [
-                ("test/container/nidhogg.sh", "echo changed\n"),
+                ("test/container/tools.sh", "echo changed\n"),
                 ("test/container/base/z/b.cfg", "B\n"),
                 ("test/container/base/dev.txt", "base image two\n"),
             ] {
@@ -763,12 +763,12 @@ mod tests {
     fn a_source_the_tree_lacks_is_an_error_never_a_partial_tag() {
         saman::entry(|b| {
             let mut files = fixture();
-            files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
+            files.retain(|(p, _)| *p != "test/container/tools.sh");
             let e = image_tag(b, &tree(&files), "test/container/Containerfile.rust")
                 .unwrap_err()
                 .message()
                 .to_string();
-            assert!(e.contains("nidhogg.sh"), "{e}");
+            assert!(e.contains("tools.sh"), "{e}");
         })
         .unwrap();
     }
@@ -873,12 +873,12 @@ mod tests {
                     "test/container/base/a.cfg",
                     "test/container/base/dev.txt",
                     "test/container/base/z/b.cfg",
-                    "test/container/nidhogg.sh",
                     "test/container/rust-packages.sh",
+                    "test/container/tools.sh",
                 ]
             );
             // a source the tree lacks is an error, as for the tag
-            files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
+            files.retain(|(p, _)| *p != "test/container/tools.sh");
             assert!(keyed_files(b, &tree(&files), CONTAINERFILE).is_err());
         })
         .unwrap();
@@ -902,8 +902,8 @@ mod tests {
             assert_eq!(want.len(), 6);
             assert_eq!(staged.files_under("."), want);
             assert_eq!(
-                eitri::fs::read_to_string(b, dest.join("test/container/nidhogg.sh")).unwrap(),
-                "echo nidhogg\n"
+                eitri::fs::read_to_string(b, dest.join("test/container/tools.sh")).unwrap(),
+                "echo tools\n"
             );
         })
         .unwrap();
@@ -961,7 +961,7 @@ mod tests {
                     allow: vec![],
                 }),
             };
-            let ra = crate::linux::podman::RunnerArgs::local("abcd1234");
+            let ra = jord::linux::podman::RunnerArgs::local("abcd1234");
             let argv = job_argv(b, &build, &src, &cache, &dir, &ra, None).unwrap();
             let n = argv.len();
             let staged = dir.join(STAGED);
@@ -976,7 +976,7 @@ mod tests {
             );
             assert!(eitri::fs::present(
                 b,
-                staged.join("test/container/nidhogg.sh")
+                staged.join("test/container/tools.sh")
             ));
             assert!(!eitri::fs::present(b, staged.join("README.md")));
         })

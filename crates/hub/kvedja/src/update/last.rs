@@ -42,6 +42,18 @@ pub fn text(version: Option<&str>, end: &UpdateEnd) -> String {
     doc.to_string()
 }
 
+/// The version whose update ended with it current and not checked ([`UpdateEnd::Refused`] at the roll back), as the user or
+/// its manifest named it (empty: not named). None: the last update did not end so.
+pub fn not_passed(b: &saman::Blocking, data: &Path) -> Option<String> {
+    let doc: toml_edit::DocumentMut = eitri::fs::read_to_string(b, path(data))
+        .ok()?
+        .parse()
+        .ok()?;
+    let word = |key: &str| doc.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+    (word("result") == "refused" && word("step") == step_name(Step::RollBack))
+        .then(|| word("version").to_owned())
+}
+
 /// The step as the file names it: lower case, one word.
 fn step_name(s: Step) -> String {
     format!("{s:?}").to_lowercase()

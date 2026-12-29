@@ -8,7 +8,7 @@
 //! - `mcp/attach`: a bridge for an agent outside drgnx turns its connection to MCP; its identity is the hub's to
 //!   compute from the peer process, never a claim.
 //!
-//! The questions about the project's code are the `code` tool of those tools (`norn::tools::code`); no other server
+//! The questions about the project's code are the `code` tool of those tools (`verk::code`); no other server
 //! answers them for an outside agent.
 
 use super::method;

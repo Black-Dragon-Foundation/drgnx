@@ -41,6 +41,10 @@ pub enum Cond {
     Ack {
         serial: u64,
     },
+    /// At least N frame callbacks wait for their answer.
+    Frames {
+        n: u64,
+    },
 }
 
 impl Cond {
@@ -50,6 +54,7 @@ impl Cond {
             Cond::Ack { serial } => {
                 format!("no toplevel commit with a buffer that acked configure {serial}")
             }
+            Cond::Frames { n } => format!("fewer than {n} frame callbacks wait"),
             Cond::Popup { before } => format!("no popup other than {before:?}"),
             Cond::Input { req, since } => format!("no {req:?} in the input log from seq {since}"),
             Cond::Selection { kind, after, .. } => {
@@ -114,9 +119,12 @@ pub fn wait(state: &mut State, req: &Value, stream: &UnixStream) -> Option<Value
             };
             Cond::Ack { serial }
         }
+        Some("frames") => Cond::Frames {
+            n: req.get("n").and_then(Value::as_u64).unwrap_or(1),
+        },
         other => {
             return Some(err(format!(
-                "wait: unknown \"for\" {other:?} (popup, input, selection, commits or ack)"
+                "wait: unknown \"for\" {other:?} (popup, input, selection, commits, ack or frames)"
             )))
         }
     };
@@ -174,6 +182,10 @@ fn met(state: &mut State, cond: &Cond) -> Option<Value> {
             .iter()
             .find(|e| e["seq"].as_u64().unwrap_or(0) >= *since && e["req"].as_str() == Some(req))
             .map(|e| json!({"ok": true, "entry": e})),
+        Cond::Frames { n } => {
+            let count = crate::clock::outstanding(state)["callbacks"].as_u64()?;
+            (count >= *n).then(|| json!({"ok": true, "count": count}))
+        }
     }
 }
 

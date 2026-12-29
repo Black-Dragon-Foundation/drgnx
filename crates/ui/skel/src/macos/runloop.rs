@@ -63,7 +63,7 @@ thread_local! {
 /// reached nothing after the full-screen and Dock rows, while the window was key).
 pub static KEY_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// The window of notification `n` takes its content view (the Emacs view) back as first responder when it holds that
+/// The window of notification `n` takes its content view (the host view) back as first responder when it holds that
 /// itself or nothing: AppKit leaves the window its own first responder after a full-screen transition and the Dock
 /// (round 12: from the full-screen and miniaturize rows on, `:first-responder` was the window), and then key events
 /// reach the window, never the view's `interpretKeyEvents:`, so Option and dead keys, Command-Shift and marked text

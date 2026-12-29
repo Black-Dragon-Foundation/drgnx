@@ -5,13 +5,17 @@
 //!   worktree's real path. A linked worktree maps to its main checkout (`git rev-parse --git-common-dir`), so worktree
 //!   agents search main's store.
 //! - **The deny-list.** A root `DenyList::check_root` refuses is refused before any file is listed; inside an allowed
-//!   root, every file is checked again on its way into the list.
+//!   root, every file is checked again on its way into the list, against the hub's list as it is then. What the stores
+//!   have of a file that the list names now goes at the open (`denied`), before anything answers.
 //! - **Tier 1** is the store's (`hrafn::state`): a watcher's save marks its path dirty in the store at once, a git
 //!   change or an overflow makes a pass over everything due, and [`Project::run_due`] runs the pass the store says is due
 //!   (git after `index.lock` and 2 s of quiet, a save after [`SAVE_DEBOUNCE`], 100 ms, a pass a kill cut at once, a
-//!   failed one at its retry); idle tier 2 takes a watched project's events itself, so a save is refreshed without a
-//!   tick from outside. At open, the catch-up marks what changed while the hub was down. Without watches,
-//!   [`Project::fresh_for_query`] diffs the blobs at query time. [`Project::refresh_now`] runs a pass now.
+//!   failed one at its retry). The project's driver ([`Project::start_driver`]) calls it when the watcher tells of
+//!   something and when a time comes; tier 2 takes no events. An open lists nothing: it makes a pass over everything due,
+//!   which finds what changed while the hub was down. Without watches, [`Project::fresh_for_query`] diffs the blobs at
+//!   query time. [`Project::refresh_now`] runs a pass now.
+//! - **Whether the rows are as new as the files** is the record's to say (`track`), for the main checkout and each
+//!   worktree, and nobody else's: the watch, the events and the listings are its inputs, and a query asks it (`gate`).
 //! - **Fresh** (Hrafn H3, batch 5): the files an edit's pass wrote within `hrafn::state::FRESH_WINDOW` whose keys a
 //!   cache lacks, a query of the store per cache (`hrafn::state::fresh_of`); the cause decides, never a count (a first
 //!   build or a branch switch is the backlog's). A query embeds their missing keys within `search.fresh-ms`
@@ -30,42 +34,52 @@
 //!   Idle, it stays idle until a wake finds a key missing or a down source is due. What it does is published as a
 //!   [`Status`].
 
+mod denied;
 mod events;
 mod flight;
 mod fresh;
 mod gate;
 mod history;
 mod overlays;
+mod pace;
 mod pressure;
 pub mod probes;
 mod run;
+mod standing;
 mod tier1;
 pub mod tier2;
+mod track;
 mod user;
 mod watcher;
 
 pub use fresh::{FreshEmbed, FreshWhy};
-pub use pressure::wire as store_pressure_wire;
+pub use pressure::{Slow, wire as store_pressure_wire};
+pub use track::{Doubt, TreeState, UnwatchedWhy};
 
 use super::caches::Caches;
+use super::engine_pool::{EnginePool, PoolTokens};
 use super::history::{Filter, History, HistoryStatus, SyncReport};
 use super::manage::{META_STATE, PauseWhy, RootState, UserSet, UserState};
+use super::send::Gate;
 use super::sources::{
-    ChainEntry, DocSource, FillOutcome, Item, Slot, Source, SourceChain, run_pass_with,
+    ChainEntry, DocSource, FillOutcome, Item, Sends, Slot, Source, SourceChain, run_pass_with,
 };
 use super::{DocEmbedder, power};
 use crate::clock;
+use crate::host::{Unknown, WhichProject};
 use hrafn::state::{Cause, Due, Pass, Settle};
 use hrafn::{
-    CodeStore, Config, Git, GitCli, Lag, Listed, Refresh, StoreError, VectorCache, WatchEvent,
+    CodeStore, Config, Found, Git, GitCli, Lag, Refresh, StoreError, VectorCache, WatchEvent,
 };
 use hrafn_embed::fingerprint::Identity;
-use norn::deny::{DenyList, RootVerdict, Verdict};
+use norn::deny::{After, DenyList, RootVerdict, SharedDeny, Verdict};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+#[cfg(feature = "test-hooks")]
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
@@ -88,6 +102,12 @@ const SETTLE: Settle = Settle {
     save: SAVE_DEBOUNCE,
     git: GIT_QUIET,
 };
+/// No quiet period: what waits for a pass at all. The quiet period is for passes that nobody waits for, so a query's gate
+/// applies none.
+const NOW: Settle = Settle {
+    save: Duration::ZERO,
+    git: Duration::ZERO,
+};
 /// The most keys of the dirty set one fresh step reads.
 pub const FRESH_KEYS: u32 = 256;
 /// The most keys one query-time fresh step starts (`Project::embed_dirty`): a larger dirty set (a worktree that differs
@@ -101,11 +121,14 @@ pub const FRESH_MS: Duration = Duration::from_millis(150);
 pub const DIFF_LIMIT: usize = 2000;
 /// Worktree overlays a project holds rows for (resident trees); the least recently used one goes first.
 pub const RESIDENT_CAP: usize = 16;
-/// How long a query waits for the checks its gate started (a seed, a re-diff, the watcher's proof): past it the answer
-/// says what lags. A check is bounded by what changed, so this ends a hung one, never a long one.
-pub const GATE_WAIT: Duration = Duration::from_secs(2);
-/// How long the gate waits for a watcher's cookie to come back before it checks the tree itself.
-pub const COOKIE_WAIT: Duration = Duration::from_millis(500);
+/// How long one query waits in all for its rows to be brought up to the checkout (the watcher's proof, a small pass, a
+/// worktree's check): each wait ends with its event, and past this time the answer is of the rows that there are and says
+/// what lags. It is long enough for the row of a file that was saved now, and it is never spent on longer work: while a job
+/// of tier 1 runs that is older than this, the query does not wait for tier 1 at all.
+pub const GATE_WAIT: Duration = Duration::from_millis(150);
+/// The same wait of a request that wants the pass itself and not a quick answer ([`Project::fresh_for_query`]: an import of
+/// vectors, which needs the keys of the files as they are).
+pub const PASS_WAIT: Duration = Duration::from_secs(2);
 /// A tree unused this long loses its rows (it seeds again on its next use).
 pub const TREE_IDLE: Duration = Duration::from_secs(14 * 24 * 3600);
 /// How often removed and idle trees are swept.
@@ -119,8 +142,11 @@ pub struct ViewOf {
     pub worktree: Option<String>,
     /// Where the view's files are read (`now`): the tree's root, or the main checkout's.
     pub root: PathBuf,
+    /// The checkout that is asked about. The texts that are not on disk are always its own: while its tree is `seeding`, the
+    /// files of the answer are the main checkout's (`root`), and the unsaved text there is of another tree.
+    pub checkout: PathBuf,
     /// The tree's state; none for the main checkout. While `seeding`, `view` is the base.
-    pub state: Option<hrafn::TreeState>,
+    pub state: Option<TreeState>,
     /// What the answer says about itself: the commits its rows were made at, and what the gate could not bring up to
     /// the checkout (empty: exact).
     pub fresh: hrafn::Freshness,
@@ -133,7 +159,7 @@ pub struct TreeLive {
     pub key: String,
     pub root: String,
     pub door: hrafn::DoorKind,
-    pub state: hrafn::TreeState,
+    pub state: TreeState,
     pub watched: bool,
     /// Its `file` rows: the paths where it differs from the base.
     pub rows: u32,
@@ -146,10 +172,10 @@ pub struct TreeLive {
 /// The project of ROOT: its main checkout's real path and its id. Norn's door owns the definition (a minted id, kept
 /// across a move, shared by clones and worktrees); this keeps none.
 pub async fn project_id(
-    door: &norn::project::Door,
+    door: &(impl WhichProject + ?Sized),
     root: &Path,
-) -> villa::Result<(PathBuf, String)> {
-    let who = door.identify(root).await?;
+) -> Result<(PathBuf, String), Unknown> {
+    let who = door.which_project(root).await?;
     Ok((who.root, who.id))
 }
 
@@ -183,12 +209,15 @@ fn git_recency(b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
         .collect())
 }
 
-/// The cause of the pass DUE calls for: its own for a pass over everything; an edit's for settled saves (each dirty
-/// row says its own cause in the pass).
-fn due_cause(due: &Due) -> Cause {
-    match due {
-        Due::All(c) => *c,
-        Due::Files(_) => Cause::Edit,
+/// The main checkout as the watcher's tree: the checkout BASE, which can be a linked worktree of the project at MAIN.
+fn main_spec(b: &saman::Blocking, base: &Path, main: &Path) -> hrafn::TreeSpec {
+    match stofn::gitdirs::git_dirs(b, base) {
+        Some((gitdir, _)) if base != main => hrafn::TreeSpec {
+            key: hrafn::MAIN_TREE.into(),
+            root: base.to_path_buf(),
+            gitdir,
+        },
+        _ => hrafn::TreeSpec::main(main),
     }
 }
 
@@ -224,13 +253,12 @@ pub struct ProjectSpec {
     pub state: PathBuf,
     /// The state's vector caches, shared by every project of it.
     pub caches: Arc<Caches>,
-    /// HOME and the config directory, for the deny-list.
-    pub home: PathBuf,
-    pub config_dir: PathBuf,
+    /// The hub's deny-list: the one that is shared, never a copy of it.
+    pub deny: SharedDeny,
     /// The hub's parser set holder: the store's passes chunk with the set in use at each pass.
     pub parsers: Arc<hrafn::chunk::Parsers>,
-    /// Norn's door to the project table: which project the root is in, and so its store.
-    pub door: norn::project::Door,
+    /// Who knows which project the root is in, and so its store.
+    pub door: Arc<dyn WhichProject>,
     /// The project's user layer (`search.rules`) and `search.off`, as the hub resolved them. The repo's
     /// layer (`.drgnx/search.toml`) is read at every listing, not here.
     pub config: Config,
@@ -254,6 +282,8 @@ pub struct ProjectSpec {
 pub enum ProjectError {
     /// The deny-list refuses the root.
     Denied(String),
+    /// The user's deny file has a problem, or this process has no list from its hub: no project opens until there is one.
+    NoDenyList(norn::deny::NoList),
     Io(io::Error),
     Store(StoreError),
 }
@@ -262,6 +292,7 @@ impl std::fmt::Display for ProjectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProjectError::Denied(why) => write!(f, "the project root is refused: {why}"),
+            ProjectError::NoDenyList(why) => write!(f, "{why}"),
             ProjectError::Io(e) => write!(f, "{e}"),
             ProjectError::Store(e) => write!(f, "{e}"),
         }
@@ -319,10 +350,13 @@ pub enum Wait {
     Load,
     /// The state directory's disk is near its floor ([`super::host::below_floor`]).
     DiskFloor,
-    /// A store thread says its disk is slow (its pressure, [`urdr::pressure`]): `elevated` holds tier 2, `saturated`
-    /// holds it even for `index now`. It ends when the thread's reading moves, or when the reading is older than
-    /// [`urdr::pressure::STALE`].
-    StoreSlow(urdr::pressure::PressureWhy),
+    /// A disk of the stores is slow (its pressure, [`urdr::disk`]): `elevated` holds tier 2, `saturated` holds it even for
+    /// `index now`. It ends when the disk's reading moves, or when the reading is older than [`urdr::pressure::STALE`].
+    StoreSlow(Slow),
+    /// Nothing may be sent under the deny-list as it is: the user bypasses a problem of it
+    /// ([`norn::deny::SharedDeny::bypass`]), another one is in force and the project has not followed it yet, or no look has an
+    /// answer.
+    DenyList,
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
     NoSource(Option<String>),
 }
@@ -371,34 +405,38 @@ pub struct Status {
 #[derive(Clone)]
 enum Job {
     Seed,
-    /// A re-diff: a git event, a lost event, a restart, or a query in a stale or unwatched tree.
+    /// A re-diff: a git event, a lost event, new rules, or a query whose needs the rows do not have.
     Check,
-    /// Re-check these paths (watcher and feed hints).
-    Recheck(Vec<String>),
+    /// Re-check these paths: the hints that the step with this number took from the watcher.
+    Recheck {
+        paths: Vec<String>,
+        step: u64,
+    },
 }
 
-/// What the hub knows of a tree beyond its registry row.
+/// What tier 1 does in its turn.
+enum Turn {
+    /// A pass over the files listed in the turn, for this cause (none: the store and the commit say it).
+    Pass(Option<Cause>),
+    /// These files were listed before the turn: a pass when the rows differ from them or something waits for one.
+    Diff(Seen),
+}
+
+/// The jobs of a tree in the hub. What is known of its watch and of the age of its rows is the record's ([`track`]).
 #[derive(Default)]
 struct Live {
-    /// The project's watcher serves it.
-    watched: bool,
-    /// Its watch was asked for since it was opened or lost: asked again after a loss, at the tree's next use.
-    tried: bool,
-    /// The watcher said it lost the tree (`Lost`): when it runs unwatched, that is the reason.
-    lost: bool,
     /// Jobs of the tree in flight (seed, check, re-checks): the gate waits for none.
     jobs: u32,
     /// A seed or check runs.
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
     again: bool,
-    checked: Option<stund::Pace>,
     checks: u64,
     last: Option<hrafn::overlay::Seed>,
 }
 
 #[derive(Default)]
-struct Gate {
+struct Hold {
     hold_until: Option<stund::Instant>,
     /// A task waits for the hold to end.
     timer: bool,
@@ -413,10 +451,14 @@ struct Inner {
     store: Arc<CodeStore>,
     /// The state's vector caches, shared with every project of the state.
     caches: Arc<Caches>,
-    /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's generation then
-    /// (keyed by version: a write since, a worktree's rows too, makes it a miss and the set is told again).
-    held: Mutex<HashMap<String, (u64, i64)>>,
-    deny: DenyList,
+    /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's version then
+    /// (a write since, a worktree's rows too, makes it a miss and the set is told again).
+    held: Mutex<HashMap<String, urdr::Version>>,
+    /// The hub's deny-list since the look that let the project open, read at each check.
+    deny: After,
+    /// What may go to a source, and the list that the rows hold to: the one of the open, then each one that the hub let the
+    /// project stay open under ([`Project::follow_list`]).
+    sends: Arc<Sends>,
     config: Config,
     /// Tier 2's sources: the spec's embedders, and what [`Project::add_sources`] added.
     sources: Mutex<Vec<Arc<dyn Source>>>,
@@ -436,7 +478,7 @@ struct Inner {
     power_root: PathBuf,
     /// The hub's state directory: the disk floor is its filesystem's.
     state_dir: PathBuf,
-    gate: Mutex<Gate>,
+    gate: Mutex<Hold>,
     /// What is not a fact of tier 2's state: the failure count and the floor's backoff ([`tier2::Core`]).
     core: Mutex<tier2::Core>,
     /// The remote sources whose probe failed, each with its backoff.
@@ -445,6 +487,11 @@ struct Inner {
     host_watched: std::sync::atomic::AtomicBool,
     /// What the user set (`search/pause`, `resume`, `stop`, `index now`), as the store's `index_state` keeps it.
     user: Mutex<UserSet>,
+    /// Runs the changes of [`Inner::user`] and of its row in the store, one at a time (`user.rs`, the one writer).
+    user_turns: saman::ordered::Ordered,
+    /// How many times `index now` was asked for since the project opened: a look that is older than the last ask does not
+    /// end it. Counted in a turn of `user_turns`.
+    now_asks: std::sync::atomic::AtomicU64,
     wake: Notify,
     /// A thread waits for a cache writer's release ([`Inner::watch_writer`]): one at a time.
     writer_watch: std::sync::atomic::AtomicBool,
@@ -457,22 +504,33 @@ struct Inner {
     state_bus: std::sync::OnceLock<(straumr::Volatile, Mutex<Option<RootState>>)>,
     /// Runs tier 1's passes, a worktree's seed or check and the drop of a tree, one at a time.
     tier1: saman::ordered::Ordered,
-    /// The project's own stop tree: tier 1's owner starts in it when the project opens, [`Project::close`] ends it.
+    /// The project's own stop tree: tier 1's owner and the user state's start in it when the project opens,
+    /// [`Project::close`] ends it.
     owners: saman::tree::Tree,
-    /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
-    /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
-    events: Mutex<Option<Vec<WatchEvent>>>,
-    /// Counts the events pushed: each waiter holds a receiver, and one that sees it change takes [`Inner::events`].
+    /// Runs the step that takes the watcher's events and writes them to the store, one at a time and each to its end
+    /// ([`Inner::take_events`]): no caller sees a store without events that another has taken.
+    taking: saman::ordered::Ordered,
+    /// The stop tree of [`Inner::taking`] alone: [`Project::close`] ends it before it collects the trees' jobs, because a
+    /// step starts them.
+    intake: saman::tree::Tree,
+    /// What the last step took and could not write; the next step writes it first. Only a step writes it.
+    untaken: Mutex<events::Taken>,
+    /// The record of each tree, with the queue of the watcher's events not taken yet: the one owner of what is current. A
+    /// thread owns the blocking read of the watcher's stream and pushes here (see [`Project::watch`]).
+    tracks: track::Tracks,
+    /// Counts the events pushed and the cookies that came back: each waiter holds a receiver.
     arrived: watch::Sender<u64>,
+    /// When the driver may list again.
+    pace: Mutex<pace::Pace>,
     /// The project's one watcher, which more trees (worktrees) join.
     watcher: Mutex<Option<Arc<hrafn::ProjectWatch>>>,
-    /// Others reading the same events (the edit history): each event is copied to them as `tick` takes it.
+    /// Others reading the same events (the follower of the refs): each event is copied to them as a step takes it.
     taps: Mutex<Vec<std::sync::mpsc::Sender<WatchEvent>>>,
     /// The worktree overlays' state in the hub, by tree.
     trees: Mutex<HashMap<hrafn::TreeId, Live>>,
     /// The trees' running work (seeds, checks, re-checks, sweeps).
     jobs: Mutex<Vec<crate::clock::Spawned<()>>>,
-    /// The tasks the project owns for its whole life (its driver, its history feed, the typing hold's timer): ended by
+    /// The tasks the project owns for its whole life (its driver, its anchor check, the typing hold's timer): ended by
     /// [`Project::close`], which waits for each.
     owned: Mutex<Vec<crate::clock::Spawned<()>>>,
     /// Asks the index's merger (a task of `owned`, started by the first ask) to look for merges: what a pass, a save or
@@ -484,12 +542,8 @@ struct Inner {
     merge_done: watch::Sender<u64>,
     /// The merger task is started.
     merger_started: std::sync::atomic::AtomicBool,
-    /// The threads the project owns (the watcher's reader, the edit history's tap): joined by [`Project::close`].
-    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// [`Project::close`] has begun: a thread that polls for it ends.
     ending: std::sync::atomic::AtomicBool,
-    /// The history feed is attached.
-    fed: std::sync::atomic::AtomicBool,
     /// The sequence of the saves the main checkout's watcher gave (it only grows): a save's, and a pass's mark.
     save_seq: std::sync::atomic::AtomicU64,
     /// When the trees were last swept.
@@ -498,8 +552,6 @@ struct Inner {
     idle: watch::Sender<u64>,
     /// The watcher's cookies that came back and no gate has taken yet: (tree key, id).
     cookies: Mutex<HashSet<(String, u64)>>,
-    /// The keys of the trees the watcher lost and the project has not marked yet.
-    lost: Mutex<HashSet<String>>,
     /// Worktree overlays held ([`RESIDENT_CAP`] unless [`Project::set_resident_cap`] moved it).
     resident_cap: std::sync::atomic::AtomicUsize,
     /// How long a query waits for the gate's checks ([`GATE_WAIT`] unless [`Project::set_gate_wait`] moved it).
@@ -514,6 +566,10 @@ struct Inner {
     history: tokio::sync::OnceCell<Arc<History>>,
     /// The fingerprints (hex) whose cache holds the history's keys as of its last read.
     history_held: Mutex<HashSet<String>>,
+    /// A read of the history brought new commits: tier 2's next round starts its history cursors again.
+    history_new: std::sync::atomic::AtomicBool,
+    /// `search.history-vectors`: off, no commit message is sent. Its one writer is [`Project::set_history_vectors`].
+    history_vectors: Arc<std::sync::atomic::AtomicBool>,
     /// The query-time fresh steps that run, by the cache's fingerprint (hex): each ends by sending true. A question
     /// that finds one waits for it within its limit and starts no second one over the same keys ([`Project::embed_dirty`]).
     fresh_flights: Mutex<HashMap<String, watch::Receiver<bool>>>,
@@ -522,32 +578,157 @@ struct Inner {
     /// Test-hooks: the limits the stores judge their disk by ([`ProjectSpec::test_pressure`]).
     #[cfg(feature = "test-hooks")]
     test_pressure: Option<urdr::pressure::Limits>,
+    /// Test-hooks: holds tier 2 between the state a round says and its wait ([`Project::hold_rounds`]).
+    #[cfg(feature = "test-hooks")]
+    round_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next step that takes the watcher's events between the take and the write
+    /// ([`Project::hold_events`]).
+    #[cfg(feature = "test-hooks")]
+    events_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the next step that takes the watcher's events ends with a store error after the take
+    /// ([`Project::fail_events_once`]).
+    #[cfg(feature = "test-hooks")]
+    events_fail: std::sync::atomic::AtomicBool,
+    /// Test-hooks: holds the watcher's reader between the next event it has and the wake for it ([`Project::hold_wake`]).
+    #[cfg(feature = "test-hooks")]
+    wake_hold: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// Test-hooks: holds the next pass of tier 1 between its listing and the rest ([`Project::hold_pass`]).
+    #[cfg(feature = "test-hooks")]
+    pass_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next listing of a query's gate before its turn of tier 1 ([`Project::hold_listing`]).
+    #[cfg(feature = "test-hooks")]
+    listing_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next drop of a worktree between its choice and its turn ([`Project::hold_drop`]).
+    #[cfg(feature = "test-hooks")]
+    drop_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next opening of a worktree before it writes the tree's row ([`Project::hold_open`]).
+    #[cfg(feature = "test-hooks")]
+    open_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the next job of a worktree fails ([`Project::fail_tree_job_once`]).
+    #[cfg(feature = "test-hooks")]
+    tree_fail: std::sync::atomic::AtomicBool,
+    /// Test-hooks: holds the next job of a worktree at its begin ([`Project::hold_tree_job`]).
+    #[cfg(feature = "test-hooks")]
+    tree_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the last thing that a stop or the close of the project had to wait for ([`Project::end_waits`]).
+    #[cfg(feature = "test-hooks")]
+    end_waits: watch::Sender<Option<EndWait>>,
+    /// Tier 2's loop, when it runs.
+    tier2_task: Mutex<Option<crate::clock::Spawned<()>>>,
+    /// When the job began that has tier 1's turn now; none between two jobs. [`Inner::in_turn`] alone writes it.
+    turn_began: Arc<Mutex<Option<stund::Instant>>>,
+    /// The worktrees (by key) that are being opened: one opening for each ([`Inner::open_soon`]).
+    opening: Mutex<HashSet<String>>,
 }
 
-impl Drop for Inner {
-    /// Only asks: tier 1's owner ends by itself, and nothing waits for it here ([`Project::close`] waits).
-    fn drop(&mut self) {
-        self.tier1.stop();
+/// What a stop or the close of a project waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndWait {
+    /// The tasks that were asked to end: tier 2, the worktrees' jobs, the project's own tasks.
+    Tasks,
+    /// Tier 1's owner and the user state's, each with the job that runs.
+    Owners,
+}
+
+/// Test-hooks: a hold at one place of the project's work: where a round of tier 2 has said its state and does not wait yet
+/// ([`Project::hold_rounds`]), or where the watcher's events are taken and not written yet ([`Project::hold_events`]). A
+/// test that acts there forces the order that a loaded machine gives by itself.
+#[cfg(feature = "test-hooks")]
+pub struct RoundHold {
+    /// How many rounds came to the hold.
+    reached: watch::Sender<usize>,
+    go: tokio::sync::Semaphore,
+}
+
+#[cfg(feature = "test-hooks")]
+impl RoundHold {
+    /// Until the N-th round is at the hold (or was).
+    pub async fn reached(&self, n: usize) {
+        let mut rx = self.reached.subscribe();
+        // the sender is this hold's own: it lives as long as the wait
+        assert!(rx.wait_for(|r| *r >= n).await.is_ok(), "the hold is gone");
+    }
+
+    /// Lets one round go on.
+    pub fn let_go(&self) {
+        self.go.add_permits(1);
+    }
+
+    /// A round comes to the hold and waits for [`RoundHold::let_go`].
+    async fn pass(&self) {
+        self.reached.send_modify(|r| *r += 1);
+        if let Ok(permit) = self.go.acquire().await {
+            permit.forget();
+        }
     }
 }
 
-/// What [`Project::feed`] reads of the edit history's `file-version` event (`ratatoskr::history::FileVersion`, which
-/// implements it): the worktree and the path a version was made of. The port keeps the history above this crate.
-pub trait FileVersion: Clone + Send + 'static {
-    fn worktree_path(self) -> (String, String);
+impl Inner {
+    /// TASKS asked to end, all of them first, then waited for together: when this returns, each future is dropped, and with
+    /// it all it held of the project.
+    ///
+    /// The wait ends by itself: a task that was asked to end is dropped at its next await, and none of these tasks closes a
+    /// project, so none waits for the caller.
+    async fn end_tasks(&self, tasks: Vec<crate::clock::Spawned<()>>) {
+        // the first poll of each `stop` asks its task to end
+        let mut ends: Vec<_> = tasks.iter().map(|t| Box::pin(t.stop())).collect();
+        let all = std::future::poll_fn(|cx| {
+            ends.retain_mut(|end| match end.as_mut().poll(cx) {
+                std::task::Poll::Pending => true,
+                std::task::Poll::Ready(r) => {
+                    // a cancelled task is the end asked for
+                    if r.as_ref()
+                        .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
+                    {
+                        annall::done(r, "project");
+                    }
+                    false
+                }
+            });
+            match ends.is_empty() {
+                true => std::task::Poll::Ready(()),
+                false => std::task::Poll::Pending,
+            }
+        });
+        self.waited(EndWait::Tasks, all).await;
+    }
+
+    /// END, awaited by a stop or the close of the project. Test-hooks: WHAT is told when END is not over at the first look.
+    async fn waited<F: Future>(&self, what: EndWait, end: F) -> F::Output {
+        tracing::trace!("search: the end of {}: {what:?}", self.root.display());
+        #[cfg(feature = "test-hooks")]
+        let mut end = std::pin::pin!(end);
+        #[cfg(feature = "test-hooks")]
+        {
+            let first = std::future::poll_fn(|cx| std::task::Poll::Ready(end.as_mut().poll(cx)));
+            if let std::task::Poll::Ready(out) = first.await {
+                return out;
+            }
+            self.end_waits.send_replace(Some(what));
+        }
+        end.await
+    }
+}
+
+impl Drop for Inner {
+    /// Only asks: the owners end by themselves, and nothing waits for them here ([`Project::close`] waits).
+    fn drop(&mut self) {
+        self.tier1.stop();
+        self.user_turns.stop();
+        self.taking.stop();
+    }
 }
 
 /// One project's index. Dropping it stops tier 2; its workers exit when their stdin closes.
 pub struct Project {
     inner: Arc<Inner>,
-    tier2: Mutex<Option<crate::clock::Spawned<()>>>,
 }
 
 impl Drop for Project {
     fn drop(&mut self) {
         // every task of the project holds the project (`follow` waits on a view whose sender the project's own caches
         // keep): a task left running keeps the caches, and their writer locks, for good
-        let held = saman::lock(&self.tier2).take();
+        let held = saman::lock(&self.inner.tier2_task).take();
         let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
         let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
         for h in held.iter().chain(jobs.iter()).chain(owned.iter()) {
@@ -559,34 +740,24 @@ impl Drop for Project {
 impl Project {
     /// Opens (creating) the project's store; refuses a root the deny-list refuses, before anything is listed.
     pub async fn open(spec: ProjectSpec) -> Result<Project, ProjectError> {
-        let (home, config_dir, first) = (
-            spec.home.clone(),
-            spec.config_dir.clone(),
-            spec.root.clone(),
-        );
-        let (deny, verdict) = saman::blocking::FS
-            .run("muninn-deny-load", move |b| {
-                let deny = DenyList::load(b, &home, &config_dir);
-                let verdict = deny.check_root(b, &first);
-                (deny, verdict)
-            })
-            .await?;
-        if let RootVerdict::Denied { why } = verdict {
-            return Err(ProjectError::Denied(why));
-        }
-        let (root, id) = project_id(&spec.door, &spec.root)
+        // one list for the whole open; the hub opens the project again when the list moves
+        let looked = spec.deny.look().await;
+        let list = looked.search().map_err(ProjectError::NoDenyList)?;
+        let refused = async |root: PathBuf| {
+            let list = list.clone();
+            match saman::blocking::FS
+                .run("muninn-deny-root", move |b| list.check_root(b, &root))
+                .await?
+            {
+                RootVerdict::Denied { why } => Err(ProjectError::Denied(why)),
+                RootVerdict::Allowed | RootVerdict::Contains { .. } => Ok(()),
+            }
+        };
+        refused(spec.root.clone()).await?;
+        let (root, id) = project_id(&*spec.door, &spec.root)
             .await
             .map_err(|e| io::Error::other(e.to_string()))?;
-        let named = root.clone();
-        let (deny, verdict) = saman::blocking::FS
-            .run("muninn-deny-root", move |b| {
-                let verdict = deny.check_root(b, &named);
-                (deny, verdict)
-            })
-            .await?;
-        if let RootVerdict::Denied { why } = verdict {
-            return Err(ProjectError::Denied(why));
-        }
+        refused(root.clone()).await?;
         // the base: another checkout of this project when the setting names one, else the main checkout
         let base = match spec.base {
             Some(b) => {
@@ -596,11 +767,14 @@ impl Project {
                     .ok()
                     .flatten();
                 let same = match real {
-                    Some(real) => project_id(&spec.door, &real)
-                        .await
-                        .ok()
-                        .filter(|(r, _)| *r == root)
-                        .map(|_| real),
+                    Some(real) => {
+                        // not known now: no open on another base, which would build the whole index again
+                        let (of, _) = project_id(&*spec.door, &real).await.map_err(|e| {
+                            let base = b.display();
+                            io::Error::other(format!("the project of search.base {base}: {e}"))
+                        })?;
+                        (of == root).then_some(real)
+                    }
                     None => None,
                 };
                 if same.is_none() {
@@ -632,8 +806,6 @@ impl Project {
             }
             store.meta_set(META_BASE_ROOT, &named).await?;
         }
-        // edits may have happened while the hub was down: every tree is checked on its next use
-        store.trees_reopened().await?;
         let user = UserSet::parse(store.meta_get(META_STATE).await?.as_deref());
         let last_save = hrafn::save::last_seq(&store).await?;
         let (status, _) = watch::channel(Status {
@@ -645,6 +817,9 @@ impl Project {
         let owners = saman::tree::Tree::strict("search-project", saman::tree::Mode::InOrder);
         let tier1 = saman::ordered::Ordered::new("search-tier1");
         tier1.start(&owners);
+        let user_turns = saman::ordered::Ordered::in_tree(&owners, "search-user");
+        let intake = saman::tree::Tree::strict("search-intake", saman::tree::Mode::InOrder);
+        let taking = saman::ordered::Ordered::in_tree(&intake, "search-events");
         let p = Project {
             inner: Arc::new(Inner {
                 root,
@@ -653,7 +828,8 @@ impl Project {
                 store,
                 caches: spec.caches,
                 held: Mutex::new(HashMap::new()),
-                deny,
+                deny: looked.after(),
+                sends: Arc::new(Sends::new(spec.deny, list.clone())),
                 config: spec.config,
                 sources: Mutex::new(
                     spec.embedders
@@ -670,11 +846,13 @@ impl Project {
                 chains: Mutex::new(Vec::new()),
                 power_root: spec.power_root,
                 state_dir: spec.state.clone(),
-                gate: Mutex::new(Gate::default()),
+                gate: Mutex::new(Hold::default()),
                 core: Mutex::new(tier2::Core::new()),
                 probes: Mutex::new(probes::Probes::new()),
                 host_watched: false.into(),
                 user: Mutex::new(user),
+                user_turns,
+                now_asks: 0.into(),
                 wake: Notify::new(),
                 writer_watch: false.into(),
                 pass: Mutex::new(Tier2::Waiting(Wait::User)),
@@ -682,8 +860,12 @@ impl Project {
                 state_bus: std::sync::OnceLock::new(),
                 tier1,
                 owners,
-                events: Mutex::new(None),
+                taking,
+                intake,
+                untaken: Mutex::default(),
+                tracks: track::Tracks::new(),
                 arrived: watch::channel(0).0,
+                pace: Mutex::default(),
                 watcher: Mutex::new(None),
                 taps: Mutex::new(Vec::new()),
                 trees: Mutex::new(HashMap::new()),
@@ -693,14 +875,11 @@ impl Project {
                 merge_asked: 0.into(),
                 merge_done: watch::channel(0).0,
                 merger_started: false.into(),
-                threads: Mutex::new(Vec::new()),
                 ending: false.into(),
-                fed: false.into(),
                 save_seq: last_save.into(),
                 swept: Mutex::new(None),
                 idle: watch::channel(0).0,
                 cookies: Mutex::new(HashSet::new()),
-                lost: Mutex::new(HashSet::new()),
                 resident_cap: RESIDENT_CAP.into(),
                 gate_wait: Mutex::new(GATE_WAIT),
                 listings: flight::Flight::new(),
@@ -708,37 +887,54 @@ impl Project {
                 listing: Default::default(),
                 history: tokio::sync::OnceCell::new(),
                 history_held: Mutex::new(HashSet::new()),
+                history_new: std::sync::atomic::AtomicBool::new(false),
+                history_vectors: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 fresh_flights: Mutex::new(HashMap::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
                 #[cfg(feature = "test-hooks")]
                 test_pressure: spec.test_pressure,
+                #[cfg(feature = "test-hooks")]
+                round_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                events_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                events_fail: false.into(),
+                #[cfg(feature = "test-hooks")]
+                wake_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                pass_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                listing_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                drop_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                open_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                tree_fail: false.into(),
+                #[cfg(feature = "test-hooks")]
+                tree_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                end_waits: watch::channel(None).0,
+                tier2_task: Mutex::new(None),
+                turn_began: Arc::default(),
+                opening: Mutex::new(HashSet::new()),
             }),
-            tier2: Mutex::new(None),
         };
         p.inner.restate();
-        // what changed while the hub was down is dirty now; a listing that fails leaves it to the first pass, which
-        // says why
-        let inner = p.inner.clone();
-        let caught_up: Result<(), ProjectError> = async {
-            match clock::blocking(move |b| inner.list(b))
-                .await
-                .map_err(io::Error::other)?
-            {
-                Ok(listed) => {
-                    hrafn::state::catch_up(&p.inner.store, &listed, now_ms()).await?;
-                }
-                Err(e) => tracing::warn!(
-                    "search: the catch-up of {} could not list the files: {e}",
-                    p.inner.root.display()
-                ),
-            }
+        // edits may have happened while the hub was down: no event tells of them, and the commit may not have moved. So a pass
+        // over everything is due, and each tree's record begins with a doubt. Nothing is listed here: a listing is only good
+        // for an answer when it begins after the watch does
+        let ready: Result<(), ProjectError> = async {
+            // first, so nothing that the list or the settings keep out is in an answer
+            p.inner.drop_kept_out(&list).await?;
+            hrafn::state::mark_due(&p.inner.store, Cause::Startup, now_ms()).await?;
             Ok(())
         }
         .await;
-        if let Err(e) = caught_up {
-            // the project is not returned: its owner ends here, and the store is closed by the caller's drop
-            p.inner.owners.stop(&saman::Cancel::new()).await;
+        if let Err(e) = ready {
+            // the project is not returned: it ends here, its stores closed, so the next open finds the files free
+            p.close().await;
             return Err(e);
         }
         // the state's freed space is an event of this project's disk floor
@@ -764,6 +960,13 @@ impl Project {
         &self.inner.store
     }
 
+    /// Tier 1's last pass when it failed, and when it is tried again at the latest, for `search/status`.
+    pub async fn failed_pass(
+        &self,
+    ) -> Result<Option<runstav::methods::search::FailedPass>, ProjectError> {
+        self.inner.failed_pass().await
+    }
+
     /// The pressure of this project's stores, each as its thread last said it: the code store and the vector caches
     /// opened ([`store_pressure_wire`]).
     pub async fn store_pressures(&self) -> Vec<runstav::methods::hub::StorePressure> {
@@ -772,14 +975,14 @@ impl Project {
         let now = clock::now();
         stores
             .iter()
-            .map(|(name, r, _)| store_pressure_wire(name, r, now))
+            .map(|s| store_pressure_wire(&s.name, &s.disk.reading, now))
             .collect()
     }
 
     /// Whether the deny-list lets REL under ROOT (the base or one of its worktrees) in: the `allow` every listing and
     /// exact scan of this project takes.
     pub fn allowed_under(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
-        self.inner.deny.check(b, &root.join(rel)) == Verdict::Allowed
+        self.inner.allowed_at(b, root, rel)
     }
 
     pub fn status(&self) -> watch::Receiver<Status> {
@@ -809,42 +1012,73 @@ impl Project {
     /// Tier 1 now: the file list, and the rows of the files whose blob changed. Its cause is the store's: a first build,
     /// a git change (the commit moved since the last pass), else an edit.
     pub async fn refresh_now(&self) -> Result<Refresh, ProjectError> {
-        self.refresh_as(None, None).await
+        // this turn always makes a pass
+        Ok(self.turn(Turn::Pass(None)).await?.unwrap_or_default())
     }
 
-    /// A pass for CAUSE (none: [`refresh_now`](Self::refresh_now)'s), over LISTED when the caller listed already.
-    async fn refresh_as(
-        &self,
-        cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
-    ) -> Result<Refresh, ProjectError> {
-        let r = self.inner.refresh_locked(cause, listed).await?;
-        // a stop holds until the next change
-        if r.files_changed > 0 && self.inner.user() == UserState::Stopped {
-            self.resume().await?;
-        }
-        Ok(r)
+    /// TURN in tier 1's queue; none when it found nothing to write.
+    async fn turn(&self, turn: Turn) -> Result<Option<Refresh>, ProjectError> {
+        self.inner.turn(turn).await
     }
 
-    /// Changes when the watcher pushed an event: tier 1's driver waits on it, then runs [`run_due`](Self::run_due).
+    /// Changes when the watcher told of something: tier 1's driver waits on it, then runs [`run_due`](Self::run_due).
     pub fn arrivals(&self) -> watch::Receiver<u64> {
         self.inner.arrived.subscribe()
     }
 
     /// How long until [`run_due`](Self::run_due) has something to do by time alone: the quiet period a save or a git change
-    /// still has to run, a failed pass's retry, or the worktree sweep. None when only an event or a query can start it.
+    /// still has to run, the retry of a failed pass or of events that the store refused, or the worktree sweep. None when
+    /// only an event or a query can start it.
     pub async fn tick_in(&self) -> Result<Option<Duration>, ProjectError> {
         self.inner.tick_in().await
     }
 
-    /// Tier 1 when the watcher's events are due (or the index was never built).
-    pub async fn run_due(&self) -> Result<Option<Refresh>, ProjectError> {
-        self.tick_with(&SETTLE).await
+    /// Tier 1's driver, the project's own task: it takes what the file watch noted when the watcher says so (an event), and
+    /// runs the pass that is due when its time comes (a deadline that each new event moves), never by looking again. Its
+    /// close ends it.
+    pub fn start_driver(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let mut arrivals = self.arrivals();
+        self.own_task(clock::spawn("search:driver", async move {
+            loop {
+                let Some(p) = weak.upgrade() else { return };
+                if let Err(e) = p.run_due().await {
+                    tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
+                }
+                let wait = p.tick_in().await.ok().flatten();
+                drop(p);
+                tokio::select! {
+                    changed = arrivals.changed() => {
+                        // the project is gone
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    () = async {
+                        match wait {
+                            // timer: deadline — the quiet period of a taken save or git change, or a retry; a new event
+                            // moves it
+                            Some(d) => clock::sleep(d).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
+                }
+            }
+        }));
     }
 
-    /// [`run_due`](Self::run_due) with the settle periods SETTLE: a query's gate applies none.
-    async fn tick_with(&self, settle: &Settle) -> Result<Option<Refresh>, ProjectError> {
-        let due = self.inner.take_events(settle).await?;
+    /// Tier 1 when the watcher's events are due (or the index was never built).
+    pub async fn run_due(&self) -> Result<Option<Refresh>, ProjectError> {
+        self.inner.take_events().await?;
+        self.sweep_when_due();
+        match self.inner.due_now().await? {
+            Some(cause) => self.turn(Turn::Pass(Some(cause))).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The worktrees and the state's caches are swept once per [`TREE_SWEEP`], in a task of their own.
+    fn sweep_when_due(&self) {
         let sweep = {
             let mut s = saman::lock(&self.inner.swept);
             let now = clock::now();
@@ -873,20 +1107,6 @@ impl Project {
                 let mut j = saman::lock(&self.inner.jobs);
                 j.push(h);
             }
-        }
-        let built = self
-            .inner
-            .store
-            .meta_get(hrafn::index::META_BUILT_FROM)
-            .await?
-            .is_some();
-        // a grammar built (or a pack changed) since the last pass: the files parse again, though none changed
-        let stale = due.is_none() && built && hrafn::index::langs_stale(&self.inner.store).await?;
-        match due {
-            Some(d) => Ok(Some(self.refresh_as(Some(due_cause(&d)), None).await?)),
-            None if !built => Ok(Some(self.refresh_as(Some(Cause::Startup), None).await?)),
-            None if stale => Ok(Some(self.refresh_as(Some(Cause::Parse), None).await?)),
-            None => Ok(None),
         }
     }
 
@@ -932,6 +1152,27 @@ impl Project {
         self.inner.wake.notify_one();
     }
 
+    /// The deny-list that the project's rows hold to.
+    pub fn judged(&self) -> Arc<DenyList> {
+        self.inner.sends.judged()
+    }
+
+    /// The project stays open under LIST, which touches no file of it. Tier 2 goes on when it waited for that.
+    pub fn follow_list(&self, list: Arc<DenyList>) {
+        if self.inner.sends.follow(list) {
+            self.inner.wake.notify_one();
+            // tier 1's too: a pass that this list's arrival held (`StoreError::Held`) runs now
+            self.inner.arrived.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// A look at the user's files has an answer again, and no other list: both tiers go on when they waited for that.
+    pub fn list_answers(&self) {
+        self.inner.wake.notify_one();
+        // tier 1's too: a pass that a slow look held (`StoreError::Held`) runs now
+        self.inner.arrived.send_modify(|n| *n += 1);
+    }
+
     /// The state's own deletions freed disk space (a cache swept, a tree dropped, an index deleted): tier 2 looks at the
     /// disk floor again.
     pub fn space_freed(&self) {
@@ -963,11 +1204,18 @@ impl Project {
     }
 
     /// `search/index` with `now`: tier 2 runs on battery and on a busy machine too (not below the disk floor), until
-    /// nothing is missing. Kept in the store with the user's state: a restart, a stop or a resume keeps it.
+    /// a look finds the index complete: each source answered, tier 1 has no work, and nothing is missing. Kept in the store
+    /// with the user's state: a restart, a stop or a resume keeps it.
     pub async fn index_now(&self) -> Result<(), ProjectError> {
-        self.inner.set_now(true).await?;
+        self.inner.ask_now().await?;
         self.inner.wake.notify_one();
         Ok(())
+    }
+
+    /// Whether an `index now` still runs.
+    #[cfg(feature = "test-hooks")]
+    pub fn index_now_runs(&self) -> bool {
+        self.inner.user_set().now
     }
 
     /// More sources for tier 2 (a lookup source, an engine): before [`start_tier2`](Self::start_tier2).
@@ -1044,8 +1292,17 @@ impl Project {
 
     /// The tokenizer the chunks are fitted to (the local engine's, when it is this project's source; none: the byte
     /// bound alone). Applies to the files chunked from now on.
-    pub fn set_token_count(&self, tokens: Option<Arc<dyn hrafn::TokenCount>>) {
+    pub fn set_token_count(&self, engine: Option<Arc<EnginePool>>) {
+        let tokens = engine.map(|pool| {
+            let gate = self.gate();
+            Arc::new(PoolTokens { pool, gate }) as Arc<dyn hrafn::TokenCount>
+        });
         self.inner.store.set_token_count(tokens);
+    }
+
+    /// The gate of this project's files' texts: what each send of one asks ([`super::send`]).
+    pub fn gate(&self) -> Gate {
+        Gate::of_project(self.inner.sends.clone())
     }
 
     /// `search.battery-engine` as it is now: the local sources run on battery. Applies at the next pass.
@@ -1060,7 +1317,7 @@ impl Project {
     }
 
     /// The files open in the editor and the ones edited lately: tier 2 embeds their chunks first (MP-14); the rest
-    /// follow by git recency. A history version of a file also makes it a recently edited one.
+    /// follow by git recency. A change that the watcher tells of a file also makes it a recently edited one.
     pub fn order_hint(&self, open: &[String], recent: &[String]) {
         {
             let mut o = saman::lock(&self.inner.open_paths);
@@ -1090,69 +1347,82 @@ impl Project {
         Ok(())
     }
 
-    /// `search/stop`: the running build is cancelled now; what it finished stays. The watcher stays on: the next change
-    /// or `search/index` goes on from there.
-    pub async fn stop(&self) -> Result<(), ProjectError> {
-        self.inner.set_user(UserState::Stopped).await?;
-        let running = {
-            let mut t = saman::lock(&self.tier2);
-            t.take()
-        };
-        if let Some(h) = running {
-            h.abort();
-            annall::done(h.await, "project");
+    /// `search/index` goes on from a stop. A pause holds until [`resume`](Self::resume), also one that comes while this
+    /// call is on its way: the look and the change are one step.
+    pub async fn go_on(&self) -> Result<(), ProjectError> {
+        if self.inner.lift_stop().await? {
+            self.start_tier2();
+            self.inner.wake.notify_one();
         }
         Ok(())
     }
 
-    /// The project ends, and it is the one place that ends it: tier 2 and the trees' running work stop, and the store's
-    /// thread ends and is joined (on the blocking pool, never on a worker), whoever still holds a clone of this project
-    /// or of its store. When this returns the file is free: a project opened on it next has the only connection. A
-    /// second call finds nothing to do.
+    /// `search/stop`: the running build is cancelled now; what it finished stays. The watcher stays on: the next change
+    /// or `search/index` goes on from there. Tier 2 has ended when this returns: it finishes the step it is in, and asks
+    /// nothing of a source after that.
+    pub async fn stop(&self) -> Result<(), ProjectError> {
+        self.inner.set_user(UserState::Stopped).await?;
+        let running = saman::lock(&self.inner.tier2_task).take();
+        self.inner.end_tasks(running.into_iter().collect()).await;
+        Ok(())
+    }
+
+    /// Every task of the project, taken from its owner: tier 2, the worktrees' jobs, and the project's own tasks.
+    fn take_tasks(&self) -> Vec<crate::clock::Spawned<()>> {
+        let mut tasks: Vec<_> = saman::lock(&self.inner.tier2_task)
+            .take()
+            .into_iter()
+            .collect();
+        tasks.append(&mut saman::lock(&self.inner.jobs));
+        tasks.append(&mut saman::lock(&self.inner.owned));
+        tasks
+    }
+
+    /// Whether [`Project::close`] was called.
+    pub(super) fn is_ending(&self) -> bool {
+        self.inner.ending.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The project ends, and it is the one place that ends it: tier 2, the trees' running work and the project's own tasks
+    /// end and are waited for, and the store's thread ends and is joined (on the blocking pool, never on a worker), whoever
+    /// still holds a clone of this project or of its store. When this returns no task and no job of the project is left (a
+    /// caller's own question may still read files, and finds the store closed), and the file is free: a project opened on it
+    /// next has the only connection. A second call finds nothing to do.
     pub async fn close(&self) {
         self.inner
             .ending
             .store(true, std::sync::atomic::Ordering::Release);
-        // the edit history's taps end with their channels
+        // the taps end with their channels
         saman::lock(&self.inner.taps).clear();
-        let running = saman::lock(&self.tier2).take();
-        let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
-        let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
-        for h in jobs.iter().chain(running.iter()).chain(owned.iter()) {
-            h.abort();
+        // the step that runs ends first (what it writes needs the store, and it may start a tree's job, collected below);
+        // events that come after it are found by the next open's first pass
+        let ends = self.inner.intake.stop(&saman::Cancel::new()).await;
+        if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
+            tracing::warn!("search: {name} did not end cleanly: {end}");
         }
-        if let Some(h) = running {
-            annall::done(h.await, "project");
-        }
-        for h in jobs.into_iter().chain(owned) {
-            // a task ended by its abort is the end asked for
-            let r = h.await;
-            if r.as_ref()
-                .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
-            {
-                annall::done(r, "project");
-            }
-        }
-        // the watcher and the threads that read it: joined on the blocking pool
+        self.inner.end_tasks(self.take_tasks()).await;
+        // the watcher: its end can block, so on the blocking pool
         let watcher = saman::lock(&self.inner.watcher).take();
-        let threads: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.threads));
         annall::done(
-            crate::clock::blocking(move |b| {
+            crate::clock::blocking(move |_b| {
                 if let Some(w) = &watcher {
                     hrafn::Watch::end(&**w);
-                }
-                for t in threads {
-                    annall::done(saman::join(b, t), "project");
                 }
             })
             .await,
             "project",
         );
-        // tier 1's owner: the job it runs finishes (it needs the store, still open), the ones queued end
-        let ends = self.inner.owners.stop(&saman::Cancel::new()).await;
+        // tier 1's owner and the user state's: the job each runs finishes (it needs the store, still open), the ones queued
+        // end. A worktree's job is one of tier 1's, so the blocking thread it runs on, which no abort ends, is waited for
+        // here. The wait ends with that one job: a pass or a check of a tree, which needs the store and git, never this close
+        let cancel = saman::Cancel::new();
+        let owners = self.inner.owners.stop(&cancel);
+        let ends = self.inner.waited(EndWait::Owners, owners).await;
         if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
             tracing::warn!("search: {name} did not end cleanly: {end}");
         }
+        // the pass that ended there may have started the index's merger, after the first look at the tasks
+        self.inner.end_tasks(self.take_tasks()).await;
         if !self.inner.store.is_closed() {
             self.inner.caches.note_ended();
         }
@@ -1164,6 +1434,8 @@ impl Project {
             crate::clock::blocking(move |_b| closer.close()).await,
             "project",
         );
+        // what the project held is freed now: it goes back to the system
+        tier1::give_back_free_pages().await;
     }
 
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
@@ -1171,39 +1443,153 @@ impl Project {
         self.inner.root_state()
     }
 
+    /// Test-hooks: from now on each round of tier 2 that has nothing to send stops after it said its state and before it
+    /// waits, until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_rounds(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.round_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next step that takes the watcher's events, and no later one, stops after the take and before the
+    /// write until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_events(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.events_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next step that takes the watcher's events ends with a store error after the take.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_events_once(&self) {
+        self.inner
+            .events_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test-hooks: the watcher's reader stops at its next event, and at no later one, after the event is in the project's
+    /// queue and before it wakes anybody. The first channel says that it is there; a message on the second, or its end,
+    /// lets it go. Channels, not a [`RoundHold`]: the reader is a thread.
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_wake(&self) -> (Receiver<()>, Sender<()>) {
+        let (at, reached) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        *saman::lock(&self.inner.wake_hold) = Some((at, wait));
+        (reached, go)
+    }
+
+    /// Test-hooks: the next pass of tier 1, and no later one, stops after its listing until the test lets it go
+    /// ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_pass(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.pass_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next listing of a query's gate, and no later one, stops before its turn of tier 1 until the test lets
+    /// it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_listing(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.listing_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next drop of a worktree (the sweep's, or the cap's), and no later one, stops after the worktree was
+    /// chosen until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_drop(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.drop_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next opening of a worktree, and no later one, stops before it writes the tree's row until the
+    /// test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_open(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.open_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next job of a worktree (seed, check or re-check) ends with an error before it reads anything.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_tree_job_once(&self) {
+        self.inner
+            .tree_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test-hooks: the next job of a worktree (seed, check or re-check), and no later one, stops on its blocking thread
+    /// before it reads anything until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_tree_job(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.tree_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: what a [`Project::stop`] or a [`Project::close`] had to wait for, told when the wait begins: a test lets
+    /// the work it holds go on then, with no clock.
+    #[cfg(feature = "test-hooks")]
+    pub fn end_waits(&self) -> watch::Receiver<Option<EndWait>> {
+        self.inner.end_waits.subscribe()
+    }
+
+    /// Test-hooks: how many cookies came back that no gate has taken yet.
+    #[cfg(feature = "test-hooks")]
+    pub fn proofs_untaken(&self) -> usize {
+        saman::lock(&self.inner.cookies).len()
+    }
+
+    /// Test-hooks: how many hold what the project is made of: this handle, and each task or job that has not ended.
+    #[cfg(feature = "test-hooks")]
+    pub fn holders(&self) -> usize {
+        Arc::strong_count(&self.inner)
+    }
+
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.
     pub fn start_tier2(&self) {
-        if self.inner.user() == UserState::Stopped {
-            return;
-        }
-        let mut t = saman::lock(&self.tier2);
-        if t.as_ref().is_some_and(|h| !h.is_finished()) {
-            return;
-        }
-        let inner = self.inner.clone();
-        let caller = format!("tier2 {}", inner.id);
-        *t = Some(clock::spawn(
-            "search:tier2",
-            super::engine::as_caller(caller, async move { inner.tier2().await }),
-        ));
+        self.inner.start_tier2();
     }
 
     /// The lag of the base against MODEL's vectors (none: no model, nothing behind on vectors).
     pub async fn lag(&self, model: Option<&Identity>) -> Result<Lag, ProjectError> {
-        self.lag_in(model, hrafn::View::Base).await
-    }
-
-    /// The lag of VIEW.
-    pub async fn lag_in(
-        &self,
-        model: Option<&Identity>,
-        view: hrafn::View,
-    ) -> Result<Lag, ProjectError> {
         let cache = match model {
             Some(id) => Some(self.cache(id).await?),
             None => None,
         };
-        Ok(hrafn::lag(&self.inner.store, cache.as_deref(), view).await?)
+        Ok(hrafn::lag(&self.inner.store, cache.as_deref(), hrafn::View::Base).await?)
+    }
+
+    /// The lag of VIEW's rows, for an answer that asked for no vectors.
+    pub async fn rows_lag(&self, view: hrafn::View) -> Result<Lag, ProjectError> {
+        Ok(hrafn::rows_lag(&self.inner.store, view).await?)
     }
 
     /// ID's vector cache (the state's, shared by every project).
@@ -1249,12 +1635,27 @@ impl Project {
         self.read_now_in(b, &self.inner.base, rel)
     }
 
-    /// What is wrong with the index's coverage of the listed files (storage design §12A.3 item 9), one line each.
+    /// What is wrong with the index's coverage of the listed files (storage design §12A.3 item 9), one line each. Files that
+    /// cannot be listed are one such line: the status that asks this must still say why the passes fail.
     pub async fn coverage_errors(&self) -> Result<Vec<String>, ProjectError> {
         let inner = self.inner.clone();
-        let listed = crate::clock::blocking(move |b| inner.list(b))
+        let listed = match crate::clock::blocking(move |b| inner.list(b))
             .await
-            .map_err(io::Error::other)??;
+            .map_err(io::Error::other)?
+        {
+            Ok(found) => found.files,
+            Err(e) => {
+                // the log only: git's text can name a file outside the checkout or one that the user keeps out
+                tracing::warn!(
+                    "search: the coverage of {} is not known: {e}",
+                    self.inner.root.display()
+                );
+                return Ok(vec![
+                    "it is not known, because the files cannot be listed (the hub's log has the error)"
+                        .to_owned(),
+                ]);
+            }
+        };
         let per_file: std::collections::HashMap<String, u32> = self
             .inner
             .store
@@ -1292,11 +1693,6 @@ impl Project {
         self.refresh_now().await
     }
 }
-
-/// Keys of the history one tier-2 round asks a slot for.
-const HISTORY_BATCH: usize = 64;
-/// The most missing history keys [`Project::history_status`] counts.
-const HISTORY_COUNT_CAP: usize = 100_000;
 
 /// The store's meta key naming the checkout its base was built from.
 pub const META_BASE_ROOT: &str = "base_root";
@@ -1363,21 +1759,34 @@ async fn same_path(a: &Path, b: &Path) -> bool {
         )
 }
 
-/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the HEAD commit and
-/// the file list, LISTED.
+/// A listing of the main checkout ([`Inner::listed_now`]): the files (or why they could not be listed) and the HEAD commit,
+/// with the ticket that was taken before it began. The two stay together until the rows are written.
 struct Seen {
-    mark: u64,
+    ticket: track::Ticket,
     head: Option<String>,
-    listed: io::Result<Vec<Listed>>,
+    files: io::Result<Found>,
 }
 
 impl Inner {
     fn allowed(&self, b: &saman::Blocking, rel: &str) -> bool {
-        self.deny.check(b, &self.base.join(rel)) == Verdict::Allowed
+        self.allowed_at(b, &self.base, rel)
+    }
+
+    /// Whether the deny-list in force lets REL under ROOT in. A pass that still runs when the user's file gets a problem, or
+    /// when the link to the hub ends, holds to the last list that had none, until the project ends: with no list it would
+    /// take every row out of the index.
+    fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
+        self.deny.last_whole().check(b, &root.join(rel)) == Verdict::Allowed
+    }
+
+    /// Whether the user bypasses a problem of the deny-list. Nothing gets a vector then: a text that the right list denies
+    /// would have been given to an engine, and that cannot be taken back.
+    fn deny_bypassed(&self) -> bool {
+        self.deny.last_whole().bypassed().is_some()
     }
 
     /// The file list (blocking: git and a read of every file).
-    fn list(&self, b: &saman::Blocking) -> io::Result<Vec<Listed>> {
+    fn list(&self, b: &saman::Blocking) -> io::Result<Found> {
         self.listing.list(
             b,
             &self.base,
@@ -1407,10 +1816,10 @@ impl Inner {
         Ok(out)
     }
 
-    /// The store's live key set reported to CACHE, recorded at the store's generation read before it (a write while it
-    /// runs is told at the next look).
+    /// The store's live key set reported to CACHE, recorded at the store's version read before it (a write while it runs is
+    /// told at the next look).
     async fn hold(&self, cache: &VectorCache) -> Result<(), ProjectError> {
-        let at = self.store.generation().await?;
+        let at = self.store.version();
         let now_ms = (clock::wall_secs() * 1000.0) as i64;
         hrafn::hold(&self.store, cache, &self.base, now_ms).await?;
         {
@@ -1420,16 +1829,14 @@ impl Inner {
         Ok(())
     }
 
-    /// The stores tier 2 writes to: this project's code store and the vector caches opened. Each with its name, the
-    /// thread's reading and its watch; the reading is taken from the watch (`borrow_and_update`), so the watch tells only
-    /// what moves after it.
-    async fn stores(&self) -> Vec<(String, urdr::pressure::Reading, urdr::pressure::Watch)> {
-        let mut out = Vec::new();
-        let mut take = |name: String, mut w: urdr::pressure::Watch| {
-            let r = *w.borrow_and_update();
-            out.push((name, r, w));
-        };
-        take(format!("code/{}.db", self.id), self.store.pressure_watch());
+    /// The stores tier 2 writes to: this project's code store, the vector caches opened and the history. Several can be on
+    /// one disk ([`pressure::by_disk`]).
+    async fn stores(&self) -> Vec<pressure::StoreAt> {
+        let mut out = vec![pressure::StoreAt::new(
+            format!("code/{}.db", self.id),
+            self.store.pressure_watch(),
+            self.store.disk_view(),
+        )];
         for c in self.caches.opened().await {
             // a test that took the disk's speed out of the code store's judgement takes it out of the vectors' too
             #[cfg(feature = "test-hooks")]
@@ -1444,11 +1851,19 @@ impl Inner {
                 .path()
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            take(format!("vectors/{file}"), c.pressure_watch());
+            out.push(pressure::StoreAt::new(
+                format!("vectors/{file}"),
+                c.pressure_watch(),
+                c.disk_view(),
+            ));
         }
         // the history's own store (`history/<id>.db`) is one tier 2 writes to, once opened
         if let Some(h) = self.history_opened() {
-            take(format!("history/{}.db", self.id), h.pressure_watch());
+            out.push(pressure::StoreAt::new(
+                format!("history/{}.db", self.id),
+                h.pressure_watch(),
+                h.disk_view(),
+            ));
         }
         out
     }
@@ -1456,7 +1871,7 @@ impl Inner {
     /// ID's cache, holding the store's live key set (told again when the store was written since it was last told).
     async fn cache_held(&self, id: &Identity) -> Result<Arc<VectorCache>, ProjectError> {
         let cache = self.caches.get(id).await?;
-        let now = self.store.generation().await?;
+        let now = self.store.version();
         let held = {
             let h = saman::lock(&self.held);
             h.get(cache.fp_hex()) == Some(&now)
@@ -1497,6 +1912,11 @@ impl Inner {
             held.insert(cache.fp_hex().to_string());
         }
         Ok(())
+    }
+
+    fn history_vectors(&self) -> bool {
+        self.history_vectors
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The history, when it has been opened (a project nobody asked about history of has none to fill).

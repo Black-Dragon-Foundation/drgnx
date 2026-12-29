@@ -1,0 +1,12 @@
+{"scenario": "runners/jobs-pause-resume-priority-answer-for-an-unknown-job", "requires": ["v1", "test-hooks"], "doc": "[B] jobs/pause, jobs/resume and jobs/priority name an unknown job as invalid-params at job, and a priority word that is none as invalid-params at priority."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/pause", "params": {"job": "nojob"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "job"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/resume", "params": {"job": "nojob"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "path": "job"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/priority", "params": {"job": "nojob", "priority": "urgent"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "job"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "jobs/priority", "params": {"job": "nojob", "priority": "loud"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "priority"}}, "within_ms": 10000}

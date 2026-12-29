@@ -142,7 +142,7 @@ bod::command! {
     title: "Fold or unfold the block",
     doc: "Fold the block at the cursor with the blocks inside it, or unfold it with them when it is folded. It works on a read-only document.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| action(FoldAction::Toggle),
 }
 
@@ -151,7 +151,7 @@ bod::command! {
     title: "Fold every block",
     doc: "Fold every block of the document. It works on a read-only document.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| action(FoldAction::All),
 }
 
@@ -160,6 +160,6 @@ bod::command! {
     title: "Unfold every block",
     doc: "Unfold every block of the document. It works on a read-only document.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| action(FoldAction::None),
 }

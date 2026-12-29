@@ -4,6 +4,7 @@
 //! test-pattern: D (a schema-7 database in memory, `tracker::tests::Fx`, each step in its own committed tx).
 
 use serde_json::{Value, json};
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, Tx, TxMeta};
 
@@ -44,7 +45,7 @@ fn file_plan(fx: &mut Fx, id: &str, mirror: bool) -> i64 {
             EntityNew {
                 id: id.into(),
                 kind: "plan".into(),
-                project: Some(p),
+                home: Home::project(p),
                 title: Some("P".into()),
                 status: Some("open".into()),
                 body: None,
@@ -63,7 +64,7 @@ fn file_plan(fx: &mut Fx, id: &str, mirror: bool) -> i64 {
 fn birth(id: &str, parent: Option<entity::Ent>, from: task::BirthFrom, data: Value) -> task::Birth {
     task::Birth {
         id: id.into(),
-        project: None,
+        home: Home::found(None, "a fixture"),
         title: Some(format!("Task {id}")),
         body: None,
         priority: None,
@@ -336,7 +337,7 @@ fn a_plan_is_made_and_retitled_by_its_writer() {
             tx,
             PlanOp::Create(PlanNew {
                 id: None,
-                project: Some(p),
+                home: Home::project(p),
                 title: Some("A plan".into()),
                 body: None,
                 status: None,

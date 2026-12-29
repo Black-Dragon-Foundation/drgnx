@@ -19,6 +19,10 @@ pub struct Args {
     pub self_check: bool,
     /// `--default-chrome`: run only the chrome parts the editor ships, whatever the overrides folder holds.
     pub default_chrome: bool,
+    /// `--announce-window`, which `drgnx` adds: write [`runstav::editor::WINDOW_OPEN`] on stdout when the window is open.
+    pub announce_window: bool,
+    /// `--detach-output`, which `drgnx` adds when it does not wait: after that line, stdout and stderr go to `/dev/null`.
+    pub detach_output: bool,
 }
 
 impl Args {
@@ -43,6 +47,10 @@ impl Args {
                 out.self_check = true;
             } else if a == "--default-chrome" {
                 out.default_chrome = true;
+            } else if a == runstav::editor::ANNOUNCE_FLAG {
+                out.announce_window = true;
+            } else if a == runstav::editor::DETACH_FLAG {
+                out.detach_output = true;
             } else if a.to_str().is_some_and(|s| s.starts_with("--")) {
                 return Err(villa::Error::invalid(format!(
                     "{} is not an option drgnx knows.",

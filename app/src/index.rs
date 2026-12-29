@@ -10,16 +10,85 @@
 //! waits for nothing: the call is queued on the hub link and a task of the pool ends it.
 
 use crate::link::{Link, Msg};
-use runstav::methods::search::{IndexState, StatusAnswer};
+use runstav::methods::search::{IndexState, PauseWhy, StatusAnswer};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use straumr::{Cursor, Delivery};
-use tafl::{Engine, InstanceKey, Origin, State};
+use tafl::{Engine, Formula, InstanceKey, Obj, Origin, Stage, State};
+
+#[cfg(test)]
+mod controls_tests;
 use tidindi::{DedupTag, Life, Notice, Notices};
 
 /// How long the hub has to answer a read or a control.
 const DEADLINE: Duration = Duration::from_secs(30);
+
+tafl::model! {
+    /// What the `index` document shows of the root's index: a view of [`Held`]'s read (its one writer is [`Held`]), never a
+    /// source. `state` is the state's name (`none` before a read); `reason` says why it waits, from the typed
+    /// [`PauseWhy`] ([`why_words`]), and `detail` is the hub's own words for it.
+    pub struct Controls {
+        pub state: String,
+        pub reason: String,
+        pub detail: String,
+        pub files: u64,
+        pub chunks: u64,
+        pub can_pause: bool,
+        pub can_resume: bool,
+        pub can_stop: bool,
+        pub can_delete: bool,
+    }
+}
+
+/// The words for why an index waits: one for each [`PauseWhy`], so a new reason cannot go unsaid.
+pub fn why_words(why: PauseWhy) -> &'static str {
+    match why {
+        PauseWhy::User => "You paused the index.",
+        PauseWhy::Battery => "The index waits while the machine is on battery.",
+        PauseWhy::Load => "The index waits while the machine is busy.",
+        PauseWhy::DiskFloor => "The index waits because the disk is almost full.",
+        PauseWhy::NoEmbedder => "The index waits because no embedder answers.",
+        PauseWhy::Engine => "The index waits for the local engine.",
+        PauseWhy::Failed => "The last pass failed; the index tries again when due.",
+        PauseWhy::StoreSlow => "The index waits because a store's disk is slow.",
+        PauseWhy::DenyList => "The index waits until the deny list file is right.",
+    }
+}
+
+impl Controls {
+    /// What the document shows for READ (none: no state has been read).
+    pub fn of(read: Option<&View>) -> Controls {
+        let Some(v) = read else {
+            return Controls {
+                state: "none".into(),
+                reason: String::new(),
+                detail: String::new(),
+                files: 0,
+                chunks: 0,
+                can_pause: false,
+                can_resume: false,
+                can_stop: false,
+                can_delete: false,
+            };
+        };
+        let (reason, detail) = match &v.state {
+            IndexState::Paused { why, text } => (why_words(*why).to_owned(), text.clone()),
+            _ => (String::new(), String::new()),
+        };
+        Controls {
+            state: v.state.name().into(),
+            reason,
+            detail,
+            files: v.files,
+            chunks: v.chunks,
+            can_pause: matches!(v.state, IndexState::Idle | IndexState::Running),
+            can_resume: matches!(v.state, IndexState::Paused { .. } | IndexState::Stopped),
+            can_stop: !matches!(v.state, IndexState::Stopped),
+            can_delete: true,
+        }
+    }
+}
 
 /// The root's index as the editor last read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +109,9 @@ pub struct View {
 #[derive(Clone, Copy)]
 pub struct Held {
     cell: State<Option<View>>,
+    /// What the `index` document shows: written with the cell, in the same step ([`Held::accept`], [`Held::clear`]).
+    controls: Obj<Controls>,
+    now: Formula<Controls>,
 }
 
 impl Held {
@@ -49,9 +121,29 @@ impl Held {
             doc: "index".into(),
             path: Arc::from(&[][..]),
         });
+        let controls = e.write(Origin::Model, |w| w.insert(Controls::of(None)));
+        let now = e.formula(slab, Stage::Formula, move |r| controls.get(r));
         Held {
             cell: e.durable(slab, None),
+            controls,
+            now,
         }
+    }
+
+    /// What the controls hold now.
+    pub fn shown(&self, e: &mut Engine) -> Controls {
+        e.pull(self.now)
+    }
+
+    /// What the `index` document shows (an argument of that document).
+    pub fn controls(&self) -> Obj<Controls> {
+        self.controls
+    }
+
+    /// The controls hold what the cell holds.
+    fn show(&self, e: &mut Engine, read: Option<&View>) {
+        let now = Controls::of(read);
+        e.write(Origin::Model, |w| self.controls.update(w, |m| *m = now));
     }
 
     /// The cell, to read inside a formula.
@@ -68,6 +160,7 @@ impl Held {
     pub fn clear(&self, e: &mut Engine) {
         if e.peek(self.cell).is_some() {
             e.write(Origin::Model, |w| self.cell.set(w, None));
+            self.show(e, None);
         }
     }
 
@@ -85,6 +178,7 @@ impl Held {
             },
         };
         if newer {
+            self.show(e, Some(&read));
             e.write(Origin::Model, |w| self.cell.set(w, Some(read)));
         }
         newer
@@ -205,38 +299,49 @@ impl Index {
 /// The task: the first read, which names the index (its id is the hub's own, so a worktree's root finds its index too),
 /// then a read at each delivery of `hrafn-state/<id>`.
 fn watch(link: &Link, root: String) -> saman::Task<()> {
-    let first =
-        link.hub()
-            .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE);
     let link = link.clone();
     let pool = link.pool().clone();
     pool.spawn("app:index-watch", async move {
-        let id = match first.await {
-            Ok(a) => {
-                let id = a.id.clone();
-                link.tell(Msg::Index(Box::new(view(&root, a, None))));
-                id
-            }
-            Err(e) => {
-                tracing::warn!("the index's state was not read: {e}");
-                return;
-            }
+        let Some(first) = status(&link, &root).await else {
+            return;
         };
+        let id = first.id.clone();
+        link.tell(Msg::Index(Box::new(view(&root, first, None))));
         let store = format!("hrafn-state/{id}");
         let mut changes = link.hub().follow(&[store.as_str()]);
         while let Some(d) = changes.recv().await {
             let at = latest(d, || changes.try_recv().ok());
             // one read for the delivery, queued after it: its answer is at least as new as the change
-            match link
-                .hub()
-                .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE)
-                .await
-            {
-                Ok(a) => link.tell(Msg::Index(Box::new(view(&root, a, Some(at))))),
-                Err(e) => tracing::warn!("the index's state was not read: {e}"),
+            if let Some(a) = status(&link, &root).await {
+                link.tell(Msg::Index(Box::new(view(&root, a, Some(at)))));
             }
         }
     })
+}
+
+/// `search/status` of ROOT. A read whose connection was lost before the answer is made again on the next one. None
+/// when the hub did not answer it on a connection that stands, or the link ended.
+async fn status(link: &Link, root: &str) -> Option<StatusAnswer> {
+    let mut states = link.hub().watch_state();
+    loop {
+        let on = link.connection_of_a_call();
+        let answer = link
+            .hub()
+            .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE)
+            .await;
+        match answer {
+            Ok(a) => return Some(a),
+            Err(e) if e.kind() == villa::Kind::Unavailable && link.connection() != Some(on) => {
+                while link.connection().is_none_or(|now| now == on) {
+                    states.changed().await.ok()?;
+                }
+            }
+            Err(e) => {
+                tracing::warn!("the index's state was not read: {e}");
+                return None;
+            }
+        }
+    }
 }
 
 /// The place in the store that DELIVERY is: a change's cursor, or the head a resync names.

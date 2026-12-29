@@ -2,9 +2,10 @@
 name = "ritari"
 version = "0.1.0"
 edition = "2021"
-description = "A recording Wayland compositor for Nidhogg's client tests (test-only, not vendored)"
+description = "A recording Wayland compositor for the client tests of the UI crates (test-only, not vendored)"
 license = "GPL-3.0-or-later"
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [[bin]]
 name = "nh-recorder"
@@ -35,6 +36,11 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 raun.workspace = true
 tempfile.workspace = true
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p ritari --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

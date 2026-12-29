@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 
 use super::{Corrupt, Exit, Reason, Refused};
 use crate::scope::Caller;
@@ -403,6 +403,22 @@ pub fn queue(
     queue_after(tx, pair, head, tasks, &[], watched, caller)
 }
 
+/// The project of a merge: its first task's, else the one bound at its repository (the folder that holds the common
+/// git dir), else the hub's (the queue of a repository that no project is bound for).
+fn home_of(tx: &Tx<'_>, pair: &Pair, tasks: &[String]) -> Result<Home, Refused> {
+    for t in tasks {
+        if let Some(e) = entity::by_id(tx.sql(), t)? {
+            return Ok(Home::like(&e));
+        }
+    }
+    let checkout = std::path::Path::new(&pair.repo).parent();
+    let bound = match checkout {
+        Some(dir) => crate::project::at(tx.sql(), dir)?,
+        None => None,
+    };
+    Ok(bound.map_or(Home::HUB, Home::project))
+}
+
 /// [`queue`] with the merges WAITS_FOR that land first (each a live merge).
 pub fn queue_after(
     tx: &mut Tx<'_>,
@@ -461,7 +477,7 @@ pub fn queue_after(
         EntityNew {
             id: id.clone(),
             kind: "merge".into(),
-            project: None,
+            home: home_of(tx, pair, tasks)?,
             title: Some(format!("{} into {}", pair.branch, pair.target)),
             status: Some(state.word().into()),
             body: None,

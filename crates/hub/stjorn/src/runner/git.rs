@@ -161,7 +161,7 @@ pub struct HubGit {
     /// [`HubGit::start`].
     making: saman::ordered::Ordered,
     /// Where each new tree branched from (`work::bases`): the folder of the base snapshots and who is told.
-    bases: Option<(PathBuf, BaseSink)>,
+    bases: Option<(eykt::snapshot::Checkpoints, BaseSink)>,
     /// The stop tree the owners started in: kept, so it outlives them whoever drops first. The drop asks the owners.
     owners: std::sync::OnceLock<saman::tree::Tree>,
 }
@@ -210,6 +210,18 @@ pub fn is_ci_or_build(p: &str) -> bool {
         || base.starts_with("Makefile")
         || base == "build.rs"
         || base.ends_with(".sh")
+        // rustup reads one in any folder, and it can name the toolchain that runs a build
+        || matches!(base, "rust-toolchain.toml" | "rust-toolchain")
+        || is_cargo_config(p)
+        || vordr::jobs::holds_commands(p)
+}
+
+/// Whether P is a configuration that cargo reads, of the tree or of any folder below it (it can name the program that
+/// runs a build or a test): `.cargo/config.toml`, the older `.cargo/config`, or a `.cargo` folder or link itself.
+fn is_cargo_config(p: &str) -> bool {
+    let (folder, base) = p.rsplit_once('/').unwrap_or(("", p));
+    let dot_cargo = |name: &str| name.rsplit('/').next() == Some(".cargo");
+    base == ".cargo" || (matches!(base, "config.toml" | "config") && dot_cargo(folder))
 }
 
 impl HubGit {
@@ -246,7 +258,7 @@ impl HubGit {
     }
 
     /// Tell SINK where each tree made from now on branched from; the base snapshots go under SNAP_ROOT.
-    pub fn with_bases(mut self, snap_root: PathBuf, sink: BaseSink) -> Self {
+    pub fn with_bases(mut self, snap_root: eykt::snapshot::Checkpoints, sink: BaseSink) -> Self {
         self.bases = Some((snap_root, sink));
         self
     }

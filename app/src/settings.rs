@@ -28,21 +28,30 @@ pub struct Files {
     pub machine: PathBuf,
     /// The list of recent projects (`recent.toml`): the editor's own, in its state folder.
     pub recent: PathBuf,
+    /// The folder of the journals of the text that is typed (`<state>/hub/streams`), which the hub's streams service reads.
+    pub streams: PathBuf,
+    /// The folder of the clipboard's pieces, which only the editor reads; none: only the memory has them.
+    pub pieces: Option<PathBuf>,
 }
 
 impl Files {
-    /// The files in CONFIG, the hub's config folder; the recent list is in CONFIG too (a run uses [`Files::recent_in`]).
+    /// The files in CONFIG, the hub's config folder; the recent list and the journals are in CONFIG too (a run uses
+    /// [`Files::recent_in`]).
     pub fn in_dir(config: &Path) -> Files {
         Files {
             user: config.join(USER_FILE),
             machine: config.join(MACHINE_FILE),
             recent: config.join(RECENT_FILE),
+            streams: runstav::stores::streams_under(config),
+            pieces: None,
         }
     }
 
-    /// The same files, with the recent list in STATE, the editor's state folder.
+    /// The same files, with the recent list, the journals and the pieces in STATE, the editor's state folder.
     pub fn recent_in(mut self, state: &Path) -> Files {
         self.recent = state.join(RECENT_FILE);
+        self.streams = runstav::stores::streams_under(&state.join("hub"));
+        self.pieces = Some(state.join("text-history").join("pieces"));
         self
     }
 }
@@ -167,15 +176,15 @@ fn defined() -> villa::Result<skipan::Settings> {
     Ok(s)
 }
 
-/// The task that reads the files again at each change of `settings` on the bus, and tells the UI thread. The
-/// subscription is queued before this returns.
+/// The task that reads the files again when the head of `settings` on the bus moves, and tells the UI thread. A burst of
+/// changes wakes it once: the files are read at the newest version. The subscription is queued before this returns.
 fn follow(inner: &Arc<skipan::Settings>, link: &Link) -> saman::Task<()> {
-    let mut changes = link.hub().follow(&["settings"]);
+    let mut heads = link.hub().heads(&["settings"]);
     let (inner, link) = (Arc::clone(inner), link.clone());
     link.pool()
         .clone()
         .spawn("app:settings-follow", async move {
-            while changes.recv().await.is_some() {
+            while heads.changed().await.is_ok() {
                 let s = Arc::clone(&inner);
                 match saman::spawn_blocking("app:settings-reload", move |b| s.reload(b)).await {
                     Ok(Ok(problems)) => {

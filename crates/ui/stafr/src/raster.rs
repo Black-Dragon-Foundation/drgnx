@@ -38,6 +38,14 @@ pub(crate) fn mask(faces: &Faces, key: &GlyphId) -> Option<Mask> {
     outline_or_strike(face, gid, bin, size)
 }
 
+/// How far a slanted letter leans, of 65,536: 12 degrees, as FreeType's own oblique (`FT_GlyphSlot_Oblique`).
+const SLANT: i64 = 0x0366A;
+
+/// The lean of FACE's letters.
+fn lean(face: &Face) -> i64 {
+    if face.slant { SLANT } else { 0 }
+}
+
 /// FreeType's default LCD filter (`FT_LCD_FILTER_DEFAULT`): five taps over the subpixels, of 256.
 const LCD_FILTER: [u32; 5] = [8, 77, 86, 77, 8];
 
@@ -48,7 +56,7 @@ fn outline_lcd(face: &Face, gid: u32, bin: u8, size: f32, bgr: bool) -> Option<M
     let ft = &face.ft;
     let mut m = freetype::Matrix {
         xx: 3 * 0x10000,
-        xy: 0,
+        xy: 3 * lean(face),
         yx: 0,
         yy: 0x10000,
     };
@@ -124,7 +132,7 @@ fn outline_or_strike(face: &Face, gid: u32, bin: u8, size: f32) -> Option<Mask> 
     } else {
         let mut m = freetype::Matrix {
             xx: 0x10000,
-            xy: 0,
+            xy: lean(face),
             yx: 0,
             yy: 0x10000,
         };

@@ -1,20 +1,26 @@
 //! `ratatoskr jobs …`: the runners' jobs from a terminal (docs/guide/jobs.md; `ratatoskr job` is the plan jobs'). A
 //! client of the running hub, `ensure`d first: every subcommand is one or a few hub calls, so the rules are the hub's.
 //!
-//! - `jobs [--once]`: the live jobs and each machine (free memory, pressure, reservations, the island's holder, the disk).
+//! - `jobs [--once] [--wide]`: the live jobs and each machine (role, mode, controller state, need, free for jobs,
+//!   pressure, the island's holder, the disk); `--wide` adds the terms of free for jobs.
+//! - `jobs reads J [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
 //! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
+//! - `jobs disk [--days N]`: what the recorded runs say of each machine's disk, in plain words.
 //! - `jobs peaks [JOB] [--top N] [--over 3G]`: the biggest processes by memory peak, by command and unit.
 //! - `jobs check WORKTREE [tag=NAME] STAGE… [--wait|--detach] [--out DIR] [--fresh] [--role gate]`: a check; with
 //!   `--wait` (the default) it writes `summary.txt` (`STAGE rc=N`) and one log per stage into DIR and exits 0, 1 or 75.
 //! - `jobs run [--light] [--machine M] [--mem MIB] [--feature F]… --image NAME -- CMD…`: one container job.
 //! - `jobs pin add|rm ID`, `jobs pin list`; `jobs artifacts [--kind K]`.
-//! - `jobs pack show [--json] [--overlay DIR] [WORKTREE]`, `jobs pack lint FILE`: the project file, read here.
+//! - `jobs pack show [--json] [--overlay DIR] [WORKTREE]`, `jobs pack lint FILE`: the project file, read here;
+//!   `jobs pack schema`: what this binary's pack reader knows, as JSON (a project's install contract).
 //! - `jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]`: whether every unit of the project's `[gate]` has a pass
 //!   record at that tree (`MISSING stage unit` lines); exit 0 green, 1 something missing, 2 no answer. `--wait`
 //!   follows the missing stages' check to its end and asks again.
 //! - `jobs output WORKTREE STAGE [--path]`: the folder of the files STAGE returned in the pass that answers it at that
 //!   tree; exit 1 with the command that makes a pass when there is none.
 //! - `jobs records prune`: the pass records unused for 14 days go now.
+//! - `jobs records forget STAGE [--project P]`: the pass records and recorded manifests of every stage named STAGE go;
+//!   one line for each project; exit 1 when no stage of that name is known.
 //! - `jobs project add PATH [--name N]`, `jobs project list`, `jobs project remove ID`: register a repository (prints
 //!   its id), list them, forget one.
 //! - `jobs move J --machine M`, `jobs start J --force`, `jobs project send ID heavy|all|none`: place a waiting job,
@@ -31,14 +37,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::runners::{
-    Artifacts, CheckPriority, CheckRole, CheckStarted, CheckState, GreenAnswer, History,
-    JobsStatus, Peaks, Pins, RecordsPruned, Verdict, Why,
+    Artifacts, CheckPriority, CheckRole, CheckStarted, CheckState, DiskLearned, GreenAnswer,
+    History, JobsStatus, NOT_RUN, Peaks, Pins, RecordsForgotten, RecordsPruned, Verdict, Why,
 };
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
 use crate::cli::ENSURE_TIMEOUT;
-use crate::client::{Client, Patient, Wait, hub_listens};
+use crate::client::{Client, Patient, Process, Wait, hub_listens, moves_services};
 use leidangr::runners::check;
 use leidangr::runners::green::{self, Green};
 
@@ -59,9 +65,16 @@ pub struct JobsCommand {
 pub enum Sub {
     Status {
         once: bool,
+        /// `--wide`: each machine's terms of free for jobs too.
+        wide: bool,
     },
     Why {
         id: String,
+    },
+    /// `reads JOB [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
+    Reads {
+        id: String,
+        unit: Option<String>,
     },
     /// `checks [--limit N]`: the open checks and the last ended ones, each with how its stages stand.
     Checks {
@@ -76,6 +89,9 @@ pub enum Sub {
     },
     History {
         job: String,
+    },
+    Disk {
+        days: Option<u32>,
     },
     Peaks {
         job: Option<String>,
@@ -124,6 +140,8 @@ pub enum Sub {
     PackLint {
         file: PathBuf,
     },
+    /// `pack schema`: what this binary's pack reader knows, as JSON (the install contract's file).
+    PackSchema,
     Retire {
         names: Vec<String>,
     },
@@ -147,6 +165,11 @@ pub enum Sub {
     },
     /// `records prune`: the pass records unused for 14 days go now.
     RecordsPrune,
+    /// `records forget STAGE [--project P]`: the pass records of the stages of that name go.
+    RecordsForget {
+        stage: String,
+        project: Option<String>,
+    },
     /// `project add PATH [--name N]`: the repository PATH is in, registered (only the user may).
     ProjectAdd {
         path: PathBuf,
@@ -168,6 +191,21 @@ pub enum Sub {
     /// `start J --force`: waiting job J starts past the soft holds (the matrix's `job.force` for an agent).
     StartForce {
         id: String,
+    },
+    /// `pause J`: queued job J is held, running job J is frozen, until `resume` (the matrix's `job.force` for an agent).
+    Pause {
+        id: String,
+    },
+    /// `resume J`: paused job J is queued again, or its frozen attempt goes on.
+    Resume {
+        id: String,
+    },
+    /// `priority J|tag=T WORD`: the live job J, or every live job of the check tagged T, goes to priority WORD
+    /// (`urgent`, `gate`, `author` or `background`; the matrix's `job.move` for an agent).
+    Priority {
+        job: Option<String>,
+        tag: Option<String>,
+        word: String,
     },
     /// `project send ID heavy|all|none`: project ID's send mode (the matrix's `job.send-mode` for an agent).
     ProjectSend {
@@ -224,7 +262,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall", "name", "limit", "priority", "cursor",
+        "over", "tag", "days", "wall", "name", "limit", "priority", "cursor", "unit",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -280,8 +318,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 allowed(&["history"])?;
                 Sub::History { job }
             } else {
-                allowed(&["once"])?;
-                Sub::Status { once: has("once") }
+                allowed(&["once", "wide"])?;
+                Sub::Status {
+                    once: has("once"),
+                    wide: has("wide"),
+                }
+            }
+        }
+        Some("reads") => {
+            allowed(&["unit"])?;
+            Sub::Reads {
+                id: one("a job id", &rest)?,
+                unit: val("unit"),
             }
         }
         Some("why") => {
@@ -321,6 +369,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             allowed(&[])?;
             Sub::History {
                 job: one("a job name", &rest)?,
+            }
+        }
+        Some("disk") => {
+            allowed(&["days"])?;
+            if let [extra, ..] = rest.as_slice() {
+                return Err(bad(format!("unexpected argument {extra:?}")));
+            }
+            let days = val("days").map(|d| {
+                d.parse::<u32>()
+                    .map_err(|_| bad(format!("--days is a number, not {d:?}")))
+            });
+            Sub::Disk {
+                days: days.transpose()?,
             }
         }
         Some("peaks") => {
@@ -499,7 +560,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                     file: one("a file", r)?.into(),
                 }
             }
-            _ => return Err(bad("pack is `show [WORKTREE]` or `lint FILE`")),
+            Some((v, r)) if v == "schema" => {
+                allowed(&[])?;
+                if let Some(extra) = r.first() {
+                    return Err(bad(format!("unexpected argument {extra:?}")));
+                }
+                Sub::PackSchema
+            }
+            _ => return Err(bad("pack is `show [WORKTREE]`, `lint FILE` or `schema`")),
         },
         Some("retire") => {
             allowed(&[])?;
@@ -513,7 +581,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 allowed(&[])?;
                 Sub::RecordsPrune
             }
-            _ => return Err(bad("records is `prune`")),
+            [v, stage] if v == "forget" => {
+                allowed(&["project"])?;
+                Sub::RecordsForget {
+                    stage: stage.clone(),
+                    project: val("project"),
+                }
+            }
+            _ => return Err(bad("records is `prune` or `forget STAGE`")),
         },
         Some("green") => {
             allowed(&["run", "wait", "tag", "role"])?;
@@ -595,6 +670,40 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                 id: one("a job id", &rest)?,
             }
         }
+        Some("pause") => {
+            allowed(&[])?;
+            Sub::Pause {
+                id: one("a job id", &rest)?,
+            }
+        }
+        Some("resume") => {
+            allowed(&[])?;
+            Sub::Resume {
+                id: one("a job id", &rest)?,
+            }
+        }
+        Some("priority") => {
+            allowed(&[])?;
+            let [what, word] = rest.as_slice() else {
+                return Err(bad(
+                    "priority is `JOB|tag=TAG urgent|gate|author|background`",
+                ));
+            };
+            if !matches!(word.as_str(), "urgent" | "gate" | "author" | "background") {
+                return Err(bad(format!(
+                    "priority is urgent, gate, author or background, not {word:?}"
+                )));
+            }
+            let (job, tag) = match what.strip_prefix("tag=") {
+                Some(t) => (None, Some(t.to_string())),
+                None => (Some(what.clone()), None),
+            };
+            Sub::Priority {
+                job,
+                tag,
+                word: word.clone(),
+            }
+        }
         Some("allow") => {
             allowed(&["rm"])?;
             let (project, class, value) = match rest.as_slice() {
@@ -628,6 +737,13 @@ impl JobsCommand {
                 json!({"limit": runstav::methods::runners::JOBS_STATUS_MAX_LIMIT}),
             ),
             Sub::Why { id } => ("jobs/why", json!({"id": id})),
+            Sub::Reads { id, unit } => (
+                "jobs/reads",
+                match unit {
+                    Some(u) => json!({"id": id, "unit": u}),
+                    None => json!({"id": id}),
+                },
+            ),
             Sub::Checks { limit } => (
                 "jobs/checks",
                 limit.map_or_else(|| json!({}), |l| json!({"limit": l})),
@@ -635,6 +751,10 @@ impl JobsCommand {
             Sub::Log { id, .. } => ("exec/log", json!({"id": id, "tail_bytes": 65536})),
             Sub::Stop { id } => ("exec/stop", json!({"id": id})),
             Sub::History { job } => ("jobs/history", json!({"job": job})),
+            Sub::Disk { days } => (
+                "jobs/disk",
+                days.map_or_else(|| json!({}), |d| json!({"days": d})),
+            ),
             Sub::Peaks {
                 job,
                 top,
@@ -757,6 +877,13 @@ impl JobsCommand {
                 json!({"worktree": absolute(cwd, worktree), "stage": stage}),
             ),
             Sub::RecordsPrune => ("jobs/records-prune", json!({})),
+            Sub::RecordsForget { stage, project } => {
+                let mut p = json!({"stage": stage});
+                if let Some(pr) = project {
+                    p["project"] = json!(pr);
+                }
+                ("jobs/records-forget", p)
+            }
             Sub::ProjectAdd { path, name } => {
                 let mut p = json!({"path": absolute(cwd, path)});
                 if let Some(n) = name {
@@ -778,6 +905,18 @@ impl JobsCommand {
                 ("jobs/move", p)
             }
             Sub::StartForce { id } => ("jobs/force", json!({"job": id})),
+            Sub::Pause { id } => ("jobs/pause", json!({"job": id})),
+            Sub::Resume { id } => ("jobs/resume", json!({"job": id})),
+            Sub::Priority { job, tag, word } => {
+                let mut p = json!({"priority": word});
+                if let Some(j) = job {
+                    p["job"] = json!(j);
+                }
+                if let Some(t) = tag {
+                    p["tag"] = json!(t);
+                }
+                ("jobs/priority", p)
+            }
             Sub::ProjectSend { id, mode } => {
                 ("jobs/project-send", json!({"project": id, "mode": mode}))
             }
@@ -793,7 +932,9 @@ impl JobsCommand {
                 }
                 ("jobs/allow", p)
             }
-            Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::Retire { .. } => return None,
+            Sub::PackShow { .. } | Sub::PackLint { .. } | Sub::PackSchema | Sub::Retire { .. } => {
+                return None;
+            }
         })
     }
 }
@@ -808,6 +949,11 @@ fn eta(s: u64) -> String {
 
 /// `jobs`' frame: the live jobs, then the machines.
 pub fn render_status(s: &JobsStatus) -> String {
+    render_status_with(s, false)
+}
+
+/// `jobs`' frame; WIDE (`jobs --wide`) adds each machine's terms of free for jobs.
+pub fn render_status_with(s: &JobsStatus, wide: bool) -> String {
     use runstav::methods::exec::ExecStatus;
     let mut out = String::new();
     if s.jobs.is_empty() {
@@ -821,10 +967,13 @@ pub fn render_status(s: &JobsStatus) -> String {
                 .or_else(|| j.argv.first().cloned())
                 .unwrap_or_default();
             let (state, detail) = match j.status {
-                ExecStatus::Running => (
-                    "running",
-                    format!("on {}", j.machine.as_deref().unwrap_or("local")),
-                ),
+                ExecStatus::Running => {
+                    let on = j.machine.as_deref().unwrap_or("local");
+                    match &j.paused {
+                        Some(why) => ("paused", format!("on {on}: {why}")),
+                        None => ("running", format!("on {on}")),
+                    }
+                }
                 _ => (
                     "waiting",
                     j.waiting
@@ -888,10 +1037,19 @@ pub fn render_status(s: &JobsStatus) -> String {
         }
     }
     out.push_str("machines\n");
+    let gib = |mib: f64| mib / 1024.0;
     for m in &s.machines {
+        // one line per machine from its last state frame (the allocator design, 5.6): role, mode and state, then the
+        // jobs, their need and the one free figure
+        let control = m.control.as_ref().map_or(String::new(), |c| {
+            format!("{} · {} · {}, ", c.role, c.mode, c.state)
+        });
         let mut line = format!(
-            "  {}: free {} MiB, reserved {} MiB, {} running",
-            m.name, m.free_mib, m.reserved_mib, m.running
+            "  {}: {control}{} running · need {:.1} GiB · free for jobs {:.1} GiB",
+            m.name,
+            m.running,
+            gib(m.need_mib as f64),
+            gib(m.free_mib as f64)
         );
         if let Some((mem, cpu, io)) = m.psi {
             line.push_str(&format!(
@@ -915,8 +1073,11 @@ pub fn render_status(s: &JobsStatus) -> String {
         }
         line.push('\n');
         out.push_str(&line);
-        if let Some(d) = &m.degraded {
-            out.push_str(&format!("    DEGRADED ({}): {}\n", d.kind, d.why));
+        if let Some(t) = m.terms.filter(|_| wide) {
+            out.push_str(&format!(
+                "    free for jobs = available {} − floor {} − reserve {} − owed {} MiB\n",
+                t.avail_mib, t.floor_mib, t.reserve_mib, t.owed_mib
+            ));
         }
         for n in &m.notes {
             out.push_str(&format!("    {n}\n"));
@@ -968,7 +1129,15 @@ fn end_text(r: &runstav::methods::runners::EndReason) -> (&'static str, String) 
         ),
         R::Infra { class, detail } => ("infra", format!("{class}: {detail}")),
         R::TimedOut { limit_s } => ("timed out", format!("it ran past its {limit_s} s time box")),
+        R::DoesNotCompile { line, exit: e } => (
+            "red",
+            format!("the tree does not compile{}: {line}", exit(e, &None)),
+        ),
         R::Stopped { by } => ("stopped", format!("{by} stopped it")),
+        R::NotRun { stage, job } => (
+            "stopped",
+            format!("not run: the tree does not compile (`{stage}`, job {job})"),
+        ),
         R::NeedFailed { job, verdict } => {
             ("infra", format!("the job it needs, {job}, ended {verdict}"))
         }
@@ -983,7 +1152,7 @@ fn end_text(r: &runstav::methods::runners::EndReason) -> (&'static str, String) 
         R::WaitedPast { limit_s } => ("infra", format!("it waited past its limit of {limit_s} s")),
         R::Denied => ("infra", "you denied its card".into()),
         R::RunnerLost { runner } => ("infra", format!("runner {runner} was lost")),
-        R::HubRestarted => ("infra", "the hub restarted while it ran".into()),
+        R::HubRestarted => ("infra", "the jobs service restarted while it ran".into()),
         R::Oom => (
             "infra",
             "it ran out of memory and no larger attempt was left".into(),
@@ -1077,6 +1246,44 @@ pub fn render_checks(c: &runstav::methods::runners::Checks) -> String {
 }
 
 /// `jobs why J`'s lines.
+/// `jobs reads`' text: for each unit that it has a record (with its entry count) or the losses that kept it from one,
+/// and the aborted calls; then the recorder's calls by kind and the histogram of its answer times.
+pub fn render_reads(c: &runstav::methods::runners::Reads) -> String {
+    let mut out = String::new();
+    match &c.outcome {
+        Some(o) => out.push_str(&format!("recording: {o}\n")),
+        None => out.push_str("no recording\n"),
+    }
+    for u in &c.units {
+        if u.recorded {
+            out.push_str(&format!(
+                "{}: recorded, {} entries, green by its manifest\n",
+                u.unit, u.entries
+            ));
+        } else if u.green_by.as_deref() == Some("tree-pass") {
+            out.push_str(&format!(
+                "{}: not recorded, green by the whole-tree pass (it can never be recorded)\n",
+                u.unit
+            ));
+        } else {
+            out.push_str(&format!("{}: not recorded, it runs again\n", u.unit));
+        }
+        for l in &u.losses {
+            out.push_str(&format!("  lost: {l}\n"));
+        }
+        if u.aborted > 0 {
+            out.push_str(&format!("  aborted calls: {}\n", u.aborted));
+        }
+    }
+    for (kind, n) in &c.counts {
+        out.push_str(&format!("calls {kind}: {n}\n"));
+    }
+    for (bound, n) in &c.answer_ns {
+        out.push_str(&format!("answers up to {bound} ns: {n}\n"));
+    }
+    out
+}
+
 pub fn render_why(w: &Why) -> String {
     let mut out = String::new();
     // a job that ended says how: its reason, then the last lines of its log
@@ -1099,11 +1306,8 @@ pub fn render_why(w: &Why) -> String {
             clock(q)
         ));
     }
-    if w.steps.is_empty() {
-        if w.end.is_none() && w.quiet_since.is_none() {
-            return "no such job, or it has ended\n".into();
-        }
-        return out;
+    if w.steps.is_empty() && w.lines.is_empty() && w.end.is_none() && w.quiet_since.is_none() {
+        return "no such job, or it has ended\n".into();
     }
     for (i, s) in w.steps.iter().enumerate() {
         out.push_str(&" ".repeat(i * 2));
@@ -1111,6 +1315,10 @@ pub fn render_why(w: &Why) -> String {
         if let Some(e) = s.eta_s {
             out.push_str(&format!(" (about {})", eta(e)));
         }
+        out.push('\n');
+    }
+    for l in &w.lines {
+        out.push_str(l);
         out.push('\n');
     }
     out
@@ -1179,7 +1387,9 @@ fn state_verdict(state: &str) -> Verdict {
 }
 
 /// A check's `summary.txt` and exit code from its state: one `STAGE rc=N` line per stage; 0 when every stage passed, 1
-/// when one failed, 75 when one had no result.
+/// when one failed, 75 when one had no result. A stage that did not run because the tree does not compile ([`NOT_RUN`])
+/// has no result of its own, but the code is the cause and not a machine: it says so after its `rc=no-result`, and for the
+/// exit code it is a red.
 pub fn summary_of(state: &CheckState) -> (String, i32) {
     let mut rows = vec![];
     let mut verdicts = vec![];
@@ -1190,9 +1400,16 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
     }) {
         rows.push(("setup".to_string(), "1".to_string()));
     }
+    let mut not_run = String::new();
     for s in &state.stages {
         let v = state_verdict(&s.state);
-        verdicts.push(v);
+        if s.state.starts_with(NOT_RUN) {
+            verdicts.push(Verdict::Fail);
+            let words = s.state.trim_start_matches("stopped: ");
+            not_run.push_str(&format!("{}: {words}\n", s.stage));
+        } else {
+            verdicts.push(v);
+        }
         rows.push((
             s.stage.clone(),
             check::rc_text(v, s.rc.as_deref().and_then(|r| r.parse().ok())),
@@ -1204,7 +1421,62 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
     } else {
         check::exit_code(check::worst(&verdicts))
     };
-    (check::summary_lines(&rows), code)
+    let mut text = check::summary_lines(&rows);
+    if state.stages.is_empty() {
+        text.push_str("the check has no stage: nothing ran\n");
+    }
+    text.push_str(&not_run);
+    // what the hub says of a stage (its listing failed, no test matched its filter, nothing was recorded)
+    for line in state.stages.iter().flat_map(|s| &s.warnings) {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.push_str(&phase_lines(state));
+    (text, code)
+}
+
+/// The phase rows of a check, as lines after the `STAGE rc=N` lines of its `summary.txt`: `phase check check` (the whole
+/// check, from its first row to the end of its last), then for each stage `phase STAGE stage` (the same for the stage) and
+/// `phase STAGE NAME` for each row of its job (the hub's phases, then its runner's), each as `start=EPOCH secs=S.S`. The
+/// rows come from the hub (`StageState::phases`): no clock is read here. A name is any word. No row: no line.
+pub fn phase_lines(state: &CheckState) -> String {
+    use forseti::phase_row::{PhaseRow, name};
+    // the span of ROWS as one row called N: from the first start to the last end
+    fn span(n: &str, rows: &[PhaseRow]) -> Option<PhaseRow> {
+        let start = rows.iter().map(|r| r.start).min()?;
+        let end = rows
+            .iter()
+            .map(|r| r.start as f64 + r.secs)
+            .fold(f64::MIN, f64::max);
+        Some(PhaseRow {
+            phase: n.into(),
+            start,
+            secs: (end - start as f64).max(0.0),
+        })
+    }
+    let stages: Vec<(&str, Vec<PhaseRow>)> = state
+        .stages
+        .iter()
+        .map(|s| {
+            let rows: Vec<PhaseRow> = s.phases.iter().filter_map(|l| PhaseRow::parse(l)).collect();
+            (s.stage.as_str(), rows)
+        })
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect();
+    let all: Vec<PhaseRow> = stages.iter().flat_map(|(_, r)| r.iter().cloned()).collect();
+    let Some(whole) = span(name::CHECK, &all) else {
+        return String::new();
+    };
+    let mut out = format!("phase check {}\n", whole.line());
+    for (stage, rows) in &stages {
+        if let Some(row) = span(name::STAGE, rows) {
+            out.push_str(&format!("phase {stage} {}\n", row.line()));
+        }
+        for r in rows {
+            out.push_str(&format!("phase {stage} {}\n", r.line()));
+        }
+    }
+    out
 }
 
 /// The project file as `jobs pack show` prints it: every stage and artifact with the preset it resolved and whether the
@@ -1255,12 +1527,25 @@ pub fn pack_show(found: &leidangr::runners::jobpack::Found) -> String {
             s.preset.as_deref().unwrap_or("none"),
             mark(&s.name)
         ));
+        match p.resolved(&s.name) {
+            Ok(r) => {
+                for (cache, why) in &r.left_out {
+                    out.push_str(&format!(
+                        "    the preset's cache {cache} is not mounted: it {why} (to use it: caches = [\"{cache}\"])\n"
+                    ));
+                }
+            }
+            Err(e) => out.push_str(&format!("    refused: {e}\n")),
+        }
     }
     if !p.pipelines.is_empty() {
         out.push_str("pipelines\n");
         for pl in &p.pipelines {
             out.push_str(&format!("  {}: {}\n", pl.name, pl.stages.join(" ")));
         }
+    }
+    for n in &p.notes {
+        out.push_str(&format!("note: {n}\n"));
     }
     out
 }
@@ -1271,6 +1556,12 @@ pub fn pack_lint(text: &str, file: &str) -> Vec<String> {
         .iter()
         .map(ToString::to_string)
         .collect()
+}
+
+/// `jobs pack schema`: this binary's pack schema as pretty JSON, the text a project keeps as its install contract
+/// (`vordr::contract`).
+pub fn pack_schema() -> String {
+    serde_json::to_string_pretty(&vordr::contract::schema()).unwrap_or_default()
 }
 
 /// `git worktree remove` of PATH without `--force`: a worktree with changes (or untracked files) is refused with git's
@@ -1355,8 +1646,8 @@ fn check_out(env: &Env, cwd: &Path, out: Option<&Path>, tag: &str) -> PathBuf {
 fn fail_following(check: &str, e: villa::Error) -> i32 {
     if e.kind() == villa::Kind::Unavailable {
         annall::err_line(&format!(
-            "ratatoskr jobs: the check {check} has no result here: {e}. Its jobs are in the hub's store: run `ratatoskr \
-             jobs checks` to see where it stands, and the same `ratatoskr jobs check` command again, without --fresh, to \
+            "drgnx jobs: the check {check} has no result here: {e}. Its jobs are in the hub's store: run `ratatoskr \
+             jobs checks` to see where it stands, and the same `drgnx jobs check` command again, without --fresh, to \
              wait for it"
         ));
         return 75;
@@ -1364,25 +1655,41 @@ fn fail_following(check: &str, e: villa::Error) -> i32 {
     fail("the check", e)
 }
 
+/// The exit code of SUB, which did not start for E: the jobs service is down, or the hub went away.
+fn not_started(sub: &Sub, e: villa::Error) -> i32 {
+    match sub {
+        Sub::Log { follow: true, .. } | Sub::Status { once: false, .. } => fail_away(e),
+        Sub::Green { .. } => {
+            fail("the hub", e);
+            2
+        }
+        _ => fail("the hub", e),
+    }
+}
+
+/// A view that ended with E: 75 when the hub or its jobs service is away (no result), 1 for any other error.
+fn fail_away(e: villa::Error) -> i32 {
+    let away = e.kind() == villa::Kind::Unavailable;
+    let code = fail("the hub", e);
+    if away { 75 } else { code }
+}
+
 fn say(line: &str) {
     annall::out_line(line);
 }
 
-/// The warning `jobs allow` prints when it adds a `net` entry that is a suffix of fewer than three labels.
+/// The warning `jobs allow` prints when it adds an entry that opens more than one thing.
 fn allow_warning(class: &str, value: Option<&str>, on: bool) -> Option<String> {
-    if class != "net" || !on {
-        return None;
-    }
-    leidangr::runners::allow::Allow::net_warning(value?)
+    leidangr::runners::allow::Allow::warning(class, value.filter(|_| on)?)
 }
 
 fn fail(what: &str, e: impl std::fmt::Display) -> i32 {
-    annall::err_line(&format!("ratatoskr jobs: {what}: {e}"));
+    annall::err_line(&format!("drgnx jobs: {what}: {e}"));
     1
 }
 
 /// The hub as a followed check needs it: the patient connection, or a test's fake.
-trait CheckHub {
+pub(crate) trait CheckHub {
     /// METHOD with PARAMS, waited for as long as the hub is held alive.
     fn call(&mut self, method: &str, params: Value) -> villa::Result<Value>;
     /// The next change of the job store (or its resync), or POLL passing without one.
@@ -1390,15 +1697,53 @@ trait CheckHub {
     /// The connection again, after the hub went away (an install restarts it): once a hub serves, the same calls work;
     /// the subscription is made again by the caller. Unavailable when no hub comes back.
     fn reconnect(&mut self) -> villa::Result<()>;
+    /// This connection follows the job store and the hub's services on the change bus from now on: every commit to a job is
+    /// an event on it ([`CheckHub::changed`]), and so is the end of the jobs service. The first delivery is a resync to
+    /// where the job store is. Waits first while that service comes back by itself; unavailable, with what the user does,
+    /// when it is down. True: its process is the one that this connection followed before.
+    fn follow(&mut self) -> villa::Result<bool>;
+    /// A short wait, for a service that runs and refuses.
+    fn pause(&mut self);
 }
 
 /// The running hub for a command that follows something: the patient connection, and the way to make it again when the
 /// hub is restarted (an install does it) while the command waits.
-struct Hub<'p, 'a> {
+pub(crate) struct Hub<'p, 'a> {
     patient: &'p mut Patient<'a>,
+    /// The jobs service's process that this command follows.
+    process: Option<Process>,
     b: &'p saman::Blocking,
     env: &'p Env,
     socket: &'p Path,
+}
+
+impl Hub<'_, '_> {
+    /// METHOD with PARAMS; each event that comes before the answer goes to KEEP.
+    pub(crate) fn call_keeping(
+        &mut self,
+        method: &str,
+        params: Value,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Value> {
+        self.patient.call_keeping(method, params, keep)
+    }
+
+    /// The next event, or none after WITHIN. Unavailable when it says that the jobs service's process has ended: what that
+    /// process held for this connection is gone. Each event that comes while this is asked goes to KEEP.
+    pub(crate) fn event(
+        &mut self,
+        within: Duration,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Option<(String, Value)>> {
+        let event = self.patient.event(within)?;
+        if let Some((name, data)) = &event
+            && moves_services(name, data)
+            && let Some(process) = self.process
+        {
+            self.patient.still(process, keep)?;
+        }
+        Ok(event)
+    }
 }
 
 impl CheckHub for Hub<'_, '_> {
@@ -1409,7 +1754,7 @@ impl CheckHub for Hub<'_, '_> {
     /// The wait is the hub's event, and POLL only bounds it for what time alone changes (a wait that has gone on for ten
     /// minutes).
     fn changed(&mut self) -> villa::Result<()> {
-        self.patient.event(POLL).map(drop)
+        self.event(POLL, &mut |_, _| {}).map(drop)
     }
 
     /// `ensure` brings the hub up (a start that is under way is waited for), then the connection is made once the hub
@@ -1429,26 +1774,32 @@ impl CheckHub for Hub<'_, '_> {
         self.patient.replace(client);
         Ok(())
     }
+
+    fn follow(&mut self) -> villa::Result<bool> {
+        let now = self.patient.follow_process("jobs/check-state", &["jobs"])?;
+        let same = now.is_some() && now == self.process;
+        self.process = now;
+        Ok(same)
+    }
+
+    fn pause(&mut self) {
+        // timer: a service that refuses a call because it has too many sends no event when it has fewer
+        stund::real::sleep_blocking(POLL);
+    }
 }
 
-/// A call or a wait that ended because the hub went away: the hub is brought back, the connection made again and the job
-/// store followed again, so the loop goes on with the same check. Any other error is the caller's.
-fn resume(hub: &mut dyn CheckHub, e: villa::Error) -> villa::Result<()> {
+/// A call or a wait that ended because the hub or its jobs service went away: the hub is brought back, the connection made
+/// again, the service waited for and the job store followed again, so the loop goes on with the same check. A service that
+/// is down, and any other error, is the caller's.
+pub(crate) fn resume(hub: &mut dyn CheckHub, e: villa::Error) -> villa::Result<()> {
     if e.kind() != villa::Kind::Unavailable {
         return Err(e);
     }
     hub.reconnect().map_err(|_| e)?;
-    follow_jobs(hub)
-}
-
-/// This connection follows the job store on the hub's change bus: from now on every commit to a job is an event on it
-/// ([`CheckHub::changed`]). The first delivery is a resync to where the store is.
-fn follow_jobs(hub: &mut dyn CheckHub) -> villa::Result<()> {
-    hub.call(
-        "bus/subscribe",
-        json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
-    )
-    .map(drop)
+    if hub.follow()? {
+        hub.pause();
+    }
+    Ok(())
 }
 
 fn decode<T: serde::de::DeserializeOwned>(v: Value) -> villa::Result<T> {
@@ -1471,6 +1822,8 @@ fn green_wait(
         let g: GreenAnswer = decode(hub.call("jobs/green", params.clone())?)?;
         Ok(Green {
             missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
+            no_facts: g.no_facts,
+            by_tree: g.by_tree.into_iter().map(|m| (m.stage, m.unit)).collect(),
         })
     };
     let first = ask(hub)?;
@@ -1515,7 +1868,7 @@ fn follow_check(
     let mut heard: Vec<(String, u64)> = vec![];
     // the stages whose logs are in OUT already
     let mut logs_written: Vec<String> = vec![];
-    follow_jobs(hub)?;
+    hub.follow()?;
     // the lines of a follow that ended because what is left waits for the user
     let mut user_lines: Vec<String> = vec![];
     let state: CheckState = loop {
@@ -1587,6 +1940,13 @@ fn follow_check(
             if !said.contains(&line) {
                 say(&line);
                 said.push(line);
+            }
+            // the units of a traced stage that have no record, and why (`jobs reads`)
+            for w in &st.warnings {
+                if !said.contains(w) {
+                    say(w);
+                    said.push(w.clone());
+                }
             }
         }
         write_ended_logs(b, &s, out, &mut logs_written)?;
@@ -1687,7 +2047,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         Ok(c) => c,
         Err(e) => return fail("no working directory", e),
     };
-    // these two read files here and need no hub
+    // these read files here, or nothing, and need no hub
     match &cmd.sub {
         Sub::PackLint { file } => {
             let path = cwd.join(file);
@@ -1699,7 +2059,17 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             for l in &lines {
                 say(l);
             }
+            // a clean file may still hold words that nobody reads; they fail nothing
+            if let Ok(pack) = vordr::jobs::load(&text, &file.to_string_lossy()) {
+                for n in &pack.notes {
+                    say(&format!("note: {n}"));
+                }
+            }
             return i32::from(!lines.is_empty());
+        }
+        Sub::PackSchema => {
+            say(&pack_schema());
+            return 0;
         }
         Sub::PackShow { worktree, overlay } => {
             return pack_show_cmd(b, &cwd, worktree.as_deref(), overlay.as_deref(), cmd.json);
@@ -1730,6 +2100,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     }
     let mut hub = Hub {
         patient: &mut patient,
+        process: None,
         b,
         env,
         socket: &socket,
@@ -1737,29 +2108,18 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     let Some((method, params)) = cmd.request(b, &cwd) else {
         return 2;
     };
+    // a command that has just started the hub is before its services
+    if let Err(e) = hub.follow() {
+        return not_started(&cmd.sub, e);
+    }
     // a frame that refreshes until interrupted
-    if let Sub::Status { once: false } = &cmd.sub
+    if let Sub::Status { once: false, wide } = &cmd.sub
         && !cmd.json
     {
-        if let Err(e) = follow_jobs(&mut hub) {
-            return fail("the hub", e);
-        }
-        // a change of a job's test progress wakes the frame too (every running job)
-        if let Err(e) = hub.call("jobs/tests/subscribe", json!({"ids": []})) {
-            return fail("the hub", e);
-        }
-        loop {
-            match hub
-                .call(method, params.clone())
-                .and_then(decode::<JobsStatus>)
-            {
-                Ok(s) => annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status(&s))),
-                Err(e) => return fail("the hub", e),
-            }
-            if let Err(e) = hub.changed() {
-                return fail("the hub", e);
-            }
-        }
+        let e = live_status(&mut hub, method, &params, &mut |s| {
+            annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status_with(s, *wide)))
+        });
+        return fail_away(e);
     }
     if let Sub::Green {
         wait: true,
@@ -1824,9 +2184,9 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
-        Sub::Status { .. } => match decode::<JobsStatus>(answer) {
+        Sub::Status { wide, .. } => match decode::<JobsStatus>(answer) {
             Ok(s) => {
-                annall::out_text(&render_status(&s));
+                annall::out_text(&render_status_with(&s, *wide));
                 0
             }
             Err(e) => fail("the hub", e),
@@ -1834,6 +2194,13 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         Sub::Checks { .. } => match decode::<runstav::methods::runners::Checks>(answer) {
             Ok(c) => {
                 annall::out_text(&render_checks(&c));
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Reads { .. } => match decode::<runstav::methods::runners::Reads>(answer) {
+            Ok(c) => {
+                annall::out_text(&render_reads(&c));
                 0
             }
             Err(e) => fail("the hub", e),
@@ -1875,6 +2242,17 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                         l.machine, l.runs, l.minutes
                     ));
                 }
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Disk { .. } => match decode::<DiskLearned>(answer) {
+            Ok(d) if d.lines.is_empty() => {
+                say("no job ran on a runner in this time");
+                0
+            }
+            Ok(d) => {
+                d.lines.iter().for_each(|l| say(l));
                 0
             }
             Err(e) => fail("the hub", e),
@@ -1945,6 +2323,8 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             Ok(g) => {
                 let green = Green {
                     missing: g.missing.into_iter().map(|m| (m.stage, m.unit)).collect(),
+                    no_facts: g.no_facts,
+                    by_tree: g.by_tree.into_iter().map(|m| (m.stage, m.unit)).collect(),
                 };
                 annall::out_text(&green::lines(&green));
                 green::exit_code(&Ok(green))
@@ -1978,8 +2358,29 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         }
         Sub::StartForce { id } => {
             say(&format!(
-                "job {id} starts past its soft holds, by {}",
+                "job {id} starts past its soft holds, by {}; the machine's own memory check still applies: a runner with less memory free than the job needs refuses it again (`jobs why {id}` says what it needs)",
                 answer["by"].as_str().unwrap_or("user")
+            ));
+            0
+        }
+        Sub::Pause { id } | Sub::Resume { id } => {
+            say(&format!(
+                "job {id}: {}",
+                answer["now"].as_str().unwrap_or_default()
+            ));
+            0
+        }
+        Sub::Priority { .. } => {
+            let jobs: Vec<&str> = answer["jobs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            say(&format!(
+                "priority {} for {}",
+                answer["priority"].as_str().unwrap_or_default(),
+                jobs.join(", ")
             ));
             0
         }
@@ -1997,6 +2398,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         } => {
             if let Some(w) = allow_warning(class, value.as_deref(), *on) {
                 annall::err_line(&w);
+            }
+            if let Some(lost) = answer["lost"].as_str() {
+                annall::err_line(&match value {
+                    Some(_) => format!("a new list; the old one is lost: {lost}"),
+                    None => lost.to_string(),
+                });
             }
             for old in answer["replaced"].as_array().into_iter().flatten() {
                 if let Some(old) = old.as_str() {
@@ -2019,7 +2426,24 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
-        Sub::Log { id, follow } => log_flow(hub.patient, id, *follow, &answer),
+        Sub::RecordsForget { .. } => match decode::<RecordsForgotten>(answer) {
+            Ok(r) => {
+                for p in &r.projects {
+                    let project = if p.project.is_empty() {
+                        "(no project)"
+                    } else {
+                        &p.project
+                    };
+                    say(&format!(
+                        "{project}: {} pass record(s), {} manifest(s) forgotten",
+                        p.passes, p.manifests
+                    ));
+                }
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
+        Sub::Log { id, follow } => log_flow(&mut hub, id, *follow, &answer),
         Sub::Stop { id } => {
             say(&format!("stopped {id}"));
             0
@@ -2036,7 +2460,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
 }
 
 /// `jobs log J`: the end of the log; with `-f` its lines as they come, until the job ends.
-fn log_flow(hub: &mut Patient<'_>, id: &str, follow: bool, tail: &Value) -> i32 {
+fn log_flow(hub: &mut Hub<'_, '_>, id: &str, follow: bool, tail: &Value) -> i32 {
     let print = |v: &Value| {
         for l in v
             .get("lines")
@@ -2058,7 +2482,35 @@ fn log_flow(hub: &mut Patient<'_>, id: &str, follow: bool, tail: &Value) -> i32 
         annall::out_text(s)
     }) {
         Ok(code) => code,
-        Err(e) => fail("the hub", e),
+        Err(e) => fail_away(e),
+    }
+}
+
+/// The jobs as METHOD with PARAMS shows them, to SHOW: now, and again at each change. It goes on when the hub or its jobs
+/// service has come back. It ends only with an error, which it gives.
+fn live_status(
+    hub: &mut dyn CheckHub,
+    method: &str,
+    params: &Value,
+    show: &mut dyn FnMut(&JobsStatus),
+) -> villa::Error {
+    // whether the service's process that runs now tells of the tests' progress, which wakes the frame too
+    let mut hears_tests = false;
+    loop {
+        let mut frame = || -> villa::Result<()> {
+            if !hears_tests {
+                hub.call("jobs/tests/subscribe", json!({"ids": []}))?;
+                hears_tests = true;
+            }
+            show(&decode(hub.call(method, params.clone())?)?);
+            hub.changed()
+        };
+        if let Err(e) = frame() {
+            hears_tests = false;
+            if let Err(e) = resume(hub, e) {
+                return e;
+            }
+        }
     }
 }
 
@@ -2073,6 +2525,7 @@ fn pack_show_cmd(
     struct Files {
         tree: PathBuf,
         overlay: Option<PathBuf>,
+        presets: Vec<(String, String)>,
     }
     impl Source for Files {
         fn tree(&self, b: &saman::Blocking) -> villa::Result<Option<String>> {
@@ -2088,8 +2541,31 @@ fn pack_show_cmd(
             }
         }
         fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
-            Ok(Vec::new())
+            Ok(self.presets.clone())
         }
+        fn base_files(&self) -> &dyn leidangr::runners::netid::Files {
+            &leidangr::runners::netid::NoFiles
+        }
+    }
+    /// The project's own presets of the folder TOP, by name; none when it has no such folder.
+    fn presets_of(b: &saman::Blocking, top: &Path) -> villa::Result<Vec<(String, String)>> {
+        let dir = top.join(vordr::jobs::PRESETS_DIR);
+        let entries = match eitri::fs::read_dir(b, &dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = vec![];
+        for entry in entries {
+            let file = entry?.file_name().to_string_lossy().into_owned();
+            if let Some(name) = file.strip_suffix(".toml").filter(|n| !n.is_empty())
+                && let Some(text) = read_opt(b, &dir.join(&file))?
+            {
+                out.push((name.to_string(), text));
+            }
+        }
+        out.sort();
+        Ok(out)
     }
     fn read_opt(b: &saman::Blocking, p: &Path) -> villa::Result<Option<String>> {
         match eitri::fs::read_to_string(b, p) {
@@ -2098,9 +2574,15 @@ fn pack_show_cmd(
             Err(e) => Err(e.into()),
         }
     }
+    let tree = cwd.join(worktree.unwrap_or(Path::new(".")));
+    let presets = match presets_of(b2, &tree) {
+        Ok(p) => p,
+        Err(e) => return fail("pack show", e),
+    };
     let src = Files {
-        tree: cwd.join(worktree.unwrap_or(Path::new("."))),
+        tree,
         overlay: overlay.map(|o| cwd.join(o)),
+        presets,
     };
     match jobpack::discover(b2, forseti::Role::Author, &src) {
         Ok(Some(found)) if json => {

@@ -82,6 +82,7 @@ fn hit(path: &str, preview: &str) -> Hit {
         preview: preview.into(),
         routes: vec!["vector"],
         reanchored: false,
+        docs: false,
     }
 }
 

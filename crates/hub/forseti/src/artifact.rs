@@ -23,7 +23,6 @@ pub const SCHEMA: &str = "artifact/4";
 pub const SCHEDULING_ONLY: &[&str] = &[
     "mem",
     "cores",
-    "unit-mib",
     "disk-gib",
     "timebox",
     "wall-min",
@@ -40,14 +39,21 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "sharing",
     "tmp",
     "progress",
+    "net-errors",
     "stats",
     "outputs-share",
+    "outputs-mode",
+    "outputs-from",
+    "may-build",
+    "after",
     "priority",
+    "compiles",
 ];
 
 /// Every field of a pack's stages, artifacts, toolchains and caches (their TOML names): what `vordr::jobs` accepts, and
 /// what the key's property row walks to show each non-scheduling one changes the key.
 pub const FIELDS: &[&str] = &[
+    "compiles",
     "name",
     "kind",
     "run",
@@ -63,7 +69,6 @@ pub const FIELDS: &[&str] = &[
     "list",
     "mem",
     "cores",
-    "unit-mib",
     "timebox",
     "stall",
     "silent",
@@ -97,9 +102,17 @@ pub const FIELDS: &[&str] = &[
     "preset",
     "outputs-pool",
     "outputs-share",
+    "outputs-mode",
+    "outputs-from",
+    "may-build",
+    "after",
     "split",
     "split-select",
-    "record-max-age",
+    "keep-going",
+    "scope-from",
+    "scope-features",
+    "trace",
+    "facts",
     "units",
     "key-extra-deps",
     "key-whole-tree",
@@ -112,6 +125,7 @@ pub const FIELDS: &[&str] = &[
     "path",
     "tmp",
     "hosts",
+    "net-errors",
     "pins",
     "config",
     "tree",
@@ -120,6 +134,11 @@ pub const FIELDS: &[&str] = &[
     "deps",
     "closure",
     "prune",
+    "keys",
+    "build",
+    "view-extra",
+    "view-extra-all",
+    "view-git",
     "key-toolchain",
     "stats",
     "priority",
@@ -295,6 +314,21 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
     segments(&p, &s)
 }
 
+/// Whether PATH matches PATTERN of a job's `writes` or `outputs`, as a person writes it: [`glob_match`], where a
+/// trailing `/` is the folder and all in it, and an empty or `.` segment of the pattern counts for nothing. The runner
+/// and the hub both match with it, so both sides pick the same files.
+pub fn glob_ok(pattern: &str, path: &str) -> bool {
+    let mut p: Vec<&str> = pattern
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if pattern.ends_with('/') {
+        p.push("**");
+    }
+    let s: Vec<&str> = path.split('/').collect();
+    segments(&p, &s)
+}
+
 fn segments(p: &[&str], s: &[&str]) -> bool {
     match p.split_first() {
         None => s.is_empty(),
@@ -308,13 +342,27 @@ fn segments(p: &[&str], s: &[&str]) -> bool {
     }
 }
 
+/// One name against one pattern segment (`*` any run, `?` one byte), with one point to come back to. A `*` is a pattern's
+/// first, before it is a byte: a name may hold one too.
 fn segment(p: &[u8], s: &[u8]) -> bool {
-    match p.split_first() {
-        None => s.is_empty(),
-        Some((b'*', rest)) => (0..=s.len()).any(|i| segment(rest, &s[i..])),
-        Some((b'?', rest)) => !s.is_empty() && segment(rest, &s[1..]),
-        Some((c, rest)) => s.first() == Some(c) && segment(rest, &s[1..]),
+    let (mut pi, mut si) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            star = Some((pi, si));
+            pi += 1;
+        } else if pi < p.len() && (p[pi] == b'?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some((sp, ss)) = star {
+            pi = sp + 1;
+            si = ss + 1;
+            star = Some((sp, ss + 1));
+        } else {
+            return false;
+        }
     }
+    p[pi..].iter().all(|b| *b == b'*')
 }
 
 /// Which build of a key an artifact is (artifact placement spec §9.1, the user's R-C): a `fetch` is shared by key
@@ -466,21 +514,27 @@ pub struct ImageBuild {
     pub allow: Vec<String>,
 }
 
+/// The `image` allow-list entry that allows every image of its project. It opens the permission only: an image is still
+/// pulled and run by its digest.
+pub const ANY_IMAGE: &str = "any";
+
 /// Whether ENTRY is an `image` allow-list entry: one digest, `sha256:<64 lower-case hex>` (a platform digest, or an
-/// index digest, which allows every platform it lists). The one format the hub's list holds and the runner reads.
+/// index digest, which allows every platform it lists), or [`ANY_IMAGE`]. The one format the hub's list holds and the
+/// runner reads.
 pub fn image_entry_ok(entry: &str) -> bool {
-    entry.strip_prefix("sha256:").is_some_and(|h| {
-        h.len() == 64
-            && h.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
+    entry == ANY_IMAGE
+        || entry.strip_prefix("sha256:").is_some_and(|h| {
+            h.len() == 64
+                && h.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
 }
 
 /// Whether an `image` allow-list (ON_LIST says if it holds an entry) lets a job pull the image of platform digest
-/// DIGEST, listed by index digest INDEX when the registry has one: either digest on the list. Both the hub (before it
-/// places) and the runner (before it pulls) decide with this.
+/// DIGEST, listed by index digest INDEX when the registry has one: either digest on the list, or [`ANY_IMAGE`]. Both the
+/// hub (before it places) and the runner (before it pulls) decide with this.
 pub fn image_allowed(on_list: impl Fn(&str) -> bool, digest: &str, index: Option<&str>) -> bool {
-    on_list(digest) || index.is_some_and(&on_list)
+    on_list(digest) || index.is_some_and(&on_list) || on_list(ANY_IMAGE)
 }
 
 #[cfg(test)]
@@ -517,6 +571,20 @@ mod tests {
         let list = [plat.clone()];
         let on = |e: &str| list.iter().any(|l| l == e);
         assert!(image_allowed(on, &plat, None));
+    }
+
+    // [D] pure (the user, 2026-12-23: a way past the image permission): the one entry `any` allows every digest; no other
+    // word does, and a list without it allows only its digests
+    #[test]
+    fn the_entry_any_allows_every_digest() {
+        let plat = format!("sha256:{}", "a".repeat(64));
+        assert!(image_entry_ok("any"));
+        for bad in ["Any", "all", "*", "", "any ", "registry.example/any"] {
+            assert!(!image_entry_ok(bad), "{bad:?} was taken");
+        }
+        assert!(image_allowed(|e| e == "any", &plat, None));
+        assert!(!image_allowed(|e| e == "all", &plat, None));
+        assert!(!image_allowed(|_| false, &plat, Some(&plat)));
     }
 
     fn pl(kv: &[(&str, Canon)]) -> Canon {
@@ -583,8 +651,23 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 22 changed (or added) at the top and inside a cache: the same key
-        assert_eq!(SCHEDULING_ONLY.len(), 22);
+        // [D] pure: each of the 27 changed (or added) at the top and inside a cache: the same key (the two that the output
+        // pool's scratch lease and the artifact's order added: `outputs-mode` and `after`; `net-errors`, which only says
+        // why a fetch failed; `compiles`, which the pack reader takes out of the entry; `unit-mib` went with the one
+        // estimator, which reads the stage's measured rows)
+        for f in [
+            "outputs-mode",
+            "outputs-from",
+            "may-build",
+            "after",
+            "net-errors",
+            "compiles",
+        ] {
+            assert!(SCHEDULING_ONLY.contains(&f), "{f} is not scheduling-only");
+            assert!(FIELDS.contains(&f), "{f} is not in FIELDS");
+        }
+        assert!(!FIELDS.contains(&"unit-mib"), "unit-mib is no field");
+        assert_eq!(SCHEDULING_ONLY.len(), 27);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];
@@ -710,6 +793,23 @@ mod tests {
         assert!(inputs_match(&g, "crates/x/src/lib.rs"));
         assert!(!inputs_match(&g, "crates/x/tests/t.rs"));
         assert!(!inputs_match(&g, "crates/tests/t.rs"));
+    }
+
+    // [D] the glob both sides match `writes` and `outputs` with
+    #[test]
+    fn globs_match_by_segment() {
+        assert!(glob_ok("src/", "src/a/b.rs"));
+        assert!(glob_ok("**/*.lock", "a/b/Cargo.lock"));
+        assert!(glob_ok("*.md", "README.md"));
+        assert!(!glob_ok("*.md", "docs/README.md"));
+        assert!(!glob_ok("src/", "srcx/a"));
+        assert!(glob_ok("./src//a.rs", "src/a.rs"));
+        // a `*` matches a name that holds one
+        for name in ["*", "*a", "a*b", "ab"] {
+            assert!(glob_ok("*", name) && glob_match("*", name), "{name}");
+        }
+        assert!(glob_match("*b", "*ab") && !glob_match("*b", "*ba"));
+        assert!(!glob_match("a?", "a"));
     }
 
     /// drgnx's pack globs (`drgnx/.drgnx/jobs.toml`'s image and build artifacts), copied here as a fixture.

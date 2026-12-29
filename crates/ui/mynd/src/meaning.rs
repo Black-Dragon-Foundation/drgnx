@@ -5,10 +5,13 @@
 
 use std::collections::HashMap;
 
-use greidi::accesskit::{Live, Node, NodeId, Role as AkRole, TreeId, TreeInfo, TreeUpdate};
+use greidi::accesskit::{
+    Live, Node, NodeId, Role as AkRole, Toggled, TreeId, TreeInfo, TreeUpdate,
+};
 use tafl::Engine;
 
 use crate::block::{Axis, BlockId, BlockName, InstanceId, Kind, Role};
+use crate::control::Control;
 use crate::form::Form;
 use crate::host::Documents;
 
@@ -24,7 +27,7 @@ const WINDOW_NODE: NodeId = NodeId(u64::MAX);
 
 impl Documents {
     /// The meaning of window T's instances into T: built and handed over only while T is active. The focus is the
-    /// focused block, or a focused list's selected row.
+    /// focused block, a focused list's selected row, or the part that is on in a focused choice.
     pub fn meaning(&mut self, e: &mut Engine, t: &mut greidi::Tree) {
         if !t.active() {
             return;
@@ -52,7 +55,10 @@ impl Documents {
         nodes.push((WINDOW_NODE, top));
         let focus = self
             .focused(window)
-            .map(|f| self.focus_row(e, f).unwrap_or(f))
+            .map(|f| {
+                let inner = self.focus_row(e, f).or_else(|| self.part_on(f));
+                inner.unwrap_or(f)
+            })
             .and_then(|b| self.key_of(b))
             .map_or(WINDOW_NODE, node_id);
         t.update(TreeUpdate {
@@ -106,7 +112,7 @@ impl Documents {
         places: &HashMap<BlockId, (usize, usize)>,
         out: &mut Vec<(NodeId, Node)>,
     ) {
-        let Some(n) = self.tree.get(b) else {
+        let Some(n) = self.tree.get(b).filter(|_| !self.tree.unseen(b)) else {
             return;
         };
         let parent = n.parent.and_then(|p| self.tree.get(p));
@@ -132,13 +138,16 @@ impl Documents {
                 }
                 _ => AkRole::Link,
             },
-            _ => match n.mods.role {
-                Some(Role::Status) => AkRole::Status,
-                Some(Role::Heading) => AkRole::Heading,
-                Some(Role::Toolbar) => AkRole::Toolbar,
-                Some(Role::Group) => AkRole::Group,
-                Some(Role::Alert) => AkRole::Alert,
-                None => AkRole::GenericContainer,
+            _ => match (n.mods.control, n.mods.role) {
+                (Some(Control::Choice), _) => AkRole::RadioGroup,
+                (Some(Control::Part(_)), _) => AkRole::RadioButton,
+                (Some(Control::Switch(_)), _) => AkRole::Switch,
+                (None, Some(Role::Status)) => AkRole::Status,
+                (None, Some(Role::Heading)) => AkRole::Heading,
+                (None, Some(Role::Toolbar)) => AkRole::Toolbar,
+                (None, Some(Role::Group)) => AkRole::Group,
+                (None, Some(Role::Alert)) => AkRole::Alert,
+                (None, None) => AkRole::GenericContainer,
             },
         };
         let mut node = Node::new(role);
@@ -150,6 +159,12 @@ impl Documents {
             Some(Role::Status) => node.set_live(Live::Polite),
             Some(Role::Alert) => node.set_live(Live::Assertive),
             _ => {}
+        }
+        if let Some(Control::Part(on) | Control::Switch(on)) = n.mods.control {
+            node.set_toggled(if on { Toggled::True } else { Toggled::False });
+        }
+        if let Some(key) = &n.mods.keycap {
+            node.set_keyboard_shortcut(key.as_str());
         }
         if let Kind::Input { state } = &n.kind {
             node.set_value(e.peek(*state));
@@ -215,9 +230,13 @@ impl Documents {
         match &n.kind {
             Kind::Input { .. } => greidi::text::name(n.mods.hint.as_deref().unwrap_or("")),
             Kind::Button { label, .. } | Kind::Canvas { label, .. } => greidi::text::name(label),
-            Kind::Text { .. } | Kind::Item { .. } | Kind::Show { .. } => {
-                greidi::text::name(&self.text(e, b))
+            Kind::Item { .. } => {
+                let row = self.tree.get(self.row_of_item(b));
+                let says = row.and_then(|n| n.mods.item_row.as_ref());
+                let says = says.map(|says| says.pull(e));
+                greidi::text::name(&says.unwrap_or_else(|| self.text(e, b)))
             }
+            Kind::Text { .. } | Kind::Show { .. } => greidi::text::name(&self.text(e, b)),
             _ => String::new(),
         }
     }

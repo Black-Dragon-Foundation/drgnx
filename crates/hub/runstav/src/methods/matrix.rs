@@ -114,11 +114,17 @@ pub enum Action {
     StreamAccept,
     #[serde(rename = "accept-level.change")]
     AcceptLevelChange,
+    // the UI's agent API (living-document UI spec §11): reading the editor's panes as typed objects and following them,
+    // and running the commands of an object (the commands an agent may run are the ones this row allows)
+    #[serde(rename = "ui.read")]
+    UiRead,
+    #[serde(rename = "ui.run")]
+    UiRun,
 }
 
 impl Action {
     /// Every action, in the matrix's row order.
-    pub const ALL: [Action; 41] = [
+    pub const ALL: [Action; 43] = [
         Action::AgentsStart,
         Action::AgentsModel,
         Action::AgentsControl,
@@ -160,6 +166,8 @@ impl Action {
         Action::DebugDrive,
         Action::StreamAccept,
         Action::AcceptLevelChange,
+        Action::UiRead,
+        Action::UiRun,
     ];
 
     /// The action's id, as the wire and the `agents-matrix` setting spell it.
@@ -206,6 +214,8 @@ impl Action {
             Action::DebugDrive => "debug.drive",
             Action::StreamAccept => "stream.accept",
             Action::AcceptLevelChange => "accept-level.change",
+            Action::UiRead => "ui.read",
+            Action::UiRun => "ui.run",
         }
     }
 

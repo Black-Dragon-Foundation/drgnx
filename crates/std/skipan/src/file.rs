@@ -9,7 +9,7 @@ use toml_edit::{Document, DocumentMut, Item, Table};
 
 use crate::{Def, Entry, Level, Merge, Rule, Source};
 
-/// The deepest table nesting a settings file may have (the limit huginn's reader had).
+/// The deepest table nesting a settings file may have (the limit the old Lisp reader had).
 pub(crate) const MAX_DEPTH: usize = 32;
 
 /// The suffix of the key beside a `union` setting that drops items the lower levels joined.
@@ -140,12 +140,17 @@ pub(crate) fn escapes(
         Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };
-    !paths.into_iter().all(|p| inside(b, root, Path::new(p)))
+    !paths
+        .into_iter()
+        .all(|p| inside(b, root, Path::new(p)).is_some())
 }
 
-/// Whether P, read from ROOT, stays inside ROOT once `..` and links are followed. The part of P that does not exist
-/// yet is resolved by name, since a missing name is not a link.
-fn inside(b: &saman::Blocking, root: &Path, p: &Path) -> bool {
+/// The real path of P, read from ROOT, when it stays inside ROOT once `..` and links are followed; none when it leaves
+/// ROOT. The part of P that does not exist yet is resolved by name, since a missing name is not a link.
+///
+/// A file's [`Rule::InsideProject`] value was checked when the file was read. Who uses the path asks again: a link can have
+/// moved since.
+pub fn inside(b: &saman::Blocking, root: &Path, p: &Path) -> Option<PathBuf> {
     let root = eitri::fs::canonicalize(b, root).unwrap_or_else(|_| root.to_path_buf());
     let mut existing = root.join(p);
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
@@ -153,12 +158,10 @@ fn inside(b: &saman::Blocking, root: &Path, p: &Path) -> bool {
         if let Ok(c) = eitri::fs::canonicalize(b, &existing) {
             break c;
         }
-        let Some(name) = existing.components().next_back() else {
-            return false;
-        };
+        let name = existing.components().next_back()?;
         tail.push(name.as_os_str().to_os_string());
         if !existing.pop() {
-            return false;
+            return None;
         }
     };
     let mut at = base;
@@ -171,7 +174,7 @@ fn inside(b: &saman::Blocking, root: &Path, p: &Path) -> bool {
             _ => at.push(name),
         }
     }
-    at.starts_with(&root)
+    at.starts_with(&root).then_some(at)
 }
 
 /// TEXT, a TOML document, as one JSON object (tables nest as objects, keys come back sorted): for a data file the
@@ -190,8 +193,11 @@ pub fn parse_toml(text: &str) -> villa::Result<Value> {
 pub(crate) struct Parsed {
     pub entries: BTreeMap<String, Entry>,
     pub problems: Vec<String>,
-    /// Keys whose entry was refused (not restricted): a `LastGood` setting keeps its previous entry.
-    pub bad: Vec<String>,
+    /// Keys whose entry was refused (not restricted), each with its problem: a `LastGood` setting keeps its previous
+    /// entry.
+    pub bad: BTreeMap<String, String>,
+    /// The line of each bad key's entry.
+    pub lines: BTreeMap<String, u32>,
 }
 
 struct Reader<'a> {
@@ -211,6 +217,14 @@ impl Reader<'_> {
         self.out
             .problems
             .push(format!("{}:{line}: {message}", self.path.display()));
+    }
+
+    /// The entry of KEY is refused: one problem, and KEY is one of the bad ones.
+    fn refuse(&mut self, key: &str, line: u32, message: String) {
+        let problem = format!("{}:{line}: {message}", self.path.display());
+        self.out.problems.push(problem.clone());
+        self.out.bad.insert(key.to_string(), problem);
+        self.out.lines.insert(key.to_string(), line);
     }
 
     fn walk(&mut self, b: &saman::Blocking, table: &Table, prefix: &str, depth: usize) {
@@ -264,19 +278,24 @@ impl Reader<'_> {
         let json = match item_json(item, 0) {
             Ok(j) => j,
             Err(m) => {
-                self.problem(line, format!("the value of `{key}` is not usable: {m}"));
-                self.out.bad.push(key.to_string());
+                self.refuse(
+                    key,
+                    line,
+                    format!("the value of `{key}` is not usable: {m}"),
+                );
                 return;
             }
         };
         let Some(value) = def.fit(&json) else {
-            self.problem(line, format!("the value of `{key}` does not fit its kind"));
-            self.out.bad.push(key.to_string());
+            self.refuse(
+                key,
+                line,
+                format!("the value of `{key}` does not fit its kind"),
+            );
             return;
         };
         if let Err(e) = def.decode(&value) {
-            self.problem(line, format!("the value of `{key}` was refused: {e}"));
-            self.out.bad.push(key.to_string());
+            self.refuse(key, line, format!("the value of `{key}` was refused: {e}"));
             return;
         }
         if escapes(b, self.rules, key, &value, self.root) {
@@ -346,7 +365,8 @@ pub(crate) fn read(b: &saman::Blocking, input: Input<'_>) -> Result<Parsed, Stri
         out: Parsed {
             entries: BTreeMap::new(),
             problems: Vec::new(),
-            bad: Vec::new(),
+            bad: BTreeMap::new(),
+            lines: BTreeMap::new(),
         },
         removes: BTreeMap::new(),
     };

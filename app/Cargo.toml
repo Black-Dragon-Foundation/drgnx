@@ -6,13 +6,24 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [lib]
 path = "src/lib.rs"
 
 [[bin]]
-name = "drgnx"
+name = "drgnx-editor"
 path = "src/main.rs"
+
+# the window bench driver: `cargo bench -p drgnx --bench ui_scene` (docs/develop/ui.md, "The window bench")
+[[bench]]
+name = "ui_scene"
+path = "benches/ui/ui_scene.rs"
+harness = false
+
+[features]
+# The editor reads a test run's grammars (the pictures of the scenes, `.drgnx/jobs.toml`).
+test-grammars = ["skald/test-grammars"]
 
 [dependencies]
 villa.workspace = true
@@ -23,8 +34,10 @@ stund.workspace = true
 kvardi.workspace = true
 bod.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }  # the end of a look's thread (`oneshot`)
 toml_edit.workspace = true  # the recent projects' list
 eitri.workspace = true
+skald = { path = "../crates/hub/skald", version = "0.1.0" }  # the grammars the views colour with
 tracing.workspace = true
 # the scenes' PNG encoder: the pin glitnir has
 png = { version = "=0.18.1", default-features = false }
@@ -44,16 +57,24 @@ spurn = { path = "../crates/std/spurn", version = "0.1.0" }  # `index.delete` as
 tidindi = { path = "../crates/std/tidindi", version = "0.1.0" }  # the notice that a setting is not saved
 smidja = { path = "../crates/ui/smidja", version = "0.1.0" }  # the workbench's data and its intents
 mynd = { path = "../crates/ui/mynd", version = "0.1.0" }  # the documents: the window, its chrome and the notices
+lykill = { path = "../crates/std/lykill", version = "0.1.0" }  # the keys: events, keymap and profiles
 logi = { path = "../crates/ui/logi", version = "0.1.0" }  # the raster's `Unit::Gpu` arm
+skra = { path = "../crates/core/skra", version = "0.1.0" }  # the editor run's writer
 
 [dev-dependencies]
+eitri = { workspace = true, features = ["test-support"] }  # the slow disk and the count of a thread's file calls
 erindi = { path = "../crates/core/erindi", version = "0.1.0", features = ["test-hooks"] }  # the stub hub
 skuld = { path = "../crates/hub/skuld", version = "0.1.0" }
 tokio = { workspace = true, features = ["net"] }  # `AsyncFd`: a test waits on the inbox's descriptor
 raun.workspace = true
-skra = { path = "../crates/core/skra", version = "0.1.0" }  # document, stream and writer ids for the fold rows
 tempfile.workspace = true
 vag = { path = "../crates/std/vag", version = "0.1.0" }
+laekr = { path = "../crates/hub/laekr", version = "0.1.0", features = ["test-support"] }  # the hub's reader of the unsaved texts
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p drgnx --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

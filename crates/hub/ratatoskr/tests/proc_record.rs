@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use draugr::groups::Owner;
 use draugr::{Child, Opts, Record, Spec, boot_id, env, spawn, spawn_with, start_time};
-use ratatoskr::proc_record::{Delta, diff, end_unadopted_jobs, reap_recorded, run, start};
+use holl::proc_record::{Delta, diff, reap_recorded, run, start};
 use saman::beat::State;
 use stund::real::timeout;
 use tokio::sync::{Notify, oneshot, watch};
@@ -37,6 +37,16 @@ fn sleeper() -> Spec {
 fn group_exists(pgid: i32) -> bool {
     // SAFETY: kill(2) with signal 0 only probes.
     unsafe { libc::kill(-pgid, 0) == 0 }
+}
+
+/// Whether process PID is dead and only waits for its parent to collect it (a group that has only such a leader is gone
+/// for the reaper: `draugr`'s `group_left`).
+fn dead_and_not_collected(b: &saman::Blocking, pid: i32) -> bool {
+    eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        // after the last `)`: the state
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+    })
 }
 
 /// The group is killed when the test ends, whatever happened.
@@ -93,21 +103,24 @@ async fn until_rows(
     .expect("the rows did not reach the expected set in time");
 }
 
+/// The rows are the hub's own live children minus the rows written: a job's group has none (store batch 6d: a job's
+/// process is jobs.db's alone).
 #[test]
-fn the_rows_are_the_live_groups_minus_the_rows_already_written() {
+fn the_rows_are_the_hubs_live_children_minus_the_rows_already_written() {
     let hub = |pid, start| (Owner::Hub, rec(pid, start));
     let written: BTreeSet<(i32, u64)> = [(10, 1), (11, 2)].into();
-    let live = [hub(11, 2), (Owner::JobStore, rec(12, 3))];
-    let d = diff(&written, &live);
+    let live = [hub(11, 2), (Owner::JobStore, rec(12, 3)), hub(13, 4)];
+    let d = diff(&written, &live, &Default::default());
     assert_eq!(
         d,
         Delta {
-            add: vec![(Owner::JobStore, rec(12, 3))],
+            add: vec![hub(13, 4)],
             remove: vec![(10, 1)],
+            ..Delta::default()
         }
     );
     // a pid reused (another start time) is a new group: its old row goes, a new one comes
-    let d = diff(&written, &[hub(10, 9), hub(11, 2)]);
+    let d = diff(&written, &[hub(10, 9), hub(11, 2)], &Default::default());
     assert_eq!((d.add, d.remove), (vec![hub(10, 9)], vec![(10, 1)]));
 }
 
@@ -252,10 +265,11 @@ async fn purpose_of(db: &urdr::Handle, pid: i32) -> String {
     .unwrap()
 }
 
-/// A job's process outlives the hub (the job store adopts it by pid and start time), so its row is a `job` row and the
-/// next start does not reap it; a hub child's row is a `child` row and is reaped, as before.
+/// A job's process outlives the hub, and it is jobs.db's alone (the job store's restart asks the kernel about it, store
+/// batch 6d): it has no row and the next start does not reap it; a hub child's row is a `child` row and is reaped, as
+/// before.
 #[test]
-fn a_jobs_group_is_a_job_row_and_a_restart_reaps_only_the_hubs_children() {
+fn a_jobs_group_has_no_row_and_a_restart_reaps_only_the_hubs_children() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
@@ -265,68 +279,15 @@ fn a_jobs_group_is_a_job_row_and_a_restart_reaps_only_the_hubs_children() {
             let mut hubs_child = spawn(sleeper()).await.unwrap();
             let (jp, hp) = (jobs_child.id(), hubs_child.id());
             let (_gj, _gh) = (Group(jp), Group(hp));
-            let both = {
-                let mut v = [jp, hp];
-                v.sort_unstable();
-                v
-            };
-            until_rows(&db, &mut rec.synced, |r| r == both).await;
-            assert_eq!(purpose_of(&db, jp).await, "job");
+            until_rows(&db, &mut rec.synced, |r| r == [hp]).await;
             assert_eq!(purpose_of(&db, hp).await, "child");
-            // the next hub starts: the hub's child is reaped, the job is left running with its row
+            // the next hub starts: the hub's child is reaped, the job is left running, with no row
             let killed = reap_recorded(&db).await.unwrap();
             assert_eq!(killed, 1, "only the hub's child is killed");
             hubs_child.wait().await.unwrap();
             assert!(!group_exists(hp), "the hub's child is gone");
             assert!(group_exists(jp), "the job's process still runs");
-            assert_eq!(
-                rows(&db).await,
-                [jp],
-                "the job's row stays for the job store"
-            );
-        })
-    })
-    .unwrap()
-}
-
-/// The job store at start ends every job row it did not adopt (its group killed, its row deleted) and leaves the adopted
-/// one running with its row.
-#[test]
-fn the_job_store_ends_the_job_rows_it_does_not_adopt() {
-    saman::entry(|b| {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (_store, db) = runtime_db::open(b, dir.path()).unwrap();
-            let mut rec = start(db.clone());
-            let mut adopted = spawn_with(sleeper(), &job()).await.unwrap();
-            let mut left = spawn_with(sleeper(), &job()).await.unwrap();
-            let (ap, lp) = (adopted.id(), left.id());
-            let (_ga, _gl) = (Group(ap), Group(lp));
-            let both = {
-                let mut v = [ap, lp];
-                v.sort_unstable();
-                v
-            };
-            until_rows(&db, &mut rec.synced, |r| r == both).await;
-            reap_recorded(&db).await.unwrap();
-            assert_eq!(rows(&db).await, both, "a restart leaves both job rows");
-            let a_start = start_time(b, ap).unwrap();
-            let ended = end_unadopted_jobs(
-                &db,
-                std::sync::Arc::new(move |_b, pid, start| pid == ap && start == a_start),
-            )
-            .await
-            .unwrap();
-            assert_eq!(ended, 1, "one group was killed");
-            left.wait().await.unwrap();
-            assert!(!group_exists(lp), "the job nobody adopted is gone");
-            assert!(group_exists(ap), "the adopted job still runs");
-            assert_eq!(rows(&db).await, [ap], "its row stays, the other's goes");
-            // the adopted job ends: its row goes with it
-            // SAFETY: SIGKILL to the group this test started.
-            unsafe { libc::kill(-ap, libc::SIGKILL) };
-            adopted.wait().await.unwrap();
-            until_rows(&db, &mut rec.synced, <[i32]>::is_empty).await;
+            assert!(rows(&db).await.is_empty(), "no row is left");
         })
     })
     .unwrap()
@@ -340,7 +301,12 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
             // SAFETY: getppid(2) has no memory effects.
             let group = unsafe { libc::getppid() };
             let changes = draugr::groups::subscribe();
-            let beat = saman::beat::Beat::new("proc-record-test", &["write"], LIMIT, false);
+            let beat = saman::beat::Beat::new(
+                "proc-record-test",
+                &["write"],
+                LIMIT,
+                saman::beat::Health::Shown,
+            );
             let (tx, mut synced) = watch::channel(0);
             let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
             let hold = Arc::new(AtomicBool::new(true));
@@ -362,7 +328,14 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
                 }
             };
             let (_stop, stop_rx) = oneshot::channel();
-            let writer = run(changes, beat.clone(), tx, stop_rx, write);
+            let writer = run(
+                changes,
+                beat.clone(),
+                tx,
+                watch::channel(Default::default()).1,
+                stop_rx,
+                write,
+            );
             let body = async {
                 draugr::groups::register(b2, group, Owner::Hub);
                 timeout(LIMIT, entered.notified())
@@ -415,7 +388,7 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
 /// killed.
 #[test]
 fn drill_hub() {
-    let Some(dir) = std::env::var_os("DRILL_DIR") else {
+    let Some(dir) = stig::var_os("DRILL_DIR") else {
         return;
     };
     let dir = Path::new(&dir);
@@ -509,7 +482,10 @@ fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
             assert_eq!(rows(&db).await, vec![pid], "the dead hub's row is there");
             let killed = timeout(LIMIT, reap_recorded(&db)).await.unwrap().unwrap();
             assert_eq!(killed, 1, "one group reaped, logged once");
-            assert!(!group_exists(pid), "the group is gone");
+            // the dead hub's child has init as its parent now, which may collect it after the reaper's answer. The second
+            // look at the group is for a child that is collected between the first look and the read of its state
+            let gone = !group_exists(pid) || dead_and_not_collected(b, pid) || !group_exists(pid);
+            assert!(gone, "the group is gone");
             assert!(rows(&db).await.is_empty(), "the rows are cleared");
         })
     })
@@ -517,12 +493,16 @@ fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
 }
 
 /// The pids in the `proc` table of the `runtime.db` in DIR, read on a read-only connection of its own.
+#[cfg(feature = "test-hooks")]
 fn proc_pids(b: &saman::Blocking, dir: &Path) -> Vec<i32> {
     let file = urdr::open_store(
         b,
         &urdr::StoreSpec {
             path: dir.join("runtime.db"),
-            mode: urdr::Mode::ReadOnly,
+            mode: urdr::Mode::ReadOnly {
+                readers: urdr::READERS,
+            },
+            must_exist: false,
             schema: Some(&runtime_db::SCHEMA),
         },
     )
@@ -535,6 +515,7 @@ fn proc_pids(b: &saman::Blocking, dir: &Path) -> Vec<i32> {
 }
 
 /// The parent of process PID, from `/proc` (none when it is gone).
+#[cfg(feature = "test-hooks")]
 fn parent_of(b: &saman::Blocking, pid: i32) -> Option<i32> {
     let stat = eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).ok()?;
     // after the last `)`: the state, then the parent
@@ -609,7 +590,7 @@ fn a_row_of_a_reused_pid_is_never_killed() {
         db.write(move |c| {
             Ok(c.execute(
                 "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('child', ?1, ?2, ?1, ?3, 1.5)",
-                rusqlite::params![pid, st, boot],
+                urdr::sql::params![pid, st, boot],
             )?)
         })
         .await
@@ -619,4 +600,22 @@ fn a_row_of_a_reused_pid_is_never_killed() {
         assert!(group_exists(pid), "a reused pid is left alone");
         assert!(rows(&db).await.is_empty());
     })).unwrap()
+}
+
+/// The groups of a service's children have rows under the service's name, and a row goes when its group is named no
+/// more.
+#[test]
+fn the_groups_of_a_services_children_have_rows_under_its_name() {
+    let written: BTreeSet<(i32, u64)> = [(21, 1)].into();
+    let live = [(Owner::Hub, rec(11, 2)), (Owner::JobStore, rec(12, 3))];
+    let services = [("service:index", vec![rec(31, 5)])].into();
+    let d = diff(&written, &live, &services);
+    assert_eq!(d.add, vec![(Owner::Hub, rec(11, 2))]);
+    assert_eq!(d.services, vec![("service:index", rec(31, 5))]);
+    assert_eq!(d.remove, vec![(21, 1)]);
+    let kept = diff(&[(31, 5)].into(), &[], &services);
+    assert!(
+        kept.remove.is_empty() && kept.services.is_empty(),
+        "{kept:?}"
+    );
 }

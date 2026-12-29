@@ -14,10 +14,12 @@
 
 use std::sync::{Arc, OnceLock};
 
-use forseti::disk::ItemKind;
-use forseti::disk::policy::{Check, RawPolicy, Size, Style, class_of, parse_duration, parse_size};
+use forseti::disk::policy::{
+    Check, Notice, RawPolicy, Size, Style, class_of, hub_defaults, parse_duration, parse_size,
+};
+use forseti::disk::{HUB_MACHINE, ItemKind};
 use serde_json::Value;
-use skipan::{Kind, Merge, Options, Rule};
+use skipan::{Kind, Level, Merge, Options, Rule, Scope, SettingsSnapshot};
 
 /// Who may set a key at a project level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +47,8 @@ enum Shape {
     Style,
     /// A whole number of at least one.
     Count,
+    /// A whole number of at least two.
+    Layers,
     /// A number of at least zero.
     Number,
     /// `auto`, `events` or a time.
@@ -95,7 +99,7 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         "total",
         Role::Parent,
         Shape::Size { auto: true },
-        "What drgnx may keep on the machine; `auto`: half of a dedicated runner's disk, a quarter of a workstation's.",
+        "What drgnx may keep on the machine; `auto`: half of a dedicated runner's disk, a quarter of a shared machine's.",
     ),
     (
         "reserve",
@@ -104,10 +108,16 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         "Cleanup that keeps a share never takes drgnx below this; `auto`: the lower of 5 % of the disk and a quarter of `total`.",
     ),
     (
-        "folder-cap",
+        "share-copy-cap",
         Role::Parent,
         Shape::Size { auto: false },
-        "One output folder over this (a share of `total`, or a size) is trimmed.",
+        "Where the file system neither clones nor overlays, a new output folder is a plain copy only up to this size; a bigger one starts empty (default 2 GiB).",
+    ),
+    (
+        "stack-max",
+        Role::Parent,
+        Shape::Layers,
+        "The most layers of a build's result; a result of this many is joined into one flat folder of links, so the layers of older builds can go (default 8, 2 or more; the file system may allow fewer).",
     ),
     (
         "report-paths",
@@ -150,6 +160,24 @@ const TOP: &[(&str, Role, Shape, &str)] = &[
         Role::Parent,
         Shape::CheckEvery,
         "How often the free space is read for writers outside drgnx: `auto` (1 to 30 minutes by the fill rate), a time, or `events`.",
+    ),
+    (
+        "first-check",
+        Role::Parent,
+        Shape::Duration,
+        "The first free-space check after a runner starts (default 60 s).",
+    ),
+    (
+        "measure-budget",
+        Role::Parent,
+        Shape::Duration,
+        "How long one look may spend sizing new items; it sizes one item at least (default 5 s).",
+    ),
+    (
+        "foreign-budget",
+        Role::Parent,
+        Shape::Duration,
+        "How long a report may spend sizing the `report-paths` (default 5 s).",
     ),
     (
         "keep-uncollected",
@@ -262,13 +290,6 @@ pub fn keys() -> &'static [Setting] {
                 });
             }
         }
-        // the pool's folder count
-        out.push(Setting {
-            name: format!("disk.kinds.{}.max-folders", kind_word(ItemKind::Output)),
-            role: Role::Parent,
-            shape: Shape::Count,
-            doc: "The most folders one output partition keeps.".into(),
-        });
         // the backups' rotation (urdr applies it): `keep-newest` is the daily copies, these two the rest of it
         let backup = kind_word(ItemKind::StoreBackup);
         out.push(Setting {
@@ -297,14 +318,18 @@ pub fn role_of(name: &str) -> Option<Role> {
     keys().iter().find(|k| k.name == name).map(|k| k.role)
 }
 
+/// The key of the old output pool's folder count. It does nothing; it is read for one more install, so that a file that has it
+/// gets a line that names it.
+pub const OLD_MAX_FOLDERS: &str = "disk.kinds.output.max-folders";
+
 /// Defines every `disk.*` key on STACK, each a value of any shape checked by its own decoder. Unset is `null`: the
 /// built-in values live in `forseti::disk::policy::resolve`, which scales them to the disk.
 pub fn define(stack: &skipan::Settings) {
-    for key in keys() {
-        let shape = key.shape;
+    let own = keys().iter().map(|k| (k.name.as_str(), k.shape));
+    for (name, shape) in own.chain([(OLD_MAX_FOLDERS, Shape::Count)]) {
         stack
             .define_with(
-                &key.name,
+                name,
                 Kind::Value,
                 Value::Null,
                 Options {
@@ -360,12 +385,16 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         ["clean-to"] => raw.clean_to = Some(size(v)?),
         ["total"] => raw.total = auto(v)?,
         ["reserve"] => raw.reserve = auto(v)?,
-        ["folder-cap"] => raw.folder_cap = Some(size(v)?),
+        ["share-copy-cap"] => raw.share_copy_cap = Some(size(v)?),
+        ["stack-max"] => raw.stack_max = v.as_u64().and_then(|n| u32::try_from(n).ok()),
         ["max-removals"] => raw.max_removals = v.as_u64().and_then(|n| u32::try_from(n).ok()),
         ["max-pass"] => raw.max_pass_s = Some(secs(v)?),
         ["pace-io"] => raw.pace_io_pct = Some(pct_of(text(v)?)?),
         ["pace-max"] => raw.pace_max_s = Some(secs(v)?),
         ["idle-delay"] => raw.idle_delay_s = Some(secs(v)?),
+        ["first-check"] => raw.first_check_s = Some(secs(v)?),
+        ["measure-budget"] => raw.measure_budget_s = Some(secs(v)?),
+        ["foreign-budget"] => raw.foreign_budget_s = Some(secs(v)?),
         ["keep-uncollected"] => raw.keep_uncollected_s = Some(secs(v)?),
         ["unset-floor"] => raw.unset_floor = Some(pct_of(text(v)?)? / 100.0),
         ["report-paths"] => {
@@ -385,10 +414,6 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         }
         ["kinds", word, field] => {
             let kind = kind_of_word(word).ok_or_else(|| bad(&format!("`{word}` is no kind")))?;
-            if *field == "max-folders" {
-                raw.max_folders = v.as_u64().and_then(|n| u32::try_from(n).ok());
-                return Ok(());
-            }
             if *field == "keep-weekly" {
                 raw.keep_weekly = v.as_u64().and_then(|n| u32::try_from(n).ok());
                 return Ok(());
@@ -463,6 +488,12 @@ fn check(shape: Shape, v: &Value) -> villa::Result<()> {
             Some(n) if n >= 1 && u32::try_from(n).is_ok() => Ok(()),
             _ => Err(bad("write a whole number, 1 or more")),
         },
+        Shape::Layers => match v.as_u64() {
+            Some(n) if n >= 2 && u32::try_from(n).is_ok() => Ok(()),
+            _ => Err(bad(
+                "write a whole number, 2 or more: one layer is flat already",
+            )),
+        },
         Shape::Number => match v.as_f64() {
             Some(n) if n >= 0.0 && n.is_finite() => Ok(()),
             _ => Err(bad("write a number, 0 or more")),
@@ -495,6 +526,112 @@ pub fn style_of(v: &str) -> Style {
         "lru" => Style::Lru,
         "never" => Style::Never,
         _ => Style::Value,
+    }
+}
+
+/// The rotation of every backup urdr removes (the nightly copies, the records backups, the update's sets), from the hub's
+/// `disk.kinds.store-backup` keys in SNAP (spec §12): the one owner of these numbers is `forseti::disk::policy::rotation`.
+pub fn backup_policy(snap: &SettingsSnapshot) -> urdr::graph::backup::Policy {
+    let raw = parent_raw(snap, HUB_MACHINE, &mut Vec::new());
+    rotation_of(&raw)
+}
+
+/// The rotation with no setting: the built-in numbers, for a caller with no settings (the update, while the hub is
+/// stopped).
+pub fn builtin_backup_policy() -> urdr::graph::backup::Policy {
+    rotation_of(&RawPolicy::default())
+}
+
+fn rotation_of(raw: &RawPolicy) -> urdr::graph::backup::Policy {
+    let r = forseti::disk::policy::rotation(raw);
+    urdr::graph::backup::Policy {
+        daily: r.daily,
+        weekly: r.weekly,
+        sets: r.sets,
+        max_bytes: r.max_bytes,
+    }
+}
+
+/// The parent policy as the settings give it, with no project scope: each key at its own level, then the table of
+/// MACHINE in `disk.machine` over them.
+pub fn parent_raw(snap: &SettingsSnapshot, machine: &str, notices: &mut Vec<Notice>) -> RawPolicy {
+    let scope = Scope::default();
+    // the hub's own machine starts from the hub's built-in values (its job folders, models, debug runs); the user's
+    // keys come over them
+    let mut raw = if machine == HUB_MACHINE {
+        hub_defaults()
+    } else {
+        RawPolicy::default()
+    };
+    for key in keys() {
+        if key.name == "disk.share" || key.name == "disk.machine" {
+            continue;
+        }
+        let Ok(prov) = snap.provenance_in(&key.name, &scope) else {
+            continue;
+        };
+        if prov.level == Level::BuiltIn {
+            continue;
+        }
+        let Ok(v) = snap.value_in(&key.name, &scope) else {
+            continue;
+        };
+        let name = key.name.trim_start_matches("disk.");
+        match apply(&mut raw, name, &v) {
+            Ok(()) => {
+                if !v.is_null() {
+                    raw.from.insert(key.name.clone(), prov.to_string());
+                }
+            }
+            Err(e) => notices.push(Notice {
+                key: key.name.clone(),
+                text: format!("{e} ({prov}); the built-in value stands"),
+            }),
+        }
+    }
+    machine_table(snap, machine, &mut raw, notices);
+    raw
+}
+
+/// The table `disk.machine.<MACHINE>` over RAW: the most specific scope.
+fn machine_table(
+    snap: &SettingsSnapshot,
+    machine: &str,
+    raw: &mut RawPolicy,
+    notices: &mut Vec<Notice>,
+) {
+    let scope = Scope::default();
+    let Ok(all) = snap.value_in("disk.machine", &scope) else {
+        return;
+    };
+    let Some(table) = all.get(machine).and_then(Value::as_object) else {
+        return;
+    };
+    let prov = snap
+        .provenance_in("disk.machine", &scope)
+        .map(|p| format!("{p}, machine {machine}"))
+        .unwrap_or_default();
+    let mut set = |name: String, v: &Value| match apply(raw, &name, v) {
+        Ok(()) => {
+            if !v.is_null() {
+                raw.from.insert(format!("disk.{name}"), prov.clone());
+            }
+        }
+        Err(e) => notices.push(Notice {
+            key: format!("disk.machine.{machine}.{name}"),
+            text: format!("{e} ({prov}); the other value stands"),
+        }),
+    };
+    for (name, v) in table {
+        if name == "kinds" {
+            for (word, fields) in v.as_object().into_iter().flatten() {
+                for (field, v) in fields.as_object().into_iter().flatten() {
+                    set(format!("kinds.{word}.{field}"), v);
+                }
+            }
+        } else {
+            set(name.clone(), v);
+        }
     }
 }
 
@@ -561,6 +698,23 @@ mod tests {
             assert!(check(key.shape, &good).is_ok(), "{} {good}", key.name);
             assert!(check(key.shape, &bad).is_err(), "{} {bad}", key.name);
         }
+    }
+
+    // one layer is flat already: a depth of 1 has no layer for the next build, and 0 says nothing
+    #[test]
+    fn the_depth_of_a_result_is_two_or_more() {
+        let key = keys().iter().find(|k| k.name == "disk.stack-max").unwrap();
+        for good in [2, 8, 64] {
+            assert!(check(key.shape, &json!(good)).is_ok(), "{good}");
+        }
+        for bad in [json!(1), json!(0), json!(-8), json!(2.5), json!("8")] {
+            let said = check(key.shape, &bad).map_err(|e| e.to_string());
+            let refused = said.as_ref().is_err_and(|e| e.contains("2 or more"));
+            assert!(refused, "{bad}: {said:?}");
+        }
+        let mut raw = RawPolicy::default();
+        apply(&mut raw, "stack-max", &json!(4)).unwrap();
+        assert_eq!(raw.stack_max, Some(4));
     }
 
     // an agent's `settings_change` may not set what a repository may not: the disk budget is the user's

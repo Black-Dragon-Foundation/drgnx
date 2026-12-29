@@ -1,4 +1,4 @@
-{"scenario": "runners/allow-lists-are-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] a project's allow-lists are the user's, and the queue keys them by the project's id: the user's connection adds a host entry under the project's name and reads it back under its id, and the list of a PROJECT that is no registered project is refused (invalid-params, naming `jobs project list`), never stored under that text; an agent's connection is not-allowed to add one (host included) or read."}
+{"scenario": "runners/allow-lists-are-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] a project's allow-lists are the user's, and the queue keys them by the project's id: the user's connection adds a host entry under the project's name and reads it back under its id, and the list of a PROJECT that is no registered project is refused (invalid-params, naming `jobs project list`), never stored under that text; an agent's connection is not-allowed to add one (host included) or read. The same for the image entry `any`, which allows every image of the project: an agent can neither add nor remove it, the user can do both, and the list shows it."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first"], "expect_code": 0}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
@@ -18,3 +18,13 @@
 {"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "jobs/allow", "params": {"project": "fx", "class": "bogus", "value": "x"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "a", "json": {"id": 6, "method": "jobs/allow", "params": {"project": "fx", "class": "image", "value": "any"}}}
+{"do": "expect", "conn": "a", "json": {"id": 6, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "jobs/allow", "params": {"project": "fx", "class": "image"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"project": "$pid", "class": "image", "values": []}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "jobs/allow", "params": {"project": "fx", "class": "image", "value": "any"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"project": "$pid", "class": "image", "values": ["any"]}}, "within_ms": 10000}
+{"do": "send", "conn": "a", "json": {"id": 7, "method": "jobs/allow", "params": {"project": "fx", "class": "image", "value": "any", "on": false}}}
+{"do": "expect", "conn": "a", "json": {"id": 7, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "jobs/allow", "params": {"project": "fx", "class": "image", "value": "any", "on": false}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"project": "$pid", "class": "image", "values": []}}, "within_ms": 10000}

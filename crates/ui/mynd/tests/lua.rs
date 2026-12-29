@@ -56,6 +56,178 @@ ui.doc("name", function(ui, f)
 end)
 "#;
 
+const HOST: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("host", function(ui)
+  ui.column(function(ui)
+    ui.label("head")
+    ui.embed("nobody")
+  end)
+end)
+"#;
+
+#[test]
+fn a_view_that_is_not_there_shows_why_in_its_place() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "host.luau", HOST);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let i = docs
+            .open(&mut e, "host", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        let t = text(&docs, &mut e, i);
+        assert!(t.starts_with("head "), "the host's own blocks stay: {t}");
+        assert!(
+            t.contains("The view `nobody` is not shown: There is no document `nobody` to embed."),
+            "no reason in the place of the view: {t}"
+        );
+    })
+    .unwrap();
+}
+
+const KEYS: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("keys", function(ui)
+  ui.row(function(ui)
+    ui.text("Page", { style = "display" })
+    ui.keycap("Ctrl O")
+  end)
+end)
+"#;
+
+#[test]
+fn a_keycap_and_a_page_title_are_forms_of_the_kit() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "keys.luau", KEYS);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let i = docs
+            .open(&mut e, "keys", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "Page Ctrl O");
+    })
+    .unwrap();
+}
+
+const CHIP: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("chip", function(ui)
+  ui.row({ fill = "warn-tint", ring = "current", colour = "warn", round = "r-chip", pad = 6 }, function(ui)
+    ui.text("Hub away", { colour = "warn" })
+  end)
+end)
+"#;
+
+/// The rings of THEME's frame of the `chip` document: their colours.
+fn chip_rings(theme: &str) -> Vec<u32> {
+    let mut rings = Vec::new();
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win(theme);
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "chip.luau", CHIP);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let i = docs
+            .open(&mut e, "chip", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        let commits = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        rings = common::content_prims(&commits)
+            .into_iter()
+            .filter_map(|p| match p {
+                glitnir::prim::Prim::Ring { argb, .. } => Some(argb),
+                _ => None,
+            })
+            .collect();
+    })
+    .unwrap();
+    rings
+}
+
+#[test]
+fn a_ring_of_the_current_colour_is_drawn_only_in_a_theme_that_has_such_rings() {
+    let warn = |theme: &str| {
+        mot::Theme::builtin()
+            .into_iter()
+            .find(|t| t.name() == theme)
+            .expect("the theme")
+            .colour(mot::Token::Warn)
+            .to_argb()
+    };
+    // high contrast: a hairline in the item's own colour (the look's `currentColor`)
+    assert!(
+        chip_rings("high-contrast").contains(&warn("high-contrast")),
+        "no ring in the chip's colour in high contrast"
+    );
+    // dark and light: the tint is the mark, no ring
+    assert!(
+        !chip_rings("dark").contains(&warn("dark")),
+        "a ring of the chip's colour in the dark theme"
+    );
+    assert!(
+        !chip_rings("light").contains(&warn("light")),
+        "a ring of the chip's colour in the light theme"
+    );
+}
+
+const HOST_WITH: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("host-with", function(ui, thing)
+  ui.column(function(ui)
+    ui.label("head")
+    ui.embed("wants-a-file", thing)
+  end)
+end)
+"#;
+
+#[test]
+fn a_view_gets_the_objects_its_host_gives_and_a_wrong_type_shows_its_error_in_place() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        docs.register("wants-a-file", |ui, a| {
+            let f = a.obj::<File>(0)?;
+            ui.text(move |r| format!("file {}", f.name(r)));
+            Ok(())
+        });
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "host-with.luau", HOST_WITH);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        // a file: the view shows it
+        let f = file(&mut e, "main.rs");
+        let i = docs
+            .open(
+                &mut e,
+                "host-with",
+                Args::new().with_obj(f),
+                at(400.0, 100.0),
+            )
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "head file main.rs");
+        // a folder: the view's own error is shown in its place, and the host's blocks stay
+        let d = common::folder(&mut e, "src");
+        let j = docs
+            .open(
+                &mut e,
+                "host-with",
+                Args::new().with_obj(d),
+                at(400.0, 100.0),
+            )
+            .expect("open");
+        let t = text(&docs, &mut e, j);
+        assert!(t.starts_with("head "), "the host's own blocks stay: {t}");
+        assert!(
+            t.contains("The view `wants-a-file` is not shown: Argument 0 is not a"),
+            "no reason in the place of the view: {t}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_luau_formula_tracks_reads_through_proxies() {
     saman::entry(|b| {
@@ -144,13 +316,8 @@ end)
             .expect("open");
         assert_eq!(text(&docs, &mut e, i), "main.rs");
         e.write(Origin::Model, |w| f.update(w, |v| v.name = "loop".into()));
-        let t0 = stund::real::Instant::now();
+        // when the stop comes is `lua::proxy`'s own test: the wall clock here would measure the machine's load
         assert_eq!(text(&docs, &mut e, i), "main.rs", "the old value went");
-        assert!(
-            t0.elapsed() < Duration::from_secs(1),
-            "the loop ran {:?}",
-            t0.elapsed()
-        );
         let err = docs.error(&e, first(&docs, i, "text"));
         assert!(
             err.as_deref().is_some_and(|m| m.contains("8 ms")),

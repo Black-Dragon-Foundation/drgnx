@@ -1,7 +1,7 @@
 //! The plan agrees with the open, and a property test over random events: every open ends in one typed state (design
 //! §4.8 point 3).
 
-use crate::common::*;
+use super::common::*;
 use proptest::prelude::*;
 use std::path::Path;
 use urdr::schema::{

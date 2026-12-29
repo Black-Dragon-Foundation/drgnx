@@ -8,9 +8,13 @@ The window's chrome is made of parts. Each part is a small Luau file that drgnx 
 | `title_row` | the project, the branch, the search box, the chips, the window buttons |
 | `tabs` | the tabs of a group |
 | `breadcrumb` | the path above a document |
+| `strip` | the line above a text that asks what to do when its file changed ([type in a file](typing.md)) |
 | `status_bar` | the segments at the bottom |
 | `dock_header` | the header of the left and right docks |
-| `notices` | the toasts at the top right |
+| `notices` | the notices at the lower right |
+| `index` | the open project's index: its state, why it waits, and the pause, resume, stop and delete buttons |
+| `welcome` | the start page: the recent projects and the actions that get you into a project |
+| `palette` | the palette and quick open: the field and the list over the window ([the palette](palette.md)) |
 
 ## Override a part
 
@@ -35,6 +39,19 @@ Put a file with the part's name in the `chrome` folder of your config folder (se
 
 `chrome.reset PART` (the palette has it) renames your file to `PART.luau.bak-<time>` in the same folder and runs the
 shipped part. drgnx never deletes your file.
+
+## See how a part is made
+
+- `ui.show-markup DOCUMENT` (the palette has it) opens the Luau source of a document in a tab beside the focused group.
+  `DOCUMENT` is a document's name, such as `title_row`, `status_bar` or `notices`. If you have an override, the tab
+  shows your file. If not, it shows a copy of the part drgnx ships, in `chrome/shipped/PART.luau`. drgnx writes this
+  copy again each time, and never loads it: to change a part, copy it to `chrome/PART.luau`. Edits you make to a file
+  from another editor apply at once, as for any override.
+- A document that is written in Rust has no Luau source. One notice says that its look changes with a rebuild, and
+  that a Luau override of its type changes it at once.
+- `ui.why X Y` says why the window draws what it draws at the point X, Y (logical pixels): the chain of cells from that
+  block back to the state and the model fields it read, for example `TitleRow.project`. The chain is the graph that
+  drew the block, so it is never out of date.
 
 ## Start with no overrides
 

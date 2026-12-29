@@ -581,7 +581,8 @@ fn call_task5(tx: &mut WTx<'_>, fn_name: &str, args: &Value, clock: &mut Clock) 
                 args["v"].as_u64().unwrap(),
                 args["job"].as_str().unwrap(),
                 &changes,
-                args["seen"].as_u64().unwrap()
+                args["seen"].as_u64().unwrap(),
+                "work op=decisions"
             ))
         }
         "drgnx-coord-card-create" => {

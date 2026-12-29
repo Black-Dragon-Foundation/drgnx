@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [dependencies]
 villa.workspace = true
@@ -28,6 +29,7 @@ stund.workspace = true
 # the view block: the documents (skjal) over the text (vefr), their writers (skra), and the display rows (skuggsja)
 skjal = { path = "../skjal", version = "0.1.0" }
 skuggsja = { path = "../skuggsja", version = "0.1.0" }
+skald = { path = "../../hub/skald", version = "0.1.0" }  # the grammars a view's text is coloured with
 vefr = { path = "../../core/vefr", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
 # file.save: a refused save is a notice (tidindi); the command's value is JSON (bod)
@@ -38,13 +40,60 @@ saman.workspace = true
 straumr = { path = "../../hub/straumr", version = "0.1.0" }
 
 [dev-dependencies]
+stig.workspace = true
 raun.workspace = true
+saman = { workspace = true, features = ["test-util"] }  # `recv_held`: the test's pool worker waits for the test with no token
 proptest.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }
 # a canvas without its label does not compile (tests/compile)
 trybuild.workspace = true
 vag = { path = "../../std/vag", version = "0.1.0" }
 annall.workspace = true
+
+# the tests/*.rs files, other than those below, as modules of one program: `cargo nextest run -p mynd --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "a11y_conformance"
+path = "tests/a11y_conformance.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "input"
+path = "tests/input.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "lua"
+path = "tests/lua.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "present"
+path = "tests/present.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "spatial"
+path = "tests/spatial.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "agent"
+path = "tests/agent.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "markup"
+path = "tests/markup.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "why"
+path = "tests/why.rs"
 
 # The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
 [[bench]]
@@ -65,6 +114,14 @@ harness = false
 
 [[bench]]
 name = "mynd_lua_cells"
+harness = false
+
+[[bench]]
+name = "ui_stream_tokens"
+harness = false
+
+[[bench]]
+name = "ui_hour"
 harness = false
 
 [lints]

@@ -6,6 +6,7 @@
 //! `ratatoskr`'s `search`, which re-exports this module.
 
 pub mod caches;
+pub mod checkout;
 pub mod context;
 pub mod download;
 pub mod engine;
@@ -18,6 +19,7 @@ pub mod engine_owner;
 pub mod engine_pick;
 pub mod engine_pool;
 pub mod engine_setup;
+mod held;
 pub mod history;
 pub mod host;
 pub mod host_watch;
@@ -25,18 +27,27 @@ pub mod install;
 pub mod kept;
 pub mod key;
 pub mod manage;
+pub mod meaning;
+pub mod mem_rank;
+pub mod mem_vectors;
+pub mod methods;
+pub mod needs;
 pub mod packs;
+pub mod parts;
 pub mod power;
 pub mod project;
+pub mod reads;
 pub mod remote;
 pub mod rerank;
 pub mod saved;
 pub mod scope;
+pub mod send;
 pub mod sources;
 pub mod tei_support;
 pub mod worker;
 
 pub use download::{Consent, DownloadError, download, download_gguf, download_pin};
+pub use methods::Hub;
 
 use bifrost::Uri;
 use hrafn::Lag;
@@ -126,6 +137,7 @@ pub trait DocEmbedder: Send + Sync {
         &'a self,
         texts: &'a [String],
         overriding: bool,
+        gate: &'a send::Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>>;
 
     /// Whether it answers now ([`probe`](Self::probe) succeeds). One that does not (a server that is not running) gets
@@ -179,7 +191,7 @@ impl Search {
             owners,
             parsers,
             models,
-            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
+            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("drgnx")),
             installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
             host: Mutex::new(None),
@@ -571,13 +583,8 @@ impl EngineResolver {
                 exe,
                 gguf: engine_install::gguf_path(&self.models, gguf),
                 record: (gguf.record)(EMBED_TEXT_VERSION),
-                // the status line names a warm engine: it holds its video memory between requests
-                label: match settings.keep_warm {
-                    engine::KeepWarm::Always => {
-                        format!("the engine ({} on {device}, kept warm)", gguf.id)
-                    }
-                    engine::KeepWarm::OnDemand => format!("the engine ({} on {device})", gguf.id),
-                },
+                // what the process does now is added by the pool's identity, from the engine's own state
+                label: format!("the engine ({} on {device})", gguf.id),
                 ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
                 ubatch: engine::DOC_REQUEST_TOKENS,
                 idle: engine::IDLE,
@@ -818,15 +825,17 @@ async fn engine_systemd() -> Option<PathBuf> {
     eitri::fs::is_dir_async(runtime.join("systemd"))
         .await
         .then_some(())?;
-    let path = std::env::var_os("PATH")?;
-    for d in path.to_string_lossy().split(':') {
-        let program = PathBuf::from(d).join("systemd-run");
+    for d in stig::Env::process().path_dirs()? {
+        let program = d.join("systemd-run");
         if eitri::fs::is_file_async(&program).await {
             return Some(program);
         }
     }
     None
 }
+
+#[cfg(test)]
+mod shape_tests;
 
 #[cfg(test)]
 mod tests {
@@ -995,9 +1004,10 @@ mod tests {
             .unwrap();
             search.stop().await;
             kept::end_test(store).await;
-            assert_eq!(
-                listed, 2,
-                "the second question listed the devices again, after a passing fault"
+            // the engine that the second question starts can list them once more, for its free video memory
+            assert!(
+                listed >= 2,
+                "the second question did not list the devices again after a passing fault: {listed}"
             );
         })
     }

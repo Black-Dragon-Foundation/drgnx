@@ -356,6 +356,10 @@ pub struct RecordView {
     #[serde(default, deserialize_with = "null_as_empty")]
     #[schemars(length(max = 200))]
     pub links: Vec<RecordLink>,
+    /// For an agent: how many linked records the user's deny list left out of `links`, in words that name none; missing
+    /// when none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_out: Option<String>,
     /// The `cursor` of the next page: the sections and the links each go on where they ended; missing at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,
@@ -381,11 +385,45 @@ pub struct AdoptParams {
 /// One file adopted: its head entity and how many pieces it holds (none and 0 on a dry run).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct AdoptedFile {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity: Option<String>,
     pub pieces: u64,
+    /// The keys of a memory file's header that the record does not keep.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub not_kept: Vec<String>,
+    /// The ids of the records that the file makes, changes and retires (also on a dry run).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub created: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub updated: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub retired: Vec<String>,
+    /// What else the adoption does, also on a dry run: each change of a state, each new card, a file written again.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub effects: Vec<String>,
 }
 
 /// What keeps a file from being adopted: the file, the task (when one), the line (1-based) and why.

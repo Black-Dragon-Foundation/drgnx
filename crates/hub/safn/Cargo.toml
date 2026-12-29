@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 runstav = { path = "../runstav", version = "0.1.0" }
 skald = { path = "../skald", version = "0.1.0" }  # the built-in language packs
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # the catalog file, read as data
 villa.workspace = true
 saman.workspace = true  # the token of the cache's file reads
 serde.workspace = true

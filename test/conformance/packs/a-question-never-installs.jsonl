@@ -1,0 +1,10 @@
+{"scenario": "packs/a-question-never-installs", "requires": ["v1"], "doc": "packs/missing names the packs that a folder's files need, in a folder without git too. Asking it installs nothing: the pack stays absent and no lock is written."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/plain/main.rs", "text": "fn main() {}\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "packs/missing", "params": {"project": "$ROOT/plain"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"packs": ["rust"]}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "packs/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"packs": {"$contains": [{"name": "rust", "state": "absent"}]}}}, "within_ms": 10000}
+{"do": "file", "path": "$CONFIG/drgnx.lock.toml", "exists": false}

@@ -15,7 +15,7 @@
 //!
 //! The clock of the bounds is `stund`'s (virtual in a test); the notes are in real time.
 
-use crate::owner::ThreadEnd;
+use crate::owner::{Stopper, ThreadEnd};
 use crate::{Cancel, Task, lock, spawn};
 use std::fmt;
 use std::future::Future;
@@ -126,12 +126,9 @@ pub struct Spec {
     name: &'static str,
     bound: Bound,
     state: Option<StateNote>,
-    forced: Option<Forced>,
+    forced: Option<Stopper>,
     asked: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
-
-/// What the forced end of a process runs for an owner, with no runtime: asks it to end (once) and says whether it has.
-pub type Forced = Box<dyn Fn() -> bool + Send>;
 
 impl Spec {
     pub fn new(name: &'static str, kind: Kind) -> Spec {
@@ -151,10 +148,10 @@ impl Spec {
         self
     }
 
-    /// What the forced end runs for this owner (a thread of a store: its stopper) when the stop does not come in time:
-    /// the tree is the one list of such owners ([`Tree::take_forced`]).
-    pub fn forced(mut self, f: impl Fn() -> bool + Send + 'static) -> Spec {
-        self.forced = Some(Box::new(f));
+    /// The STOPPER that the forced end of the process uses for this owner (a store's thread) when the stop does not come in
+    /// time: the tree is the one list of such owners ([`Tree::take_forced`]).
+    pub fn forced(mut self, stopper: Stopper) -> Spec {
+        self.forced = Some(stopper);
         self
     }
 
@@ -278,9 +275,9 @@ impl Tree {
         names
     }
 
-    /// What the forced end runs for the owners that have it ([`Spec::forced`]), by owner name, taken out of the tree (a
-    /// second call gives none). The hub gives them to its control thread once, after its stores are in the tree.
-    pub fn take_forced(&self) -> Vec<(&'static str, Forced)> {
+    /// The stoppers of the owners that have one ([`Spec::forced`]), by owner name, taken out of the tree (a second call
+    /// gives none). The hub gives them to its control thread once, after its stores are in the tree.
+    pub fn take_forced(&self) -> Vec<(&'static str, Stopper)> {
         let mut core = lock(&self.0.core);
         let mut out = Vec::new();
         for item in &mut core.items {

@@ -156,8 +156,8 @@ fn build(
     flock(&lock, FlockOperation::LockExclusive).map_err(|e| format!("lock: {e}"))?;
     // DRGNX_WASM_CARGO: a cargo that has the wasm32-wasip2 standard library, when the one running the tests (a
     // distribution's packaged Rust, say) has none
-    let program = std::env::var_os("DRGNX_WASM_CARGO")
-        .or_else(|| std::env::var_os("CARGO"))
+    let program = stig::var_os("DRGNX_WASM_CARGO")
+        .or_else(|| stig::var_os("CARGO"))
         .unwrap_or_else(|| "cargo".into());
     let mut args: Vec<std::ffi::OsString> = [
         "build",
@@ -174,7 +174,7 @@ fn build(
     if eitri::fs::is_file(b2, crate_dir.join("Cargo.lock")) {
         args.push("--locked".into());
     }
-    let env = child_env(std::env::vars_os(), &[]);
+    let env = child_env(stig::vars(), &[]);
     let spec = Spec {
         program: program.into(),
         args,

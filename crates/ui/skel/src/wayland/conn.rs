@@ -57,8 +57,8 @@ pub fn socket_path(display: Option<&CStr>) -> Option<PathBuf> {
         .filter(|n| !n.is_empty());
     let name = match given {
         Some(n) => n,
-        None if std::env::var_os("WAYLAND_SOCKET").is_some() => return None,
-        None => std::env::var_os("WAYLAND_DISPLAY")
+        None if stig::var_os("WAYLAND_SOCKET").is_some() => return None,
+        None => stig::var_os("WAYLAND_DISPLAY")
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "wayland-0".into()),
     };
@@ -224,7 +224,7 @@ struct Records {
 
 pub struct Shared {
     records: Mutex<Records>,
-    /// The host's wake descriptor (a keyboard wait descriptor in Emacs).
+    /// The host's wake descriptor (a keyboard wait descriptor in the host).
     pub wake: Wake,
     /// Wakes the reader from its poll: a flush to retry, or `stop`.
     pub reader_wake: Wake,

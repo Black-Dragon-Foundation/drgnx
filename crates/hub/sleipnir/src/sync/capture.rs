@@ -286,13 +286,13 @@ fn excludes_file(
 
 /// The global config files git would read: `$GIT_CONFIG_GLOBAL`, else the XDG one and then `~/.gitconfig`.
 fn global_config_files() -> Vec<PathBuf> {
-    if let Some(p) = std::env::var_os("GIT_CONFIG_GLOBAL") {
+    if let Some(p) = stig::var_os("GIT_CONFIG_GLOBAL") {
         return vec![p.into()];
     }
-    let home = std::env::var_os(stig::HOME_VAR)
+    let home = stig::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
         .map(PathBuf::from);
-    let xdg = std::env::var_os(stig::Xdg::Config.var())
+    let xdg = stig::var_os(stig::Xdg::Config.var())
         .filter(|x| !x.is_empty())
         .map(PathBuf::from)
         .or_else(|| home.as_ref().map(|h| h.join(".config")));
@@ -318,6 +318,8 @@ mod tests {
     use super::super::slot::{self, Overlay, SlotFamily};
     use super::super::testutil::{self, DirBlobs, user_git, write};
     use super::*;
+
+    mod rk;
 
     fn paths(entries: &[Entry]) -> Vec<(&[u8], bool)> {
         entries
@@ -462,12 +464,8 @@ mod tests {
                     (b"old \xc3\xa9\n", b"gone\n"),
                 ],
             );
-            // APFS refuses a name that is not UTF-8 (EILSEQ), so macOS gets a multi-byte one in its place
-            let not_utf8: &[u8] = if cfg!(target_os = "macos") {
-                b"\xc3\xbf\xc3\xbe.bin"
-            } else {
-                b"\xff\xfe.bin"
-            };
+            // a name that is not UTF-8, as this system takes it (APFS refuses one: EILSEQ)
+            let not_utf8: &[u8] = crate::platform::NOT_UTF8_NAME;
             let odd: [&[u8]; 4] = [b"a b", b"new\nline", not_utf8, b"dir with space/\x01ctl"];
             for (n, name) in odd.iter().enumerate() {
                 write(b, &repo, name, format!("odd {n}\n").as_bytes());

@@ -1,0 +1,4 @@
+# The fixture's toolchain, an `image` artifact (jobs.toml): Fedora's base at a pinned digest and its zig. Built by the
+# runner with `build-net` once per change of this file.
+FROM registry.fedoraproject.org/fedora@sha256:074216df519cc535eb1e659be3c9a3f9286f5d178c87bc28f2e366de364261aa
+RUN dnf -y --setopt=install_weak_deps=False install zig && dnf clean all

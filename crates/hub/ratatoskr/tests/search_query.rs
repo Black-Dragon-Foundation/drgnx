@@ -7,24 +7,24 @@
 
 use crate::support;
 
-use ratatoskr::search::project::REQUEST_KEYS;
+use muninn::search::project::REQUEST_KEYS;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation, ProtocolVersion,
 };
 use rmcp::{ClientLifecycleMode, ClientServiceExt};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use support::{Client, FAILED_AFTER, Hub, Root};
+use support::{Client, FAILED_AFTER, Hub, Root, SETTLED_AFTER, wait_with_hub};
 
 /// The built-in model, as the wire names it: by its fingerprint (the label is `hrafn_embed::default_model().id`).
 fn model() -> String {
-    ratatoskr::search::builtin_identity(hrafn_embed::default_model())
+    muninn::search::builtin_identity(hrafn_embed::default_model())
         .fp
         .hex()
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -165,8 +165,8 @@ fn session(c: &mut Client, id: u64, cwd: &Path) -> (String, PathBuf) {
 }
 
 /// Waits until the hub's index of the project at PROJ has its first pass (the base answers and nothing lags): a tool asked
-/// before that says "no results" and "the base's pass has not ended", which is the index's state, not the tool's answer.
-fn base_built(c: &mut Client, proj: &Path, text: &str) {
+/// before that says "not known" and "the base's pass has not ended", which is the index's state, not the tool's answer.
+pub(crate) fn base_built(c: &mut Client, proj: &Path, text: &str) {
     let mut id = 500;
     skuld::wait_until(
         "the project's base is built",
@@ -461,6 +461,9 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
                 FAILED_AFTER.as_secs(),
                 || eitri::fs::present(b, &search_sock).then_some(()),
             );
+            let mut c = Client::open(b, &root.socket(b));
+            c.hello(b, &root.socket(b));
+            base_built(&mut c, &proj, "drgnx-json-parse");
             let client = mcp!(&search_sock);
             let r = client
                 .call_tool(
@@ -578,8 +581,8 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
 }
 
 /// Pattern C. Hrafn Task 34 through the hub: tier 2 is held (the stand-in disk is under its floor), so only the query
-/// embeds an edit, within `search.fresh-ms`; at 1 ms the built-in model cannot, and the lag line names the chunks newer
-/// than the vectors.
+/// embeds an edit, within `search.fresh-ms`. The edit has more chunks than one query embeds (32), so however fast the
+/// model is, the first answer that has the edit leaves some, and the lag line names the chunks newer than the vectors.
 #[test]
 fn a_query_names_the_edits_it_could_not_embed_in_time() {
     saman::entry(|b| {
@@ -610,6 +613,12 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
         text.push_str(
             "\n(defun drgnx-suitcase-pack ()\n  \"Pack the suitcase for the trip.\"\n  nil)\n",
         );
+        let words = "word ".repeat(250);
+        for i in 0..60 {
+            text.push_str(&format!(
+                "\n(defun suitcase-{i} ()\n  \"Number {i}: {words}\"\n  {i})\n"
+            ));
+        }
         eitri::fs::write(b, proj.join("core/timer.el"), text).unwrap();
         let a = skuld::wait_until(
             "the edit is searched, its vector named as behind",
@@ -638,6 +647,32 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
     .unwrap();
 }
 
+/// A wait that is not met fails with its own text, which names the last answer and the hub's stderr: nextest's kill
+/// (the end of a test that waits past its limit) prints neither.
+#[test]
+fn a_missed_wait_fails_with_the_last_answer_and_the_hubs_stderr() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (hub, _c) = ready(b, &root, 1);
+        let missed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_with_hub(&hub, b, "a thing that never comes", 1, |last| {
+                *last = "LAST-ANSWER".into();
+                None::<()>
+            })
+        }));
+        let text = missed
+            .err()
+            .and_then(|p| p.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        assert!(
+            text.contains("LAST-ANSWER") && text.contains("the hub's stderr"),
+            "{text}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// Pattern C. With the default settings, whose `embed` role names the TEI server at 127.0.0.1:8080 (nothing serves it
 /// in the test's container), tier 2 ends `idle` once the built-in model has every chunk's vector: a server that does
 /// not answer is not one of its embedders, so it neither gets a request nor marks tier 2 failed.
@@ -651,12 +686,15 @@ fn tier2_is_idle_when_the_default_server_does_not_answer() {
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
         let mut id = 1;
-        let s = skuld::wait_until(
+        let s = wait_with_hub(
+            &hub,
+            b,
             "every chunk has its vector and tier 2 has settled",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |last| {
                 id += 1;
                 let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
+                *last = s.to_string();
                 (s["lag"]["chunks_behind"] == 0
                     && s["lag"]["chunks_total"].as_u64() > Some(0)
                     && (s["tier2"] == "idle" || s["tier2"] == "failed"))
@@ -672,7 +710,7 @@ fn tier2_is_idle_when_the_default_server_does_not_answer() {
 /// The local engine's files in ROOT's cache, put there by hand (no install row), its `llama-server` only marking that it
 /// ran (in the file it gives back): the GGUF at its size (sparse) and the engine folder with its marker.
 fn plant_engine(b: &saman::Blocking, root: &Root) -> PathBuf {
-    use ratatoskr::search::engine_install;
+    use muninn::search::engine_install;
     let cache = root.dir.path().join("h/xk/drgnx");
     let gguf = hrafn_embed::default_gguf();
     let file = engine_install::gguf_path(&cache.join("models"), gguf);
@@ -712,12 +750,15 @@ fn engine_not_started_without_consent() {
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
         let mut id = 1;
-        let s = skuld::wait_until(
+        let s = wait_with_hub(
+            &hub,
+            b,
             "every chunk has its vector and tier 2 has settled",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |last| {
                 id += 1;
                 let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
+                *last = s.to_string();
                 (s["lag"]["chunks_behind"] == 0
                     && s["lag"]["chunks_total"].as_u64() > Some(0)
                     && (s["tier2"] == "idle" || s["tier2"] == "failed"))
@@ -781,12 +822,15 @@ fn end_to_end_builtin_top5() {
             true
         );
         let mut id = 1;
-        skuld::wait_until(
+        wait_with_hub(
+            &hub,
+            b,
             "every chunk has its vector",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |last| {
                 id += 1;
                 let s = call(&mut c, id, "search/status", json!({"root": proj}));
+                *last = s.to_string();
                 let lag = &s["result"]["lag"];
                 (lag["model"] == model()
                     && lag["chunks_behind"] == 0
@@ -1138,6 +1182,7 @@ fn a_path_query_answers_that_file_first() {
             .collect();
         repo(b, &dir, &refs);
         let (hub, mut c) = ready(b, &root, 1);
+        base_built(&mut c, &dir, "documentation");
         let a = call(
             &mut c,
             1,
@@ -1283,6 +1328,12 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
             eitri::fs::write_async(&denied, "zebrafinch private\n")
                 .await
                 .unwrap();
+            // the hidden files that the hub writes beside a mirror have the text of their file
+            for hidden in [".notes.txt.mirror-swap", ".notes.txt.mirror-save-1"] {
+                eitri::fs::write_async(dir.join("build").join(hidden), "zebrafinch private\n")
+                    .await
+                    .unwrap();
+            }
             eitri::fs::write_async(
                 root.dir.path().join("h/c/personal-notes-deny.json"),
                 json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),
@@ -1333,6 +1384,7 @@ fn the_mcp_search_tool_takes_a_mode() {
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let proj = project(b, &root, "proj");
             let (hub, mut c) = ready(b, &root, 1);
+            base_built(&mut c, &proj, "drgnx-hub-call");
             let (_sid, sock) = session(&mut c, 1, &proj);
             let client = mcp!(&sock.with_file_name("search.sock"));
             let (failed, text) = tool!(

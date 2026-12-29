@@ -1,0 +1,16 @@
+{"scenario": "editor/explorer-marks-follow-the-repository", "requires": ["v1"], "doc": "The git marks of a watched folder follow the repository with no new call of the editor's own: a write to a file, which changes no name, and a commit in a terminal, which changes nothing in the folder, each make the hub publish one change of the bus store explorer for the folder, and the next listing has the new marks. It proves that the hub watches both the writes in the folder and the files of git."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "explorer", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/resync", "data": {"store": "explorer", "head": {"store": "explorer", "instance_id": "$capture:instance", "version": "$number"}}}, "within_ms": 10000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/w/sub && cd $ROOT/w && git init -q -b main && echo one > sub/tracked.txt && git add sub && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w/sub", "repo": "$ROOT/w", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"entries": [{"name": "tracked.txt", "folder": false}], "total": 1}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo two >> $ROOT/w/sub/tracked.txt"], "expect_code": 0}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/sub"]}}}, "within_ms": 10000, "label": "written"}
+{"do": "poll", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w/sub", "repo": "$ROOT/w", "watch": true}}, "expect": {"id": 2, "result": {"entries": [{"name": "tracked.txt", "folder": false, "git": "modified"}], "total": 1}}, "within_ms": 10000, "label": "modified"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/w && git -c user.name=t -c user.email=t@t commit -q -a -m two"], "expect_code": 0}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/sub"]}}}, "within_ms": 10000, "label": "committed"}
+{"do": "poll", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w/sub", "repo": "$ROOT/w", "watch": true}}, "expect": {"id": 2, "result": {"entries": [{"name": "tracked.txt", "folder": false}], "total": 1}}, "within_ms": 10000, "label": "clean"}

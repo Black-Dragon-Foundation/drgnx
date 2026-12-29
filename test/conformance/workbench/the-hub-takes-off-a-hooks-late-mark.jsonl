@@ -1,0 +1,10 @@
+{"scenario": "workbench/the-hub-takes-off-a-hooks-late-mark", "requires": ["v1"], "doc": "A hook that missed the deadline of agents/can-answer marks its session late. The hub takes the mark off when its answer to that session is ready, and every mark of an earlier hub when it starts."}
+{"do": "root"}
+{"do": "write_file", "path": "$STATE/hub/agents-hook/late/before", "text": ""}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "file", "path": "$STATE/hub/agents-hook/late/before", "exists": false}
+{"do": "write_file", "path": "$STATE/hub/agents-hook/late/s1", "text": ""}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/can-answer", "params": {"kind": "claude", "pids": [1], "op": "search", "paths": ["$ROOT"], "session": "s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"answers": false}}, "within_ms": 15000}
+{"do": "file", "path": "$STATE/hub/agents-hook/late/s1", "exists": false}

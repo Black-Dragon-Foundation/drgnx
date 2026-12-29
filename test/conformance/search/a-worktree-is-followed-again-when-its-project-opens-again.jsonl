@@ -1,0 +1,20 @@
+{"scenario": "search/a-worktree-is-followed-again-when-its-project-opens-again", "requires": ["v1", "test-hooks"], "doc": "An editor works in a linked worktree ($ROOT/wt), which the hub follows: a file that changes there reaches the worktree's rows with no question about the worktree. A change of the user's deny-list closes the project and opens it again; the search no longer finds private.txt, which shows it. The hub then follows the worktree in the new open project too. The second streams/open, of the main checkout, answers when the hub has followed the list of open projects as it is then, so the files are written after the worktree joined again. The worktree differs from the main checkout in 2 files at first: first.txt, and private.txt, which only the main checkout has. The deny-list takes private.txt out of both, so 3 files at the end (first.txt, second.txt, third.txt) is a number that no older state of the rows has."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "export GIT_CONFIG_NOSYSTEM=1 && mkdir -p $ROOT/work && cd $ROOT/work && git init -q -b main && echo followed_again > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b topic $ROOT/wt && echo zulu_kept_out > private.txt"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/wt", "branch": "topic"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"trunk": "$number"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/wt", "text": "followed_again", "mode": "text", "scope": "all"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"exact": [{"path": "a.txt", "line": 1}]}}, "within_ms": 20000}
+{"do": "write_file", "path": "$ROOT/wt/first.txt", "text": "first\n"}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "search/status", "params": {"root": "$ROOT/work"}}, "expect": {"id": 3, "result": {"trees": [{"differing_files": 2}]}}, "within_ms": 15000, "every_ms": 200}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "search/query", "params": {"root": "$ROOT/work", "text": "zulu_kept_out", "mode": "text", "scope": "all"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"exact": [{"path": "private.txt", "line": 1}]}}, "within_ms": 20000}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/work/private.txt"}]}, "mode": "0600"}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "search/query", "params": {"root": "$ROOT/work", "text": "zulu_kept_out", "mode": "text", "scope": "all"}}, "expect": {"id": 5, "result": {"exact": "$absent", "hits": []}}, "within_ms": 20000, "every_ms": 200}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "streams/open", "params": {"root": "$ROOT/work", "branch": "main"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"trunk": "$number"}}, "within_ms": 15000}
+{"do": "write_file", "path": "$ROOT/wt/second.txt", "text": "second\n"}
+{"do": "write_file", "path": "$ROOT/wt/third.txt", "text": "third\n"}
+{"do": "poll", "conn": "c", "json": {"id": 7, "method": "search/status", "params": {"root": "$ROOT/work"}}, "expect": {"id": 7, "result": {"trees": [{"differing_files": 3}]}}, "within_ms": 15000, "every_ms": 200}

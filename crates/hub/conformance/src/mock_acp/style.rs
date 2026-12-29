@@ -13,10 +13,10 @@ const AGY_RULE: &str = ".gemini/config/rules/drgnx-writing-style.md";
 /// The text KIND's CLI finds in its file with ARGV (null: it has none, or it is a CLI that takes none from a file).
 pub fn file_text(b: &saman::Blocking, kind: &Kind, argv: &[String]) -> Value {
     let text = match kind {
-        Kind::Kimi => std::env::var_os("KIMI_CODE_HOME")
+        Kind::Kimi => stig::var_os("KIMI_CODE_HOME")
             .and_then(|h| eitri::fs::read_to_string(b, Path::new(&h).join("AGENTS.md")).ok()),
         Kind::Dsh => persona_suffix(b, argv),
-        Kind::Agy => std::env::var_os(stig::HOME_VAR)
+        Kind::Agy => stig::var_os(stig::HOME_VAR)
             .and_then(|h| eitri::fs::read_to_string(b, Path::new(&h).join(AGY_RULE)).ok()),
         _ => None,
     };

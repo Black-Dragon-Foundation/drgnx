@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The debug adapters the live debug tests run against, at the hub's pins (etc/debug-adapters.eld) and checked as
+# The debug adapters the live debug tests run against, at the hub's pins (etc/debug-adapters.toml) and checked as
 # `Debug: Install Adapter` checks them: debugpy as a hash-pinned wheel in a venv, js-debug as the DAP release tarball with
 # its sha256 verified.  Prints the two variables the live tests read (`debug::tests_fork_live`, `tests_blocked_live`,
 # `tests_live_adapters`) as NAME=VALUE lines, for `>> "$GITHUB_ENV"`.

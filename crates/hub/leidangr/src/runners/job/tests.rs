@@ -59,13 +59,14 @@ fn a_restart_keeps_a_build_detached_and_its_pass_ends_it() {
         s.submit(build("xb", "kkk"), &ctx(100)).unwrap();
         running_on(&mut s, "xb", "r1", 101);
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.restart(&|_| GONE, &ctx(200)).unwrap();
         assert!(
             matches!(phase(&s, "xb"), Phase::Detached { ref runner, .. } if runner == "r1"),
             "{:?}",
             s.get("xb")
         );
-        s.apply("xb", Event::Reattached, &ctx(201)).unwrap();
+        s.apply("xb", Event::Reattached { frozen: None }, &ctx(201))
+            .unwrap();
         s.apply("xb", Event::verdict(Verdict::Pass), &ctx(202))
             .unwrap();
         assert!(matches!(
@@ -105,6 +106,49 @@ fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
     .unwrap();
 }
 
+// [D] tmpfs file: a paused dependent still hears of its needs' ends, also after a restart (the index of waiting jobs is
+// built again from the paused phase), and its resume holds it for the need that is left
+#[test]
+fn the_store_tells_a_paused_dependent_that_its_needs_ended() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xb", &[]), &ctx(100)).unwrap();
+        s.submit(job("xc", &["xa", "xb"]), &ctx(100)).unwrap();
+        let paused = s.apply("xc", Event::Paused { by: "you".into() }, &ctx(101));
+        assert!(paused.is_ok(), "a dependent can be paused: {paused:?}");
+        placed(&mut s, "xa", Site::Local, 102);
+        s.apply("xa", Event::verdict(Verdict::Pass), &ctx(103))
+            .unwrap();
+        assert_eq!(
+            phase(&s, "xc"),
+            Phase::Held(Held::Paused {
+                by: "you".into(),
+                at: 101,
+                needs: vec!["xb".into()]
+            }),
+            "the pass of xa leaves the list"
+        );
+        let mut s = reload(b, t.path());
+        let resumed = s.apply("xc", Event::Resumed, &ctx(104));
+        assert!(resumed.is_ok(), "{resumed:?}");
+        assert_eq!(phase(&s, "xc"), Phase::Held(Held::Needs(vec!["xb".into()])));
+        s.apply("xc", Event::Paused { by: "you".into() }, &ctx(105))
+            .unwrap();
+        let mut s = reload(b, t.path());
+        placed(&mut s, "xb", Site::Local, 106);
+        s.apply("xb", Event::verdict(Verdict::Red), &ctx(107))
+            .unwrap();
+        assert!(
+            matches!(phase(&s, "xc"), Phase::Ended(End { how: How::Need { ref job, .. }, .. }) if job == "xb"),
+            "a failed need ends the paused dependent after a restart: {:?}",
+            phase(&s, "xc")
+        );
+    })
+    .unwrap();
+}
+
 // [D] pure (review finding 2): a need the store doesn't hold is refused at submit, naming it (never read as met)
 #[test]
 fn a_need_the_store_does_not_hold_is_refused() {
@@ -121,6 +165,30 @@ fn a_need_the_store_does_not_hold_is_refused() {
     .unwrap();
 }
 
+// [D] pure (prevention D, the scale check): a read of the store's rows on a marked thread spends one unit of the control
+// plane's work meter per row it looks at, so a turn that reads every job counts the jobs
+#[test]
+fn a_read_of_the_stores_rows_spends_one_unit_per_row() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        for id in ["xa", "xb", "xc", "xd"] {
+            s.submit(job(id, &[]), &ctx(100)).unwrap();
+        }
+        let plane = saman::plane::enter("runners-queue");
+        assert_eq!(s.live_arcs().len(), 4);
+        let live = saman::plane::turn_spent();
+        assert_eq!(s.jobs().len(), 4);
+        let all = saman::plane::turn_spent();
+        assert!(s.any_busy());
+        let busy = saman::plane::turn_spent();
+        drop(plane);
+        assert_eq!((live, all), (4, 4), "one unit per row");
+        assert!(busy >= 1, "{busy}");
+    })
+    .unwrap();
+}
+
 // [D] pure (temp runtime.db; review finding 2): an ended need is kept in the store across a restart: a consumer
 // submitted after it reads its pass
 #[test]
@@ -133,7 +201,7 @@ fn an_ended_need_is_read_after_a_restart() {
         s.apply("xa", Event::verdict(Verdict::Pass), &ctx(102))
             .unwrap();
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.restart(&|_| GONE, &ctx(200)).unwrap();
         s.submit(job("xc", &["xa"]), &ctx(201)).unwrap();
         assert!(
             matches!(phase(&s, "xc"), Phase::Ready { .. }),
@@ -198,13 +266,13 @@ fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
         // it ran: its start went out
         s.apply("xl", Event::Started, &ctx(101)).unwrap();
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.restart(&|_| GONE, &ctx(200)).unwrap();
         let once = phase(&s, "xl");
         assert!(
             matches!(
                 once,
                 Phase::Ended(End {
-                    how: How::HubRestarted,
+                    how: How::ProcessLost(super::phase::Lost::ProcessGone),
                     verdict: Verdict::Infra(_),
                     ..
                 })
@@ -212,7 +280,7 @@ fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
             "{once:?}"
         );
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(300)).unwrap();
+        s.restart(&|_| GONE, &ctx(300)).unwrap();
         assert_eq!(phase(&s, "xl"), once);
     })
     .unwrap();
@@ -233,7 +301,7 @@ fn a_stop_survives_a_restart() {
         };
         s.apply("xr", Event::Stop(stop), &ctx(102)).unwrap();
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(110)).unwrap();
+        s.restart(&|_| GONE, &ctx(110)).unwrap();
         assert!(
             matches!(phase(&s, "xr"), Phase::Stopping { .. }),
             "{:?}",
@@ -287,7 +355,7 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
             commit: "c".into(),
             tree: "t".into(),
             manifest: (0..5_000u32)
-                .map(|n| sleipnir::proto::ManifestEntry::Deleted {
+                .map(|n| hofr::ManifestEntry::Deleted {
                     path: format!("src/file{n}.rs").into_bytes(),
                 })
                 .collect(),
@@ -323,6 +391,99 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
             assert!(s.input(&id).is_none(), "{id}: its inputs went with its end");
         }
         assert_eq!(rows(&s), 0, "the table holds nothing of ended jobs");
+    })
+    .unwrap();
+}
+
+// [D] tmpfs file (the installed hub's start, 2026-12-22: 24 MB of `job_listing` read, none of a live job): a start reads
+// the listing of each live job and of no ended one, whose row stays for `jobs green`
+#[test]
+fn a_start_reads_the_listings_of_live_jobs_only() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let units = |name: &str| {
+            vec![forseti::passkey::UnitDef {
+                name: name.into(),
+                dir: name.into(),
+                deps: vec![],
+            }]
+        };
+        for id in ["xlive", "xended"] {
+            s.submit(job(id, &[]), &ctx(100)).unwrap();
+            running_on(&mut s, id, "r1", 101);
+            s.put_listing(id, &units(id)).unwrap();
+        }
+        s.apply("xended", Event::verdict(Verdict::Pass), &ctx(150))
+            .unwrap();
+        // a value that no read of the row's text takes: a start that reads it fails
+        s.write_rows(Box::new(|c| {
+            c.execute(
+                "update job_listing set body = x'ff' where job = 'xended'",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+        let kept = |s: &Store| -> i64 {
+            s.read_sync(|c| {
+                c.query_row("select count(*) from job_listing", [], |r| r.get(0))
+                    .unwrap()
+            })
+        };
+        assert_eq!(kept(&s), 2);
+        drop(s);
+        let r = Store::open(b, &t.path().join("jobs.db"))
+            .unwrap_or_else(|e| panic!("the start read an ended job's listing: {}", e.message()));
+        assert_eq!(r.listing("xlive"), Some(units("xlive")));
+        assert_eq!(r.listing("xended"), None);
+        assert_eq!(kept(&r), 2, "the ended job's row stays");
+    })
+    .unwrap();
+}
+
+// [D] pure (the installed hub, 2026-12-21: `job_units` held 1.3 GB, one tree listing of 0.6 MB for each of 2277 jobs,
+// and only a live job's is ever read): a unit job's file listing is kept while it lives and goes in the transaction that
+// ends it, as its frozen inputs do
+#[test]
+fn the_file_listing_of_an_ended_unit_job_goes_with_its_end() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let files: Vec<forseti::passkey::TreeFile> = (0..1_000u32)
+            .map(|n| forseti::passkey::TreeFile::new(format!("u/f{n}"), 0o100644, format!("b{n}")))
+            .collect();
+        let rows = |s: &Store| -> i64 {
+            s.read_sync(|c| {
+                c.query_row("select count(*) from job_units", [], |r| r.get(0))
+                    .unwrap()
+            })
+        };
+        for n in 0..5u64 {
+            let id = format!("xu{n}");
+            let mut j = job(&id, &[]);
+            j.place.pack = Some(crate::runners::check::PackJob {
+                units: Some(crate::runners::unitcache::UnitCache {
+                    files: Some(std::sync::Arc::new(files.clone())),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            s.submit(j, &ctx(100)).unwrap();
+            assert!(s.unit_files(&id).is_some(), "a live job's listing is kept");
+            running_on(&mut s, &id, "r1", 101);
+        }
+        assert_eq!(rows(&s), 5);
+        for n in 0..5u64 {
+            let id = format!("xu{n}");
+            s.apply(&id, Event::verdict(Verdict::Pass), &ctx(150))
+                .unwrap();
+            assert!(
+                s.unit_files(&id).is_none(),
+                "{id}: its listing went with its end"
+            );
+        }
+        assert_eq!(rows(&s), 0, "the table holds no listing of an ended job");
     })
     .unwrap();
 }
@@ -363,7 +524,7 @@ fn every_machine_needing_the_user_ends_the_job_naming_each() {
         refusal(
             "r1",
             WaitReason::Benched,
-            Class::NeedsUser("ratatoskr runner unbench r1".into()),
+            Class::NeedsUser("drgnx runner unbench r1".into()),
         ),
         refusal("local", WaitReason::Pinned("local".into()), Class::Never),
     ];
@@ -380,7 +541,7 @@ fn every_machine_needing_the_user_ends_the_job_naming_each() {
     );
     assert!(fx.iter().any(|e| matches!(e, Effect::Ended(_))), "{fx:?}");
     let text = render::phase(&p);
-    for want in ["r1", "ratatoskr runner unbench r1", "local"] {
+    for want in ["r1", "drgnx runner unbench r1", "local"] {
         assert!(text.contains(want), "{want} in {text:?}");
     }
 }
@@ -554,7 +715,7 @@ fn a_canary_ends_at_a_restart_and_a_command_there_is_adopted() {
         running_on(&mut s, "xc0", "r1", 101);
         running_on(&mut s, "xj0", "r1", 101);
         let mut s = reload(b, t.path());
-        s.restart(&|_| true, &ctx(200)).unwrap();
+        s.restart(&|_| ALIVE, &ctx(200)).unwrap();
         let end = phase(&s, "xc0");
         assert!(
             matches!(
@@ -569,7 +730,7 @@ fn a_canary_ends_at_a_restart_and_a_command_there_is_adopted() {
         assert!(matches!(phase(&s, "xj0"), Phase::Detached { .. }));
         // a second restart changes nothing
         let before = s.jobs();
-        s.restart(&|_| true, &ctx(201)).unwrap();
+        s.restart(&|_| ALIVE, &ctx(201)).unwrap();
         assert_eq!(s.jobs(), before);
     })
     .unwrap();
@@ -586,16 +747,17 @@ fn oom(
 ) -> super::transition::OomRun {
     super::transition::OomRun {
         grant: forseti::OomGrant { cap_mib, jobs },
-        want_mib: 0,
         ceiling_mib,
+        peak_mib: 0,
+        most_mib: None,
         mode,
         max,
+        protected: false,
     }
 }
 
-// [D] pure (a file; job-sizing design §5.6): an `oom` goes back to the queue with its own reason, each attempt with a
-// strictly larger grant than every one before, the grants kept in the job's row (a restart keeps them), and apart from the
-// attempt counter, which counts every attempt
+// [D] pure (a file; the allocator design 5.3.7): an `oom` goes back to the queue with its own reason, the grants kept in
+// the job's row (a restart keeps them), and apart from the attempt counter, which counts every attempt
 #[test]
 fn an_oom_goes_back_larger_and_the_grants_survive_a_restart() {
     saman::entry(|b| {
@@ -644,8 +806,8 @@ fn an_oom_goes_back_larger_and_the_grants_survive_a_restart() {
     .unwrap();
 }
 
-// [D] pure (a file; job-sizing design §5.6): when neither the cap nor the jobs can change the job ends `oom` with
-// `NeedsMoreThanTheMachine`, in every mode; when the mode's re-runs are used it ends with `OomRerunsUsed`
+// [D] pure (a file; the allocator design 5.3.7): when the `smart` re-runs are used the job ends `oom` with
+// `NeedsMoreThanTheMachine`; when the user's `off` or `once` allows no more it ends with `OomRerunsUsed`
 #[test]
 fn an_oom_that_cannot_grow_ends_with_its_reason() {
     saman::entry(|b| {
@@ -665,12 +827,13 @@ fn an_oom_that_cannot_grow_ends_with_its_reason() {
                 other => panic!("{other:?}"),
             }
         };
-        // at the ceiling with one job: nothing can be larger
-        let why = end_of(Event::Oom(oom(20_000, 1, Smart, 3, 20_000)), "xa0");
+        // the machine's re-runs are used (none left)
+        let why = end_of(Event::Oom(oom(20_000, 1, Smart, 0, 20_000)), "xa0");
         assert!(
             matches!(
                 why,
                 forseti::OomEnd::NeedsMoreThanTheMachine {
+                    peak_mib: None,
                     jobs: 1,
                     ceiling_mib: 20_000,
                     ..
@@ -907,17 +1070,122 @@ fn an_attempt_that_could_not_start_runs_again_up_to_the_bound_then_fails_typed()
             "{:?}",
             phase(&s, "xa")
         );
-        // another infra end is not sent back: only `setup` is this rule's
+        // another infra end is not sent back, nor a job that wrote more than its own `disk_gib`
         s.submit(job("xd", &[]), &ctx(at)).unwrap();
         running_on(&mut s, "xd", "r1", at + 1);
         s.apply(
             "xd",
-            Event::verdict(Verdict::Infra(forseti::classify::infra::DISK.into())),
+            Event::verdict(Verdict::Infra("disk: over the job's disk_gib".into())),
             &ctx(at + 2),
         )
         .unwrap();
         assert!(matches!(phase(&s, "xd"), Phase::Ended(_)));
         assert_eq!(s.get("xd").unwrap().infra_requeues, 0);
+    })
+    .unwrap();
+}
+
+// [D] pure: a job that its runner stopped because the disk was full of what other jobs need goes back to the queue, and the
+// jobs that need it keep waiting; one that fills the disk each time ends after the count
+#[test]
+fn a_job_stopped_for_a_full_disk_waits_for_space() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
+        let full = || Event::verdict(Verdict::Infra(forseti::classify::infra::DISK.into()));
+        let read = |wrote_gib: u64| {
+            Event::DiskFull(forseti::disk::hold::Full {
+                free_mib: 15 * 1024,
+                stop_mib: 20 * 1024,
+                wrote_mib: wrote_gib * 1024,
+            })
+        };
+        running_on(&mut s, "xa", "r1", 101);
+        let mut at = 110;
+        for sent in 1..=ctx(0).infra_setup_max {
+            // a run that was stopped sooner does not lower the need
+            s.apply("xa", read(8 - u64::from(sent)), &ctx(at)).unwrap();
+            assert_eq!(s.get("xa").unwrap().disk_need_mib(), 7 * 1024);
+            s.apply("xa", full(), &ctx(at)).unwrap();
+            assert!(
+                matches!(
+                    phase(&s, "xa"),
+                    Phase::Ready {
+                        why: Why::New(Some(super::phase::Requeue::DiskFull)),
+                        ..
+                    }
+                ),
+                "send {sent}: {:?}",
+                phase(&s, "xa")
+            );
+            assert!(matches!(phase(&s, "xc"), Phase::Held(_)));
+            assert_eq!(s.get("xa").unwrap().infra_requeues, sent);
+            let again = super::testkit::placed(Site::Runner("r1".into()), sent + 1, at);
+            s.apply("xa", again, &ctx(at + 1)).unwrap();
+            s.apply("xa", Event::Accepted, &ctx(at + 2)).unwrap();
+            at += 10;
+        }
+        s.apply("xa", full(), &ctx(at)).unwrap();
+        let Phase::Ended(end) = phase(&s, "xa") else {
+            panic!("{:?}", phase(&s, "xa"));
+        };
+        let said = format!("{:?}", end.failure);
+        for word in [
+            "ran again 2 times",
+            "15.0 GB was free",
+            "floor is 20.0 GB",
+            "written 7.0 GB",
+        ] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure (the check ts-full2, 2026-12-20: the `hub-grammars` build's attempt was killed on the runner, `infra: killed`,
+// and the job that needed it ended "input hub-grammars failed: killed", although the build passed when it ran again): a
+// restartable build whose attempt the runner side killed (`killed`, `killed from outside: …`, `oomd/killed`) goes back to
+// the queue with no end, counted with the attempts that could not start; a job that is no build ends at the kill.
+#[test]
+fn a_killed_builds_attempt_runs_again_and_a_killed_command_ends() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let killed = [
+            forseti::classify::infra::KILLED.to_string(),
+            format!(
+                "{}: podman kill of c",
+                forseti::classify::infra::KILLED_OUTSIDE
+            ),
+            forseti::classify::infra::OOMD_KILLED.to_string(),
+        ];
+        for (n, why) in killed.iter().enumerate() {
+            let (xb, xc, xd) = (format!("xb{n}"), format!("xc{n}"), format!("xd{n}"));
+            s.submit(build(&xb, &format!("k{n}")), &ctx(100)).unwrap();
+            s.submit(job(&xc, &[xb.as_str()]), &ctx(100)).unwrap();
+            s.submit(job(&xd, &[]), &ctx(100)).unwrap();
+            running_on(&mut s, &xb, "r1", 101);
+            let fx = s
+                .apply(&xb, Event::verdict(Verdict::Infra(why.clone())), &ctx(110))
+                .unwrap();
+            assert!(
+                matches!(phase(&s, &xb), Phase::Ready { .. }),
+                "{why}: {:?}",
+                phase(&s, &xb)
+            );
+            assert!(
+                fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+                "{why}: a killed build that runs again is no end: {fx:?}"
+            );
+            assert_eq!(s.get(&xb).unwrap().infra_requeues, 1, "{why}");
+            assert!(s.get(&xc).unwrap().phase.ended().is_none(), "{why}");
+            running_on(&mut s, &xd, "r1", 111);
+            s.apply(&xd, Event::verdict(Verdict::Infra(why.clone())), &ctx(112))
+                .unwrap();
+            assert!(matches!(phase(&s, &xd), Phase::Ended(_)), "{why}");
+        }
     })
     .unwrap();
 }
@@ -945,7 +1213,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             matches!(
                 phase(&s, "xa"),
                 Phase::Ready {
-                    why: Why::New(Some(super::phase::Requeue::Ladder)),
+                    why: Why::New(Some(super::phase::Requeue::Shed)),
                     ..
                 }
             ),
@@ -957,7 +1225,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             "an eviction is no end, so no job that needs it is told one: {fx:?}"
         );
         assert!(
-            render::phase(&phase(&s, "xa")).contains("memory ladder"),
+            render::phase(&phase(&s, "xa")).contains("shed it for memory"),
             "`jobs why` names the cause"
         );
         // the count is the job's, in the store: a restarted hub reads it
@@ -982,7 +1250,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             matches!(
                 phase(&s, "xa"),
                 Phase::Ready {
-                    why: Why::New(Some(super::phase::Requeue::Ladder)),
+                    why: Why::New(Some(super::phase::Requeue::Shed)),
                     ..
                 }
             ),
@@ -1000,7 +1268,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
         s.apply("xa", evicted(), &ctx(150)).unwrap();
         match phase(&s, "xa") {
             Phase::Ended(End {
-                verdict: Verdict::Evicted,
+                verdict: Verdict::Shed,
                 failure: Some(Failure::Infra { class, detail }),
                 ..
             }) => {
@@ -1021,7 +1289,7 @@ fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
             matches!(
                 phase(&s, "xc"),
                 Phase::Ended(End {
-                    verdict: Verdict::Evicted,
+                    verdict: Verdict::Shed,
                     ..
                 })
             ),
@@ -1051,8 +1319,11 @@ fn a_failed_fetch_job_keeps_its_typed_reason() {
             "xf",
             Event::Verdict {
                 verdict: Verdict::Red,
+                attempt: Verdict::Red,
+                ran_on: None,
                 failure: Some(failure.clone()),
                 cache: None,
+                phases: vec![],
             },
             &ctx(102),
         )
@@ -1074,7 +1345,7 @@ fn an_old_end_row_without_a_failure_still_reads() {
     let phase: Phase = serde_json::from_str(old).expect("the old row decodes");
     let end = phase.ended().expect("ended");
     assert_eq!((end.at, end.failure.as_ref()), (5, None));
-    // a detached row of an older hub has no `since`
+    // a detached row of an older hub has no `since`, and the grace that the attempt holds now
     let old = r#"{"Detached":{"runner":"r1","attempt":1,"grace_until":9}}"#;
     let phase: Phase = serde_json::from_str(old).expect("the old detached row decodes");
     assert!(
@@ -1113,7 +1384,7 @@ fn a_job_held_for_inputs_keeps_its_machine_and_is_placed_again() {
         assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
         // the hub restarts: the held job keeps its machine and its waits
         let mut s = reload(b, t.path());
-        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.restart(&|_| GONE, &ctx(200)).unwrap();
         assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
         s.apply(
             "xa",
@@ -1215,7 +1486,7 @@ fn a_restart_takes_each_starting_job_by_its_table() {
     placed(&mut s, "xl", Site::Local, 101);
     placed(&mut s, "xg", Site::Local, 101);
     let mut s = reload(b, t.path());
-    s.restart(&|id: &str| id == "xl", &ctx(200)).unwrap();
+    s.restart(&|j: &super::phase::Job| if j.id == "xl" { ALIVE } else { GONE }, &ctx(200)).unwrap();
     assert!(
         matches!(phase(&s, "xr"), Phase::Detached { ref runner, attempt: 1, .. } if runner == "r1"),
         "{:?}",
@@ -1245,7 +1516,7 @@ fn a_restart_takes_each_starting_job_by_its_table() {
     );
     assert!(s.get("xg").unwrap().room.is_none(), "it holds no room");
     let once = s.jobs();
-    s.restart(&|id: &str| id == "xl", &ctx(201)).unwrap();
+    s.restart(&|j: &super::phase::Job| if j.id == "xl" { ALIVE } else { GONE }, &ctx(201)).unwrap();
     assert_eq!(s.jobs(), once, "a second restart changes nothing");
 }).unwrap();
 }
@@ -1282,6 +1553,317 @@ fn a_stop_takes_a_starting_job() {
                 ..
             }
         ));
+    })
+    .unwrap();
+}
+
+fn red() -> Event {
+    Event::verdict(Verdict::Red)
+}
+
+// [D] pure: a build's record keeps the last red end of each tree, oldest first, and no more than `RED_ENDS` of them
+#[test]
+fn a_builds_red_ends_are_one_for_each_tree_and_bounded() {
+    let mut j = job("art", &[]);
+    j.kind = super::phase::Kind::Build;
+    let mut ends_red = |tree: usize, error: &str| {
+        j.input = Some(format!("t{tree}"));
+        j.phase = Phase::Ended(End {
+            verdict: Verdict::Red,
+            at: 100,
+            how: How::Ran(Site::Runner("r1".into())),
+            failure: Some(Failure::Step {
+                step: 1,
+                steps: 1,
+                exit: Some(101),
+                signal: None,
+                tail: vec![error.into(), " ".into()],
+            }),
+            cache: None,
+            phases: vec![],
+        });
+        j.reds = j.red_ends();
+        let of = |r: &super::phase::RedEnd| (r.input.clone().unwrap_or_default(), r.error.clone());
+        j.reds.iter().map(of).collect::<Vec<_>>()
+    };
+    let end = |tree: usize, error: &str| (format!("t{tree}"), error.to_string());
+    assert_eq!(ends_red(0, "one"), [end(0, "one")]);
+    assert_eq!(ends_red(1, "two"), [end(0, "one"), end(1, "two")]);
+    assert_eq!(ends_red(0, "three"), [end(1, "two"), end(0, "three")]);
+    let max = super::phase::RED_ENDS;
+    let mut last = vec![];
+    for tree in 2..max + 2 {
+        last = ends_red(tree, "e");
+    }
+    assert_eq!(last.len(), max);
+    assert_eq!(last.first(), Some(&end(2, "e")), "the oldest went");
+}
+
+/// Job xz, which may start again, runs on r1 as attempt 1, which the runner's controller froze and let go on.
+fn thawed(b: &saman::Blocking, dir: &std::path::Path) -> Store {
+    let mut s = store(b, dir);
+    let mut j = job("xz", &[]);
+    j.spec.restartable = true;
+    s.submit(j, &ctx(100)).unwrap();
+    running_on(&mut s, "xz", "r1", 101);
+    let why = super::phase::FrozenWhy::Control {
+        need_mib: 4000,
+        signal: Some(forseti::control::Signal::MemSomeUser),
+        pct: 5,
+        disk_mbs: None,
+    };
+    let deadline = 5000;
+    s.apply("xz", Event::Froze { why, deadline }, &ctx(110))
+        .unwrap();
+    s.apply("xz", Event::Thawed, &ctx(170)).unwrap();
+    s
+}
+
+// [D] the attempt that was frozen passed, and a row of an attempt before it did not: the job is red, and it does not run once
+// more for the freeze, which hurt nothing
+#[test]
+fn a_pass_after_a_freeze_does_not_rerun_for_an_earlier_red_row() {
+    use super::{Evidence, Verdicts};
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = thawed(b, t.path());
+        let verdicts = Verdicts {
+            attempt: Verdict::Pass,
+            job: Verdict::Red,
+        };
+        let ev = Evidence::default();
+        assert!(!s.goes_back("xz", verdicts.clone(), &ev, None, &ctx(200)));
+        s.apply_ended("xz", verdicts, &ev, None, &ctx(200)).unwrap();
+        assert!(
+            matches!(phase(&s, "xz").ended(), Some(e) if e.verdict == Verdict::Red),
+            "{:?}",
+            phase(&s, "xz")
+        );
+    })
+    .unwrap();
+}
+
+// [D] the store's last guard: a pass whose rows say that one did not pass is written as red, with what failed, and no unit
+// of it gets a pass record; with no such row it is a pass with its record
+#[test]
+fn a_pass_with_a_failed_row_is_written_as_red() {
+    use super::{Evidence, RowCounts, StageRef, UnitResult};
+    saman::entry(|b| {
+        for (failed, want, records) in [(0, Verdict::Pass, 1), (1, Verdict::Red, 0)] {
+            let t = tempfile::tempdir().unwrap();
+            let mut s = store(b, t.path());
+            let mut j = job("x1", &[]);
+            j.stage = Some(StageRef {
+                digest: "d".into(),
+                tree: "t".into(),
+            });
+            s.submit(j, &ctx(100)).unwrap();
+            running_on(&mut s, "x1", "r1", 101);
+            let ev = Evidence {
+                rows: RowCounts { ran: 3, failed },
+                units: vec![UnitResult {
+                    unit: "u1".into(),
+                    key: "k".into(),
+                    passed: true,
+                    tests: 3,
+                    empty: false,
+                }],
+                ..Evidence::default()
+            };
+            s.apply_ended("x1", Verdict::Pass, &ev, None, &ctx(103))
+                .unwrap();
+            let end = phase(&s, "x1").ended().cloned().expect("the job ended");
+            assert_eq!(
+                (&end.verdict, s.pass_count()),
+                (&want, records),
+                "{failed} failed"
+            );
+            let tests = Failure::Tests {
+                ran: 3,
+                failed: 1,
+                first: vec![],
+            };
+            assert_eq!(end.failure, (failed > 0).then_some(tests));
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure (allocator design, 5.3.5): a fail of the attempt a runner's controller froze runs the job once more, with its
+// own reason and counted as no fail (a restart keeps the count); a second fail, of an attempt not frozen, ends it red
+#[test]
+fn a_fail_after_a_freeze_reruns_once_exempt() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = thawed(b, t.path());
+        let fx = s.apply("xz", red(), &ctx(200)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xz"),
+                Phase::Ready {
+                    why: Why::New(Some(super::phase::Requeue::AfterFreeze)),
+                    ..
+                }
+            ),
+            "{:?}",
+            phase(&s, "xz")
+        );
+        assert!(
+            fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+            "{fx:?}"
+        );
+        let mut s = reload(b, t.path());
+        assert_eq!(s.get("xz").unwrap().freeze_reruns, 1);
+        s.apply(
+            "xz",
+            super::testkit::placed(Site::Runner("r1".into()), 2, 210),
+            &ctx(210),
+        )
+        .unwrap();
+        s.apply("xz", Event::Accepted, &ctx(211)).unwrap();
+        s.apply("xz", red(), &ctx(300)).unwrap();
+        assert!(
+            matches!(phase(&s, "xz").ended(), Some(e) if e.verdict == Verdict::Red),
+            "{:?}",
+            phase(&s, "xz")
+        );
+    })
+    .unwrap();
+}
+
+// [D] pure (allocator design, 5.3.5): the `oom` of a protected job (past `evict-max` sheds) ends it at once as needing
+// more than the machine, with no re-run, whatever the re-run mode allows
+#[test]
+fn a_protected_oom_needs_more_than_the_machine() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xo", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "xo", "r1", 101);
+        let mut run = oom(4096, 8, forseti::RerunMode::Smart, 3, 20_000);
+        run.protected = true;
+        s.apply("xo", Event::Oom(run), &ctx(110)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xo").ended(),
+                Some(End {
+                    how: How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine { .. }),
+                    ..
+                })
+            ),
+            "{:?}",
+            phase(&s, "xo")
+        );
+    })
+    .unwrap();
+}
+
+/// The end of a job that ran at SITE and ended with VERDICT, as the store's transition writes it.
+fn ended_at(b: &saman::Blocking, site: Site, verdict: Verdict) -> End {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(b, t.path());
+    s.submit(job("x1", &[]), &ctx(100)).unwrap();
+    match site {
+        Site::Runner(r) => running_on(&mut s, "x1", &r, 101),
+        Site::Local => placed(&mut s, "x1", Site::Local, 101),
+    }
+    s.apply("x1", Event::verdict(verdict), &ctx(103)).unwrap();
+    match phase(&s, "x1") {
+        Phase::Ended(e) => e,
+        p => panic!("no end: {p:?}"),
+    }
+}
+
+// [D] (a run of 2026-12-23 that a cancel ended read as a failed step): a job that ran and ended cancelled with no stop in
+// the store reads as stopped, by whom the store knows; a red end stays a failed step
+#[test]
+fn an_end_that_a_cancel_made_reads_as_stopped() {
+    use super::reason::end_reason;
+    use runstav::methods::runners::EndReason;
+    saman::entry(|b| {
+        let stopped = |by: &str| EndReason::Stopped { by: by.into() };
+        assert_eq!(
+            end_reason(&ended_at(b, Site::Runner("r1".into()), Verdict::Cancelled)),
+            stopped("runner r1 (the hub has no record of a stop)")
+        );
+        assert_eq!(
+            end_reason(&ended_at(b, Site::Local, Verdict::Cancelled)),
+            stopped("the hub")
+        );
+        assert!(matches!(
+            end_reason(&ended_at(b, Site::Runner("r1".into()), Verdict::Red)),
+            EndReason::StepFailed { .. }
+        ));
+    })
+    .unwrap();
+}
+
+// [D] a stop of the user stays the user's, also when the runner's `cancelled` verdict makes the end
+#[test]
+fn a_stop_of_the_user_reads_as_the_users() {
+    use super::reason::end_reason;
+    use runstav::methods::runners::EndReason;
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("x1", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "x1", "r1", 101);
+        let stop = Stop {
+            by: "you".into(),
+            at: 102,
+        };
+        s.apply("x1", Event::Stop(stop), &ctx(102)).unwrap();
+        s.apply("x1", Event::verdict(Verdict::Cancelled), &ctx(103))
+            .unwrap();
+        let Phase::Ended(e) = phase(&s, "x1") else {
+            panic!("no end");
+        };
+        assert_eq!(end_reason(&e), EndReason::Stopped { by: "you".into() });
+    })
+    .unwrap();
+}
+
+/// The wake sweep's question (the runners' memory, 2026-12-25: the whole job list was over the link's 16 MiB, so the sweep
+/// never ran): the ended jobs that a session started, by id, in pages, ids and sessions only.
+#[test]
+fn the_ended_jobs_with_a_session_come_in_pages() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let sessions = [
+            ("xa", Some("s1")),
+            ("xb", None),
+            ("xc", Some("s2")),
+            ("xd", Some("s1")),
+            ("xe", Some("s2")),
+        ];
+        for (id, session) in sessions {
+            let mut j = job(id, &[]);
+            j.session = session.map(Into::into);
+            s.submit(j, &ctx(100)).unwrap();
+        }
+        // `xe` stays in the queue
+        for id in ["xa", "xb", "xc", "xd"] {
+            let stop = Stop {
+                by: "you".into(),
+                at: 101,
+            };
+            s.apply(id, Event::Stop(stop), &ctx(101)).unwrap();
+        }
+        let of = |id: &str, sid: &str| (id.to_string(), sid.to_string());
+        let check = |s: &Store| {
+            assert_eq!(
+                s.ended_sessions(None, 2),
+                (vec![of("xa", "s1"), of("xc", "s2")], true)
+            );
+            assert_eq!(
+                s.ended_sessions(Some("xc"), 2),
+                (vec![of("xd", "s1")], false)
+            );
+        };
+        check(&s);
+        // a hub that started again holds the ended jobs apart from the live ones
+        check(&reload(b, t.path()));
     })
     .unwrap();
 }

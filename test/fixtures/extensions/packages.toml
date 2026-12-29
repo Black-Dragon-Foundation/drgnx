@@ -1,0 +1,8 @@
+# The user's package list (test fixture; was packages.eld, the same data). Kept for the extensions system: no code
+# reads it now.
+schema = 1
+packages = ["git-link"]
+
+[[git]]
+name = "from-a-repo"
+url = "https://example.invalid/r.git"

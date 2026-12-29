@@ -92,7 +92,8 @@ fn pin(fd: OwnedFd, kind: Kind) -> Result<Pinned, FsError> {
     }
 }
 
-/// What [`stat_beneath`] tells of a file: enough to see that it changed (its identity, size and both times).
+/// What [`stat_beneath`] tells of a file: enough to see that it changed (its identity, size, both times, and who may read
+/// it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Meta {
     pub dev: u64,
@@ -101,6 +102,10 @@ pub struct Meta {
     /// Modification and status-change times, nanoseconds since the epoch.
     pub mtime_ns: i128,
     pub ctime_ns: i128,
+    /// The type and permission bits, and the owner.
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
     pub regular: bool,
 }
 
@@ -113,6 +118,9 @@ pub(crate) fn meta_of(st: &rustix::fs::Stat) -> Meta {
         size: st.st_size as u64,
         mtime_ns: st.st_mtime as i128 * 1_000_000_000 + st.st_mtime_nsec as i128,
         ctime_ns: st.st_ctime as i128 * 1_000_000_000 + st.st_ctime_nsec as i128,
+        mode: st.st_mode as u32,
+        uid: st.st_uid as u32,
+        gid: st.st_gid as u32,
         regular: FileType::from_raw_mode(st.st_mode) == FileType::RegularFile,
     }
 }
@@ -145,21 +153,12 @@ pub fn stat_in(dir: BorrowedFd<'_>, name: &Path) -> Result<Meta, FsError> {
     }
     no_nul(name)?;
     let st = rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
-    let ft = FileType::from_raw_mode(st.st_mode);
-    if ft == FileType::Symlink {
+    if FileType::from_raw_mode(st.st_mode) == FileType::Symlink {
         return Err(FsError::Link {
             path: name.to_path_buf(),
         });
     }
-    #[allow(clippy::unnecessary_cast)] // the fields' types differ between Linux, Android and macOS
-    Ok(Meta {
-        dev: st.st_dev as u64,
-        ino: st.st_ino as u64,
-        size: st.st_size as u64,
-        mtime_ns: st.st_mtime as i128 * 1_000_000_000 + st.st_mtime_nsec as i128,
-        ctime_ns: st.st_ctime as i128 * 1_000_000_000 + st.st_ctime_nsec as i128,
-        regular: ft == FileType::RegularFile,
-    })
+    Ok(meta_of(&st))
 }
 
 /// How `raw_open` opens: an fd that pins the file (`O_PATH` where there is one), or one to read a regular file.

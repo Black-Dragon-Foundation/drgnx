@@ -4,9 +4,9 @@
 //! virtual (`POST /__mock/clock`), so nothing here sleeps and nothing waits on a deadline except the timeout test,
 //! whose "answer" is the absence of one.
 
+use draugr::StdChild as Child;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::Child;
 use std::time::Duration;
 use stofn::proc::Io;
 

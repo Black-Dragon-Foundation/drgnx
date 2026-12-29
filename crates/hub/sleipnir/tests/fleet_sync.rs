@@ -11,9 +11,10 @@ mod support;
 
 mod sync {
     use super::support;
+    use draugr::StdChild as Child;
     use std::io::{BufRead, BufReader, Write};
     use std::path::Path;
-    use std::process::{Child, ChildStdin, ChildStdout};
+    use std::process::{ChildStdin, ChildStdout};
 
     use sha2::{Digest, Sha256};
 
@@ -24,7 +25,7 @@ mod sync {
     const BIN: &str = "/fleet/share/sleipnir";
 
     fn ssh(cmd: &str) -> draugr::Spec {
-        let home = std::env::var(stig::HOME_VAR).unwrap();
+        let home = stig::var(stig::HOME_VAR).unwrap();
         let config = format!("{home}/.ssh/config");
         support::spec(
             "ssh",

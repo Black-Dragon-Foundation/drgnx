@@ -25,7 +25,7 @@ struct Recorder {
 impl Recorder {
     fn start(_b: &saman::Blocking) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
-        let bin = std::env::var_os("NH_RECORDER")
+        let bin = stig::var_os("NH_RECORDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")
@@ -230,6 +230,32 @@ mod selection {
     }).unwrap();
     }
 
+    /// A copy of a secret has the mark that clipboard managers look for, and the text all the same; the mark of another
+    /// program's offer is seen from its types, with no read.
+    #[test]
+    fn a_secret_copy_has_the_mark_and_a_marked_offer_is_seen() {
+        saman::entry(|b| {
+        use skel::pasteboard::{SECRET_TYPE, is_secret, text_items};
+        let rec = Recorder::start(b);
+        let (mut shell, _) = focused(b, &rec);
+        let clipboard = NHSHELL_SEL_CLIPBOARD;
+        shell.selection_own(clipboard, &text_items("plain", false)).expect("own");
+        assert!(!is_secret(&shell.selection_types(clipboard).unwrap()));
+        shell.selection_own(clipboard, &text_items("hunter2", true)).expect("own");
+        for (mime, want) in [(SECRET_TYPE, "secret"), ("text/plain;charset=utf-8", "hunter2")] {
+            let ask = format!(r#"{{"cmd":"read","kind":"clipboard","type":"{mime}"}}"#);
+            let reply = rec.control_ok(b, &ask);
+            assert_eq!(data_of(&reply), Some(want), "{mime}: {reply}");
+        }
+        let reply = rec.control(b,
+            r#"{"cmd":"offer","kind":"clipboard","types":{"text/plain":"theirs","x-kde-passwordManagerHint":"secret"}}"#,
+        );
+        assert!(reply.contains("\"ok\":true"), "{reply}");
+        wait_types(&mut shell, clipboard, &["text/plain", SECRET_TYPE]);
+        assert!(is_secret(&shell.selection_types(clipboard).unwrap()));
+    }).unwrap();
+    }
+
     /// Own, then read our own bytes while the compositor is stopped (SIGSTOP), which a `receive` round trip could
     /// not survive.  (The recorder keeps no log of `receive` requests; a stopped compositor shows the same thing.)
     #[test]
@@ -311,6 +337,53 @@ mod selection {
             .expect("the next read works");
         assert_eq!(bytes, b"after the silence");
     }).unwrap();
+    }
+
+    /// The bytes of another client, read by a thread of ours for as long as the client may still give them.
+    #[test]
+    fn an_ask_waits_on_its_own_thread_until_the_offer_goes() {
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let (mut shell, _) = focused(b, &rec);
+            let offer = |types: &str, silent: bool| {
+                let reply = rec.control(
+                    b,
+                    &format!(
+                        r#"{{"cmd":"offer","kind":"clipboard","types":{{{types}}},"silent":{silent}}}"#
+                    ),
+                );
+                assert!(reply.contains("\"ok\":true"), "{reply}");
+            };
+            let ask = |shell: &mut WaylandShell, mime: &str| {
+                match shell.selection_ask(NHSHELL_SEL_CLIPBOARD, mime) {
+                    Ok(Asked::Later { read, stop }) => (read, stop),
+                    Ok(Asked::Now(bytes)) => panic!("{bytes:?} with no read"),
+                    Err(e) => panic!("{e:?}"),
+                }
+            };
+            offer(r#""text/plain":"from the recorder""#, false);
+            wait_types(&mut shell, NHSHELL_SEL_CLIPBOARD, &["text/plain"]);
+            let (read, _stop) = ask(&mut shell, "text/plain");
+            assert_eq!(read(b, 1000).as_deref(), Ok(&b"from the recorder"[..]));
+            let (read, _stop) = ask(&mut shell, "text/plain");
+            assert_eq!(read(b, 4), Err(ShellError::NoMem), "more than it may be");
+            // a client that never writes: a new selection ends the read
+            offer(r#""text/html":"never sent""#, true);
+            wait_types(&mut shell, NHSHELL_SEL_CLIPBOARD, &["text/html"]);
+            let (read, _stop) = ask(&mut shell, "text/html");
+            let waits = saman::spawn_thread("ask", move |b| read(b, 1000)).unwrap();
+            offer(r#""text/plain":"new""#, true);
+            let ended = saman::join(b, waits).expect("the thread");
+            assert_eq!(ended, Err(ShellError::State));
+            // and so does the host that wants it no more
+            wait_types(&mut shell, NHSHELL_SEL_CLIPBOARD, &["text/plain"]);
+            let (read, stop) = ask(&mut shell, "text/plain");
+            let waits = saman::spawn_thread("ask", move |b| read(b, 1000)).unwrap();
+            drop(stop);
+            let ended = saman::join(b, waits).expect("the thread");
+            assert_eq!(ended, Err(ShellError::State));
+        })
+        .unwrap();
     }
 
     #[test]

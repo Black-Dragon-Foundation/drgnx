@@ -14,7 +14,9 @@ use tafl::{
     Value,
 };
 
-use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, Size, Style, Tree};
+use crate::block::{
+    Axis, BlockId, BuildArm, BuildItem, Cut, InstanceId, Kind, Role, Size, Style, Tree,
+};
 use crate::present::{Form, Level, Table};
 use crate::value::{Icon, Val};
 
@@ -24,6 +26,8 @@ use crate::value::{Icon, Val};
 pub(crate) struct Shared {
     pub slabs: std::collections::HashMap<Arc<str>, SlabId>,
     pub cells: std::collections::HashMap<(Arc<str>, Arc<str>), Box<dyn std::any::Any>>,
+    /// The commands' titles by id (`Documents::set_command_titles`).
+    pub titles: std::collections::HashMap<String, String>,
 }
 
 /// The builder of one instance: its engine, its slab and the block under construction.
@@ -37,7 +41,14 @@ pub struct Ui<'a> {
     pub(crate) path: Arc<[u32]>,
     pub(crate) parent: BlockId,
     pub(crate) shared: &'a mut Shared,
+    /// The documents by name, for [`Ui::embed`].
+    pub(crate) docs: &'a std::collections::HashMap<Arc<str>, crate::host::DocFn>,
+    /// How many documents embed this one (a document that embeds itself fails at [`MAX_EMBED`]).
+    pub(crate) depth: u8,
 }
+
+/// How deep documents embed one another.
+const MAX_EMBED: u8 = 8;
 
 /// A block just built: its modifiers are set through this.
 pub struct BlockRef<'b> {
@@ -92,6 +103,11 @@ impl BlockRef<'_> {
         let l = l.to_string();
         self.mods(|m| m.label = Some(l))
     }
+    /// What the block is to its host, which reads it with [`crate::Documents::tag`] and never from what the block shows.
+    pub fn tag(&mut self, t: &str) -> &mut Self {
+        let t = t.to_string();
+        self.mods(|m| m.tag = Some(t))
+    }
     pub fn gap(&mut self, g: Lp) -> &mut Self {
         self.mods(|m| m.gap = Some(g))
     }
@@ -112,9 +128,122 @@ impl BlockRef<'_> {
     pub fn pad(&mut self, p: crate::block::Pad) -> &mut Self {
         self.mods(|m| m.pad = Some(p))
     }
+
+    /// The one action of its view (a button): the accent's surface.
+    pub fn primary(&mut self) -> &mut Self {
+        self.mods(|m| m.primary = true)
+    }
+
+    /// The small button of a notice or a strip.
+    pub fn small(&mut self) -> &mut Self {
+        self.mods(|m| m.small = true)
+    }
+
+    /// The key that runs a button too, as a cap after its words. Where the button is cut, the key stays whole.
+    pub fn key_hint(&mut self, key: &str) -> &mut Self {
+        let key = key.to_owned();
+        self.mods(|m| m.keycap = Some(key))
+    }
+
+    /// What is typed while the list has the keys goes to the field of its group, and the keys go there too. A blank does
+    /// nothing.
+    pub fn letters_to_field(&mut self) -> &mut Self {
+        self.mods(|m| m.letters_to_field = true)
+    }
+
+    pub(crate) fn control(&mut self, control: crate::control::Control) -> &mut Self {
+        self.mods(|m| m.control = Some(control))
+    }
+
+    /// A button beside the first one: no surface and no ring until the pointer is on it, and muted words.
+    pub fn quiet(&mut self) -> &mut Self {
+        self.mods(|m| m.quiet = true)
+    }
+
+    /// A button that says WORDS in place of its command's title.
+    pub fn words(&mut self, words: &str) -> &mut Self {
+        if let Some(n) = self.tree.get_mut(self.id)
+            && let Kind::Button { label, .. } = &mut n.kind
+        {
+            *label = words.to_owned();
+        }
+        self
+    }
+
+    /// An icon button that is a dot until the pointer is on it or on what holds it, or the keys are on it (the close
+    /// button of a tab whose file is not saved).
+    pub fn rest_dot(&mut self) -> &mut Self {
+        self.mods(|m| m.rest_dot = true)
+    }
+
+    /// The block does nothing now: what it holds is drawn disabled and a click runs nothing.
+    pub fn disabled(&mut self) -> &mut Self {
+        self.mods(|m| m.disabled = true)
+    }
+
+    /// Its ink is dimmed: what it holds is there and works, but it is not now.
+    pub fn dim(&mut self) -> &mut Self {
+        self.mods(|m| m.dim = true)
+    }
+
+    /// A second hairline at the bottom of its ring (a key cap).
+    pub fn lifted(&mut self) -> &mut Self {
+        self.mods(|m| m.lifted = true)
+    }
+
+    /// An icon button whose picture has a side of LP (a window's maximise is smaller than its cross).
+    pub fn glyph(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.glyph = Some(lp))
+    }
+    /// Draw the block in STATE whatever the pointer and the focus say (a picture of the kit).
+    pub fn shows(&mut self, state: crate::kit::State) -> &mut Self {
+        self.mods(|m| m.shows = Some(state))
+    }
     /// A row centres its blocks on its cross axis.
     pub fn centre(&mut self) -> &mut Self {
         self.mods(|m| m.centre = true)
+    }
+    /// A text a row may make narrower than its words, so that it ends in an ellipsis.
+    pub fn cut(&mut self) -> &mut Self {
+        self.mods(|m| m.cut = true)
+    }
+    /// As [`Self::cut`], but the middle of the text goes and its end stays.
+    pub fn cut_middle(&mut self) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.cut_at = Cut::Middle;
+        })
+    }
+    /// As [`Self::cut`], for a path: the end of its folder goes, and its last name stays whole.
+    pub fn cut_folder(&mut self) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.cut_at = Cut::Folder;
+        })
+    }
+    /// As [`Self::cut`]; in a row that is too narrow the text has at most SHARE (0 to 1) of the row, before a block goes
+    /// and before another text is cut.
+    pub fn share(&mut self, share: f32) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.share = Some(share);
+        })
+    }
+    /// A block with no width of its own that is in a row is at most MOST wide.
+    pub fn at_most(&mut self, most: Lp) -> &mut Self {
+        self.mods(|m| m.at_most = Some(most))
+    }
+    /// The row is a strip ([`Ui::strip`]).
+    pub(crate) fn as_strip(&mut self) -> &mut Self {
+        self.mods(|m| m.strip = true)
+    }
+    /// What it holds may be out of date: its marks are drawn weaker (the `stale` token).
+    pub fn stale(&mut self) -> &mut Self {
+        self.mods(|m| m.stale = true)
+    }
+    /// A text that breaks into lines at its width.
+    pub fn wrap(&mut self) -> &mut Self {
+        self.mods(|m| m.wrap = true)
     }
     /// The block's surface: a colour token.
     pub fn fill(&mut self, colour: mot::Token) -> &mut Self {
@@ -124,13 +253,80 @@ impl BlockRef<'_> {
     pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.ring = Some(colour))
     }
+    /// The ring is LP wide, not a hairline.
+    pub fn ring_width(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.ring_width = Some(lp))
+    }
+    /// The field draws no ring of its own.
+    pub fn plain(&mut self) -> &mut Self {
+        self.mods(|m| m.plain = true)
+    }
+    /// The field is the head of its card: no ring of its own, in any theme.
+    pub fn head(&mut self) -> &mut Self {
+        self.mods(|m| m.head = true)
+    }
+    /// The block keeps its room and shows nothing.
+    pub fn unseen(&mut self) -> &mut Self {
+        self.mods(|m| m.unseen = true)
+    }
+    /// The block's ring takes the focus colour while the focus is in it, with a soft line outside it.
+    pub fn focus_within(&mut self) -> &mut Self {
+        self.mods(|m| m.focus_within = true)
+    }
+    /// The block takes the window's focus at the first frame where the window has none: the first action of a page.
+    pub fn autofocus(&mut self) -> &mut Self {
+        self.mods(|m| m.autofocus = true)
+    }
+    /// A ring in the block's own colour, only where the theme has rings of that kind (`rings = "current"`).
+    pub fn ring_current(&mut self) -> &mut Self {
+        self.mods(|m| m.ring_current = true)
+    }
+    /// The block's surface where the theme has rings of that kind: there a tint is no colour.
+    pub fn fill_current(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.fill_current = Some(colour))
+    }
     /// The corner radius of the block's surface and ring: a metric token.
     pub fn round(&mut self, radius: mot::Token) -> &mut Self {
         self.mods(|m| m.round = Some(radius))
     }
+    /// The radius (logical px) of the upper corners of the block's surface and ring; the lower edge is square.
+    pub fn round_top(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.round_top = Some(lp))
+    }
+    /// A line 2 px high on the upper edge, 10 px in from each side: the look's sign of the current place (the tab of the
+    /// group worked in last).
+    pub fn mark_top(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.mark_top = Some(colour))
+    }
+    /// A hairline along the lower edge, under the block's children.
+    pub fn rule_below(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.rule_below = Some(colour))
+    }
+    /// The surface goes from its `fill` at the left to COLOUR at the right.
+    pub fn gradient(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.gradient = Some(colour))
+    }
+    /// A line through a text.
+    pub fn struck(&mut self) -> &mut Self {
+        self.mods(|m| m.struck = true)
+    }
+    /// Only the user can read the block and what it holds: the agent API leaves it out.
+    pub fn user_only(&mut self) -> &mut Self {
+        self.mods(|m| m.user_only = true)
+    }
+    /// The parts of a text that a search found, as bytes from and to. The text must be on one line; one whose words
+    /// change is in a [`Ui::switch`] on them.
+    pub fn marks(&mut self, marks: &[(usize, usize)]) -> &mut Self {
+        let marks = marks.to_vec();
+        self.mods(|m| m.marks = marks)
+    }
     /// The colour of a text or an icon.
     pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.colour = Some(colour))
+    }
+    /// On a selection's surface the text or the icon has the colour of the text, not its own.
+    pub fn strong_selected(&mut self) -> &mut Self {
+        self.mods(|m| m.strong_selected = true)
     }
     /// A button with no surface of its own.
     pub fn flat(&mut self) -> &mut Self {
@@ -250,6 +446,27 @@ impl<'a> Ui<'a> {
         })
     }
 
+    /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, one line in `border-strong` around it
+    /// that is two px thick below, the chip radius, 5 logical px of room inside the line).
+    pub fn keycap(&mut self, key: &str) -> BlockRef<'_> {
+        let key = key.to_string();
+        self.keycap_of(move |_| key.clone())
+    }
+
+    /// A key as its cap, with the key's name that F computes (a row's chord, which a rebind changes).
+    pub fn keycap_of(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
+        let mut b = self.row(move |ui| {
+            ui.text(f).style(Style::Subtle);
+        });
+        b.pad(crate::block::Pad::xy(crate::kit::size::KEY_PAD, 0.0))
+            .height(Lp(crate::kit::size::KEY))
+            .centre()
+            .ring(mot::Token::BorderStrong)
+            .round(mot::Token::RChip)
+            .lifted();
+        b
+    }
+
     pub fn heading(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
         let v = self.formula(f);
         let mut b = self.add(Kind::Text { v, heading: true });
@@ -285,20 +502,21 @@ impl<'a> Ui<'a> {
 
     /// A button that runs CMD with ARG; its text is the command's title (the host's registry) or its id.
     pub fn button<T: Model>(&mut self, cmd: &str, arg: Obj<T>) -> BlockRef<'_> {
-        self.add(Kind::Button {
-            cmd: bod::CommandId::from(cmd),
-            arg: Some(arg.erase()),
-            label: cmd.to_string(),
-            icon: None,
-        })
+        self.button_any(cmd, Some(arg.erase()))
     }
 
     /// A button that runs CMD with ARG, whose type is known by name only (Luau's).
     pub(crate) fn button_any(&mut self, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
+        let label = self
+            .shared
+            .titles
+            .get(cmd)
+            .cloned()
+            .unwrap_or_else(|| cmd.to_string());
         self.add(Kind::Button {
             cmd: bod::CommandId::from(cmd),
             arg,
-            label: cmd.to_string(),
+            label,
             icon: None,
         })
     }
@@ -325,8 +543,52 @@ impl<'a> Ui<'a> {
         self.track(Kind::Track(Axis::Column), f)
     }
 
+    /// A column whose blocks can be other ones in a narrow or a low place: F gets a state with how many of WIDTHS and of
+    /// HEIGHTS (logical px) the column has reached. The layout writes it before the frame is drawn, so no frame shows the
+    /// blocks of another size.
+    pub fn room(
+        &mut self,
+        widths: &[f32],
+        heights: &[f32],
+        f: impl FnOnce(&mut Ui, State<(usize, usize)>),
+    ) -> BlockRef<'_> {
+        let now = self.e.state(self.slab, (widths.len(), heights.len()));
+        let steps = crate::block::RoomSteps {
+            widths: widths.to_vec(),
+            heights: heights.to_vec(),
+            now,
+        };
+        let mut b = self.column(|ui| f(ui, now));
+        b.mods(|m| m.room = Some(Rc::new(steps)));
+        b
+    }
+
     pub fn card(&mut self, level: Level, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         self.track(Kind::Card(level), f)
+    }
+
+    /// The blocks of the document NAME, built here: it is the host of another document (a dock or a pane shows a view).
+    /// Its cells and named states are this document's, at this place in its tree. A name no document has, or documents
+    /// that embed one another more than eight deep, is an error.
+    pub fn embed(&mut self, name: &str) -> villa::Result<()> {
+        self.embed_with(name, &crate::host::Args::new())
+    }
+
+    /// [`Ui::embed`] with ARGS: the embedded document's arguments, as `Documents::open` gives them (a view over a model
+    /// that its host holds). An argument of the wrong type is the embedded document's own error.
+    pub fn embed_with(&mut self, name: &str, args: &crate::host::Args) -> villa::Result<()> {
+        let f = self.docs.get(name).cloned().ok_or_else(|| {
+            villa::Error::not_found(format!("There is no document `{name}` to embed."))
+        })?;
+        if self.depth >= MAX_EMBED {
+            return Err(villa::Error::invalid(format!(
+                "The document `{name}` is embedded more than {MAX_EMBED} deep: a document embeds itself."
+            )));
+        }
+        self.depth += 1;
+        let built = f(self, args);
+        self.depth -= 1;
+        built
     }
 
     /// Room that takes what its track has left.
@@ -432,6 +694,20 @@ impl<'a> Ui<'a> {
         f: impl Fn(&mut Ui, Obj<T>) + 'static,
     ) -> BlockRef<'_> {
         self.each_of(l, true, f)
+    }
+
+    /// The row of a list's item that has more than its row (a heading over the first of a group): a kit's `list_row` that
+    /// the list's selection is drawn on. A click beside it selects nothing, and Tab stops at the list, never at the row. An
+    /// assistive technology calls the item what SAYS computes.
+    pub fn item_row(
+        &mut self,
+        says: impl Fn(&Rd) -> String + 'static,
+        f: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let says = self.formula(says);
+        let mut b = self.list_row(f);
+        b.mods(|m| m.item_row = Some(says));
+        b
     }
 
     /// IT in its type's presentation.

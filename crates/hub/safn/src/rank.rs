@@ -165,7 +165,7 @@ mod tests {
         vec![
             entry("forge", "Access Git forges from Magit", &["git"], false, 0),
             entry("forge-notes", "Notes", &["magit"], false, 0),
-            entry("emacs-magit-extras", "Odds and ends", &[], false, 0),
+            entry("add-magit-extras", "Odds and ends", &[], false, 0),
             entry("magit-todos", "TODOs in a status buffer", &[], false, 0),
             entry(
                 "magit",
@@ -214,7 +214,7 @@ mod tests {
             [
                 "magit",
                 "magit-todos",
-                "emacs-magit-extras",
+                "add-magit-extras",
                 "forge-notes",
                 "forge"
             ]
@@ -231,7 +231,7 @@ mod tests {
             run(&rows, "git"),
             [
                 "git-link",
-                "emacs-magit-extras",
+                "add-magit-extras",
                 "magit",
                 "magit-todos",
                 "forge",

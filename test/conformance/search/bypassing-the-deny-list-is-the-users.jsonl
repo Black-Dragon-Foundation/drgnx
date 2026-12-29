@@ -1,0 +1,35 @@
+{"scenario": "search/bypassing-the-deny-list-is-the-users", "requires": ["v1", "test-hooks"], "doc": "The user's deny file (personal-notes-deny.json) has an entry that nobody can read, so the search is stopped: a question is refused (not-allowed) and the hub's status says it (`deny_list`). Only the user can let the search go on (`search/bypass-deny`): an agent on its socket is refused, with a mark and without one. The user's first call shows the problem and its mark and starts nothing; a mark of another problem starts nothing either. With the mark the search answers, and each answer says the bypass (`notice`, and the notice `deny-list` of search/query); no pack is written. `off` stops the search again."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "flie", "path": "$ROOT/p/b.rs"}]}, "mode": "0600"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "search/symbols", "params": {"root": "$ROOT/p", "name": "alpha"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 20000}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "search/bypass-deny", "params": {}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "search/bypass-deny", "params": {}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"state": "stopped", "problem": "personal-notes-deny.json: entry 1: the kind is not file, folder or glob", "mark": "$capture:mark", "holds": "good-entries"}}}
+{"do": "send", "conn": "a", "json": {"id": 2, "method": "search/bypass-deny", "params": {"accept": "$mark"}}}
+{"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "search/bypass-deny", "params": {"accept": "another"}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"state": "stopped"}}}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "status"}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"deny_list": {"state": "stopped"}}}}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "search/bypass-deny", "params": {"accept": "$mark", "off": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "error": {"code": "invalid-params"}}}
+{"do": "send", "conn": "e", "json": {"id": 6, "method": "search/bypass-deny", "params": {"accept": "$mark"}}}
+{"do": "expect", "conn": "e", "json": {"id": 6, "result": {"state": "bypassed", "mark": "$mark"}}}
+{"do": "send", "conn": "e", "json": {"id": 7, "method": "search/symbols", "params": {"root": "$ROOT/p", "name": "alpha"}}}
+{"do": "expect", "conn": "e", "json": {"id": 7, "result": {"notice": "$string"}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 8, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
+{"do": "expect", "conn": "e", "json": {"id": 8, "result": {"notices": [{"kind": "deny-list", "detail": "$string"}]}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 9, "method": "search/export", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 9, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "e", "json": {"id": 10, "method": "status"}}
+{"do": "expect", "conn": "e", "json": {"id": 10, "result": {"deny_list": {"state": "bypassed"}}}}
+{"do": "send", "conn": "e", "json": {"id": 11, "method": "search/bypass-deny", "params": {"off": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 11, "result": {"state": "stopped"}}}
+{"do": "send", "conn": "e", "json": {"id": 12, "method": "search/symbols", "params": {"root": "$ROOT/p", "name": "alpha"}}}
+{"do": "expect", "conn": "e", "json": {"id": 12, "error": {"code": "not-allowed"}}}

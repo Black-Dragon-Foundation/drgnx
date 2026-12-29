@@ -1,0 +1,22 @@
+{"scenario": "privacy/a-denied-adopted-file-keeps-its-text", "requires": ["v1"], "doc": "The user adopts a plan and then writes a deny entry for its file. The hub takes the plan's records out of the graph and ends the mirror; the file keeps every byte, also after a restart of the hub, and the notice says that the hub does not keep it up to date any more."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n- [ ] x, my own words\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": "$any"}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"adopted": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "pieces": 2}], "problems": []}}}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md"}]}, "mode": "0600"}
+{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"key": "privacy-opt-ins", "text": {"$text": ["2 excised", "the hub no longer keeps 1 of your adopted files up to date"]}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "records/mirrors", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "detached"}]}}}
+{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "- [ ] x, my own words\n"}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "d", "hub": "h2"}
+{"do": "send", "conn": "d", "json": {"id": 1, "method": "records/mirrors", "params": {}}}
+{"do": "expect", "conn": "d", "json": {"id": 1, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "detached"}]}}}
+{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "- [ ] x, my own words\n"}

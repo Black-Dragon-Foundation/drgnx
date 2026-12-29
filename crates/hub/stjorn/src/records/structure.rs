@@ -14,9 +14,10 @@ use saga::import::{self, GraphOp};
 use saga::user_only::same_user_only;
 use saga::view::{self, ViewModel};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Changes, Origin};
 use urdr::graph::{Class, TxMeta};
 
@@ -150,6 +151,179 @@ pub(super) fn kind_by_path(file: &Path) -> Option<RecordKind> {
     }
 }
 
+/// What adopting one file does to the records, read before it is done: the real run and the dry run both decide by it.
+#[derive(Debug, Default)]
+pub(super) struct Foreseen {
+    /// The ids of the file's records.
+    pub ids: Vec<String>,
+    pub created: Vec<String>,
+    pub updated: Vec<String>,
+    pub retired: Vec<String>,
+    /// Pieces of the file that the graph holds as deleted: a deleted record is not made again, and the first mirror
+    /// render would drop their text.
+    pub deleted: Vec<String>,
+    /// Records that the file would change or retire, and that changed after it: its text is the older one.
+    pub newer: Vec<String>,
+    /// Records whose state the file would change, or of whose title or text it would lose a line: what a file that has
+    /// no mirror may not do, because only its time says which of the two is newer.
+    pub takes: Vec<String>,
+}
+
+/// Why the records of FORESEEN keep a file that has no mirror, nor had one, from being adopted; none when nothing does.
+pub(super) fn would_take(f: &Foreseen) -> Option<String> {
+    (!f.takes.is_empty()).then(|| {
+        format!(
+            "left out: the records {} would change their state or lose text, and the file was never their mirror, so \
+             only its time says that it is newer",
+            f.takes.join(", ")
+        )
+    })
+}
+
+/// Whether TEXT lacks a line of WAS; blank lines and spaces at the end of a line are no text.
+pub(super) fn loses_lines(was: &str, text: &str) -> bool {
+    let mut have: HashMap<&str, usize> = HashMap::new();
+    for line in text.lines() {
+        *have.entry(line.trim_end()).or_default() += 1;
+    }
+    was.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .any(|line| match have.get_mut(line) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
+            }
+            _ => true,
+        })
+}
+
+/// Whether making the record E what OP says changes its state, or loses its title or a line of its text.
+fn takes_from(e: &entity::Ent, op: &GraphOp) -> bool {
+    let state = match op.kind {
+        "task" => {
+            let word = word_of(op).0;
+            let kept = e
+                .data
+                .pointer("/records/status_word")
+                .and_then(Value::as_str);
+            let is = norn::lifecycle::task::of_ent(e)
+                .map(|s| s.word() != word && kept != Some(word.as_str()));
+            is.unwrap_or(true)
+        }
+        "plan" => op.status.is_some() && e.status != op.status,
+        _ => e.status != op.status,
+    };
+    state
+        || (e.title.is_some() && e.title != op.title)
+        || loses_lines(e.body.as_deref().unwrap_or(""), &op.body)
+}
+
+/// Why the records of FORESEEN keep its file from being adopted; none when nothing does.
+pub(super) fn kept_out(f: &Foreseen) -> Option<String> {
+    let mut why = Vec::new();
+    if !f.deleted.is_empty() {
+        why.push(format!(
+            "its records {} are deleted, and a deleted record is not made again",
+            f.deleted.join(", ")
+        ));
+    }
+    if !f.newer.is_empty() {
+        why.push(format!(
+            "the records {} are newer than the file or changed since its last mirror, and are not overwritten",
+            f.newer.join(", ")
+        ));
+    }
+    (!why.is_empty()).then(|| format!("left out: {}", why.join("; ")))
+}
+
+/// Whether the record N changed after SINCE (seconds since the epoch).
+pub(super) fn changed_after(
+    c: &urdr::Connection,
+    n: i64,
+    since: f64,
+) -> Result<bool, urdr::SqliteError> {
+    c.query_row(
+        "select t.at > ?2 from entity e join tx t on t.id = e.updated_tx where e.n = ?1",
+        (n, since),
+        |r| r.get(0),
+    )
+}
+
+/// The [`Foreseen`] of TEXT, the file of KIND at FILE, against the records as they are; SINCE is the time of the file.
+pub(super) async fn foresee(
+    db: &CoordDb,
+    file: &Path,
+    kind: RecordKind,
+    text: &str,
+    since: f64,
+) -> villa::Result<Foreseen> {
+    let live = super::pieces(db, file).await.map_err(villa_of)?;
+    let ops = ops_of(kind, file, text, &live)?;
+    let data = pieces_data(&ops, &live, file, kind);
+    db.read(move |c| {
+        let mut out = Foreseen {
+            ids: ops.iter().map(|o| o.id.clone()).collect(),
+            ..Default::default()
+        };
+        for op in &ops {
+            if urdr::graph::entity::by_id(c, &op.id)?.is_some_and(|e| e.retired_tx.is_some()) {
+                out.deleted.push(op.id.clone());
+            }
+        }
+        for act in diff(c, &ops, &data)? {
+            let (n, id) = match act {
+                Act::Create(i) => {
+                    out.created.push(ops[i].id.clone());
+                    continue;
+                }
+                Act::Update(n, i) => {
+                    out.updated.push(ops[i].id.clone());
+                    (n, ops[i].id.clone())
+                }
+                Act::Retire(n, id) => {
+                    out.retired.push(id.clone());
+                    (n, id)
+                }
+            };
+            if changed_after(c, n, since)? {
+                out.newer.push(id.clone());
+            }
+            // a record that is retired loses its text
+            let takes = match entity::by_id(c, &id)? {
+                Some(e) => ops
+                    .iter()
+                    .find(|o| o.id == id)
+                    .is_none_or(|op| takes_from(&e, op)),
+                None => false,
+            };
+            if takes {
+                out.takes.push(id);
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(coord)
+}
+
+/// The data of each piece of OPS, as the write stores it.
+fn pieces_data(ops: &[GraphOp], live: &[Piece], file: &Path, kind: RecordKind) -> Vec<Value> {
+    // a mirror's pieces keep its mark (`records.mirror`), new ones get it
+    let mirror = live
+        .iter()
+        .any(|p| p.data["records"]["mirror"] == json!(true));
+    ops.iter()
+        .map(|o| {
+            let mut d = data_of(o, file, kind);
+            if mirror {
+                d["records"]["mirror"] = json!(true);
+            }
+            d
+        })
+        .collect()
+}
+
 /// [`apply_text`] for a file of KIND.
 pub(super) async fn apply_text_as(
     db: &CoordDb,
@@ -158,22 +332,22 @@ pub(super) async fn apply_text_as(
     text: &str,
     meta: TxMeta,
 ) -> villa::Result<Applied> {
+    apply_or_rehearse(db, file, kind, text, meta, true).await
+}
+
+/// [`apply_text_as`]; without KEEP the acts are made and rolled back, and nothing else is written: a dry run is
+/// refused what the real run is refused.
+pub(super) async fn apply_or_rehearse(
+    db: &CoordDb,
+    file: &Path,
+    kind: RecordKind,
+    text: &str,
+    meta: TxMeta,
+    keep: bool,
+) -> villa::Result<Applied> {
     let live = super::pieces(db, file).await.map_err(villa_of)?;
     let ops = ops_of(kind, file, text, &live)?;
-    // a mirror's pieces keep its mark (`records.mirror`), new ones get it
-    let mirror = live
-        .iter()
-        .any(|p| p.data["records"]["mirror"] == json!(true));
-    let data: Vec<Value> = ops
-        .iter()
-        .map(|o| {
-            let mut d = data_of(o, file, kind);
-            if mirror {
-                d["records"]["mirror"] = json!(true);
-            }
-            d
-        })
-        .collect();
+    let data = pieces_data(&ops, &live, file, kind);
     let class = meta.class;
     let (ops, data) = (Arc::new(ops), Arc::new(data));
     // read first: a write with nothing to do would still add a `tx` row
@@ -191,23 +365,107 @@ pub(super) async fn apply_text_as(
             ..Default::default()
         });
     }
-    let (tx, done, refused) = db
-        .write(meta, move |tx| {
-            let acts = diff(tx.sql(), &ops, &data)?;
-            let (acts, refused) = screen(tx.sql(), acts, &ops, class)?;
-            let done = apply_acts(acts, &ops, &data, Some(&mut *tx))?;
-            link_structure(tx, &ops)?;
-            Ok((tx.id(), done, refused))
-        })
-        .await
-        .map_err(coord)?;
+    // git reads the checkout: before the write, never under the writer.  A rehearsal learns no repository.
+    let home = if keep {
+        home_of(db, file).await?
+    } else {
+        home_shown(db, file).await?
+    };
+    let act = move |tx: &mut urdr::graph::Tx<'_>| -> Result<_, CoordError> {
+        let (done, refused) = apply_in(tx, &ops, &data, class, home)?;
+        Ok((tx.id(), done, refused))
+    };
+    let (tx, done, refused) = if keep {
+        db.write(meta, act).await
+    } else {
+        db.rehearse(meta, act).await
+    }
+    .map_err(coord)?;
     Ok(Applied {
-        tx: Some(tx.max(0) as u64),
+        tx: keep.then_some(tx.max(0) as u64),
         created: done.created,
         updated: done.updated,
         retired: done.retired,
         refused,
     })
+}
+
+/// The graph made to hold OPS (with DATA per op), as far as CLASS may, in TX; the pieces made are of HOME.
+pub(super) fn apply_in(
+    tx: &mut WTx<'_>,
+    ops: &[GraphOp],
+    data: &[Value],
+    class: Class,
+    home: Home,
+) -> Result<(Done, Refused), CoordError> {
+    let acts = diff(tx.sql(), ops, data)?;
+    let (acts, refused) = screen(tx.sql(), acts, ops, class)?;
+    let done = apply_acts(acts, ops, data, Some((&mut *tx, home)))?;
+    link_structure(tx, ops)?;
+    Ok((done, refused))
+}
+
+/// What [`apply_in`] needs of TEXT, the file of KIND at FILE, and is read before the write: its pieces, their data and
+/// their home.  Without KEEP nothing is written, a repository that the table does not hold included.
+pub(super) async fn prepare(
+    db: &CoordDb,
+    file: &Path,
+    kind: RecordKind,
+    text: &str,
+) -> villa::Result<(Vec<GraphOp>, Vec<Value>, FileHome)> {
+    let live = super::pieces(db, file).await.map_err(villa_of)?;
+    let ops = ops_of(kind, file, text, &live)?;
+    let data = pieces_data(&ops, &live, file, kind);
+    // git reads the checkout: before the write, never under the writer
+    let dir = file.parent().unwrap_or(file);
+    let home = FileHome {
+        repo: norn::project::Door::new(db.clone()).look_repo(dir).await?,
+        shown: home_shown(db, file).await?,
+    };
+    Ok((ops, data, home))
+}
+
+/// The home of the pieces of a file: the project of its repository, which the file's own transaction learns, else what
+/// the folder itself shows.
+pub(super) struct FileHome {
+    repo: Option<norn::project::Seeing>,
+    shown: Home,
+}
+
+impl FileHome {
+    pub(super) fn of(&self, tx: &mut WTx<'_>) -> Result<Home, CoordError> {
+        let known = match &self.repo {
+            Some(repo) => repo.place(tx).map_err(CoordError::from)?,
+            None => None,
+        };
+        Ok(known.map_or(self.shown, Home::project))
+    }
+}
+
+/// The home that the folder of FILE shows by itself, with nothing written.
+async fn home_shown(db: &CoordDb, file: &Path) -> villa::Result<Home> {
+    let dir = file.parent().unwrap_or(file).to_path_buf();
+    db.read(move |c| Ok(norn::project::home_at(c, &dir)?))
+        .await
+        .map_err(coord)
+}
+
+/// The home of the pieces of FILE: the project of the checkout that holds it (the table learns a repository it does
+/// not hold), else what the folder itself shows.  A folder that matches two projects is in neither (the project is
+/// never guessed).
+pub(super) async fn home_of(db: &CoordDb, file: &Path) -> villa::Result<Home> {
+    let dir = file.parent().unwrap_or(file).to_path_buf();
+    match norn::project::folder::repo_of(db, &dir).await {
+        Ok(Some(found)) => return Ok(Home::project(found.n)),
+        Ok(None) => {}
+        Err(e) if e.kind() == villa::Kind::Conflict => {
+            tracing::warn!(file = %file.display(), "this file's folder matches two projects: {e}");
+        }
+        Err(e) => return Err(e),
+    }
+    db.read(move |c| Ok(norn::project::home_at(c, &dir)?))
+        .await
+        .map_err(coord)
 }
 
 /// TEXT of a file of KIND at FILE as its pieces, the ones the graph knows by an older id (LIVE) keeping it.
@@ -428,7 +686,12 @@ fn word_of(op: &GraphOp) -> (String, Option<String>) {
 
 /// The new piece OP (its DATA) of a file, in TX, by its kind's one writer: a task is born (`task::create`, with the
 /// file's word its next event), a plan's head is made by `plan::write`; another kind is a record entity of its own.
-fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), CoordError> {
+fn create_piece(
+    tx: &mut WTx<'_>,
+    op: &GraphOp,
+    data: &Value,
+    home: Home,
+) -> Result<(), CoordError> {
     let caller = norn::lifecycle::caller_of(tx);
     match op.kind {
         "task" => {
@@ -441,7 +704,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 tx,
                 task::Birth {
                     id: op.id.clone(),
-                    project: None,
+                    home,
                     title: op.title.clone(),
                     body: Some(op.body.clone()),
                     priority: None,
@@ -463,7 +726,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 tx,
                 norn::plan::PlanOp::Create(norn::plan::PlanNew {
                     id: Some(op.id.clone()),
-                    project: None,
+                    home,
                     title: op.title.clone(),
                     body: Some(op.body.clone()),
                     status: op.status.clone(),
@@ -480,7 +743,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 Record {
                     id: op.id.clone(),
                     kind: kind.into(),
-                    project: None,
+                    home,
                     title: op.title.clone(),
                     status: op.status.clone(),
                     body: Some(op.body.clone()),
@@ -524,31 +787,31 @@ fn update_piece(tx: &mut WTx<'_>, n: i64, op: &GraphOp, data: &Value) -> Result<
     Ok(())
 }
 
-/// Count ACTS, and carry them out when TX is given.
+/// Count ACTS, and carry them out when TO is given: the writer, and the home of the pieces made.
 pub(super) fn apply_acts(
     acts: Vec<Act>,
     ops: &[GraphOp],
     data: &[Value],
-    mut tx: Option<&mut WTx<'_>>,
+    mut to: Option<(&mut WTx<'_>, Home)>,
 ) -> Result<Done, CoordError> {
     let mut done = Done::default();
     for a in acts {
         match a {
             Act::Create(i) => {
                 let op = &ops[i];
-                if let Some(tx) = tx.as_deref_mut() {
-                    create_piece(tx, op, &data[i])?;
+                if let Some((tx, home)) = to.as_mut() {
+                    create_piece(tx, op, &data[i], *home)?;
                 }
                 done.created.push(op.id.clone());
             }
             Act::Update(n, i) => {
-                if let Some(tx) = tx.as_deref_mut() {
+                if let Some((tx, _)) = to.as_mut() {
                     update_piece(tx, n, &ops[i], &data[i])?;
                 }
                 done.updated.push(ops[i].id.clone());
             }
             Act::Retire(n, id) => {
-                if let Some(tx) = tx.as_deref_mut() {
+                if let Some((tx, _)) = to.as_mut() {
                     recorded::retire(tx, n)?;
                 }
                 done.retired.push(id);
@@ -562,7 +825,7 @@ pub(super) fn apply_acts(
 mod tests {
     use super::super::tests::Fix;
     use super::*;
-    use norn::deny::DenyList;
+    use norn::deny::SharedDeny;
 
     const PLAN: &str = "# P\n\n### Task 1: a\n\n- [ ] x\n\n### Task 2: b\n\n- [ ] y\n";
 
@@ -607,7 +870,7 @@ mod tests {
             root,
             db,
             mirrors,
-            deny: std::sync::Arc::new(DenyList::load(b2, &dir.path().join("home"), &config)),
+            deny: SharedDeny::load(b2, &dir.path().join("home"), &config),
             settings,
             _store,
             _dir: dir,
@@ -620,6 +883,45 @@ mod tests {
 
     async fn plan(b: &saman::Blocking) -> (Fix, std::path::PathBuf) {
         lone(b, "docs/plans/x/m.md", PLAN, None).await
+    }
+
+    /// Every piece a file makes is of the project of the checkout that holds it.
+    #[test]
+    fn a_file_in_a_repository_makes_records_of_its_project() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let root = f.root.clone();
+                crate::clock::blocking(move |b| {
+                    let ok = crate::proc::Command::new("git")
+                        .args(["init", "-q"])
+                        .current_dir(&root)
+                        .status(b)
+                        .unwrap()
+                        .success();
+                    assert!(ok, "git init");
+                })
+                .await
+                .unwrap();
+                let q = p.with_file_name("second.md");
+                eitri::fs::write_async(&q, PLAN).await.unwrap();
+                apply_text(&f.db, &q, PLAN, user()).await.unwrap();
+                let file = q.to_string_lossy().into_owned();
+                let (of_file, without): (i64, i64) =
+                    f.db.read(move |c| {
+                        Ok(c.query_row(
+                            "select count(*), count(*) filter (where project is null) from entity \
+                             where json_extract(data, '$.records.file') = ?1",
+                            [&file],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )?)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!((of_file > 1, without), (true, 0), "{of_file}");
+            })
+        })
+        .unwrap();
     }
 
     #[test]

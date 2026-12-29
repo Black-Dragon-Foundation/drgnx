@@ -84,7 +84,7 @@ is a decision made in secret.
 Follow `reviewer.md` or `re-reviewer.md`. In short:
 - **Do not trust the report.** The implementer's words are claims. Read the code and the hub's run records.
 - Review in two parts: first the spec (missing, extra, misunderstood), then the quality.
-- Record each finding with `work op=finding`:
+- Record each finding with `work op=review_finding`:
   - the task;
   - the severity: critical, important or minor;
   - the place, as file and line;

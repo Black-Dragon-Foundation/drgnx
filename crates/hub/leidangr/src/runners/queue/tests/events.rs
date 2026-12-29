@@ -3,7 +3,7 @@
 //! ([`Queue::batch_end`]: the pass the batch's messages asked for, none when they asked for none).
 
 use super::*;
-use forseti::attempt::{RoomView, Version};
+use forseti::attempt::Version;
 
 /// When the retention is next due on a queue whose store was never pruned: a day from the epoch (the test clock starts there).
 const RETENTION: u64 = 24 * 3600;
@@ -27,37 +27,23 @@ fn settled(b: &saman::Blocking, dir: &std::path::Path, busy: bool) -> TestQueue 
     q
 }
 
-/// Runner `r1`'s `ready` with its own figures: AVAILABLE_MIB and SAMPLED_MS are what a view reads; the slots, the images
-/// and the battery are what placement reads.
+/// Runner `r1`'s `state` with its own figures: AVAILABLE_MIB is what a view reads (a state has no read time: SAMPLED_MS
+/// says nothing); the slots, the images and the battery are what placement reads.
 fn ready_with(
     q: &Queue,
     available_mib: u64,
-    sampled_ms: u64,
+    _sampled_ms: u64,
     slots: &[&str],
     images: &[&str],
     on_battery: bool,
     now: u64,
 ) {
-    let running = q.core(|st| st.attempts.held("r1"));
-    let f = Frame::Ready {
-        mem_available_mib: available_mib,
-        free_cpu: 8.0,
-        psi: Default::default(),
-        running,
-        slots: slots.iter().map(|s| s.to_string()).collect(),
-        images: images.iter().map(|i| i.to_string()).collect(),
-        on_battery,
-        sampled_ms,
-        ours_mib: 0,
-        others_mib: 0,
-    };
-    frame(q, "r1", f, now);
-}
-
-/// The room runner `r1` last said, as the hub took it.
-fn room_of(q: &Queue) -> RoomView {
-    q.core(|st| st.runners.get("r1").and_then(|r| r.room.clone()))
-        .expect("the hello's room was taken")
+    say_state(q, "r1", now, false, None, |s| {
+        s.avail_mib = available_mib;
+        s.slots = slots.iter().map(|x| x.to_string()).collect();
+        s.images = images.iter().map(|x| x.to_string()).collect();
+        s.on_battery = on_battery;
+    });
 }
 
 // [D] pure: a `ready` that changes only what a view reads (the memory figure, the time of its sample) asks for no pass; one
@@ -96,23 +82,16 @@ fn a_room_frame_that_changes_nothing_causes_no_pass() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let q = settled(b, dir.path(), true);
-            let room = room_of(&q);
-            let newer = |counter: u64, free_mib: i64| RoomView {
-                version: Version {
-                    epoch: room.version.epoch,
-                    counter: room.version.counter + counter,
-                },
-                free_mib,
-                ..room.clone()
-            };
-            send_room(&q, "r1", newer(1, room.free_mib), 101);
+            // a newer state with the same content, and the pull that follows it, change nothing
+            say_state(&q, "r1", 101, true, None, |_| {});
             assert!(
                 q.batch_end(101).is_none(),
-                "a newer room with the same content changes nothing"
+                "a newer state with the same content changes nothing"
             );
-            send_room(&q, "r1", RoomView::default(), 102);
-            assert!(q.batch_end(102).is_none(), "an older room is not taken");
-            send_room(&q, "r1", newer(2, room.free_mib + 500), 103);
+            let old = state_frame_at(Version::default(), &Said::default(), vec![]);
+            frame(&q, "r1", old, 102);
+            assert!(q.batch_end(102).is_none(), "an older state is not taken");
+            say_state(&q, "r1", 103, false, None, |s| s.free_mib += 500);
             assert!(q.batch_end(103).is_some(), "more room may place a job");
         })
     })
@@ -235,14 +214,6 @@ fn the_deadline_is_the_least_of_what_the_state_waits_for() {
             let q = settled(b, dir.path(), false);
             q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 900);
             assert_eq!(q.next_due_on_owner(100), Some(900), "a health check due");
-            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 700);
-            assert_eq!(q.next_due_on_owner(100), Some(700), "a gap between starts");
-            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 50);
-            assert_eq!(
-                q.next_due_on_owner(100),
-                Some(900),
-                "a gap that is over is no deadline"
-            );
             q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
             assert_eq!(q.next_due_on_owner(100), Some(RETENTION));
         })
@@ -271,23 +242,119 @@ fn a_check_due_on_a_runner_that_is_down_is_no_deadline() {
     .unwrap();
 }
 
-// [D] pure: the clock reaching a deadline is a pass with a placement: a job that waits for a gap goes when the gap is over
+// [D] pure: a status listing is one owner message that shares the store's bodies: the ended jobs of the store (each 0.5 to
+// 0.9 MB in a real store) are never copied, and with LIVE_ONLY they are not in the answer at all (runners repair H1: the
+// owner copied every job, ended ones too, for each `jobs` call)
 #[test]
-fn a_due_pass_places_a_job_that_waited_for_a_gap() {
+fn a_listing_of_the_live_jobs_copies_no_ended_body() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let q = settled(b, dir.path(), true);
-            q.core(|st| st.runners.get_mut("r1").unwrap().gap_until = 130);
-            q.submit_on_owner(job("x1", Priority::P3, 64), 101);
-            q.batch_end(101);
-            assert_eq!(q.row_on_owner("x1").unwrap().machine, None, "in the gap");
-            assert_eq!(q.next_due_on_owner(101), Some(130));
-            q.due(130);
+            for n in 0..5 {
+                let id = format!("e{n}");
+                q.submit_on_owner(job(&id, Priority::P3, 64), 101);
+                q.stop_on_owner(&id, "test", 102).unwrap();
+            }
+            q.submit_on_owner(job("x1", Priority::P3, 99_000_000), 103);
+            let before = q.core(|st| st.store.copies());
+            let live = q.hand(|_, q, st| q.listed_in(st, true, 104));
+            let all = q.hand(|_, q, st| q.listed_in(st, false, 104));
+            let copies = q.core(|st| st.store.copies()) - before;
+            assert_eq!(copies, 0, "a listing copied job bodies");
+            let ids = |l: &JobList| {
+                let mut v: Vec<_> = l.jobs.iter().map(|j| j.id.clone()).collect();
+                v.extend(l.ended.iter().map(|k| k.id.clone()));
+                v.sort();
+                v
+            };
             assert_eq!(
-                q.row_on_owner("x1").unwrap().machine.as_deref(),
-                Some("r1"),
-                "placed when the gap was over"
+                ids(&live),
+                vec!["x1".to_string(), "xbusy".to_string()],
+                "only the live jobs (xbusy is the fixture's)"
+            );
+            assert_eq!(
+                ids(&all).len(),
+                7,
+                "every job when ended ones are asked for"
+            );
+            assert_eq!(live.rows.len(), 2, "a row for each live job only");
+            assert!(
+                live.rows["x1"].0.is_some(),
+                "its queue row comes with the listing"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (F16): a job that a runner holds is counted on its machine line after the queue reads the store again (a hub
+// update or a rebuild): its room is what its placing kept, so `running` and `need` stay true and the queue never
+// places a second job into room that the first one holds
+#[test]
+fn a_job_on_a_runner_still_counts_on_its_machine_after_a_restart() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            q.submit_on_owner(job("x1", Priority::P3, 2048), 101);
+            assert_eq!(placed(&q, 102).as_deref(), Some("r1"), "placed on r1");
+            let line = |q: &TestQueue| {
+                q.machine_block_on_owner(103)
+                    .into_iter()
+                    .find(|l| l.name == "r1")
+                    .expect("the line of r1")
+            };
+            let before = line(&q);
+            assert_eq!(before.running, 1, "the job is placed on r1");
+            assert!(before.need_mib > 0, "and holds room there");
+            // the queue's memory of what is on each machine is lost, as in a new hub process
+            q.core(|st| st.on.clear());
+            assert_eq!(line(&q).running, 0, "no memory: no job counted");
+            q.restart_on_owner(["x1".to_string()].into(), 104);
+            let after = line(&q);
+            assert_eq!(
+                (after.running, after.need_mib),
+                (1, before.need_mib),
+                "the restart counts the job again, with the room it holds"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (gate cand26, 12 reds of the cross-path row): a hand-fed link event is applied in a batch of its own, and the
+// test settles after that batch ended (the order the owner's wake-up makes on a loaded machine). What the event made for
+// the job layer is still told: the end of a job on a runner is not lost with its batch.
+#[test]
+fn the_end_a_link_event_made_is_told_when_the_settle_comes_in_a_later_batch() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 101);
+            assert!(q.batch_end(101).is_some());
+            let r = current(&q, "x1");
+            admitted(&q, "r1", &r, 256, 102);
+            started(&q, "r1", &r, 102);
+            let link = link_of(&q, "r1");
+            q.mail.tell(Msg::Link(Box::new(LinkEvent::Frame {
+                runner: "r1".into(),
+                link,
+                frame: Frame::Finished {
+                    r,
+                    result: json!({ "verdict": "Pass" }),
+                },
+            })));
+            // an ask is a message of a later batch than the event's, or of its own: the event's batch has ended when it
+            // answers, and no settle was in it
+            q.core(|_| ());
+            let told = q.settle_owner(false).outcomes;
+            assert!(
+                told.iter()
+                    .any(|o| matches!(o, Outcome::Done { id, .. } if id == "x1")),
+                "the job layer was told the end of x1: {} outcomes",
+                told.len()
             );
         })
     })

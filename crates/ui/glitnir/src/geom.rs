@@ -84,6 +84,23 @@ impl Rect {
         Rect::new(Px(self.x + dx.0), Px(self.y + dy.0), Px(self.w), Px(self.h))
     }
 
+    /// The rectangle without what O covers of it: up to four rectangles that do not overlap, none of them empty.
+    pub fn minus(&self, o: &Rect) -> impl Iterator<Item = Rect> + use<> {
+        let (a, i) = (*self, self.intersect(o));
+        let parts = if i.is_empty() {
+            [a, Rect::default(), Rect::default(), Rect::default()]
+        } else {
+            let (right, below) = (i.x + i.w, i.y + i.h);
+            [
+                Rect::new(Px(a.x), Px(a.y), Px(a.w), Px(i.y - a.y)),
+                Rect::new(Px(a.x), Px(below), Px(a.w), Px(a.y + a.h - below)),
+                Rect::new(Px(a.x), Px(i.y), Px(i.x - a.x), Px(i.h)),
+                Rect::new(Px(right), Px(i.y), Px(a.x + a.w - right), Px(i.h)),
+            ]
+        };
+        parts.into_iter().filter(|r| !r.is_empty())
+    }
+
     pub fn contains(&self, px: Px, py: Px) -> bool {
         let (px, py) = (px.0, py.0);
         !self.is_empty()
@@ -92,6 +109,19 @@ impl Rect {
             && (px as i64) < self.x as i64 + self.w as i64
             && (py as i64) < self.y as i64 + self.h as i64
     }
+}
+
+/// RECTS cut so that none overlaps another: together they cover the same pixels.
+pub fn disjoint(rects: impl IntoIterator<Item = Rect>) -> Vec<Rect> {
+    let mut out: Vec<Rect> = Vec::new();
+    for r in rects {
+        let mut parts = vec![r];
+        for o in &out {
+            parts = parts.iter().flat_map(|p| p.minus(o)).collect();
+        }
+        out.extend(parts.into_iter().filter(|p| !p.is_empty()));
+    }
+    out
 }
 
 #[cfg(test)]

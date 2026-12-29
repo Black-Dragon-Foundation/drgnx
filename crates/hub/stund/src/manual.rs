@@ -18,10 +18,27 @@ struct State {
     sleepers: BTreeMap<(Duration, u64), Waker>,
     /// the ones an advance has fired
     fired: std::collections::BTreeSet<u64>,
+    /// something read this clock or waited on it
+    used: bool,
+}
+
+impl Drop for State {
+    /// A clock that was moved and that nobody used: the code under test has another clock, so the test proves nothing about
+    /// time (and may wait in real time). It fails here, unless it fails already.
+    fn drop(&mut self) {
+        if !self.elapsed.is_zero() && !self.used && !std::thread::panicking() {
+            panic!(
+                "this clock was moved by {:?} and nothing read it or waited on it: the code under test has another clock \
+                 (run it inside `Manual::scope` or under `on_this_thread`)",
+                self.elapsed
+            );
+        }
+    }
 }
 
 /// A virtual clock: it stands still until [`Manual::advance`] moves it, and a sleeper is ready once it has.  A test runs
-/// the code under test inside [`Manual::scope`]; no other test of the process sees this clock.
+/// the code under test inside [`Manual::scope`]; no other test of the process sees this clock. A clock that was moved
+/// and that nothing read or waited on panics at its end.
 #[derive(Clone, Default)]
 pub struct Manual(Arc<Mutex<State>>);
 
@@ -51,7 +68,9 @@ impl Manual {
 
     /// Virtual time since the clock was made.
     pub fn elapsed(&self) -> Duration {
-        self.state().elapsed
+        let mut st = self.state();
+        st.used = true;
+        st.elapsed
     }
 
     /// How many timers wait on this clock now: a test waits for the one it expects (`skuld::wait_until`) before it
@@ -93,6 +112,27 @@ impl Manual {
         for w in woken {
             w.wake();
         }
+    }
+
+    /// Moves the time of day by DELTA_MS (a negative value moves it back) and not the clock: a suspend or an NTP step, as
+    /// a test of a deadline on the time of day needs it. No sleeper wakes. A plain [`Manual`] takes the system's time of
+    /// day now as its own first.
+    pub fn jump_wall(&self, delta_ms: i64) {
+        let mut st = self.state();
+        let elapsed = st.elapsed;
+        // the time of day the clock was made at, so that `wall` (made at + elapsed) moves by DELTA_MS
+        let made = st.wall.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .checked_sub(elapsed)
+                .unwrap_or(std::time::UNIX_EPOCH)
+        });
+        let d = Duration::from_millis(delta_ms.unsigned_abs());
+        let moved = if delta_ms >= 0 {
+            made.checked_add(d)
+        } else {
+            made.checked_sub(d)
+        };
+        st.wall = Some(moved.unwrap_or(std::time::UNIX_EPOCH));
     }
 }
 
@@ -147,9 +187,12 @@ impl Provider for Manual {
     }
 
     fn wall(&self) -> std::time::SystemTime {
-        let st = self.state();
+        let mut st = self.state();
         match st.wall {
-            Some(w) => w + st.elapsed,
+            Some(w) => {
+                st.used = true;
+                w + st.elapsed
+            }
             None => std::time::SystemTime::now(),
         }
     }
@@ -205,6 +248,75 @@ mod tests {
         assert_eq!(crate::wall(), base, "the time of day it was made with");
         c.advance(Duration::from_secs(3));
         assert_eq!(crate::wall(), base + Duration::from_secs(3));
+    }
+
+    /// [D] a jump of the time of day (a suspend, an NTP step) moves the wall, forward or back, and not the clock: no
+    /// sleeper wakes and `elapsed` stays
+    #[test]
+    fn a_wall_jump_moves_the_time_of_day_and_not_the_clock() {
+        let base = std::time::UNIX_EPOCH + Duration::from_secs(1000);
+        let c = Manual::with_wall(base);
+        let _on = c.on_this_thread();
+        let mut sleeper = c.sleep(Duration::from_secs(5));
+        assert!(futures_poll_once(&mut sleeper).is_pending());
+        c.jump_wall(600_000);
+        assert_eq!(crate::wall(), base + Duration::from_secs(600));
+        assert_eq!(c.elapsed(), Duration::ZERO, "the clock stands");
+        assert_eq!(c.sleepers(), 1, "no sleeper woke");
+        assert!(futures_poll_once(&mut sleeper).is_pending());
+        c.jump_wall(-900_000);
+        assert_eq!(crate::wall(), base - Duration::from_secs(300));
+        c.advance(Duration::from_secs(2));
+        assert_eq!(crate::wall(), base - Duration::from_secs(298));
+    }
+
+    /// [D] a test that moves a clock which nothing reads or waits on tests nothing: the code under test has another clock
+    /// (the machine's), and the test waits in real time. The clock's end says so.
+    #[test]
+    #[should_panic(expected = "was moved by 5s and nothing read it")]
+    fn a_clock_that_was_moved_for_nobody_panics_at_its_end() {
+        let c = Manual::default();
+        let _on = c.on_this_thread();
+        c.advance(Duration::from_secs(5));
+    }
+
+    /// [D] the same for a clock whose time of day is the machine's: a read of it is no read of the clock
+    #[test]
+    #[should_panic(expected = "was moved by 5s and nothing read it")]
+    fn a_read_of_the_machines_time_of_day_is_no_read_of_the_clock() {
+        let c = Manual::default();
+        let _on = c.on_this_thread();
+        c.advance(Duration::from_secs(5));
+        std::hint::black_box(crate::wall());
+    }
+
+    /// [D] a clock that never moved, one that was read, one with a time of day that was read, and one that a timer waited on
+    /// end with no word
+    #[test]
+    fn a_clock_that_someone_used_ends_quietly() {
+        drop(Manual::default());
+        let read = Manual::default();
+        read.advance(Duration::from_secs(1));
+        assert_eq!(Provider::now(&read), Duration::from_secs(1));
+        drop(read);
+        let day = Manual::with_wall(std::time::UNIX_EPOCH);
+        day.advance(Duration::from_secs(1));
+        assert_eq!(
+            Provider::wall(&day),
+            std::time::UNIX_EPOCH + Duration::from_secs(1)
+        );
+        drop(day);
+        let slept = Manual::default();
+        let mut sleeper = slept.sleep(Duration::from_secs(1));
+        assert!(futures_poll_once(&mut sleeper).is_pending());
+        slept.advance(Duration::from_secs(1));
+        drop((sleeper, slept));
+    }
+
+    /// F polled once with a waker that does nothing.
+    fn futures_poll_once<F: Future + Unpin>(f: &mut F) -> Poll<F::Output> {
+        let mut cx = Context::from_waker(Waker::noop());
+        Pin::new(f).poll(&mut cx)
     }
 
     /// `timeout` gives the future its answer when it comes first, and `Elapsed` when the clock reaches the deadline first.

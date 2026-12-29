@@ -20,18 +20,17 @@ eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }  # the writer of work.db (coord)
 hattr = { path = "../hattr", version = "0.1.0" }
 kall = { path = "../kall", version = "0.1.0" }
-leidangr = { path = "../leidangr", version = "0.1.0" }  # the machines' queue (runners::queue)
 stjorn = { path = "../stjorn", version = "0.1.0" }
 runstav = { path = "../runstav", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
 stund = { path = "../stund", version = "0.1.0" }  # a schedule or a lease where a wait is not an event's
 straumr = { path = "../straumr", version = "0.1.0" }  # the machines' changes on the bus (`Machines::publish_to`)
 norn = { path = "../norn", version = "0.1.0" }
+verk = { path = "../verk", version = "0.1.0" }  # the tools' types a plan's effects and conclusions use
 saga = { path = "../saga", version = "0.1.0" }  # the plans' and specs' text (task_effects, comments)
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the shell tracer (trace::shell)
 vegvisir = { path = "../vegvisir", version = "0.1.0" }  # a runner's facts (machines)
 spor = { path = "../spor", version = "0.1.0" }  # a conclusion's cause (conclusions)
-rusqlite.workspace = true
 similar = { workspace = true }
 sha2.workspace = true  # a comment anchor's key
 tokio.workspace = true
@@ -43,6 +42,7 @@ stig.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `Door::in_dir`
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 muninn = { path = "../muninn", version = "0.1.0" }  # a checkout's project id (presence's tests)

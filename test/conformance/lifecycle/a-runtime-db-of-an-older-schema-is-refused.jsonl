@@ -1,0 +1,10 @@
+{"scenario": "lifecycle/a-runtime-db-of-an-older-schema-is-refused", "requires": ["v1"], "doc": "A start of the hub changes no live store: a runtime.db of an older schema than this hub makes is refused, the hub does not serve, and the file stays as it is. Only `drgnx update` changes it."}
+{"do": "start", "hub": "h"}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0}
+{"do": "sqlite", "path": "$STATE/hub/runtime.db", "sql": ["update meta set value = '1' where key = 'schema'"]}
+{"do": "start", "hub": "h2", "same_root_as": "h", "wait": false}
+{"do": "expect_exit", "hub": "h2", "code": 1}
+{"do": "file", "path": "$STATE/hub/log/hub-*.jsonl", "contains": "drgnx store apply"}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select value from meta where key = 'schema'", "rows": [["1"]]}
+{"do": "file", "path": "$DATA/backup", "exists": false}

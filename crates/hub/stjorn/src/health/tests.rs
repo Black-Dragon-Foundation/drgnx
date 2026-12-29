@@ -28,7 +28,6 @@ fn fields(name: &str, body: &str, anchors: Vec<Anchor>) -> MemoryFields {
         anchors,
         do_not_recall: false,
         derived_from: Vec::new(),
-        mirror: None,
     }
 }
 
@@ -50,10 +49,12 @@ fn a_memory_whose_anchor_file_is_gone_is_found() {
             &f,
             "gone-anchor",
             "The old module keeps the table of the slot queue for builds.",
-            vec![Anchor::File("crates/nothing/src/lib.rs".into())],
+            vec![Anchor::file("crates/nothing/src/lib.rs")],
         )
         .await;
-        let found = memory_check(&f.db, &f.root, 2_000_000_000.0).await.unwrap();
+        let found = memory_check(&f.db, Some(&f.root), 2_000_000_000.0)
+            .await
+            .unwrap();
         assert!(
             found
                 .iter()
@@ -76,7 +77,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
             &f,
             "anchored",
             "The old module keeps the table of the slot queue for builds.",
-            vec![Anchor::File("crates/nothing/src/lib.rs".into())],
+            vec![Anchor::file("crates/nothing/src/lib.rs")],
         )
         .await;
         let (reached_tx, reached) = mpsc::channel::<usize>();
@@ -126,6 +127,24 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
 }
 
 #[test]
+fn the_weekly_run_with_no_memory_writes_nothing() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        assert!(
+            weekly(&f.db, None, 2_000_000_000.0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let last =
+            f.db.read(|c| Ok(urdr::graph::entity::by_id(c, LAST)?.is_some()))
+                .await
+                .unwrap();
+        assert!(!last, "no last-run time was stored");
+    })
+}
+
+#[test]
 fn the_weekly_run_writes_its_notes_once_and_waits_a_week() {
     saman::block_on_current(async move {
         let f = fixed().await;
@@ -133,21 +152,23 @@ fn the_weekly_run_writes_its_notes_once_and_waits_a_week() {
             &f,
             "gone-anchor",
             "The old module keeps the table of the slot queue for builds.",
-            vec![Anchor::File("crates/nothing/src/lib.rs".into())],
+            vec![Anchor::file("crates/nothing/src/lib.rs")],
         )
         .await;
         let now = 2_000_000_000.0;
-        let first = weekly(&f.db, &f.root, now).await.unwrap();
+        let first = weekly(&f.db, Some(&f.root), now).await.unwrap();
         assert_eq!(first.len(), 1, "{first:?}");
         // not due again within the week
         assert!(
-            weekly(&f.db, &f.root, now + 3_600.0)
+            weekly(&f.db, Some(&f.root), now + 3_600.0)
                 .await
                 .unwrap()
                 .is_empty()
         );
         // after a week the finding is found again, but its note is not written twice
-        let again = weekly(&f.db, &f.root, now + WEEK_SECS + 1.0).await.unwrap();
+        let again = weekly(&f.db, Some(&f.root), now + WEEK_SECS + 1.0)
+            .await
+            .unwrap();
         assert_eq!(again.len(), 1);
         let notes: i64 =
             f.db.read(|c| {
@@ -173,7 +194,7 @@ fn recall_at_5_counts_the_expected_ids_in_the_top_five() {
             _: &'a Path,
             _: &'a str,
             _: usize,
-        ) -> crate::recall::Boxed<'a, Vec<PathBuf>> {
+        ) -> hattr::host::Boxed<'a, Vec<PathBuf>> {
             Box::pin(async { Vec::new() })
         }
     }
@@ -189,8 +210,11 @@ fn recall_at_5_counts_the_expected_ids_in_the_top_five() {
         let set = format!(
             "{{\"question\": \"slot queue build\", \"expected\": [\"{id}\"]}}\n{{\"question\": \"slot queue build\", \"expected\": [\"memory:missing\"]}}\n"
         );
-        let r = recall_at_5(&f.db, &No, &f.root, &set).await.unwrap();
+        let r = recall_at_5(&f.db, &No, Some(&f.root), &set).await.unwrap();
         assert!((r - 0.5).abs() < 1e-9, "{r}");
-        assert_eq!(recall_at_5(&f.db, &No, &f.root, "").await.unwrap(), 0.0);
+        assert_eq!(
+            recall_at_5(&f.db, &No, Some(&f.root), "").await.unwrap(),
+            0.0
+        );
     })
 }

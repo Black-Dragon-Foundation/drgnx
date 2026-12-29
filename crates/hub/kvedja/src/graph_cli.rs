@@ -6,7 +6,9 @@
 //! Output is text, or the method's answer as one JSON line with `--json`.  Exit 0 when the command did what was
 //! asked, 1 when it did not (an error, a failed backup, a revert that was blocked).
 //!
-//! `excise` is permanent: on a terminal it asks first, and without one it needs `--yes`.
+//! `excise` is permanent: on a terminal it asks first, and without one it needs `--yes`. With `--rotate-backups` it
+//! then names each backup that holds the text and asks before it deletes them; without a terminal that needs
+//! `--delete-copies`, which also deletes without `--rotate-backups`, with no question.
 
 use spurn::terminal::{Confirm, ask, confirm};
 use std::ffi::OsString;
@@ -34,22 +36,23 @@ const RECORD_KINDS: [&str; 7] = [
 /// A backup, an export or a scrub of a big store takes a while; the hub answers when it is done.
 const LONG: Duration = Duration::from_secs(600);
 
-pub const USAGE: &str = "usage: ratatoskr graph export [--project P --out DIR] [--since TX] [--with activity] [--history] [--json]\n\
-    \x20      ratatoskr graph import DIR [--json]\n\
-    \x20      ratatoskr graph backup [now] [--json]\n\
-    \x20      ratatoskr graph revert --tx N | --entity ID --to-ver V [--cascade] [--json]\n\
-    \x20      ratatoskr graph excise ID|TX [--field F]... --reason R [--rotate-backups] [--transcripts] [--yes] [--json]\n\
-    \x20      ratatoskr graph scrub [--json]\n\
-    \x20      ratatoskr graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks] [--expires T] | revoke ID] [--json]\n\
-    \x20      ratatoskr graph grants grant --who WHO --where PROJECT|plan:ID|task:ID --what OP... [--until T] [--json]\n\
-    \x20      ratatoskr graph grants edit ID [--what OP...] [--until T|none] [--json]   show WHO [--json]\n\
-    \x20      ratatoskr graph settings [only-user-closes on|off [--project DIR]] [--json]\n\
-    \x20      ratatoskr graph sql 'SELECT …' [--json]\n\
-    \x20      ratatoskr graph compact [--dry-run] [--json]\n\
-    \x20      ratatoskr graph proposed accept|reject TX... [--json]\n\
-    \x20      ratatoskr graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes] [--json]\n\
-    \x20      ratatoskr graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board] [--path FILE] [--dry-run] [--adopt] [--json]\n\
-    \x20      ratatoskr graph forget-root ROOT [--json]";
+pub const USAGE: &str = "usage: drgnx graph export [--project P --out DIR] [--since TX] [--with activity] [--history] [--json]\n\
+    \x20      drgnx graph import DIR [--json]\n\
+    \x20      drgnx graph backup [now] [--json]\n\
+    \x20      drgnx graph revert --tx N | --entity ID --to-ver V [--cascade] [--json]\n\
+\x20      drgnx graph excise ID|TX [--field F]... --reason R [--rotate-backups] [--delete-copies] [--transcripts]\n\
+\x20            [--yes] [--json]\n\
+    \x20      drgnx graph scrub [--json]\n\
+    \x20      drgnx graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks] [--expires T] | revoke ID] [--json]\n\
+    \x20      drgnx graph grants grant --who WHO --where PROJECT|plan:ID|task:ID --what OP... [--until T] [--json]\n\
+    \x20      drgnx graph grants edit ID [--what OP...] [--until T|none] [--json]   show WHO [--json]\n\
+    \x20      drgnx graph settings [only-user-closes on|off [--project DIR]] [--json]\n\
+    \x20      drgnx graph sql 'SELECT …' [--json]\n\
+    \x20      drgnx graph compact [--dry-run] [--json]\n\
+    \x20      drgnx graph proposed accept|reject TX... [--json]\n\
+    \x20      drgnx graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes] [--json]\n\
+    \x20      drgnx graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board] [--path FILE] [--dry-run] [--adopt] [--json]\n\
+    \x20      drgnx graph forget-root ROOT [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct GraphCommand {
@@ -81,6 +84,8 @@ pub enum Sub {
         fields: Vec<String>,
         reason: String,
         rotate_backups: bool,
+        /// The erase of the backups without a question, for a run with no terminal.
+        delete_copies: bool,
         transcripts: bool,
         yes: bool,
     },
@@ -344,8 +349,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
             }
         }
         "excise" => {
-            known(&["field", "reason", "rotate-backups", "transcripts", "yes"])
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            known(&[
+                "field",
+                "reason",
+                "rotate-backups",
+                "delete-copies",
+                "transcripts",
+                "yes",
+            ])
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
             no_words(1).map_err(|e| villa::Error::invalid(e.to_string()))?;
             Sub::Excise {
                 target: words
@@ -360,6 +372,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<GraphCom
                 reason: get("reason")
                     .ok_or_else(|| villa::Error::invalid("graph excise needs --reason R"))?,
                 rotate_backups: flag("rotate-backups"),
+                delete_copies: flag("delete-copies"),
                 transcripts: flag("transcripts"),
                 yes: flag("yes"),
             }
@@ -685,7 +698,6 @@ impl GraphCommand {
                 target,
                 fields,
                 reason,
-                rotate_backups,
                 transcripts,
                 ..
             } => {
@@ -697,9 +709,6 @@ impl GraphCommand {
                 let mut p = json!({"target": target, "reason": reason});
                 if !fields.is_empty() {
                     p["fields"] = json!(fields);
-                }
-                if *rotate_backups {
-                    p["rotate_backups"] = json!(true);
                 }
                 if *transcripts {
                     p["transcripts"] = json!(true);
@@ -858,7 +867,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
     let (_, listing) = match cmd.request(&cwd, 0.0) {
         Ok(r) => r,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             return 2;
         }
     };
@@ -869,7 +878,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
     let mut client = match Client::user(b, env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             return 1;
         }
     };
@@ -878,7 +887,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
     let mut rows = match client.call("graph/sql", listing.clone(), LONG) {
         Ok(a) => a,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             return 1;
         }
     };
@@ -887,7 +896,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
         let page = match client.call("graph/sql", listing.clone(), LONG) {
             Ok(a) => a,
             Err(e) => {
-                annall::err_line(&format!("ratatoskr graph: {e}"));
+                annall::err_line(&format!("drgnx graph: {e}"));
                 return 1;
             }
         };
@@ -931,7 +940,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
         Confirm::Go => {}
         Confirm::Refuse => {
             annall::err_line(
-                "ratatoskr graph forget: it retires what these files held; run it in a terminal to confirm, or pass --yes",
+                "drgnx graph forget: it retires what these files held; run it in a terminal to confirm, or pass --yes",
             );
             return 2;
         }
@@ -956,7 +965,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
                 code |= i32::from(!ok);
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr graph: {e}"));
+                annall::err_line(&format!("drgnx graph: {e}"));
                 return 1;
             }
         }
@@ -1100,9 +1109,17 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
             for (key, text) in [
                 (
                     "backups_holding",
-                    "still holds the text (run again with --rotate-backups to remove it)",
+                    "still holds the text (a backup: nothing removed it)",
+                ),
+                (
+                    "exports_holding",
+                    "still holds the text (an export, your own file: remove it yourself)",
                 ),
                 ("backups_removed", "removed"),
+                (
+                    "older_holding",
+                    "still holds the text (an older folder of a store: nothing removes a file in it on request)",
+                ),
                 (
                     "transcripts_holding",
                     "still holds the text (run again with --transcripts to redact it)",
@@ -1112,6 +1129,9 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
                 for f in list(&a[key]) {
                     out.push_str(&format!("{f}: {text}\n"));
                 }
+            }
+            if let Some(when) = a["older_goes"].as_str() {
+                out.push_str(&format!("{when}\n"));
             }
         }
         Sub::Scrub => {
@@ -1219,12 +1239,168 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
     (out, ok)
 }
 
+/// Said before the question of an excise with `--rotate-backups`, and with `--yes` too.
+const ROTATE_COSTS: &str = "--rotate-backups deletes the backups that hold the text: after the excise, each file is named and \
+     you are asked. When the work.db of the version before is one and you delete it, `drgnx update --back` is then not \
+     possible.";
+
+/// Whether the erase of the backups may go on.
+fn erase_consent(delete_copies: bool, terminal: bool) -> Confirm {
+    // its own flag: `--yes` says yes to the excise, not to files that nobody saw
+    confirm(delete_copies, terminal)
+}
+
+/// The copies that ANSWER names, each one said on OUT: the backups to delete, when the user agrees to it. An export is
+/// the user's own file and is never among them.
+fn copies_to_erase(
+    answer: &Value,
+    consent: Confirm,
+    input: &mut impl std::io::BufRead,
+    out: &mut impl std::io::Write,
+) -> Vec<String> {
+    let named = |key: &str| -> Vec<String> {
+        answer[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    let (files, exports) = (named("backups_holding"), named("exports_holding"));
+    if files.is_empty() && exports.is_empty() {
+        return Vec::new();
+    }
+    // a note that cannot be written is followed by a question that cannot be written, and no answer deletes nothing
+    let mut say = |line: String| {
+        let _written = writeln!(out, "{line}");
+    };
+    say("The files that hold the text:".into());
+    for file in &files {
+        if file.contains("/backup/replaced/") {
+            say(format!(
+                "  {file}: a file that drgnx replaced; it can be the only whole copy of it"
+            ));
+        } else {
+            say(format!("  {file}"));
+        }
+    }
+    for export in &exports {
+        say(format!(
+            "  {export}: an export, your own file; it stays, so remove it yourself"
+        ));
+    }
+    if files.is_empty() {
+        return files;
+    }
+    if let Some(cost) = answer["older_goes"].as_str() {
+        say(cost.into());
+    }
+    let agreed = match consent {
+        Confirm::Go => true,
+        Confirm::Refuse => false,
+        Confirm::Ask => {
+            let q = format!(
+                "Delete the {} backup files named above for good?",
+                files.len()
+            );
+            ask(&q, input, out)
+        }
+    };
+    if agreed { files } else { Vec::new() }
+}
+
+/// Deletes those of the copies in ANSWER that the user agrees to, through `graph/privacy`, which removes named backups
+/// only, each one while it is still the file that was listed; ANSWER then says which went.
+fn erase_copies(
+    b: &saman::Blocking,
+    env: &Env,
+    answer: &mut Value,
+    consent: Confirm,
+) -> Result<(), String> {
+    let stdin = std::io::stdin();
+    let names = copies_to_erase(answer, consent, &mut stdin.lock(), &mut annall::raw_err());
+    erase_listed(answer, &names, |some| {
+        Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| {
+            c.call(
+                "graph/privacy",
+                json!({"reload": true, "delete_copies": some}),
+                LONG,
+            )
+        })
+    })
+}
+
+/// Deletes the files NAMES of ANSWER through CALL, in groups of the most names that one answer lists; ANSWER then says
+/// which went. When one of NAMES stays, the error says which files are gone, which stay and why.
+fn erase_listed(
+    answer: &mut Value,
+    names: &[String],
+    mut call: impl FnMut(&[Value]) -> villa::Result<Value>,
+) -> Result<(), String> {
+    let listed = answer["backups_listed"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    // a name that has no mark is sent with an empty one, which no file has
+    let wanted: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let found = listed.iter().find(|c| c["path"] == name.as_str());
+            found
+                .cloned()
+                .unwrap_or_else(|| json!({"path": name, "mark": ""}))
+        })
+        .collect();
+    let mut removed: Vec<String> = Vec::new();
+    let mut failed = None;
+    for some in wanted.chunks(256) {
+        let got = match call(some) {
+            Ok(got) => got,
+            Err(e) => {
+                failed = Some(e.to_string());
+                break;
+            }
+        };
+        removed.extend(
+            got["backups_removed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned)),
+        );
+    }
+    if let Some(held) = answer["backups_holding"].as_array_mut() {
+        held.retain(|v| !removed.iter().any(|r| v.as_str() == Some(r)));
+    }
+    answer["backups_removed"] = json!(removed);
+    let stay: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !removed.iter().any(|r| r == name))
+        .collect();
+    if stay.is_empty() {
+        return Ok(());
+    }
+    let gone = if removed.is_empty() {
+        "none".into()
+    } else {
+        removed.join(", ")
+    };
+    let why = failed.unwrap_or_else(|| {
+        "they changed after they were listed, or drgnx may not delete them".into()
+    });
+    Err(format!(
+        "these backup files are gone: {gone}\nthese stay: {}\n{why}",
+        stay.join(", ")
+    ))
+}
+
 /// `graph …`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: no working directory: {e}"));
+            annall::err_line(&format!("drgnx graph: no working directory: {e}"));
             return 1;
         }
     };
@@ -1235,7 +1411,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
     let (method, params) = match cmd.request(&cwd, now) {
         Ok(r) => r,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             return 2;
         }
     };
@@ -1243,15 +1419,27 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
         target,
         yes,
         reason,
+        rotate_backups,
+        delete_copies,
         ..
     } = &cmd.sub
     {
         let stdin = std::io::stdin();
+        if *rotate_backups || *delete_copies {
+            if erase_consent(*delete_copies, stdin.is_terminal()) == Confirm::Refuse {
+                annall::err_line(
+                    "drgnx graph excise: each backup is named before it is deleted; with no terminal, pass \
+                     --delete-copies to delete them unseen, or leave --rotate-backups out",
+                );
+                return 2;
+            }
+            annall::err_line(ROTATE_COSTS);
+        }
         match confirm(*yes, stdin.is_terminal()) {
             Confirm::Go => {}
             Confirm::Refuse => {
                 annall::err_line(
-                    "ratatoskr graph excise: it cannot be undone; run it in a terminal to confirm, or pass --yes",
+                    "drgnx graph excise: it cannot be undone; run it in a terminal to confirm, or pass --yes",
                 );
                 return 2;
             }
@@ -1273,17 +1461,31 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
     let answer =
         Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, LONG));
     match answer {
-        Ok(a) => {
+        Ok(mut a) => {
+            let mut erased = 0;
+            if let Sub::Excise {
+                rotate_backups,
+                delete_copies,
+                ..
+            } = &cmd.sub
+                && (*rotate_backups || *delete_copies)
+            {
+                let consent = erase_consent(*delete_copies, std::io::stdin().is_terminal());
+                if let Err(e) = erase_copies(b, env, &mut a, consent) {
+                    annall::err_line(&format!("drgnx graph excise: {e}"));
+                    erased = 1;
+                }
+            }
             if cmd.json {
                 annall::out_line(&a.to_string());
-                return 0;
+                return erased;
             }
             let (text, ok) = render(&cmd.sub, &a);
             annall::out_text(&text);
-            i32::from(!ok)
+            i32::from(!ok).max(erased)
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             1
         }
     }
@@ -1295,6 +1497,87 @@ mod tests {
 
     fn p(args: &[&str]) -> villa::Result<GraphCommand> {
         parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn the_erase_of_the_backups_needs_its_own_flag_off_a_terminal() {
+        assert_eq!(erase_consent(false, false), Confirm::Refuse);
+        assert_eq!(erase_consent(true, false), Confirm::Go);
+        assert_eq!(erase_consent(false, true), Confirm::Ask);
+        assert_eq!(erase_consent(true, true), Confirm::Go);
+    }
+
+    #[test]
+    fn the_erase_names_each_file_before_it_asks() {
+        let a = json!({"backups_holding": ["/d/backup/work-1.db", "/d/backup/replaced/work.db.1"],
+                       "exports_holding": ["/d/export/p/a.md"], "older_goes": "what it costs"});
+        let mut said = Vec::new();
+        let names = copies_to_erase(&a, Confirm::Ask, &mut &b"y\n"[..], &mut said);
+        assert_eq!(
+            names,
+            ["/d/backup/work-1.db", "/d/backup/replaced/work.db.1"]
+        );
+        let said = String::from_utf8(said).unwrap();
+        let line = |name: &str| {
+            said.lines()
+                .find(|l| l.contains(name))
+                .unwrap_or_else(|| panic!("{name}: {said}"))
+        };
+        assert!(!line("work-1.db").contains("only whole copy"), "{said}");
+        assert!(line("work.db.1").contains("only whole copy"), "{said}");
+        assert!(line("a.md").contains("export"), "{said}");
+        let asked = said.find('?').unwrap_or_else(|| panic!("{said}"));
+        assert!(said.find("a.md").unwrap() < asked, "{said}");
+        assert!(
+            said.find("what it costs").is_some_and(|at| at < asked),
+            "{said}"
+        );
+
+        let no = copies_to_erase(&a, Confirm::Ask, &mut &b"n\n"[..], &mut Vec::new());
+        assert!(no.is_empty(), "{no:?}");
+    }
+
+    #[test]
+    fn the_usage_shows_that_delete_copies_stands_alone() {
+        assert!(
+            USAGE.contains("[--rotate-backups] [--delete-copies]"),
+            "{USAGE}"
+        );
+    }
+
+    #[test]
+    fn a_second_group_that_fails_says_which_files_are_gone_and_which_stay() {
+        let names: Vec<String> = (0..300)
+            .map(|n| format!("/d/backup/work-{n:03}.db"))
+            .collect();
+        let mut a = json!({"backups_holding": names});
+        let mut calls = 0;
+        let said = erase_listed(&mut a, &names, |some| {
+            calls += 1;
+            if calls > 1 {
+                return Err(villa::Error::internal("the hub went away"));
+            }
+            let paths: Vec<&Value> = some.iter().map(|c| &c["path"]).collect();
+            Ok(json!({"backups_removed": paths}))
+        })
+        .unwrap_err();
+        let line = |word: &str| {
+            said.lines()
+                .find(|l| l.contains(word))
+                .unwrap_or_else(|| panic!("{word}: {said}"))
+        };
+        let (gone, stay) = (line("are gone"), line("these stay"));
+        assert!(
+            gone.contains("work-000") && !gone.contains("work-299"),
+            "{said}"
+        );
+        assert!(
+            stay.contains("work-299") && !stay.contains("work-000"),
+            "{said}"
+        );
+        assert!(said.contains("the hub went away"), "{said}");
+        assert_eq!(a["backups_holding"].as_array().map(Vec::len), Some(44));
+        assert_eq!(a["backups_removed"].as_array().map(Vec::len), Some(256));
     }
 
     #[test]
@@ -1535,11 +1818,12 @@ mod tests {
                 "leaked",
                 "--field",
                 "body",
-                "--rotate-backups"
+                "--rotate-backups",
+                "--delete-copies"
             ]),
             (
                 "graph/excise",
-                json!({"target": 12, "reason": "leaked", "fields": ["body"], "rotate_backups": true})
+                json!({"target": 12, "reason": "leaked", "fields": ["body"]})
             )
         );
         assert_eq!(
@@ -1781,11 +2065,13 @@ mod tests {
                 fields: vec![],
                 reason: "r".into(),
                 rotate_backups: false,
+                delete_copies: false,
                 transcripts: false,
                 yes: true,
             },
             &json!({"tx": 9, "entities": 1, "versions": 3, "txs_blanked": 2, "blanked": 0,
-                    "wal_truncated": false, "blocked_by": "readers", "backups_holding": ["/d/backup/work-1.db"]}),
+                    "wal_truncated": false, "blocked_by": "readers", "backups_holding": ["/d/backup/work-1.db"],
+                    "older_holding": ["/s/hub/stores/jobs.1/jobs.db"], "older_goes": "it goes later"}),
         );
         assert!(ok);
         assert!(
@@ -1793,6 +2079,11 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("work-1.db: still holds"), "{t}");
+        assert!(
+            t.contains("jobs.1/jobs.db: still holds the text (an older folder")
+                && t.contains("it goes later"),
+            "{t}"
+        );
         let (_, ok) = render(
             &Sub::Revert {
                 tx: Some(1),

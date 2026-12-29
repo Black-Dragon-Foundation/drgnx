@@ -36,6 +36,7 @@ fn row(id: &str, status: ExecStatus, machine: Option<&str>, waiting: Option<&str
         unreachable: None,
         tests: None,
         quiet_since: None,
+        paused: None,
         cache: None,
     }
 }
@@ -44,13 +45,23 @@ fn machine(name: &str, island: Option<&str>) -> MachineLine {
     MachineLine {
         name: name.into(),
         free_mib: 12288,
-        reserved_mib: 2048,
+        need_mib: 2048,
         running: 1,
+        control: Some(runstav::methods::runners::MachineControl {
+            role: "dedicated".into(),
+            mode: "away".into(),
+            state: "filling".into(),
+        }),
+        terms: Some(runstav::methods::runners::FreeTermsLine {
+            avail_mib: 16_384,
+            floor_mib: 2048,
+            reserve_mib: 0,
+            owed_mib: 2048,
+        }),
         psi: Some((1.0, 12.0, 3.0)),
         island: island.map(String::from),
         disk: vec![("job-folder".into(), 3 << 30), ("cache".into(), 5 << 29)],
         notes: vec![],
-        degraded: None,
         jobs_off: false,
     }
 }
@@ -75,9 +86,33 @@ fn the_empty_frame_says_no_jobs_and_shows_the_machines() {
         render_status(&s),
         "no jobs\n\
              machines\n  \
-             local: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
-             disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+             local: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
+             pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB\n"
     );
+}
+
+/// [D] pure (the allocator design, 5.6): `jobs --wide` adds each machine's terms of free for jobs; the plain frame has
+/// none
+#[test]
+fn the_wide_frame_shows_the_terms_of_free_for_jobs() {
+    let s = JobsStatus {
+        jobs: vec![],
+        machines: vec![machine("local", None)],
+        waiters: vec![],
+        at: at(),
+        next: None,
+        remaining: None,
+    };
+    let terms = "    free for jobs = available 16384 − floor 2048 − reserve 0 − owed 2048 MiB\n";
+    assert!(render_status_with(&s, true).contains(terms));
+    assert!(!render_status(&s).contains("owed"));
+    assert!(matches!(
+        p(&["--wide"]).unwrap().sub,
+        Sub::Status {
+            once: false,
+            wide: true
+        }
+    ));
 }
 
 /// [D] pure
@@ -95,7 +130,7 @@ fn a_machine_whose_jobs_are_switched_off_says_so() {
     };
     let text = render_status(&s);
     assert!(
-            text.contains("1 running, pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB, jobs off\n"),
+            text.contains("free for jobs 12.0 GiB, pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB, jobs off\n"),
             "{text}"
         );
 }
@@ -134,8 +169,29 @@ fn a_frame_shows_what_each_waiting_job_waits_for() {
              j3  waiting  stage-j3  r1: needs 4096 MiB of memory; 512 MiB is free for jobs  [author]\n  \
              j4  waiting  stage-j4  the timing island is busy  [author]\n\
              machines\n  \
-             r1: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island held by j9, \
-             disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+             r1: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
+             pressure mem 1 cpu 12 io 3 %, island held by j9, disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+    );
+}
+
+/// [D] pure: a job that stands still on its machine is shown as paused with the reason, never as running
+#[test]
+fn a_paused_job_is_shown_as_paused_with_the_reason() {
+    let mut j = row("j1", ExecStatus::Running, Some("r1"), None);
+    j.paused = Some("paused by user".into());
+    let s = JobsStatus {
+        jobs: vec![j],
+        machines: vec![],
+        waiters: vec![],
+        at: at(),
+        next: None,
+        remaining: None,
+    };
+    assert_eq!(
+        render_status(&s),
+        "jobs\n  \
+             j1  paused  stage-j1  on r1: paused by user  [author]\n\
+             machines\n"
     );
 }
 
@@ -196,15 +252,12 @@ fn check_takes_a_priority_word_and_a_flag() {
     .unwrap();
 }
 
-/// [D] pure (Task 33, golden): a waiter's place line, and a machine's btrfs line with its alarm.
+/// [D] pure (Task 33, golden): a waiter's place line, and a machine's note under its line.
 #[test]
-fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
+fn a_frame_shows_each_waiters_place_and_a_machines_note() {
     use runstav::methods::runners::WaiterLine;
     let mut m = machine("desk", None);
-    m.notes = vec![
-        "btrfs: 2.5 GiB unallocated".into(),
-        "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance".into(),
-    ];
+    m.notes = vec!["btrfs: 2.5 GiB unallocated".into()];
     let s = JobsStatus {
         jobs: vec![
             row("j2", ExecStatus::Queued, None, Some("needs 8000 MiB")),
@@ -241,10 +294,9 @@ fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
              j3  waiting  stage-j3  needs 4000 MiB  [author]\n      \
              2nd of 2 (priority author, then shortest first); the head is j2, it needs 8000 MiB\n\
              machines\n  \
-             desk: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
-             disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
-             btrfs: 2.5 GiB unallocated\n    \
-             ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance\n"
+             desk: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
+             pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
+             btrfs: 2.5 GiB unallocated\n"
     );
 }
 
@@ -266,19 +318,59 @@ fn why_lines_indent_each_step_and_say_the_time() {
         ],
         end: None,
         quiet_since: None,
+        lines: vec![
+            "need: 512 MiB".into(),
+            "phase queued start=1 secs=2.0".into(),
+        ],
     };
     assert_eq!(
         render_why(&w),
-        "c: waits for job b (about 2 min)\n  b: joined job a (started by you at 13:46 UTC)\n"
+        "c: waits for job b (about 2 min)\n  b: joined job a (started by you at 13:46 UTC)\n\
+         need: 512 MiB\nphase queued start=1 secs=2.0\n"
     );
     assert_eq!(
         render_why(&Why {
             steps: vec![],
             end: None,
             quiet_since: None,
+            lines: vec![],
         }),
         "no such job, or it has ended\n"
     );
+}
+
+/// [D] pure: `jobs reads` names the rule that makes each unit green: a manifest, or the whole-tree pass of a unit that can
+/// never be recorded.
+#[test]
+fn reads_names_the_rule_that_makes_a_unit_green() {
+    use runstav::methods::runners::{Reads, UnitReadsRow};
+    let row = |unit: &str, recorded: bool, green_by: Option<&str>| UnitReadsRow {
+        unit: unit.into(),
+        recorded,
+        entries: u64::from(recorded),
+        losses: vec![],
+        aborted: 0,
+        green_by: green_by.map(str::to_string),
+    };
+    let text = render_reads(&Reads {
+        outcome: Some("complete".into()),
+        units: vec![
+            row("a", true, Some("manifest")),
+            row("b", false, Some("tree-pass")),
+            row("c", false, None),
+        ],
+        counts: vec![],
+        answer_ns: vec![],
+    });
+    assert!(
+        text.contains("a: recorded, 1 entries, green by its manifest"),
+        "{text}"
+    );
+    assert!(
+        text.contains("b: not recorded, green by the whole-tree pass (it can never be recorded)"),
+        "{text}"
+    );
+    assert!(text.contains("c: not recorded, it runs again"), "{text}");
 }
 
 /// [D] pure (D1): an ended job's reason and the last lines of its log, never "no such job".
@@ -299,6 +391,7 @@ fn render_why_prints_an_ended_jobs_reason_and_tail() {
             cache: None,
         }),
         quiet_since: None,
+        lines: vec![],
     };
     let text = render_why(&w);
     assert!(
@@ -327,6 +420,7 @@ fn why_prints_the_cache_hits_of_an_ended_stage() {
             }),
         }),
         quiet_since: None,
+        lines: vec![],
     };
     let text = render_why(&w);
     assert!(
@@ -509,6 +603,7 @@ fn the_frame_shows_quiet_minutes() {
         }],
         end: None,
         quiet_since: Some(3600),
+        lines: vec![],
     };
     let text = render_why(&w);
     assert!(text.contains("quiet since 01:00Z"), "{text}");
@@ -528,10 +623,83 @@ fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {
                 log: None,
                 outputs: None,
                 needs_user: vec![],
+                warnings: vec![],
+                phases: vec![],
             })
             .collect(),
         ended: None,
     }
+}
+
+/// [D] (phase times) the rows of a check's stages are in `summary.txt` after the `rc=` lines: the check's own row, then for
+/// each stage its row and its job's rows, with the start as a time of day and the length in seconds; a name that this client
+/// does not know is shown as it is; a stage with no rows has no line; a summary with no rows at all is the old one.
+#[test]
+fn the_summary_has_the_phase_rows_after_the_rc_lines() {
+    let mut s = state(&[
+        ("build", "pass", Some("0")),
+        ("lint", "pass", Some("0")),
+        ("doc", "pass", Some("0")),
+    ]);
+    s.stages[0].phases = vec![
+        "queued start=100 secs=30.0".into(),
+        "running start=130 secs=70.0".into(),
+    ];
+    s.stages[1].phases = vec!["a-phase-of-a-newer-runner start=105 secs=10.0".into()];
+    let (text, code) = summary_of(&s);
+    assert_eq!(code, 0);
+    assert_eq!(
+        text,
+        "build rc=0\nlint rc=0\ndoc rc=0\n\
+         phase check check start=100 secs=100.0\n\
+         phase build stage start=100 secs=100.0\n\
+         phase build queued start=100 secs=30.0\n\
+         phase build running start=130 secs=70.0\n\
+         phase lint stage start=105 secs=10.0\n\
+         phase lint a-phase-of-a-newer-runner start=105 secs=10.0\n"
+    );
+    let plain = state(&[("build", "pass", Some("0"))]);
+    assert_eq!(summary_of(&plain).0, "build rc=0\n");
+}
+
+/// [D] A check with no stage ran nothing: it has no result (exit 75) and the summary says why, never an empty pass.
+#[test]
+fn a_check_with_no_stage_has_no_result() {
+    assert_eq!(
+        summary_of(&state(&[])),
+        ("the check has no stage: nothing ran\n".to_string(), 75)
+    );
+}
+
+/// [D] What the hub says of a stage (its listing failed, its report has a unit that the listing lacks, no test matched the
+/// filter) is in `summary.txt`, each line once, after the `rc=` lines and before the phase rows.
+#[test]
+fn the_summary_has_what_the_hub_says_of_a_stage() {
+    let mut s = state(&[("build", "pass", Some("0")), ("nextest", "fail", Some("1"))]);
+    let line = "nextest: listing failed: exit 101: error: no Cargo.toml";
+    s.stages[1].warnings = vec![line.into()];
+    s.stages[0].phases = vec!["running start=50 secs=5.0".into()];
+    let (text, code) = summary_of(&s);
+    assert_eq!(code, 1);
+    assert!(
+        text.starts_with(&format!(
+            "build rc=0\nnextest rc=1\n{line}\nphase check check"
+        )),
+        "{text}"
+    );
+}
+
+/// [D] A row that is no row is left out; the check's row still spans the rows that read.
+#[test]
+fn a_phase_line_that_does_not_read_is_left_out_of_the_summary() {
+    let mut s = state(&[("build", "pass", Some("0"))]);
+    s.stages[0].phases = vec!["garbage".into(), "running start=50 secs=5.0".into()];
+    let text = summary_of(&s).0;
+    assert!(
+        text.contains("phase check check start=50 secs=5.0\n"),
+        "{text}"
+    );
+    assert!(!text.contains("garbage"), "{text}");
 }
 
 /// A stage of STATE that waits for the user: its allow command is COMMAND.
@@ -631,6 +799,35 @@ fn the_summary_is_stage_rc_lines_and_the_exit_follows_the_worst() {
     );
 }
 
+/// [D] pure: a tree that does not compile is a red check (exit 1), also when the hub stopped its other stages for that, and
+/// each of them says that it did not run and why; a machine's fault or a person's stop beside it is still no result.
+#[test]
+fn a_stage_not_run_because_the_tree_does_not_compile_is_a_red_check() {
+    let not_run = "stopped: not run: the tree does not compile (stage `clippy`)";
+    let red = ("clippy", "fail", Some("1"));
+    let build = ("build", not_run, Some("no-result"));
+    let (text, code) = summary_of(&state(&[red, build]));
+    let want = "clippy rc=1\nbuild rc=no-result\n\
+                build: not run: the tree does not compile (stage `clippy`)\n";
+    assert_eq!((text.as_str(), code), (want, 1));
+    for other in ["infra: disk", "infra: needed job j-x failed", "stopped"] {
+        let (text, code) = summary_of(&state(&[red, build, ("deny", other, None)]));
+        assert_eq!(code, 75, "{other}: {text}");
+    }
+}
+
+/// `jobs/status` with nothing in it.
+fn no_jobs() -> JobsStatus {
+    JobsStatus {
+        jobs: vec![],
+        machines: vec![],
+        waiters: vec![],
+        at: straumr::Cursor::start("jobs".into()),
+        next: None,
+        remaining: None,
+    }
+}
+
 /// A hub that answers `jobs/check-state` with each of STATES in turn (the last one for good) and says a change
 /// after each; after GONE_AFTER calls every call ends as unavailable (the hub went away).
 struct FakeHub {
@@ -640,6 +837,13 @@ struct FakeHub {
     /// Some: a hub serves again once the client asks to reconnect; none: none ever does.
     back_after: Option<()>,
     reconnects: usize,
+    /// The jobs service is down, with this reason, from this reconnect on, though the hub is there.
+    down: Option<(usize, &'static str)>,
+    /// The calls that are answered after a reconnect.
+    then: usize,
+    /// The service's process stays the same one: it runs and refuses.
+    same: bool,
+    pauses: usize,
     /// The methods called, in order (`bus/subscribe` again after a reconnect).
     log: Vec<String>,
 }
@@ -652,6 +856,10 @@ impl FakeHub {
             calls: 0,
             back_after: None,
             reconnects: 0,
+            down: None,
+            then: usize::MAX,
+            same: false,
+            pauses: 0,
             log: vec![],
         }
     }
@@ -663,6 +871,9 @@ impl CheckHub for FakeHub {
         self.calls += 1;
         if self.calls > self.gone_after {
             return Err(villa::Error::unavailable("the hub closed the connection"));
+        }
+        if method == "jobs/status" {
+            return Ok(serde_json::to_value(no_jobs()).unwrap());
         }
         if method != "jobs/check-state" {
             return Ok(json!({}));
@@ -685,11 +896,25 @@ impl CheckHub for FakeHub {
             // a hub that came back: its connection answers again, and a subscription is asked for again
             Some(_) => {
                 self.calls = 0;
-                self.gone_after = usize::MAX;
+                self.gone_after = self.then;
                 Ok(())
             }
             None => Err(villa::Error::unavailable("no hub came back")),
         }
+    }
+
+    fn follow(&mut self) -> villa::Result<bool> {
+        match self.down {
+            Some((from, why)) if self.reconnects >= from => Err(villa::Error::unavailable(why)),
+            _ => {
+                self.call("bus/subscribe", json!({}))?;
+                Ok(self.same && self.reconnects > 0)
+            }
+        }
+    }
+
+    fn pause(&mut self) {
+        self.pauses += 1;
     }
 }
 
@@ -738,6 +963,12 @@ impl CheckHub for GreenHub {
     fn reconnect(&mut self) -> villa::Result<()> {
         Err(villa::Error::unavailable("no hub"))
     }
+
+    fn follow(&mut self) -> villa::Result<bool> {
+        self.call("bus/subscribe", json!({})).map(|_| false)
+    }
+
+    fn pause(&mut self) {}
 }
 
 /// [D] `--wait` needs `--run`; with both, the gate is asked without `run` (the client starts and follows the check)
@@ -873,6 +1104,86 @@ fn a_followed_check_follows_the_same_check_across_a_hub_restart() {
         // the check is the same one: its state is asked again by its id, after a new subscription
         let subs = hub.log.iter().filter(|m| *m == "bus/subscribe").count();
         assert_eq!(subs, 2, "{:?}", hub.log);
+    })
+    .unwrap();
+}
+
+/// [D] the jobs service ends too often and is down while the hub goes on: the follow ends, says what the user does and gives
+/// the code of a check with no result. It does not ask the live hub again and again
+#[test]
+fn a_followed_check_ends_when_the_jobs_service_is_down() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut running = state(&[("fmt", "running on desktop", None)]);
+        running.done = false;
+        let done = state(&[("fmt", "pass", Some("0"))]);
+        let mut hub = FakeHub::new([running, done].into(), 2);
+        hub.back_after = Some(());
+        hub.down = Some((1, "it stays down until `drgnx services restart runners`"));
+        let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
+        let e = got.expect_err("nobody answers for the check");
+        assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+        assert!(e.message().contains("services restart runners"), "{e:?}");
+        assert_eq!(fail_following("c1", e), 75);
+        assert_eq!(hub.reconnects, 1);
+    })
+    .unwrap();
+}
+
+/// [D] the live view of the jobs while the jobs service ends, comes back and is then down: the view goes on, follows the
+/// tests' progress in the new process too, and ends with the reason
+#[test]
+fn the_live_view_goes_on_when_the_service_comes_back_and_ends_when_it_is_down() {
+    let mut hub = FakeHub::new([].into(), 3);
+    hub.back_after = Some(());
+    hub.then = 4;
+    hub.down = Some((2, "it stays down until `drgnx services restart runners`"));
+    let mut shown = 0;
+    let e = live_status(&mut hub, "jobs/status", &json!({}), &mut |_| shown += 1);
+    assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+    assert!(e.message().contains("services restart runners"), "{e:?}");
+    // two frames before the first end, two after it
+    assert_eq!(shown, 4);
+    let heard = hub.log.iter().filter(|m| *m == "jobs/tests/subscribe");
+    assert_eq!(heard.count(), 2, "{:?}", hub.log);
+    assert_eq!(fail_away(e), 75);
+}
+
+/// [D] the service is down already when a command starts: a view ends with 75 (no result), as it does later. Every other
+/// error, and a single command, keeps its code
+#[test]
+fn a_view_that_cannot_start_has_no_result() {
+    let down = || villa::Error::unavailable("the runners service is down");
+    let log = |follow| Sub::Log {
+        id: "j".into(),
+        follow,
+    };
+    let status = |once| Sub::Status { once, wide: false };
+    assert_eq!(not_started(&log(true), down()), 75);
+    assert_eq!(not_started(&status(false), down()), 75);
+    assert_eq!(not_started(&log(false), down()), 1);
+    assert_eq!(not_started(&status(true), down()), 1);
+    assert_eq!(
+        not_started(&log(true), villa::Error::invalid("no such job")),
+        1
+    );
+}
+
+/// [D] a jobs service that runs and refuses the calls of a followed check (it has too many): the follow waits a little before
+/// each next try, so it never asks without a pause
+#[test]
+fn a_followed_check_waits_before_it_asks_a_service_that_refuses_again() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut running = state(&[("fmt", "running on desktop", None)]);
+        running.done = false;
+        let done = state(&[("fmt", "pass", Some("0"))]);
+        let mut hub = FakeHub::new([running, done].into(), 2);
+        hub.back_after = Some(());
+        hub.same = true;
+        let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
+        assert_eq!(got.unwrap(), 0);
+        assert_eq!((hub.reconnects, hub.pauses), (1, 1));
     })
     .unwrap();
 }
@@ -1258,6 +1569,12 @@ fn every_other_subcommand_maps_to_its_method() {
             Some(("jobs/peaks", json!({"cursor": "7b7d"})))
         );
         assert_eq!(m(&["peaks"]), Some(("jobs/peaks", json!({}))));
+        assert_eq!(m(&["disk"]), Some(("jobs/disk", json!({}))));
+        assert_eq!(
+            m(&["disk", "--days", "3"]),
+            Some(("jobs/disk", json!({"days": 3})))
+        );
+        assert!(p(&["disk", "--days", "week"]).is_err());
         assert!(p(&["peaks", "--over", "lots"]).is_err());
         assert_eq!(
             m(&["pin", "add", "k1"]),
@@ -1289,6 +1606,20 @@ fn allow_warns_for_a_short_net_suffix_only() {
     assert_eq!(allow_warning("net", Some("*.hf.co:443"), false), None);
     assert_eq!(allow_warning("host", Some("*.hf.co:443"), true), None);
     assert_eq!(allow_warning("net", None, true), None);
+}
+
+/// [D] pure: `jobs allow PROJECT image any` says what it opens and how to end it; a digest, a removal and a read say nothing
+#[test]
+fn allow_warns_what_image_any_opens() {
+    let w = allow_warning("image", Some("any"), true).unwrap_or_default();
+    for word in ["every image", "pack", "--rm"] {
+        assert!(w.contains(word), "{word}: {w}");
+    }
+    assert_eq!(w.lines().count(), 1, "one warning: {w}");
+    let digest = format!("sha256:{}", "a".repeat(64));
+    assert_eq!(allow_warning("image", Some(&digest), true), None);
+    assert_eq!(allow_warning("image", Some("any"), false), None);
+    assert_eq!(allow_warning("image", None, true), None);
 }
 
 /// [D] pure (Task 23): the commands that register a project and allow what its jobs may pull or run, which the
@@ -1388,6 +1719,58 @@ fn pack_lint_prints_file_and_line() {
     assert!(lines[0].starts_with(".drgnx/jobs.toml:7:"), "{}", lines[0]);
 }
 
+/// [D] pure: `pack schema` takes no argument and prints this binary's pack schema, the text of an install contract
+#[test]
+fn pack_schema_prints_the_readers_schema_as_the_contract_file_takes_it() {
+    assert!(matches!(
+        p(&["pack", "schema"]).unwrap().sub,
+        Sub::PackSchema
+    ));
+    assert!(p(&["pack", "schema", "extra"]).is_err());
+    let printed: vordr::contract::PackSchema = serde_json::from_str(&pack_schema()).unwrap();
+    assert_eq!(printed, vordr::contract::schema());
+    assert!(
+        printed.version >= 1 && !printed.stage.is_empty(),
+        "{printed:?}"
+    );
+}
+
+/// [D] pure: a cache of the preset that a stage does not get is shown with why and the line to write, and a word that no
+/// program reads with its line; a stage that names its caches shows neither
+#[test]
+fn pack_show_names_the_caches_a_stage_does_not_get_and_the_words_nobody_reads() {
+    let text = format!(
+        "{PACK}\n[[stage]]\nname = \"build\"\nrun = [\"cargo\", \"build\"]\nhost = true\npreset = \"cargo\"\n\
+         split = \"units\"\nunits = {{ command = [\"l\"], reader = \"lines\", nme = \"x\" }}\n"
+    );
+    let show = |text: &str| {
+        pack_show(&leidangr::runners::jobpack::Found {
+            pack: vordr::jobs::load(text, ".drgnx/jobs.toml").unwrap(),
+            from_overlay: Default::default(),
+            base_net: Default::default(),
+        })
+    };
+    let out = show(&text);
+    assert!(
+        out.contains(
+            "the preset's cache sccache is not mounted: it needs sccache in the image (to use it: caches = [\"sccache\"])"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("note: .drgnx/jobs.toml:15: `nme` of the units: no program reads it"),
+        "{out}"
+    );
+    let quiet = text
+        .replace("host = true\npreset", "host = true\ncaches = []\npreset")
+        .replace(", nme = \"x\"", "");
+    let out = show(&quiet);
+    assert!(
+        !out.contains("not mounted") && !out.contains("note:"),
+        "{out}"
+    );
+}
+
 /// [D] pure
 #[test]
 fn pack_show_marks_overlay_replacements() {
@@ -1407,6 +1790,9 @@ fn pack_show_marks_overlay_replacements() {
             }
             fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
                 Ok(vec![])
+            }
+            fn base_files(&self) -> &dyn leidangr::runners::netid::Files {
+                &leidangr::runners::netid::NoFiles
             }
         }
         let overlay = r#"jobs = 1
@@ -1592,4 +1978,29 @@ fn a_job_is_moved_forced_and_a_project_sends_by_mode() {
         }
     })
     .unwrap();
+}
+
+/// [D] pure: `jobs reads J [--unit U]` asks `jobs/reads` for the job, and for one unit when it names one
+#[test]
+fn jobs_reads_parses_its_unit() {
+    saman::entry(|b| {
+        let cwd = Path::new("/w");
+        let m = |a: &[&str]| p(a).ok().and_then(|c| c.request(b, cwd));
+        assert_eq!(
+            m(&["reads", "j1", "--unit", "hrafn"]),
+            Some(("jobs/reads", json!({"id": "j1", "unit": "hrafn"})))
+        );
+        assert_eq!(
+            m(&["reads", "j1"]),
+            Some(("jobs/reads", json!({"id": "j1"})))
+        );
+        assert!(p(&["reads"]).is_err(), "a job id is needed");
+    })
+    .unwrap();
+}
+
+/// [D] pure: compare mode is gone: `jobs compare` is no subcommand
+#[test]
+fn jobs_compare_is_an_unknown_subcommand() {
+    assert!(p(&["compare", "j1"]).is_err());
 }

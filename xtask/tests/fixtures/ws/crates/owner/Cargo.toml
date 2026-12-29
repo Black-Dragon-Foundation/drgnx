@@ -5,3 +5,10 @@ edition.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+rusqlite = "0.37"
+
+[features]
+test-support = []
+test-hooks = []

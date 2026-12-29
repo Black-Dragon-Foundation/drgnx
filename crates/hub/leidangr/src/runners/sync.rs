@@ -14,9 +14,9 @@
 //! system or global config runs, and nothing is written into the repository.
 
 use forseti::{JobTrust, RunnerTrust};
+use hofr::{Frame, JobRef, ManifestEntry, Sha256};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
-use sleipnir::proto::{Frame, JobRef, ManifestEntry, Sha256};
 use sleipnir::sync::capture::{self, Entry, MODE_LINK};
 use sleipnir::sync::git::Git;
 use std::ffi::OsStr;
@@ -285,7 +285,10 @@ pub fn fetch_manifest(
             }
         } else if inputs_match(&keep.tree, &text) {
             let deleted = matches!(in_overlay(p), Some(ManifestEntry::Deleted { .. }));
-            if !deleted {
+            if deleted {
+                // the branch deleted it: the commit's file must not stay in the fetch's tree
+                out.push(gone(p));
+            } else {
                 out.push(ManifestEntry::File {
                     path: p.clone(),
                     mode: capture::MODE_FILE,
@@ -334,6 +337,12 @@ impl Frozen {
             },
             None => self.clone(),
         }
+    }
+
+    /// The input key of [`Frozen::for_fetch`] of KEY.
+    pub fn fetch_input_key(&self, key: &str) -> &str {
+        let f = self.fetched.iter().find(|f| f.key == key);
+        f.map_or(&self.input_key, |f| &f.input_key)
     }
 
     /// The inputs of every fetch artifact among USES (and, under each, the artifacts it uses), as [`Frozen::keep_fetch`].
@@ -607,12 +616,12 @@ pub fn pack_overlay_for(job: &Frozen, runner: RunnerTrust) -> villa::Result<Vec<
     ))
 }
 
-/// The files of TREE as `(path, blob id)`, from `git ls-tree -r`: what an artifact's `inputs` globs are matched on.
-pub fn tree_listing(
+/// The files of TREE with their git modes, from `git ls-tree -r` (a submodule is no file).
+pub fn tree_files(
     b2: &saman::Blocking,
     top: &Path,
     tree: &str,
-) -> villa::Result<Vec<(String, String)>> {
+) -> villa::Result<Vec<forseti::passkey::TreeFile>> {
     if !oid(tree) {
         return Err(villa::Error::invalid(format!(
             "{tree:?} is not an object id"
@@ -631,8 +640,12 @@ pub fn tree_listing(
             let rec = String::from_utf8_lossy(rec);
             let (meta, path) = rec.split_once('\t')?;
             let mut w = meta.split(' ');
-            let (_mode, kind, id) = (w.next()?, w.next()?, w.next()?);
-            (kind == "blob").then(|| (path.to_string(), id.to_string()))
+            let (mode, kind, id) = (w.next()?, w.next()?, w.next()?);
+            (kind == "blob").then(|| forseti::passkey::TreeFile {
+                path: path.to_string(),
+                mode: u32::from_str_radix(mode, 8).ok(),
+                blob: id.to_string(),
+            })
         })
         .collect())
 }
@@ -922,7 +935,7 @@ pub fn send_blob(
     let mut offset = 0;
     // an empty blob is one empty chunk
     for chunk in bytes
-        .chunks(sleipnir::proto::MAX_CHUNK)
+        .chunks(hofr::MAX_CHUNK)
         .chain(bytes.is_empty().then_some(&[][..]))
     {
         let sent = send(Frame::Blob {
@@ -1101,7 +1114,7 @@ pub fn send_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::{Nonce, Sha256};
+    use hofr::{Nonce, Sha256};
 
     /// The user's git in DIR: no system or global config, a fixed identity.
     fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
@@ -1291,6 +1304,24 @@ mod tests {
         assert_eq!(t[".cargo/config.toml"], "blob:c-branch");
     }
 
+    // [D] pure: a path the branch deleted (`git rm`, not committed) is absent from the fetch's tree, a `tree` path and a
+    // pin alike: the commit's file never comes back
+    #[test]
+    fn a_deleted_tree_path_or_pin_is_absent_from_the_fetchs_tree() {
+        let gone = |p: &str| ManifestEntry::Deleted {
+            path: p.as_bytes().to_vec(),
+        };
+        let base = project();
+        for t in [
+            tree_of(&[gone("src/lib.rs"), gone("Cargo.lock")], None),
+            tree_of(&[gone("src/lib.rs"), gone("Cargo.lock")], Some((&base, 9))),
+        ] {
+            assert!(!t.contains_key("src/lib.rs"), "{t:?}");
+            assert!(!t.contains_key("Cargo.lock"), "{t:?}");
+            assert_eq!(t["Cargo.toml"], "blob:toml");
+        }
+    }
+
     /// A use of the artifact KEY, built by a job that keeps KEEP (none: no fetch) and uses INNER.
     fn built(
         key: char,
@@ -1299,7 +1330,7 @@ mod tests {
     ) -> forseti::ArtifactUse {
         let mut spec = crate::runners::queue::blank_spec("deps");
         spec.derived.fetch = keep;
-        spec.artifacts = inner;
+        spec.artifacts = inner.into();
         forseti::ArtifactUse {
             name: format!("a-{key}"),
             kind: "command".into(),
@@ -1407,7 +1438,22 @@ mod tests {
     // freeze takes the worktree it is given, and never the one the environment names
     #[test]
     fn a_freeze_from_a_hook_environment_takes_the_named_worktree() {
+        const TEST: &str =
+            "runners::sync::tests::a_freeze_from_a_hook_environment_takes_the_named_worktree";
         saman::entry(|b| {
+            // the child: the process's own environment is the hook's (the parent gave it), and the freeze runs in it
+            if let (Some(work), Some(a), Some(blobs)) = (
+                stig::var_os("DRGNX_TEST_FREEZE_WORK"),
+                stig::var("DRGNX_TEST_FREEZE_COMMIT"),
+                stig::var_os("DRGNX_TEST_FREEZE_BLOBS"),
+            ) {
+                let work = PathBuf::from(work);
+                let f =
+                    freeze(b, &work, &[], Visibility::Private, false, Path::new(&blobs)).unwrap();
+                assert_eq!(f.commit, a, "the named worktree's, not the environment's");
+                assert_eq!(f.worktree, work);
+                return;
+            }
             let t = tempfile::tempdir().unwrap();
             let (work, a) = cloned(b, t.path());
             let other = t.path().join("other");
@@ -1424,42 +1470,19 @@ mod tests {
                 ("GIT_COMMON_DIR", dot.clone()),
                 ("GIT_OBJECT_DIRECTORY", dot.join("objects")),
             ];
-            // the variables are put back when the freeze is done, a panic included
-            struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    for (k, v) in &self.0 {
-                        unsafe {
-                            match v {
-                                Some(v) => std::env::set_var(k, v),
-                                None => std::env::remove_var(k),
-                            }
-                        }
-                    }
-                }
-            }
-            let frozen = {
-                let _restore = Restore(
-                    leaks
-                        .iter()
-                        .map(|(k, _)| (*k, std::env::var_os(k)))
-                        .collect(),
-                );
-                for (k, v) in &leaks {
-                    unsafe { std::env::set_var(k, v) };
-                }
-                freeze(
-                    b,
-                    &work,
-                    &[],
-                    Visibility::Private,
-                    false,
-                    &t.path().join("blobs"),
-                )
-            };
-            let f = frozen.unwrap();
-            assert_eq!(f.commit, a, "the named worktree's, not the environment's");
-            assert_eq!(f.worktree, work);
+            // the freeze runs in a child of this binary whose environment is a hook's: a process never changes its own
+            let blobs = t.path().join("blobs");
+            let mut env: Vec<(&str, &std::ffi::OsStr)> =
+                leaks.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+            env.push(("DRGNX_TEST_FREEZE_WORK", work.as_os_str()));
+            env.push(("DRGNX_TEST_FREEZE_COMMIT", std::ffi::OsStr::new(&a)));
+            env.push(("DRGNX_TEST_FREEZE_BLOBS", blobs.as_os_str()));
+            let run = raun::proc::rerun_test(TEST, false, &env).unwrap();
+            assert!(
+                run.status.success(),
+                "the freeze in a hook environment failed:\n{}",
+                run.output
+            );
         })
         .unwrap();
     }

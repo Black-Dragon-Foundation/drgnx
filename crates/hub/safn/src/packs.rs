@@ -2,8 +2,9 @@
 //! what the lock says of each. A pack is `available` until the lock records it, then `installed`; its layers (what it
 //! gives) are the chips. Packs from an index or a URL come with the index (Task 8).
 
-use super::catalog::{Detail, PackLock};
+use super::catalog::Detail;
 use runstav::methods::extensions as w;
+use skald::lock::LockPack;
 use skald::manifest::Manifest;
 
 /// What a pack gives, as the chips the row shows.
@@ -24,7 +25,7 @@ pub fn layers(m: &Manifest) -> Vec<String> {
 }
 
 /// One row per built-in pack: the row, its search keywords (its name, extensions and language) and its detail.
-pub fn rows(locked: &[PackLock]) -> Vec<(w::Row, Vec<String>, Detail)> {
+pub fn rows(locked: &[LockPack]) -> Vec<(w::Row, Vec<String>, Detail)> {
     skald::builtin::manifests()
         .iter()
         .map(|m| {
@@ -50,7 +51,7 @@ pub fn rows(locked: &[PackLock]) -> Vec<(w::Row, Vec<String>, Detail)> {
                 latest: None,
                 downloads: None,
                 why: lock
-                    .filter(|l| l.wanted_user)
+                    .filter(|l| l.wanted)
                     .map(|_| vec![w::Why::You])
                     .unwrap_or_default(),
                 layers: layers(m),
@@ -79,11 +80,11 @@ pub fn rows(locked: &[PackLock]) -> Vec<(w::Row, Vec<String>, Detail)> {
 mod tests {
     use super::*;
 
-    fn lock(name: &str, user: bool) -> PackLock {
-        PackLock {
+    fn lock(name: &str, user: bool) -> LockPack {
+        LockPack {
             name: name.into(),
             commit: Some("c".repeat(64)),
-            wanted_user: user,
+            wanted: user,
         }
     }
 

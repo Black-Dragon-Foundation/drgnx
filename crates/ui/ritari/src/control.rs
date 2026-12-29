@@ -52,7 +52,7 @@ pub fn write_reply(state: &State, stream: &UnixStream, reply: &Value) {
                                 Ok(n) => done += n,
                                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                                    return Ok(PostAction::Continue)
+                                    return Ok(PostAction::Continue);
                                 }
                                 Err(_) => return Ok(PostAction::Remove),
                             }
@@ -109,6 +109,10 @@ pub fn handle(
         "selections" => crate::selection::selections(state),
         "bell_log" | "idle_inhibitors" | "exports" | "session_log" => {
             crate::extras::command(state, cmd).unwrap_or_else(|| err("no such query"))
+        }
+        "export_mute" => {
+            state.extras.export_mute = true;
+            json!({"ok": true})
         }
         "output" => crate::scale::output(state, &req),
         "tree" => crate::shell::tree(state),

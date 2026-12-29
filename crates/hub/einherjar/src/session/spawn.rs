@@ -7,6 +7,27 @@ pub fn find_profile(front: &dyn Host, name: &str) -> Option<AgentProfile> {
     front.settings().find_profile(name)
 }
 
+/// REC kept before the launch ([`store::record_first`]); true when this start made the row (none was there), so a start
+/// that fails takes it away again.
+async fn record_first(db: &urdr::Handle, rec: store::Record) -> bool {
+    let sid = rec.sid.clone();
+    let had = match store::recorded_who(db, &sid).await {
+        Ok(row) => row.is_some(),
+        Err(e) => {
+            tracing::warn!(sid, "cannot read a session's row: {e}");
+            true
+        }
+    };
+    if let Err(e) = store::record_first(db, rec).await {
+        tracing::warn!(
+            sid,
+            "cannot record a session in runtime.db before its launch: {e}"
+        );
+        return false;
+    }
+    !had
+}
+
 /// A launch ready to spawn: the process, the sandbox helper's status pipe, and whether the lock is enforced.
 pub(crate) struct Prepared {
     pub(crate) spec: draugr::Spec,
@@ -51,7 +72,7 @@ pub(super) fn trace_mode(
         .clone();
     #[cfg(feature = "test-hooks")]
     let macos = cfg!(target_os = "macos")
-        || std::env::var("DRGNX_TEST_TRACE_PLATFORM").is_ok_and(|v| v == "macos");
+        || stig::var("DRGNX_TEST_TRACE_PLATFORM").is_some_and(|v| v == "macos");
     #[cfg(not(feature = "test-hooks"))]
     let macos = cfg!(target_os = "macos");
     crate::work::trace::TraceMode::of(provider.as_deref(), &traced, macos)
@@ -127,7 +148,7 @@ pub(super) async fn spawn_spec(
     cwd: &Path,
     sid: &str,
     _: Role,
-    cell: norn::matrix::Verdict,
+    (cell, _): (norn::matrix::Verdict, Option<&gleipnir::Sandbox>),
 ) -> Result<Spawn, Error> {
     let shell = &front.shell_env();
     let (prog, args) = plan
@@ -206,7 +227,7 @@ pub(super) async fn spawn_spec(
         new_session: false,
     };
     let mut browser = BrowserLaunch::default();
-    if cell != norn::matrix::Verdict::Never && std::env::var_os("DRGNX_TEST_BROWSER").is_some() {
+    if cell != norn::matrix::Verdict::Never && stig::var_os("DRGNX_TEST_BROWSER").is_some() {
         let (hub, far) = std::os::unix::net::UnixStream::pair()
             .map_err(|e| internal(format!("the browser's socketpair: {e}")))?;
         let secret = crate::clock::blocking(crate::browser::Secret::new)
@@ -238,17 +259,19 @@ pub(super) async fn spawn_spec(
     cwd: &Path,
     sid: &str,
     role: Role,
-    cell: norn::matrix::Verdict,
+    (cell, sb): (norn::matrix::Verdict, Option<&gleipnir::Sandbox>),
 ) -> Result<Spawn, Error> {
+    let sb = sb.ok_or_else(|| internal("a sandboxed launch was given no sandbox"))?;
     let env = front.shell_env().paths_env();
-    let (shape, why) = browser_shape(front, cell).await;
+    let (shape, why) = browser_shape(front, cell, sb.kind()).await;
     let secret = shape.as_ref().map(|s| s.secret.clone());
     let resume = front.agent_hub().grant(sid);
     let launched = match launch::kind(role, cwd, scratch) {
-        launch::Kind::Plain => launch::spawn_plain(&env, plan, sid, shape, resume).await,
-        launch::Kind::Chat => launch::spawn_chat(&env, plan, sid, cwd, shape, resume).await,
+        launch::Kind::Plain => launch::spawn_plain(sb, &env, plan, sid, shape, resume).await,
+        launch::Kind::Chat => launch::spawn_chat(sb, &env, plan, sid, cwd, shape, resume).await,
         launch::Kind::Worktree => {
             launch::spawn(
+                sb,
                 &env,
                 plan,
                 &launch::SandboxReq {
@@ -276,11 +299,12 @@ pub(super) async fn spawn_spec(
             .agents_session_memory
             .clone();
         let (own_sid, own_spec) = (sid.to_owned(), spec.clone());
+        let units = front.session_units();
         let scoped = crate::clock::blocking(move |b| {
-            crate::exec::unit::systemd_user(b).then(|| {
+            (units.systemd_user)(b).then(|| {
                 (
-                    crate::exec::unit::session_scope(b, own_spec, &own_sid, &memory),
-                    crate::exec::unit::session_unit_name(&own_sid),
+                    (units.scope)(b, own_spec, &own_sid, &memory),
+                    (units.unit_name)(&own_sid),
                 )
             })
         })
@@ -301,18 +325,18 @@ pub(super) async fn spawn_spec(
 }
 
 /// The browser a sandboxed session gets under its `browser` cell CELL (`sandbox::browser_for`): the sandbox the
-/// launch takes, the kernel's Landlock ABI, the program `browser::resolve` finds (read on a blocking thread: the
-/// setting's program is asked its version), the local ports, the message cap and a fresh secret.  Otherwise none, and
+/// launch takes (BACKEND), the kernel's Landlock ABI, the program `browser::resolve` finds (read on a blocking thread:
+/// the setting's program is asked its version), the local ports, the message cap and a fresh secret.  Otherwise none, and
 /// for a cell that allows it, why (with the hub's notice, once per reason per hub run).
 #[cfg(not(any(test, feature = "test-hooks", feature = "test-support")))]
 pub(super) async fn browser_shape(
     front: &dyn Host,
     cell: norn::matrix::Verdict,
+    backend: gleipnir::BackendKind,
 ) -> (Option<crate::sandbox::BrowserShape>, Option<String>) {
     if cell == norn::matrix::Verdict::Never {
         return (None, None);
     }
-    let backend = launch::detect().await.ok().map(|s| s.kind());
     let cur = front.settings().current();
     let shell = front.shell_env().clone();
     let env = shell.paths_env();
@@ -344,7 +368,7 @@ pub(super) async fn browser_shape(
     let v = &cur.loaded.values;
     match crate::sandbox::browser_for(
         cell,
-        backend,
+        Some(backend),
         gleipnir::landlock::kernel_abi(),
         found,
         v.agents_browser_local_ports.clone(),
@@ -463,6 +487,15 @@ pub(super) fn style_of_meta(meta: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// What [`prepare`] makes a launch for: the job, the writing style, the MCP servers, and the sandbox it runs in
+/// ([`session_sandbox`]).
+pub(crate) type PrepareFor<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    &'a [hermod::McpServer],
+    Option<&'a gleipnir::Sandbox>,
+);
+
 /// Everything before the process: the matrix's cells, the provider's lock plan, the refusal of a lock that is not
 /// enforced for a worker or a manager under any preset but the autonomous one, and the spawn spec.  STYLE is the
 /// session's own choice of writing style (see [`resolve_style`]).
@@ -472,7 +505,7 @@ pub(crate) async fn prepare(
     role: Role,
     sid: &str,
     cwd: &Path,
-    (job, style, mcp): (Option<&str>, Option<&str>, &[hermod::McpServer]),
+    (job, style, mcp, sandbox): PrepareFor<'_>,
     module_env: &[(String, String)],
 ) -> Result<Prepared, Error> {
     // while replaying a run, the agent is the ACP replayer of the recording (the rest of the launch is as live)
@@ -501,7 +534,7 @@ pub(crate) async fn prepare(
         .map_err(|e| internal(format!("the matrix: {e:?}")))?;
     let mut plan = plock::plan(profile, role, &eff);
     if profile.provider() == Some(crate::settings::profiles::Provider::Claude)
-        && let Some(home) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
+        && let Some(home) = stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
     {
         let (config, at) = (PathBuf::from(home).join(".claude"), cwd.to_path_buf());
         let (deny, ask) = crate::clock::blocking(move |b| plock::claude_deny_ask(b, &config, &at))
@@ -609,8 +642,17 @@ pub(crate) async fn prepare(
     }
     // the `browser` cell decides whether the session gets the browser (Allow or Ask: at first use, the broker asks)
     let cell = eff.cell(Action::Browser).verdict;
-    let (spec, status, unsandboxed, browser) =
-        spawn_spec(front, profile, &plan, &scratch, cwd, sid, role, cell).await?;
+    let (spec, status, unsandboxed, browser) = spawn_spec(
+        front,
+        profile,
+        &plan,
+        &scratch,
+        cwd,
+        sid,
+        role,
+        (cell, sandbox),
+    )
+    .await?;
     Ok(Prepared {
         spec,
         status,
@@ -636,7 +678,7 @@ pub(super) async fn session_project(
         return Ok(Some(p));
     }
     // a git that cannot answer refuses the launch: its project's hooks are never left out unseen
-    eykt::project::project_of(front.tools().db(), cwd)
+    norn::project::folder::project_of(front.tools().db(), cwd)
         .await
         .map(|p| p.map(|r| r.id))
         .map_err(|e| internal(e.to_string()))
@@ -795,6 +837,33 @@ pub async fn open_with(
     {
         front.runs().set_scope(&sid, plan, project);
     }
+    // the cell is in the table before its row is on the disk: whoever reads the row (the hub's start pass, which runs
+    // while the hub serves, or a door) finds the session there and makes no second one of it
+    let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
+    // nothing of its start is told to the editors before the start answers
+    cell.quiet();
+    hub.insert_cell_first(cell.clone());
+    // who the session is goes in its row before the launch opens its socket: the socket's role, and each tool call's,
+    // is read from the row (F6), so nothing it does before the launch is done is judged as another role's
+    let first_row = match hub.db() {
+        Some(db) => {
+            let rec = store::Record {
+                sid: sid.clone(),
+                name: name.clone(),
+                profile: profile.name.clone(),
+                role: format!("{role:?}").to_lowercase(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                task: p.task.as_ref().map(|t| t.as_str().to_string()),
+                job: p.job.as_ref().map(|j| j.as_str().to_string()),
+                acp: String::new(),
+                enforced: false,
+                parent: parent.clone(),
+                at: now(),
+            };
+            record_first(db, rec).await
+        }
+        None => false,
+    };
     let launched = launch(
         front,
         &profile,
@@ -816,6 +885,11 @@ pub async fn open_with(
             // a first start that fails is the session's end, and no cell exists to end it: its MCP session, which the
             // launch opened first, is released here, with its directory
             annall::done(front.mcp().close(&sid).await, "session");
+            hub.drop_cell(&cell);
+            // and the row this start wrote first: a session that never started has none
+            if first_row && let Some(db) = hub.db() {
+                delete_row(db, &sid).await;
+            }
             return Err(e);
         }
     };
@@ -834,28 +908,16 @@ pub async fn open_with(
         document: p.document.as_ref().map(|d| PathBuf::from(d.as_str())),
     };
     let level = l.level;
-    let cell = SessionCell::new(&sid, life::Row::new(), front.hub_cell().clone());
-    // nothing of its start is told to the editors before the start answers
-    cell.quiet();
-    let workspace = eykt::project::workspace_of(front.tools().db(), &ident.cwd).await;
+    let workspace = norn::project::folder::workspace_of(front.tools().db(), &ident.cwd).await;
     let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
-    let first = s.landed(1, None, false).unwrap_or_default();
-    // what `asession` records of it, for the cell's snapshot while no process serves it (a close on a job)
-    s.cell().record((
-        s.id.clone(),
-        s.name.clone(),
-        s.profile.clone(),
-        format!("{:?}", s.role).to_lowercase(),
-        s.cwd.to_string_lossy().into_owned(),
-        s.task.clone(),
-        s.job.clone(),
-        s.acp.0.to_string(),
-        s.parent.clone(),
-        s.started,
-    ));
-    hub.insert(s.clone());
-    crate::stall::spawn("session:run", s.clone().run(rx, done));
-    s.perform(first);
+    let Some(first) = s.landed(1, None, false) else {
+        // a stop or a kill reached the session while its agent launched, as for a relaunch
+        s.end_launched().await;
+        return Err(internal(format!(
+            "session {} ended while it launched",
+            s.id
+        )));
+    };
     if let Some(db) = hub.db() {
         insert_row(db, &s).await;
         // its notes, the module env too: a restart or resume of the session passes it again (`kept_env`)
@@ -871,12 +933,42 @@ pub async fn open_with(
         }
         s.commit().await;
     }
+    // `RATATOSKR_TEST_START_RUN_DELAY_MS` (test-hooks): the agent is read, and the first turn sent, that late after the
+    // row has landed, as when the machine is loaded
+    #[cfg(feature = "test-hooks")]
+    if let Some(ms) =
+        stig::var("RATATOSKR_TEST_START_RUN_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
+    {
+        crate::clock::sleep(Duration::from_millis(ms)).await;
+    }
+    // after the row has landed: a kill or a stop meanwhile took the process, and cleans it up
+    if !s.cell().serves(&s) {
+        return Err(internal(format!(
+            "session {} ended while it launched",
+            s.id
+        )));
+    }
+    follow_folder(front, &s);
+    crate::stall::spawn("session:run", s.clone().run(rx, done));
+    s.perform(first);
     record_entities(front, caller, &s).await;
     // its starter's ask is its own: the manager that started it, or the session that made its plan run
     s.asks.started(&s.id, s.parent.as_deref(), s.job.as_deref());
     s.cell().told();
     s.changed();
     Ok((Started { id: sid, name }, level))
+}
+
+/// The hub follows the folder that S works in until S ends. S is in the hub's table before this: a session that is not
+/// there holds nothing, so one that ends meanwhile leaves no hold behind.
+pub(super) fn follow_folder(front: &dyn Host, s: &Arc<Session>) {
+    let Some(front) = front.hub_cell().get() else {
+        return;
+    };
+    let (cwd, sid) = (s.cwd.clone(), s.id.clone());
+    crate::clock::spawn("session:follow-folder", async move {
+        front.watch_folder(&cwd, &sid).await;
+    });
 }
 
 /// The names of the MCP servers MCP, as the agent sees them.
@@ -911,17 +1003,39 @@ pub(super) fn mcp_entries(mcp: &[hermod::McpServer]) -> Vec<plock::McpEntry> {
         .collect()
 }
 
+/// The sandbox a session's launch runs in, asked once for the whole launch.  None in a build whose launch is the
+/// unsandboxed test one ([`SANDBOXED_LAUNCH`]).
+pub(crate) async fn session_sandbox() -> Result<Option<gleipnir::Sandbox>, Error> {
+    if !SANDBOXED_LAUNCH {
+        return Ok(None);
+    }
+    launch::detect()
+        .await
+        .map(Some)
+        .map_err(|r| refuse(&format!("the sandbox refused the launch: {}", r.message)))
+}
+
+/// The path at which an agent in SANDBOX (none: unsandboxed) starts this program, whose path on the host is OUTSIDE.
+/// bwrap shows neither the data dir nor the hub's own folder, but it always binds this program, read-only, as the inner
+/// helper. The other sandboxes mount nothing.
+pub(super) fn bridge_program(sandbox: Option<gleipnir::Target>, outside: PathBuf) -> PathBuf {
+    match sandbox {
+        Some(gleipnir::Target::LinuxBwrap) => gleipnir::HELPER_INSIDE.into(),
+        Some(gleipnir::Target::LinuxReduced | gleipnir::Target::Macos) | None => outside,
+    }
+}
+
 /// The `mcpServers` entry that gives the session SID the coordination tools (`job_start` among them): Ratatoskr's
-/// `mcp-bridge` to the session's own socket, minted here (or the one a closed session left).  None when the hub has no
-/// store yet (the unit tests): the session then has no tools.
+/// `mcp-bridge` to the session's own socket, minted here (or the one a closed session left).  SANDBOX is what the agent
+/// runs in ([`bridge_program`]).  None when the hub has no store yet (the unit tests): the session then has no tools.
 pub(super) async fn bridge(
     front: &dyn Host,
     profile: &AgentProfile,
-    who: Who,
     sid: &str,
     cwd: &Path,
     task: Option<&str>,
     job: Option<&str>,
+    sandbox: Option<gleipnir::Target>,
 ) -> Vec<hermod::McpServer> {
     let socket = match front.mcp().socket_of(sid) {
         Some(path) => {
@@ -930,8 +1044,7 @@ pub(super) async fn bridge(
             path
         }
         None => {
-            // the columns its abilities run as, before the session opens (a `plugins.sock` is bound with it)
-            front.mcp().note_who(sid, who);
+            // who it is (its role, the columns its abilities run as) is its row's, read when the socket is bound
             // the tools act as the session id: the id a plan run claims its task for (`runner::tick::start`)
             let params = serde_json::from_value(json!({
                 "agent": sid,
@@ -955,12 +1068,13 @@ pub(super) async fn bridge(
         }
     };
     let env = runstav::paths::Env::process();
-    let installed = runstav::paths::data_dir(&env).join("bin").join("ratatoskr");
-    let command = if eitri::fs::present_async(&installed).await {
+    let installed = runstav::paths::data_dir(&env).join("bin").join("drgnx");
+    let outside = if eitri::fs::present_async(&installed).await {
         installed
     } else {
         std::env::current_exe().unwrap_or(installed)
     };
+    let command = bridge_program(sandbox, outside);
     // the search tool too, when `agents.mcp` holds `search` (the session's `search.sock`, pinned to its folder)
     let mut servers = vec![("drgnx", socket)];
     if let Some(search) = front.mcp().search_socket_of(sid) {
@@ -1134,13 +1248,14 @@ pub(super) async fn launch_steps(
             front.mcp().mark_before_tool(sid);
         }
     }
-    // a chat in a project gets the pair tools from its start (read_file, edit_file, write_file), paired or not
-    let scratch = launch::scratch_path(&runstav::paths::Env::process(), sid);
-    if launch::kind(role, cwd, &scratch) == launch::Kind::Chat {
-        front.mcp().mark_project_chat(sid);
-    }
+    // a chat (in a project or in its own scratch folder) gets the pair tools from its start (read_file, edit_file,
+    // write_file), paired or not: its socket serves the role its row says
     let stages = crate::stages::Stages::new("session launch", sid);
-    let mcp = bridge(front, profile, who_of(role, profile), sid, cwd, task, job).await;
+    // the sandbox before the bridge, whose program has another path in some
+    let sandbox = session_sandbox().await?;
+    stages.at("the sandbox");
+    let target = sandbox.as_ref().and_then(gleipnir::Sandbox::target);
+    let mcp = bridge(front, profile, sid, cwd, task, job, target).await;
     stages.at("the MCP bridge");
     let mcp_servers = mcp_names(&mcp);
     let prep = match prepare(
@@ -1149,7 +1264,7 @@ pub(super) async fn launch_steps(
         role,
         sid,
         cwd,
-        (job, style, &mcp),
+        (job, style, &mcp, sandbox.as_ref()),
         module_env,
     )
     .await
@@ -1529,17 +1644,11 @@ pub(super) fn assemble(
             crate::work::bases::session_started(
                 front.writer().clone(),
                 d.hub.clone(),
+                d.checkpoints.clone(),
                 i.id.clone(),
                 i.cwd.clone(),
             ),
         );
-    }
-    // the project's one watcher reaches the edit history of the session's folder: what the agent's own tools write
-    if let Some(fa) = front.hub_cell().get() {
-        let cwd = i.cwd.clone();
-        crate::clock::spawn("session:history-watch", async move {
-            fa.watch_folder(&cwd).await;
-        });
     }
     // its identity: the lowest free ordinal of its workspace, and a handle unique there
     let identities = front.agent_hub().identities.clone();
@@ -1563,12 +1672,25 @@ pub(super) fn assemble(
     let hooked = l.hooked;
     let mcp_servers = l.mcp_servers;
     let style = l.style;
+    // what `asession` records of it (the row this launch was read from, or the one its start wrote): the cell's view of
+    // the row, which the session's role and its snapshot while no process serves it read (F6b)
+    cell.record((
+        i.id.clone(),
+        i.name.clone(),
+        profile.name.clone(),
+        format!("{:?}", i.role).to_lowercase(),
+        i.cwd.to_string_lossy().into_owned(),
+        i.task.clone(),
+        i.job.clone(),
+        l.acp.0.to_string(),
+        i.parent.clone(),
+        i.started,
+    ));
     let s = Arc::new(Session {
         id: i.id,
         started: i.started,
         name: i.name,
         profile: profile.name.clone(),
-        role: i.role,
         cwd: i.cwd,
         task: i.task,
         job: i.job,
@@ -1612,7 +1734,6 @@ pub(super) fn assemble(
         net: Mutex::new(l.net),
         next_request: AtomicU64::new(1),
         grants: super::super::grants::Ledger::default(),
-        live: front.exec().live(),
         wait_refusals: AtomicU32::new(0),
         state: Mutex::new(State::with_core(cell.core())),
         cell,

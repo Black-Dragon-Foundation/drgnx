@@ -13,9 +13,9 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, openat, statat};
 
-use crate::tree::{DIR_NOFOLLOW, blocks, entries};
+use crate::tree::{DIR_NOFOLLOW, FilesSeen, blocks, entries};
 
 /// What a walk of a tree read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -132,6 +132,25 @@ pub fn tree_extents(
     max_extents: u64,
     out_of_time: &dyn Fn() -> bool,
 ) -> io::Result<Extents> {
+    walk_root(root, max_extents, out_of_time, &mut |_| true)
+}
+
+/// [`tree_extents`] that counts each file once: one that SEEN has is left out, and SEEN has every file of the tree after it.
+pub fn tree_extents_once(
+    root: &Path,
+    max_extents: u64,
+    out_of_time: &dyn Fn() -> bool,
+    seen: &mut FilesSeen,
+) -> io::Result<Extents> {
+    walk_root(root, max_extents, out_of_time, &mut |st| seen.first(st))
+}
+
+fn walk_root(
+    root: &Path,
+    max_extents: u64,
+    out_of_time: &dyn Fn() -> bool,
+    counts: &mut dyn FnMut(&Stat) -> bool,
+) -> io::Result<Extents> {
     let st = match rustix::fs::lstat(root) {
         Ok(st) => st,
         Err(e) if e == rustix::io::Errno::NOENT => {
@@ -151,7 +170,7 @@ pub fn tree_extents(
     };
     if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
         let dir = rustix::fs::open(root, DIR_NOFOLLOW, Mode::empty())?;
-        walk(&dir, max_extents, out_of_time, &mut out)?;
+        walk(&dir, max_extents, out_of_time, counts, &mut out)?;
     }
     Ok(out)
 }
@@ -160,6 +179,7 @@ fn walk(
     dir: &OwnedFd,
     max: u64,
     out_of_time: &dyn Fn() -> bool,
+    counts: &mut dyn FnMut(&Stat) -> bool,
     out: &mut Extents,
 ) -> io::Result<()> {
     for n in entries(dir)? {
@@ -174,12 +194,14 @@ fn walk(
             FileType::Directory => {
                 out.exclusive = out.exclusive.saturating_add(blocks(&st));
                 if let Ok(sub) = openat(dir, &n, DIR_NOFOLLOW, Mode::empty()) {
-                    walk(&sub, max, out_of_time, out)?;
+                    walk(&sub, max, out_of_time, counts, out)?;
                     if !out.complete || !out.mapped {
                         return Ok(());
                     }
                 }
             }
+            // counted already, under another of its names
+            FileType::RegularFile if !counts(&st) => {}
             FileType::RegularFile => {
                 let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
                 // a file that went meanwhile or cannot be opened counts nothing
@@ -214,7 +236,6 @@ fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::AsFd;
 
     const MIB: usize = 1 << 20;
 
@@ -251,9 +272,11 @@ mod tests {
 
     /// [D] a reflinked copy holds the same extents: each reads them shared and the pair has no exclusive bytes of its
     /// file data (the folder holds both). The test needs a filesystem that clones and maps extents (btrfs, xfs with reflink); elsewhere it ends
-    /// at the first step with nothing asserted.
+    /// at the first step with nothing asserted. Linux only: the clone call and the extent map are its own.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_clone_shares_its_extents_with_its_seed() {
+        use std::os::fd::AsFd;
         let t = tempfile::tempdir().unwrap();
         let (a, b) = (t.path().join("a"), t.path().join("b"));
         std::fs::write(&a, vec![9u8; 4 * MIB]).unwrap();

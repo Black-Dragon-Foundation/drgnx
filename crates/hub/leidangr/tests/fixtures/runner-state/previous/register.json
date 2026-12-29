@@ -1,0 +1,112 @@
+{
+  "version": 3,
+  "round": 1797000000000,
+  "items": [
+    {
+      "item": {
+        "id": "artifact:any:p000000000001:0000000000000000000000000000000000000000000000000000000000000001",
+        "kind": "artifact",
+        "owner": "p000000000001",
+        "machine": "",
+        "bytes": 46202880,
+        "shared": 0,
+        "family": null,
+        "sizing": {
+          "known": {
+            "measure": "blocks"
+          }
+        },
+        "last_used": 1797000100,
+        "created": 1797000100,
+        "name": null,
+        "budget_bytes": null,
+        "trust": "PrivateKeys"
+      },
+      "rel": "artifacts/p000000000001@any@fetch@0000000000000000000000000000000000000000000000000000000000000001",
+      "measured": 1797000200001,
+      "cost_s": null,
+      "uses": 1.0,
+      "decayed_at": 1797000100,
+      "state": {
+        "kept": {
+          "why": "in-budget"
+        }
+      },
+      "image": null,
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000002",
+      "used_seq": 0
+    },
+    {
+      "item": {
+        "id": "jobs/old.1",
+        "kind": "job-folder",
+        "owner": "p000000000001",
+        "machine": "",
+        "bytes": 4096,
+        "shared": 0,
+        "family": null,
+        "sizing": {
+          "known": {
+            "measure": "blocks"
+          }
+        },
+        "last_used": 1797000300,
+        "created": 1797000300,
+        "name": null,
+        "budget_bytes": null,
+        "trust": "PrivateKeys"
+      },
+      "rel": "jobs/old.1",
+      "measured": 1797000400001,
+      "cost_s": null,
+      "uses": 1.0,
+      "decayed_at": 1797000300,
+      "state": {
+        "kept": {
+          "why": "in-budget"
+        }
+      },
+      "image": null,
+      "digest": null,
+      "used_seq": 0
+    }
+  ],
+  "policy": {
+    "stop_floor": 10186307665,
+    "clean_below": 40745230663,
+    "clean_to": 61117845994,
+    "total": 254657691648,
+    "reserve": 25465769164,
+    "folder_cap": 63664422912,
+    "quota": null,
+    "max_removals": 64,
+    "max_pass_s": 60,
+    "pace_io_pct": 20.0,
+    "pace_max_s": 60,
+    "idle_delay_s": 120,
+    "check": "Auto",
+    "keep_uncollected_s": 259200,
+    "max_folders": 6,
+    "kinds": {
+      "output": {
+        "share": 0.45,
+        "max": null,
+        "style": "value",
+        "max_age_s": null,
+        "keep_newest": null,
+        "keep_s": null,
+        "min_age_s": 900,
+        "half_life_s": 259200,
+        "cost_prior": 600.0
+      }
+    },
+    "projects": {},
+    "unset_floor": 0.2,
+    "report_paths": [],
+    "notices": [],
+    "hash": "00000000000000000000000000000001"
+  },
+  "partitions": {},
+  "trash_next": 3,
+  "use_seq": 29
+}

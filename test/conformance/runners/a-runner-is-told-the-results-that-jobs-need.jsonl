@@ -1,0 +1,28 @@
+{"scenario": "runners/a-runner-is-told-the-results-that-jobs-need", "requires": ["v1", "test-hooks"], "doc": "[B] The results of builds on the wire: after its `hello-ok` a runner hears the whole set of results that jobs start from in a `results` frame, also when it is empty, and it says in a `held` frame which results it has. No job names a result here; the hub takes the `held` frame and goes on: it still offers a job after it."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && echo a > a && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "results", "needed": []}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "held", "results": [{"name": {"job": "b1", "output": "target"}, "key": "k1"}]}}
+{"do": "expect", "conn": "r1", "json": {"t": "probe"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 7000}}
+{"do": "expect", "conn": "r1", "json": {"t": "ping", "at": "$capture:at", "ms": "$capture:ms"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "pong", "at": "$at", "ms": "$ms", "now_ms": "$ms"}}
+{"do": "expect", "conn": "r1", "json": {"t": "job", "r": "$capture:canary"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "admit", "r": "$canary", "grant": {"cores": 1, "mem_cap_mib": 512, "reserve_mib": 512}}}
+{"do": "send", "conn": "r1", "json": {"t": "started", "r": "$canary", "unit": "u1", "at": 1}}
+{"do": "send", "conn": "r1", "json": {"t": "finished", "r": "$canary", "result": {"verdict": "Pass", "counts": {"ran": 1, "skipped": 0, "failed": 0, "crashed": 0, "counts_rows": false}, "rows": [], "failing": [], "machine": "r1", "grant": {"cores": 1, "mem_cap_mib": 512, "reserve_mib": 512}, "wall_s": 1.0, "cpu_s": 0.1, "mem_peak_mib": 10}}}
+{"do": "expect", "conn": "r1", "json": {"t": "done", "r": "$canary"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 6000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT/repo", "machine": "r1", "heavy": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 2}, "frame": {"state": "fill", "free_for_jobs_mib": 6000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 2}, "free_for_jobs_mib": 6000}}
+{"do": "expect", "conn": "r1", "json": {"t": "job", "r": "$capture:r"}, "within_ms": 10000}

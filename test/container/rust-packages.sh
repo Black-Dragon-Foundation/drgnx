@@ -5,7 +5,7 @@
 # version of mise.toml (mise.sh, mise-tools.sh).  Here: git for the checkout and commit-times.sh, gcc for linking and
 # binutils (`readelf`, which xtask/runner-bundle.sh uses to check that each bundled binary is static); setpriv is in
 # util-linux (the fedora image has only util-linux-core; the `sudo` rows and draugr's pdeathsig test run it); diffutils for
-# the rows that compare with cmp; curl, tar, gzip and xz for mise.sh and nidhogg.sh (curl for .github/ci/models.sh too);
+# the rows that compare with cmp; curl, tar, gzip and xz for mise.sh (curl for .github/ci/models.sh too);
 # the Vulkan loader and Mesa's drivers for llvmpipe, the software adapter Hrafn's GPU tests run the real shaders on;
 # zsh and fish for the shell-completion tests (heiti tests/complete.rs runs each shell it completes for);
 # vttest for the terminal worker's vttest goldens (drgnx-term tests/vttest.rs); the Wayland client, xkbcommon and pixman

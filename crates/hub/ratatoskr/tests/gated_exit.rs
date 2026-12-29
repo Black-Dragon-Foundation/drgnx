@@ -13,8 +13,9 @@ use support::{BIN, Client, Hub, Root};
 #[test]
 fn a_hub_that_ends_writes_what_it_held_first() {
     saman::entry(|b| {
-        // restart-when-idle: one idle tick sends the update notice (a write no request made, so held) and, nothing being
-        // busy, ends the hub in the same step; the notice reaches the subscriber before its end of file
+        // restart-when-idle: the new binary's folder event sends the update notice (a write no request made, so held) and,
+        // nothing being busy, ends the hub in the same step, with no step of the clock; the notice reaches the subscriber
+        // before its end of file
         let root = Root::new(b);
         let socket = root.socket(b);
         let live = root.dir.path().join("live");
@@ -30,10 +31,6 @@ fn a_hub_that_ends_writes_what_it_held_first() {
         let other = root.dir.path().join("other");
         hlaup::write(b, &other, "#!/bin/sh\necho '{\"commit\":\"another\"}'\n").unwrap();
         eitri::fs::rename(b, &other, &live).unwrap();
-        let mut control = Client::gated(b, &socket, &seq);
-        assert_eq!(control.line().unwrap()["event"], "challenge");
-        control.send(json!({"id": 1, "method": "__test_advance", "params": {"ms": 200}}));
-        control.answer(1);
         let status = hub.wait_exit(b);
         assert_eq!(status.code(), Some(75), "{}", hub.stderr_text(b));
         let rest: Vec<serde_json::Value> = std::iter::from_fn(|| editor.line()).collect();

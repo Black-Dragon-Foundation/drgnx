@@ -1,0 +1,7 @@
+{"scenario": "search/default-scope-shows-docs", "requires": ["v1"], "doc": "`search/query` with no scope answers with code only, as before. With `scope: auto`, which the agents' `search` sends, the code hits are the same and the docs follow them, each marked `docs`."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/docs && cd $ROOT/p && git init -q && printf 'fn quokka() {}\\n' > a.rs && printf '# Quokka\\n\\nThe quokka has one function.\\n' > docs/a.md && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "search/query", "params": {"root": "$ROOT/p", "text": "quokka"}}, "expect": {"id": 1, "result": {"hits": [{"path": "a.rs", "docs": "$absent"}]}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "quokka", "scope": "auto"}}, "expect": {"id": 2, "result": {"hits": [{"path": "a.rs", "docs": "$absent"}, {"path": "docs/a.md", "docs": true}]}}, "within_ms": 30000}

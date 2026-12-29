@@ -11,7 +11,7 @@ const ALLOW: heiti::Cmd = heiti::Cmd {
     path: &["jobs", "allow"],
     summary: "Let a project run jobs",
     doc: "Allows a project to run jobs.\n\n- `full`: every job\n- `reduced`: no network",
-    examples: &["ratatoskr jobs allow demo --tier full"],
+    examples: &["drgnx jobs allow demo --tier full"],
     args: &[heiti::Arg { name: "PROJECT", kind: heiti::Kind::Project, required: true, repeat: false, doc: "the project" }],
     opts: &[heiti::Opt { long: "tier", short: Some('t'), value: Some(heiti::Kind::Choice(&["full", "reduced"])),
         repeat: false, default: Some("full"), doc: "how much" }],

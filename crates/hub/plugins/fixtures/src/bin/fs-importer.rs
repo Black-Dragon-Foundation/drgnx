@@ -1,5 +1,5 @@
-//! One ability, `probe`: tries to open files and list directories through std. It imports `wasi:filesystem`; the
-//! host grants no preopened directory, so every attempt fails and the answer says so.
+//! One ability, `probe`: asks `wasi:filesystem` for the directories that the host opened for it, and answers with their
+//! paths. A guest reaches a file only through one of them, so an empty list means that it reaches none.
 
 #![no_main]
 
@@ -9,14 +9,11 @@ struct C;
 
 impl ability::Guest for C {
     fn call(_tool: String, _args_json: String) -> Result<String, String> {
-        // a guest cannot call `eitri` (its token is a host thread's): these are the guest's own `wasi:filesystem` calls
-        let opened = std::path::Path::new("/etc/hostname").exists();
-        let listed = std::path::Path::new("/").read_dir().map(|d| d.count()).ok();
-        let cwd = std::path::Path::new(".").read_dir().map(|d| d.count()).ok();
-        Ok(
-            serde_json::json!({ "opened": opened, "root_entries": listed, "cwd_entries": cwd })
-                .to_string(),
-        )
+        let given: Vec<String> = wasip2::filesystem::preopens::get_directories()
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
+        Ok(serde_json::json!({ "directories": given }).to_string())
     }
 }
 

@@ -1,0 +1,34 @@
+{"scenario": "restart/a-killed-hub-keeps-the-prompt-of-a-snapshot", "requires": ["v1", "test-hooks"], "doc": "The hub is killed (KILL: nothing puts the prompt back) while git takes the tree's snapshot before a turn, so the prompt has not gone to the agent. A filter that waits on a pipe holds git there. The row on the disk still has the prompt, and the next hub gives it to the agent exactly once."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agent = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"] } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agent", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "hello"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "stop"}]]}}}, "within_ms": 10000}
+{"do": "write_file", "path": "$ROOT/held.sh", "text": "[ -p $ROOT/hold ] && { echo held > $ROOT/waits; cat $ROOT/hold > /dev/null; }\ncat\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkfifo $ROOT/hold && repo=$(ls -d $STATE/hub/checkpoints/*.git) && git --git-dir=$repo config filter.hold.clean 'sh $ROOT/held.sh' && mkdir -p $repo/info && echo '* filter=hold' > $repo/info/attributes && echo a > $ROOT/work/a.txt"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "kept prompt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "file", "path": "$ROOT/waits", "contains": "held", "within_ms": 20000}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$') from asession where sid = '$sid'", "rows": [["unsent"]], "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "KILL"}
+{"do": "expect_exit", "hub": "h", "signal": "KILL", "within_ms": 15000}
+{"do": "file", "path": "$ROOT/acp.log", "lacks": "\"text\":\"kept prompt\""}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "exec 3<> $ROOT/hold && rm $ROOT/hold"], "expect_code": 0}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"text\":\"kept prompt\"", "within_ms": 30000}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "agents/send", "params": {"id": "$sid", "text": "a later prompt"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": true}, "within_ms": 20000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"text\":\"a later prompt\"", "within_ms": 30000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"text\":\"kept prompt\"", "at_most": 1}

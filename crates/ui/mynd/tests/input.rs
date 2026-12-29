@@ -9,13 +9,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bod::CommandId;
-use common::{File, Folder, at, engine, file, files, folder, frame, win};
+use common::{File, Folder, at, content_prims, engine, file, files, folder, frame, frame_in, win};
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Keymap, Named};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, Handled, Icon, Obj, PointerEv, Present, TextEv, Ui,
 };
-use tafl::{AnyObj, Engine, Origin, Splice};
+use tafl::{AnyObj, Engine, InstanceKey, Origin, Splice};
 
 impl Present for File {
     fn present(ui: &mut Ui, it: Obj<Self>) {
@@ -222,6 +222,58 @@ fn tab_order_is_document_order() {
     .unwrap();
 }
 
+/// An overlay keeps the pointer and Tab inside it, and gives back the focus it took when it closes.
+#[test]
+fn an_overlay_keeps_tab_and_pointer_and_gives_the_focus_back() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 2]));
+        let out = ids.clone();
+        let mut docs = Documents::new();
+        docs.register("under", move |ui, _| {
+            let a = ui.state("a", String::new());
+            ui.column(|ui| {
+                let mut got = out.get();
+                got[0] = Some(ui.input(a).label("Under").id());
+                out.set(got);
+            });
+            Ok(())
+        });
+        let out = ids.clone();
+        docs.register("over", move |ui, _| {
+            let a = ui.state("a", String::new());
+            ui.column(|ui| {
+                let mut got = out.get();
+                got[1] = Some(ui.input(a).label("Over").id());
+                out.set(got);
+            });
+            Ok(())
+        });
+        let under = docs
+            .open(&mut e, "under", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under]);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let taken = docs.focused(1);
+        let over = docs
+            .open(&mut e, "over", Args::new(), at(100.0, 50.0))
+            .expect("open");
+        docs.open_overlay(1, over);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under, over]);
+        let [_, inner] = ids.get();
+        for _ in 0..2 {
+            docs.key(b2, &mut e, 1, key(Named::Tab));
+            assert_eq!(docs.focused(1), inner, "Tab stays in the overlay");
+        }
+        // a point of the window that only the document under covers: nothing is there while the overlay is open
+        assert!(docs.hit(1, (Lp(300.0), Lp(200.0))).is_none());
+        docs.close(&mut e, over);
+        assert_eq!(docs.focused(1), taken, "the focus comes back");
+        assert!(docs.hit(1, (Lp(300.0), Lp(200.0))).is_some());
+    })
+    .unwrap();
+}
 /// The plan's `focus_is_File_selects_a_binding`, in snake case (rustc's `non_snake_case`).
 #[test]
 fn focus_is_file_selects_a_binding() {
@@ -383,7 +435,15 @@ fn field_preedit_never_writes_state_until_commit() {
         let (b, q) = field.get().expect("the field");
         assert!(docs.set_focus(1, b), "the field takes no focus");
         assert_eq!(
-            docs.text_input(b2, &mut e, 1, TextEv::Preedit("ka".into())),
+            docs.text_input(
+                b2,
+                &mut e,
+                1,
+                TextEv::Preedit {
+                    text: "ka".into(),
+                    cursor: (2, 2),
+                }
+            ),
             Handled::Yes
         );
         assert_eq!(e.peek(q), "", "the preedit reached the state");
@@ -518,6 +578,895 @@ fn a_group_shares_one_selection() {
         assert_eq!(docs.selection(&mut e, b), Some(objs[2].key()));
         docs.select(b, objs[7].key());
         assert_eq!(docs.selection(&mut e, a), Some(objs[7].key()));
+    })
+    .unwrap();
+}
+
+/// The rectangles of the quads filled with FILL, and of the rings in RING, in a frame's content layer.
+fn marks(
+    commits: &[glitnir::layer::LayerCommit],
+    fill: u32,
+    ring: u32,
+) -> (Vec<glitnir::geom::Rect>, Vec<glitnir::geom::Rect>) {
+    let prims = content_prims(commits);
+    let quads = prims
+        .iter()
+        .filter_map(|p| match p {
+            glitnir::prim::Prim::Quad { rect, fill: f, .. } if *f == fill => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    let rings = prims
+        .iter()
+        .filter_map(|p| match p {
+            glitnir::prim::Prim::Ring { rect, argb, .. } if *argb == ring => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    (quads, rings)
+}
+
+#[test]
+fn the_selected_row_of_a_list_has_a_surface_and_the_focus_ring_only_while_the_list_has_the_focus() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = ids.borrow()[0];
+        docs.select(b, objs[2].key());
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let quiet = w.theme.colour(mot::Token::SelQuiet).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        // no focus: the row has the quiet surface and no ring
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, quiet, focus);
+        assert_eq!(q.len(), 1, "the selected row has no quiet surface: {q:?}");
+        assert!(r.is_empty(), "a ring without the focus: {r:?}");
+        // the list has the focus: the selection surface and the ring, on the same row
+        assert!(docs.set_focus(1, b));
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(q.len(), 1, "the selected row has no surface: {q:?}");
+        assert_eq!(r, q, "the ring is not on the selected row");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_item_with_a_heading_has_its_selection_on_its_row_and_a_click_on_the_heading_selects_nothing()
+{
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 3);
+        let mut docs = Documents::new();
+        let blocks = Rc::new(RefCell::new(Vec::<BlockId>::new()));
+        let out = blocks.clone();
+        docs.register("list", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            let parts = out.clone();
+            let rows = ui.list(l, move |ui, f| {
+                parts.borrow_mut().push(ui.label("Today").id());
+                let mut row = ui.item_row(
+                    move |r| f.name(r).to_string(),
+                    move |ui| {
+                        ui.label("Rename").press("file.rename", Some(f.erase()));
+                    },
+                );
+                let row = row.width(mynd::Size::Fill(1.0));
+                let row = row.press("file.open", Some(f.erase())).id();
+                parts.borrow_mut().push(row);
+            });
+            out.borrow_mut().push(rows.id());
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "list", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        // the list, then the heading and the row of each item
+        let ids = blocks.borrow().clone();
+        let (list, heading, row) = (ids[0], ids[3], ids[4]);
+        let on_heading = centre(&docs, heading);
+        docs.click_focus(&mut e, 1, on_heading);
+        let now = docs.selection(&mut e, list);
+        assert_eq!(now, None, "a heading was selected");
+        let on_row = centre(&docs, row);
+        assert!(docs.click_focus(&mut e, 1, on_row));
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, _) = marks(&c, sel, focus);
+        let at = docs.placed(row).expect("placed").rect;
+        assert_eq!(
+            q,
+            vec![at.to_px(&common::scale(1.0))],
+            "the selection is not on the row"
+        );
+        docs.walk_focus(1, false);
+        assert_eq!(docs.focused(1), Some(list), "Tab stops at a row or in one");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_input_in_a_group_drives_the_groups_list_and_enter_runs_the_selected_rows_default() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let (mut docs, calls) = docs_with_spies(false);
+        let blocks = Rc::new(Cell::new(None::<(BlockId, BlockId)>));
+        let out = blocks.clone();
+        docs.register("palette", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(|ui| {
+                let q = ui.state("q", String::new());
+                let input = ui.input(q).group("pal").id();
+                let list = ui
+                    .list(l, |ui, f| {
+                        ui.show(f);
+                    })
+                    .group("pal")
+                    .max_rows(10)
+                    .id();
+                out.set(Some((input, list)));
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(
+                &mut e,
+                "palette",
+                Args::new().with_list(l),
+                at(400.0, 400.0),
+            )
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (input, list) = blocks.get().expect("the blocks");
+        assert!(docs.set_focus(1, input));
+        // the focus stays in the field; Down and Up move the list's selection
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[2].key()));
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Up)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+        assert_eq!(docs.focused(1), Some(input), "the focus left the field");
+        // Enter runs the selected row's default command on its object
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Enter)), Handled::Yes);
+        let seen: Vec<(String, Vec<AnyObj>)> = calls.borrow().clone();
+        assert_eq!(seen, vec![("file.open".to_string(), vec![objs[2].erase()])]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_list_that_has_the_focus_with_no_selection_shows_its_first_row_selected_and_a_focused_field_has_the_ring()
+ {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _objs) = files(&mut e, 10);
+        let (mut docs, _calls) = docs_with_spies(false);
+        let blocks = Rc::new(Cell::new(None::<BlockId>));
+        let out = blocks.clone();
+        docs.register("palette", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(|ui| {
+                let q = ui.state("q", String::new());
+                out.set(Some(ui.input(q).group("pal").id()));
+                ui.list(l, |ui, f| {
+                    ui.show(f);
+                })
+                .group("pal")
+                .max_rows(10);
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(
+                &mut e,
+                "palette",
+                Args::new().with_list(l),
+                at(400.0, 400.0),
+            )
+            .expect("open");
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        // no focus: no selected row and no ring
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert!(
+            q.is_empty() && r.is_empty(),
+            "marks without the focus: {q:?} {r:?}"
+        );
+        // the field has the focus, and nothing is selected: the first row is, as Enter would run it, and the field has its ring
+        assert!(docs.set_focus(1, blocks.get().expect("the field")));
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(q.len(), 1, "the first row has no selection surface: {q:?}");
+        assert_eq!(r.len(), 2, "the row's ring and the field's ring: {r:?}");
+        assert!(r.contains(&q[0]), "the ring is not on the first row");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_autofocus_block_takes_the_focus_of_a_window_that_has_none_and_never_takes_it_back() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("actions", |ui, _| {
+            ui.column(|ui| {
+                ui.row(|ui| {
+                    ui.label("Open");
+                })
+                .press("x.open", None);
+                ui.row(|ui| {
+                    ui.label("Other");
+                })
+                .press("x.other", None)
+                .autofocus();
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "actions", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let first = |docs: &Documents| docs.focus_press(1).map(|(id, _)| id.to_string());
+        assert_eq!(first(&docs), None);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(first(&docs).as_deref(), Some("x.other"));
+        // Tab moves it; a later frame leaves it where it went
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let moved = first(&docs);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(first(&docs), moved);
+    })
+    .unwrap();
+}
+
+/// Proves: after a list is built again the focus is on the block that runs the same command, else on the arm's
+/// `autofocus` block, else nowhere, and a lost focus is not taken by a later frame.
+#[test]
+fn after_a_rebuild_the_focus_is_on_the_same_block_or_nowhere() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        // 0: three rows; 1: the same three; 2: without the third; 3: with an asking row in its place
+        let n = e.state(slab, 0u32);
+        docs.register("strip", move |ui, _| {
+            ui.switch(
+                move |r| n.get(r),
+                |ui, n| {
+                    let n = *n;
+                    ui.column(move |ui| {
+                        for cmd in ["x.one", "x.two"] {
+                            ui.row(|ui| {
+                                ui.label(cmd);
+                            })
+                            .press(cmd, None);
+                        }
+                        if n < 2 {
+                            ui.row(|ui| {
+                                ui.label("x.three");
+                            })
+                            .press("x.three", None);
+                        }
+                        if n == 3 {
+                            ui.row(|ui| {
+                                ui.label("x.ask");
+                            })
+                            .press("x.ask", None)
+                            .autofocus();
+                        }
+                    });
+                },
+            );
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "strip", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let on = |docs: &Documents| docs.focus_press(1).map(|(id, _)| id.to_string());
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        for _ in 0..3 {
+            assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        }
+        assert_eq!(on(&docs).as_deref(), Some("x.three"));
+        for (value, want) in [(1, Some("x.three")), (2, None), (0, None)] {
+            e.write(Origin::User, |wr| n.set(wr, value));
+            docs.sync(&mut e);
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            assert_eq!(on(&docs).as_deref(), want, "arm {value}");
+        }
+        // the focused row goes, and the new arm asks with an `autofocus` block
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        while on(&docs).as_deref() != Some("x.three") {
+            assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        }
+        e.write(Origin::User, |wr| n.set(wr, 3));
+        docs.sync(&mut e);
+        assert_eq!(on(&docs).as_deref(), Some("x.ask"));
+    })
+    .unwrap();
+}
+
+/// Proves: each arrow between a given and a chosen focus, with two windows. A given focus follows `autofocus` also when
+/// its old block is still there; Tab, a click, Enter and a typed character make it chosen; a chosen one whose block goes
+/// is given again where the new arm asks.
+#[test]
+fn a_given_focus_follows_autofocus_and_a_chosen_one_stays() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        // the rows that ask with `autofocus`: 0: a; 1: c; 2: a, and c too; 3: c, and b is gone
+        let n = e.state(slab, 0u32);
+        docs.register("strip", move |ui, _| {
+            ui.switch(
+                move |r| n.get(r),
+                |ui, n| {
+                    let n = *n;
+                    ui.column(move |ui| {
+                        for cmd in ["x.a", "x.b", "x.c"] {
+                            if n == 3 && cmd == "x.b" {
+                                continue;
+                            }
+                            let mut row = ui.row(|ui| {
+                                ui.label(cmd);
+                            });
+                            row.press(cmd, None);
+                            let asks = match n {
+                                0 => cmd == "x.a",
+                                2 => cmd == "x.a" || cmd == "x.c",
+                                _ => cmd == "x.c",
+                            };
+                            if asks {
+                                row.autofocus();
+                            }
+                        }
+                    });
+                },
+            );
+            Ok(())
+        });
+        let mut roots = Vec::new();
+        for window in [1, 2] {
+            let mut place = at(400.0, 200.0);
+            place.window = window;
+            roots.push(
+                docs.open(&mut e, "strip", Args::new(), place)
+                    .expect("open"),
+            );
+        }
+        let on = |docs: &Documents, w: u64| docs.focus_press(w).map(|(id, _)| id.to_string());
+        let mut both = |docs: &mut Documents, e: &mut Engine| {
+            for window in [1, 2] {
+                frame_in(b2, docs, e, &mut w, 1.0, window, &roots);
+            }
+            (on(docs, 1), on(docs, 2))
+        };
+        let want = |a: &str, b: &str| (Some(a.to_owned()), Some(b.to_owned()));
+        let arm = |e: &mut Engine, v: u32| e.write(Origin::User, |wr| n.set(wr, v));
+
+        // nowhere -> given
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.a"));
+        // given -> chosen, by Tab
+        assert_eq!(docs.key(b2, &mut e, 2, key(Named::Tab)), Handled::Yes);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        // a given one follows `autofocus`, though its block is still there; a chosen one stays
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // given -> chosen, by Enter
+        docs.key(b2, &mut e, 1, key(Named::Enter));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // given -> chosen, by a click on the block that has the focus
+        docs.clear_focus(1);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        let row = docs.focused(1).expect("the focused row");
+        let middle = centre(&docs, row);
+        docs.click_focus(&mut e, 1, middle);
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.a", "x.b"));
+        // given -> chosen, by a typed character
+        docs.clear_focus(1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        docs.key(b2, &mut e, 1, KeyEvent::ch('z'));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.b"));
+        // chosen -> given, when its block goes and the arm asks; then it follows
+        arm(&mut e, 3);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+        arm(&mut e, 0);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.a"));
+        // a given one stays while an `autofocus` block still puts it there
+        docs.clear_focus(1);
+        arm(&mut e, 1);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+        arm(&mut e, 2);
+        assert_eq!(both(&mut docs, &mut e), want("x.c", "x.c"));
+    })
+    .unwrap();
+}
+
+/// Proves: a chosen focus that is nowhere stays so when an overlay opens and closes: no `autofocus` takes it.
+#[test]
+fn a_chosen_focus_that_is_nowhere_stays_so_under_an_overlay() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let slab = e.slab(InstanceKey {
+            doc: "test".into(),
+            path: Vec::<u32>::new().into(),
+        });
+        let gone = e.state(slab, false);
+        docs.register("page", move |ui, _| {
+            ui.column(move |ui| {
+                ui.row(|ui| {
+                    ui.label("first");
+                })
+                .press("x.first", None)
+                .autofocus();
+                ui.switch(
+                    move |r| gone.get(r),
+                    |ui, gone| {
+                        if !*gone {
+                            ui.row(|ui| {
+                                ui.label("second");
+                            })
+                            .press("x.second", None);
+                        }
+                    },
+                );
+            });
+            Ok(())
+        });
+        docs.register("over", move |ui, _| {
+            ui.label("over");
+            Ok(())
+        });
+        let page = docs
+            .open(&mut e, "page", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let mut roots = vec![page];
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        e.write(Origin::User, |wr| gone.set(wr, true));
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert!(docs.focused(1).is_none(), "its block is gone");
+        let over = docs
+            .open(&mut e, "over", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        docs.open_overlay(1, over);
+        roots.push(over);
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        docs.close(&mut e, over);
+        roots.pop();
+        frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+        assert!(
+            docs.focused(1).is_none(),
+            "`autofocus` took a focus of the user"
+        );
+    })
+    .unwrap();
+}
+
+/// Proves: the focus that an overlay holds back follows a part that is built again under it, as the focus itself does.
+#[test]
+fn the_focus_under_an_overlay_follows_a_part_that_is_built_again() {
+    saman::entry(|b2| {
+        for chosen in [false, true] {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            let slab = e.slab(InstanceKey {
+                doc: "test".into(),
+                path: Vec::<u32>::new().into(),
+            });
+            let n = e.state(slab, 0u32);
+            docs.register("page", move |ui, _| {
+                ui.column(move |ui| {
+                    // the first row asks only after the change: at first the third row has the focus
+                    ui.switch(
+                        move |r| n.get(r),
+                        |ui, n| {
+                            let mut row = ui.row(|ui| {
+                                ui.label("first");
+                            });
+                            row.press("x.first", None);
+                            if *n > 0 {
+                                row.autofocus();
+                            }
+                        },
+                    );
+                    ui.switch(
+                        move |r| n.get(r),
+                        |ui, _| {
+                            ui.row(|ui| {
+                                ui.label("third");
+                            })
+                            .press("x.third", None)
+                            .autofocus();
+                        },
+                    );
+                });
+                Ok(())
+            });
+            docs.register("over", move |ui, _| {
+                ui.label("over");
+                Ok(())
+            });
+            let page = docs
+                .open(&mut e, "page", Args::new(), at(400.0, 200.0))
+                .expect("open");
+            let mut roots = vec![page];
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            if chosen {
+                // round the two rows, back to the third
+                assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+                assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+            }
+            let over = docs
+                .open(&mut e, "over", Args::new(), at(400.0, 200.0))
+                .expect("open");
+            docs.open_overlay(1, over);
+            roots.push(over);
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            e.write(Origin::User, |wr| n.set(wr, 1));
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            docs.close(&mut e, over);
+            roots.pop();
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, 1, &roots);
+            let on = docs.focus_press(1).map(|(id, _)| id.to_string());
+            assert_eq!(on.as_deref(), Some("x.third"), "chosen: {chosen}");
+        }
+    })
+    .unwrap();
+}
+
+/// Proves: `autofocus` lands on the first block inside it that does something with Enter, and on a `show` block only
+/// when nothing inside does.
+#[test]
+fn autofocus_lands_on_what_enter_runs_before_the_block_that_only_shows() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (mut docs, _calls) = docs_with_spies(false);
+        let (_, objs) = files(&mut e, 1);
+        let it = objs[0];
+        for (name, with_row) in [("with", true), ("without", false)] {
+            docs.register(name, move |ui, _| {
+                ui.column(|ui| {
+                    ui.show(it);
+                    if with_row {
+                        ui.row(|ui| {
+                            ui.label("Open");
+                        })
+                        .press("x.open", None);
+                    }
+                })
+                .autofocus();
+                Ok(())
+            });
+        }
+        for (window, name, want) in [(1, "with", Some("x.open")), (2, "without", None)] {
+            let mut place = at(400.0, 200.0);
+            place.window = window;
+            let i = docs.open(&mut e, name, Args::new(), place).expect("open");
+            frame_in(b2, &mut docs, &mut e, &mut w, 1.0, window, &[i]);
+            assert!(docs.focused(window).is_some(), "{name}: no focus");
+            let got = docs.focus_press(window).map(|(id, _)| id.to_string());
+            assert_eq!(got.as_deref(), want, "{name}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_focused_press_row_has_the_focus_ring_and_enter_names_its_command() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("actions", |ui, _| {
+            ui.column(|ui| {
+                ui.row(|ui| {
+                    ui.label("Open");
+                })
+                .press("x.open", None);
+                ui.row(|ui| {
+                    ui.label("Other");
+                })
+                .press("x.other", None);
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "actions", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(marks(&c, sel, focus).1.is_empty(), "a ring with no focus");
+        assert_eq!(docs.focus_press(1), None);
+        // Tab walks onto the first row: it is the one a key runs
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(
+            (q.len(), r.len()),
+            (1, 1),
+            "the focused row has no ring: {q:?} {r:?}"
+        );
+        assert_eq!(
+            docs.focus_press(1).map(|(id, arg)| (id.to_string(), arg)),
+            Some(("x.open".to_string(), None))
+        );
+        // the next Tab: the other row
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        assert_eq!(
+            docs.focus_press(1).map(|(id, _)| id.to_string()),
+            Some("x.other".to_string())
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_arrow_from_a_row_that_has_the_focus_moves_the_lists_one_selection() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let list = ids.borrow()[0];
+        // Tab stands on the third row
+        let row = docs
+            .item_block(list, objs[2].key())
+            .expect("the row is built");
+        let stop = docs.find(row, "show").first().copied().unwrap_or(row);
+        assert!(
+            docs.set_focus(1, row) || docs.set_focus(1, stop),
+            "no row takes the focus"
+        );
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[3].key()));
+        assert_eq!(
+            docs.focused(1),
+            Some(list),
+            "one current row: the list has the focus"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_first_down_moves_on_from_the_row_that_is_drawn_as_selected() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let list = ids.borrow()[0];
+        assert!(docs.set_focus(1, list));
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_focused_plain_field_has_a_caret_and_a_ring() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let field = Rc::new(Cell::new(None::<BlockId>));
+        let out = field.clone();
+        docs.register("one", move |ui, _| {
+            let q = ui.state("q", "abc".to_owned());
+            out.set(Some(ui.input(q).plain().id()));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        let marks_of = |c: &[glitnir::prim::Prim]| {
+            let carets = c
+                .iter()
+                .filter(|p| {
+                    matches!(p, glitnir::prim::Prim::Quad { rect, .. } if rect.w <= 2 && rect.h >= 10)
+                })
+                .count();
+            let rings = c
+                .iter()
+                .filter(|p| matches!(p, glitnir::prim::Prim::Ring { argb, .. } if *argb == focus))
+                .count();
+            (carets, rings)
+        };
+        let before = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        assert_eq!(marks_of(&before), (0, 0), "no focus, no caret");
+        assert!(docs.set_focus(1, field.get().expect("the field")));
+        let after = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        assert_eq!(marks_of(&after), (1, 1), "{after:?}");
+    })
+    .unwrap();
+}
+
+/// Of COMMITS: the underlines (quads 1 px high in the text's colour) and the caret's left edge (a quad 1 px wide).
+fn underlines_and_caret(
+    commits: &[glitnir::layer::LayerCommit],
+    ink: u32,
+) -> (Vec<glitnir::geom::Rect>, Option<i32>) {
+    let mut lines = Vec::new();
+    let mut caret = None;
+    for p in content_prims(commits) {
+        if let glitnir::prim::Prim::Quad { rect, fill, .. } = p
+            && fill == ink
+        {
+            if rect.h == 1 && rect.w > 1 {
+                lines.push(rect);
+            } else if rect.w == 1 {
+                caret = Some(rect.x);
+            }
+        }
+    }
+    (lines, caret)
+}
+
+#[test]
+fn a_field_shows_the_composed_text_underlined_with_the_caret_after_it_in_its_own_window() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let fields = Rc::new(RefCell::new(Vec::new()));
+        let out = fields.clone();
+        let mut docs = Documents::new();
+        docs.register("field", move |ui, _| {
+            let q = ui.state("q", String::from("ab"));
+            out.borrow_mut().push(ui.input(q).label("Query").id());
+            Ok(())
+        });
+        let ink = w.theme.colour(mot::Token::Fg).to_argb();
+        let wide = |w: &mut common::Win, text: &str| {
+            w.cache
+                .get(
+                    b2,
+                    &w.fonts,
+                    stafr::Role::Ui,
+                    text,
+                    None,
+                    &common::scale(1.0),
+                )
+                .width()
+        };
+        let mut shown = Vec::new();
+        for window in [1, 2] {
+            let mut place = at(400.0, 100.0);
+            place.window = window;
+            let i = docs
+                .open(&mut e, "field", Args::new(), place)
+                .expect("open");
+            shown.push(i);
+        }
+        let draw = |docs: &mut Documents, e: &mut Engine, w: &mut common::Win, window: u64| {
+            docs.frame(
+                b2,
+                mynd::WindowFrame {
+                    engine: e,
+                    window,
+                    scale: common::scale(1.0),
+                    fonts: &w.fonts,
+                    cache: &mut w.cache,
+                    atlases: &mut w.atlases,
+                    theme: &w.theme,
+                },
+                &[shown[usize::try_from(window - 1).expect("a window")]],
+            )
+            .expect("the frame")
+        };
+        draw(&mut docs, &mut e, &mut w, 1);
+        draw(&mut docs, &mut e, &mut w, 2);
+        let block = fields.borrow()[0];
+        assert!(docs.set_focus(1, block), "the field takes no focus");
+        let plain = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, before) = underlines_and_caret(&plain, ink);
+        assert_eq!(lines, [], "an underline with no composed text");
+        let before = before.expect("the caret");
+
+        let compose = |text: &str, cursor| TextEv::Preedit {
+            text: text.into(),
+            cursor,
+        };
+        docs.text_input(b2, &mut e, 1, compose("cd", (2, 2)));
+        let composed = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&composed, ink);
+        let under = wide(&mut w, "abcd") - wide(&mut w, "ab");
+        assert_eq!(
+            lines.iter().map(|r| (r.x, r.w)).collect::<Vec<_>>(),
+            [(before, under)],
+            "the underline is not under the composed text"
+        );
+        assert_eq!(caret, Some(before + under), "the caret is not after it");
+        let other = draw(&mut docs, &mut e, &mut w, 2);
+        assert_eq!(underlines_and_caret(&other, ink).0, [], "another window");
+
+        docs.text_input(b2, &mut e, 1, TextEv::Commit("cd".into()));
+        let done = draw(&mut docs, &mut e, &mut w, 1);
+        assert_eq!(underlines_and_caret(&done, ink).0, [], "after the commit");
+
+        // a composed text longer than the field shows its end, with the caret after it
+        docs.text_input(b2, &mut e, 1, compose(&"x".repeat(100), (100, 100)));
+        let long = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&long, ink);
+        let line = lines.first().expect("the underline");
+        assert!(
+            line.x < before,
+            "the start of the text still shows: {line:?}"
+        );
+        assert_eq!(caret, Some(line.x + line.w), "the end does not show");
+
+        // the caret stands where the input method says it, and none shows when it hides it
+        docs.text_input(
+            b2,
+            &mut e,
+            1,
+            TextEv::DeleteSurrounding {
+                before: 2,
+                after: 0,
+            },
+        );
+        docs.text_input(b2, &mut e, 1, compose("cd", (1, 1)));
+        let within = draw(&mut docs, &mut e, &mut w, 1);
+        let part = wide(&mut w, "abc") - wide(&mut w, "ab");
+        assert_eq!(underlines_and_caret(&within, ink).1, Some(before + part));
+        docs.text_input(b2, &mut e, 1, compose("cd", (-1, -1)));
+        let hidden = draw(&mut docs, &mut e, &mut w, 1);
+        assert_eq!(
+            underlines_and_caret(&hidden, ink).1,
+            None,
+            "a hidden caret shows"
+        );
+        // bytes that are not between two characters put it at the end
+        docs.text_input(b2, &mut e, 1, compose("\u{306b}", (1, 1)));
+        let odd = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&odd, ink);
+        assert_eq!(caret, lines.first().map(|l| l.x + l.w), "not at the end");
     })
     .unwrap();
 }

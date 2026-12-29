@@ -8,9 +8,11 @@
 //!   later handshake with another certificate fails with [`CHANGED_CERT`] until the user forgets the pin
 //!   (`search/forget-pin`). Plain `http://` URLs have no certificate: the server serves them on loopback only, so
 //!   one reaches a remote machine through an SSH forward.
-//! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged.
+//! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged: a server
+//!   that repeats it has it taken out of its words.
 
-use super::sources::{Item, Source, SourceKind};
+use super::send::Gate;
+use super::sources::{Failed, Item, Source, SourceKind};
 use crate::embed_serve::{
     EmbedAnswer, EmbedItem, EmbedRequest, Info, LookupAnswer, LookupRequest, WireKind, key_hex,
     quant_row,
@@ -80,7 +82,7 @@ pub struct RemoteSpec {
     /// `https://HOST:PORT` (or `http://` on a Tailscale address).
     pub url: String,
     /// The bearer token (from its `key_env`); none: the request goes without one.
-    pub token: Option<String>,
+    pub token: Option<hulda::Secret<String>>,
     /// Texts may be sent to it.
     pub trusted: bool,
     pub pins: Arc<dyn Pins>,
@@ -122,30 +124,42 @@ impl RemoteVectors {
         &self,
         method: &str,
         path: &str,
-        body: Option<Value>,
-    ) -> Result<Value, EmbedError> {
+        body: Option<(Value, &Gate)>,
+    ) -> Result<Value, Failed> {
         let id = &self.spec.id;
         let answer =
             match crate::clock::timeout(REQUEST_TIMEOUT, self.call_inner(method, path, body)).await
             {
                 Ok(answer) => answer,
-                Err(stund::Elapsed) => Err("gave up waiting for the answer".to_owned()),
+                Err(stund::Elapsed) => Err("gave up waiting for the answer".to_owned().into()),
             };
-        answer.map_err(|e| EmbedError(format!("{id}: {e}")))
+        answer.map_err(|e: CallError| Failed {
+            error: EmbedError(format!("{id}: {}", self.without_token(&e.why))),
+            not_the_text: e.not_the_text,
+        })
+    }
+
+    /// TEXT with the token taken out: a server may repeat it, and its words reach our errors and the log.
+    fn without_token(&self, text: &str) -> String {
+        match &self.spec.token {
+            Some(t) if !t.expose().is_empty() => text.replace(t.expose(), hulda::REDACTED),
+            _ => text.to_owned(),
+        }
     }
 
     async fn call_inner(
         &self,
         method: &str,
         path: &str,
-        body: Option<Value>,
-    ) -> Result<Value, String> {
+        body: Option<(Value, &Gate)>,
+    ) -> Result<Value, CallError> {
         let (tls, rest) = if let Some(r) = self.spec.url.strip_prefix("https://") {
             (true, r)
         } else if let Some(r) = self.spec.url.strip_prefix("http://") {
             (false, r)
         } else {
-            return Err(format!("{}: not an http:// or https:// URL", self.spec.url));
+            let why = format!("{}: not an http:// or https:// URL", self.spec.url);
+            return Err(CallError::certain(why));
         };
         let authority = rest.trim_end_matches('/');
         let (host, _) = authority
@@ -160,23 +174,27 @@ impl RemoteVectors {
             crate::clock::real(tokio::net::TcpStream::connect(authority.to_owned())),
         )
         .await
-        .map_err(|_| "connecting timed out".to_owned())?
-        .map_err(|e| format!("cannot connect: {e}"))?;
+        .map_err(|_| CallError::certain("connecting timed out".to_owned()))?
+        .map_err(|e| CallError::certain(format!("cannot connect: {e}")))?;
         let mut req = hyper::Request::builder()
             .method(method)
             .uri(path)
             .header(hyper::header::HOST, authority)
             .header(hyper::header::CONTENT_TYPE, "application/json");
         if let Some(t) = &self.spec.token {
-            req = req.header(hyper::header::AUTHORIZATION, format!("Bearer {t}"));
+            req = req.header(
+                hyper::header::AUTHORIZATION,
+                format!("Bearer {}", t.expose()),
+            );
         }
+        let (body, gate) = body.map_or((None, None), |(body, gate)| (Some(body), Some(gate)));
         let req = req
             .body(http_body_util::Full::new(bytes::Bytes::from(
                 body.map(|b| b.to_string()).unwrap_or_default(),
             )))
             .map_err(|e| format!("the request: {e}"))?;
         if !tls {
-            return exchange(tcp, req).await;
+            return exchange(tcp, req, gate).await;
         }
         let pinned = self.spec.pins.get().await;
         let seen = Arc::new(Mutex::new(None));
@@ -202,10 +220,10 @@ impl RemoteVectors {
             s.clone()
         };
         if pinned.is_some() && seen.is_some() && seen != pinned {
-            return Err(CHANGED_CERT.into());
+            return Err(CallError::certain(CHANGED_CERT.into()));
         }
-        let stream = stream.map_err(|e| format!("TLS: {e}"))?;
-        let answer = exchange(stream, req).await?;
+        let stream = stream.map_err(|e| CallError::certain(format!("TLS: {e}")))?;
+        let answer = exchange(stream, req, gate).await?;
         if pinned.is_none()
             && let Some(s) = seen
         {
@@ -214,12 +232,60 @@ impl RemoteVectors {
         Ok(answer)
     }
 
+    /// One `/v1/embed`: the vectors of ITEMS (all of KIND), in their order, counted in the ledger.
+    async fn embed_texts(
+        &self,
+        kind: KeyKind,
+        items: &[&Item],
+        dims: usize,
+        gate: &Gate,
+    ) -> Result<Vec<Vec<f32>>, Failed> {
+        let req = EmbedRequest {
+            fingerprint: self.fp_hex()?,
+            kind: WireKind::of(kind),
+            items: items
+                .iter()
+                .map(|(_, key, text)| EmbedItem {
+                    key: key_hex(key),
+                    text: text.clone(),
+                })
+                .collect(),
+        };
+        let a: EmbedAnswer = self
+            .call_as("POST", "/v1/embed", Some((to_value(&req), gate)))
+            .await?;
+        if let Some(l) = &self.spec.ledger {
+            let texts: Vec<&str> = items.iter().map(|(_, _, t)| t.as_str()).collect();
+            let model = saman::lock(&self.ident)
+                .as_ref()
+                .map(|i| i.record.model_id.clone());
+            l.record(crate::embed_serve::spend_row(
+                &self.spec.id,
+                SPEND_AGENT,
+                &model.unwrap_or_default(),
+                &texts,
+            ))
+            .await;
+        }
+        items
+            .iter()
+            .map(|(_, key, _)| {
+                a.vectors
+                    .get(&key_hex(key))
+                    .and_then(|w| quant_row(*key, w))
+                    .and_then(|r| dequantize(&r, dims))
+                    .ok_or_else(|| self.bad("no vector for a text it was sent").into())
+            })
+            .collect()
+    }
+
     /// Vectors for KIND's KEYS from the remote: a row for each it holds, in KEYS' order.
     async fn lookup_rows(
         &self,
         kind: KeyKind,
         keys: &[[u8; 32]],
-    ) -> Result<Vec<Option<QuantRow>>, EmbedError> {
+        gate: &Gate,
+    ) -> Result<Vec<Option<QuantRow>>, Failed> {
         let mut out = Vec::with_capacity(keys.len());
         for part in keys.chunks(self.max_batch().max(1)) {
             let req = LookupRequest {
@@ -228,7 +294,7 @@ impl RemoteVectors {
                 keys: part.iter().map(key_hex).collect(),
             };
             let a: LookupAnswer = self
-                .call_as("POST", "/v1/lookup", Some(to_value(&req)))
+                .call_as("POST", "/v1/lookup", Some((to_value(&req), gate)))
                 .await?;
             for k in part {
                 out.push(match a.found.get(&key_hex(k)) {
@@ -246,14 +312,19 @@ impl RemoteVectors {
         &self,
         method: &str,
         path: &str,
-        body: Option<Value>,
-    ) -> Result<T, EmbedError> {
+        body: Option<(Value, &Gate)>,
+    ) -> Result<T, Failed> {
         let v = self.call(method, path, body).await?;
-        serde_json::from_value(v).map_err(|e| self.bad(&e.to_string()))
+        Ok(serde_json::from_value(v).map_err(|e| self.bad(&e.to_string()))?)
     }
 
     fn bad(&self, what: &str) -> EmbedError {
-        EmbedError(format!("{}: answered {what}", self.spec.id))
+        // WHAT can quote the server's answer (a JSON error names the value it could not read)
+        EmbedError(format!(
+            "{}: answered {}",
+            self.spec.id,
+            self.without_token(what)
+        ))
     }
 
     fn dims(&self) -> Result<usize, EmbedError> {
@@ -279,11 +350,44 @@ fn dequantize(r: &QuantRow, dims: usize) -> Option<Vec<f32>> {
     })
 }
 
+/// Why a request failed, and whether it is known that no text is the cause.
+struct CallError {
+    why: String,
+    not_the_text: bool,
+}
+
+impl CallError {
+    fn certain(why: String) -> CallError {
+        CallError {
+            why,
+            not_the_text: true,
+        }
+    }
+
+    /// The failure that STATUS says: a login that is refused (401, 403) or a quota that is spent (429) is no text's.
+    fn status(status: u16, why: String) -> CallError {
+        CallError {
+            why,
+            not_the_text: matches!(status, 401 | 403 | 429),
+        }
+    }
+}
+
+impl From<String> for CallError {
+    fn from(why: String) -> CallError {
+        CallError {
+            why,
+            not_the_text: false,
+        }
+    }
+}
+
 /// REQ over S, HTTP/1.1, one exchange: the body as JSON, or the status and the server's `error`.
 async fn exchange<S>(
     s: S,
     req: hyper::Request<http_body_util::Full<bytes::Bytes>>,
-) -> Result<Value, String>
+    gate: Option<&Gate>,
+) -> Result<Value, CallError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -294,6 +398,13 @@ where
     let conn = crate::clock::spawn("search:vectors", async move {
         annall::done(conn.await, "remote");
     });
+    // the last look: the connection stands, and the request is written next
+    if let Some(gate) = gate
+        && let Err(held) = gate.may().await
+    {
+        conn.abort();
+        return Err(CallError::certain(held.0));
+    }
     let resp = crate::clock::real(sender.send_request(req))
         .await
         .map_err(|e| format!("HTTP: {e}"));
@@ -309,11 +420,9 @@ where
         if head.status.is_success() {
             Ok(v)
         } else {
-            Err(format!(
-                "HTTP {}: {}",
-                head.status.as_u16(),
-                v["error"].as_str().unwrap_or("no reason")
-            ))
+            let status = head.status.as_u16();
+            let said = v["error"].as_str().unwrap_or("no reason");
+            Err(CallError::status(status, format!("HTTP {status}: {said}")))
         }
     }
     .await;
@@ -418,19 +527,36 @@ impl Source for RemoteVectors {
         &'a self,
         kind: KeyKind,
         keys: &'a [[u8; 32]],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        Box::pin(self.lookup_rows(kind, keys))
+        Box::pin(async move {
+            self.lookup_rows(kind, keys, gate)
+                .await
+                .map_err(|f| f.error)
+        })
     }
 
-    /// A trusted remote is asked for the keys first; only the ones it lacks go as texts.
     fn embed<'a>(
         &'a self,
         items: &'a [Item],
-        _overriding: bool,
+        overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        let marked = self.embed_marked(items, overriding, gate);
+        Box::pin(async move { marked.await.map_err(|f| f.error) })
+    }
+
+    /// A trusted remote is asked for the keys first; only the ones it lacks go as texts.
+    fn embed_marked<'a>(
+        &'a self,
+        items: &'a [Item],
+        _overriding: bool,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
         Box::pin(async move {
             if !self.spec.trusted {
-                return Err(EmbedError(format!("{} may not be sent text", self.spec.id)));
+                let why = format!("{} may not be sent text", self.spec.id);
+                return Err(Failed::certain(EmbedError(why)));
             }
             let dims = self.dims()?;
             let mut out: Vec<Option<Vec<f32>>> = vec![None; items.len()];
@@ -440,7 +566,7 @@ impl Source for RemoteVectors {
                     continue;
                 }
                 let keys: Vec<[u8; 32]> = at.iter().map(|&i| items[i].1).collect();
-                let rows = self.lookup_rows(kind, &keys).await?;
+                let rows = self.lookup_rows(kind, &keys, gate).await?;
                 let mut missing = Vec::new();
                 for (&i, row) in at.iter().zip(rows) {
                     match row.and_then(|r| dequantize(&r, dims)) {
@@ -449,45 +575,32 @@ impl Source for RemoteVectors {
                     }
                 }
                 for part in missing.chunks(self.max_batch().max(1)) {
-                    let req = EmbedRequest {
-                        fingerprint: self.fp_hex()?,
-                        kind: WireKind::of(kind),
-                        items: part
-                            .iter()
-                            .map(|&i| EmbedItem {
-                                key: key_hex(&items[i].1),
-                                text: items[i].2.clone(),
-                            })
-                            .collect(),
-                    };
-                    let a: EmbedAnswer = self
-                        .call_as("POST", "/v1/embed", Some(to_value(&req)))
-                        .await?;
-                    if let Some(l) = &self.spec.ledger {
-                        let texts: Vec<&str> = part.iter().map(|&i| items[i].2.as_str()).collect();
-                        let model = saman::lock(&self.ident)
-                            .as_ref()
-                            .map(|i| i.record.model_id.clone());
-                        l.record(crate::embed_serve::spend_row(
-                            &self.spec.id,
-                            SPEND_AGENT,
-                            &model.unwrap_or_default(),
-                            &texts,
-                        ))
-                        .await;
-                    }
-                    for &i in part {
-                        let v = a
-                            .vectors
-                            .get(&key_hex(&items[i].1))
-                            .and_then(|w| quant_row(items[i].1, w))
-                            .and_then(|r| dequantize(&r, dims))
-                            .ok_or_else(|| self.bad("no vector for a text it was sent"))?;
+                    let texts: Vec<&Item> = part.iter().map(|&i| &items[i]).collect();
+                    let vectors = self.embed_texts(kind, &texts, dims, gate).await?;
+                    for (&i, v) in part.iter().zip(vectors) {
                         out[i] = Some(v);
                     }
                 }
             }
             Ok(out.into_iter().map(Option::unwrap_or_default).collect())
+        })
+    }
+
+    /// Straight to `/v1/embed`: a control text is new each time, so no lookup can hold it.
+    fn control<'a>(
+        &'a self,
+        item: &'a [Item],
+        _overriding: bool,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move {
+            let items: Vec<&Item> = item.iter().collect();
+            let Some((kind, ..)) = item.first() else {
+                return Ok(Vec::new());
+            };
+            let dims = self.dims()?;
+            let got = self.embed_texts(*kind, &items, dims, gate).await;
+            got.map_err(|f| f.error)
         })
     }
 
@@ -518,5 +631,27 @@ impl Source for RemoteVectors {
             }
             Ok(id)
         })
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::CallError;
+
+    /// A refused login and a spent quota are no text's fault: no control text is sent after them.
+    #[test]
+    fn a_refused_login_and_a_spent_quota_are_no_texts_fault() {
+        for status in [401, 403, 429] {
+            assert!(
+                CallError::status(status, String::new()).not_the_text,
+                "{status}"
+            );
+        }
+        for status in [400, 413, 500, 503] {
+            assert!(
+                !CallError::status(status, String::new()).not_the_text,
+                "{status}"
+            );
+        }
     }
 }

@@ -46,7 +46,7 @@ Entries:
 - Commit: 347f171a3fd00a3b672382d78348b37bd969d17c (2026-10-24)
 - Licence: Apache-2.0 (`LICENSES/third-party/LICENSE-APACHE`); the adapted file is `GPL-3.0-or-later AND Apache-2.0`
 - Files: `crates/ui/skel/src/wayland/cursor_theme.rs` (loading an Xcursor theme through `wayland-cursor` and showing
-  one cursor image on a pointer surface; sizes, names and the reload rules are Nidhogg's, noted in its header)
+  one cursor image on a pointer surface; sizes, names and the reload rules are the project's own, carried over from its retired earlier Nidhogg shell and noted in the file's header)
 
 Crates locked for the cursor theme (`Cargo.lock`; fetched from crates.io, vendored unmodified in the release's vendor tarball; MIT, accepted by `deny.toml`): `wayland-cursor` 0.31.14 and `xcursor` 0.3.11, from crates.io.
 
@@ -66,14 +66,6 @@ Crates locked for the cursor theme (`Cargo.lock`; fetched from crates.io, vendor
 - Licence: ISC (`LICENSES/third-party/LICENSE-ISC-lucide`); the icons Lucide took from Feather also MIT
   (`LICENSES/third-party/LICENSE-MIT-feather`); the adapted file is `GPL-3.0-or-later AND ISC AND MIT`
 - Files: `crates/ui/glitnir/src/icon/lucide.rs` (each icon's SVG shapes as Rust data, drawn by `glitnir::icon`)
-
-## https://github.com/zed-industries/zed@d31d1074a07b7bbaa43a52fef7847a00dd491baf crates/sum_tree
-
-- URL: https://github.com/zed-industries/zed
-- Commit: d31d1074a07b7bbaa43a52fef7847a00dd491baf
-- Licence: Apache-2.0 (`LICENSES/third-party/LICENSE-APACHE`); the adapted files are `GPL-3.0-or-later AND Apache-2.0`
-- Files: `crates/core/vefr/src/sum_tree/mod.rs` and `crates/core/vefr/src/sum_tree/cursor.rs` (the sum tree under vefr's
-  rope: the subset vefr uses, with no `TreeMap`, no tests and no tracing attributes; the rest is as upstream)
 
 ## https://github.com/josephg/editing-traces concurrent/friendsforever.json.gz and concurrent/clownschool.json.gz
 
@@ -136,3 +128,11 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
   - tsx and typescript: tree-sitter-javascript (as above) and
     tree-sitter/tree-sitter-typescript@8e13e1db35b941fc57f2bd2dd4628180448c17d5
   - yaml: tree-sitter-grammars/tree-sitter-yaml@b733d3f5f5005890f324333dd57e1f0badec5c87
+
+## https://github.com/likec4/likec4@v1.62.0
+
+- URL: https://github.com/likec4/likec4
+- Commit: the release v1.62.0 (npm `likec4` 1.62.0)
+- Licence: MIT; the libraries and the font inside the page are MIT and OFL-1.1 (`LICENSES/third-party/LICENSE-likec4-page`)
+- Files: `docs/architecture/map.html` (the interactive architecture map: LikeC4's page with the model
+  `docs/architecture/drgnx.c4`)

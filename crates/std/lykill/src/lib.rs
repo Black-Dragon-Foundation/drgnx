@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use key::{KeyCode, KeyEvent, Named, format_chord, parse_chord};
+pub use key::{KeyCode, KeyEvent, Named, format_chord, parse_chord, shown_chord};
 pub use when::{KeyContext, Term, When};
 
 /// The schema number of a profile file and of the user's `keys.toml`: any other number is refused.
@@ -160,8 +160,8 @@ impl Keymap {
     }
 
     /// What `bind` does, for the origin ORIGIN: an extension's binding may not be, or start with, a reserved key, may not
-    /// be the start of a longer chord that is bound, and may not extend a chord that is bound (that one would be
-    /// reached first); both are compared within one context. A binding that is refused is kept as a wanted one, and
+    /// be a chord that is bound, the start of a longer one, or extend a shorter one (that one would be reached first),
+    /// wherever the two contexts can hold at once. A binding that is refused is kept as a wanted one, and
     /// a user's override of it (a rebinding, or an unbinding) is applied instead of a refusal.
     pub fn bind_by(
         &mut self,
@@ -187,7 +187,7 @@ impl Keymap {
             self.note(ext, command, &wanted, &ctx, state);
             return Ok(());
         }
-        if let Err(why) = self.check_extension(&wanted, &ctx) {
+        if let Err(why) = self.check_extension(origin, command, &wanted, &ctx) {
             self.note(
                 ext,
                 command,
@@ -205,7 +205,15 @@ impl Keymap {
         Ok(())
     }
 
-    fn check_extension(&self, wanted: &[KeyEvent], ctx: &Option<When>) -> villa::Result<()> {
+    /// An extension's binding is refused where it could win over another's: wherever both contexts can hold, not only
+    /// where their words are equal. Its own binding of the same chord to the same command is no clash.
+    fn check_extension(
+        &self,
+        origin: &bod::Origin,
+        command: &str,
+        wanted: &[KeyEvent],
+        ctx: &Option<When>,
+    ) -> villa::Result<()> {
         for r in RESERVED {
             let reserved = parse_chord(r)?;
             if wanted.first() == reserved.first() {
@@ -214,19 +222,23 @@ impl Keymap {
                 )));
             }
         }
-        if self.shadows_in(wanted, ctx) {
-            return Err(villa::Error::refused(
-                "That chord is the start of a longer binding: an extension may not shadow it.",
-            ));
-        }
-        if self
-            .bindings
-            .iter()
-            .any(|b| b.when == *ctx && b.chord.len() < wanted.len() && wanted.starts_with(&b.chord))
-        {
-            return Err(villa::Error::refused(
-                "A shorter binding is on the start of that chord, so it could never be reached.",
-            ));
+        for b in &self.bindings {
+            if !When::overlaps(b.when.as_ref(), ctx.as_ref()) {
+                continue;
+            }
+            if b.chord == wanted {
+                if b.command != command || b.by.as_ref() != Some(origin) {
+                    return Err(villa::Error::refused("That chord is bound already."));
+                }
+            } else if b.chord.starts_with(wanted) {
+                return Err(villa::Error::refused(
+                    "That chord is the start of a longer binding: an extension may not shadow it.",
+                ));
+            } else if wanted.starts_with(&b.chord) {
+                return Err(villa::Error::refused(
+                    "A shorter binding is on the start of that chord, so it could never be reached.",
+                ));
+            }
         }
         Ok(())
     }
@@ -434,12 +446,6 @@ impl Keymap {
     }
 
     /// Whether CHORD is the start of a longer chord that is bound in the context CTX (and only that one).
-    fn shadows_in(&self, chord: &[KeyEvent], ctx: &Option<When>) -> bool {
-        self.bindings
-            .iter()
-            .any(|b| b.when == *ctx && b.chord.len() > chord.len() && b.chord.starts_with(chord))
-    }
-
     /// Lay a profile over this keymap: its bindings win over the ones already here.
     /// An extension's binding that the profile makes a prefix is dropped (the profile's chord wins, as an extension may
     /// not shadow one): the dropped ones are returned, for the user to be told.
@@ -447,13 +453,15 @@ impl Keymap {
         self.bindings.extend(profile.bindings.iter().cloned());
         let mut dropped = Vec::new();
         let all = self.bindings.clone();
-        // only within one context: a binding that applies elsewhere does not make this one a prefix
+        // only where both can hold: a binding that applies elsewhere does not make this one a prefix
         self.bindings.retain(|b| {
             let Some(bod::Origin::Extension(ext)) = &b.by else {
                 return true;
             };
             let shadows = all.iter().any(|o| {
-                o.when == b.when && o.chord.len() > b.chord.len() && o.chord.starts_with(&b.chord)
+                o.chord.len() > b.chord.len()
+                    && o.chord.starts_with(&b.chord)
+                    && When::overlaps(o.when.as_ref(), b.when.as_ref())
             });
             if shadows {
                 dropped.push(Dropped {

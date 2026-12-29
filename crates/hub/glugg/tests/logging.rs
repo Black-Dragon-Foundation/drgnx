@@ -29,7 +29,7 @@ fn pty_bytes_never_logged() {
         let (hub, ctl) = UnixStream::pair().unwrap();
         let env = vec![(
             "PATH".to_owned(),
-            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+            stig::var("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
         )];
         let opts = Opts {
             cols: 40,

@@ -5,7 +5,7 @@
 //! test-pattern: [D] pure: a queue fed by hand (`test_queue`), frames as a runner would send them.
 
 use super::*;
-use sleipnir::proto::{AttemptInfo, AttemptState};
+use hofr::{AttemptInfo, AttemptState};
 
 /// Runner NAME's `hello-ok` at NOW, listing ATTEMPTS.
 fn hello_listing(q: &Queue, name: &str, attempts: Vec<AttemptInfo>, now: u64) {
@@ -18,6 +18,7 @@ fn hello_listing(q: &Queue, name: &str, attempts: Vec<AttemptInfo>, now: u64) {
         linger: true,
         attempts,
         missing: vec![],
+        ceiling_mib: 0,
     };
     frame(q, name, f, now);
 }
@@ -82,7 +83,7 @@ fn a_new_link_in_place_of_a_live_one_starts_the_health_check_again() {
             let first = canary_of(&q, "r1").expect("the check's canary is offered");
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 101);
             q.tick(101);
@@ -117,7 +118,7 @@ fn a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest() {
             let stale = JobRef {
                 job: "old1".into(),
                 attempt: 2,
-                nonce: sleipnir::proto::Nonce([7; 16]),
+                nonce: hofr::Nonce([7; 16]),
             };
             hello_listing(
                 &q,
@@ -126,10 +127,12 @@ fn a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest() {
                     r: stale.clone(),
                     state: AttemptState::Finished,
                     log_offset: 0,
+                    frozen: None,
                 }],
                 101,
             );
-            // no `done` for the old attempt
+            // no `done` for the old attempt, also not one that waits for the store's ack
+            q.settle(b);
             let told = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "done").await;
             assert!(told.is_empty(), "{told:?}");
         })
@@ -150,7 +153,7 @@ fn the_named_frame_follows_the_hello_ok_and_lists_only_what_the_hub_holds() {
             let stale = JobRef {
                 job: "old1".into(),
                 attempt: 2,
-                nonce: sleipnir::proto::Nonce([7; 16]),
+                nonce: hofr::Nonce([7; 16]),
             };
             hello_listing(
                 &q,
@@ -159,6 +162,7 @@ fn the_named_frame_follows_the_hello_ok_and_lists_only_what_the_hub_holds() {
                     r: stale,
                     state: AttemptState::Running,
                     log_offset: 0,
+                    frozen: None,
                 }],
                 101,
             );
@@ -197,6 +201,7 @@ fn a_canary_listed_running_survives_a_second_hello() {
                     r,
                     state: AttemptState::Running,
                     log_offset: 0,
+                    frozen: None,
                 }],
                 101,
             );

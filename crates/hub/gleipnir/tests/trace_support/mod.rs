@@ -238,7 +238,8 @@ fn jail(b: &saman::Blocking, c: &Kid) -> ! {
     let err = draugr::exec(&draugr::Spec {
         program: (&c.exec[0]).into(),
         args: c.exec[1..].iter().map(Into::into).collect(),
-        env: std::env::vars_os()
+        env: stig::vars()
+            .into_iter()
             .filter(|(k, _)| k != CHILD_ENV)
             .collect(),
         cwd: None,

@@ -10,6 +10,11 @@ use std::path::Path;
 /// `jobs.wait-limit` in the tests: an hour.
 pub const LIMIT_S: u64 = 3600;
 
+/// A restart's word on a job's process: it lives (adopted).
+pub const ALIVE: super::phase::Found = super::phase::Found::Alive;
+/// A restart's word on a job's process: it is gone.
+pub const GONE: super::phase::Found = super::phase::Found::Lost(super::phase::Lost::ProcessGone);
+
 pub fn ctx(now: u64) -> Ctx {
     Ctx {
         now,
@@ -36,7 +41,7 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         submitted: 100,
         spec,
         place: Placement::default(),
-        pending: serde_json::Value::Null,
+        pending: None,
         input: None,
         builds: None,
         stage: None,
@@ -49,7 +54,12 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         evictions: 0,
         stalls: 0,
         infra_requeues: 0,
+        disk_full: None,
+        frozen_attempt: None,
+        freeze_reruns: 0,
         lends: vec![],
+        reds: vec![],
+        words: None,
         attempt: 0,
         phase: Phase::Ready {
             why: Why::New(None),
@@ -102,7 +112,8 @@ pub fn consumer(id: &str, keys: &[&str]) -> Job {
             route: None,
             build: None,
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .into();
     j
 }
 

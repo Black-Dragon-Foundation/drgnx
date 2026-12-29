@@ -1,0 +1,281 @@
+//! The runner's pull (allocator design 5.3.7) and the jobs that answer it, also in one burst (the concurrency audit, C3
+//! and C4): a runner in `fill` pulls once, a job that answers it is never refused by the controller, and a runner that
+//! holds pulls nothing.
+//!
+//! test-pattern: [D] `serve` driven by hand, with the loop's events (a call's end comes back as an event).
+
+use super::*;
+
+/// The frames `out` holds after the loop took events until it has N answers (an `admit` or a `refuse`) to offers, at most
+/// ten seconds of waiting: a lost answer fails the test, never hangs it.
+fn answers(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    out: &Out,
+    rx: &mpsc::Receiver<Event>,
+    n: usize,
+) -> Vec<Frame> {
+    let mut sent = vec![];
+    let left = Duration::from_secs(10);
+    while sent
+        .iter()
+        .filter(|f| matches!(f, Frame::Admit { .. } | Frame::Refuse { .. }))
+        .count()
+        < n
+    {
+        match saman::recv_timeout(b, rx, left) {
+            Ok(Event::Done(id, done)) => {
+                assert!(s.call_done(b, id, done) == Next::Go);
+            }
+            Ok(_) => {}
+            Err(_) => panic!("no answer for {n} offers in {left:?}: {sent:?}"),
+        }
+        sent.extend(out.take());
+    }
+    sent
+}
+
+fn offer(job: &str, mem_mib: u64) -> Frame {
+    let mut spec = crate::serve::tests_spec();
+    spec.mem_mib.min = mem_mib;
+    spec.mem_mib.max = mem_mib;
+    let mut r = jr();
+    r.job = job.into();
+    Frame::Job {
+        r,
+        spec: Box::new(spec),
+        priority: forseti::Priority::P3,
+        expected: None,
+        input_key: String::new(),
+        // a key with history: its p95 is the job's need, and the first start counts it as owed for the next
+        est: crate::serve::warm_est(mem_mib),
+    }
+}
+
+/// [D] (C4 of the concurrency audit, allocator design 5.3.7) The hub gives one job to one pull, so two jobs in one burst
+/// are a fault of the hub, not a case the runner decides: the controller refuses neither (it said it could start one),
+/// and it counts both: its state after them is no `fill`, so no pull asks for a third.
+#[test]
+fn jobs_in_one_burst_are_not_refused_and_the_state_after_them_does_not_fill() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        let (tx, rx) = mpsc::channel();
+        s.events = Some(tx);
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        out.take();
+        s.handle(b, offer("j1", 9_000));
+        s.handle(b, offer("j2", 9_000));
+        let sent = answers(b, &mut s, &out, &rx, 2);
+        let admitted = sent
+            .iter()
+            .filter(|f| matches!(f, Frame::Admit { .. }))
+            .count();
+        assert_eq!(admitted, 2, "the controller refuses nothing: {sent:?}");
+        let last = sent.iter().rev().find_map(|f| match f {
+            Frame::State { frame, .. } => Some(frame.state.clone()),
+            _ => None,
+        });
+        assert!(
+            !matches!(last, Some(forseti::control::State::Fill)),
+            "the state after both counts them: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|f| matches!(f, Frame::Pull { .. })),
+            "{sent:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// The `pull` frames among FRAMES: the free-for-jobs figure of each.
+fn pulls(frames: &[Frame]) -> Vec<i64> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Pull {
+                free_for_jobs_mib, ..
+            } => Some(*free_for_jobs_mib),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [D] A runner whose controller is in `fill` asks for a job with a `pull` that carries what its last state said is
+/// free for jobs; it asks once (a look that changes nothing asks no more), and the job that answers the pull ends it.
+#[test]
+fn a_runner_in_fill_pulls_once_and_a_job_answers_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let first = out.take();
+        let said = wire::state_free(&first).expect("a state at the hello");
+        assert_eq!(pulls(&first), vec![said], "{first:?}");
+        for _ in 0..3 {
+            s.ready(b);
+        }
+        assert!(
+            pulls(&out.take()).is_empty(),
+            "a look that changes nothing asks no more"
+        );
+        s.handle(b, offer("j1", 64));
+        let sent = out.take();
+        let admit = sent
+            .iter()
+            .position(|f| matches!(f, Frame::Admit { .. }))
+            .unwrap_or_else(|| panic!("{sent:?}"));
+        // the job used up the pull; the controller is still in `fill` (a small warm job), so the runner pulls again once
+        // the answer is out, with no other event
+        assert_eq!(pulls(&sent[admit..]).len(), 1, "{sent:?}");
+    })
+    .unwrap();
+}
+
+/// [D] A job that answers a pull is never refused by the controller, whatever the machine looks like at that moment:
+/// even a job that needs more than the free figure of the pull is admitted (the hub placed it by the same start rule; a
+/// refusal for memory here would be a loop of jobs and refusals).
+#[test]
+fn a_pull_is_never_refused() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        s.handle(b, offer("j1", 1_000));
+        let sent = out.take();
+        assert!(
+            !sent.iter().any(|f| matches!(
+                f,
+                Frame::Refuse {
+                    reason: Some(
+                        forseti::WaitReason::NoRoom { .. } | forseti::WaitReason::Gap { .. }
+                    ),
+                    ..
+                }
+            )),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter().any(|f| matches!(f, Frame::Admit { .. })),
+            "{sent:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (F1 of the review, 2026-12-29) A job that the runner refused is the hub's to keep, not the runner's: the
+/// controller does not hold for it, so the state after the refusal is `fill`, the runner pulls again, and another job
+/// starts here.
+#[test]
+fn a_refused_job_stops_no_pull() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let mut big = offer("j1", 64);
+        if let Frame::Job { est, .. } = &mut big {
+            est.mem_p95_mib = Some(40_000);
+        }
+        s.handle(b, big);
+        let mut sent = out.take();
+        assert!(
+            sent.iter().any(|f| matches!(f, Frame::Refuse { .. })),
+            "{sent:?}"
+        );
+        // the settled looks: the job does not fit, and it holds nothing
+        for _ in 0..3 {
+            s.ready(b);
+        }
+        sent.extend(out.take());
+        let last = sent.iter().rev().find_map(|f| match f {
+            Frame::State { frame, .. } => Some(frame.state.clone()),
+            _ => None,
+        });
+        assert_eq!(last, Some(forseti::control::State::Fill), "{sent:?}");
+        assert!(!pulls(&sent).is_empty(), "the runner pulls again: {sent:?}");
+    })
+    .unwrap();
+}
+
+/// [D] (C3 of the concurrency audit) A burst of offers longer than the admission class's queue is each answered: an offer
+/// waits its turn on the runner, and none is refused for the class being full.
+#[test]
+fn a_long_burst_of_offers_is_answered_without_a_refusal_for_a_full_class() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        let (tx, rx) = mpsc::channel();
+        s.events = Some(tx);
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        out.take();
+        for i in 0..24 {
+            s.handle(b, offer(&format!("j{i}"), 16));
+        }
+        let sent = answers(b, &mut s, &out, &rx, 24);
+        assert!(
+            !sent.iter().any(|f| matches!(
+                f,
+                Frame::Refuse {
+                    reason: Some(forseti::WaitReason::Busy) | None,
+                    ..
+                }
+            )),
+            "an offer was refused for a full class: {sent:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (runner disk owners design, test 24; B12, R1) The attempt's folder is registered before it is made: an offer whose
+/// register cannot be written is refused with the error, and no folder is made for it.
+#[test]
+fn a_job_folder_is_registered_before_it_is_made() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        let root = d.path().join("root");
+        // the register file is a folder now: it cannot be read or written
+        drop(eitri::fs::remove_file(
+            b,
+            root.join(crate::sync::register::FILE),
+        ));
+        eitri::fs::create_dir_all(b, root.join(crate::sync::register::FILE)).unwrap();
+        s.handle(
+            b,
+            Frame::Job {
+                r: jr(),
+                spec: Box::new(crate::serve::tests_spec()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                est: Default::default(),
+            },
+        );
+        let sent = out.take();
+        assert!(
+            sent.iter().any(|f| matches!(f, Frame::Refuse { .. })),
+            "an offer was admitted with no register entry: {sent:?}"
+        );
+        assert!(
+            !eitri::fs::present(b, root.join("jobs").join("j1.1")),
+            "a folder was made before its entry"
+        );
+    })
+    .unwrap();
+}

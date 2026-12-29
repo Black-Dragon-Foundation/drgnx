@@ -1,6 +1,5 @@
 //! Task 10: temporary layouts (§5.3.3).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 fn ediff(wb: &mut Draft, g: GroupId) -> TabId {

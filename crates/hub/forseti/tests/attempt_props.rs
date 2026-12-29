@@ -1,14 +1,11 @@
-//! Properties of the runner's attempt records ([D] pure, proptest): random sequences of admissions, refusals, launches,
-//! the hub's lists, the clock, cancels, ends, hand-backs, collects, link loss, runner restarts and hub restarts, with the
-//! hub's frames in any order, and a model machine (reservation file, job slice, folder) that the runner clears by what
-//! each record [owes](Attempt::owed). The code is `forseti::attempt`: the same `step`, `owed`, `held_mib`, `sweep`,
-//! `RoomOut` and `RoomView` the runner and the hub use.
-
-use std::collections::BTreeMap;
+//! Properties of the runner's attempt records ([D] pure, proptest): random sequences of admissions, launches, the hub's
+//! lists, the clock, cancels, ends, hand-backs, collects, link loss, runner restarts and hub restarts, with the hub's
+//! frames in any order, and a model machine (job slice, folder) that the runner clears by what each
+//! record [owes](Attempt::owed). The code is `forseti::attempt`: the same `step`, `owed`, `held_mib` and `sweep` the
+//! runner uses.
 
 use forseti::attempt::{
-    Attempt, BadStep, Cause, Event, HeldRow, Phase, Release, RoomOut, RoomView, Seen, Version,
-    epoch, held_mib, sweep,
+    Attempt, BadStep, Cause, Event, Phase, Release, Seen, epoch, held_mib, sweep,
 };
 use proptest::prelude::*;
 
@@ -18,7 +15,6 @@ const GRACE: u64 = 60;
 #[derive(Clone, Debug)]
 enum Op {
     Admit(u64),
-    Refuse(u64),
     Launch(usize),
     Cancel(usize),
     End(usize, u8),
@@ -28,8 +24,6 @@ enum Op {
     LinkLost,
     RunnerRestart(u8, u8),
     HubRestart,
-    Room,
-    Stale(usize),
     Hello,
     Named(u8),
 }
@@ -37,7 +31,6 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (1u64..6_000).prop_map(Op::Admit),
-        2 => (6_000u64..12_000).prop_map(Op::Refuse),
         3 => (0usize..8).prop_map(Op::Launch),
         2 => (0usize..8).prop_map(Op::Cancel),
         2 => (0usize..8, 0u8..2).prop_map(|(i, w)| Op::End(i, w)),
@@ -47,8 +40,6 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::LinkLost),
         1 => (any::<u8>(), any::<u8>()).prop_map(|(a, b)| Op::RunnerRestart(a, b)),
         1 => Just(Op::HubRestart),
-        3 => Just(Op::Room),
-        2 => (0usize..16).prop_map(Op::Stale),
         1 => Just(Op::Hello),
         3 => any::<u8>().prop_map(Op::Named),
     ]
@@ -57,7 +48,6 @@ fn op() -> impl Strategy<Value = Op> {
 /// What exists on the machine for one attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Machine {
-    reservation: bool,
     slice: bool,
     folder: bool,
 }
@@ -75,33 +65,23 @@ fn stage(p: &Phase) -> u8 {
     }
 }
 
-/// The runner (its attempts, its room, its machine) and the hub (its view, whether the hub's list was heard).
+/// The runner (its attempts and its machine).
 struct Sim {
     rs: Vec<Attempt>,
     machine: Vec<Machine>,
-    out: RoomOut,
     last_epoch: u64,
     now: u64,
     next: u32,
-    sent: Vec<RoomView>,
-    hub: RoomView,
-    /// The jobs the runner refused: the need, and the version of the room that said so.
-    refused: BTreeMap<String, (u64, Version)>,
 }
 
 impl Sim {
     fn new() -> Sim {
-        let e = epoch(1_000, 0);
         Sim {
             rs: vec![],
             machine: vec![],
-            out: RoomOut::new(e, 1),
-            last_epoch: e,
+            last_epoch: epoch(1_000, 0),
             now: 1_000,
             next: 0,
-            sent: vec![],
-            hub: RoomView::default(),
-            refused: BTreeMap::new(),
         }
     }
 
@@ -109,34 +89,10 @@ impl Sim {
         CAP - i64::try_from(held_mib(&self.rs)).unwrap()
     }
 
-    fn held(&self) -> Vec<HeldRow> {
-        self.rs
-            .iter()
-            .filter(|r| r.counts())
-            .map(|r| HeldRow {
-                job: r.job.clone(),
-                reserve_mib: r.reserve_mib,
-            })
-            .collect()
-    }
-
-    /// A change of what the runner holds: the room is told when it changed.
-    fn changed(&mut self) {
-        if let Some(v) = self.out.changed(self.free(), false, self.held(), None) {
-            // a room that has room for a refused job's need ends its refusal: the runner drops it from the list
-            self.refused
-                .retain(|_, (need, _)| i64::try_from(*need).unwrap() > v.free_mib);
-            self.sent.push(v);
-        }
-    }
-
     /// The runner removes what each record owes, as it does after each transition (the one place the machine changes).
     fn clear(&mut self) {
         for (r, m) in self.rs.iter().zip(self.machine.iter_mut()) {
             let owed = r.owed();
-            if owed.reservation {
-                m.reservation = false;
-            }
             if owed.slice {
                 m.slice = false;
             }
@@ -146,20 +102,14 @@ impl Sim {
         }
     }
 
-    /// The machine holds exactly what the records say: a reservation file for an attempt that holds memory, a slice for
-    /// one whose unit may run, and nothing at all for a closed one.
+    /// The machine holds exactly what the records say: a slice for an attempt whose unit may run, and nothing at all
+    /// for a closed one.
     fn machine_matches(&self) -> Result<(), String> {
         for (r, m) in self.rs.iter().zip(&self.machine) {
-            if m.reservation != r.counts() {
-                return Err(format!(
-                    "{}: reservation file {m:?} in {:?}",
-                    r.job, r.phase
-                ));
+            if r.counts() != m.slice {
+                return Err(format!("{}: slice {m:?} in {:?}", r.job, r.phase));
             }
-            if r.counts() && !m.slice {
-                return Err(format!("{}: no slice for a live unit {:?}", r.job, r.phase));
-            }
-            if r.over() && (m.reservation || m.slice || m.folder) {
+            if r.over() && (m.slice || m.folder) {
                 return Err(format!("{}: closed, and the machine holds {m:?}", r.job));
             }
         }
@@ -198,25 +148,12 @@ impl Sim {
                     self.rs
                         .push(Attempt::admitted(&job, 1, *need, *need, self.now));
                     self.machine.push(Machine {
-                        reservation: true,
                         slice: true,
                         folder: true,
                     });
-                    self.out.admitted(&job);
-                    self.changed();
                 }
                 if self.free() < 0 {
                     return Err(format!("held {} of {CAP}", held_mib(&self.rs)));
-                }
-            }
-            Op::Refuse(need) => {
-                // a job whose sizing needs more than is free is refused, and the room says so at once
-                if i64::try_from(*need).unwrap() > self.free() {
-                    self.next += 1;
-                    let job = format!("w{}", self.next);
-                    let room = self.out.refused(&job, *need, self.free());
-                    self.refused.insert(job, (*need, room.version));
-                    self.sent.push(room);
                 }
             }
             Op::Launch(i) => {
@@ -227,7 +164,6 @@ impl Sim {
             Op::Cancel(i) => {
                 if let Some(k) = self.pick(*i, |r| !r.ended()) {
                     self.step(k, Event::Cancel { at: self.now })?;
-                    self.changed();
                 }
             }
             Op::End(i, w) => {
@@ -241,7 +177,6 @@ impl Sim {
                             cause,
                         },
                     )?;
-                    self.changed();
                 }
             }
             Op::Give(i) => {
@@ -270,16 +205,10 @@ impl Sim {
                         return Err(format!("a tick moved {before:?} to {:?}", self.rs[k].phase));
                     }
                 }
-                self.changed();
             }
-            Op::LinkLost => {
-                // attempts live on in their units across a lost link: nothing changes in a record
-                let before = self.rs.clone();
-                self.changed();
-                if before != self.rs {
-                    return Err("a lost link changed a record".into());
-                }
-            }
+            // attempts live on in their units across a lost link, a hub restart and a hello: no record changes, and the
+            // machine must still match the records after them
+            Op::LinkLost | Op::HubRestart | Op::Hello => {}
             Op::RunnerRestart(alive_mask, result_mask) => {
                 // what the machine says: a unit is up for an attempt that counts (a mask picks the ones that died with
                 // the restart), a result is there for the ones that ended
@@ -309,39 +238,6 @@ impl Sim {
                     return Err("the epoch did not grow".into());
                 }
                 self.last_epoch = e;
-                // a new life forgets what it refused
-                self.out = RoomOut::new(e, 1);
-                self.refused.clear();
-                self.changed();
-            }
-            Op::HubRestart => {
-                // the hub forgets its room and hears the runner's next one; no record changes
-                let before = self.rs.clone();
-                self.hub = RoomView::default();
-                if before != self.rs {
-                    return Err("a hub restart changed a record".into());
-                }
-            }
-            Op::Room => {
-                if let Some(v) = self.sent.last().cloned() {
-                    self.take(v)?;
-                }
-            }
-            Op::Stale(i) => {
-                if !self.sent.is_empty() {
-                    let v = self.sent[i % self.sent.len()].clone();
-                    self.take(v)?;
-                }
-            }
-            Op::Hello => {
-                // a hello and its room never end an attempt
-                let before = self.rs.clone();
-                if let Some(v) = self.sent.last().cloned() {
-                    self.take(v)?;
-                }
-                if self.rs != before {
-                    return Err("a hello changed a record".into());
-                }
             }
             Op::Named(mask) => {
                 // the hub's list: the attempts it names are the ones its mask keeps; an unnamed launched one is held
@@ -358,47 +254,32 @@ impl Sim {
                         },
                     )?;
                     let after = self.rs[k].phase;
-                    if stage(&before) != stage(&after) {
+                    // a result kept for a hub that does not name it is dropped (its `finished` got no `done`); a list
+                    // that names it leaves it kept
+                    if matches!(before, Phase::Kept { .. }) {
+                        let want = if named {
+                            before
+                        } else {
+                            Phase::Closed {
+                                why: Release::HubDropped,
+                            }
+                        };
+                        if after != want {
+                            return Err(format!(
+                                "a list (named {named}) moved {before:?} to {after:?}"
+                            ));
+                        }
+                    } else if stage(&before) != stage(&after) {
                         return Err(format!("a list moved {before:?} to {after:?}"));
                     }
                     if matches!(before, Phase::Admitted { .. }) && before != after {
                         return Err("a list touched an admitted attempt".into());
                     }
                 }
-                self.changed();
             }
         }
         self.clear();
         self.machine_matches()?;
-        Ok(())
-    }
-
-    /// The hub takes a room frame; its version never goes back, what it offers fits what it took, and a job the runner
-    /// refused is offered no more by its minimum once the hub has the room that said so, until a room has room for its need.
-    fn take(&mut self, v: RoomView) -> Result<(), String> {
-        let before = self.hub.version;
-        self.hub.take(v);
-        if self.hub.version < before {
-            return Err("the hub took an older room".into());
-        }
-        for need in [1u64, 100, 5_000, 9_999] {
-            if self.hub.offerable(need) && i64::try_from(need).unwrap() > self.hub.free_mib {
-                return Err("an offer above the last room".into());
-            }
-        }
-        // a refused job is offered no more by its minimum while the hub's room is one the runner sent after the refusal
-        // and before it said the need fits: it is on that room's refused list, and not offerable
-        for (job, (need, at)) in &self.refused {
-            if self.hub.version >= *at
-                && self.hub.version.epoch == at.epoch
-                && i64::try_from(*need).unwrap() > self.hub.free_mib
-                && (!self.hub.waits.iter().any(|w| &w.job == job) || self.hub.offerable_job(job, 1))
-            {
-                return Err(format!(
-                    "{job} offered above the need {need} it was refused for"
-                ));
-            }
-        }
         Ok(())
     }
 
@@ -428,10 +309,9 @@ impl Sim {
 }
 
 // Whatever the sequence, the runner holds no more than it has, no phase goes back, the clock past a deadline is the only
-// thing that cancels a held attempt, a list or a room or a lost link never ends one, a settle run twice is the settle once,
-// the hub never takes an older room (a runner that restarted has a later epoch), a job the runner refused is offered no
-// more by its minimum than by the need the runner said, the machine holds exactly what the records say, and every attempt
-// reaches its close from whatever phase it is in, with nothing of it left on the machine.
+// thing that cancels a held attempt, a list or a lost link never ends one, a settle run twice is the settle once, a runner
+// that restarted has a later epoch, the machine holds exactly what the records say, and every attempt reaches its close
+// from whatever phase it is in, with nothing of it left on the machine.
 proptest! {
     #[test]
     fn the_attempts_stay_in_the_budget_and_reach_their_close(ops in proptest::collection::vec(op(), 1..80)) {
@@ -445,7 +325,7 @@ proptest! {
         prop_assert!(sim.rs.iter().all(Attempt::over));
         prop_assert_eq!(held_mib(&sim.rs), 0);
         prop_assert!(
-            sim.machine.iter().all(|m| !m.reservation && !m.slice && !m.folder),
+            sim.machine.iter().all(|m| !m.slice && !m.folder),
             "something of a closed attempt is left"
         );
     }

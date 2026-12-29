@@ -11,22 +11,31 @@
 //! it stops at a gate. The project's tier-1 and identity tests are pure (D): git runs to its exit, no clock.
 #![cfg(feature = "test-hooks")]
 
-use ratatoskr::clock;
-use ratatoskr::proc::{Command, Io};
-use ratatoskr::search::DocEmbedder;
-use ratatoskr::search::project::{
-    Project, ProjectError, ProjectSpec, Status, Tier2, Wait, project_id,
+use draugr::StdChild as Child;
+use holl::clock;
+use holl::proc::{Command, Io};
+use muninn::search::DocEmbedder;
+use muninn::search::project::{
+    Doubt, Project, ProjectError, ProjectSpec, Status, Tier2, TreeState, UnwatchedWhy, Wait,
+    project_id,
 };
-use ratatoskr::search::worker::{WorkerEmbedder, WorkerSpec};
+use muninn::search::send::{Gate, NotOfFiles};
+use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
+use norn::deny::SharedDeny;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ExitStatus};
+use std::process::{ChildStdin, ExitStatus};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 const MODEL: &str = "granite-embedding-small-english-r2";
 const DIMS: usize = 384;
@@ -34,24 +43,21 @@ const DIMS: usize = 384;
 const BOUND: Duration = Duration::from_secs(180);
 
 fn exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr"))
+    PathBuf::from(env!("CARGO_BIN_EXE_drgnx"))
 }
 
 /// What the built-in model's vectors are keyed by: its fingerprint (`vec.model` is never the model's name).
 fn model_id() -> hrafn_embed::fingerprint::Identity {
-    ratatoskr::search::builtin_identity(hrafn_embed::default_model())
+    muninn::search::builtin_identity(hrafn_embed::default_model())
 }
 
 fn model_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"),
-    )
-    .join(MODEL)
+    PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"))
+        .join(MODEL)
 }
 
 fn adapter() -> String {
-    std::env::var("DRGNX_TEST_ADAPTER")
-        .expect("DRGNX_TEST_ADAPTER names the GPU adapter of this run")
+    stig::var("DRGNX_TEST_ADAPTER").expect("DRGNX_TEST_ADAPTER names the GPU adapter of this run")
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
@@ -307,11 +313,11 @@ fn rss_exit_is_not_a_crash_loop() {
             ));
             let long = "word ".repeat(900);
             let texts = vec![long.clone(), long.clone(), long];
-            let err = e.embed_docs(&texts, false).await.unwrap_err();
+            let err = e.embed_docs(&texts, false, &gate()).await.unwrap_err();
             assert!(err.0.contains("memory"), "{err:?}");
             let facts = e.facts();
             assert_eq!((facts.crashes, facts.spawns), (0, 1), "{facts:?}");
-            let err = e.embed_docs(&texts, false).await.unwrap_err();
+            let err = e.embed_docs(&texts, false, &gate()).await.unwrap_err();
             assert!(err.0.contains("memory"), "{err:?}");
             let facts = e.facts();
             assert_eq!((facts.crashes, facts.spawns), (0, 2), "{facts:?}");
@@ -378,7 +384,7 @@ fn worker_crash_is_reported_and_retried_once() {
                 ],
             ));
             let got = once
-                .embed_docs(&["(defun a () 1)".to_string()], false)
+                .embed_docs(&["(defun a () 1)".to_string()], false, &gate())
                 .await
                 .unwrap();
             assert_eq!(got.len(), 1);
@@ -392,7 +398,7 @@ fn worker_crash_is_reported_and_retried_once() {
                 &["--device", "cpu", "--test-crash-always"],
             ));
             let err = always
-                .embed_docs(&["(defun a () 1)".to_string()], false)
+                .embed_docs(&["(defun a () 1)".to_string()], false, &gate())
                 .await
                 .unwrap_err();
             assert!(err.0.contains("crash"), "{err:?}");
@@ -425,16 +431,17 @@ fn the_embed_worker_runs_under_the_supervisor() {
             let texts = ["(defun a () 1)".to_string()];
             // each request starts a worker twice (the first crash is retried once)
             for _ in 0..2 {
-                always.embed_docs(&texts, false).await.unwrap_err();
+                always.embed_docs(&texts, false, &gate()).await.unwrap_err();
             }
-            let err = always.embed_docs(&texts, false).await.unwrap_err();
+            let err = always.embed_docs(&texts, false, &gate()).await.unwrap_err();
             assert!(err.0.contains("60 s"), "{err:?}");
             assert_eq!(
                 always.child_state(),
                 ChildState::Down {
                     reason: DownReason::Intensity {
                         restarts: INTENSITY,
-                        within: WINDOW
+                        within: WINDOW,
+                        how: saman::supervise::How::Died,
                     }
                 }
             );
@@ -462,7 +469,7 @@ fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
             let texts = ["(defun a () 1)".to_string()];
             let rounds = INTENSITY + 2;
             for round in 0..rounds {
-                e.embed_docs(&texts, false).await.unwrap();
+                e.embed_docs(&texts, false, &gate()).await.unwrap();
                 skuld::wait_until_async("the worker exits after its idle time", 60, || async {
                     (e.child_state()
                         == ChildState::Down {
@@ -473,16 +480,16 @@ fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
                 .await;
                 assert_eq!(e.facts().crashes, 0, "round {round}");
             }
-            e.embed_docs(&texts, false).await.unwrap();
+            e.embed_docs(&texts, false, &gate()).await.unwrap();
             assert_eq!(e.facts().spawns, rounds + 1, "started again each time");
-            assert_eq!(e.child_state(), ChildState::Running);
+            assert_eq!(e.child_state(), ChildState::Running { pid: None });
         })
     })
     .unwrap()
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -543,14 +550,26 @@ fn project_spec(
     embedders: Vec<Arc<WorkerEmbedder>>,
     power: &Path,
 ) -> ProjectSpec {
+    let door = norn::project::Door::in_dir(b, f.state.path());
+    project_spec_on(b, f, embedders, power, door)
+}
+
+/// [`project_spec`] with the project table's DOOR: a test that opens the project again keeps one table store for both
+/// opens (a store dropped on the runtime frees its lease later).
+fn project_spec_on(
+    b: &saman::Blocking,
+    f: &Fixture,
+    embedders: Vec<Arc<WorkerEmbedder>>,
+    power: &Path,
+    door: norn::project::Door,
+) -> ProjectSpec {
     ProjectSpec {
-        door: norn::project::Door::in_dir(b, f.state.path()),
+        door: Arc::new(door),
         root: f.root.clone(),
-        caches: ratatoskr::search::caches::Caches::new(f.state.path()),
+        caches: muninn::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
-        home: f.home.path().to_path_buf(),
-        config_dir: f.home.path().join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        deny: SharedDeny::load(b, f.home.path(), &f.home.path().join(".config/drgnx")),
+        parsers: holl::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: embedders
             .into_iter()
@@ -699,7 +718,10 @@ fn worktree_maps_to_the_main_store() {
                 &f.root,
                 &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
             );
-            let door = norn::project::Door::in_dir(b, f.state.path());
+            // the project's door is the one writer of the state's work.db: the lookups below ask through it too
+            let mut s = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            s.root = wt.clone();
+            let door = s.door.clone();
             let (main_root, main_id) = project_id(&door, &f.root).await.unwrap();
             let (wt_root, wt_id) = project_id(&door, &wt).await.unwrap();
             assert_eq!(wt_id, main_id);
@@ -714,8 +736,6 @@ fn worktree_maps_to_the_main_store() {
                 main_id.starts_with('p') && main_id[1..].bytes().all(|b| b.is_ascii_hexdigit())
             );
 
-            let mut s = project_spec(b, &f, vec![], Path::new("/nonexistent"));
-            s.root = wt.clone();
             let p = Project::open(s).await.unwrap();
             assert_eq!(p.id(), main_id);
             assert!(
@@ -749,11 +769,10 @@ fn worktree_without_its_main_checkout_is_its_own_root() {
                     }
                 }
             }
-            let (root, _) = project_id(&norn::project::Door::in_dir(b, f.state.path()), &wt)
-                .await
-                .unwrap();
-            assert_eq!(root, eitri::fs::canonicalize_async(&wt).await.unwrap());
+            // the project's door is the one writer of the state's work.db: the lookup asks through it
             let mut s = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            let (root, _) = project_id(&s.door, &wt).await.unwrap();
+            assert_eq!(root, eitri::fs::canonicalize_async(&wt).await.unwrap());
             s.root = root;
             let p = Project::open(s).await.unwrap();
             p.refresh_now().await.unwrap();
@@ -780,13 +799,12 @@ fn denied_root_refused_and_canary_never_embedded() {
         repo_at(b, &inside, &[("a.el", "(defun a () 1)\n")]);
         let state = tempfile::tempdir().unwrap();
         let spec_for = |root: PathBuf| ProjectSpec {
-            door: norn::project::Door::in_dir(b, state.path()),
+            door: Arc::new(norn::project::Door::in_dir(b, state.path())),
             root,
-            caches: ratatoskr::search::caches::Caches::new(state.path()),
+            caches: muninn::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
-            parsers: ratatoskr::parse_worker::test_parsers(b),
+            deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
+            parsers: holl::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: vec![],
             power_root: PathBuf::from("/nonexistent"),
@@ -933,8 +951,7 @@ fn battery_holds_tier2_and_tier1_goes_on() {
     .unwrap()
 }
 
-/// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`; on battery that
-/// worker measures nothing and caches nothing.
+/// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`, which measures.
 #[test]
 fn index_now_overrides_battery() {
     saman::entry(|b| {
@@ -954,15 +971,47 @@ fn index_now_overrides_battery() {
             let facts = embedder.facts();
             assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
             let ready = facts.ready.expect("the worker said its device");
-            assert_eq!(ready["device"], "cpu");
-            assert!(
-                ready["why"].as_str().unwrap().contains("battery"),
-                "{ready}"
+            let why = ready["why"].as_str().unwrap();
+            assert!(!why.contains("nothing measured"), "{ready}");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. A choice measured on battery is kept with a mark: the next worker on battery takes it and measures nothing,
+/// and the first one on AC measures and puts its own choice, with no mark, in its place.
+#[test]
+fn a_choice_measured_on_battery_is_kept_until_ac() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (cache, bat, ac) = (
+                tempfile::tempdir().unwrap(),
+                power(b, false),
+                power(b, true),
             );
-            assert!(
-                !eitri::fs::present_async(&cache.path().join("device.json")).await,
-                "nothing measured on battery is kept"
-            );
+            let file = cache.path().join("device.json");
+            let why = async |power: &Path| {
+                let embedder = WorkerEmbedder::new(spec(cache.path(), power, &[]));
+                embedder.embed_query("where is it", None).await.unwrap();
+                let ready = embedder.facts().ready.expect("the worker said its device");
+                ready["why"].as_str().unwrap().to_string()
+            };
+            let kept = || {
+                eitri::fs::read_to_string(b, &file)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            };
+
+            why(bat.path()).await;
+            let mut first = kept().unwrap_or_default();
+            assert_eq!(first["battery"], true, "kept, with its mark: {first}");
+
+            first["why"] = "kept by the test".into();
+            eitri::fs::write(b, &file, first.to_string()).unwrap();
+            assert_eq!(why(bat.path()).await, "kept by the test");
+            assert_ne!(why(ac.path()).await, "kept by the test", "AC measures");
+            let on_ac = kept().unwrap_or_default();
+            assert_eq!(on_ac["battery"], false, "{on_ac}");
         })
     })
     .unwrap()
@@ -1011,9 +1060,9 @@ fn a_wake_with_nothing_missing_stays_idle() {
     .unwrap()
 }
 
-/// Pattern B. A query on battery uses the CPU path, so it doesn't wake a sleeping dGPU.
+/// Pattern B. A query on battery takes the measured device, as on AC (`search.battery-gpu` ships as `dgpu`).
 #[test]
-fn query_on_battery_uses_the_cpu() {
+fn query_on_battery_takes_the_measured_device() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
@@ -1024,9 +1073,28 @@ fn query_on_battery_uses_the_cpu() {
                 .unwrap();
             assert_eq!(v.len(), DIMS);
             let facts = embedder.facts();
+            assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
+            assert_eq!(facts.spawns, 1);
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. Where the settings keep the GPU asleep on battery, a query there takes the CPU path and measures nothing.
+#[test]
+fn query_on_battery_takes_the_cpu_when_the_settings_say_so() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let embedder = WorkerEmbedder::new(spec(cache.path(), bat.path(), &[]));
+            embedder.set_gpu_on_battery(false);
+            embedder
+                .embed_query("where does the editor call the hub", None)
+                .await
+                .unwrap();
+            let facts = embedder.facts();
             assert_eq!(facts.device_arg.as_deref(), Some("cpu"), "{facts:?}");
             assert_eq!(facts.ready.unwrap()["device"], "cpu");
-            assert_eq!(facts.spawns, 1);
         })
     })
     .unwrap()
@@ -1058,6 +1126,9 @@ async fn with_trees(b: &saman::Blocking, n: usize) -> (Fixture, Project, Vec<Pat
     let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
         .await
         .unwrap();
+    // the rows under this fixture ask for the answer of the check their query starts. The product's own short bound on
+    // that wait ("checking" in the answer) is another row's (`the_base_gate_never_waits_for_a_pass_past_its_wait`)
+    p.set_gate_wait(BOUND);
     p.refresh_now().await.unwrap();
     (f, p, trees)
 }
@@ -1080,7 +1151,7 @@ async fn tree_rows(p: &Project, key: &str) -> Vec<(String, Option<String>)> {
 }
 
 /// The tree's line in the project's tree status.
-async fn tree_live(p: &Project, key: &str) -> ratatoskr::search::project::TreeLive {
+async fn tree_live(p: &Project, key: &str) -> muninn::search::project::TreeLive {
     p.tree_status()
         .await
         .unwrap()
@@ -1175,36 +1246,80 @@ fn a_worktree_named_through_a_link_is_seeded() {
     .unwrap()
 }
 
-/// Pattern D. A feed subscriber that lagged past the channel's 256 versions marks the trees stale and re-diffs them:
-/// the version it missed reaches the overlay.
+/// Pattern D. The watcher lost events (the kernel's queue overflowed): every worktree is read again as a whole, so an edit
+/// that no event named reaches its overlay.
 #[test]
-fn lagged_feed_rediffs() {
+fn a_lost_queue_reads_the_worktrees_again() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
+            let q = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_rows(&p, &key).await.is_empty());
             edit(b, &trees[0], "core/f1.el", "missed-fn");
-            let (tx, rx) = tokio::sync::broadcast::channel(256);
-            let version = |path: &str| ratatoskr::streams::tap::Touched {
-                worktree: key.clone(),
-                path: path.into(),
-            };
-            // the version of f1 is the first of 300: the subscriber never sees it
-            tx.send(version("core/f1.el")).unwrap();
-            for _ in 0..299 {
-                tx.send(version("core/f0.el")).unwrap();
-            }
-            drop(tx);
             let checks = tree_live(&p, &key).await.checks;
-            p.feed(rx).expect("the first feed is taken").await.unwrap();
+            q.send(hrafn::WatchEvent::Overflow);
+            p.view_for(&trees[0], false).await.unwrap();
             p.settle_trees().await;
-            let rows = tree_rows(&p, &key).await;
-            assert_eq!(
-                rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
-                ["core/f1.el"]
+            assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
+            assert!(
+                tree_live(&p, &key).await.checks > checks,
+                "the whole tree was read"
             );
-            assert!(tree_live(&p, &key).await.checks > checks, "a lag re-diffs");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B: tier 2 takes each request on a permit that the test gives. An event of the project's own watcher names a file
+/// of a worktree: that file is embedded before the rest, though it is the last one in every other order. Nothing but the
+/// watcher tells the index of it.
+#[test]
+fn a_file_that_changed_in_a_worktree_is_embedded_before_the_rest() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
+            let f = fixture(b, &lisp_files(20));
+            let wt = f.home.path().join("src/wt-0");
+            let at = wt.to_str().unwrap();
+            git(b, &f.root, &["worktree", "add", "-q", "-b", "topic", at]);
+            let embedder = Arc::new(WorkerEmbedder::new(spec(
+                cache.path(),
+                ac.path(),
+                &["--device", "cpu"],
+            )));
+            let permits = Arc::new(Semaphore::new(0));
+            let mut s = project_spec(b, &f, vec![embedder], ac.path());
+            s.test_permits = Some(permits.clone());
+            let p = Project::open(s).await.unwrap();
+            p.set_gate_wait(BOUND);
+            p.refresh_now().await.unwrap();
+            let q = quiet_watch(b, &p);
+            let key = seeded(&p, &wt).await;
+            edit(b, &wt, "core/f9.el", "edited-in-the-worktree");
+            let mut arrived = p.arrivals();
+            q.send(hrafn::WatchEvent::File {
+                tree: key,
+                rel: "core/f9.el".into(),
+            });
+            // the project's reader has the event: no driver runs here, so only the question below takes it
+            clock::timeout(Duration::from_secs(10), arrived.changed())
+                .await
+                .expect("the event arrives")
+                .unwrap();
+            p.view_for(&wt, false).await.unwrap();
+            p.settle_trees().await;
+            p.start_tier2();
+            // a request holds the chunks of 4 files: `f9` is the last of 20 by its name
+            permits.add_permits(2);
+            status_until(&p, "the first files", |s| s.embedded >= 4).await;
+            let vectors = p.cache(&model_id()).await.unwrap();
+            let left = hrafn::missing(p.store(), &vectors, 1000).await.unwrap();
+            assert!(!left.is_empty(), "the rest waits");
+            assert!(
+                left.iter().all(|(_, _, t)| !t.contains("Run number 9.")),
+                "the changed file is embedded first"
+            );
         })
     })
     .unwrap()
@@ -1428,6 +1543,7 @@ fn a_stale_trees_first_answer_has_the_edit() {
             let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
                 .await
                 .unwrap();
+            p.set_gate_wait(BOUND);
             let v = p.view_for(&trees[0], false).await.unwrap();
             assert_eq!(row_paths(&p, &key).await, ["core/f2.el"]);
             assert!(v.fresh.exact(), "{:?}", v.fresh);
@@ -1464,7 +1580,8 @@ fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
             assert!(!l.watched);
             assert_eq!(
                 l.state,
-                hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost)
+                TreeState::Unwatched(UnwatchedWhy::Lost),
+                "the watch was refused"
             );
             assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
             assert!(v.fresh.exact(), "{:?}", v.fresh);
@@ -1546,7 +1663,7 @@ fn differing(b2: &saman::Blocking, base: &Path, tree: &Path) -> Vec<String> {
 /// The answer for ROOT once the checks it started have ended. The project's gate wait is the test's bound: the gate waits
 /// for the passes and checks it starts, and `settle_trees` is the event that ends the wait for the rest. A tree that is not watched checks on
 /// every query, so the answer judged is the second one, with its own check ended too; its lags are `Checking` only.
-async fn settled_view(p: &Project, root: &Path) -> ratatoskr::search::project::ViewOf {
+async fn settled_view(p: &Project, root: &Path) -> muninn::search::project::ViewOf {
     p.view_for(root, false).await.unwrap();
     p.settle_trees().await;
     let v = p.view_for(root, false).await.unwrap();
@@ -1731,6 +1848,185 @@ fn the_reader_thread_of_a_real_watcher_ends_after_close() {
     .unwrap();
 }
 
+/// The project P watched by the real watcher.
+#[cfg(target_os = "linux")]
+fn really_watched(b: &saman::Blocking, p: &Project) {
+    let w = Arc::new(hrafn::ProjectWatch::new({
+        let common = p.root().join(".git");
+        move || hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
+    }));
+    w.add_tree(b, hrafn::TreeSpec::main(p.root())).unwrap();
+    p.watch(b, w);
+}
+
+/// Pattern D. A folder that moves out of the project takes its files with it: the kernel tells of the folder alone, neither
+/// the commit nor git's index moves, and the answer after it has no file at the old place (their rows stayed, and the answer
+/// was exact). Out of the project, because files at a new place in it would start a pass over everything.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_moves_leaves_no_file_at_its_old_place() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            really_watched(b, &p);
+            let first = p.view_for(&f.root, false).await.unwrap();
+            assert!(first.fresh.exact(), "{:?}", first.fresh);
+            eitri::fs::rename(b, f.root.join("core"), f.root.with_file_name("taken")).unwrap();
+            let v = p.view_for(&f.root, false).await.unwrap();
+            let paths: Vec<String> = p
+                .store()
+                .handle()
+                .read(|c| {
+                    let mut st = c.prepare("select path from file where tree = 0 order by path")?;
+                    Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+                })
+                .await
+                .unwrap();
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+            assert!(
+                !paths.iter().any(|p| p.starts_with("core/")),
+                "the old place: {paths:?}"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree: each file of the old place is gone from the worktree's view.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_moves_leaves_no_file_at_its_old_place() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            really_watched(b, &p);
+            let key = seeded(&p, &trees[0]).await;
+            assert!(tree_live(&p, &key).await.watched);
+            let first = p.view_for(&trees[0], false).await.unwrap();
+            assert!(first.fresh.exact(), "{:?}", first.fresh);
+            eitri::fs::rename(b, trees[0].join("core"), trees[0].join("moved")).unwrap();
+            let v = p.view_for(&trees[0], false).await.unwrap();
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+            let rows = tree_rows(&p, &key).await;
+            let at = |dir: &str, there: bool| {
+                rows.iter()
+                    .filter(|(p, blob)| p.starts_with(dir) && blob.is_some() == there)
+                    .count()
+            };
+            assert_eq!(at("moved/", true), 3, "the new place: {rows:?}");
+            assert_eq!(at("core/", false), 3, "the old place: {rows:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// The paths that the view of V shows: the base's rows with the tree's own over them.
+#[cfg(target_os = "linux")]
+async fn shown(p: &Project, v: &muninn::search::project::ViewOf) -> Vec<String> {
+    let tree = v.view.tree();
+    p.store()
+        .handle()
+        .read(move |c| {
+            let mut st = c.prepare(
+                "select path from file f where tree in (0, ?1) and blob is not null
+                   and (tree = ?1 or not exists (select 1 from file t where t.tree = ?1 and t.path = f.path))
+                 order by path",
+            )?;
+            Ok(st
+                .query_map([tree], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Git ignored the folder `gen` of the checkout at ROOT when it joined the watch, by the rules in RULES. The rules let the
+/// folder in: the next answer has its file, and a save in the folder after it is in the answer after that (the folder had no
+/// watch, so no event told of that save, and the answer was exact).
+#[cfg(target_os = "linux")]
+async fn a_folder_that_the_rules_let_in(
+    b: &saman::Blocking,
+    p: &Project,
+    root: &Path,
+    rules: &Path,
+) {
+    eitri::fs::write(b, rules, "gen/\n").unwrap();
+    edit_new(b, root, "gen/first.el", "first-made-fn");
+    really_watched(b, p);
+    // a worktree is seeded, joins the watch and is exact
+    p.view_for(root, false).await.unwrap();
+    p.settle_trees().await;
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    assert!(!shown(p, &v).await.contains(&"gen/first.el".to_string()));
+    eitri::fs::write(b, rules, "").unwrap();
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    let paths = shown(p, &v).await;
+    assert!(paths.contains(&"gen/first.el".to_string()), "{paths:?}");
+    edit(b, root, "gen/second.el", "second-made-fn");
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    let paths = shown(p, &v).await;
+    assert!(paths.contains(&"gen/second.el".to_string()), "{paths:?}");
+}
+
+/// Pattern D. The main checkout's `.gitignore` lets a folder in.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_gitignore_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let rules = f.root.join(".gitignore");
+            a_folder_that_the_rules_let_in(b, &p, &f.root, &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The repository's own exclude file lets a folder in: it is no file of a checkout, and it counts for each one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_the_exclude_file_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let rules = f.root.join(".git/info/exclude");
+            a_folder_that_the_rules_let_in(b, &p, &f.root, &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree, by its own `.gitignore`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_gitignore_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            let rules = trees[0].join(".gitignore");
+            a_folder_that_the_rules_let_in(b, &p, &trees[0], &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree, by the exclude file of the common git folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_the_exclude_file_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, trees) = with_trees(b, 1).await;
+            let rules = f.root.join(".git/info/exclude");
+            a_folder_that_the_rules_let_in(b, &p, &trees[0], &rules).await;
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. On `ENOSPC` the least recently used tree is unwatched (the new one is watched), and the unwatched tree
 /// still answers right after its check.
 #[test]
@@ -1754,10 +2050,7 @@ fn watch_budget_unwatches_lru_tree() {
             );
             let la = tree_live(&p, &a).await;
             assert!(!la.watched);
-            assert_eq!(
-                la.state,
-                hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Evicted)
-            );
+            assert_eq!(la.state, TreeState::Unwatched(UnwatchedWhy::Evicted));
             edit(b, &trees[0], "core/f2.el", "after-unwatch-fn");
             p.view_for(&trees[0], false).await.unwrap();
             p.settle_trees().await;
@@ -1783,7 +2076,7 @@ fn query_check_is_stat_bound_and_coalesced() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
-            let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+            let not_watched = TreeState::Unwatched(UnwatchedWhy::NotWatched);
             assert_eq!(tree_live(&p, &key).await.state, not_watched);
             let before = tree_live(&p, &key).await.checks;
             edit(b, &trees[0], "core/f1.el", "dirty-fn");
@@ -1830,7 +2123,7 @@ fn query_check_is_stat_bound_and_coalesced() {
 fn resident_cap_evicts_lru() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
-            use ratatoskr::search::project::RESIDENT_CAP;
+            use muninn::search::project::RESIDENT_CAP;
             let (_f, p, trees) = with_trees(b, RESIDENT_CAP + 1).await;
             let mut keys = Vec::new();
             for (i, t) in trees.iter().enumerate().take(RESIDENT_CAP) {
@@ -1855,6 +2148,75 @@ fn resident_cap_evicts_lru() {
             assert!(held.contains(&keys[0]), "{held:?}");
             assert!(tree_rows(&p, &keys[1]).await.is_empty());
             assert_eq!(tree_rows(&p, &keys[0]).await.len(), 1);
+        })
+    })
+    .unwrap()
+}
+
+/// The keys of the worktrees that P holds.
+async fn held(p: &Project) -> Vec<String> {
+    let trees = p.tree_status().await.unwrap();
+    trees.into_iter().map(|t| t.key).collect()
+}
+
+/// Until a drop of a worktree is at HOLD: the worktree is chosen, and the drop has not had its turn.
+async fn chosen(hold: &muninn::search::project::RoundHold) {
+    stund::real::timeout(Duration::from_secs(60), hold.reached(1))
+        .await
+        .expect("a worktree is chosen");
+}
+
+/// Pattern D. A worktree that is used after the cap chose it, and before its drop has its turn, stays: the cap chooses again.
+#[test]
+fn a_worktree_used_after_the_cap_chose_it_stays() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 3).await;
+            let p = Arc::new(p);
+            p.set_resident_cap(2);
+            let first = seeded(&p, &trees[0]).await;
+            let second = seeded(&p, &trees[1]).await;
+            let hold = p.hold_drop();
+            let (p2, root) = (p.clone(), trees[2].clone());
+            let asked = clock::spawn("test:third", async move { seeded(&p2, &root).await });
+            chosen(&hold).await;
+            p.view_for(&trees[0], false).await.unwrap();
+            hold.let_go();
+            let third = asked.await.unwrap();
+            let held = held(&p).await;
+            assert_eq!(held.len(), 2, "{held:?}");
+            assert!(held.contains(&first) && held.contains(&third), "{held:?}");
+            assert!(!held.contains(&second), "{held:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The sweep found a worktree's folder gone, and before the drop has its turn the folder is back and a query uses
+/// it: the worktree stays, with its rows.
+#[test]
+fn a_worktree_used_after_the_sweep_chose_it_stays() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            let p = Arc::new(p);
+            edit(b, &trees[0], "core/f0.el", "stays-fn");
+            let key = seeded(&p, &trees[0]).await;
+            let away = trees[0].with_file_name("away");
+            eitri::fs::rename(b, &trees[0], &away).unwrap();
+            let hold = p.hold_drop();
+            let p2 = p.clone();
+            let swept = clock::spawn("test:sweep", async move { p2.sweep_trees().await });
+            chosen(&hold).await;
+            eitri::fs::rename(b, &away, &trees[0]).unwrap();
+            let v = p.view_for(&trees[0], false).await.unwrap();
+            hold.let_go();
+            assert_eq!(swept.await.unwrap().unwrap(), 0, "nothing is dropped");
+            assert_eq!(held(&p).await, std::slice::from_ref(&key));
+            assert_eq!(tree_rows(&p, &key).await.len(), 1);
+            let after = p.view_for(&trees[0], false).await.unwrap();
+            assert_eq!(after.view, v.view);
+            assert!(after.fresh.exact(), "{:?}", after.fresh);
         })
     })
     .unwrap()
@@ -1912,11 +2274,12 @@ fn restart_rechecks_stale_tree() {
             let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
                 .await
                 .unwrap();
-            let reopened = hrafn::TreeState::Stale(hrafn::StaleWhy::Reopened);
-            assert_eq!(tree_live(&p, &key).await.state, reopened);
+            p.set_gate_wait(BOUND);
+            let opened = TreeState::Stale(Doubt::Opened);
+            assert_eq!(tree_live(&p, &key).await.state, opened);
             // the query waits for the check: the state is the one after it, and the edits are in the answer already
             let v = p.view_for(&trees[0], false).await.unwrap();
-            let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+            let not_watched = TreeState::Unwatched(UnwatchedWhy::NotWatched);
             assert_eq!(v.state, Some(not_watched));
             p.settle_trees().await;
             assert_eq!(
@@ -2009,9 +2372,13 @@ fn base_setting_builds_from_that_checkout() {
             );
             edit(b, &next, "core/f1.el", "next-line-fn");
             git(b, &next, &["commit", "-qam", "next"]);
-            let mut spec = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            // one project table for both opens: a door made again per open would meet the old one's lease
+            let table = norn::store::CoordDb::spawn(b, f.state.path().join(norn::schema::FILE));
+            let door = || norn::project::Door::new(table.clone());
+            let mut spec = project_spec_on(b, &f, vec![], Path::new("/nonexistent"), door());
             spec.base = Some(next.clone());
             let p = Project::open(spec).await.unwrap();
+            p.set_gate_wait(BOUND);
             p.refresh_now().await.unwrap();
             assert!(base_names(&p).await.contains(&"next-line-fn".to_string()));
             assert_eq!(
@@ -2028,11 +2395,19 @@ fn base_setting_builds_from_that_checkout() {
                 ["core/f1.el"],
                 "main differs from the base in f1"
             );
-            drop(p);
+            // ended, then opened: the project's store is closed and awaited before the reopen
+            p.close().await;
             // back to main as the base: tier 1 rebuilds from it
-            let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
-                .await
-                .unwrap();
+            let p = Project::open(project_spec_on(
+                b,
+                &f,
+                vec![],
+                Path::new("/nonexistent"),
+                door(),
+            ))
+            .await
+            .unwrap();
+            p.set_gate_wait(BOUND);
             p.refresh_now().await.unwrap();
             let n = base_names(&p).await;
             assert!(!n.contains(&"next-line-fn".to_string()), "{n:?}");
@@ -2040,6 +2415,8 @@ fn base_setting_builds_from_that_checkout() {
                 p.view_for(&f.root, false).await.unwrap().view,
                 hrafn::View::Base
             );
+            p.close().await;
+            table.end(b);
         })
     })
     .unwrap()
@@ -2087,11 +2464,7 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
             );
 
             // the grammar is built: the next tick parses the unedited file again
-            assert!(
-                parsers
-                    .replace(ratatoskr::parse_worker::test_set(b))
-                    .moved()
-            );
+            assert!(parsers.replace(holl::parse_worker::test_set(b)).moved());
             assert!(
                 p.run_due().await.unwrap().is_some(),
                 "the moved stamp runs tier 1"
@@ -2179,11 +2552,13 @@ fn the_merges_of_a_pass_wait_for_a_saturated_disk_and_never_hold_the_pass() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, _trees) = with_trees(b, 0).await;
             let _tx = quiet_watch(b, &p);
-            // this test puts the store under pressure by an event: the store judges by its own limits again
+            // this test puts the store under pressure by an event: the store judges by its own limits again, and the good
+            // commits of the passes do not end the state (the checkpoint's report below does)
             p.store()
-                .observe_pressure(urdr::pressure::Event::JudgeBy(
-                    urdr::pressure::Limits::DEFAULT,
-                ))
+                .observe_pressure(urdr::pressure::Event::JudgeBy(urdr::pressure::Limits {
+                    calm: u32::MAX,
+                    ..urdr::pressure::Limits::DEFAULT
+                }))
                 .await
                 .unwrap();
             p.store()

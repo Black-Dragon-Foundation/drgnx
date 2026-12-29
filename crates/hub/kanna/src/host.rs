@@ -173,7 +173,7 @@ pub fn main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr browser-host: {e}"));
+            annall::err_line(&format!("drgnx browser-host: {e}"));
             return EXIT_USAGE;
         }
     };
@@ -182,14 +182,14 @@ pub fn main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
         && let Err(why) = check_layered(b)
     {
         annall::err_line(&format!(
-            "ratatoskr browser-host: refusing to run outside the browser layer: {why}"
+            "drgnx browser-host: refusing to run outside the browser layer: {why}"
         ));
         return EXIT_FAILED;
     }
     let (hub, ready) = match (take_fd(a.hub_fd), take_fd(a.ready_fd)) {
         (Ok(h), Ok(r)) => (h, r),
         (Err(e), _) | (_, Err(e)) => {
-            annall::err_line(&format!("ratatoskr browser-host: {e}"));
+            annall::err_line(&format!("drgnx browser-host: {e}"));
             return EXIT_FAILED;
         }
     };
@@ -280,7 +280,7 @@ pub fn chromium_env(cfg: &HostCfg) -> Vec<(String, String)> {
 /// closes. Its exit code: [`EXIT_OK`] after the hub's EOF, [`EXIT_FAILED`] when the stream broke.
 pub fn serve(b2: &saman::Blocking, cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
     let fail = |what: String| {
-        annall::err_line(&format!("ratatoskr browser-host: {what}"));
+        annall::err_line(&format!("drgnx browser-host: {what}"));
         EXIT_FAILED
     };
     // off fd 3, where the inherited end is not close-on-exec
@@ -331,7 +331,7 @@ pub fn serve(b2: &saman::Blocking, cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) 
                     // as with EOF
                     Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break EXIT_OK,
                     Err(e) => {
-                        annall::err_line(&format!("ratatoskr browser-host: reading the hub: {e}"));
+                        annall::err_line(&format!("drgnx browser-host: reading the hub: {e}"));
                         break EXIT_FAILED;
                     }
                 };
@@ -342,7 +342,7 @@ pub fn serve(b2: &saman::Blocking, cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) 
                         }
                     }
                     Err(e) => {
-                        annall::err_line(&format!("ratatoskr browser-host: the hub's stream: {e}"));
+                        annall::err_line(&format!("drgnx browser-host: the hub's stream: {e}"));
                         break EXIT_FAILED;
                     }
                 }
@@ -366,12 +366,12 @@ pub fn serve(b2: &saman::Blocking, cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) 
                 KIND_CDP => match &browser {
                     Some(b) => b.send(f.payload),
                     None => annall::err_line(
-                        "ratatoskr browser-host: a CDP message while no browser runs: dropped",
+                        "drgnx browser-host: a CDP message while no browser runs: dropped",
                     ),
                 },
                 KIND_CONTROL => control(b2, cfg, &f.payload, &mut browser, &out, &sink),
                 k => annall::err_line(&format!(
-                    "ratatoskr browser-host: a frame of unknown kind {k}: dropped"
+                    "drgnx browser-host: a frame of unknown kind {k}: dropped"
                 )),
             }
         }
@@ -410,7 +410,7 @@ fn control(
             }
         }
         _ => annall::err_line(&format!(
-            "ratatoskr browser-host: an unknown control frame: {}",
+            "drgnx browser-host: an unknown control frame: {}",
             String::from_utf8_lossy(&payload[..payload.len().min(200)])
         )),
     }
@@ -519,7 +519,7 @@ impl StderrSink {
 
 fn write_tail(b: &saman::Blocking, path: &Path, tail: &[u8]) {
     if let Err(e) = eitri::fs::write(b, path, tail) {
-        annall::err_line(&format!("ratatoskr browser-host: {}: {e}", path.display()));
+        annall::err_line(&format!("drgnx browser-host: {}: {e}", path.display()));
     }
 }
 
@@ -553,7 +553,7 @@ impl Browser {
             Ok(s) => Some(Browser::run(cfg, s, out, sink)),
             Err((code, e)) => {
                 annall::err_line(&format!(
-                    "ratatoskr browser-host: cannot start the browser: {e}"
+                    "drgnx browser-host: cannot start the browser: {e}"
                 ));
                 out.control(json!({
                     "ev": "exited", "code": code, "signal": null,
@@ -578,7 +578,7 @@ impl Browser {
                 for msg in rx {
                     if let Err(e) = to.write_all(&msg) {
                         annall::err_line(&format!(
-                            "ratatoskr browser-host: writing to the browser: {e}"
+                            "drgnx browser-host: writing to the browser: {e}"
                         ));
                         break;
                     }
@@ -595,9 +595,7 @@ impl Browser {
         let (mut gone_r, gone_w) = match pipe() {
             Ok((r, w)) => (Some(File::from(r)), Some(File::from(w))),
             Err(e) => {
-                annall::err_line(&format!(
-                    "ratatoskr browser-host: the reader's stop pipe: {e}"
-                ));
+                annall::err_line(&format!("drgnx browser-host: the reader's stop pipe: {e}"));
                 (None, None)
             }
         };
@@ -613,7 +611,7 @@ impl Browser {
                             }
                             Ok(_) => {}
                             Err(e) => annall::err_line(&format!(
-                                "ratatoskr browser-host: from the browser: {e}: dropped"
+                                "drgnx browser-host: from the browser: {e}: dropped"
                             )),
                         }
                     }
@@ -705,7 +703,7 @@ impl Browser {
                 annall::done(saman::recv_timeout(b, &drained, DRAIN), "host");
                 live.store(false, Ordering::Release);
                 annall::err_line(&format!(
-                    "ratatoskr browser-host: the browser exited (code {code:?}, signal {signal:?})"
+                    "drgnx browser-host: the browser exited (code {code:?}, signal {signal:?})"
                 ));
                 o.control_then(
                     json!({"ev": "exited", "code": code, "signal": signal}),
@@ -738,7 +736,7 @@ impl Browser {
 
     fn send(&self, msg: Vec<u8>) {
         if msg.contains(&0) {
-            annall::err_line("ratatoskr browser-host: a CDP message with a NUL in it: dropped");
+            annall::err_line("drgnx browser-host: a CDP message with a NUL in it: dropped");
             return;
         }
         let mut msg = msg;
@@ -752,9 +750,7 @@ impl Browser {
     /// with the pipe closed first, a browser that ends at the pipe's end (as Chromium does) could exit 0 before the
     /// signal came, and a stop read as the browser leaving by itself.
     fn stop(mut self, b: &saman::Blocking, why: &str) {
-        annall::err_line(&format!(
-            "ratatoskr browser-host: stopping the browser ({why})"
-        ));
+        annall::err_line(&format!("drgnx browser-host: stopping the browser ({why})"));
         self.signal(libc::SIGTERM);
         drop(self.to_chrome.take());
         if let Err(RecvTimeoutError::Timeout) = saman::recv_timeout(b, &self.done, self.grace) {

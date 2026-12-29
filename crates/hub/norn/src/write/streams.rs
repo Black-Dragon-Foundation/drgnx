@@ -6,7 +6,7 @@
 
 use crate::store::{CoordError, WTx};
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::entity::{self, EntityNew, Home, Origin};
 use urdr::graph::guard::{self, Guard, Target};
 use urdr::graph::link;
 use urdr::graph::{Class, TxMeta, WriteError};
@@ -65,7 +65,7 @@ pub fn put(
         EntityNew {
             id: eid.clone(),
             kind: "stream".into(),
-            project: task.as_ref().and_then(|t| t.project),
+            home: task.as_ref().map_or(Home::HUB, Home::like),
             title: Some(match branch {
                 Some(b) => format!("trunk of {b}"),
                 None => format!("stream {id}"),
@@ -122,7 +122,7 @@ mod tests {
             EntityNew {
                 id: "task:t1".into(),
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("t".into()),
                 status: None,
                 body: None,

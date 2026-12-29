@@ -146,8 +146,8 @@ fn unsupported_types_are_refused_with_the_wit_name() {
             "acme:thing@1.0.0/i.f, parameter `x`",
         ),
         (
-            "variant v { a }\n  f: func() -> v;",
-            "acme:thing@1.0.0/i.f, result",
+            "variant v { a(list<u8>) }\n  f: func() -> v;",
+            "acme:thing@1.0.0/i.f, result: variant `v`, case `a`: a list inside a variant is not supported",
         ),
     ];
     for (body, named) in cases {

@@ -1,7 +1,7 @@
 //! Timing rows for agents in the editor (`#[ignore]`: they run through `test/timing-rust.sh`, never in a plain `cargo
 //! test`; docs/develop/hub.md, "The buffer view").
 
-use ratatoskr::editor::project::{Pos, project};
+use laekr::project::{Pos, project};
 
 /// Five agents in other worktrees projected three-way onto one 5,000-line buffer the user has edited in 2 ms at the
 /// 95th percentile (the budget of design §13: "hub projection of 5 agents onto 5,000 lines ≤ 2 ms").
@@ -60,7 +60,7 @@ fn project_5_agents_5000_lines_within_2_ms() {
 #[test]
 #[ignore = "timing: range_update_per_op_within_100_us"]
 fn range_update_per_op_within_100_us() {
-    use ratatoskr::editor::ranges::{AgentRanges, Op};
+    use laekr::ranges::{AgentRanges, Op};
     let base: String = (1..=5000)
         .map(|n| format!("fn line_{n}() {{}}\n"))
         .collect();
@@ -101,7 +101,7 @@ fn range_update_per_op_within_100_us() {
 #[test]
 #[ignore = "timing: blame_rebuild_5000_lines"]
 fn blame_rebuild_5000_lines() {
-    use ratatoskr::editor::ranges::AgentRanges;
+    use laekr::ranges::AgentRanges;
     // the text and its blame as the streams give them: a line's own characters are the base's (no span)
     let mut text = String::new();
     let mut blame: Vec<(std::ops::Range<usize>, String)> = Vec::new();

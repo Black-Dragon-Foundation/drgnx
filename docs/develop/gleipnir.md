@@ -4,7 +4,7 @@ Gleipnir is the Rust sandbox in `crates/hub/gleipnir` ([runtime.md](runtime.md#c
 inside a boundary the kernel enforces: bubblewrap with Landlock and seccomp on Linux (the full tier), Landlock and
 seccomp alone (the reduced tier), or Seatbelt on macOS. It is self-contained: the caller passes every path, name and
 port, and nothing in gleipnir names a drgnx directory or reads a drgnx variable. The hub runs every agent session in
-it ([hub.md](hub.md#session-start-lock-sandbox-and-matrix)); what is left of the old Lisp libraries is in
+it ([hub.md](hub.md#session-start-lock-sandbox-and-matrix)); the sandbox's wider design is in
 [sandbox.md](sandbox.md).
 
 Each section below is written by the task named in it.
@@ -101,9 +101,9 @@ this returns.
   socketpair: the host's end to `Sandbox::prepare`, the hub's end in `Launch.browser`; the caller reads the status
   with `inner::read_status_for(…, browser)`. `context` opens `<data>/browsers` inside the closed data dir, where
   `drgnx browser install` puts its downloads.
-- Agent sessions (`agents/launch.rs`, `sandbox::session_spec`; Task 10): `launch::spawn(plan, req)` for a worker or
-  manager, `launch::spawn_plain(plan, sid)` for a chat with no project and `launch::spawn_chat(plan, sid, project)`
-  for a chat in a project (`launch::kind(role, cwd, scratch)` picks: the cwd is the scratch dir → plain; else a chat →
+- Agent sessions (`agents/launch.rs`, `sandbox::session_spec`; Task 10): `launch::spawn(sb, plan, req)` for a worker or
+  manager, `launch::spawn_plain(sb, plan, sid)` for a chat with no project and `launch::spawn_chat(sb, plan, sid,
+  project)` (`sb`: the sandbox `launch::detect` found, asked once for a launch) for a chat in a project (`launch::kind(role, cwd, scratch)` picks: the cwd is the scratch dir → plain; else a chat →
   project chat; else the worktree launch, which refuses a chat) return a `Launch { spec, status, layers }`:
   the `draugr::Spec` of the lock's argv inside Gleipnir, and the status pipe the caller reads with
   `gleipnir::read_status` after spawning (an unread status means the start is unknown: kill the session). No path
@@ -167,8 +167,8 @@ this returns.
     passes): the full tier, else the reduced tier; neither: refused with the full tier's reason and fix (so a bwrap that
     is installed but cannot run, as in a container without `unmask=ALL`, never gets picked). `launch::launch` and the
     `spawn*` functions are async for it; the check runs on a blocking thread with a runtime of its own.
-- `ratatoskr relay --parent-pid PID [--ready-fd N] (PORT=SOCKET | fd:N=SOCKET)…` runs [the relay](#the-relay-task-11).
-- `ratatoskr sandbox check` and the doctor's `sandbox` section run [the check](#the-check); `sandbox::run_probe`
+- `drgnx relay --parent-pid PID [--ready-fd N] (PORT=SOCKET | fd:N=SOCKET)…` runs [the relay](#the-relay-task-11).
+- `drgnx sandbox check` and the doctor's `sandbox` section run [the check](#the-check); `sandbox::run_probe`
   spawns its probe, and `sandbox::check_blocking` gives it a runtime of its own. On the reduced tier both add
   `sandbox_settings::REDUCED_CANNOT_PIN` (the text line, and `pins_note` in the JSON; null elsewhere).
 - Your settings files (`crates/hub/dromi/src/sandbox_settings.rs`, unified settings design §13), for phase 6's job
@@ -189,7 +189,7 @@ this returns.
     pinned at its target when that lies in a write root, else not at all (it is not writable); the link itself, like a
     missing file, stays replaceable. The reduced tier has no mount namespace and Landlock only adds rights, so a pin
     there does nothing: the review gate (workspace trust) guards those files, and the check says so.
-- `ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH] [--pause-before-spawn FIFO]
+- `drgnx sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH] [--pause-before-spawn FIFO]
   [--landlock-omit PATH]… [--landlock-abi-cap N] [--settings-guards] [--browser-probe ARG]… -- CMD…` exists only with
   `test-hooks`, for the escape rows. `--settings-guards` applies both settings guards above, as a job will.
   `--browser-probe`, one per argument, puts the probe in the browser host's place (the `TestHooks::browser_argv` hook:
@@ -224,7 +224,7 @@ seen inside.
 | `tmp` | path or absent | the temporary directory; required by the reduced tier, which has no private `/tmp` |
 | `layers` | `{landlock_min_abi}` | the lowest Landlock ABI the run accepts; seccomp is not a field (always on) |
 | `extra_tcp_ports` | ports | TCP ports besides the relay's (Landlock's port rule, never counted as isolation); the full tier only, the reduced tier grants none |
-| `rlimits` | `{address_space, data, cpu_seconds, open_files}` (each a number or absent) or absent | caps on the program, set by the inner helper just before it execs it (so the relay and the browser host it started are not held), soft and hard alike, so the program cannot raise them: `RLIMIT_AS` (bytes), `RLIMIT_DATA` (bytes), `RLIMIT_CPU` (seconds; the kernel kills the program with `SIGXCPU`), `RLIMIT_NOFILE`; `RLIMIT_CORE` is one byte (`draugr::cores::CORE_LIMIT`) for every program the helper runs, whether the field is present or not: not 0, which a piped `core_pattern` (systemd-coredump) reads as "no limit" and writes the whole core, seconds of disk I/O for a crashing untrusted library. A cap of 0 is refused (`Malformed`), and macOS refuses the field: it has no helper to set the caps, and one that is not enforced is not offered. Tests: `ratatoskr`'s `sandbox_inner` (the limits read back, an allocation over the cap stopped, a spinning program killed, a cap the kernel refuses is exit 125) and the escape rows `rlimits-cap-the-program` (both tiers) |
+| `rlimits` | `{address_space, data, cpu_seconds, open_files, file_size}` (each a number or absent) or absent | caps on the program, set by the inner helper just before it execs it (so the relay and the browser host it started are not held), soft and hard alike, so the program cannot raise them: `RLIMIT_AS` (bytes), `RLIMIT_DATA` (bytes), `RLIMIT_CPU` (seconds; the kernel kills the program with `SIGXCPU`), `RLIMIT_NOFILE`, `RLIMIT_FSIZE` (bytes of the largest file); `RLIMIT_CORE` is one byte (`draugr::cores::CORE_LIMIT`) for every program the helper runs, whether the field is present or not: not 0, which a piped `core_pattern` (systemd-coredump) reads as "no limit" and writes the whole core, seconds of disk I/O for a crashing untrusted library. A cap of 0 is refused (`Malformed`), and macOS refuses the field: it has no helper to set the caps, and one that is not enforced is not offered. Tests: `ratatoskr`'s `sandbox_inner` (the limits read back, an allocation over the cap stopped, a spinning program killed, a cap the kernel refuses is exit 125) and the escape rows `rlimits-cap-the-program` (both tiers) |
 | `trace` | `"off"` (the default, left out of the JSON), `{"per_step": {"socket"}}` or `{"tree": {"socket"}}` | seeing the files the program's shell steps open ([sandbox.md](sandbox.md#seeing-the-files-a-shell-step-opens)); the socket must be one of `sockets`; `per_step` needs the full tier, and macOS refuses both (`Malformed`) |
 | `browser` | `{program, own_dir, web_port, local_ports, extra_read, host_args}` or absent | the agent browser's host, forked by the inner helper under a layer of its own ([The inner helper](#the-inner-helper), step 6b). `program` is the Chromium binary, `own_dir` its dir (`/tmp/drgnx-browser`), `web_port` the web relay's port, `local_ports` the agent's servers it may reach, `extra_read` more read roots of its layer, `host_args` the browser host's own flags (never a secret). The full tier only in phase 1 (rule 12) |
 
@@ -241,8 +241,7 @@ of `/` (no home known: its secret dirs would be `/.ssh` and so on, never the use
 
 ## What is refused
 
-The rules apply in this order, each over the whole spec, and the first that applies wins (`validate::Rule`). They
-port the parked Lisp rules (`drgnx-sandbox-validate`). On macOS, path comparisons ignore case (APFS does), which can
+The rules apply in this order, each over the whole spec, and the first that applies wins (`validate::Rule`). On macOS, path comparisons ignore case (APFS does), which can
 only refuse more. On a case-insensitive volume, macOS's `realpath` gives an existing path's stored case, so a path
 spelled in another case than its existing part is refused by rule 1 (a context path: `Malformed`); the fold catches
 the parts that do not exist yet. macOS's own links count like any other: `/tmp` is `/private/tmp` and `/home` is
@@ -339,7 +338,7 @@ A known layout gives its install root, matched on whole path components:
 - Each `PATH` dir inside the home, links resolved, gives its layout's root, else the dir itself.
 - Each link inside it gives the root of the layout it leads into. A link into no layout gives its **target file
   alone**, when that is an executable regular file, not directly in `~`, outside the config areas, with a name that
-  is not a `SECRET_FILES` entry. A link to a directory in no layout gives nothing.
+  is not a secret file's (`stig::secret::named`). A link to a directory in no layout gives nothing.
 - A link (or a `PATH` dir) into `exclude` gives nothing.
 - Never a root: the home or a parent of it, `~/.local` itself, anything inside `SECRET_DIRS`; a plain dir that is
   or lies in `~/.config`, `~/.local/share`, `~/.local/state` or `~/.cache` (only a layout root may).
@@ -348,8 +347,10 @@ A known layout gives its install root, matched on whole path components:
 Bin dirs rather than whole tool homes keep the credentials beside them out (`~/.cargo/credentials.toml` is not in
 `~/.cargo/bin`). `hide_list(&roots)` is the `hide` list for the ones inside a root, as true names:
 
-- each existing `root/<name>` for `SECRET_FILES` (`.npmrc`, `etc/npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`,
-  `.netrc`, `.git-credentials`, `.env`, `credentials`, `credentials.toml`, `credentials.json`, `auth.json`);
+- each existing `root/<name>` for the fixed names and places of the one list, `stig::secret::NAMES` and `PLACES`
+  (`.npmrc`, `etc/npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.git-credentials`, `.env`, `credentials`,
+  `credentials.toml`, `credentials.json`, `auth.json`). The list's patterns (`*.pem`, …) do not count here: the
+  certificates of a toolchain are such files;
 - every file or link named like one of the dot-names among them (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`,
   `.netrc`, `.git-credentials`, `.env`) down to `SCAN_DEPTH` = 3 below the root (`root/x`, `root/a/x`,
   `root/a/b/x`), walking no link (GL-T3-3). The scan reads each directory down to `root/a/b` once: measured on a
@@ -473,7 +474,7 @@ There is no unit test that runs a real bwrap (review S15): containers skip it. T
 
 ## The inner helper
 
-`gleipnir::inner` (Task 8). The helper is the `ratatoskr` binary itself: `ratatoskr sandbox-inner --spec-fd 3 --
+`gleipnir::inner` (Task 8). The helper is the `ratatoskr` binary itself: `drgnx sandbox-inner --spec-fd 3 --
 CMD…`. bwrap runs it as `/run/gleipnir/helper` (the full tier); the reduced tier runs it directly. It runs between
 the namespace setup and the program, and it is the only code that applies Landlock and seccomp. `main` dispatches it
 before any thread or tokio runtime exists.
@@ -718,7 +719,7 @@ the lock.
 
 **Toolchain layouts (GL-T3-2).** The toolchain roots the profile reads are the ones `toolchain::roots` knows
 (mise, cargo, rustup, nvm, pyenv, and so on). A layout it does not know (Homebrew under the home, asdf, volta, fnm,
-sdkman, bun globals beyond `~/.bun/bin`) is added by the user through the `agents.eld` read list.
+sdkman, bun globals beyond `~/.bun/bin`) is added by the user through the agents settings' read list.
 
 **The reduced tier's gaps are named where it is named (GL-T8-2, GL-T5-3).** The note `sandbox check` and the doctor add
 for the reduced tier (`REDUCED_CANNOT_PIN`) says that it cannot pin `.dir-locals.el`, `.dir-locals-2.el` and `.drgnx/`,
@@ -886,7 +887,7 @@ the program may touch is the profile's allow list.
   absolute and in canonical form; a developer dir that is `/` or holds `users_dir` is refused. `build` is a Mac
   runner's job only (below); a session's profile never has it.
 - **The build addition** (`MacContext::build`, `sbpl::MacBuild`): what a build or test job on a Mac runner needs beyond
-  a session's profile, measured by the spike under it (a Nidhogg build with Naglfar, drgnx's ERT selectors): every
+  a session's profile, measured by the spike under it (a build and test run of drgnx on a Mac runner): every
   `sysctl-read` (the compilers' and cargo's hardware queries go beyond the base's list); the whole Xcode app read-only
   when the developer dir is in one (`…/X.app/Contents/Developer`: xcodebuild, which make's shim runs, loads the app's
   SharedFrameworks); the account's per-user folder (`getconf DARWIN_USER_DIR`'s parent, by true name) read and written
@@ -1041,7 +1042,7 @@ be a plain name. Removing it is the caller's job.
 `src/sbpl/base.sbpl` is the Seatbelt base policy of OpenAI's Codex, unchanged below its attribution header:
 [`codex-rs/sandboxing/src/seatbelt_base_policy.sbpl`](https://github.com/openai/codex/blob/8c076942cb70fba8e5c4732c23f1faabc4aed484/codex-rs/sandboxing/src/seatbelt_base_policy.sbpl)
 at commit `8c07694`, Copyright 2025 OpenAI, under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0),
-whose text is `LICENSES/Apache-2.0.txt`. A weekly CI job (`sbpl-upstream.yml`, [ci.md](ci.md)) diffs the file against Codex's
+whose text is `LICENSES/third-party/Apache-2.0.txt`. A weekly CI job (`sbpl-upstream.yml`, [ci.md](ci.md)) diffs the file against Codex's
 current one and opens an issue when upstream moved on (GL-T9-4). It holds `(deny default)`, process exec and fork, the `hw.*`/`kern.*` sysctl
 allowlist (zsh exits silently without it on macOS 26.5), user lookup, POSIX IPC and pseudo-terminals. The network mach
 services are Codex's `seatbelt_network_policy.sbpl` at the same commit, without `com.apple.SecurityServer`. Apache-2.0
@@ -1066,6 +1067,9 @@ published policy file of its own and holds no LaunchServices or Keychain service
   one by one, never listed. Linux gives ENOENT for both.
 - **Tools' own Unix sockets** (a language server's socket in `TMPDIR`) cannot be connected to, and nothing can listen
   on a port. Only `sockets`, the resolver's socket and outbound IP are allowed.
+- **A session's drgnx tools.** From the code, never run: the MCP bridge of a sandboxed session cannot start. The profile
+  allows every `process-exec`, but it does not let the agent read the bridge's program, which is in drgnx's data folder
+  below `/Users`, and `mcp.sock` is not one of the spec's `sockets`.
 - **No nesting.** A `sandbox-exec` inside the sandbox is believed to fail.
 
 ## The relay (Task 11)
@@ -1100,7 +1104,7 @@ nothing unread (a close with unread data resets it, and the client could lose th
   `run_on(listeners, ready)` is the same.
 - **Interface:** `RelayPair`, `parse_pair` (port 1-65535, absolute path), `run(pairs, ready)`, `run_on(listeners,
   ready)` and `main(args)` (`--parent-pid PID [--ready-fd N] PAIR...`, a PAIR is `PORT=SOCKET` or `fd:N=SOCKET`, the
-  options anywhere; exit 0 normal, 1 failed to bind or not under `PID`, 2 bad arguments). Ratatoskr runs it as `ratatoskr relay`. It builds on every target; nothing
+  options anywhere; exit 0 normal, 1 failed to bind or not under `PID`, 2 bad arguments). Ratatoskr runs it as `drgnx relay`. It builds on every target; nothing
   starts it on Android, which has no sandbox backend.
 
 ## The proxy (Task 10)
@@ -1142,7 +1146,7 @@ it looks only at the request line, never at `Host:`:
 | a well-formed public target that is not listed | 403 | `Denied` |
 | a target with `*` | 403 | `Refused { Wildcard }` |
 | an address literal that is not public, listed or not | 403 | `Refused { Private }` |
-| a name whose DNS answer has no public address (and no pin) | 403 | `Refused { Private }` |
+| a name whose DNS answer has no public address (and no pin); `localhost` and `*.localhost` (with no pin) | 403 | `Refused { Private }` |
 | a target with a byte outside printable ASCII (a NUL, a U-label) | 400 | `Refused { NotAscii }` |
 | another method, a malformed line or target, a head over `max_head` (8192) or slower than `head_timeout` (10 s) | 400 | `Refused { BadRequest }` |
 | a first byte of `0x04` or `0x05` (a SOCKS greeting) | closed, no answer | — |
@@ -1210,6 +1214,27 @@ decided once per request:
 The proxy then connects to those very addresses, the first that answers, and never resolves again, so a DNS answer
 that changes after the check (rebinding) cannot lead it anywhere else.
 
+**The user's proxy.** `ProxyConfig::upstream` (an `Upstream`, made from the value of `https_proxy` and `no_proxy`)
+chains the allow-list proxy to a proxy of the user's network: for each listed target that `no_proxy` does not name, the
+proxy opens a `CONNECT` tunnel through it. A private literal and `localhost` are refused as before. A name is tried on
+this machine: one that resolves to any address that is not public is refused; one that does not resolve here is the
+user's proxy to judge (a company network often has no public DNS). `localhost` and a cloud metadata service's name are
+refused before the user's proxy is asked. A name that is public here and private at that proxy passes: only the TLS
+check of the client stops it, so a client of this proxy keeps that check on. The user's proxy itself may have a private address,
+because the user named it. Only this process speaks to it: the name and password in its address stay here, and no
+error or log holds them. Its name, the connection and its answer together have `upstream_timeout` (60 s). Any answer
+but 200 (a redirect too) is a 502, and `ProxyHandle::upstream_failure` says why: unreachable, no answer, a user name
+and a password wanted (407), refused with a status, or an answer that does not read. Of that answer only the three
+digits of the status are read or logged.
+
+`no_proxy` is a list separated by commas or spaces: `*`, a host or a domain (`corp`, `.corp`: the name and every name
+under it), an address, or a range (`10.0.0.0/8`), each with an optional port (`[::1]:443`). An address entry matches
+only a target that is an address, as a whole. An entry that does not read (a bad port) counts for nothing. The address
+of the user's proxy has no `/` in its user name or password (`%2F` is that character).
+
+Without `upstream` nothing changes. `byte_limit` bounds what may come from the upstreams over every connection; the
+connection that passes it ends and `ProxyHandle::over_limit` says so.
+
 **Limits.**
 - Once a target is allowed, the bytes are not inspected: TLS stays end to end, and the proxy cannot tell what is
   sent to an allowed host. A broad entry (a code host) can carry data out; entries should be as narrow as the work.
@@ -1237,7 +1262,8 @@ IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4 `2
 `classify` then names one of: `Public`; `Lan` (RFC 1918); `Ula` (`fc00::/7`); `LinkLocal` (`169.254/16`, `fe80::/10`);
 `Cgnat` (`100.64/10`); `Loopback` (`127/8`, `::1`); `HostOwn` (one of `HostAddrs`); and `Never`, which holds the hard
 nevers and every other range that is not public (documentation, benchmarking, `192.0.0/24`, `fec0::/10`, `100::/64`,
-and a public IPv4 address inside Teredo or local-use NAT64, which no public route carries).
+and a public IPv4 address inside Teredo or local-use NAT64, which no public route carries). Before the hub has read
+its interfaces (`HostAddrs::Unread`), every address that is not loopback and not a never is `HostOwn`.
 
 **The hard nevers**, under any grant: the metadata addresses `169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`,
 `168.63.129.16` (Azure's WireServer, which `is_public` counts as public), `169.254.170.2`, `169.254.170.23` and
@@ -1287,11 +1313,11 @@ and `Refused` stay said once.
 ## The check
 
 `gleipnir::check` (`src/check.rs`) says whether the sandbox starts on this host, and when it does not, why and what
-to do. `ratatoskr sandbox check [--json] [--tier full|reduced]` runs it (exit 0 when it works, else 1; the text is
+to do. `drgnx sandbox check [--json] [--tier full|reduced]` runs it (exit 0 when it works, else 1; the text is
 `backend bwrap 0.12.0: ok (Landlock ABI 10, seccomp)`, or `not available: REASON` and `fix: FIX`; a probe that did not
 finish in time is `not decided: REASON`, with `late: true` in the JSON, because we stopped waiting and the sandbox is
 not judged by that), and
-`ratatoskr doctor` carries its answer as a `sandbox` section `{backend, version, ok, reason, fix, landlock_abi,
+`drgnx doctor` carries its answer as a `sandbox` section `{backend, version, ok, reason, fix, landlock_abi,
 in_use}`. `in_use` is true: every session starts in the sandbox (`agents/launch.rs`), and a host where the check fails starts none.
 
 **The probe is the real invocation.** `check(helper, tier, bwrap_override, timeout, run)` detects the backend, makes a
@@ -1318,7 +1344,7 @@ namespace switches under `/proc/sys`, a root-owned bwrap and its version, the La
 | `setting up uid map: Permission denied`, or (full tier, bwrap's own failure) `apparmor_restrict_unprivileged_userns` | AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 and later) | load `bwrap-userns-restrict` (`sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`). Never the global sysctl |
 | bwrap's namespace message, or (full tier, bwrap's own failure) `max_user_namespaces == 0` or `unprivileged_userns_clone == 0` | the kernel does not allow unprivileged user namespaces | `sudo sysctl -w user.max_user_namespaces=15000` (Debian: `kernel.unprivileged_userns_clone=1`) |
 | Landlock ABI below the tier's floor (1 full, 9 reduced) | Landlock is off or too old (ABI N; the sandbox needs ABI M) | boot with Landlock in the kernel's `lsm=` list, on a kernel with ABI M or newer |
-| anything else | the sandbox cannot start here: the first stderr line | run `ratatoskr sandbox check --json` and see the stderr |
+| anything else | the sandbox cannot start here: the first stderr line | run `drgnx sandbox check --json` and see the stderr |
 
 The bwrap and user-namespace rows apply to the full tier only: the reduced tier makes no namespaces. The kernel
 switches count only when the failure was bwrap's (or there was no run), so a Landlock failure on a restricted Ubuntu
@@ -1331,7 +1357,7 @@ gleipnir's `test-hooks`; it turns on `escape-fixture`, which only exposes the pr
 workspace build that unifies it into `ratatoskr` changes nothing there). It has two binaries and a directory of rows:
 
 - `gleipnir-probe` tries one channel per probe from inside the sandbox;
-- `gleipnir-escape` runs each row: it builds a fixture, runs `ratatoskr sandbox run` with the probe as the program,
+- `gleipnir-escape` runs each row: it builds a fixture, runs `drgnx sandbox run` with the probe as the program,
   and compares what the probe saw with what the row expects;
 - `rows/{any,linux,macos}/*.jsonl` are the rows, as data; `rows/container/` holds the rows that only hold inside a
   container (`check-in-a-container`), which only the container run passes (`--rows rows/container`).
@@ -1588,7 +1614,7 @@ session's sandbox: relays from 3128 to `${RUN}/proxy.sock`, 3130 to `web.sock` a
 rows, keeping one already there); the local port 5173 as `extra_tcp_ports`; and a `browser` whose program is the probe
 copy (its directory an `extra_read`), with its own dir `/tmp/drgnx-browser`. What the row's spec says itself is kept.
 
-The run is `ratatoskr sandbox run --browser-probe …`, so the inner helper forks the probe under the browser layer and
+The run is `drgnx sandbox run --browser-probe …`, so the inner helper forks the probe under the browser layer and
 filter in the browser host's place, and then becomes the agent, which is the probe's stand-in:
 
 1. the browser probe (`--as-browser`) writes its pid to `/tmp/drgnx-browser/browser.pid` and says `ready` on fd 4;
@@ -1713,17 +1739,19 @@ and each has a DEFERRED row:
 
 A container job is not run by Gleipnir: the container is its sandbox (`exec/container.rs`, `docs/guide/jobs.md`). The
 hub builds the one `podman run` line from a fixed spec: `--rm`, `--name drgnx-job-<job id>`, `--pull=never`,
-`--userns=keep-id`, `--cap-drop=all`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, the process,
-memory and CPU limits with `--memory-swap` equal to `--memory` (a job never swaps), `--oom-score-adj=1000` and
+`--userns=keep-id`, `--cap-drop=all`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, the process
+and memory limits (no CPU cap: the job shares the CPU by its weight), `--memory-swap` equal to `--memory` for a keyed job
+(its keys never reach swap; any other job may swap), `--oom-score-adj=1000` and
 `--cgroup-conf=memory.oom.group=1` (the kernel's first OOM victim, killed whole), `--network=none`, the worktree as the
 only `-v`, `-w /work`, the digest-pinned image, then the agent's command, which podman never reads as options. The
 request has no field that adds anything; extra fields are ignored.
 
-The builder is `sleipnir::linux::podman::argv`, shared with the runners ([sleipnir.md](sleipnir.md#the-podman-argv));
+The builder is `jord::linux::podman::argv`, shared with the runners ([sleipnir.md](sleipnir.md#the-podman-argv));
 `exec/container.rs` calls it with the hub's own placement and re-exports its types.
 
 - **Name and leftovers.** The name lets the hub find what a killed podman client left: at hub start it removes every
-  `drgnx-job-*` container whose job is not running (through the same podman path; other names are never touched).
+  `drgnx-job-*` container of its own that is no live attempt's (`drgnx.job` and `drgnx.attempt`, against the job store;
+  through the same podman path; other names are never touched).
 - **Pull timeout.** The hub pulls the image before the job (`container::PULL_TIMEOUT`, 10 minutes); a pull that takes
   longer is killed and the job is refused with that reason.
 - **One image store.** Every podman the hub runs (the image check and pull, the job's `podman run`, the leftovers'

@@ -1,0 +1,23 @@
+{"scenario": "history/a-branch-name-is-of-its-repository", "requires": ["v1"], "doc": "Two repositories have a history branch named main, and one of them has a branch named side too. history/hunks answers from the repository that the worktree is in: each gives its own file only. history/compare of main and side answers in the repository that has both, and in the other one side is no such branch."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "for r in one two; do mkdir -p $ROOT/$r && git -C $ROOT/$r init -q -b main || exit 1; done"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/one", "branch": "main"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"trunk": "$capture:one"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "streams/open", "params": {"root": "$ROOT/one", "branch": "side"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"trunk": "$capture:side"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "streams/open", "params": {"root": "$ROOT/two", "branch": "main"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"trunk": "$capture:two"}}, "within_ms": 15000}
+{"do": "journal", "conn": "c", "id": 4, "root": "$ROOT/one", "path": "a.txt", "at": 0, "inserted": "one\n"}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "streams/text", "params": {"stream": "$one", "path": "a.txt"}}, "expect": {"id": 5, "result": {"text": "one\n"}}, "within_ms": 30000, "every_ms": 200}
+{"do": "journal", "conn": "c", "id": 6, "root": "$ROOT/two", "path": "b.txt", "at": 0, "inserted": "two\n"}
+{"do": "poll", "conn": "c", "json": {"id": 7, "method": "streams/text", "params": {"stream": "$two", "path": "b.txt"}}, "expect": {"id": 7, "result": {"text": "two\n"}}, "within_ms": 30000, "every_ms": 200}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "history/hunks", "params": {"worktree": "$ROOT/one", "branch": "main", "since": 0}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"files": [{"path": "a.txt"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "history/hunks", "params": {"worktree": "$ROOT/two", "branch": "main", "since": 0}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"files": [{"path": "b.txt"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "history/compare", "params": {"worktree": "$ROOT/one", "a": "main", "b": "side"}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"files": "$any"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "history/compare", "params": {"worktree": "$ROOT/two", "a": "main", "b": "side"}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "error": {"message": {"$text": ["no such branch"]}}}, "within_ms": 15000}

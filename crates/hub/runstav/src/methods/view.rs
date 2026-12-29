@@ -28,7 +28,7 @@ pub enum Display {
     Tty,
 }
 
-/// One font role: `[role, file, index, px, ascent, descent, avg, space]`. FILE is the font file Emacs uses (none
+/// One font role: `[role, file, index, px, ascent, descent, avg, space]`. FILE is the font file the host uses (none
 /// when it names none: the hub then measures through the editor), INDEX the face in a collection, the rest in px.
 pub type FontFact = (String, Option<String>, u32, f32, f32, f32, f32, f32);
 
@@ -78,7 +78,7 @@ pub struct ViewEnv {
     /// draws bars' tails as outlines.
     #[serde(default)]
     pub hc: bool,
-    /// `[name, glyph]`: the kit's glyphs (those `etc/ui/components.eld` names) as `drgnx-face-glyph` draws them on the
+    /// `[name, glyph]`: the kit's glyphs (those `rodd::kit_gen` names) as `drgnx-face-glyph` draws them on the
     /// class's frame, ASCII on a terminal that is not UTF-8; a name missing here is drawn in its Unicode form
     /// (`rodd::kit`).
     #[serde(default)]

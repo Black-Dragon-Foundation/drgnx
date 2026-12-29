@@ -1,0 +1,34 @@
+{"scenario": "jobs/the-jobs-service-starts-again-and-its-jobs-go-on", "requires": ["v1", "test-hooks"], "doc": "The jobs and their queue are in the service `runners`, a process of its own, whose environment no other process of the user reads. When it is killed, the hub starts it again and the client keeps its connection. The job that ran (parked on a FIFO, in the one slot of DRGNX_TEST_JOB_SLOTS=1) still runs and is not run a second time, the queued one is still queued with its priority, and each of them ends one time, with its log."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkfifo $ROOT/gate"], "expect_code": 0}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_JOB_SLOTS": "1"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "connect", "conn": "s", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["sh", "-c", "echo ran >> $ROOT/runs; echo before; cat $ROOT/gate"], "cwd": "$ROOT"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:first", "text": "$string"}}, "within_ms": 10000}
+{"do": "file", "path": "$ROOT/runs", "contains": "ran", "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["sh", "-c", "echo after"], "cwd": "$ROOT", "priority": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:second", "text": "$string"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "exec/get", "params": {"id": "$second"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$second", "status": "queued", "priority": 2, "waiting": "$string"}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "services/list"}, "expect": {"id": 4, "result": {"services": {"$contains": [{"service": "runners", "state": "running", "pid": "$capture:P"}]}, "cursor": {"store": "services", "instance_id": "$capture:instance", "version": "$capture:version"}}}, "within_ms": 15000}
+{"do": "proc", "pid": "$P", "part": "environ", "drop_ptrace": true, "refused": true}
+{"do": "send", "conn": "s", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "services", "instance_id": "$instance", "version": "$version"}]}}}
+{"do": "expect", "conn": "s", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "kill", "pid": "$P", "signal": "KILL"}
+{"do": "expect", "conn": "s", "json": {"event": "bus/change", "data": {"store": "services", "delta": {"kind": "services", "names": ["runners"]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "exec/get", "params": {"id": "$first"}}, "expect": {"id": 5, "result": {"id": "$first", "status": "running"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "exec/get", "params": {"id": "$second"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"id": "$second", "status": "queued", "priority": 2, "waiting": "$string"}}, "within_ms": 10000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/gate"], "expect_code": 0}
+{"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"id": "$second", "status": "done"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "exec/get", "params": {"id": "$first"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"id": "$first", "status": "done"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "exec/log", "params": {"id": "$first"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"id": "$first", "lines": ["before", "go"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "exec/log", "params": {"id": "$second"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"id": "$second", "lines": ["after"]}}, "within_ms": 10000}
+{"do": "file", "path": "$ROOT/runs", "contains": "ran", "count": 1, "at_most": 1}

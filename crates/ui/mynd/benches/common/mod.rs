@@ -6,6 +6,8 @@
 
 #[path = "../../../tafl/benches/common/mod.rs"]
 mod gate;
+#[path = "../../tests/samples/message.rs"]
+pub mod message;
 #[path = "../../tests/samples/models.rs"]
 pub mod models;
 #[path = "../../tests/samples/docs.rs"]

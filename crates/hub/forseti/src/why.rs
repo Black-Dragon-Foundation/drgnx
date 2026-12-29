@@ -1,13 +1,53 @@
-//! The sizing lines of `jobs why` (job-sizing design §10): what a key's estimate is and where it came from, the need,
-//! the grant and why, the probe slot, the warm mode with its record, the ladder's trigger and last step, and the `oom`
-//! attempts. Pure text of the facts the caller gives; nothing here reads a store.
+//! The sizing lines of `jobs why` (job-sizing design §10): the key's estimate, the need its grant reserves, the settle
+//! rule of a key with no rows (allocator design 5.2), the warm mode, and the `oom` attempts. Pure text of the facts the
+//! caller gives; nothing here reads a store. The estimate is the one an offer carries ([`crate::estimate::of`]), so the
+//! lines and the grant never disagree (the manager's call, 2026-12-21).
 
-use crate::estimate::{Estimate, PartialWhy, Source, UnknownWhy};
-use crate::grant::{SizeWhy, Sized, need};
-use crate::ladder::{Ladder, Step, StepOut};
+use crate::estimate::{KeyEstimate, RunMode, UsualFrom};
+use crate::grant::reserve_mib;
 use crate::rerun::{OomEnd, OomGrant};
-use crate::safety::Level;
-use crate::warm::{Prediction, WarmMode};
+use crate::warm::WarmMode;
+
+/// The part of an output key that makes a unit miss: the first that differs between the parts of the last record (OLD)
+/// and the parts now (NEW), in the order a user can act on them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MissPart {
+    /// The machine facts, the stage or the toolchain (the fixed part), or the key rules (the scheme).
+    Fixed,
+    /// What the unit's view shows of the tree (its entries and their files).
+    View,
+    /// These output files differ, by path (changed, added or gone).
+    Programs(Vec<String>),
+    /// The parts are the same: the miss is not the key's (a record that aged out, `--fresh`).
+    Same,
+}
+
+/// What differs between the parts of the last record of a unit (OLD) and its parts now (NEW).
+pub fn miss_part(old: &crate::unitkey::KeyParts, new: &crate::unitkey::KeyParts) -> MissPart {
+    if old.fixed != new.fixed || old.scheme != new.scheme {
+        return MissPart::Fixed;
+    }
+    if old.view != new.view {
+        return MissPart::View;
+    }
+    let mut paths: Vec<String> = vec![];
+    for (p, d) in &new.programs {
+        if !old.programs.iter().any(|(op, od)| op == p && od == d) {
+            paths.push(p.clone());
+        }
+    }
+    for (p, _) in &old.programs {
+        if !new.programs.iter().any(|(np, _)| np == p) && !paths.contains(p) {
+            paths.push(p.clone());
+        }
+    }
+    if paths.is_empty() {
+        MissPart::Same
+    } else {
+        paths.sort();
+        MissPart::Programs(paths)
+    }
+}
 
 /// How many MiB, in words: `4096 MiB`.
 fn mib(n: u64) -> String {
@@ -23,165 +63,80 @@ fn jobs(n: u32) -> String {
     }
 }
 
-/// What the key's estimate is, and where its cold window came from.
-pub fn estimate_line(e: &Estimate) -> String {
-    match e {
-        Estimate::Unknown {
-            why: UnknownWhy::NoRows,
-        } => "estimate: unknown (no run of this key yet)".into(),
-        Estimate::Unknown {
-            why: UnknownWhy::OnlyDisturbed,
-        } => "estimate: unknown (its runs say nothing of memory)".into(),
-        Estimate::Partial {
-            why: PartialWhy::NoColdRow,
-            warm_mib,
-        } => format!(
-            "estimate: partial (warm runs only, their p95 is {}; no cold run yet)",
-            mib(*warm_mib)
-        ),
-        Estimate::Known {
-            cold,
-            envelope_mib,
-            warm_mib,
-            parallel,
-            source,
-            ..
-        } => {
-            let from = match source {
-                Source::Here => "this machine".to_string(),
-                Source::OtherMachine(m) => format!("machine {m}"),
-                Source::NeighbourKey(b) => format!("the key of tree-size bucket {b}"),
-            };
-            let mut s = format!(
-                "estimate: known from {from}: envelope {} over the last {} cold runs",
-                mib(*envelope_mib),
-                cold.len()
-            );
-            if let Some(w) = warm_mib {
-                s.push_str(&format!(", warm p95 {}", mib(*w)));
-            }
-            if let Some(p) = parallel {
-                s.push_str(&format!(", parallelism {p:.1}"));
-            }
-            s
-        }
-    }
-}
-
-/// The need of a cold run at one job, and at JOBS jobs when that is more (`{jobs}`).
-pub fn need_line(e: &Estimate, jobs_n: u32, unit_mib: u64) -> String {
-    let one = need(e, 1, unit_mib);
-    if jobs_n > 1 {
-        format!(
-            "need: {} at 1 job, {} at {}",
-            mib(one),
-            mib(need(e, jobs_n, unit_mib)),
-            jobs(jobs_n)
-        )
-    } else {
-        format!("need: {} at 1 job", mib(one))
-    }
-}
-
-/// The grant a runner gave, `{jobs}` and why.
-pub fn grant_line(s: &Sized) -> String {
-    let why = match &s.why {
-        SizeWhy::Probe => "a probe: no cold run, so it reserves its whole cap".to_string(),
-        SizeWhy::Light => "a light job with no cold run: it reserves its maximum".to_string(),
-        SizeWhy::Need { need_mib } => format!("the need at {} is {}", jobs(s.jobs), mib(*need_mib)),
-        SizeWhy::Warm { warm_mib, need_mib } => format!(
-            "a warm run: the warm figure {} (a cold need is {})",
-            mib(*warm_mib),
-            mib(*need_mib)
-        ),
+/// The key's estimate for a run in MODE: its usual memory, its memory p95, wall p95 and parallelism, or that no run says anything of its
+/// memory yet.
+pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
+    let runs = match mode {
+        RunMode::Warm => "warm",
+        RunMode::Cold => "cold",
     };
-    format!(
-        "grant: cap {}, reserve {}, {{jobs}} = {}: {why}",
-        mib(s.grant.mem_cap_mib),
-        mib(s.grant.reserve_mib),
-        s.jobs
-    )
+    let Some(m) = e.mem_p95_mib else {
+        return "estimate: unknown (no run of this key says anything of memory yet)".into();
+    };
+    let mut s = format!("estimate for a {runs} run: memory ");
+    if let Some(u) = e.mem_usual_mib.filter(|u| *u < m) {
+        s.push_str(&format!("usually {}, ", mib(u)));
+    }
+    s.push_str(&format!("p95 {}", mib(m)));
+    if let Some(w) = e.wall_p95_s {
+        s.push_str(&format!(", wall p95 {w:.0} s"));
+    }
+    if let Some(p) = e.par_peak {
+        s.push_str(&format!(", parallelism {p}"));
+    }
+    if e.protected {
+        s.push_str(", protected (shed `evict-max` times)");
+    }
+    s
 }
 
-/// The probe slot: a heavy job whose key has no cold run reserves its whole cap and runs with at most PROBES such jobs
-/// on a machine. None for a job that is no probe.
-pub fn probe_line(e: &Estimate, heavy: bool, probes: u32) -> Option<String> {
-    let no_cold = matches!(
-        e,
-        Estimate::Unknown { .. }
-            | Estimate::Partial {
-                why: PartialWhy::NoColdRow,
-                ..
-            }
-    );
-    (heavy && no_cold).then(|| {
-        format!(
-            "probe: no cold run of this key yet, so it reserves its whole cap and shares {} on a machine with other probes",
-            if probes == 1 {
-                "its slot (1 probe at a time)".to_string()
-            } else {
-                format!("{probes} slots")
-            }
-        )
-    })
+/// The memory the job's grant reserves ([`reserve_mib`]) on a machine where a freeze may push PAUSE_SWAP_MIB to swap: the
+/// key's usual need, with the runs that it was read from (FROM), or its memory p95, and at least the MIN_MIB it declares.
+pub fn need_line(e: &KeyEstimate, from: UsualFrom, min_mib: u64, pause_swap_mib: u64) -> String {
+    let need = reserve_mib(e, min_mib, pause_swap_mib);
+    let runs = match from {
+        _ if e.mem_usual_mib.is_some_and(|u| u < need) => "its declared minimum",
+        UsualFrom::Own => "three of four runs of its key stay under it",
+        UsualFrom::Near => {
+            "three of four runs of this stage stay under it, on trees of this size and of near sizes"
+        }
+        UsualFrom::Half => {
+            "half of the runs of its key stay under it; on trees of near sizes this stage needs less"
+        }
+        UsualFrom::Other => {
+            "three of four runs of this stage stay under it, on another tree size or selection"
+        }
+    };
+    match e.mem_p95_mib {
+        Some(p95) if need < p95 => {
+            format!("need: about {} ({runs}), up to {}", mib(need), mib(p95))
+        }
+        Some(p95) if need > p95 => format!("need: {} (its declared minimum)", mib(need)),
+        Some(_) => format!("need: {} (the memory p95 of its key)", mib(need)),
+        None => format!(
+            "need: {} (its declared minimum; no estimate yet)",
+            mib(need)
+        ),
+    }
 }
 
-/// The warm mode of the key and its record: each warm prediction, newest first, as a hit or a miss.
-pub fn warm_lines(mode: &WarmMode, record: &[Prediction]) -> Vec<String> {
-    let head = match mode {
-        WarmMode::Warm => "warm mode: earned (its last warm predictions were all hits)".to_string(),
+/// The line of a key with no estimate (allocator design 5.2, 5.3.3).
+pub const NO_ROWS_LINE: &str = "no rows: away or dedicated, it waits for the settle of the last start of a key with no rows (one per window); present, its estimate is half the machine's ceiling";
+
+/// [`NO_ROWS_LINE`] for a key with no memory estimate (the controller's rule for it, [`crate::control::est_mib`]);
+/// None for any other.
+pub fn no_rows_line(e: &KeyEstimate) -> Option<&'static str> {
+    e.mem_p95_mib.is_none().then_some(NO_ROWS_LINE)
+}
+
+/// The warm mode of the key: earned, or how many of its newest runs in a row were warm.
+pub fn warm_lines(mode: &WarmMode) -> Vec<String> {
+    vec![match mode {
+        WarmMode::Warm => "warm mode: earned (its newest runs were all warm)".to_string(),
         WarmMode::Cold { hits, needed } => {
-            format!("warm mode: not earned ({hits} of {needed} hits in a row)")
+            format!("warm mode: not earned ({hits} of {needed} warm runs in a row)")
         }
-    };
-    std::iter::once(head)
-        .chain(record.iter().map(|p| {
-            format!(
-                "  warm run at {}: figure {}, peak {}: {}",
-                p.at,
-                mib(p.figure_mib),
-                mib(p.peak_mib),
-                if p.hit { "hit" } else { "miss" }
-            )
-        }))
-        .collect()
-}
-
-fn level_word(l: Level) -> &'static str {
-    match l {
-        Level::Normal => "normal",
-        Level::Tight => "tight",
-        Level::Pressure => "pressure",
-        Level::Danger => "danger",
-    }
-}
-
-/// The ladder's trigger now (OUT's cause) and its last step (STATE's, at NOW). None when it is normal and has done
-/// nothing.
-pub fn ladder_line(out: &StepOut, state: &Ladder, now: u64) -> Option<String> {
-    let mut parts = vec![];
-    if out.level != Level::Normal {
-        // the signal with the numbers it read, never the level alone
-        let by = match (&out.detail, out.cause) {
-            (Some(d), _) => format!(" by {}", d.text()),
-            (None, Some(s)) => format!(" by {}", s.name()),
-            (None, None) => String::new(),
-        };
-        parts.push(format!("{}{by}", level_word(out.level)));
-    }
-    if let Some((step, at, wait)) = state.settling {
-        let step = match step {
-            Step::Pause => "paused a build",
-            Step::Evict => "evicted a job",
-            Step::Kill => "killed a job",
-            Step::Restart => "started (it settles once)",
-        };
-        parts.push(format!(
-            "last step: {step} {} s ago, settling for {wait} s",
-            now.saturating_sub(at)
-        ));
-    }
-    (!parts.is_empty()).then(|| format!("ladder: {}", parts.join("; ")))
+    }]
 }
 
 /// The `oom` attempts of a job: each grant it ran with, and how it ended when it did.
@@ -203,6 +158,7 @@ pub fn oom_lines(grants: &[OomGrant], end: Option<&OomEnd>) -> Vec<String> {
             need_mib,
             ceiling_mib,
             jobs: n,
+            ..
         }) => out.push(format!(
             "oom end: it needs {} at {}, and the ceiling is {}",
             mib(*need_mib),
@@ -220,200 +176,142 @@ pub fn oom_lines(grants: &[OomGrant], end: Option<&OomEnd>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::estimate::ColdSample;
-    use crate::model::Grant;
-    use crate::safety::Level;
-    use crate::trigger::Signal;
 
-    fn known(source: Source) -> Estimate {
-        Estimate::Known {
-            cold: vec![
-                ColdSample {
-                    sample_mib: 17_000,
-                    jobs: 4,
-                    censored: false,
-                    at: 10,
-                },
-                ColdSample {
-                    sample_mib: 9_000,
-                    jobs: 4,
-                    censored: false,
-                    at: 5,
-                },
-            ],
-            envelope_mib: 17_000,
-            warm_mib: Some(3_000),
-            units: vec![("ratatoskr".into(), 4_000), ("leidangr".into(), 2_000)],
-            heavy: vec![],
-            parallel: Some(5.5),
-            source,
+    // [D] pure: the miss names the first part that differs: fixed, then the view, then the programs by path
+    #[test]
+    fn a_miss_names_the_part_that_differs() {
+        use crate::unitkey::KeyParts;
+        let old = KeyParts {
+            fixed: "f".into(),
+            scheme: "s".into(),
+            view: "v".into(),
+            programs: vec![("a".into(), "1".into()), ("b".into(), "2".into())],
+            key: "k".into(),
+        };
+        assert_eq!(miss_part(&old, &old.clone()), MissPart::Same);
+        let fixed = KeyParts {
+            fixed: "f2".into(),
+            view: "v2".into(),
+            ..old.clone()
+        };
+        assert_eq!(miss_part(&old, &fixed), MissPart::Fixed);
+        let view = KeyParts {
+            view: "v2".into(),
+            ..old.clone()
+        };
+        assert_eq!(miss_part(&old, &view), MissPart::View);
+        let programs = KeyParts {
+            programs: vec![("a".into(), "9".into()), ("c".into(), "3".into())],
+            ..old.clone()
+        };
+        assert_eq!(
+            miss_part(&old, &programs),
+            MissPart::Programs(vec!["a".into(), "b".into(), "c".into()])
+        );
+    }
+
+    fn known() -> KeyEstimate {
+        KeyEstimate {
+            mem_p95_mib: Some(17_000),
+            wall_p95_s: Some(600.0),
+            par_peak: Some(6),
+            ..Default::default()
         }
     }
 
-    // [D] pure (design §10): the estimate's state and source, in words, for each of its four states and three sources
+    // [D] pure (design §10): the estimate in words, known or not
     #[test]
-    fn the_estimate_line_names_its_state_and_source() {
+    fn the_estimate_line_names_the_figures_of_the_one_estimate() {
         assert_eq!(
-            estimate_line(&Estimate::Unknown {
-                why: UnknownWhy::NoRows
-            }),
-            "estimate: unknown (no run of this key yet)"
+            estimate_line(&KeyEstimate::default(), RunMode::Cold),
+            "estimate: unknown (no run of this key says anything of memory yet)"
         );
         assert_eq!(
-            estimate_line(&Estimate::Unknown {
-                why: UnknownWhy::OnlyDisturbed
-            }),
-            "estimate: unknown (its runs say nothing of memory)"
+            estimate_line(&known(), RunMode::Cold),
+            "estimate for a cold run: memory p95 17000 MiB, wall p95 600 s, parallelism 6"
         );
+        assert!(estimate_line(&known(), RunMode::Warm).starts_with("estimate for a warm run:"));
+    }
+
+    // [D] pure (the one estimator): the need is the grant's reserve, from the same estimate
+    #[test]
+    fn the_need_line_names_the_grants_reserve() {
+        let own = UsualFrom::Own;
         assert_eq!(
-            estimate_line(&Estimate::Partial {
-                why: PartialWhy::NoColdRow,
-                warm_mib: 300
-            }),
-            "estimate: partial (warm runs only, their p95 is 300 MiB; no cold run yet)"
+            need_line(&known(), own, 512, 0),
+            "need: 17000 MiB (the memory p95 of its key)"
         );
+        assert_eq!(reserve_mib(&known(), 512, 0), 17_000);
         assert_eq!(
-            estimate_line(&known(Source::Here)),
-            "estimate: known from this machine: envelope 17000 MiB over the last 2 cold runs, warm p95 3000 MiB, parallelism 5.5"
-        );
-        assert!(
-            estimate_line(&known(Source::OtherMachine("desktop".into())))
-                .starts_with("estimate: known from machine desktop:")
-        );
-        assert!(
-            estimate_line(&known(Source::NeighbourKey(2)))
-                .starts_with("estimate: known from the key of tree-size bucket 2:")
+            need_line(&KeyEstimate::default(), own, 512, 0),
+            "need: 512 MiB (its declared minimum; no estimate yet)"
         );
     }
 
-    // [D] pure (design §10): the need at one job and at the `{jobs}` the run had
+    // [D] pure (allocator design 5.2.1): where the usual need counts, the line names it, the runs that it was read from and
+    // how far the job may go
     #[test]
-    fn the_need_line_gives_the_need_at_one_job_and_at_n() {
-        let e = known(Source::Here);
-        let one = need(&e, 1, 2048);
-        let four = need(&e, 4, 2048);
-        assert_eq!(
-            need_line(&e, 4, 2048),
-            format!("need: {one} MiB at 1 job, {four} MiB at 4 jobs")
-        );
-        assert_eq!(need_line(&e, 1, 2048), format!("need: {one} MiB at 1 job"));
-    }
-
-    // [D] pure (design §10): the grant's cap, reserve, `{jobs}` and the reason for each kind of grant
-    #[test]
-    fn the_grant_line_says_why_for_each_kind() {
-        let grant = Grant {
-            cores: 4,
-            mem_cap_mib: 12_000,
-            reserve_mib: 10_000,
+    fn the_need_line_names_the_usual_need_where_it_counts() {
+        let e = KeyEstimate {
+            mem_usual_mib: Some(15_000),
+            mem_p95_mib: Some(21_000),
+            ..Default::default()
         };
-        let line = |why| {
-            grant_line(&Sized {
-                grant,
-                jobs: 4,
-                probe: false,
-                why,
-            })
-        };
+        for (from, runs) in [
+            (
+                UsualFrom::Own,
+                "three of four runs of its key stay under it",
+            ),
+            (
+                UsualFrom::Near,
+                "three of four runs of this stage stay under it, on trees of this size and of near sizes",
+            ),
+            (
+                UsualFrom::Half,
+                "half of the runs of its key stay under it; on trees of near sizes this stage needs less",
+            ),
+            (
+                UsualFrom::Other,
+                "three of four runs of this stage stay under it, on another tree size or selection",
+            ),
+        ] {
+            assert_eq!(
+                need_line(&e, from, 512, 6000),
+                format!("need: about 15000 MiB ({runs}), up to 21000 MiB")
+            );
+            assert_eq!(
+                need_line(&e, from, 512, 0),
+                "need: 21000 MiB (the memory p95 of its key)",
+                "a machine that pauses no job"
+            );
+        }
         assert_eq!(
-            line(SizeWhy::Need { need_mib: 10_000 }),
-            "grant: cap 12000 MiB, reserve 10000 MiB, {jobs} = 4: the need at 4 jobs is 10000 MiB"
-        );
-        assert!(
-            line(SizeWhy::Probe).ends_with("a probe: no cold run, so it reserves its whole cap")
-        );
-        assert!(line(SizeWhy::Light).contains("a light job"));
-        assert!(
-            line(SizeWhy::Warm {
-                warm_mib: 3000,
-                need_mib: 10_000
-            })
-            .ends_with("a warm run: the warm figure 3000 MiB (a cold need is 10000 MiB)")
-        );
-    }
-
-    // [D] pure (design §10): the probe slot is named for a heavy job with no cold run only
-    #[test]
-    fn the_probe_line_names_the_slot_for_a_heavy_job_with_no_cold_run() {
-        let unknown = Estimate::Unknown {
-            why: UnknownWhy::NoRows,
-        };
-        assert_eq!(
-            probe_line(&unknown, true, 1).as_deref(),
-            Some(
-                "probe: no cold run of this key yet, so it reserves its whole cap and shares its slot (1 probe at a time) on a machine with other probes"
-            )
-        );
-        assert!(probe_line(&unknown, true, 2).unwrap().contains("2 slots"));
-        assert_eq!(
-            probe_line(&unknown, false, 1),
-            None,
-            "a light job is no probe"
-        );
-        assert_eq!(probe_line(&known(Source::Here), true, 1), None);
-    }
-
-    // [D] pure (design §10): the warm mode, how far it is from earned, and the record of each warm prediction
-    #[test]
-    fn the_warm_lines_give_the_mode_and_each_prediction() {
-        let record = [
-            Prediction {
-                at: 30,
-                figure_mib: 3000,
-                peak_mib: 2800,
-                hit: true,
-            },
-            Prediction {
-                at: 20,
-                figure_mib: 3000,
-                peak_mib: 3500,
-                hit: false,
-            },
-        ];
-        assert_eq!(
-            warm_lines(&WarmMode::Cold { hits: 1, needed: 5 }, &record),
-            [
-                "warm mode: not earned (1 of 5 hits in a row)",
-                "  warm run at 30: figure 3000 MiB, peak 2800 MiB: hit",
-                "  warm run at 20: figure 3000 MiB, peak 3500 MiB: miss",
-            ]
+            need_line(&e, UsualFrom::Near, 18_000, 6000),
+            "need: about 18000 MiB (its declared minimum), up to 21000 MiB"
         );
         assert_eq!(
-            warm_lines(&WarmMode::Warm, &[])[0],
-            "warm mode: earned (its last warm predictions were all hits)"
+            estimate_line(&e, RunMode::Cold),
+            "estimate for a cold run: memory usually 15000 MiB, p95 21000 MiB"
         );
     }
 
-    // [D] pure (design §10): the ladder's trigger now and its last step; nothing to say when it is normal and idle
+    // [D] pure (allocator design 5.2): only a key with no estimate gets the settle line
     #[test]
-    fn the_ladder_line_names_the_trigger_and_the_last_step() {
-        let out = |level, cause| StepOut {
-            level,
-            cause,
-            stop_admitting: true,
-            shrink_pool: true,
-            act: None,
-            detail: None,
-        };
-        let idle = Ladder::default();
-        assert_eq!(ladder_line(&out(Level::Normal, None), &idle, 100), None);
+    fn the_no_rows_line_is_for_a_key_with_no_estimate_only() {
+        assert_eq!(no_rows_line(&KeyEstimate::default()), Some(NO_ROWS_LINE));
+        assert_eq!(no_rows_line(&known()), None);
+    }
+
+    // [D] pure (design §10): the warm mode, and how far it is from earned
+    #[test]
+    fn the_warm_lines_give_the_mode() {
         assert_eq!(
-            ladder_line(&out(Level::Tight, Some(Signal::MemAvailable)), &idle, 100).as_deref(),
-            Some("ladder: tight by mem-available")
-        );
-        let after = Ladder {
-            settling: Some((Step::Evict, 90, 15)),
-            ..Ladder::default()
-        };
-        assert_eq!(
-            ladder_line(&out(Level::Pressure, Some(Signal::PsiFull)), &after, 100).as_deref(),
-            Some(
-                "ladder: pressure by psi-full; last step: evicted a job 10 s ago, settling for 15 s"
-            )
+            warm_lines(&WarmMode::Cold { hits: 1, needed: 5 }),
+            ["warm mode: not earned (1 of 5 warm runs in a row)"]
         );
         assert_eq!(
-            ladder_line(&out(Level::Normal, None), &after, 100).as_deref(),
-            Some("ladder: last step: evicted a job 10 s ago, settling for 15 s")
+            warm_lines(&WarmMode::Warm),
+            ["warm mode: earned (its newest runs were all warm)"]
         );
     }
 
@@ -441,6 +339,7 @@ mod tests {
             need_mib: 30_000,
             ceiling_mib: 22_528,
             jobs: 1,
+            peak_mib: None,
         };
         assert_eq!(
             oom_lines(&grants[..1], Some(&end))

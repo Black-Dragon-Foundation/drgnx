@@ -5,7 +5,7 @@
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use urdr::Connection;
-use urdr::graph::entity::{self, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Ent, EntityNew, Home, Origin};
 use urdr::graph::{Tx, WriteError, link};
 
 /// The live lane of AGENT (the one whose worktree holds ROOT when it has several), else, with no agent's lane, the
@@ -77,7 +77,7 @@ pub fn record(tx: &mut Tx<'_>, lane: &Ent, files: &[PathBuf]) -> Result<usize, W
         if rel.is_empty() {
             continue;
         }
-        let file = file_entity(tx, &format!("file:{rel}"), lane.project)?;
+        let file = file_entity(tx, &format!("file:{rel}"), Home::like(lane))?;
         for &src in &srcs {
             link::retire(tx, src, "touched", file)?;
             link::add(tx, src, "touched", file, None, Origin::Recorded, None)?;
@@ -88,7 +88,7 @@ pub fn record(tx: &mut Tx<'_>, lane: &Ent, files: &[PathBuf]) -> Result<usize, W
 }
 
 /// The live file entity ID (made in PROJECT when there is none, brought back when retired): its `n`.
-fn file_entity(tx: &mut Tx<'_>, id: &str, project: Option<i64>) -> Result<i64, WriteError> {
+fn file_entity(tx: &mut Tx<'_>, id: &str, home: Home) -> Result<i64, WriteError> {
     match entity::by_id(tx.sql(), id)? {
         Some(e) => {
             if e.retired_tx.is_some() {
@@ -101,7 +101,7 @@ fn file_entity(tx: &mut Tx<'_>, id: &str, project: Option<i64>) -> Result<i64, W
             EntityNew {
                 id: id.to_owned(),
                 kind: "file".into(),
-                project,
+                home,
                 title: id.strip_prefix("file:").map(str::to_owned),
                 status: None,
                 body: None,

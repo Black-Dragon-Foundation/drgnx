@@ -6,8 +6,8 @@
 
 use drgnx::folds::{self, FoldAction};
 use hlidskjalf::Model;
-use skjal::{Document, ReqId, StreamPort, UndoScope, View};
-use skra::{DocId, StreamId, WriterId};
+use skjal::{Document, StreamPort, View};
+use skra::{DocId, WriterId};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vefr::{Buffer, Edit, Stamp, WriterKey};
@@ -161,10 +161,6 @@ struct NoHub {
 }
 
 impl StreamPort for NoHub {
-    fn undo(&self, _s: StreamId, _w: WriterId, _scope: UndoScope, _req: ReqId) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-    }
-
     fn journal_root(&self) -> PathBuf {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.root.clone()
@@ -190,7 +186,7 @@ fn folding_calls_no_hub_method() {
         };
         // a read-only document: its text cannot change, and folding still works
         let mut doc = Document::open_file(b2, &path, true).expect("open");
-        assert!(doc.read_only);
+        assert!(doc.read_only());
         let reg = bod::Registry::linked().expect("registry");
         let mut view = View::new(doc.id);
         let mut model = folds::model(doc.buffer(), 8).expect("a model");

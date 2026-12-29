@@ -51,7 +51,7 @@ pub fn mode() -> Mode {
 fn probe() -> Mode {
     // `DRGNX_EXE_MODE=lock` takes the lock path on a machine that allows unshare: to run a suite as Docker's default
     // profile would
-    if std::env::var_os("DRGNX_EXE_MODE").is_some_and(|m| m == "lock") {
+    if stig::var_os("DRGNX_EXE_MODE").is_some_and(|m| m == "lock") {
         return Mode::Lock;
     }
     let ok = std::thread::scope(|s| {
@@ -547,7 +547,7 @@ mod tests {
     /// The probe agrees with what `unshare` does on this machine, and only a refusal ever gives the lock.
     #[test]
     fn the_mode_follows_whether_unshare_is_allowed() {
-        if std::env::var_os("DRGNX_EXE_MODE").is_some() {
+        if stig::var_os("DRGNX_EXE_MODE").is_some() {
             return; // the override decides
         }
         let allowed = std::thread::scope(|s| {

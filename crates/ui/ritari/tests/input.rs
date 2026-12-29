@@ -1,6 +1,5 @@
 //! T0 tests of the seat: keymaps from RMLVO, pointer axis, text-input-v3, cursor requests, toplevel requests.
-mod common;
-use common::Env;
+use crate::common::Env;
 use serde_json::json;
 use wayland_client::protocol::{wl_keyboard::WlKeyboard, wl_pointer::WlPointer, wl_seat::WlSeat};
 use wayland_client::Proxy;

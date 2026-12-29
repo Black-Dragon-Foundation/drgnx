@@ -580,7 +580,7 @@ impl Engine {
     }
 
     /// The cursor a program's reset (CSI 0 q) and a new terminal show: STYLE `block`, `block_hollow`, `bar` or
-    /// `underline` (else unchanged), blinking when BLINK (Emacs blinks every cursor alike: drgnx sets none).
+    /// `underline` (else unchanged), blinking when BLINK (the host blinks every cursor alike: drgnx sets none).
     pub fn set_default_cursor(&mut self, style: Option<&str>, blink: Option<bool>) {
         let style = style.and_then(|s| match s {
             "block" => Some(GHOSTTY_CURSOR_STYLE_BLOCK),

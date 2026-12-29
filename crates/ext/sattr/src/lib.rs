@@ -10,12 +10,57 @@
 //!
 //! - [`generated`]: the traits, the enums, `install_luau`, `WasmApi`, `wasm_link` and the callers of the exports;
 //! - [`luau`]: the Luau host, sandboxed, with a step budget and a memory limit;
+//! - [`fleet`]: the threads of the extensions;
+//! - [`ports`]: what the API asks the editor;
 //! - [`wasm`]: the component host's bindings, store state, engine, fuel, memory limit and epoch ticker;
 //! - [`editor`]: the API's implementation.
 
 pub mod editor;
+pub mod fleet;
 pub mod luau;
+pub mod ports;
+mod rights;
 pub mod wasm;
+
+/// A project, as a call knows it: the number that the extension gets, and the root that the rights judge.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProjectRef {
+    pub number: u64,
+    pub root: std::path::PathBuf,
+}
+
+/// Where a call comes from. A number that is 0 is absent.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Place {
+    pub window: u64,
+    pub tile: u64,
+    pub view: u64,
+    pub document: u64,
+    pub project: Option<ProjectRef>,
+}
+
+/// What a call into a host carries: its number, who asked, through which extensions, and from where. A call that
+/// nobody made from a place has none.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Asked {
+    /// The number that the extension asks `places` about; 0: the host gives the call a new one.
+    pub call: u64,
+    pub origin: bod::Origin,
+    /// The extensions that the call went through, the first one first.
+    pub via: Vec<String>,
+    pub place: Option<Place>,
+}
+
+impl From<bod::Origin> for Asked {
+    fn from(origin: bod::Origin) -> Asked {
+        Asked {
+            call: 0,
+            origin,
+            via: Vec::new(),
+            place: None,
+        }
+    }
+}
 
 /// Who is calling the API: the extension, and the origin of the request it is serving (the user, an agent, or the
 /// extension itself): an agent that has an extension act stays the agent.
@@ -23,6 +68,128 @@ pub mod wasm;
 pub struct Caller {
     pub extension: String,
     pub origin: bod::Origin,
+    /// Which host the call came through: a script's model patch applies at once, a component's at the next frame.
+    pub host: HostKind,
+    /// The place of the call that is running. Each right is judged by it, not by what an extension says.
+    pub place: Option<Place>,
+    /// The number of the call that is running.
+    pub call: u64,
+    /// The extensions that the running call went through.
+    pub via: Vec<String>,
+}
+
+impl Caller {
+    /// Makes this caller that of ASKED, and gives what it was.
+    pub(crate) fn enter(&mut self, asked: Asked) -> Asked {
+        Asked {
+            call: std::mem::replace(&mut self.call, asked.call),
+            origin: std::mem::replace(&mut self.origin, asked.origin),
+            via: std::mem::replace(&mut self.via, asked.via),
+            place: std::mem::replace(&mut self.place, asked.place),
+        }
+    }
+}
+
+/// Whether an extension is off: the one flag that says so. The editor holds it for each extension; the host's interrupt
+/// reads it, so a long call ends too, and each call into the API reads it.
+#[derive(Clone, Default)]
+pub struct Stop(std::sync::Arc<StopState>);
+
+#[derive(Default)]
+struct StopState {
+    stopped: std::sync::atomic::AtomicBool,
+    /// The engine of the extension's component: its guest code looks at the flag only when the engine's epoch moves.
+    engine: std::sync::OnceLock<wasmtime::Engine>,
+}
+
+impl std::fmt::Debug for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Stop").field(&self.stopped()).finish()
+    }
+}
+
+impl Stop {
+    pub fn stop(&self) {
+        self.0
+            .stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(engine) = self.0.engine.get() {
+            engine.increment_epoch();
+        }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.0.stopped.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The flag is that of a component of ENGINE.
+    pub(crate) fn wakes(&self, engine: &wasmtime::Engine) {
+        self.0.engine.get_or_init(|| engine.clone());
+    }
+}
+
+/// What a host needs of the API's owner to end its extension.
+pub trait Ends {
+    /// The flag of EXTENSION.
+    fn stop_of(&mut self, extension: &str) -> Stop;
+
+    /// Turns EXTENSION off: its flag is set, and what it holds goes.
+    fn end(&mut self, extension: &str);
+}
+
+/// Whether a host's extension may be called: its flag, and the calls that failed one after another.
+pub(crate) struct Health {
+    pub(crate) stop: Stop,
+    failed: std::cell::Cell<u32>,
+    limit: u32,
+    end: Box<dyn Fn() + Send>,
+}
+
+impl Health {
+    pub(crate) fn new<A: Ends + Send + 'static>(
+        api: &std::sync::Arc<std::sync::Mutex<A>>,
+        extension: &str,
+        limit: u32,
+    ) -> Health {
+        let stop = saman::lock(api).stop_of(extension);
+        let (api, name) = (std::sync::Arc::clone(api), extension.to_string());
+        Health {
+            stop,
+            failed: std::cell::Cell::new(0),
+            limit,
+            end: Box::new(move || saman::lock(&api).end(&name)),
+        }
+    }
+
+    /// An extension that is off gets no call.
+    pub(crate) fn admit(&self) -> villa::Result<()> {
+        if self.stop.stopped() {
+            return Err(villa::Error::refused("The extension is turned off.")
+                .with_detail("the extension is off"));
+        }
+        Ok(())
+    }
+
+    /// Counts how the call R went; the last failure that the limit allows turns the extension off. The call has ended:
+    /// nothing holds the API.
+    pub(crate) fn count<T>(&self, r: villa::Result<T>) -> villa::Result<T> {
+        if r.is_ok() {
+            self.failed.set(0);
+        } else {
+            self.failed.set(self.failed.get().saturating_add(1));
+            if self.failed.get() >= self.limit {
+                (self.end)();
+            }
+        }
+        r
+    }
+}
+
+/// The host an extension runs in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HostKind {
+    Luau,
+    Wasm,
 }
 
 /// What one extension may use, in both hosts.
@@ -32,8 +199,8 @@ pub struct Limits {
     pub steps: u64,
     /// The memory the extension may hold, in bytes.
     pub memory_bytes: usize,
-    /// Wall-clock time a call may take, in milliseconds. Luau checks the clock itself; components get it as epoch ticks
-    /// (1 ms each, while a [`wasm::ticker`] runs).
+    /// Wall-clock time a call may take, in milliseconds. Luau checks the clock itself; a component gets one deadline of
+    /// the [`wasm::ticker`].
     pub ticks: u64,
     /// The largest table a component may grow (elements).
     pub table_elements: usize,
@@ -42,17 +209,20 @@ pub struct Limits {
     /// The resource handles an extension may hold at once, over all resource types (see the `drgnx:api` WIT's
     /// resources): the next one is refused until a handle is dropped.
     pub handles: usize,
+    /// After this many calls that failed one after another, the extension is off. The user's setting.
+    pub failures: u32,
 }
 
 impl Limits {
     /// What an extension gets unless the user says otherwise.
     pub const DEFAULT: Limits = Limits {
         steps: 5_000_000,
-        memory_bytes: 16 << 20,
+        memory_bytes: 8 << 20,
         ticks: 2_000,
         table_elements: 10_000,
         max_list: 256,
         handles: 4096,
+        failures: 3,
     };
 }
 

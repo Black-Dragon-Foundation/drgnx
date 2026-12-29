@@ -103,7 +103,7 @@ pub fn redact(
                 .index_after(b, &prepared)?;
             let rewrite = StreamEvent::Rewrite(RewriteWrite {
                 seals,
-                floors: Vec::new(),
+                folded: Vec::new(),
                 docs,
                 committed: prepared.committed(),
             });
@@ -124,7 +124,7 @@ pub fn redact(
         }
     }
     st.forget_reads();
-    let seq = st.next_seq(b, s, by)?;
+    let seq = st.next_seq(by)?;
     let note = Event {
         id: EventId { writer: by, seq },
         parents: Version::default(),

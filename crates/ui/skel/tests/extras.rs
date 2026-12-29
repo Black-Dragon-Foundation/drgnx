@@ -1,9 +1,7 @@
 //! T1 tests of the bell, idle inhibit, xdg-foreign handles, activation tokens and sessions against nh-recorder.
 //! `NH_RECORDER` names the recorder binary; each test starts its own with a temporary `XDG_RUNTIME_DIR`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use rustix::process::Signal;
 use skel::api::*;
 use skel::event::*;
@@ -54,7 +52,7 @@ fn session_state(shell: &mut WaylandShell) -> u32 {
     }
 }
 
-mod extras {
+mod extras_cases {
     use super::*;
 
     #[test]
@@ -151,29 +149,63 @@ mod extras {
         .unwrap();
     }
 
+    /// The handle of window `id`, asked for again after each wake of the shell, as the run loop asks.
+    fn exported(shell: &mut WaylandShell, id: u64) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(handle) = shell.window_export(id).unwrap() {
+                return handle;
+            }
+            assert!(Instant::now() < deadline, "the handle never came");
+            readable_within(shell.wake_fd(), 50);
+            while shell.next_event().unwrap().is_some() {}
+        }
+    }
+
+    /// Proves: asking for the handle never waits (a stopped compositor gets the question, and the call returns with no
+    /// handle), the answer comes with later events, and a window is exported once.
     #[test]
-    fn export_handle_cached_and_bounded() {
+    fn export_asks_without_a_wait_and_the_handle_is_cached() {
         saman::entry(|b| {
             let rec = Recorder::start(b, "mutter");
             let mut shell = rec.open(b);
             let id = mapped_window(&mut shell, 200, 100);
-            // a compositor that does not answer: the wait ends at the timeout
             rec.signal(Signal::STOP);
-            let t = Instant::now();
-            assert_eq!(shell.window_export(id, 50), Err(ShellError::Timeout));
-            let waited = t.elapsed();
-            assert!(waited >= Duration::from_millis(50), "{waited:?}");
-            assert!(waited < Duration::from_millis(500), "{waited:?}");
+            let asked = shell.window_export(id);
             rec.signal(Signal::CONT);
-            let handle = shell.window_export(id, 1000).unwrap();
+            assert_eq!(asked, Ok(None));
+            let handle = exported(&mut shell, id);
             assert_eq!(handle, "rec-1");
-            assert_eq!(shell.window_export(id, 1000).unwrap(), handle);
+            assert_eq!(shell.window_export(id).unwrap(), Some(handle));
             let log = rec.control(b, r#"{"cmd":"exports"}"#);
             assert_eq!(log.matches("\"handle\"").count(), 1, "{log}");
             shell.window_destroy(id).unwrap();
-            assert_eq!(shell.window_export(id, 1000), Err(ShellError::State));
+            assert_eq!(shell.window_export(id), Err(ShellError::State));
             let id2 = mapped_window(&mut shell, 200, 100);
-            assert_eq!(shell.window_export(id2, 1000).unwrap(), "rec-2");
+            assert_eq!(exported(&mut shell, id2), "rec-2");
+        })
+        .unwrap();
+    }
+
+    /// A compositor that takes the export and sends no handle: once its answer is in, the window has none.
+    #[test]
+    fn export_with_no_handle_says_unsupported() {
+        saman::entry(|b| {
+            let rec = Recorder::start(b, "mutter");
+            rec.control(b, r#"{"cmd":"export_mute"}"#);
+            let mut shell = rec.open(b);
+            let id = mapped_window(&mut shell, 200, 100);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let answer = loop {
+                match shell.window_export(id) {
+                    Ok(None) if Instant::now() < deadline => {
+                        readable_within(shell.wake_fd(), 50);
+                        while shell.next_event().unwrap().is_some() {}
+                    }
+                    other => break other,
+                }
+            };
+            assert!(matches!(answer, Err(ShellError::Unsupported)), "{answer:?}");
         })
         .unwrap();
     }
@@ -198,7 +230,7 @@ mod extras {
             let mut shell = rec.open(b);
             let id = mapped_window(&mut shell, 200, 100);
             assert_eq!(shell.caps().xdg_foreign, 0);
-            assert_eq!(shell.window_export(id, 100), Err(ShellError::Unsupported));
+            assert_eq!(shell.window_export(id), Err(ShellError::Unsupported));
             let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(b, &dir);
         })
         .unwrap();

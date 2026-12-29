@@ -11,7 +11,7 @@
 {"do": "send", "confirm": true, "conn": "c", "json": {"id": 2, "method": "config/settings", "params": {"overrides": [{"name": "runners.job-keys", "source": "row", "value": ["CANARY_TOKEN"]}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"applied": 1}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "exec/start", "params": {"argv": ["sh", "-c", "echo \"tok=$CANARY_TOKEN.\"; echo \"err=$CANARY_TOKEN.\" >&2; printf %s \"$CANARY_TOKEN\" | base64; echo end"], "cwd": "$ROOT/work", "kind": "container", "image": "busybox", "keys": ["CANARY_TOKEN"]}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:keyed", "text": "$string"}}, "within_ms": 120000}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:keyed", "text": "$string"}}, "within_ms": 100000}
 {"do": "expect", "conn": "w", "json": {"event": "exec-done", "data": {"id": "$keyed", "status": "done", "summary": {"exit": 0, "lines": {"$contains": ["tok=*******************.", "err=*******************.", "end"]}}}}, "within_ms": 60000, "label": "job-done"}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "exec/get", "params": {"id": "$keyed"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"id": "$keyed", "status": "done", "summary": {"exit": 0, "lines": {"$contains": ["tok=*******************."]}}}}, "within_ms": 10000}

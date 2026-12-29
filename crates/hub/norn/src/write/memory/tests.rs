@@ -36,7 +36,6 @@ fn fields(name: &str, body: &str) -> MemoryFields {
         anchors: Vec::new(),
         do_not_recall: false,
         derived_from: Vec::new(),
-        mirror: None,
     }
 }
 
@@ -271,10 +270,86 @@ fn anchors_come_from_backticked_paths_and_commits() {
     assert_eq!(
         anchors_from_text(text),
         [
-            Anchor::File("crates/hub/norn/src/kinds.rs".into()),
+            Anchor::file("crates/hub/norn/src/kinds.rs"),
             Anchor::Commit("4f9a1c2d".into())
         ]
     );
+}
+
+/// An anchor keeps the hash of what it was written against; a `@` in a path is no hash.
+#[test]
+fn an_anchor_text_round_trips_with_its_hash() {
+    for text in [
+        "file:crates/a.rs",
+        "file:crates/a.rs@0123456789ab",
+        "file:pkg@2/a.rs",
+        "symbol:crates/a.rs#helper",
+        "symbol:crates/a.rs#helper@ba9876543210",
+    ] {
+        let anchor = Anchor::parse(text).unwrap();
+        assert_eq!(anchor.as_text(), text);
+    }
+    assert_eq!(
+        Anchor::parse("file:a.rs@0123456789ab"),
+        Some(Anchor::File {
+            path: "a.rs".into(),
+            hash: Some("0123456789ab".into())
+        })
+    );
+}
+
+/// A pin is written once, a changed file makes the record stale, and a confirm or a write unpins it.
+#[test]
+fn a_look_pins_an_anchor_then_marks_a_change_and_a_confirm_unpins() {
+    use anchors::{FileAnchor, Found, Verdict, anchored, settle};
+
+    let mut fx = Fx::new();
+    let user = fx.user(fx.a);
+    let mut f = fields("a-fact", BODY);
+    f.anchors = vec![Anchor::File {
+        path: "a.rs".into(),
+        hash: Some("0123456789ab".into()),
+    }];
+    let w = as_(&mut fx, &user, |tx| write(tx, f, None, &user)).unwrap();
+    let unpinned = FileAnchor {
+        id: w.id.clone(),
+        path: "a.rs".into(),
+        hash: None,
+    };
+    assert_eq!(
+        anchored(&fx.c).unwrap(),
+        std::slice::from_ref(&unpinned),
+        "a write unpins"
+    );
+
+    let settle_one = |fx: &mut Fx, anchor: FileAnchor, found: Found| {
+        let v = Verdict { anchor, found };
+        as_(fx, &user, |tx| settle(tx, std::slice::from_ref(&v))).unwrap();
+    };
+    // a change seen before the pin does nothing: the anchor is not as that look read it
+    let pinned = FileAnchor {
+        hash: Some("ba9876543210".into()),
+        ..unpinned.clone()
+    };
+    settle_one(&mut fx, pinned.clone(), Found::Changed);
+    assert_eq!(anchored(&fx.c).unwrap(), std::slice::from_ref(&unpinned));
+    settle_one(&mut fx, unpinned.clone(), Found::Pin("ba9876543210".into()));
+    assert_eq!(anchored(&fx.c).unwrap(), std::slice::from_ref(&pinned));
+    settle_one(&mut fx, pinned, Found::Changed);
+    let m = read(&fx.c, &w.id).unwrap().unwrap();
+    assert!(
+        matches!(&m.state, State::Stale { anchor, .. } if anchor == "file:a.rs@ba9876543210"),
+        "{:?}",
+        m.state
+    );
+    assert_eq!(
+        anchored(&fx.c).unwrap(),
+        [],
+        "a stale record is not looked at"
+    );
+
+    as_(&mut fx, &user, |tx| confirm(tx, &w.id, &user)).unwrap();
+    assert_eq!(anchored(&fx.c).unwrap(), [unpinned], "a confirm unpins");
 }
 
 #[test]
@@ -366,4 +441,34 @@ fn a_recaps_dead_ends_become_dead_end_records_of_the_task() {
     let ends = dead_ends(&fx.c, &t).unwrap();
     assert_eq!(ends.len(), 1);
     assert!(ends[0].1.contains("second vector store"));
+}
+
+/// Over the store: every memory's title is the one [`title_of`] makes, also after a rename and after a change of the
+/// description alone.
+#[test]
+fn every_memorys_title_is_made_from_its_name_and_description() {
+    let mut fx = Fx::new();
+    let user = fx.user(fx.a);
+    let off = |fx: &Fx| -> Vec<(String, String)> {
+        list(&fx.c, None, None)
+            .unwrap()
+            .into_iter()
+            .filter_map(|m| {
+                let title = entity::by_id(&fx.c, &m.id).unwrap().unwrap().title.unwrap();
+                let made = title_of(&m.fields.name, &m.fields.description);
+                (title != made).then_some((title, made))
+            })
+            .collect()
+    };
+    let w = as_(&mut fx, &user, |tx| {
+        write(tx, fields("first", BODY), None, &user)
+    })
+    .unwrap();
+    assert_eq!(off(&fx), []);
+    let mut told = fields("first", BODY);
+    told.description = "another line about it".into();
+    as_(&mut fx, &user, |tx| write(tx, told, None, &user)).unwrap();
+    assert_eq!(off(&fx), []);
+    as_(&mut fx, &user, |tx| rename(tx, &w.id, "second", &user)).unwrap();
+    assert_eq!(off(&fx), []);
 }

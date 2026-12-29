@@ -7,20 +7,7 @@ use super::*;
 
 /// Runner NAME says it is ready, ON_BATTERY or not, at NOW.
 pub(super) fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
-    let f = Frame::Ready {
-        mem_available_mib: 7000,
-        free_cpu: 8.0,
-        psi: Default::default(),
-        running: vec![],
-        slots: vec![],
-        images: vec![],
-        on_battery,
-        sampled_ms: 0,
-        ours_mib: 0,
-        others_mib: 0,
-    };
-    settle_room(q, name, 8000, now);
-    frame(q, name, f, now);
+    state_with(q, name, 8000, &[], &[], on_battery, now);
 }
 
 /// Every canary the check on r1 offers from FROM to TO (a ready frame saying ON_BATTERY and a tick every 2 s),
@@ -72,13 +59,19 @@ fn a_runner_on_battery_gets_one_canary_in_one_check() {
     };
     let mut offered = 0;
     for now in 100..100 + health::CHECK_WAIT_S {
-        if check.may_offer(Some(true), now) {
+        // a new `state` frame each second: no refusal on battery is offered again for it
+        let v = forseti::attempt::Version {
+            epoch: 1,
+            counter: now,
+        };
+        if check.may_offer(Some(true), v, now) {
             offered += 1;
             check.last_offer = now;
             // refused at once, as the runner does on battery
             check.canary = None;
             check.refused = Some(Refused {
                 on_battery: Some(true),
+                state_version: None,
             });
         }
     }
@@ -89,9 +82,99 @@ fn a_runner_on_battery_gets_one_canary_in_one_check() {
         health::CHECK_WAIT_S
     );
     assert!(
-        check.may_offer(Some(false), 100 + health::CHECK_WAIT_S),
+        check.may_offer(Some(false), Default::default(), 100 + health::CHECK_WAIT_S),
         "the battery changing offers another"
     );
+}
+
+// [D] pure (the runner faults of 2026-12-20: "turned down: needs 0 MiB of memory; -764 MiB is free for jobs ... the next
+// waits for the battery to change", and the check could not tell for its whole wait): a canary turned down for the
+// runner's load is offered again at the runner's next `state` frame, not at a battery change
+#[test]
+fn a_canary_turned_down_for_room_is_offered_again_at_the_next_state() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", false, 100);
+            q.check_now_on_owner("r1");
+            q.tick(100);
+            let first = canary_of(&q, "r1").expect("the check offered a canary");
+            let job = first.clone();
+            let r = q
+                .core(move |st| {
+                    st.attempts.current(&job).map(|(attempt, a)| JobRef {
+                        job: job.clone(),
+                        attempt,
+                        nonce: a.nonce,
+                    })
+                })
+                .expect("the canary has an attempt");
+            frame(
+                &q,
+                "r1",
+                Frame::Refuse {
+                    r,
+                    why: "no room".into(),
+                    reason: Some(forseti::WaitReason::NoRoom {
+                        need_mib: 0,
+                        free_mib: -764,
+                    }),
+                },
+                100,
+            );
+            q.tick(102);
+            assert_eq!(
+                canary_of(&q, "r1"),
+                None,
+                "no new canary before a new state"
+            );
+            // the battery stays as it was; the runner's next state (its room changed) is the event
+            say_state(&q, "r1", 104, true, None, |_| {});
+            q.tick(104);
+            assert!(
+                canary_of(&q, "r1").is_some_and(|c| c != first),
+                "a new canary at the runner's next state"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the fleet's bench row, 2026-12-23): two checks of one runner in the same second give their canaries two ids.
+// A runner refuses an id that another placement holds, with no typed reason, and that is a strike against a healthy
+// runner. An id has only letters and digits (a runner takes no other job id) and says that it is a health check's
+#[test]
+fn two_checks_in_one_second_have_two_canary_ids() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r-1", 600);
+            hello(&q, "r-1", true, 100);
+            ready_battery(&q, "r-1", false, 100);
+            let ids: Vec<String> = (0..2)
+                .map(|n| {
+                    q.check_now_on_owner("r-1");
+                    q.tick(100);
+                    let id = canary_of(&q, "r-1").unwrap_or_else(|| panic!("check {n}: no canary"));
+                    check_answered(&q, "r-1", "pass", 100);
+                    assert!(!checking(&q, "r-1"), "check {n} ended");
+                    id
+                })
+                .collect();
+            for id in &ids {
+                assert!(
+                    id.starts_with("healthr1") && id.chars().all(|c| c.is_ascii_alphanumeric()),
+                    "{id}"
+                );
+            }
+            assert_ne!(ids[0], ids[1], "each check has a canary id of its own");
+        })
+    })
+    .unwrap();
 }
 
 /// Whether runner NAME has a check under way.
@@ -233,6 +316,91 @@ fn a_canary_turned_down_on_battery_gives_the_check_its_reason() {
             };
             assert!(text.contains("turned down: on battery"), "{text}");
             assert!(!text.contains("didn't finish"), "{text}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (audit A1, 2026-12-18): a canary the runner refuses with text and no typed reason (a register that does not
+// parse, a bundle that lacks a helper) puts that text in the check's result: a failure that names it, not "didn't finish"
+#[test]
+fn a_canary_refused_with_text_shows_that_text_in_the_check() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", false, 100);
+            q.check_now_on_owner("r1");
+            q.tick(100);
+            let id = canary_of(&q, "r1").expect("the check offered a canary");
+            let job = id.clone();
+            let r = q
+                .core(move |st| {
+                    st.attempts.current(&job).map(|(attempt, a)| JobRef {
+                        job: job.clone(),
+                        attempt,
+                        nonce: a.nonce,
+                    })
+                })
+                .expect("the canary has an attempt");
+            frame(
+                &q,
+                "r1",
+                Frame::Refuse {
+                    r,
+                    why: "the runner bundle lacks `drgnx-njosn`".into(),
+                    reason: None,
+                },
+                100,
+            );
+            let judged = q.core(|st| {
+                let c = st.runners["r1"].check.as_ref().expect("the check runs");
+                health::judge(&c.facts)
+            });
+            let health::Judged::Fail(text) = judged else {
+                panic!("a canary refused with text is a failure: {judged:?}");
+            };
+            assert!(
+                text.contains("the runner bundle lacks `drgnx-njosn`"),
+                "{text}"
+            );
+            assert!(!text.contains("didn't finish"), "{text}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (audit A4 with the manager's event rule, 2026-12-18): a health check that ends tells the users' connections the
+// event `runners/health-ended` with the runner, the verdict and the reason, so that a command waits on it and never polls
+#[test]
+fn a_health_check_that_ends_is_told_to_the_users_connections() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let told = std::sync::Arc::new(std::sync::Mutex::new(
+                Vec::<(String, serde_json::Value)>::new(),
+            ));
+            let t = told.clone();
+            q.keys
+                .set_tell(move |e, d| saman::lock(&t).push((e.to_string(), d)));
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready_battery(&q, "r1", false, 100);
+            q.tick(100);
+            check_answered(&q, "r1", "Pass", 101);
+            let got: Vec<_> = saman::lock(&told)
+                .iter()
+                .filter(|(e, _)| e == "runners/health-ended")
+                .cloned()
+                .collect();
+            assert_eq!(got.len(), 1, "one event for the one check: {got:?}");
+            assert_eq!(
+                got[0].1,
+                serde_json::json!({"name": "r1", "verdict": "pass", "reason": ""})
+            );
         })
     })
     .unwrap();

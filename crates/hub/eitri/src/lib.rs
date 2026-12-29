@@ -16,13 +16,14 @@
 //! - `claim`: a shared `flock` on a path that shows a live maker or reader, and the probe that tells a live holder from a
 //!   dead one (`take`, `probe`; the runner disk owners design, rule R3). A claim holds the inode it locked: a path that
 //!   was removed or replaced meanwhile is refused.
+//! - `lock`: the open file of a lock (`open_lock`), whose drop unlocks it.
 //! - `cow`: NOCOW (`chattr +C`) on btrfs, set on a file just made empty (`create_new_nocow`) and read back
 //!   (`nocow_of`); no other file system has the flag, and nothing is set there.
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
 //!   removal of a whole tree beneath a root (`remove_tree`): every cleanup uses these two (runner disk spec §12).
 //! - `socket`: the plain socket calls, `listen_unix` and the connects (the sockets standard's one owner).
-//! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange`, with their async forms. The `fs` module's
-//!   calls (the `io::Result` shape) take the token too.
+//! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange`, with their async forms, and `rename_new`. The
+//!   `fs` module's calls (the `io::Result` shape) take the token too.
 //! - `trusted`: a program that only root can change, found by fixed candidates and never through `PATH`; and
 //!   `root_only_file`, the same checks for a data file without the execute bit.
 
@@ -35,11 +36,14 @@ use std::path::{Path, PathBuf};
 use saman::Blocking;
 
 pub mod claim;
+mod commit;
 mod cow;
 mod extents;
 pub mod fs;
+mod lock;
 mod open;
 mod read;
+pub mod safe;
 pub mod socket;
 pub mod sync;
 mod token;
@@ -48,11 +52,50 @@ mod trusted;
 pub mod watch;
 mod write;
 
-pub use extents::{Extents, tree_extents};
+pub use commit::{Commit, commit_way, fast_commit_of};
+pub use extents::{Extents, tree_extents, tree_extents_once};
+pub use tree::FilesSeen;
+/// The most bytes of a file that a part-wise copy holds at once.
+pub const PART: usize = 64 << 10;
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static PARTS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bytes [`in_parts`] has read on this thread (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn parts_read() -> u64 {
+    PARTS_READ.with(std::cell::Cell::get)
+}
+
+/// Every byte of FROM to EACH, in pieces of [`PART`] at most; how many. The one copy of a file of any size: no caller
+/// holds more of it than one piece.
+pub fn in_parts<E: From<io::Error>>(
+    from: &mut dyn io::Read,
+    mut each: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<u64, E> {
+    let mut part = vec![0; PART];
+    let mut n = 0;
+    loop {
+        match from.read(&mut part) {
+            Ok(0) => return Ok(n),
+            Ok(got) => {
+                each(&part[..got])?;
+                n += got as u64;
+                #[cfg(any(test, feature = "test-support"))]
+                PARTS_READ.with(|c| c.set(c.get() + got as u64));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+pub use lock::LockFile;
 pub use open::{Kind, Meta, Pinned};
 pub use token::{
     exchange, exchange_async, open_path, open_path_async, read_regular, read_regular_async,
-    remove_beneath, remove_beneath_async,
+    remove_beneath, remove_beneath_async, rename_new,
 };
 pub use tree::{Slice, TreeSize};
 pub use trusted::TrustedProgram;
@@ -182,13 +225,13 @@ pub async fn open_existing_async(abs: &Path) -> Result<File, FsError> {
 }
 
 /// The regular file at the absolute path ABS opened for reading and writing, made with MODE when absent, never
-/// truncated: the file a process holds a lock on.
-pub fn open_lock(_b: &Blocking, abs: &Path, mode: u32) -> Result<File, FsError> {
-    write::open_lock(abs, mode)
+/// truncated: the file a process holds a lock on, until the [`LockFile`] drops.
+pub fn open_lock(_b: &Blocking, abs: &Path, mode: u32) -> Result<LockFile, FsError> {
+    write::open_lock(abs, mode).map(LockFile::new)
 }
 
 /// [`open_lock`] for an async caller.
-pub async fn open_lock_async(abs: &Path, mode: u32) -> Result<File, FsError> {
+pub async fn open_lock_async(abs: &Path, mode: u32) -> Result<LockFile, FsError> {
     let abs = abs.to_path_buf();
     on_fs("eitri-open-lock", move |b| open_lock(b, &abs, mode)).await
 }
@@ -296,6 +339,7 @@ pub fn tree_blocks(
     root: &Path,
     out_of_time: &dyn Fn() -> bool,
 ) -> io::Result<TreeSize> {
+    saman::plane::check("eitri::tree_blocks");
     tree::tree_blocks(root, out_of_time)
 }
 
@@ -328,7 +372,20 @@ pub fn tree_blocks_links(
     out_of_time: &dyn Fn() -> bool,
     links: Links,
 ) -> io::Result<TreeSize> {
+    saman::plane::check("eitri::tree_blocks_links");
     tree::tree_blocks_links(root, out_of_time, links)
+}
+
+/// [`tree_blocks`] that counts each file once: one that SEEN has is left out, and SEEN has every file of the tree after it.
+/// With one SEEN for many trees, a file that has a name in more than one of them counts in the first.
+pub fn tree_blocks_once(
+    _b: &Blocking,
+    root: &Path,
+    out_of_time: &dyn Fn() -> bool,
+    seen: &mut FilesSeen,
+) -> io::Result<TreeSize> {
+    saman::plane::check("eitri::tree_blocks_once");
+    tree::tree_blocks_once(root, out_of_time, seen)
 }
 
 // ---- writes (the modules `write` and `tree`)
@@ -342,6 +399,24 @@ pub fn write_regular(
     mode: u32,
 ) -> Result<(), FsError> {
     write::write_regular(dir, rel, bytes, mode)
+}
+
+/// [`write_regular`] of every byte of FROM, a part at a time ([`in_parts`]).
+pub fn write_regular_from(
+    _b: &Blocking,
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    from: &mut dyn io::Read,
+    mode: u32,
+) -> Result<(), FsError> {
+    write::write_regular_from(dir, rel, from, mode)
+}
+
+/// The temporary files of [`write_regular`] and its kin that a process left in the directory DIR when it was ended in a write
+/// (`.eitri-<16 hex>`), removed: each whose lock no process holds. The writer of such a file holds its lock from its making
+/// to its rename. Returns how many went.
+pub fn sweep_temps(_b: &Blocking, dir: &Path) -> io::Result<usize> {
+    write::sweep_temps(dir)
 }
 
 /// [`write_regular`] for an async caller: DIR is duplicated for the blocking thread.
@@ -361,6 +436,8 @@ pub async fn write_regular_async(
 /// The file at the absolute path ABS replaced with BYTES (the files standard's way): a link at ABS is replaced, never
 /// followed, and a reader sees the old bytes or the new ones. An existing file keeps its permission bits.
 pub fn replace_file(_b: &Blocking, abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    // it syncs: a sync waits behind every other write of the disk
+    saman::plane::check("eitri::replace_file");
     write::replace_file(abs, bytes)
 }
 
@@ -377,6 +454,7 @@ pub fn replace_file_mode(
     bytes: &[u8],
     mode: u32,
 ) -> Result<(), FsError> {
+    saman::plane::check("eitri::replace_file_mode");
     write::replace_file_mode(abs, bytes, mode)
 }
 
@@ -391,6 +469,7 @@ pub async fn replace_file_mode_async(abs: &Path, bytes: &[u8], mode: u32) -> Res
 
 /// The file at DEST replaced with BYTES through the temporary file TMP the caller names (its name is a protocol).
 pub fn replace_via(_b: &Blocking, tmp: &Path, dest: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    saman::plane::check("eitri::replace_via");
     write::replace_via(tmp, dest, bytes)
 }
 
@@ -473,15 +552,29 @@ pub fn rename_file_unsynced(_b: &Blocking, from: &Path, to: &Path) -> Result<(),
     write::rename_file_unsynced(from, to)
 }
 
+/// [`rename_dir`] with no directory sync, for the same callers as [`rename_file_unsynced`].
+pub fn rename_dir_unsynced(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {
+    write::rename_dir_unsynced(from, to)
+}
+
 /// Everything written so far on the file system that holds the directory DIR is on disk when this returns: one `syncfs`
-/// (an `fsync` of DIR where the system has none).
+/// (an `fsync` of DIR where the system has none). Its time follows what every other writer left dirty, so one function
+/// only may call it (the standards table's `[[one_caller]]` row, rule `one-caller`); a caller that needs its own writes
+/// durable flushes them ([`sync::data`]) and commits its renames ([`commit_metadata`]).
 pub fn sync_fs(_b: &Blocking, dir: &Path) -> Result<(), FsError> {
     write::sync_fs(dir)
 }
 
+/// The metadata changes (renames) in DIRS, the directories a caller changed with the last changed last, durable before
+/// this returns, without the data other writers left ([`commit`]: the btrfs transaction commit, one journal force on
+/// ext4 and xfs, an `fsync` of each directory elsewhere). The way it took is returned.
+pub fn commit_metadata(_b: &Blocking, dirs: &[PathBuf]) -> Result<Commit, FsError> {
+    commit::commit_metadata(dirs)
+}
+
 /// How many directory syncs this thread has made, for a test that counts them over a step.
 #[cfg(any(test, feature = "test-support"))]
-pub use write::dir_syncs;
+pub use write::{count_data_syncs, data_syncs, dir_syncs, fs_syncs, metadata_commits};
 
 /// The unix socket FROM renamed to TO (absolute paths, no link in either parent; FROM itself a socket).
 pub fn rename_socket(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {

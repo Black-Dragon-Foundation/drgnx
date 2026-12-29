@@ -15,13 +15,15 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
 | You want | Use |
 |---|---|
 | a file's sections or definitions (a doc's headings too) | `code op=outline args={path}` |
-| part of a file | `code op=read args={path, lines: "A-B"}`, `args={symbol}` or `args={handle}` (every hit ends with its handle); a range you were sent and that did not change answers one line, and `fresh: true` asks for the text again |
+| part of a file | `code op=read args={path, lines: "A-B"}`, `args={symbol}` or `args={handle}` (every hit ends with its handle) |
 | a definition | `code op=symbols args={name, match: "exact"}`; several at once: `args={names: ["a","b"]}` |
 | where something lives, how it works | `code op=search args={query}` (a question or a name) |
 | who calls it | `code op=usages args={name}` |
 | an exact string or name in code (an error text, a setting key) | `code op=search args={query, mode: "text"}` lists every exact match with its line; `code op=usages args={name}` for a name |
 | part of a file | your Read tool with an offset and a limit |
 
+- A `search` with no `scope` answers the code first, then up to 3 documents marked `[docs]`; `scope: code` or
+  `scope: docs` answers one kind alone.
 - `code` serves the project you started in (its docs, notes, plans and code). When you work in a git worktree, pass
   `worktree` (its absolute path) in `args` on every call: the answer is that worktree's, its uncommitted changes
   included.
@@ -32,4 +34,4 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
   file lists (`grep -c`, `grep -l`), and for filtering a command's own output (git, a log). `code op=why args={path}`
   says why a file is or is not in the index.
 - If `symbols` answers "no definitions" for code that exists, the hub has no grammars for that language yet
-  (`ratatoskr packs install`).
+  (`drgnx packs install`).

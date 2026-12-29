@@ -1,34 +1,72 @@
 use super::*;
 
+/// What a job refused for REASON needs of the machine's room, MiB: its free memory, or its ceiling for jobs. None: the
+/// refusal is not for room.
+pub(super) fn room_need(reason: &WaitReason) -> Option<u64> {
+    match reason {
+        WaitReason::NoRoom { need_mib, .. } | WaitReason::OverCeiling { need_mib, .. } => {
+            Some(*need_mib)
+        }
+        _ => None,
+    }
+}
+
 impl Queue {
+    /// The machine queued job ID waits for: the machine of its room refusal (it waits for room there), else of its
+    /// first refusal, else this machine.
+    pub(super) fn waits_on(st: &Core, id: &str) -> String {
+        let refusals = match st.job(id).map(|q| q.phase.clone()) {
+            Some(Phase::Ready {
+                why: Why::Machines(v),
+                ..
+            }) => v,
+            _ => vec![],
+        };
+        refusals
+            .iter()
+            .find(|r| room_need(&r.reason).is_some())
+            .or(refusals.first())
+            .map_or_else(|| LOCAL.to_string(), |r| r.machine.clone())
+    }
+
+    /// The room the first job of the order needs: the need of its own room refusal (the one room formula's answer on the
+    /// machine it waits for), none when no machine refused it for room.
+    pub(super) fn head_need(st: &Core, id: &str) -> Option<u64> {
+        match st.job(id).map(|q| q.phase.clone()) {
+            Some(Phase::Ready {
+                why: Why::Machines(v),
+                ..
+            }) => v.iter().find_map(|r| room_need(&r.reason)),
+            _ => None,
+        }
+    }
+
+    /// Each queued job's expected time on the machine it waits for ([`Queue::waits_on`]): the one input of the queue's
+    /// shortest-first order, read by the tick and by the queue's view alike.
+    pub(super) fn order_expected(st: &Core, queued: &[Job]) -> HashMap<JobId, Expected> {
+        queued
+            .iter()
+            .map(|j| {
+                let on = Self::waits_on(st, &j.id.0);
+                (j.id.clone(), st.expected_on(&j.spec, &on))
+            })
+            .collect()
+    }
+
     /// The test seam that counts this queue's ticks and holds one.
     #[cfg(any(test, feature = "test-support"))]
     pub fn tick_gate(&self) -> watch::TickGate {
         self.watch.gate.clone()
     }
 
-    /// What the jobs that run here use now, from their slices, and what this machine's ladder decides on it (the jobs to
-    /// stop and requeue, the jobs to freeze, the jobs to let go on): the owner reads it on the interval of the sample,
-    /// only while a job runs here ([`super::wake::Clock::sampling`]). Admission's budget and eviction read the use.
-    pub(super) fn sample_in(&self, b: &saman::Blocking, st: &mut Core, now: u64) -> Ticked {
-        let mut t = Ticked::default();
+    /// What the jobs that run here use now, from their slices: the owner reads it on the interval of the sample, only
+    /// while a job runs here ([`super::wake::Clock::sampling`]). Admission's budget and eviction read the use.
+    pub(super) fn sample_in(&self, b: &saman::Blocking, st: &mut Core, _now: u64) -> Ticked {
+        let t = Ticked::default();
         let key = st.wake_key();
         self.count_local_use(b, st);
         let live = st.store.live_arcs();
-        let all: Vec<Job> = live.iter().map(|j| Self::forseti_job(j)).collect();
-        let eff = Self::effective_in(st, &all);
-        // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
-        // and a job within its reservation is frozen, never stopped, for other programs' load (the user's ruling,
-        // 2026-12-14: our jobs give way); the job store decides it, and a job it holds frozen is not weighed again
-        let frozen_here = Self::frozen_here(st);
-        let running: Vec<_> = st
-            .local_running(&eff)
-            .into_iter()
-            .filter(|r| !frozen_here.contains(&r.id.0))
-            .collect();
-        let looked = self.local.ladder(b, &running, st.last_local_start, now);
-        self.apply_local_ladder(b, st, looked, now, &mut t);
-        // what the ladder ended or froze, and the memory the jobs use now, may let a waiting job in
+        // the memory the jobs use now may let a waiting job in
         let waits = live.iter().any(|j| j.phase.queued());
         if waits || !t.evict.is_empty() || !t.outcomes.is_empty() || st.wake_key() != key {
             st.wake = st.wake.or(super::wake::Wake::BOTH);
@@ -50,7 +88,6 @@ impl Queue {
         self.watch.gate.enter();
         let mut t = Ticked::default();
         let key = st.wake_key();
-        st.sync_inputs();
         for (job, attempt) in st.attempts.graces_due(now) {
             let effects = st.attempts.step(
                 now,
@@ -64,7 +101,7 @@ impl Queue {
         }
         // a running attempt silent past its wall maximum is asked once, then ended: the hub's own bound
         let effects = st.attempts.step(now, AEvent::Tick);
-        let jobs: std::collections::BTreeSet<String> = effects
+        let mut jobs: std::collections::BTreeSet<String> = effects
             .iter()
             .filter_map(|e| match e {
                 Effect::ResumeLog { job, .. }
@@ -74,61 +111,86 @@ impl Queue {
                 _ => None,
             })
             .collect();
+        // a runner that did not say in time that a stopped attempt ended may get its job again: placement reads that
+        let over = st.attempts.stops_over(now);
+        place |= !over.is_empty();
+        jobs.extend(over);
+        // an attempt that the hub ended by its own bound, or whose end its runner never said, reads no slot any more. One
+        // that is open (it is asked for its word) reads its slot still, whatever became of the job's other attempts
+        for job in &jobs {
+            let on: std::collections::BTreeSet<String> = st
+                .attempts
+                .of(job)
+                .into_iter()
+                .filter(|(_, a)| !a.state.open())
+                .map(|(_, a)| a.runner)
+                .collect();
+            for name in on {
+                Self::slot_may_end(st, &name, job);
+            }
+        }
         self.apply(b, st, effects, now, &mut t.outcomes);
         for job in jobs {
             Self::put_attempts(st, &job);
         }
         // what ended outside a tick (a release, a stop, a need's cascade at entry) is told now
         t.outcomes.append(&mut st.outbox);
-        // the store's retention (the old ended jobs and every table that grows beside them), at the first tick and once a
-        // day, by the bounds the settings say now
-        if now.saturating_sub(st.store_pruned) >= 24 * 3600 {
+        // the store's retention (the old ended jobs and every table that grows beside them), once a day over the hub's
+        // starts, by the bounds the settings say now
+        if now >= jb::retention::next_run(st.store_pruned, now) {
             st.store_pruned = now;
             let bounds = st.retention.as_ref().map_or_else(Default::default, |r| r());
-            if let Err(e) = st.store.retain(bounds, now) {
-                tracing::warn!("runners: the job store's retention: {}", e.message());
-            }
+            // the file keeps the time of a whole run only
+            let ran_at = match st.store.retain(bounds, now) {
+                Ok(_) => Some(now),
+                Err(e) => {
+                    tracing::warn!("runners: the job store's retention: {}", e.message());
+                    None
+                }
+            };
+            let prune = super::graph::Prune::new(now, bounds.graph_event_days);
+            self.graph_prune_in(st, prune, ran_at);
         }
         let names: Vec<String> = st.runners.keys().cloned().collect();
         for name in names {
             self.health(b, st, &name, now);
         }
-        // the clock: deadlines of waits, the stop waits, the graces of detached attempts: only the jobs whose time has
-        // come are looked at ([`jb::Store::run_due`])
+        // the logs that were not read in time: their jobs go back with no rows
+        self.give_up_reads(b, st, now, &mut t.outcomes);
+        // the clock: deadlines of waits, time boxes of frozen jobs, the stop waits: only the jobs whose time has come are
+        // looked at ([`jb::Store::run_due`]). A grace is not among them: the attempt protocol ended it above
         let ctx = st.ctx_local(now);
         match st.store.run_due(&ctx) {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut t.outcomes),
             Err(e) => tracing::warn!("runners: the job store's clock: {}", e.message()),
         }
-        // and the local disk, every ten minutes (a pass comes at each event, so the first one that is due after the ten
-        // minutes runs it): the runner's guard in process, its report into the register
+        // the hub's own producers (§2.1's sources), every ten minutes (a pass comes at each event, so the first one that
+        // is due after the ten minutes runs it), on the hub folder's file system. This machine's disk has one guard, its
+        // `serve`'s (its `disk` frames, as on every runner: audit D10); the hub keeps no register of its own. The pass
+        // lists, plans and removes on the queue's disk thread, never on the owner (audit M1) and never on the file thread
+        // (a slow disk there held the queue's output and the job layer's starts: the c46 gate), and its result comes
+        // back as a message
         if now >= st.local_disk_next {
             st.local_disk_next = now + LOCAL_DISK_EVERY_S;
-            let pins = Self::disk_pins(st, LOCAL);
-            if let Some((report, done)) = self.local.disk_pass(b, &pins, now) {
-                st.disk.report(LOCAL, &report, now);
-                self.tell_disk_notices(st);
-                if !done.is_empty() {
-                    let each: Vec<(String, Option<String>, String)> = done
-                        .iter()
-                        .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
-                        .collect();
-                    self.evicted_copies(b, st, LOCAL, &each, now);
-                    st.disk.evicted(LOCAL, None, &done);
-                }
-            }
-            // the hub's own producers (§2.1's sources), on the hub folder's file system
-            if let Ok(df) = sleipnir::sync::guard::df(b, &self.exec_root) {
-                // what runs is the job store's to say: a live job's folder is an active pin of the pass
-                let active: std::collections::BTreeSet<String> = st
-                    .store
-                    .live_arcs()
-                    .into_iter()
-                    .map(|j| j.id.clone())
-                    .collect();
-                let policy = st.disk.hub_policy(df.total, None);
-                st.disk.run_sources(b, df, &policy, &active, now);
-            }
+            // what runs is the job store's to say: a live job's folder is an active pin of the pass
+            let active: std::collections::BTreeSet<String> = st
+                .store
+                .live_arcs()
+                .into_iter()
+                .map(|j| j.id.clone())
+                .collect();
+            let (pass, root) = (st.disk.sources_pass(), self.exec_root.clone());
+            Self::disk_effect(
+                st,
+                "the hub's disk sources",
+                move |b| pass.run(b, &root, &active, now),
+                Some(Box::new(|_, _, st: &mut Core, ran| {
+                    if let Some(ran) = ran {
+                        st.disk.sources_done(ran);
+                    }
+                    vec![]
+                })),
+            );
         }
         // the clock work above may have changed what placement reads (a grace that ended, a deadline, a health check
         // that made a canary): then it places in this pass, else only what a message asked for does
@@ -136,10 +198,10 @@ impl Queue {
         if !place {
             return t;
         }
-        // what the jobs here use now, from their slices: admission's budget reads it
+        // what the jobs here use now, from their slices
         self.count_local_use(b, st);
-        // each pass finds afresh whether a job waits for this machine's own admission ([`Core::local_wait`])
-        st.local_wait = false;
+        // a result on a machine that can never take its job: the build runs again before anything is placed
+        self.wrong_machines(b, st, now, &mut t.outcomes);
         // the jobs held for their inputs: each whose inputs are all there is placed below, in this tick
         self.review_held(b, st, now, &mut t.outcomes);
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and
@@ -180,8 +242,6 @@ impl Queue {
                 queued.push(Self::forseti_job(&j));
             }
         }
-        // a runner's wait row for a job that is no longer queued for it goes now: the hub's word is the event
-        self.withdraw_waits(st, &queued);
         // a consumer lifts what it needs, queued or running: eviction reads a running job's priority (each look at
         // the jobs here lifts it, [`Core::local_running`])
         let all: Vec<Job> = st
@@ -191,29 +251,35 @@ impl Queue {
             .map(|j| Self::forseti_job(j))
             .collect();
         let eff = Self::effective_in(st, &all);
+        st.disk_limit.ranks = all
+            .iter()
+            .map(|j| (j.id.clone(), forseti::ordered_priority(j, &eff, now)))
+            .collect();
+        Self::tell_priorities(st, &eff);
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         if queued.is_empty() {
-            Self::tell_head(st, None);
+            // jobs that all wait for others still ask for their artifacts now
+            self.look_ahead(b, st, now);
+            self.look_at_rooms(st, &[], now);
+            self.tell_runners(st, &[]);
+            Self::note_disk_waits(st, now);
             return t;
         }
         // the writer is behind (M12): no new start is decided until it catches up; each queued job waits with the reason,
         // written once per episode (a write each tick would put the writer further behind)
         let behind = st.store.behind();
         // the writer's ack that catches it up is the event that places these again ([`Msg::Acked`])
-        st.behind_hold = behind.holds_starts();
+        st.behind_hold = behind.holds_starts(st.behind_hold, &st.settings_of(LOCAL, None).store);
         if st.behind_hold {
             for job in &queued {
                 self.store_behind(b, st, &job.id.0, behind, now, &mut t.outcomes);
             }
-            Self::tell_head(st, None);
+            self.tell_runners(st, &[]);
             return t;
         }
-        // the order reads each job's history (its runs on this machine, else anywhere)
-        let expected: HashMap<JobId, Expected> = queued
-            .iter()
-            .map(|j| (j.id.clone(), st.expected_on(&j.spec, LOCAL)))
-            .collect();
+        // the order reads each job's history on the machine it waits for (the queue's view reads the same)
+        let expected = Self::order_expected(st, &queued);
         let exp = |id: &JobId| expected[id];
         let order = forseti::queue_order(&queued, &eff, &exp, now);
         let project: HashMap<JobId, ProjectId> = queued
@@ -226,7 +292,7 @@ impl Queue {
             .into_iter()
             .map(|j| (j.spec.project.clone(), j.place.weight))
             .collect();
-        let order = st.drr.order(
+        let mut order = st.drr.order(
             &order,
             &eff,
             &|j| forseti::FairOwner::of(project.get(j).cloned().unwrap_or_default()),
@@ -234,11 +300,25 @@ impl Queue {
             &weights,
         );
         let by_id: HashMap<&JobId, &Job> = queued.iter().map(|j| (&j.id, j)).collect();
-        st.reservation = self.head_reservation(b, st, &order, &by_id, &eff, now);
+        // the rooms first: no job that is placed below takes the room that another one keeps
+        let ordered: Vec<(Job, Priority)> = order
+            .iter()
+            .map(|id| {
+                let job = by_id[id];
+                (job.clone(), eff.get(id).copied().unwrap_or(job.own))
+            })
+            .collect();
+        let mut waiters = self.could_take(st, &ordered, now);
+        self.look_at_rooms(st, &waiters, now);
+        // the job that keeps a room goes first in its priority: no shorter one takes its memory before it
+        forseti::room::kept_first(&st.rooms, &mut order, |id| {
+            (id, eff.get(id).copied().unwrap_or(by_id[id].own))
+        });
         for id in &order {
             let job = by_id[id];
             let e = eff.get(id).copied().unwrap_or(job.own);
             self.place(b, st, job, (e, &eff), now, &mut t);
+            self.placed_in_room(st, job, &mut waiters, now);
         }
         // the builds a held consumer's inputs started in this tick are placed in it too (each is pinned to its machine)
         let late: Vec<Job> = st
@@ -254,11 +334,49 @@ impl Queue {
             .collect();
         for job in &late {
             self.place(b, st, job, (job.own, &eff), now, &mut t);
+            self.placed_in_room(st, job, &mut waiters, now);
         }
-        let need = st.reservation.as_ref().map(|r| need_of(by_id[&r.job]));
-        Self::tell_head(st, need);
-        st.reservation = None;
+        // the machines are known now: every waiting job asks for its artifacts, and each build for its own
+        self.look_ahead(b, st, now);
+        self.tell_runners(st, &waiters);
+        Self::note_disk_waits(st, now);
         t
+    }
+
+    /// Tells each runner the priority that its jobs count with now, by EFF (the effective priorities): a job that a more
+    /// important one waits for counts as that one, for the runner's rank and for the job's CPU and disk weights. Only a
+    /// change is sent.
+    fn tell_priorities(st: &mut Core, eff: &HashMap<JobId, Priority>) {
+        let mut open: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for j in st.store.live_arcs() {
+            let Some((attempt, a)) = st.attempts.current(&j.id) else {
+                continue;
+            };
+            if !a.state.open() || is_canary(&j.id) {
+                continue;
+            }
+            let (runner, nonce) = (a.runner.clone(), a.nonce);
+            let priority = eff.get(&JobId(j.id.clone())).copied().unwrap_or(j.own);
+            if let Some(rr) = st.runners.get_mut(&runner)
+                && rr.prio_told.get(&j.id) != Some(&(attempt, priority))
+            {
+                rr.session.send(Frame::Priority {
+                    r: JobRef {
+                        job: j.id.clone(),
+                        attempt,
+                        nonce,
+                    },
+                    priority,
+                });
+                rr.prio_told.insert(j.id.clone(), (attempt, priority));
+            }
+            open.entry(runner).or_default().insert(j.id.clone());
+        }
+        for (name, rr) in &mut st.runners {
+            let here = open.get(name);
+            rr.prio_told
+                .retain(|job, _| here.is_some_and(|h| h.contains(job)));
+        }
     }
 
     /// This tick's drains (design §5.6, `forseti::drain`): a whole-machine timing run waits while any P1–P2 job is
@@ -270,9 +388,10 @@ impl Queue {
         let prio = |j: &QJob| eff.get(&JobId(j.id.clone())).copied().unwrap_or(j.own);
         let whole = |j: &QJob| j.spec.lane == forseti::Lane::Timing { pinned: None };
         let live = st.store.live_arcs();
+        // a job the user paused waits for the user, not for room: its priority holds nothing back
         st.drain_behind = live
             .iter()
-            .filter(|j| !whole(j))
+            .filter(|j| !whole(j) && !matches!(j.phase, Phase::Held(Held::Paused { .. })))
             .map(|j| prio(j))
             .chain(st.local_running(eff).iter().map(|r| r.priority))
             .filter(|p| *p >= Priority::P2)
@@ -354,9 +473,9 @@ impl Queue {
                     .filter(|k| *k != whole && upkeep(st, k))
                     .collect()
             } else {
-                st.on
-                    .iter()
-                    .filter(|(k, o)| o.machine == on && **k != whole && upkeep(st, k))
+                st.on_runner_figures(&on)
+                    .into_iter()
+                    .filter(|(k, _)| **k != whole && upkeep(st, k))
                     .map(|(k, _)| k.clone())
                     .collect()
             };
@@ -380,197 +499,193 @@ impl Queue {
         here
     }
 
-    /// The head still waits after this tick's placing, reserved on a runner (NEED: its need): that runner hears it in
-    /// a `head` frame, so a grow there leaves the head its room; a runner that held it before and doesn't now hears
-    /// `at` 0. A runner hears it again only when it changes, or after its next hello.
-    fn tell_head(st: &mut Core, need: Option<forseti::Need>) {
-        let on = st
-            .reservation
-            .as_ref()
-            .filter(|r| st.runners.contains_key(&r.machine))
-            .zip(need)
-            .map(|(r, n)| (r.machine.clone(), r.at, n));
-        let told = on.as_ref().map(|(m, at, n)| (m.clone(), *at, n.mem_mib));
-        if told == st.head_told {
-            return;
-        }
-        if let Some((was, ..)) = st.head_told.take()
-            && on.as_ref().is_none_or(|(m, ..)| *m != was)
-            && let Some(rr) = st.runners.get(&was)
-        {
-            rr.session.send(Frame::Head {
-                at: 0,
-                mem_mib: 0,
-                cpu: 0.0,
-            });
-        }
-        if let Some((m, at, n)) = &on
-            && let Some(rr) = st.runners.get(m)
-        {
-            rr.session.send(Frame::Head {
-                at: *at,
-                mem_mib: n.mem_mib,
-                cpu: n.cpu,
-            });
-        }
-        st.head_told = told;
-    }
-
-    /// The head's reservation this tick (`forseti::backfill::reservation`): the first queued job of the highest
-    /// effective priority, when it fits none of the machines that may take it now, reserves the one where it can start
-    /// soonest, from the expected ends of what runs there. Each machine's budget is its own: this machine's from its
-    /// probe (none when it admits by count), a runner's from its last `ready`; a runner that sent none isn't counted.
-    fn head_reservation(
-        &self,
-        b2: &saman::Blocking,
-        st: &Core,
-        order: &[JobId],
-        by_id: &HashMap<&JobId, &Job>,
-        eff: &HashMap<JobId, Priority>,
-        now: u64,
-    ) -> Option<forseti::backfill::Reservation> {
-        let needs: Vec<(JobId, forseti::Need)> = order
-            .iter()
-            .map(|id| (id.clone(), need_of(by_id[id])))
-            .collect();
-        let prio = |j: &JobId| eff.get(j).copied().unwrap_or(Priority::P5);
-        let highest = needs.iter().map(|(j, _)| prio(j)).max()?;
-        let head_id = &needs.iter().find(|(j, _)| prio(j) == highest)?.0;
-        let head = by_id[head_id];
-        let q = st.job(&head.id.0)?;
-        // a runner in its gap between starts still holds the head's reservation: the gap is seconds
-        let (cands, _) = self.candidates(st, head, &q, None);
-        let (mut machines, mut ends) = (vec![], HashMap::new());
-        let local_takes = self.local_takes_jobs(st);
-        // only whether it passes: the commits ahead change a refusal's words, never the verdict
-        for c in cands.iter().filter(|c| {
-            forseti::filter(
-                head,
-                c,
-                q.place.send.forseti(local_takes),
-                q.place.machines_cell,
-                0,
-            )
-            .is_ok()
-        }) {
-            if c.local && (head.spec.local_only || !Self::is_runner_job(head, &q)) {
-                let running = st.local_running(eff);
-                for rj in &running {
-                    let end = forseti::expected_end(rj.started, rj.expected.minutes * 60.0);
-                    ends.insert(rj.id.clone(), end);
+    /// What each runner hears of the queue after this tick's placing (design 5.3.7): `job-waiting` says `yes` when one of
+    /// WAITERS, the jobs that no pull gave a job to, could run there, `no` when none does; sent when that changes, and
+    /// after each `hello-ok` (`waiting_told` is reset by the link). A job over the runner's ceiling is none of them. It
+    /// names the free disk that the first job held for the runner's disk needs: the runner has no offer of that job, so
+    /// without it nothing there would look at the disk again.
+    fn tell_runners(&self, st: &mut Core, waiters: &[forseti::room::Waiter]) {
+        let mut can: BTreeSet<String> = BTreeSet::new();
+        // the free disk at which the first of the jobs that a runner's disk holds starts there
+        let mut disk: BTreeMap<String, u64> = BTreeMap::new();
+        for w in waiters {
+            let Some(q) = st.job(&w.job.0) else { continue };
+            let low = forseti::disk::hold::low(&q.spec);
+            for o in &w.offers {
+                let passed = st.rooms.get(&o.runner).and_then(|r| r.passed.get(&w.job));
+                if matches!(passed, Some(forseti::room::Lacks::Ceiling { .. })) {
+                    continue;
                 }
-                machines.extend(self.local.state(b2, &running, st.last_local_start, now));
-            } else if let Some(rd) = st.runners.get(&c.name).and_then(|r| r.ready.as_ref()) {
-                let mut running = vec![];
-                for (id, o) in st.on.iter().filter(|(_, o)| o.machine == c.name) {
-                    ends.insert(
-                        JobId(id.clone()),
-                        forseti::expected_end(o.since, o.expected_s),
-                    );
-                    running.push(o.running(id, st.held_mib(id, o)));
+                can.insert(o.runner.clone());
+                let ready = st.runners.get(&o.runner).and_then(|r| r.ready.as_ref());
+                if let Some((need, _)) = o.disk_short
+                    && let Some(d) = ready.and_then(|r| r.disk)
+                {
+                    let at = need + forseti::disk::hold::floor_of(d.stop_mib, low);
+                    let least = disk.entry(o.runner.clone()).or_insert(at);
+                    *least = at.min(*least);
                 }
-                // what the runner holds for a job the hub does not know (it restarted since): counted too, from the
-                // runner's own word, at the default length
-                if let Some(room) = st.runners.get(&c.name).and_then(|r| r.room.as_ref()) {
-                    for h in room.held.iter().filter(|h| !st.on.contains_key(&h.job)) {
-                        let id = JobId(h.job.clone());
-                        ends.insert(
-                            id.clone(),
-                            forseti::expected_end(now, forseti::history::DEFAULT_MINUTES * 60.0),
-                        );
-                        running.push(unknown_held(&id, h.reserve_mib, now));
-                    }
-                }
-                machines.push((runner_state(&c.name, now, running), rd.budget));
             }
         }
-        let m: Vec<(&forseti::MachineState, forseti::Budget)> =
-            machines.iter().map(|(m, b)| (m, *b)).collect();
-        forseti::reservation(&needs, eff, &m, &ends).filter(|r| r.at > now)
-    }
-
-    /// The wait rows (a job a runner refused for room, in its last `room`) of jobs that are not queued for that runner now:
-    /// stopped, ended, running elsewhere, or pinned to another machine (a move). The runner is told with a `cancel` of the job
-    /// (no attempt of it is there, so it withdraws the refusal and its timer ends), and the row leaves the hub's view of
-    /// the room at once, so no later pass tells it again; the runner's next `room` is the truth. One owner of a wait row:
-    /// the runner, and it drops the row at the hub's word.
-    fn withdraw_waits(&self, st: &mut Core, queued: &[Job]) {
-        let mut dead: Vec<(String, String)> = vec![];
-        for (name, r) in &st.runners {
-            let Some(room) = &r.room else { continue };
-            // a refusal the room holds as a wait row (its gate) or as wanted (kept until the job is admitted: the running jobs
-            // give memory back for it): the runner ends either at the hub's word, so a job that left leaves neither
-            let gone = room.withdrawals(|job_id| {
-                queued
-                    .iter()
-                    .find(|j| j.id.0 == job_id)
-                    .zip(st.job(job_id))
-                    .is_some_and(|(job, q)| {
-                        let (cands, off) = self.candidates(st, job, &q, None);
-                        if off
-                            .iter()
-                            .any(|f| f.machine == *name && matches!(f.class, Class::Never))
-                        {
-                            return false;
-                        }
-                        // the pin of a move (and the other filters the pick reads) leaves this runner out
-                        let send = q.place.send.forseti(self.local_takes_jobs(st));
-                        let ahead = st
-                            .frozen(&q)
-                            .as_deref()
-                            .map_or(0, Frozen::commits_not_on_origin);
-                        cands.iter().find(|c| c.name == *name).is_some_and(|c| {
-                            forseti::place::filter(job, c, send, q.place.machines_cell, ahead)
-                                .is_ok()
-                        })
-                    })
-            });
-            dead.extend(gone.into_iter().map(|job| (name.clone(), job)));
-        }
-        for (name, job) in dead {
-            let Some(r) = st.runners.get_mut(&name) else {
+        let names: Vec<String> = st.runners.keys().cloned().collect();
+        for name in names {
+            let told = (can.contains(&name), disk.get(&name).copied());
+            let Some(rr) = st.runners.get_mut(&name) else {
                 continue;
             };
-            if let Some(room) = r.room.as_mut() {
-                room.waits.retain(|w| w.job != job);
-                room.wanted.retain(|w| w.job != job);
+            if rr.waiting_told != Some(told) {
+                rr.session.send(Frame::JobWaiting {
+                    yes: told.0,
+                    disk_mib: told.1,
+                });
+                rr.waiting_told = Some(told);
             }
-            r.session.send(Frame::Cancel {
-                r: JobRef {
-                    job,
-                    attempt: 0,
-                    nonce: Nonce([0; 16]),
-                },
-            });
         }
     }
 
-    /// Why a runner with ROOM (its last `room`, none until it has told one) may not be offered JOB, which needs at least MIN_MIB
-    /// of memory and DISK_NEED_MIB of disk, if it may not. What the runner said JOB needs there counts when it is more.
-    pub(super) fn room_refusal(
-        room: Option<&forseti::attempt::RoomView>,
-        job: &str,
-        min_mib: u64,
+    /// Why a runner whose last state is RD (none until it has told one) may not be given job JOB (none: a build that
+    /// is no queued job) that needs DISK_NEED_MIB of disk, if it may not: its controller holds it (its reason; not the
+    /// disk's pressure a light job, nor a paused job one of a higher effective priority:
+    /// [`forseti::control::holds_for`]), or its disk does not cover the job. A hint from the last state; the pull is what
+    /// gives a job ([`Self::pull_refusal`]).
+    pub(super) fn hint_refusal(
+        rd: Option<&ReadyNow>,
+        job: Option<(&Job, Priority, &forseti::estimate::KeyEstimate)>,
         disk_need_mib: u64,
     ) -> Option<WaitReason> {
-        // no room told yet (a runner says it at its first read, in its hello): the runner, the one admitter, decides
-        let room = room?;
-        if room.stopped {
-            return Some(WaitReason::LadderStop);
+        let rd = rd?;
+        let held = match job {
+            Some((j, eff, est)) => forseti::control::holds_for(&rd.state, eff, est, j.spec.heavy()),
+            None => rd.state.state.holds(),
+        };
+        if let Some(reason) = held {
+            return Some(reason.wait_reason(rd.state.mode));
         }
-        // its disk, as the runner measured it, does not cover the job: no pass that runs there is a reason to wait, only
-        // the free space is
-        if let Some(why) = room.disk_hold(job, disk_need_mib) {
+        let low = job.is_some_and(|(j, ..)| forseti::disk::hold::low(&j.spec));
+        if let Some(why) = rd.disk.and_then(|d| d.hold(disk_need_mib, low)) {
             return Some(why);
         }
-        (!room.offerable_job(job, min_mib)).then(|| WaitReason::NoRoom {
-            need_mib: room
-                .waits
-                .iter()
-                .find(|w| w.job == job)
-                .map_or(min_mib, |w| w.need_mib.max(min_mib)),
-            free_mib: room.free_mib,
-        })
+        None
+    }
+
+    /// Why runner NAME (R) has no pull that JOB (QJOB in the store) of effective priority EFF fits, if it has none: it
+    /// said no state yet, its controller is not in `fill`, its disk does not cover the job, it has no standing pull, or
+    /// its pull's free figure does not cover the job's need by the start rule ([`forseti::control::fits`]).
+    fn pull_refusal(
+        st: &Core,
+        (name, r): (&str, &Remote),
+        (job, eff): (&Job, Priority),
+        q: &QJob,
+    ) -> Option<WaitReason> {
+        let min = job.spec.mem_mib.min;
+        let Some(rd) = r.ready.as_ref() else {
+            return Some(WaitReason::NoRoom {
+                need_mib: min,
+                free_mib: 0,
+            });
+        };
+        let disk_mib = q.disk_need_mib();
+        let est = st.estimate_on(
+            &job.spec,
+            q.place.sizing.as_ref(),
+            name,
+            q.evictions,
+            !q.oom_grants.is_empty(),
+        );
+        if let Some(why) = Self::hint_refusal(Some(rd), Some((job, eff, &est)), disk_mib) {
+            return Some(why);
+        }
+        let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
+        // a job that the runner admitted after its last state is on the machine, and that state does not count it
+        let running = st.ours_on(name);
+        let state = if running.is_empty() {
+            rd.state.clone()
+        } else {
+            rd.state.beside_a_job()
+        };
+        // the one rule of a start: it fits, and it does not take the room that the runner keeps for another job
+        let fit = forseti::room::may_start(
+            st.rooms.get(name),
+            forseti::room::Ask {
+                job: &job.id,
+                priority: eff,
+                est: &est,
+                min_mib: min,
+                frame: &state,
+                free_mib: free,
+                running: &running,
+            },
+        );
+        // a job started past its soft holds is held by no limit of the disk
+        let forced = q.place.forced_by.is_some();
+        let limit = (r.pull.is_some() && !forced)
+            .then(|| st.disk_limit_wait(job, name, rd))
+            .flatten();
+        match (fit, r.pull) {
+            // a job that the limit holds says so also while it lacks room: its memory is kept while it waits so
+            (Err(why), Some(_)) if limit.is_some() && room_need(&why).is_some() => limit,
+            (Err(why), _) => Some(why),
+            // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
+            // MiB; 18969 MiB is free")
+            (Ok(()), None) => Some(WaitReason::NoPull),
+            (Ok(()), Some(_)) if forced => None,
+            (Ok(()), Some(_)) => {
+                limit.or_else(|| st.disk_memory_kept(job, &est, (&state, free), name, rd))
+            }
+        }
+    }
+
+    /// Whether in-place JOB (QJOB in the store; EFFS the effective priorities) may start on this machine now: by
+    /// count when the machine admits by count, else on this machine's serve: its last `state` (none yet: it waits
+    /// for one), its disk, and the one room formula on that frame with its standing pull
+    /// ([`crate::runners::local::in_place`]; the manager's call, 2026-12-20: one admission path). Its grant, or why
+    /// it waits.
+    fn in_place_admit(
+        &self,
+        st: &Core,
+        job: &Job,
+        q: &QJob,
+        effs: &HashMap<JobId, Priority>,
+    ) -> Result<Grant, WaitReason> {
+        let spec = &job.spec;
+        if let Admission::Fixed(n) = self.local.admission() {
+            let running = st.local_running(effs).len();
+            return crate::runners::local::by_count(spec, running, n);
+        }
+        let r = st.runners.get(LOCAL);
+        let Some(rd) = r.and_then(|r| r.ready.as_ref()) else {
+            return Err(WaitReason::NoRoom {
+                need_mib: spec.mem_mib.min,
+                free_mib: 0,
+            });
+        };
+        let disk_mib = q.disk_need_mib();
+        let low = forseti::disk::hold::low(spec);
+        if let Some(why) = rd.disk.and_then(|d| d.hold(disk_mib, low)) {
+            return Err(why);
+        }
+        let est = st.estimate_on(
+            spec,
+            q.place.sizing.as_ref(),
+            LOCAL,
+            q.evictions,
+            !q.oom_grants.is_empty(),
+        );
+        let pulling = r.is_some_and(|r| r.pull.is_some());
+        // the machine's cores from its last probe (none yet: the job's own range stands)
+        let cores = r
+            .and_then(|r| r.probe_facts.as_ref())
+            .map_or(u32::MAX, |p| p.cores);
+        let eff = effs.get(&job.id).copied().unwrap_or(job.own);
+        // the jobs that act in place are in no state of this machine's serve
+        let running = st.ours_on(LOCAL);
+        let state = if running.is_empty() {
+            rd.state.clone()
+        } else {
+            rd.state.beside_a_job()
+        };
+        let room = (st.rooms.get(LOCAL), running.as_slice());
+        crate::runners::local::in_place((&job.id, eff), spec, &est, &state, room, pulling, cores)
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the
@@ -578,15 +693,17 @@ impl Queue {
     /// time its inputs take to be made present there, and one where an input can't be is kept off
     /// ([`Self::cost_inputs`]). The second value is every machine kept off before placement, each with its refusal. Each runner's transfer counts its overlay's bytes unless an attempt there synced these inputs
     /// before. The hub does not judge memory here: the runner is the one admitter, and a refusal it made is held by
-    /// its room: a runner whose last `room` does not cover the job's minimum is not offered it (a call with no AT, the
-    /// head's reservation, ignores that).
+    /// its room: a runner whose last `room` does not cover the job's minimum is not offered it. AT is the time and the
+    /// job's effective priority (a call with none, the look at the rooms, ignores the room).
     pub(super) fn candidates(
         &self,
         st: &Core,
         job: &Job,
         q: &QJob,
-        at: Option<u64>,
+        at: Option<(u64, Priority)>,
     ) -> (Vec<Candidate>, Vec<Refusal>) {
+        let eff = at.map(|(_, eff)| eff);
+        let at = at.map(|(now, _)| now);
         // the job's runs on every machine: each candidate's estimate reads them, with what placement learned
         let history = st.history_of(&forseti::history_key(&job.spec));
         // the kind pin: a job that acts in place (a session's, a sealed, a keyed, a progress-watched one, a server) is
@@ -613,11 +730,11 @@ impl Queue {
                 wait_s: 0.0,
                 speed: 1.0,
                 history: history.clone(),
+                counts: st.settings_of(LOCAL, None).history,
                 cloud: None,
             });
         }
         let mut off = vec![];
-        let never = |m: &str, why: String| refusal(m, WaitReason::Trust(why), Class::Never, None);
         // an artifact build this machine can't make, or an artifact on a runner, keeps the job off this machine
         // the stage's architecture is the plan's choice: a machine of another one never takes the job
         // a stage no machine's architecture fits waits, naming it: a runner of that architecture may be added
@@ -646,7 +763,7 @@ impl Queue {
             Some(WaitReason::NotRegistered(
                 q.place.unregistered.clone().unwrap_or_default(),
             ))
-        } else if let Some(why) = not_allowed(&st.allow, job) {
+        } else if let Some(why) = not_allowed(&st.allow, job, &q.place) {
             // a digest its project has not allowed is pulled nowhere, here included: it waits and says what allows it
             cands.clear();
             Some(why)
@@ -667,6 +784,7 @@ impl Queue {
             }
         }
         let inputs = st.frozen(q);
+        let users = self.where_its_jobs_run(st, q);
         for (name, r) in &st.runners {
             // this machine's own runner is the in-place candidate's other half: one or the other, by the job's kind
             if name == LOCAL && (pinned || local_off || !runner_job) || only_local && name != LOCAL
@@ -677,67 +795,43 @@ impl Queue {
                 off.push(arch_wait(name, why));
                 continue;
             }
-            if r.r.trust == RunnerTrust::Shared
-                && let Some(why) = &q.shared_why
+            // the user paused it: nothing is given to it, forced or not, until they resume it
+            if let Some((why, class)) = self.paused_here(st, name) {
+                off.push(refusal(name, why, class, None));
+                continue;
+            }
+            // its state now, computed from its link and its fitness (never a kept copy)
+            let Some(state) = st.state_of(name) else {
+                continue;
+            };
+            if let Some(why) = Self::never_there(r, job, q) {
+                off.push(refusal(name, why, Class::Never, None));
+                continue;
+            }
+            // the result that it starts from is on one machine, and no other can take its place
+            if let Some(on) = q.place.start_on.as_ref().and_then(|s| s.on.as_ref())
+                && on != name
             {
-                off.push(never(name, why.clone()));
+                let why = WaitReason::ResultOn(on.clone());
+                off.push(refusal(name, why, Class::Never, None));
                 continue;
             }
-            // the pack overlay's files go to the user's own runners only, never to a cloud machine or a shared one
-            if q.place.pack_overlay && r.r.trust != RunnerTrust::Mine {
-                off.push(never(name, "its overlay stays on your own runners".into()));
+            // the jobs that start from its result run on its machine: it goes where they can run
+            if let Some(Err(why)) = users.get(name) {
+                off.push(refusal(name, why.clone(), Class::Never, None));
                 continue;
             }
-            // a host stage runs outside a container: on the user's own runners only
-            if job.spec.derived.host && r.r.trust != RunnerTrust::Mine {
-                off.push(never(name, "a host stage stays on your own runners".into()));
-                continue;
-            }
-            // it said the gap between starts is not over: a timed wait on this machine, offered nothing before it ends
-            if let Some(now) = at
-                && r.gap_until > now
-            {
-                off.push(refusal(
-                    name,
-                    WaitReason::Gap {
-                        secs: r.gap_until - now,
-                    },
-                    Class::Transient,
-                    None,
-                ));
-                continue;
-            }
-            // it refused this job for full probe slots: offered nothing before a probe ends there or its link is new
-            if !forced && let Some(why) = r.probe_held.get(&job.id.0) {
-                off.push(refusal(name, why.clone(), Class::Transient, None));
-                continue;
-            }
-            // the runner's last room does not cover the job (or it admits nothing): offered nothing before a newer room
-            // does. The runner is the one admitter; this is its word, never the hub's count. A call without AT (the head's
-            // reservation, a move's check) still counts the runner: the head waits there, and its reservation keeps the room
-            // from the jobs behind it. The health canary is no job of its work: never held off for it.
+            // its last attempt there was told to stop and has not ended: one machine never has two attempts of a job
             if at.is_some()
-                && !is_canary(&job.id.0)
-                && let Some(why) = Self::room_refusal(
-                    r.room.as_ref(),
-                    &job.id.0,
-                    job.spec.mem_mib.min,
-                    u64::from(job.spec.disk_gib) * 1024,
-                )
+                && let Some((attempt, until)) = st.attempts.stopping_on(&job.id.0, name)
             {
+                let why = WaitReason::LastAttempt { attempt, until };
                 off.push(refusal(name, why, Class::Transient, None));
                 continue;
             }
-            // it refused this job for a pressure over its limit: offered nothing before a `ready` reads it under
-            if at.is_some()
-                && !forced
-                && let Some(why) = r.pressure_held.get(&job.id.0)
-            {
-                off.push(refusal(name, why.clone(), Class::Transient, None));
-                continue;
-            }
-            // it refused this job for a busy thread, slot family, island, output folder or admission: offered nothing
-            // before a job finishes there, a newer room, a core more free or its new link
+            // it refused this job after it started one (a busy thread, slot family, island, output folder, lock, disk or
+            // admission): nothing is given to it before a job finishes there, a newer state, a core more free or its new
+            // link
             if at.is_some()
                 && let Some(why) = r.busy_held.get(&job.id.0)
             {
@@ -749,8 +843,36 @@ impl Queue {
             if let Some(why) = r.never_held.get(&job.id.0)
                 && !(forced && state_refusal(why))
             {
-                let class = class_of(why, name, Some(&r.state));
+                let class = class_of(why, name, Some(&state));
                 off.push(refusal(name, why.clone(), class, None));
+                continue;
+            }
+            // a job goes only to a runner that pulls (a standing pull that the job fits, by the runner's own start rule):
+            // the runner's controller is the one that decides it can start one. A call without AT (a move's check) does
+            // not need the pull. The health canary is no job of its work: never held off for it.
+            // (a runner away has no pull: the filter below says it is away, which is the word that tells the user)
+            if let Some(eff) = eff
+                && !is_canary(&job.id.0)
+                && !matches!(
+                    state,
+                    RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
+                )
+                && let Some(why) = Self::pull_refusal(st, (name, r), (job, eff), q)
+            {
+                off.push(refusal(name, why, Class::Transient, None));
+                continue;
+            }
+            // no probe of it has answered this hub yet, so what it lacks is not known: a job that asks for features
+            // waits for the answer, and "never" is said of it only once it is in. An away machine is judged as away.
+            if !r.probed
+                && !job.spec.features.is_empty()
+                && !matches!(
+                    state,
+                    RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
+                )
+            {
+                let why = WaitReason::Trust(format!("the hub waits for the answer of {name}"));
+                off.push(refusal(name, why, Class::Transient, None));
                 continue;
             }
             let missing_bytes = match &inputs {
@@ -766,12 +888,17 @@ impl Queue {
                 os: r.r.os,
                 // the runner's features are its probe's: a Mac's packages and tools (a missing one waits with its
                 // install line), a Linux runner's podman, gpu and kvm
-                features: advertised(&r.features, &r.enabled, &job.spec.project, r.r.trust),
+                // before its probe's answer nothing is known to be missing: its state says why it takes no job
+                features: if r.probed {
+                    advertised(&r.features, &r.r.enabled, &job.spec.project, r.r.trust)
+                } else {
+                    job.spec.features.clone()
+                },
                 // `runner upgrade` drains it: no new job until its bundle is swapped
                 state: if r.upgrade.is_some() {
                     RunnerState::Draining
                 } else {
-                    r.state.clone()
+                    state
                 },
                 accept: r.r.accept,
                 link_bps: None,
@@ -780,11 +907,20 @@ impl Queue {
                 wait_s: 0.0,
                 speed: 1.0,
                 history: history.clone(),
+                counts: st.settings_of(name, None).history,
                 cloud: None,
             });
         }
         // each candidate waits for its inputs to be made present there, or is refused where they can't be
-        self.cost_inputs(st, job, at, &mut cands, &mut off);
+        self.cost_inputs(st, q, at, &mut cands, &mut off);
+        // a move off a frozen runner prefers the runner that has room, for the next attempt only: while that runner can
+        // take the job it is the only candidate, and when it can't (down, refused, full) the job goes where it may
+        if let Some(t) = &q.place.try_first
+            && t.after == q.attempt
+            && cands.iter().any(|c| c.name == t.runner)
+        {
+            cands.retain(|c| c.name == t.runner);
+        }
         (cands, off)
     }
 
@@ -831,19 +967,26 @@ impl Queue {
         }
     }
 
-    /// Why this machine takes no job at all: the user switched its jobs off (`runner switch --jobs off`), read at every
-    /// try. It ends when the user runs the command it names, and only then. None: the switch is on.
-    pub(super) fn jobs_off_here(&self) -> Option<(WaitReason, Class)> {
-        (!self.local.jobs_on()).then(|| {
-            (
-                WaitReason::JobsOff,
-                Class::NeedsUser("ratatoskr runner switch --jobs on".into()),
-            )
-        })
+    /// Why runner NAME takes no job at all: the user paused it (`runner pause NAME`; for this machine also `runner switch
+    /// --jobs off`), or another runner has its account; read at every try. It ends when the user runs the command it names,
+    /// and only then. None: neither.
+    pub(super) fn paused_here(&self, st: &Core, name: &str) -> Option<(WaitReason, Class)> {
+        let why = if self.paused_in(st, name) {
+            WaitReason::PausedByUser
+        } else {
+            let r = st.runners.get(name)?;
+            r.link.account()?;
+            let since = match r.link.link() {
+                fitness::Link::Down { since } | fitness::Link::Asleep { since } => since,
+                fitness::Link::Up => return None,
+            };
+            WaitReason::DesktopUnreachable { since }
+        };
+        Some((why, Class::NeedsUser(format!("drgnx runner resume {name}"))))
     }
 
     /// Whether this machine can take a job now: its jobs are on, its own runner (if it has one) is `Ready`, and it is
-    /// not on battery unless the user allowed that (`runner switch --battery-ok on`). Send mode `heavy` keeps a light
+    /// not on battery with the user's pause (`runner switch --battery-ok off`). Send mode `heavy` keeps a light
     /// job here only while this holds ([`SendMode::forseti`]); the same facts are read at every try, never kept.
     pub(super) fn local_takes_jobs(&self, st: &Core) -> bool {
         if !self.local.jobs_on() {
@@ -852,17 +995,17 @@ impl Queue {
         let Some(r) = st.runners.get(LOCAL) else {
             return true;
         };
-        let (battery_ok, _, _) = self.local.switches();
-        matches!(r.state, RunnerState::Ready)
+        let (battery_ok, _) = self.local.switches();
+        st.state_of(LOCAL) == Some(RunnerState::Ready)
             && (battery_ok || !r.ready.as_ref().is_some_and(|n| n.on_battery))
     }
 
-    /// Why this machine may not take JOB, with how that ends: this machine's jobs switched off
-    /// ([`Self::jobs_off_here`]), a container job without podman here
+    /// Why this machine may not take JOB, with how that ends: this machine paused
+    /// ([`Self::paused_here`]), a container job without podman here
     /// ([`Self::no_podman_here`]), or an image build it can't make (it needs podman here and, built from the tree,
     /// build-net for the project here: [`Self::build_net_refusal`]). None: it may.
     fn local_refusal(&self, st: &Core, job: &Job, forced: bool) -> Option<(WaitReason, Class)> {
-        if let Some(r) = self.jobs_off_here() {
+        if let Some(r) = self.paused_here(st, LOCAL) {
             return Some(r);
         }
         if let Some(r) = Self::no_podman_here(st, &job.spec) {
@@ -870,7 +1013,7 @@ impl Queue {
         }
         // a plan that adds a copy of an input to this machine must first pass the check the job itself passes (batch 10,
         // item 3b): a job placed here holds for its inputs, and a copy of an image takes minutes of two machines. On battery
-        // without `--battery-ok`, or a heavy job on the light-only machine, the job is never placed here; a forced job
+        // with `--battery-ok off`, or a heavy job on the light-only machine, the job is never placed here; a forced job
         // passes the battery only.
         let on_battery = st
             .runners
@@ -880,7 +1023,7 @@ impl Queue {
             return Some((WaitReason::OnBattery, Class::Transient));
         }
         let now = crate::clock::wall_secs() as u64;
-        if job.spec.heavy() && self.local.fallback_limits().light_only_at(now) {
+        if job.spec.heavy() && self.local.light_only_at(now) {
             return Some((WaitReason::LightOnly, Class::Transient));
         }
         if let Some(b) = &job.spec.derived.build
@@ -892,13 +1035,16 @@ impl Queue {
             let from_tree = b.image.as_ref().is_none_or(|i| i.digest.is_none());
             let project = &job.spec.project;
             if from_tree
-                && let Some(forseti::Unreach::NoGrant { command, .. }) =
+                && let Some(forseti::Unreach::NoGrant { command, lost, .. }) =
                     Self::build_net_refusal(st, LOCAL, project)
             {
                 return Some((
-                    WaitReason::Trust(format!(
-                        "the image build of {} needs build-net, not granted here",
-                        b.name
+                    WaitReason::Trust(words::with_lost(
+                        format!(
+                            "the image build of {} needs build-net, not granted here",
+                            b.name
+                        ),
+                        lost.as_deref(),
                     )),
                     Class::NeedsUser(command),
                 ));
@@ -907,12 +1053,123 @@ impl Queue {
         None
     }
 
+    /// Why runner R never takes JOB (QJOB in the store), whatever its state and its free room: the job's files or its host
+    /// stage stay on the user's own runners, or its least memory is over R's ceiling for one job. None: it may.
+    fn never_there(r: &Remote, job: &Job, q: &QJob) -> Option<WaitReason> {
+        let trust = r.r.trust;
+        if trust == RunnerTrust::Shared
+            && let Some(why) = &q.shared_why
+        {
+            return Some(WaitReason::Trust(why.clone()));
+        }
+        // the pack overlay's files go to the user's own runners only, never to a cloud machine or a shared one
+        if q.place.pack_overlay && trust != RunnerTrust::Mine {
+            return Some(WaitReason::Trust(
+                "its overlay stays on your own runners".into(),
+            ));
+        }
+        // a host stage runs outside a container: on the user's own runners only
+        if job.spec.derived.host && trust != RunnerTrust::Mine {
+            return Some(WaitReason::Trust(
+                "a host stage stays on your own runners".into(),
+            ));
+        }
+        // a refusal, not a wait for memory (R-G 2 part 2)
+        crate::runners::local::below_floor(job.spec.mem_mib.min, r.ceiling_mib)
+    }
+
+    /// ROW, a machine's refusal for its own state (a pause, a battery), as it holds for JOB (QJOB in the
+    /// store): a machine that the job may not go to (its pin, trust, the OS, the send mode, the matrix, its floor) refuses
+    /// it for good, so the end of that state could not start the job and the job does not wait for it. SEND and AHEAD are
+    /// the placement filter's.
+    fn for_job(
+        st: &Core,
+        job: &Job,
+        q: &QJob,
+        row: Refusal,
+        send: forseti::place::Send,
+        ahead: u32,
+    ) -> Refusal {
+        if row.class == Class::Never {
+            return row;
+        }
+        // a missing feature can come: it is left out too
+        let features = job.spec.features.clone();
+        match Self::never_takes(st, (job, q), &row.machine, features, send, ahead) {
+            Some(why) => refusal(&row.machine, why, Class::Never, None),
+            None => row,
+        }
+    }
+
+    /// Why machine NAME, which offers FEATURES, does not take the job even when it is ready and free. SEND and AHEAD are the
+    /// placement filter's.
+    pub(super) fn never_takes(
+        st: &Core,
+        (job, q): (&Job, &QJob),
+        name: &str,
+        features: Vec<String>,
+        send: forseti::place::Send,
+        ahead: u32,
+    ) -> Option<WaitReason> {
+        let local = name == LOCAL;
+        // a job that acts in place runs on this machine itself, not on its runner
+        let r = st
+            .runners
+            .get(name)
+            .filter(|_| !local || Self::is_runner_job(job, q));
+        // the machine with its state left out
+        let c = Candidate {
+            name: name.into(),
+            local,
+            trust: r.map_or(RunnerTrust::Mine, |r| r.r.trust),
+            keys_allowed: vec![],
+            os: r.map_or(if local { Os::Linux } else { job.spec.os }, |r| r.r.os),
+            features,
+            state: RunnerState::Ready,
+            accept: r.map_or(Accept::All, |r| r.r.accept),
+            link_bps: None,
+            missing_bytes: 0,
+            start_s: 0.0,
+            wait_s: 0.0,
+            speed: 1.0,
+            history: vec![],
+            counts: st.settings_of(name, None).history,
+            cloud: None,
+        };
+        r.and_then(|r| Self::never_there(r, job, q))
+            .or_else(|| forseti::place::filter(job, &c, send, q.place.machines_cell, ahead).err())
+    }
+
+    /// The largest cap that any machine that may take job ID (ready, busy, away or paused) gives it: its ceiling less
+    /// the runaway margin MARGIN_MIB, or the job's own maximum. None: one of them has not told its ceiling, or none may.
+    pub(super) fn most_cap(&self, st: &Core, id: &str, margin_mib: u64) -> Option<u64> {
+        let q = st.job(id)?;
+        let job = Self::forseti_job(&q);
+        let send = q.place.send.forseti(self.local_takes_jobs(st));
+        let ahead = st
+            .frozen(&q)
+            .as_deref()
+            .map_or(0, Frozen::commits_not_on_origin);
+        let mut most = None;
+        for (name, r) in &st.runners {
+            let row = refusal(name, WaitReason::DrainWaits, Class::Transient, None);
+            if Self::for_job(st, &job, &q, row, send, ahead).class == Class::Never {
+                continue;
+            }
+            let machine = r.ceiling_mib?.saturating_sub(margin_mib);
+            most = most.max(Some(forseti::ceiling::hard(
+                job.spec.mem_mib.max,
+                Some(machine),
+            )));
+        }
+        most
+    }
+
     /// Every machine, this one first, with why it doesn't take JOB (QJOB in the store) now and how that ends: what kept
-    /// it off before placement (OFF), else its placement filter, else what the pick met there (SEEN: admission or the
-    /// head's reservation here, a runner's room, a drain), else the pick's own reason (PICKED, with whether this machine
-    /// could take jobs when it picked). A runner that can't be
-    /// heard is away for now, with when it was last heard from. With no runner at all, one that may leave names the
-    /// command that adds one.
+    /// it off before placement (OFF, as [`Self::for_job`] reads it), else its placement filter, else what the pick met
+    /// there (SEEN: admission or a kept room here, a runner's room, a drain), else the pick's own reason
+    /// (PICKED, with whether this machine could take jobs when it picked). A runner that can't be heard is away for now,
+    /// with when it was last heard from. With no runner at all, one that may leave names the command that adds one.
     fn refusals(
         st: &Core,
         job: &Job,
@@ -932,6 +1189,10 @@ impl Queue {
             let c = cands.iter().find(|c| c.name == name)?;
             forseti::place::filter(job, c, send, q.place.machines_cell, ahead).err()
         };
+        let off: Vec<Refusal> = off
+            .iter()
+            .map(|o| Self::for_job(st, job, q, o.clone(), send, ahead))
+            .collect();
         let mut each = vec![];
         if let Some(r) = off.iter().find(|r| r.machine == LOCAL) {
             each.push(r.clone());
@@ -945,7 +1206,7 @@ impl Queue {
             };
             each.push(refusal(LOCAL, why, class, None));
         }
-        for (name, r) in &st.runners {
+        for name in st.runners.keys() {
             // this machine's runner is the first entry (above): one row for the machine
             if name == LOCAL {
                 continue;
@@ -955,7 +1216,10 @@ impl Queue {
                 continue;
             }
             // one not heard from yet (or away) has no features to judge: it is away, for now
-            if let RunnerState::Unreachable { since } | RunnerState::Sleeping { since } = r.state {
+            let state = st.state_of(name);
+            if let Some(RunnerState::Unreachable { since } | RunnerState::Sleeping { since }) =
+                state
+            {
                 let at = (since > 0).then_some(since);
                 each.push(refusal(
                     name,
@@ -968,13 +1232,13 @@ impl Queue {
             let why = filter(name)
                 .or_else(|| seen.get(name).cloned())
                 .unwrap_or_else(|| picked.clone());
-            let class = class_of(&why, name, Some(&r.state));
+            let class = class_of(&why, name, state.as_ref());
             each.push(refusal(name, why, class, None));
         }
         // the runner its artifact is on, gone, and any other machine kept off
         for o in off {
             if !each.iter().any(|e| e.machine == o.machine) {
-                each.push(o.clone());
+                each.push(o);
             }
         }
         // this machine's own runner is no other machine to send a job to
@@ -985,7 +1249,7 @@ impl Queue {
             each.push(refusal(
                 "runners",
                 WaitReason::NoRunner,
-                Class::NeedsUser("ratatoskr runner add HOST".into()),
+                Class::NeedsUser("drgnx runner add HOST".into()),
                 None,
             ));
         }
@@ -1011,8 +1275,8 @@ impl Queue {
         })
     }
 
-    /// Places JOB: here (admitted: started), on a runner (offered), or not yet (why). The head's reservation holds a
-    /// machine against a job that wouldn't end before the head's start there; that job may still go elsewhere. EFF:
+    /// Places JOB: here (admitted: started), on a runner (offered), or not yet (why). A kept room holds a machine against
+    /// a job that would take it from the job it is kept for; that job may still go elsewhere. EFF:
     /// its effective priority, and every job's (EFFS: what the jobs here are lifted to).
     fn place(
         &self,
@@ -1029,18 +1293,21 @@ impl Queue {
             self.carry(b, st, fx, None, now, &mut t.outcomes);
             return;
         }
+        if self.log_not_aside(b, st, &id, now, &mut t.outcomes) {
+            return;
+        }
         let Some(q) = st.job(&id) else {
             return;
         };
         // a digest its project has not allowed waits for the user's answer on its card
         if q.place.unregistered.is_none()
-            && let Some(why) = not_allowed(&st.allow, job)
+            && let Some(why) = not_allowed(&st.allow, job, &q.place)
         {
             let fx = st.apply(&id, jb::Event::Waits(Why::Card(why)), now);
             self.carry(b, st, fx, None, now, &mut t.outcomes);
             return;
         }
-        let (mut cands, off) = self.candidates(st, job, &q, Some(now));
+        let (mut cands, off) = self.candidates(st, job, &q, Some((now, eff)));
         // what the pick met on each machine, for the wait's words
         let mut seen: BTreeMap<String, WaitReason> = BTreeMap::new();
         // a drained machine takes no job but its whole-machine run
@@ -1054,7 +1321,6 @@ impl Queue {
         let all = cands.clone();
         let send = q.place.send;
         let local_takes = self.local_takes_jobs(st);
-        let local_forced = q.place.forced_by.is_some();
         let inputs = st.frozen(&q);
         let ctx = PlaceCtx {
             eff,
@@ -1066,25 +1332,16 @@ impl Queue {
             commits_not_on_origin: inputs.as_deref().map_or(0, Frozen::commits_not_on_origin),
         };
         // the pick (with what placement learned and how warm each start would be; no history: the static rule), the
-        // head's reservation, then this machine's own admission: held or refused on one machine, the job may still go
+        // kept room, then this machine's own admission: held or refused on one machine, the job may still go
         // to another
         let slot = sleipnir::sync::slot::SlotFamily::of(&job.spec).id();
-        let image = q.place.image.clone();
+        let image = q.place.image_of(&job.spec).map(String::from);
         let in_place = job.spec.local_only || !Self::is_runner_job(job, &q);
         let warmth = |c: &Candidate| Self::warmth(st, &slot, image.as_deref(), c, in_place);
         let expect =
             |c: &Candidate| forseti::finish_with(job, c, now, &st.learned, warmth(c)).expected_s;
-        let held = |c: &Candidate| {
-            // a job started past its soft holds passes the head's reservation
-            if local_forced {
-                return None;
-            }
-            let r = st.reservation.as_ref();
-            forseti::head_protection(&job.id, eff, &c.name, expect(c), r, now).err()
-        };
-        // the machines the pick passed over after choosing them: held for the head, or refused by admission here
+        // the machines the pick passed over after choosing them: refused by admission here
         let mut dropped: Vec<(String, String)> = Vec::new();
-        let mut local_waits = false;
         let placed = loop {
             let pick = match forseti::pick_with(job, &cands, &ctx, &st.learned, &warmth) {
                 // this machine's candidate of a runner job is its own runner: an offer like any other
@@ -1096,34 +1353,11 @@ impl Queue {
             match pick {
                 Pick::Local => {
                     let c = cands.iter().find(|c| c.local).expect("this machine");
-                    if let Some(why) = held(c) {
-                        dropped.push((LOCAL.into(), wait_text(&why)));
-                        seen.insert(LOCAL.into(), why);
-                        cands.retain(|c| !c.local);
-                        continue;
-                    }
                     let e = expect(c);
-                    let running = st.local_running(effs);
-                    let exp = st.expected_on(&job.spec, LOCAL);
-                    let basis = st.basis_on(&job.spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
-                    match self.local.admit_with(
-                        b,
-                        job,
-                        eff,
-                        &exp,
-                        crate::runners::local::MachineNow {
-                            running: &running,
-                            last: st.last_local_start,
-                            now,
-                            force: local_forced,
-                        },
-                        Some(&basis),
-                    ) {
+                    match self.in_place_admit(st, job, &q, effs) {
                         Ok(g) => break Placed::Here(g, e),
                         Err(r) => {
-                            // what this machine's admission waits for (a gap, room, a pressure) has no event: the
-                            // machine is read on the sampler's beat while a job waits for it (the audit, C11)
-                            local_waits = true;
+                            // what it waits for is this machine's serve's next `state` or pull: an event
                             dropped.push((LOCAL.into(), wait_text(&r)));
                             seen.insert(LOCAL.into(), r);
                             cands.retain(|c| !c.local);
@@ -1132,12 +1366,6 @@ impl Queue {
                 }
                 Pick::Runner(n) => {
                     let c = cands.iter().find(|c| c.name == n).expect("the runner");
-                    if let Some(why) = held(c) {
-                        dropped.push((n.clone(), wait_text(&why)));
-                        seen.insert(n.clone(), why);
-                        cands.retain(|c| c.name != n);
-                        continue;
-                    }
                     let warm = warmth(c).is_some_and(Warmth::warm);
                     break Placed::There(n, expect(c), warm);
                 }
@@ -1158,13 +1386,6 @@ impl Queue {
             };
             why_placed(job, &place, &survey, on, &dropped)
         });
-        st.local_wait |= local_waits;
-        // the head is placed: nothing is held for it any more
-        if !matches!(placed, Placed::Wait(_))
-            && st.reservation.as_ref().is_some_and(|r| r.job == job.id)
-        {
-            st.reservation = None;
-        }
         if q.placed_why != placed_why
             && let Err(e) = st.store.edit(&id, |j| j.placed_why = placed_why)
         {
@@ -1200,10 +1421,17 @@ impl Queue {
                     self.carry(b, st, fx, None, now, &mut t.outcomes);
                     return;
                 }
-                st.last_local_start = forseti::LastStart {
-                    at: Some(now),
-                    small: forseti::admit::small(&st.expected_on(&job.spec, LOCAL)),
-                };
+                if let Some(rr) = st.runners.get_mut(LOCAL)
+                    && self.local.admission() == Admission::Live
+                {
+                    // the job answers this machine's serve's pull: it is used up, and the serve pulls again when its
+                    // next frame fills
+                    rr.pull = None;
+                    if rr.ready.as_ref().is_some_and(|rd| rd.on_battery) {
+                        // only `battery_ok` lets a job start here on battery ([`Self::local_refusal`])
+                        self.local.note_battery_run(&id);
+                    }
+                }
                 self.carry(b, st, fx, None, now, &mut t.outcomes);
                 t.starts.push(id);
             }
@@ -1258,7 +1486,7 @@ impl Queue {
     /// Why whole-machine run JOB waits before placing: behind P1–P2 work while its drain can't start, then while
     /// anything else still runs on its machine, or while its drain is off after giving up. None for any other job,
     /// and once its machine is empty.
-    fn whole_machine_waits(st: &Core, job: &Job) -> Option<Why> {
+    pub(super) fn whole_machine_waits(st: &Core, job: &Job) -> Option<Why> {
         if job.spec.lane != (forseti::Lane::Timing { pinned: None }) {
             return None;
         }
@@ -1278,7 +1506,7 @@ impl Queue {
                 .iter()
                 .any(|r| r.id.0 != *id)
         } else {
-            st.on.iter().any(|(k, o)| o.machine == *on && k != id)
+            st.on_runner_figures(on).iter().any(|(k, _)| *k != id)
         };
         busy.then(|| Why::Drain(on.clone()))
     }
@@ -1325,6 +1553,13 @@ impl Queue {
             self.carry(b, st, fx, None, now, out);
             return;
         }
+        // what an attempt before it returned (it was shed, or its runner was lost) is not this one's to put back
+        if attempt > 1 && !(q.place.writes.is_empty() && q.spec.outputs.is_empty()) {
+            let dir = self.exec_root.join(&id);
+            for what in ["patch", "outputs"] {
+                forget_returned(b, &dir, what);
+            }
+        }
         let rr = st
             .runners
             .get_mut(name)
@@ -1333,14 +1568,11 @@ impl Queue {
         st.on.insert(
             id.clone(),
             OnMachine {
-                machine: name.into(),
                 since: now,
                 expected_s,
                 need_mib: job.spec.mem_mib.min,
                 cores: job.spec.cores.min,
-                priority: eff,
-                restartable: job.spec.restartable,
-                warm,
+                in_place: warm,
             },
         );
         let r = JobRef {
@@ -1359,29 +1591,54 @@ impl Queue {
                 restartable: job.spec.restartable,
             },
         );
+        // the deploy key that the runner's fetch may need is asked for now, so it is here when the runner asks for the
+        // commit; never for a runner that gets no key
+        if let Some(origin) = &q.place.origin_key
+            && st.frozen_of(&id).is_some()
+            && st
+                .runners
+                .get(name)
+                .is_some_and(|rr| rr.r.trust != RunnerTrust::Shared)
+        {
+            self.keys
+                .may_want(&id, origin, runstav::methods::runners::KeyPurpose::Origin);
+        }
         // the route of its log, before the offer that leads to its start: no log comes before it
         st.refresh_routes(&id);
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
-            let cpu_s = st.cpu_limit_on(&job.spec, name, rr.r.os);
-            let spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu_s);
+            let cpu = st.cpu_limit_on(&job.spec, name, rr.r.os);
+            let mut spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu);
+            // the runner checks a pull against the project's `image` list again: the list as it is now, not as it was when
+            // the check was planned (a job that waited for the user's allow was refused there). A tree of no registered
+            // project has no list here
+            if spec.project != ProjectId::default()
+                && let Some(pull) = spec.derived.build.as_mut().and_then(|b| b.image.as_mut())
+            {
+                pull.allow = st.allow.list(&spec.project, "image");
+            }
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
-            rr.session.send(Frame::Offer {
+            rr.session.send(Frame::Job {
                 r: r.clone(),
                 spec: Box::new(spec),
                 priority: eff,
                 input_key: q.input.clone().unwrap_or_default(),
-                grant_hint: None,
                 // the runner sizes the grant and its start gap from the job's history there
                 expected: Some(st.expected_on(&job.spec, name)).filter(Expected::known),
-                sizing: Some(Box::new(st.basis_on(
+                est: st.estimate_on(
                     &job.spec,
                     q.place.sizing.as_ref(),
                     name,
                     q.evictions,
-                ))),
+                    !q.oom_grants.is_empty(),
+                ),
             });
+        }
+        // the job answers the pull: it is used up, and the runner pulls again when it fills
+        if let Some(rr) = st.runners.get_mut(name) {
+            rr.pull = None;
+            rr.prio_told.insert(id.clone(), (r.attempt, eff));
         }
         Self::put_attempts(st, &id);
         // the offer leaves after the ack of the batch that holds the job's `Starting`; once it is out, the job is offered
@@ -1401,10 +1658,11 @@ pub(super) fn offer_spec(
     spec: &JobSpec,
     place: &Placement,
     rows: Option<&Rows>,
-    cpu_s: Option<u64>,
+    cpu: Option<forseti::history::CpuLimit>,
 ) -> JobSpec {
     let mut out = attempt_spec(spec, place.suite.as_ref(), rows);
-    out.derived.cpu_s = cpu_s;
+    out.derived.cpu_s = cpu.map(|c| c.limit_s);
+    out.derived.cpu_runs = cpu.map_or(0, |c| c.runs);
     out.derived.forced = place.forced_by.is_some();
     out
 }
@@ -1493,11 +1751,11 @@ enum Placed {
     Wait(WaitReason),
 }
 
-/// The features a Linux runner offers a job of PROJECT: what its probe found, except `kvm` and `udmabuf`, plus the
-/// opt-ins ENABLED for `(feature, PROJECT)` (D2): `sandbox` always, `udmabuf` and `render` when the probe found the
-/// device or a GPU, only on a `mine` runner. `kvm` on a `mine` runner stays a probe fact for every project; on a
-/// `my-cloud` or `shared` one it needs the hub's opt-in for PROJECT **and** the runner's own, which its probe lists as
-/// `kvm-for:PROJECT` (its `runner.conf`).
+/// The features a Linux runner offers a job of PROJECT: what its probe found, except `kvm`, `udmabuf` and
+/// `nested-containers`, plus the opt-ins ENABLED for `(feature, PROJECT)` (D2): `sandbox` always, `udmabuf` and `render`
+/// when the probe found the device or a GPU, `nested-containers` when the probe offers it, only on a `mine` runner.
+/// `kvm` on a `mine` runner stays a probe fact for every project; on a `my-cloud` or `shared` one it needs the hub's
+/// opt-in for PROJECT **and** the runner's own, which its probe lists as `kvm-for:PROJECT` (its `runner.conf`).
 pub(super) fn advertised(
     probed: &[String],
     enabled: &BTreeSet<(Feature, ProjectId)>,
@@ -1505,9 +1763,13 @@ pub(super) fn advertised(
     trust: RunnerTrust,
 ) -> Vec<String> {
     let has = |d: &str| probed.iter().any(|x| x == d);
+    // the runner's own offer of `nested-containers` is a probe fact, never a feature by itself (below)
     let mut f: Vec<String> = probed
         .iter()
-        .filter(|p| !matches!(p.as_str(), "kvm" | "udmabuf") && !p.starts_with("kvm-for:"))
+        .filter(|p| {
+            !matches!(p.as_str(), "kvm" | "udmabuf" | "nested-containers")
+                && !p.starts_with("kvm-for:")
+        })
         .cloned()
         .collect();
     let on = |feature: Feature| enabled.contains(&(feature, project.clone()));
@@ -1522,6 +1784,8 @@ pub(super) fn advertised(
             (Feature::Udmabuf, Some("udmabuf")),
             (Feature::Render, Some("gpu")),
             (Feature::Ptrace, None),
+            // the runner's probe says it offers it (rootless, user namespaces, subuids, a new kernel, not turned off)
+            (Feature::NestedContainers, Some("nested-containers")),
         ] {
             if on(feature) && device.is_none_or(has) {
                 f.push(feature.name().into());
@@ -1529,18 +1793,6 @@ pub(super) fn advertised(
         }
     }
     f
-}
-
-/// What a job needs to start, as admission checks it (its minimum memory; its minimum cores, the hub knowing no CPU
-/// history).
-fn need_of(job: &Job) -> forseti::Need {
-    let unknown = Expected {
-        minutes: forseti::history::DEFAULT_MINUTES,
-        cpu: f64::from(job.spec.cores.min),
-        mem_p95_mib: None,
-        io_p95_mbps: None,
-    };
-    forseti::Need::of(job, &unknown)
 }
 
 /// The bytes of F's overlay and extras: what a runner that never synced these inputs lacks at least.
@@ -1553,77 +1805,6 @@ fn overlay_bytes(f: &Frozen) -> u64 {
             ManifestEntry::Deleted { .. } => 0,
         })
         .sum()
-}
-
-/// Runner NAME as backfill reads it at NOW: what the hub runs there; its budget comes from its `ready`.
-fn runner_state(name: &str, now: u64, running: Vec<RunningJob>) -> forseti::MachineState {
-    forseti::MachineState {
-        name: name.into(),
-        profile: forseti::Profile::Dedicated,
-        now,
-        boot_id: String::new(),
-        mem_total_mib: 0,
-        mem_available_mib: 0,
-        psi: forseti::Psi::default(),
-        disk_free_gb: 0,
-        disk_total_gb: 0,
-        disk_unused_gib: 0,
-        disk_health: Default::default(),
-        on_ac: true,
-        last_start: None,
-        last_start_small: false,
-        running,
-        features: vec![],
-        reachable: true,
-        others: vec![],
-        island: None,
-    }
-}
-
-impl OnMachine {
-    /// The job ID as a running job of its machine: it holds what it was granted, all in use (the hub can't see its
-    /// memory), and gives it back at its expected end.
-    fn running(&self, id: &str, held_mib: u64) -> RunningJob {
-        RunningJob {
-            id: JobId(id.into()),
-            priority: self.priority,
-            started: self.since,
-            reserve_mib: held_mib,
-            current_mib: held_mib,
-            cores: self.cores,
-            expected: Expected {
-                minutes: self.expected_s / 60.0,
-                cpu: f64::from(self.cores),
-                mem_p95_mib: None,
-                io_p95_mbps: None,
-            },
-            restartable: self.restartable,
-            evicted_once: false,
-            long_build: false,
-        }
-    }
-}
-
-/// A job the runner holds MIB for and the hub has no record of (the hub restarted): a running job of one core that
-/// holds what the runner says, from NOW, for the default length.
-fn unknown_held(id: &JobId, mib: u64, now: u64) -> RunningJob {
-    RunningJob {
-        id: id.clone(),
-        priority: Priority::P3,
-        started: now,
-        reserve_mib: mib,
-        current_mib: mib,
-        cores: 1,
-        expected: Expected {
-            minutes: forseti::history::DEFAULT_MINUTES,
-            cpu: 1.0,
-            mem_p95_mib: None,
-            io_p95_mbps: None,
-        },
-        restartable: false,
-        evicted_once: false,
-        long_build: false,
-    }
 }
 
 /// The jobs EFFECTS are about.
@@ -1650,13 +1831,14 @@ pub(super) fn waits(phase: &Phase) -> String {
     }
 }
 
-/// A running job of the local runner's.
+/// A running job of the local runner's, expected to take EXPECTED_S seconds (its room's).
 pub(super) fn running(
     id: &str,
     eff: Priority,
     now: u64,
     reserve_mib: u64,
     cores: u32,
+    expected_s: f64,
 ) -> RunningJob {
     RunningJob {
         id: JobId(id.into()),
@@ -1666,7 +1848,7 @@ pub(super) fn running(
         current_mib: 0,
         cores,
         expected: Expected {
-            minutes: forseti::history::DEFAULT_MINUTES,
+            minutes: expected_s / 60.0,
             cpu: f64::from(cores),
             mem_p95_mib: None,
             io_p95_mbps: None,

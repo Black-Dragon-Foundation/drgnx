@@ -1,6 +1,5 @@
 //! Task 7: the center's layout intents and layout undo (§4.3, §4.10, §8.1).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 #[test]

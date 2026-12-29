@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use support::{Client, FAILED_AFTER, Hub, Root};
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -96,7 +96,7 @@ fn call(c: &mut Client, id: u64, method: &str, params: Value) -> Value {
 }
 
 /// Until the base pass of the project at PROJ has landed in the index. The first answer after a hub starts waits for the
-/// pass at most the gate's wait (2 s) and then answers from the stored rows, naming `base-pass` as its lag: that is the
+/// pass at most the gate's wait (150 ms) and then answers from the stored rows, naming `base-pass` as its lag: that is the
 /// design, and how long the pass takes is the machine's. The index publishes each snapshot it makes as a change of the
 /// bus store `hrafn/<id>`; this follows that store, and each change is one look at the gate's own word (`fresh.view.lags`).
 /// It returns at the first answer that names no `base-pass`; the test then asks once and asserts the whole answer.
@@ -143,6 +143,25 @@ async fn base_pass_done(b: &saman::Blocking, root: &Root, proj: &Path) {
         )
         .await;
     }
+}
+
+/// The answer to METHOD that names no `base-pass`: the proof of the watcher came in the question's short time. On a busy
+/// machine it can come later, the answer then says so, and the question is asked again.
+fn complete(c: &mut Client, method: &str, params: &Value) -> Value {
+    let mut id = 700;
+    skuld::wait_until(
+        "an answer without a base-pass lag",
+        FAILED_AFTER.as_secs(),
+        || {
+            id += 1;
+            let a = call(c, id, method, params.clone());
+            let lags = &a["result"]["fresh"]["view"]["lags"];
+            let waits = lags
+                .as_array()
+                .is_some_and(|l| l.iter().any(|l| l["why"] == "base-pass"));
+            (!waits).then_some(a)
+        },
+    )
 }
 
 macro_rules! mcp_on {
@@ -386,6 +405,74 @@ fn symbols_and_outline_answer_from_the_index() {
     .unwrap();
 }
 
+/// Pattern C. The plan's `commit-then-symbols` case, through a real hub (the conformance harness cannot take the token out of
+/// the text of a `tx/check` answer, as a capture is a whole value). A new file goes into a session's overlay (`change/edit`),
+/// is checked (`tx/check` gives the token) and committed (`tx/commit`); the next `search/symbols` answer finds its definition
+/// at once and says `exact`, through the closure of the files whose parse is owed. Before the commit, the disk has no such file.
+#[test]
+fn after_a_commit_the_next_symbols_answer_is_exact_through_the_owed_closure() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let session = "ext:claude:1-ab";
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": session, "changes": [
+                {"path": "src/fresh.rs", "create": true, "new": "pub fn brand_new_fn() -> u32 {\n    7\n}\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let fresh = proj.join("src/fresh.rs");
+        assert!(
+            eitri::fs::read_to_string(b, &fresh).is_err(),
+            "the disk is not written"
+        );
+        let a = call(
+            &mut c,
+            2,
+            "tx/check",
+            json!({"root": proj, "session": session}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let text = a["result"]["text"].as_str().unwrap_or_default();
+        let token = text
+            .lines()
+            .find_map(|l| l.strip_prefix("token: "))
+            .unwrap_or_else(|| panic!("no token in {text}"))
+            .trim()
+            .to_owned();
+        let a = call(
+            &mut c,
+            3,
+            "tx/commit",
+            json!({"root": proj, "session": session, "token": token}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &fresh).unwrap(),
+            "pub fn brand_new_fn() -> u32 {\n    7\n}\n",
+            "the commit wrote the file"
+        );
+        let a = call(
+            &mut c,
+            4,
+            "search/symbols",
+            json!({"root": proj, "name": "brand_new_fn"}),
+        );
+        let r = &a["result"];
+        assert_eq!(r["matched"], "exact", "{a}");
+        assert_eq!(r["symbols"][0]["path"], "src/fresh.rs", "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// Pattern C. A file saved just now answers from the bytes on disk through the hub's tools, whether its parse is owed or
 /// done: the first call after the save has the new definition in `symbols` and in `outline`, with no `owed` lag (the
 /// hub's read-time closure, `Project::live_of`, and the lag text of `Hub::fresh`).
@@ -470,6 +557,9 @@ fn map_and_usages_answer_from_the_index() {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
         let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
         let a = call(
             &mut c,
             1,
@@ -863,7 +953,7 @@ fn a_names_list_and_a_name_are_refused_together() {
             let a = call(&mut c, id, method, params);
             assert_eq!(a["error"]["path"], field, "{id}: {a}");
         }
-        for tool in ratatoskr::search::mcp::tools().iter() {
+        for tool in kvedja::mcp::tools().iter() {
             if !matches!(tool.name(), "symbols" | "find_usages") {
                 continue;
             }
@@ -906,6 +996,7 @@ fn the_session_socket_serves_symbols_and_outline() {
     settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
     let (proj, _wt) = project(b, &root, "proj");
     let (hub, mut c) = ready(b, &root);
+    base_pass_done(b, &root, &proj).await;
     let a = call(
         &mut c,
         1,
@@ -1039,6 +1130,7 @@ fn the_wave_b_tools_answer_through_the_hub() {
         settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, _wt) = project(b, &root, "proj");
         let (hub, mut c) = ready(b, &root);
+        base_pass_done(b, &root, &proj).await;
         let a = call(
             &mut c,
             1,
@@ -1152,6 +1244,9 @@ fn a_git_scope_narrows_a_worktree_query() {
         json!({"root": wt, "text": "make_widget", "mode": "text"}),
     );
     assert!(paths(&all).len() > 1, "{all}");
+    // a text question has no use for the number of chunks, so it does not go over the store for it
+    assert_eq!(all["result"]["lag"]["chunks_total"], 0, "{all}");
+    assert!(all["result"]["view"]["differing_files"].as_u64() > Some(0), "{all}");
     // the ranked hits: a keyword hit of a file outside the scope is left out
     let ranked = call(
         &mut c,
@@ -1184,4 +1279,252 @@ fn a_git_scope_narrows_a_worktree_query() {
     assert_eq!(stray["error"]["path"], "git_base", "{stray}");
     hub.end(b);
 }).unwrap();
+}
+
+/// What a session's searches say of a file that its overlay changed: the exact hit and the definition are the overlay's and
+/// say so, and no ranked hit gives the old text; the lag line names the file.
+#[test]
+fn a_session_search_names_the_overlay_and_never_ranks_a_changed_files_old_text() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        eitri::fs::create_dir_all(b, proj.join("src")).unwrap();
+        eitri::replace_file(
+            b,
+            &proj.join("src/brand.rs"),
+            b"pub fn brand_old_marker() -> u32 {\n    1\n}\n",
+        )
+        .unwrap();
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let session = "ext:claude:1-ab";
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": session, "changes": [
+                {"path": "src/brand.rs", "lines": "1-1", "new": "pub fn brand_new_marker() -> u32 {\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let a = call(
+            &mut c,
+            2,
+            "search/query",
+            json!({"root": proj, "session": session, "text": "brand_old_marker", "mode": "auto"}),
+        );
+        let r = &a["result"];
+        let paths = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|h| h["path"].as_str().map(str::to_owned))
+                .collect()
+        };
+        assert!(!paths(&r["hits"]).iter().any(|p| p == "src/brand.rs"), "{a}");
+        assert!(
+            r["lag_line"].as_str().unwrap_or_default().contains("src/brand.rs"),
+            "{a}"
+        );
+        let a = call(
+            &mut c,
+            3,
+            "search/query",
+            json!({"root": proj, "session": session, "text": "brand_new_marker", "mode": "text"}),
+        );
+        assert_eq!(a["result"]["exact"][0]["source"], "overlay", "{a}");
+        let a = call(
+            &mut c,
+            4,
+            "search/symbols",
+            json!({"root": proj, "session": session, "name": "brand_new_marker"}),
+        );
+        assert_eq!(a["result"]["symbols"][0]["source"], "overlay", "{a}");
+        let a = call(
+            &mut c,
+            5,
+            "search/outline",
+            json!({"root": proj, "session": session, "path": "src/brand.rs"}),
+        );
+        assert_eq!(a["result"]["source"], "overlay", "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// The hook's question (`tx/holds`): is this file in an overlay of one of these processes of this agent kind?
+#[test]
+fn the_hub_says_that_an_overlay_holds_a_file_only_for_its_agents_process() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": "ext:claude:4242-ab", "changes": [
+                {"path": "src/fresh.rs", "create": true, "new": "pub fn f() {}\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let mut held = |id: u64, file: &str, kind: &str, pid: u32| {
+            let a = call(
+                &mut c,
+                id,
+                "tx/holds",
+                json!({"path": proj.join(file), "kind": kind, "pids": [1, pid]}),
+            );
+            a["result"]["held"].clone()
+        };
+        assert_eq!(held(2, "src/fresh.rs", "claude", 4242), json!(true));
+        assert_eq!(held(3, "src/other.rs", "claude", 4242), json!(false));
+        assert_eq!(held(4, "src/fresh.rs", "claude", 4243), json!(false));
+        assert_eq!(held(5, "src/fresh.rs", "codex", 4242), json!(false));
+        // a process id is matched whole: 424 is not 4242
+        assert_eq!(held(6, "src/fresh.rs", "claude", 424), json!(false));
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// [D] A hub with no grammars said "no definitions" for a file full of them. Its answers say that it cannot know: the
+/// outline names the language of its file alone, a name that is not found names every language that was not parsed, and a
+/// read of a symbol says why there is none.
+#[test]
+fn a_hub_without_grammars_says_that_it_cannot_know() {
+    saman::entry(|b| {
+        let mut root = Root::new(b);
+        let p = |s: &str| root.dir.path().join(s);
+        let (lock, grammars) = (p("none.lock.toml"), p("none"));
+        eitri::fs::write(b, &lock, "schema = 1\n").unwrap();
+        eitri::fs::create_dir(b, &grammars).unwrap();
+        root.extra = vec![
+            ("DRGNX_PACK_LOCK".into(), lock.display().to_string()),
+            ("DRGNX_PACK_GRAMMARS".into(), grammars.display().to_string()),
+        ];
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let a = complete(
+            &mut c,
+            "search/outline",
+            &json!({"root": proj, "path": "src/widget.rs"}),
+        );
+        assert_eq!(
+            a["result"]["fresh"]["view"]["lags"][0]["files"],
+            json!(["rust"]),
+            "{a}"
+        );
+        let text =
+            kvedja::mcp::render_outline(&serde_json::from_value(a["result"].clone()).unwrap());
+        assert!(
+            text.starts_with("src/widget.rs (rust)\nnot known: this hub has no grammar for rust,"),
+            "{text}"
+        );
+        let a = call(
+            &mut c,
+            2,
+            "search/symbols",
+            json!({"root": proj, "name": "make_widget"}),
+        );
+        let text =
+            kvedja::mcp::render_symbols(&serde_json::from_value(a["result"].clone()).unwrap());
+        assert!(!text.contains("no definitions"), "{text}");
+        assert!(text.contains("no grammar for elisp, rust,"), "{text}");
+        let a = call(
+            &mut c,
+            3,
+            "search/read",
+            json!({"root": proj, "symbol": "make_widget"}),
+        );
+        let said = a["error"].to_string();
+        assert!(said.contains("this hub has no grammar for"), "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// An agent's `search` with no scope in a folder that has docs only gives the docs, not `no results`.
+#[test]
+fn a_path_with_only_docs_answers_with_no_scope() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let (proj, _wt) = project(b, &root, "proj");
+            eitri::fs::create_dir_all(b, proj.join("docs/develop")).unwrap();
+            eitri::fs::write(
+                b,
+                proj.join("docs/develop/sizes.md"),
+                "# Sizes\n\nHow to give a widget its size.\n",
+            )
+            .unwrap();
+            // docs outside the path that rank above the one inside it
+            for i in 0..6 {
+                eitri::fs::write(
+                    b,
+                    proj.join(format!("docs/a{i}.md")),
+                    "# Widget\n\nwidget widget widget widget.\n",
+                )
+                .unwrap();
+            }
+            git(b, &proj, &["add", "-A"]);
+            git(b, &proj, &["commit", "-q", "-m", "docs"]);
+            let (hub, mut c) = ready(b, &root);
+            base_pass_done(b, &root, &proj).await;
+            let a = call(
+                &mut c,
+                1,
+                "mcp/session",
+                json!({"agent": "s-docs", "cwd": proj, "owner": std::process::id()}),
+            );
+            let sock = PathBuf::from(
+                a["result"]["socket"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{a}")),
+            );
+            let stream = tokio::net::UnixStream::connect(sock.with_file_name("search.sock"))
+                .await
+                .unwrap();
+            let (r, w) = stream.into_split();
+            let client = mcp_on!(r, w);
+            let r = client
+                .call_tool(CallToolRequestParams::new("search").with_arguments(args(
+                    json!({"query": "widget", "path": "docs/develop", "limit": 1}),
+                )))
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.contains("docs/develop/sizes.md") && text.contains("[docs]"),
+                "{text}"
+            );
+            // the premise: with no path, the one best docs file is another one
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("search")
+                        .with_arguments(args(json!({"query": "widget", "limit": 1}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            // (its exact lines name every file with the word, this one too)
+            let ranked: Vec<&str> = text.lines().filter(|l| l.contains("[docs]")).collect();
+            assert!(
+                !ranked.is_empty() && !ranked.iter().any(|l| l.starts_with("docs/develop/")),
+                "{text}"
+            );
+            client.cancel().await.unwrap();
+            hub.end(b);
+        })
+    })
+    .unwrap();
 }

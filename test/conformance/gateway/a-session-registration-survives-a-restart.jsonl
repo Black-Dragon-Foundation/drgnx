@@ -1,0 +1,22 @@
+{"scenario": "gateway/a-session-registration-survives-a-restart", "requires": ["v1"], "doc": "A session whose owner (the harness) outlives the hub: after a TERM and a start on the same root the registration is restored and the same token passes on the same gateway socket."}
+{"do": "root"}
+{"do": "spawn", "capture": "mock", "argv": ["$MOCK", "llm", "--script", "$SCENARIOS/fixtures/llm-messages.json", "--log", "$ROOT/llm.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLM-PORT (\\d+)", "name": "port"}}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do":"send", "confirm": true,"conn":"c","json":{"id":1,"method":"config/settings","params":{"overrides":[{"name":"ai.providers","source":"row","value":{"a":{"kind":"anthropic","url":"http://127.0.0.1:$port","caps":["chat"],"messages":true}}}]}}}
+{"do":"expect","conn":"c","json":{"id":1,"result":{"applied":1}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "mcp/session", "params": {"agent": "s-0000000a", "cwd": "$HOME", "owner": "$HARNESS_PID"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"sid": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "gateway/register", "params": {"chain": [["a", null]], "agent": "s-0000000a", "sid": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"token": "$capture:tok", "socket": "$capture:gsock"}}}
+{"do": "http", "conn": "u", "to": "unix:$gsock", "method": "POST", "path": "/v1/messages", "headers": {"Host": "localhost", "Authorization": "Bearer $tok", "content-type": "application/json"}, "body": "{\"model\": \"m\", \"max_tokens\": 8, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}"}
+{"do": "expect_http", "conn": "u", "status": 200, "body_json": {"id": "msg-1"}}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"gateway": {"registrations": 1}}}}
+{"do": "http", "conn": "u2", "to": "unix:$gsock", "method": "POST", "path": "/v1/messages", "headers": {"Host": "localhost", "Authorization": "Bearer $tok", "content-type": "application/json"}, "body": "{\"model\": \"m\", \"max_tokens\": 8, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}"}
+{"do": "expect_http", "conn": "u2", "status": 200, "body_json": {"id": "msg-1"}}

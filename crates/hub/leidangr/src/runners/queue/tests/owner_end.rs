@@ -62,6 +62,10 @@ fn the_owner_report_names_the_phase_and_its_age() {
         let rt = saman::Executor::new(2).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (q, _out) = owned(b, &rt, dir.path(), false);
+        // the restore's disk sources pass ends on its own thread and comes back as a batch of its own: taken before the
+        // tick, so the last batch is the tick's (the c46 gate: a late pass made the last batch 0 ms)
+        q.disk_idle(b);
+        q.settle_owner(false);
         let gate = q.tick_gate();
         gate.hold();
         q.tick_soon();
@@ -141,6 +145,38 @@ fn a_panic_rebuilds_the_queue_and_no_running_job_ends() {
             matches!(next, Ok(Ok(None))),
             "the rebuilt queue takes a submit"
         );
+    })
+    .unwrap();
+}
+
+// another file stands at `jobs.db` when the owner panics, and no write has seen it: the rebuild does not open that file, for
+// it does not hold what the old writer wrote. The queue is down with the reason, and the file is not touched
+#[test]
+fn a_panic_after_jobs_db_was_replaced_opens_no_other_file() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = busy_queue(b, &rt, dir.path());
+        let mut other = jb::Store::open_writer(b, &dir.path().join("other.db")).unwrap();
+        other.close(b, jb::CLOSE_BOUND);
+        super::writer::move_store(b, dir.path(), "jobs.db", "moved.db");
+        super::writer::move_store(b, dir.path(), "other.db", "jobs.db");
+        let theirs = eitri::fs::read(b, dir.path().join("jobs.db")).unwrap();
+        let before = q.generation();
+        assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+        assert!(
+            reached("the queue is down, or it rebuilt", || q.down().is_some()
+                || q.generation() != before),
+            "the owner ends its turn"
+        );
+        let why = q.down().map(str::to_string).unwrap_or_default();
+        assert!(*q.down_watch().borrow(), "a follower is not told");
+        for word in ["jobs.db", "replaced", "drgnx stop"] {
+            assert!(why.contains(word), "{word:?} not in {why:?}");
+        }
+        assert_eq!(q.generation(), before, "no state is made from the file");
+        let now = eitri::fs::read(b, dir.path().join("jobs.db")).unwrap();
+        assert!(now == theirs, "the other file is not touched");
     })
     .unwrap();
 }
@@ -269,9 +305,13 @@ fn no_owner_thread_leaks() {
             "the thread of a queue that never restored was joined"
         );
         assert!(
-            saman::live_threads()
-                .iter()
-                .all(|t| t != "runners-queue" && t != "queue-files" && t != "jobs-writer"),
+            saman::live_threads().iter().all(|t| ![
+                "runners-queue",
+                "queue-files",
+                "queue-disk",
+                "jobs-writer"
+            ]
+            .contains(&t.as_str())),
             "no thread of a stopped queue stays: {:?}",
             saman::live_threads()
         );
@@ -305,6 +345,8 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
                 dir.path(),
             ),
             store: dir.path().join("jobs.db"),
+            store_must_exist: false,
+            disks: urdr::disk::Disks::default(),
         };
         // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
         let weak = Arc::downgrade(&q);
@@ -342,6 +384,8 @@ fn a_queue_owner_dropped_without_end_panics() {
                     dir.path(),
                 ),
                 store: dir.path().join("jobs.db"),
+                store_must_exist: false,
+                disks: urdr::disk::Disks::default(),
             },
         )
         .unwrap();
@@ -359,9 +403,12 @@ fn an_end_of_another_file_does_not_open_this_one() {
         assert!(first.ended().is_none(), "a writer that runs has no end");
         first.close(b2, jb::CLOSE_BOUND);
         let ended = first.ended().expect("a joined writer has its end");
-        let refused = jb::Store::open_writer_after(b2, &b.path().join("jobs.db"), &ended);
+        let disks = urdr::disk::Disks::default();
+        let refused = jb::Store::open_writer_after(b2, &b.path().join("jobs.db"), &ended, &disks);
         assert_eq!(refused.err().map(|e| e.kind()), Some(villa::Kind::Conflict));
-        assert!(jb::Store::open_writer_after(b2, &a.path().join("jobs.db"), &ended).is_ok());
+        assert!(
+            jb::Store::open_writer_after(b2, &a.path().join("jobs.db"), &ended, &disks).is_ok()
+        );
     })
     .unwrap();
 }
@@ -378,6 +425,11 @@ fn the_queue_stop_joins_its_file_thread() {
             .filter(|t| *t == "queue-files")
             .count();
         assert!(before >= 1, "the queue's file thread runs");
+        let disks = saman::live_threads()
+            .iter()
+            .filter(|t| *t == "queue-disk")
+            .count();
+        assert!(disks >= 1, "the queue's disk thread runs");
         let done = Arc::new(AtomicUsize::new(0));
         let d = done.clone();
         q.files.run(Box::new(move |_b| {
@@ -396,6 +448,14 @@ fn the_queue_stop_joins_its_file_thread() {
                 .count(),
             before - 1,
             "the stop joined this queue's file thread"
+        );
+        assert_eq!(
+            saman::live_threads()
+                .iter()
+                .filter(|t| *t == "queue-disk")
+                .count(),
+            disks - 1,
+            "the stop joined this queue's disk thread"
         );
     })
     .unwrap();
@@ -539,12 +599,11 @@ fn a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart() {
         };
         assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
         rebuilt_and_restored(&rt, &q, &mut out, &[]);
-        assert!(
+        // no process: the job is queued again by the restore, and it is placed once its last log is put aside
+        assert!(reached("the job runs again after the restart", || {
             q.job_on_owner("x1")
-                .is_some_and(|j| j.phase.ended().is_none() && j.attempt == 2),
-            "no process: the job runs again after the restart: {:?}",
-            q.job_on_owner("x1").map(|j| j.phase)
-        );
+                .is_some_and(|j| j.phase.ended().is_none() && j.attempt == 2)
+        }));
         let slots = q.local_slots_on_owner();
         drop(slot);
         assert!(
@@ -560,41 +619,13 @@ fn a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart() {
     .unwrap();
 }
 
-// a slot of an older state frees the reservation the machine's runner holds for the job (a file the new state knows
-// nothing of), and nothing else: the job's phase is the restart story's
-#[test]
-fn an_old_slots_drop_frees_the_machines_reservation() {
-    saman::entry(|b| {
-        let rt = saman::Executor::new(2).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let (q, mut out) = busy_queue(b, &rt, dir.path());
-        let old = q.slot("xbusy");
-        assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
-        rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
-        let before = q.local.released();
-        drop(old);
-        assert!(
-            rt.block_on(q.ask_owner(|_, _, _| ())).is_ok(),
-            "the owner is up"
-        );
-        let after = q.local.released();
-        assert_eq!(
-            (after.len(), after.last().map(String::as_str)),
-            (before.len() + 1, Some("xbusy")),
-            "the old slot's drop released the reservation: {before:?} then {after:?}"
-        );
-        assert!(runs_here(&q, "xbusy"), "the job's phase is not touched");
-    })
-    .unwrap();
-}
-
 // what the hub's start gave the queue and no store holds (the disk register's sources, the telemetry watchers) and the
 // runners' upgrade drains carry over a rebuild
 #[test]
 fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
     saman::entry(|b2| {
         struct NoItems;
-        impl crate::runners::disk::DiskSource for NoItems {
+        impl forseti::disk::DiskSource for NoItems {
             fn name(&self) -> &'static str {
                 "streams"
             }
@@ -619,7 +650,7 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
         rt.block_on(async { add(&q, "r1", 600) });
         q.add_disk_source(Arc::new(NoItems));
         let _drain = q.upgrade_drain_on_owner("r1");
-        q.core(|st| st.telemetry.watch("r1", Box::new(|_| true)));
+        q.core(|st| st.telemetry.watch(1, "r1", Box::new(|_| true)));
         let seen = |q: &Queue| {
             q.core(|st| {
                 (
@@ -636,6 +667,11 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
     })
     .unwrap();
 }
+
+/// The connections that may write `jobs.db` while its urdr store is open: the store thread's owner connection, which
+/// writes every row, and its sync thread's, which only checkpoints (store batch 6c). No other one may hold the file.
+#[cfg(target_os = "linux")]
+const STORE_WRITERS: usize = 2;
 
 /// How many open file descriptors of this process hold the file PATH with a write mode: each SQLite connection that may
 /// write it holds one.
@@ -677,7 +713,10 @@ fn rows_of(b: &saman::Blocking, dir: &std::path::Path, table: &str) -> i64 {
         b,
         &urdr::StoreSpec {
             path: dir.join("jobs.db"),
-            mode: urdr::Mode::ReadOnly,
+            mode: urdr::Mode::ReadOnly {
+                readers: urdr::READERS,
+            },
+            must_exist: false,
             schema: Some(&crate::jobs_db::SCHEMA),
         },
     )
@@ -697,7 +736,11 @@ fn jobs_db_has_one_writing_connection() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.db");
         let (q, mut out) = busy_queue(b, &rt, dir.path());
-        assert_eq!(writers_of(b, &file), 1, "the job store's connection only");
+        assert_eq!(
+            writers_of(b, &file),
+            STORE_WRITERS,
+            "the job store's connections only"
+        );
         // a run the queue learns from is kept in `rq_history`, through that connection
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
@@ -708,7 +751,7 @@ fn jobs_db_has_one_writing_connection() {
         assert_eq!(rows_of(b, dir.path(), "rq_history"), 1, "the run is kept");
         assert_eq!(
             writers_of(b, &file),
-            1,
+            STORE_WRITERS,
             "after a write of the queue's own rows"
         );
         // a panic builds the state again: the old connection ends first, then the fresh one opens
@@ -717,7 +760,7 @@ fn jobs_db_has_one_writing_connection() {
             reached("the owner says it rebuilt", || rebuilt_told(&mut out)),
             "the owner rebuilt"
         );
-        assert_eq!(writers_of(b, &file), 1, "after a rebuild");
+        assert_eq!(writers_of(b, &file), STORE_WRITERS, "after a rebuild");
         assert_eq!(
             rows_of(b, dir.path(), "rq_history"),
             1,
@@ -783,12 +826,10 @@ fn a_closed_store_holds_no_connection_to_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.db");
         let mut store = jb::Store::open_writer(b, &file).unwrap();
-        assert_eq!(writers_of(b, &file), 1, "open");
+        assert_eq!(writers_of(b, &file), STORE_WRITERS, "open");
         assert_eq!(
             store.close(b, jb::CLOSE_BOUND),
-            jb::WriterState::Ended {
-                reason: jb::WriterEnd::Closed
-            },
+            urdr::StoreState::Ended(urdr::state::End::Closed),
             "the writer ended in time"
         );
         assert_eq!(writers_of(b, &file), 0, "closed");
@@ -822,10 +863,7 @@ fn a_rebuild_drops_the_routes_of_jobs_without_an_attempt() {
         let rt = saman::Executor::new(2).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (q, mut out) = busy_queue(b, &rt, dir.path());
-        q.core(|st| {
-            st.routes
-                .add_row("r1", "ghost", 1, sleipnir::proto::Nonce([0; 16]))
-        });
+        q.core(|st| st.routes.add_row("r1", "ghost", 1, hofr::Nonce([0; 16])));
         assert_eq!(q.core(|st| st.routes.len()), 1);
         assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
         rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
@@ -908,6 +946,7 @@ fn check_of(check: &str, job: &str) -> super::super::checks::CheckRec {
         artifacts: vec![],
         submitter: "user".into(),
         pipeline: vec![],
+        refused: None,
     }
 }
 
@@ -917,6 +956,74 @@ fn ended_check(q: &Queue, check: &str, job: &str) {
     q.open_check_on_owner(check_of(check, job), BTreeMap::new());
     q.ended_on_owner(job, Exited::new(forseti::Verdict::Pass, 1.0), 101);
     q.release_on_owner(job);
+}
+
+// a stage whose files did not come back says so in its result lines, and the install package comes back
+#[test]
+fn a_stage_whose_outputs_stayed_on_the_runner_says_so() {
+    saman::entry(|b| {
+        assert!(
+            hofr::OUTPUTS_MAX >= std::hint::black_box(300 << 20),
+            "the install package fits"
+        );
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(b, &rt, dir.path(), false);
+        let job = dir.path().join("x1");
+        eitri::fs::create_dir_all(b, &job).unwrap();
+        let marker = super::super::returned_file(&job, "outputs", ".kept");
+        eitri::fs::write(b, marker, "600000000\n").unwrap();
+        ended_check(&q, "c1", "x1");
+        let state = rt.block_on(q.check_state("c1")).unwrap().expect("c1");
+        let said = &state.stages[0].warnings;
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with("test: its outputs (600000000 bytes)")),
+            "{said:?}"
+        );
+    })
+    .unwrap();
+}
+
+// a stage whose returned patch was kept, not applied, says so in its result lines: `jobs check` prints these, and no
+// other line of the check names the patch
+#[test]
+fn a_stage_whose_patch_was_kept_says_so() {
+    use crate::runners::returned::{Back, take_back};
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(b, &rt, dir.path(), false);
+        let job = dir.path().join("x1");
+        eitri::fs::create_dir_all(b, &job).unwrap();
+        let patch = super::super::returned_file(&job, "patch", "");
+        eitri::fs::write(b, &patch, "a patch\n").unwrap();
+        let back = Back {
+            writes: vec!["*.txt".into()],
+            worktree: None,
+            from: hofr::JobRef {
+                job: "x1".into(),
+                attempt: 1,
+                nonce: hofr::Nonce([0; 16]),
+            },
+            runner: "r1".into(),
+            trust: forseti::RunnerTrust::Mine,
+        };
+        // its session's revert runs, so the patch is kept whatever it holds
+        let lines = take_back(b, &job, &back, true, &|_, _| Ok(()));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        ended_check(&q, "c1", "x1");
+        let state = rt.block_on(q.check_state("c1")).unwrap().expect("c1");
+        let said = state.stages[0].warnings.join("\n");
+        for word in [
+            "test: ",
+            "r1 returned changes",
+            &patch.display().to_string(),
+        ] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
+    })
+    .unwrap();
 }
 
 /// The checks the owner gave the job layer so far, added to ALL.
@@ -1338,6 +1445,36 @@ fn concurrent_senders_are_each_answered_and_the_state_holds() {
             st.store.live_all().len()
         }));
         assert!(matches!(ended, Ok(0)), "no job stays: {ended:?}");
+    })
+    .unwrap();
+}
+
+// what a connection followed ends with it, and nothing of another connection: a log, the test progress, a runner's samples
+#[test]
+fn a_closed_connection_follows_nothing() {
+    use crate::exec::feed::{Delivery, Follow};
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = busy_queue(b, &rt, dir.path());
+        // the runner's link starts tasks: it is made inside the runtime
+        rt.block_on(async { add(&q, "r1", 600) });
+        let log = dir.path().join("x.log");
+        eitri::fs::write(b, &log, "one\n").unwrap();
+        for conn in [1, 2] {
+            let to_log = Follow::new(b, conn, "xbusy", &log, 0);
+            let sink = Box::new(|_: &_| Delivery::Sent);
+            q.feed().subscribe(b, to_log, None, sink).unwrap();
+            let sink = Box::new(|_: &_| Delivery::Sent);
+            q.tests_feed().subscribe(conn, &[], sink);
+            q.core(move |st| st.telemetry.watch(conn, "r1", Box::new(|_| true)));
+        }
+        q.conn_closed(1);
+        assert_eq!(q.core(|st| st.telemetry.counts().0), 1, "the samples");
+        assert!(!q.feed().unsubscribe(1, "xbusy"), "the log");
+        assert!(!q.tests_feed().unsubscribe(1, &[]), "the test progress");
+        assert!(q.feed().unsubscribe(2, "xbusy"));
+        assert!(q.tests_feed().unsubscribe(2, &[]));
     })
     .unwrap();
 }

@@ -8,35 +8,56 @@
 //! [`graph`] is the graph store of `work.db` schema 7 (docs/develop/store.md). The graph layer is generic: kinds, link
 //! names and policy are the caller's.
 
+mod cuts;
 pub mod disk;
 pub mod graph;
+mod keeper;
+mod lease;
+#[cfg(test)]
+mod log_tests;
 mod migrate;
 mod open;
 pub mod outbox;
+mod owned;
 pub mod pressure;
 pub mod readers;
+mod reopen;
 pub mod req;
+mod running;
 pub mod schema;
+mod serve;
+pub mod sql;
+pub mod state;
 mod sync;
 mod thread;
 pub mod version;
 #[cfg(feature = "test-hooks")]
 pub mod wait;
 mod wal;
+pub mod writes;
+#[cfg(test)]
+mod writes_tests;
 
 use std::fmt;
 
+pub use lease::{Lease, holder as lease_holder, take as take_lease, wait_free as wait_lease_free};
 pub use migrate::new_instance;
 pub use open::{
-    Mode, StoreSpec, open_fixture, open_memory, open_readonly, open_scratch, open_store,
-    open_store_within, query_json, run_script, set_meta,
+    Mode, StoreSpec, open_probe, open_readonly, open_scratch, open_store, open_store_within,
+    query_json, run_script, seed, seed_into, set_meta,
 };
-pub use rusqlite::types::Value;
-pub use rusqlite::{Connection, Transaction, params_from_iter};
+#[cfg(any(test, feature = "test-support"))]
+pub use open::{open_fixture, open_memory};
+pub use owned::{Owned, ReadLane, open_owned};
+pub use reopen::Reopen;
+pub use rusqlite::types::{FromSql, Value};
+pub use rusqlite::{Connection, Row, Transaction, params_from_iter};
 /// A store thread's stop, asked without the runtime (the hub's forced end): [`saman::owner::Stopper`].
 pub use saman::owner::Stopper;
 pub use schema::Schema;
-pub use thread::{Handle, Lane, Store};
+pub use state::StoreState;
+pub use thread::{Handle, Lane, QUEUE, READERS, Store, Version};
+pub use writes::{OnAcks, OnFail, OpenOutcome, OpenRule, Seq, Writes};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -55,8 +76,10 @@ pub enum Error {
     Closed,
     /// The closure panicked on the store thread.
     Panicked,
-    /// `Mode::Offline`: the file does not exist.
+    /// `Mode::Offline` or [`seed_into`]: the file does not exist.
     Missing,
+    /// [`seed`]: a file stands at the path already (PATH); nothing was written.
+    Exists(String),
     /// `Mode::Offline`: `meta.schema` is no number, or one above the schema's target; nothing was written.
     Schema {
         found: u32,
@@ -72,6 +95,30 @@ pub enum Error {
         store: String,
         waited: std::time::Duration,
     },
+    /// A writer in another process holds the file's lease (`<file>.writer`; HOLDER: its PID as the lock file names it,
+    /// empty when it names none): a second writer does not open. Nothing was written. (A holder in this process is
+    /// waited for, never refused.)
+    Leased {
+        file: String,
+        holder: String,
+    },
+    /// The write's group was not committed (TEXT: why; BUSY: the database was busy or locked): nothing of it was
+    /// written, and a retry may succeed.
+    Group {
+        text: String,
+        busy: bool,
+    },
+    /// The store ended after a group failed (`OnFail::EndStore`): what failed. Nothing of that group was written; the
+    /// owner opens the store again.
+    Ended(String),
+    /// Another file, or none, stood at the store's path when the write's group began: it was not written. The store
+    /// opened the new file; a retry writes there.
+    Replaced,
+    /// The store's queue is full: a write that never waits (a post, a handed-over write) was refused.
+    Full,
+    /// The owner's opening rule says the file is not ready (its text): nothing was written; the next group runs the rule
+    /// again.
+    NotReady(String),
 }
 
 impl fmt::Display for Error {
@@ -86,6 +133,7 @@ impl fmt::Display for Error {
             Error::Closed => write!(f, "the store is closed"),
             Error::Panicked => write!(f, "a store closure panicked"),
             Error::Missing => write!(f, "the database file does not exist"),
+            Error::Exists(path) => write!(f, "{path} exists already: a seed makes only a new file"),
             Error::Schema { found } => {
                 write!(f, "the database is schema {found}, not the expected one")
             }
@@ -96,6 +144,24 @@ impl fmt::Display for Error {
                 "{store} is held by another connection: the open waited {} ms for it",
                 waited.as_millis()
             ),
+            Error::Leased { file, holder } if holder.is_empty() => write!(
+                f,
+                "{file} has a writer in another process: a second one does not open"
+            ),
+            Error::Leased { file, holder } => write!(
+                f,
+                "{file} has a writer in process {holder}: a second one does not open"
+            ),
+            Error::Group { text, .. } => {
+                write!(f, "the write was not committed ({text}); retry")
+            }
+            Error::Ended(what) => write!(f, "the store ended: {what}"),
+            Error::Replaced => write!(
+                f,
+                "another file stood at the store's path: the write was not written; retry"
+            ),
+            Error::Full => write!(f, "the store's queue is full"),
+            Error::NotReady(text) => f.write_str(text),
         }
     }
 }
@@ -136,12 +202,20 @@ pub use rusqlite::Error as SqliteError;
 
 /// Whether `e` is SQLite saying the database is busy or locked (another writer held it past the busy timeout).
 pub fn is_busy(e: &Error) -> bool {
-    matches!(e, Error::Busy { .. })
+    matches!(e, Error::Busy { .. } | Error::Group { busy: true, .. })
         || matches!(
             e,
             Error::Sqlite(rusqlite::Error::SqliteFailure(f, _))
                 if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
         )
+}
+
+/// The bytes SQLite has given out and not got back, for all connections of this process: its own number. The bundled
+/// SQLite keeps it (its default); a build that does not says 0.
+pub fn memory_used() -> u64 {
+    // SAFETY: it reads SQLite's own counter, under SQLite's own lock.
+    let bytes = unsafe { rusqlite::ffi::sqlite3_memory_used() };
+    u64::try_from(bytes).unwrap_or(0)
 }
 
 /// `sqlite3_libversion_number()` of the linked (bundled) SQLite, e.g. 3051003.

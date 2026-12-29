@@ -4,16 +4,16 @@
 //! document's events at `seen` as their parents. So they are concurrent with what was typed after `seen`, and the merge
 //! keeps both.
 
+use crate::Top;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use gix::objs::tree::EntryKind;
-use skra::{DocId, Event, EventId, Op, StreamId, TaskId, Version, WriterId};
-use spor::{Cause, Store, TakeFrom, WriterKind, WriterSpec};
+use skra::{DocId, Event, EventId, Op, StreamId, TaskId, Version, WriterId, content_hash};
+use spor::{Cause, OnDisk, Store, TakeFrom, WriterKind, WriterSpec};
 
 use crate::bytes::{chars_of_bytes, chars_of_text};
 use crate::diff::char_edits;
-use crate::{io_err, plain};
+use crate::plain;
 
 /// What an ingest did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub struct Ingested {
     pub files: u32,
     /// Files that were text and are bytes now.
     pub became_bytes: Vec<PathBuf>,
+    /// Files of a take of the disk that were left out: the hub does not know the editor's text of them.
+    pub not_known: Vec<PathBuf>,
 }
 
 /// Who an ingest's edits are of and what they answer: `writer`'s edits against the text at `seen`, the take carrying
@@ -132,7 +134,64 @@ fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> villa::Error + '_ {
     move |e| villa::Error::io(format!("reading {} failed", path.display())).with_source(e)
 }
 
-/// Brings stream `s` to `files` (path and bytes; none: the file is gone), as `by`'s edits.
+/// Takes what is on disk now: `files` (path and bytes; none: the file is gone) as the edits of `writer`, who wrote
+/// them.  Each file's difference is made against the version that was on disk last ([`Store::disk_base`]), so text that
+/// is in no file stays beside the change, and the version with the file's text is noted as on disk in the same commit.
+pub fn take_disk_files(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    files: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    writer: WriterId,
+    cause: &Cause,
+) -> villa::Result<Ingested> {
+    for path in files.keys() {
+        plain(path)?;
+    }
+    let seen = st.stream_version(b, s)?;
+    let by = By {
+        writer,
+        seen: &seen,
+        cause,
+    };
+    apply(b, st, s, files, by, TakeFrom::Ingest, true)
+}
+
+/// [`take_disk_files`] of the files `paths` of the checkout `top`.  A path with no file there is a file that is gone.
+pub fn take_disk_dir(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    top: &Top,
+    paths: &[PathBuf],
+    writer: WriterId,
+    cause: &Cause,
+) -> villa::Result<Ingested> {
+    let files = read_files(b, top.dir(), paths)?;
+    take_disk_files(b, st, s, files, writer, cause)
+}
+
+fn read_files(
+    b: &saman::Blocking,
+    root: &Path,
+    paths: &[PathBuf],
+) -> villa::Result<BTreeMap<PathBuf, Option<Vec<u8>>>> {
+    let mut files = BTreeMap::new();
+    for path in paths {
+        plain(path)?;
+        let abs = root.join(path);
+        let content = match eitri::fs::read(b, &abs) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(read_error(&abs)(e)),
+        };
+        files.insert(path.clone(), content);
+    }
+    Ok(files)
+}
+
+/// Brings stream `s` to `files` (path and bytes; none: the file is gone), as `by`'s edits.  `disk`: the files are what
+/// is on disk ([`take_disk_files`]).
 fn apply(
     b: &saman::Blocking,
     st: &mut Store,
@@ -140,6 +199,7 @@ fn apply(
     files: BTreeMap<PathBuf, Option<Vec<u8>>>,
     by: By<'_>,
     from: TakeFrom,
+    disk: bool,
 ) -> villa::Result<Ingested> {
     let By {
         writer,
@@ -148,7 +208,7 @@ fn apply(
     } = by;
     let mut e = Emit {
         writer,
-        seq: st.next_seq(b, s, writer)?,
+        seq: st.next_seq(writer)?,
         task: st.stream(s)?.task,
         time_ms: stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
@@ -158,22 +218,52 @@ fn apply(
     let docs = st.paths(b, s)?;
     let mut front = st.path_parents(b, s)?;
     let mut out = Ingested::default();
+    // for a take of the disk: each file's text, and the version it is when it has no event of this batch
+    let mut held: Vec<(DocId, [u8; 32], Version)> = Vec::new();
+    let mut from_disk: Vec<PathBuf> = Vec::new();
     for (path, content) in files {
+        // what the user typed there is in no file and not in the stream: no change of the file is put beside it
+        let marked = disk
+            && match docs.get(&path).copied() {
+                Some(doc) => st.not_known_for_disk(doc)?,
+                None => st.not_known_for_disk_at(s, &path)?,
+            };
+        if marked {
+            st.notice(
+                s,
+                &format!("not-taken:{}", path.display()),
+                &format!(
+                    "A change of {} was not taken: the hub does not know the editor's text of this file. Save it in the \
+                     editor, or choose in the strip above it.",
+                    path.display()
+                ),
+            )?;
+            out.not_known.push(path);
+            continue;
+        }
+        if disk {
+            from_disk.push(path.clone());
+        }
         match (docs.get(&path).copied(), content) {
             (None, None) => {}
             (None, Some(bytes)) => {
+                let doc = e.doc();
                 create_file(&mut e, &mut front, &path, &bytes);
+                held.push((doc, content_hash(&bytes), Version::of(Vec::new())));
                 out.files += 1;
             }
             (Some(doc), None) => {
-                if st.doc_at(b, s, doc, seen)?.exists {
+                let was = match disk {
+                    true => st.doc_at_any(b, s, doc, seen)?,
+                    false => st.doc_at(b, s, doc, seen)?,
+                };
+                if was.exists {
                     let id = e.push(std::mem::take(&mut front), Op::Remove { doc });
                     front = vec![id];
                     out.files += 1;
                 }
             }
             (Some(doc), Some(bytes)) => {
-                let at = st.doc_at(b, s, doc, seen)?;
                 let new = if st.doc_is_bytes(b, s, doc)? {
                     Some(chars_of_bytes(&bytes))
                 } else {
@@ -182,11 +272,23 @@ fn apply(
                 let Some(new) = new else {
                     let id = e.push(std::mem::take(&mut front), Op::Remove { doc });
                     front = vec![id];
+                    let made = e.doc();
+                    held.push((made, content_hash(&bytes), Version::of(Vec::new())));
                     create(&mut e, &mut front, &path, &chars_of_bytes(&bytes), true);
                     out.became_bytes.push(path);
                     out.files += 1;
                     continue;
                 };
+                let base = if disk {
+                    st.disk_base(b, s, doc, Some(&new))?
+                } else {
+                    seen.clone()
+                };
+                let at = match disk {
+                    true => st.doc_at_any(b, s, doc, &base)?,
+                    false => st.doc_at(b, s, doc, &base)?,
+                };
+                held.push((doc, content_hash(&bytes), Version::of(at.parents.clone())));
                 let edits = char_edits(&at.text, &new);
                 if edits.is_empty() {
                     continue;
@@ -221,9 +323,27 @@ fn apply(
             }
         }
     }
-    if !e.evs.is_empty() {
-        let taken = st.take(b, s, &e.evs, cause, from)?;
+    let rows: Vec<(DocId, OnDisk)> = held
+        .into_iter()
+        .filter(|_| disk)
+        .map(|(doc, hash, was)| {
+            let last = e.evs.iter().rev().find(|ev| {
+                matches!(&ev.op, Op::Insert { doc: d, .. } | Op::Delete { doc: d, .. } if *d == doc)
+            });
+            let version = last.map_or(was, |ev| Version::of(vec![ev.id]));
+            (doc, OnDisk { hash, version })
+        })
+        .collect();
+    if e.evs.is_empty() {
+        for (doc, row) in &rows {
+            st.put_on_disk(s, *doc, row)?;
+        }
+    } else {
+        let taken = st.take_on_disk(b, s, &e.evs, cause, from, rows)?;
         out.events = taken.added;
+    }
+    for path in &from_disk {
+        st.disk_taken(s, path)?;
     }
     Ok(out)
 }
@@ -238,18 +358,8 @@ pub fn ingest_dir(
     paths: &[PathBuf],
     by: By<'_>,
 ) -> villa::Result<Ingested> {
-    let mut files = BTreeMap::new();
-    for path in paths {
-        plain(path)?;
-        let abs = root.join(path);
-        let content = match eitri::fs::read(b2, &abs) {
-            Ok(b) => Some(b),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(read_error(&abs)(e)),
-        };
-        files.insert(path.clone(), content);
-    }
-    apply(b2, st, s, files, by, TakeFrom::Ingest)
+    let files = read_files(b2, root, paths)?;
+    apply(b2, st, s, files, by, TakeFrom::Ingest, false)
 }
 
 /// The files `files` (path and bytes; none: the file is gone) as `by`'s edits against the text of stream `s`:
@@ -264,11 +374,15 @@ pub fn ingest_files(
     for path in files.keys() {
         plain(path)?;
     }
-    apply(b, st, s, files, by, TakeFrom::Ingest)
+    apply(b, st, s, files, by, TakeFrom::Ingest, false)
 }
 
 /// The files of commit `c` as the git writer's edits against the stream now. A file of the stream that the commit has
 /// not is removed.
+///
+/// Only tests can call it (feature `test-hooks`): a restore of a commit that a private file was left out of is not
+/// handled in all cases.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn ingest_commit(
     b: &saman::Blocking,
     st: &mut Store,
@@ -276,13 +390,17 @@ pub fn ingest_commit(
     repo: &gix::Repository,
     c: gix::ObjectId,
 ) -> villa::Result<Ingested> {
+    use crate::io_err;
+    use gix::objs::tree::EntryKind;
+
     let tree = repo
         .find_commit(c)
         .map_err(io_err("reading a git commit failed"))?
         .tree()
         .map_err(io_err("reading a git tree failed"))?;
+    let walk = st.walk(b, s)?;
     let mut files: BTreeMap<PathBuf, Option<Vec<u8>>> =
-        st.paths(b, s)?.into_keys().map(|p| (p, None)).collect();
+        walk.files.into_keys().map(|p| (p, None)).collect();
     let entries = tree
         .traverse()
         .breadthfirst
@@ -298,12 +416,15 @@ pub fn ingest_commit(
                 .map_err(io_err("reading a git blob failed"))?;
             let path = PathBuf::from(entry.filepath.to_string());
             plain(&path)?;
-            files.insert(path, Some(blob.data.clone()));
+            // a file that the walk leaves out is not changed, and not removed
+            if !walk.left_out.contains_key(&path) {
+                files.insert(path, Some(blob.data.clone()));
+            }
         }
     }
     let writer = git_writer(st, c)?;
     let seen = st.stream_version(b, s)?;
-    apply(
+    let mut out = apply(
         b,
         st,
         s,
@@ -314,5 +435,8 @@ pub fn ingest_commit(
             cause: &Cause::default(),
         },
         TakeFrom::Git,
-    )
+        false,
+    )?;
+    out.not_known.extend(walk.left_out.into_keys());
+    Ok(out)
 }

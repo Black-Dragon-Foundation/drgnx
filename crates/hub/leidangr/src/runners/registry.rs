@@ -11,6 +11,7 @@
 //! three sessions (`sh -c` with the script, its standard input and its exit code), so the user's own ssh config
 //! applies and nothing is installed but the one folder.
 
+use super::bundle;
 use super::cloud::ca::pin::HostKey;
 use super::hostkey;
 use super::link;
@@ -19,13 +20,13 @@ use super::ssh_config;
 use super::transport::{Channels, LinkError, Transport};
 use super::{NAME_MAX, Remote, RunnerCfg};
 use forseti::{Accept as FAccept, ProjectId, RunnerTrust};
+use hofr::{Frame, FrameWriter, PROTO_VERSION};
+use jord::linux::podman::Feature;
 use runstav::methods::runners::{
-    self as wire, Accept, AddParams, Effective, HostFacts, Missing, Probed, Profile, Trust,
+    self as wire, Accept, AddParams, Effective, HostFacts, Missing, Probed, Role, Trust,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sleipnir::linux::podman::Feature;
-use sleipnir::proto::{Frame, FrameWriter, PROTO_VERSION};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -132,13 +133,19 @@ impl From<LinkError> for RegError {
     }
 }
 
-/// A runner as the hub keeps it. The facts are from the probe at `add` (and each check); the rest is the user's.
+/// A runner as the hub keeps it: its identity (the host, where its folder is, its bundle, the architecture and OS its
+/// bundle is for, linger, which its link needs) and what the user set. What a probe reads of the machine (cores, memory,
+/// free disk, podman, landlock, features) is the queue's alone ([`super::queue::RunnerFacts`]), read fresh for each row
+/// (the runner faults of 2026-12-20: the record's copy from `add` was the list's stale free disk and its missing
+/// `fs-matrix`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub name: String,
     pub host: String,
     pub trust: Trust,
-    pub profile: Profile,
+    /// What the machine is for. The hub sends it to `serve` in the `machine` frame (with the machine's `jobs.sizing`
+    /// keys): a change of it needs no restart. An SSH machine is `shared` unless the user says otherwise.
+    pub role: Role,
     pub accept: Accept,
     pub root: String,
     pub prefix: String,
@@ -146,14 +153,8 @@ pub struct Record {
     pub bundle: String,
     pub arch: String,
     pub os: String,
-    pub cores: u32,
-    pub mem_mib: u64,
-    pub disk_free_gb: u64,
-    pub podman: String,
     pub linger: bool,
-    pub landlock_abi: u32,
-    #[serde(default)]
-    pub features: Vec<String>,
+    /// The bench's speed at `add`.
     #[serde(default)]
     pub speed: Option<f64>,
     /// The image its health check's canary and its bench ran in, by digest.
@@ -165,12 +166,6 @@ pub struct Record {
     pub allow_own_account: bool,
     #[serde(default)]
     pub allow_admin: bool,
-    /// What an older hub kept here of the reserve for the user, MiB (`--reserve-mib`). The reserve is the machine's
-    /// `jobs.sizing` keys now (`reserve-mib`, `reserve-threads`): the first start of the registry copies this value
-    /// into the setting, when the setting has none, and takes it out of the record ([`Registry::connect_all`]). A new
-    /// record never holds one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reserve_mib: Option<u64>,
     /// The IO gate's limit, percent, when the user set one (`--io-pct`); `serve` gets it at every start.
     #[serde(default)]
     pub io_pct: Option<u64>,
@@ -181,21 +176,37 @@ pub struct Record {
     /// (feature, project). `serve` gets them at every start; the queue offers them (see `queue::advertised`).
     #[serde(default)]
     pub enabled: BTreeSet<(Feature, ProjectId)>,
-    /// The memory the host had available at its last probe, MiB: the runner list's room for jobs until the runner's
-    /// first ready.
-    #[serde(default)]
-    pub mem_available_mib: Option<u64>,
     /// The host keys the user confirmed at `add` (`algo base64` lines): the one store of the pin. The ssh config's
     /// `known_hosts` file is rendered from them; none means the user's own `known_hosts` decides.
     #[serde(default)]
     pub host_keys: Vec<String>,
+    /// Who paused the runner and when (`runner pause`): no new job goes there and its health checks wait. None: not
+    /// paused. The queue holds a copy, written in the turn that writes this ([`Registry::pause`]).
+    #[serde(default)]
+    pub paused: Option<Paused>,
+    /// The user's battery pause (`--battery-ok off`): no job starts there on battery. Off unless the user sets it. The
+    /// queue holds a copy, written in the turn that writes this. A record of an older hub says `local.battery_ok`, whose
+    /// off was the default and no choice: it is not read.
+    #[serde(default)]
+    pub battery_pause: bool,
+    /// This machine's switches (`runner switch`): only the record of `local` has others than the defaults.
+    #[serde(default)]
+    pub local: LocalSwitches,
 }
 
 #[cfg(test)]
 mod budgeted;
+mod connect;
+#[cfg(test)]
+mod install_gate;
+mod pause;
 mod redial;
 mod reserve;
+mod step;
 mod store;
+mod turns;
+use connect::{RestartEnds, UpgradeEnds};
+pub use pause::{LocalSwitches, Paused, local_record_in, seed_local};
 pub use reserve::{Edit, Reserve, ReserveEdit, ReserveWriter, apply_reserve};
 use reserve::{check_reserve, no_room};
 pub use store::{MemStore, Store, UrdrStore};
@@ -211,7 +222,7 @@ pub struct Cfg {
     pub hub_boot_id: String,
     /// The hub's `$XDG_RUNTIME_DIR`, where the generated ssh configs are (`ssh -G` reads one).
     pub runtime_dir: PathBuf,
-    /// The built bundles: `<arch>/sleipnir` (and `drgnx-key`, `drgnx-px-<arch>-linux-musl`), as `drgnx build runner-bundle` leaves them.
+    /// The built bundles: `<arch>/sleipnir` (and the other files of the list in `runners::bundle`), as `xtask/runner-bundle.sh` leaves them.
     pub bundles: PathBuf,
     /// Why those bundles are not this hub's own build (the install's manifest names another commit or runner protocol):
     /// no runner is given them, and the runner's row says it. None: the bundle is the hub's own, or a development build.
@@ -225,14 +236,20 @@ pub struct Cfg {
 /// The hub's runners.
 pub struct Registry {
     cfg: Cfg,
-    /// One change at a time: an `add`, `set` or `remove` of a runner never interleaves with another. Each runs as a job
-    /// of this owner ([`Registry::turn`]).
-    turns: saman::ordered::Ordered,
+    /// One change at a time per runner: an `add`, `set`, `check`, dial or `remove` of a runner never interleaves with
+    /// another change of the same runner, and never waits for a change of another one (audit M2: a dial of an
+    /// unreachable host held a `pause` of every other runner). Each runs as a job of its runner's owner
+    /// ([`Registry::turn`]), made at its first change; the map only grows with the names the hub has seen.
+    turns: Mutex<BTreeMap<String, turns::Turns>>,
+    /// The hub's stop tree, from [`Registry::start`]: each runner's owner starts in it. Until then a change is refused.
+    tree: std::sync::OnceLock<saman::tree::Tree>,
     /// Why a runner still runs an older bundle than the hub's: its last link's copy failed, and why (by name).
     stale: Mutex<BTreeMap<String, String>>,
     /// Where each runner's bundle copy stands while one runs (by name): written only by [`Registry::copy_bundle`],
     /// through [`CopyEnds`], which removes the entry however the copy ends (done, failed, or the call dropped).
     copying: Mutex<BTreeMap<String, Copying>>,
+    /// The last close of a runner's link that did not see its sessions end, until an open works ([`Registry::opened`]).
+    unclosed: Mutex<BTreeMap<String, step::Unclosed>>,
     /// Where a change of a machine's reserve goes: its `jobs.sizing` keys, the reserve's one owner. None: the registry
     /// refuses a change of it (a hub without settings).
     reserve_writer: Option<ReserveWriter>,
@@ -279,10 +296,8 @@ struct Out {
     stderr: String,
 }
 
-/// The version a bundle is copied under: the first 16 hex of its `sleipnir`'s sha256 (`<root>/bin/<version>/`).
-pub(super) fn bundle_version(sleipnir: &[u8]) -> String {
-    hex(&Sha256::digest(sleipnir))[..16].to_string()
-}
+#[cfg(test)]
+use bundle::{FILLER, test_version as bundle_version};
 
 /// The folder under the hub's bundles RECORD's runner takes: its architecture, or the Mac bundle.
 fn bundle_dir_of(rec: &Record) -> String {
@@ -324,6 +339,14 @@ fn image_tag(prefix: &str, img: &str) -> String {
         prefix.to_ascii_lowercase(),
         digest.get(..12).unwrap_or(digest)
     )
+}
+
+/// The name the runner of P is added as: the one given, else its host's [`default_name`].
+fn added_name(p: &AddParams) -> String {
+    p.name
+        .as_ref()
+        .map(|n| n.as_str().to_string())
+        .unwrap_or_else(|| default_name(p.host.as_str()))
 }
 
 /// The name a host gets when the user gives none: its first label, in the characters a name may have.
@@ -373,16 +396,43 @@ fn forseti_accept(a: Accept) -> FAccept {
     }
 }
 
-fn profile_word(p: Profile) -> &'static str {
-    match p {
-        Profile::Dedicated => "dedicated",
-        Profile::Workstation => "workstation",
+/// The role of a machine added with no role: a machine that drgnx starts in the user's cloud runs only jobs; any other
+/// machine (the user's ssh machine, another person's) may have a person at it.
+fn default_role(t: Trust) -> Role {
+    match t {
+        Trust::MyCloud => Role::Dedicated,
+        Trust::Mine | Trust::Shared => Role::Shared,
     }
 }
 
-/// `serve`'s flags for what the user allowed of RECORD's account, the reserve for the user as the machine's `jobs.sizing`
-/// keys S say now, and the timing island.
-fn serve_flags(r: &Record, s: &forseti::SizingSettings) -> Vec<String> {
+fn forseti_role(r: Role) -> forseti::MachineRole {
+    match r {
+        Role::Dedicated => forseti::MachineRole::Dedicated,
+        Role::Shared => forseti::MachineRole::Shared,
+    }
+}
+
+/// The command that runs `serve` for RECORD on its runner, before the flags of [`serve_flags`].
+fn serve_command(r: &Record, hub_id: &str) -> Vec<String> {
+    vec![
+        format!("{}/bin/{}/sleipnir", r.root, r.bundle),
+        "serve".into(),
+        "--root".into(),
+        r.root.clone(),
+        "--prefix".into(),
+        r.prefix.clone(),
+        "--hub-id".into(),
+        hub_id.to_string(),
+        // the runner's name in its result rows is the record's, the one name the hub knows it by (without this, `serve`
+        // names itself by its host name, and the hub takes its own runner's rows for a stranger's)
+        "--name".into(),
+        r.name.clone(),
+    ]
+}
+
+/// `serve`'s flags for what the user allowed of RECORD's account, the IO limit and the timing island. The role and the
+/// machine's `jobs.sizing` keys are no flags: the queue sends them in the `machine` frame ([`Queue::set_runner`]).
+fn serve_flags(r: &Record) -> Vec<String> {
     let mut f: Vec<String> = [
         (r.allow_own_account, "--allow-own-account"),
         (r.allow_admin, "--allow-admin"),
@@ -391,12 +441,6 @@ fn serve_flags(r: &Record, s: &forseti::SizingSettings) -> Vec<String> {
     .filter(|(on, _)| *on)
     .map(|(_, flag)| flag.to_string())
     .collect();
-    if let Some(n) = s.reserve_mib {
-        f.extend(["--reserve-mib".to_string(), n.to_string()]);
-    }
-    if let Some(n) = s.reserve_threads {
-        f.extend(["--reserve-threads".to_string(), n.to_string()]);
-    }
     if let Some(n) = r.io_pct {
         f.extend(["--io-pct".to_string(), n.to_string()]);
     }
@@ -435,12 +479,17 @@ fn set_feature(
 ) -> Result<(), RegError> {
     let Some(feature) = Feature::parse(feature) else {
         return Err(refused(format!(
-            "{feature:?} is not a runner feature: sandbox, udmabuf, render, kvm, build-net or ptrace"
+            "{feature:?} is not a runner feature: sandbox, udmabuf, render, kvm, build-net, ptrace or nested-containers"
         )));
     };
     if feature == Feature::Ptrace && on && trust != Trust::Mine {
         return Err(refused(
             "ptrace lets a job trace the processes of its container: it is allowed only on a `mine` runner, never on a shared or my-cloud one",
+        ));
+    }
+    if feature == Feature::NestedContainers && on && trust != Trust::Mine {
+        return Err(refused(
+            "nested-containers makes a job root of its own user namespace, with the capabilities to run containers there: it is allowed only on a `mine` runner, never on a shared or my-cloud one",
         ));
     }
     if project.is_empty()
@@ -465,12 +514,10 @@ fn set_feature(
 struct Probe {
     boot_id: String,
     linger: bool,
-    facts: Option<sleipnir::proto::Facts>,
+    facts: Option<hofr::Facts>,
     missing: Vec<Missing>,
     limits: Option<String>,
     features: Vec<String>,
-    /// The memory the host had available, MiB.
-    mem_available_mib: u64,
 }
 
 impl Registry {
@@ -480,9 +527,11 @@ impl Registry {
         }
         Registry {
             cfg,
-            turns: saman::ordered::Ordered::new("runners-registry"),
+            turns: Mutex::default(),
+            tree: std::sync::OnceLock::new(),
             stale: Mutex::default(),
             copying: Mutex::default(),
+            unclosed: Mutex::default(),
             reserve_writer: None,
         }
     }
@@ -490,24 +539,45 @@ impl Registry {
     /// The owner of the registry's changes started in TREE (the hub's stop tree), on the runtime the caller runs in. The
     /// hub's open of the registry does it before the registry serves a request; until then a change is refused.
     pub fn start(&self, tree: &saman::tree::Tree) {
-        self.turns.start(tree);
+        if self.tree.set(tree.clone()).is_ok() {
+            for turns in saman::lock(&self.turns).values() {
+                turns.ordered.start(tree);
+            }
+        }
         self.cfg.transport.start(tree);
     }
 }
 
 impl Drop for Registry {
-    /// Only asks: the owner of the changes ends by itself, and nothing waits for it here.
+    /// Only asks: each runner's owner of the changes ends by itself, and nothing waits for it here.
     fn drop(&mut self) {
-        self.turns.stop();
+        for turns in saman::lock(&self.turns).values() {
+            turns.ordered.stop();
+        }
     }
 }
 
 impl Registry {
-    /// F as one change of the registry: after every change queued before it, and before the next. F gets the registry
-    /// to work on. A change that was queued runs to its end when its caller is dropped; the owner's stop ends the ones
-    /// still queued ([`RegError`] of the owner).
+    /// F as one change of runner NAME: after every change of NAME queued before it, and before the next; a change of
+    /// another runner runs meanwhile. F gets the registry to work on. A change that was queued runs to its end when its
+    /// caller is dropped; the owner's stop ends the ones still queued ([`RegError`] of the owner).
     async fn turn<T, Fut>(
         self: &Arc<Self>,
+        name: &str,
+        f: impl FnOnce(Arc<Registry>) -> Fut + Send + 'static,
+    ) -> Result<T, RegError>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, RegError>> + Send + 'static,
+    {
+        self.turn_as(name, "another change", f).await
+    }
+
+    /// [`Registry::turn`] for a long change, which is WHAT to the ones that wait for it.
+    async fn turn_as<T, Fut>(
+        self: &Arc<Self>,
+        name: &str,
+        what: &'static str,
         f: impl FnOnce(Arc<Registry>) -> Fut + Send + 'static,
     ) -> Result<T, RegError>
     where
@@ -515,10 +585,39 @@ impl Registry {
         Fut: std::future::Future<Output = Result<T, RegError>> + Send + 'static,
     {
         let me = self.clone();
-        self.turns
-            .run(async move { f(me).await })
-            .await
-            .map_err(owner)?
+        let change = async move { f(me).await };
+        self.line(name).run(what, change).await
+    }
+
+    /// [`Registry::turn`] for a short change that its caller waits a minute for: with no turn in time, nothing is changed
+    /// ([`turns::Turns::run_bounded`]).
+    async fn turn_bounded<T, Fut>(
+        self: &Arc<Self>,
+        name: &str,
+        f: impl FnOnce(Arc<Registry>) -> Fut + Send + 'static,
+    ) -> Result<T, RegError>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, RegError>> + Send + 'static,
+    {
+        let me = self.clone();
+        let change = async move { f(me).await };
+        self.line(name).run_bounded(name, change).await
+    }
+
+    /// The line of runner NAME's changes, made at its first one.
+    fn line(&self, name: &str) -> turns::Turns {
+        saman::lock(&self.turns)
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                let turns = turns::Turns::new();
+                // not started before the hub's start, nor after its stop: the change is refused
+                if let Some(tree) = self.tree.get().filter(|t| !t.is_stopped()) {
+                    turns.ordered.start(tree);
+                }
+                turns
+            })
+            .clone()
     }
 
     fn base_cfg(&self, name: &str, host: &str) -> RunnerCfg {
@@ -546,27 +645,10 @@ impl Registry {
 
     /// The config that runs `serve` for RECORD on the runner.
     async fn serve_cfg(&self, r: &Record) -> Result<RunnerCfg, RegError> {
-        let s = self
-            .cfg
-            .queue
-            .machine_settings(&r.name)
-            .await
-            .map_err(owner)?;
         let mut c = self.record_cfg(r);
         c.linger = r.linger;
-        c.remote.control = vec![
-            format!("{}/bin/{}/sleipnir", r.root, r.bundle),
-            "serve".into(),
-            "--root".into(),
-            r.root.clone(),
-            "--prefix".into(),
-            r.prefix.clone(),
-            "--hub-id".into(),
-            self.cfg.hub_id.clone(),
-            "--profile".into(),
-            profile_word(r.profile).into(),
-        ];
-        c.remote.control.extend(serve_flags(r, &s));
+        c.remote.control = serve_command(r, &self.cfg.hub_id);
+        c.remote.control.extend(serve_flags(r));
         // the sync channels are Task 20's; until then they hold the sessions open and carry nothing
         c.remote.bulk_in = vec!["cat".into()];
         c.remote.bulk_out = vec!["cat".into()];
@@ -583,7 +665,7 @@ impl Registry {
     ) -> Result<Out, RegError> {
         let mut c = cfg.clone();
         c.remote.control = vec!["sh".into(), "-c".into(), wrapped(script)];
-        let channels = self.cfg.transport.open(&c).await?;
+        let channels = self.open_for(&c, script).await?;
         let Channels {
             control,
             bulk_in,
@@ -594,7 +676,8 @@ impl Registry {
         let run = async {
             let write = async {
                 annall::done(tx.write_all(stdin).await, "registry");
-                annall::done(tx.shutdown().await, "registry");
+                // the drop ends the command's input: over ssh it is a pipe, whose `shutdown` closes nothing
+                drop(tx);
             };
             let read = async {
                 let mut out = Vec::new();
@@ -666,14 +749,13 @@ impl Registry {
     /// when it returns.
     async fn probe_serve(&self, r: &Record) -> Result<Probe, RegError> {
         let cfg = self.serve_cfg(r).await?;
-        let channels = self.cfg.transport.open(&cfg).await?;
+        let channels = self.open_for(&cfg, "sleipnir serve (probe)").await?;
         let Channels {
             control,
             bulk_in,
             bulk_out,
         } = channels;
-        let _held = (bulk_in, bulk_out, control.err);
-        let (mut tx, rx) = (control.tx, control.rx);
+        let (mut tx, rx, mut err) = (control.tx, control.rx, control.err);
         let mut w = FrameWriter::new(Vec::new());
         for f in [
             Frame::Hello {
@@ -684,12 +766,15 @@ impl Registry {
         ] {
             w.write(&f).map_err(|e| failed(e.to_string()))?;
         }
-        tx.write_all(&w.into_inner())
-            .await
-            .map_err(|e| failed(format!("{}: {e}", cfg.name)))?;
-        tx.flush()
-            .await
-            .map_err(|e| failed(format!("{}: {e}", cfg.name)))?;
+        let hello = w.into_inner();
+        let sent = match tx.write_all(&hello).await {
+            Ok(()) => tx.flush().await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = sent {
+            // a serve that has ended takes nothing: what it said of its end is read below
+            tracing::debug!("runners: {}: its serve took no hello: {e}", cfg.name);
+        }
         let mut rx = BufReader::new(rx);
         let name = cfg.name.clone();
         let read = async {
@@ -707,18 +792,27 @@ impl Registry {
                         missing,
                         limits,
                         features,
-                        mem_available_mib,
-                    })) => result = Some((facts, missing, limits, features, mem_available_mib)),
-                    Ok(Some(_)) => {}
-                    Ok(None) => {
-                        return Err(failed(format!("{name}: serve ended before it answered")));
+                        ..
+                    })) => result = Some((facts, missing, limits, features)),
+                    // it does not start: why is its own word, with a `bye` or on its standard error
+                    Ok(Some(Frame::Bye { why, .. })) => {
+                        return Err(failed(format!("{name}: {why}")));
                     }
+                    Ok(None) => {
+                        let said = step::last_words(&mut err).await;
+                        return Err(failed(format!(
+                            "{name}: serve ended before it answered{said}"
+                        )));
+                    }
+                    Ok(Some(_)) => {}
                     Err(e) => return Err(failed(format!("{name}: {e}"))),
                 }
             }
             Ok((hello.expect("hello-ok"), result.expect("probe-result")))
         };
-        let ((boot_id, linger, mut missing), (facts, more, limits, features, mem_available_mib)) =
+        let ping = self.cfg.queue.link_of(&cfg.name).sane().ping();
+        let read = step::pinged(&mut tx, ping, read);
+        let ((boot_id, linger, mut missing), (facts, more, limits, features)) =
             crate::clock::timeout(PROBE, read).await.map_err(|_| {
                 failed(format!(
                     "{}: serve didn't answer in {} s",
@@ -726,6 +820,8 @@ impl Registry {
                     PROBE.as_secs()
                 ))
             })??;
+        // the next step opens three sessions of its own: these three are over first
+        step::ended(&cfg.name, (tx, Box::new(rx)), [bulk_in, bulk_out]).await?;
         for m in more {
             if !missing.iter().any(|x| x.what == m.what) {
                 missing.push(m);
@@ -745,7 +841,6 @@ impl Registry {
             missing,
             limits,
             features,
-            mem_available_mib,
         })
     }
 
@@ -763,12 +858,7 @@ impl Registry {
         let name = format!("probe-{:.8}", hex(&Sha256::digest(host.as_bytes())));
         let mut rc = self.base_cfg(&name, host);
         rc.check().map_err(|e| refused(e.message()))?;
-        let found = self
-            .cfg
-            .transport
-            .host_keys(&rc)
-            .await
-            .map_err(RegError::from)?;
+        let found = self.host_keys_of(&rc).await?;
         let keys = match hostkey::decide(host, &found, pin) {
             Ok(keys) => keys,
             Err(hostkey::KeyRefusal::Unconfirmed { presented, .. }) => {
@@ -808,7 +898,7 @@ impl Registry {
         };
         let (at, on) = (name.clone(), host.to_string());
         let staged = self
-            .turn(move |me| async move {
+            .turn_as(&name, "the add", move |me| async move {
                 let staged = me.stage(&at, &on, None, None, (false, false), &keys).await;
                 me.cfg.transport.stop(&at).await;
                 Ok(staged)
@@ -841,23 +931,26 @@ impl Registry {
             return Err(refused(why.clone()));
         }
         let mac = bundle_dir == MAC_BUNDLE;
-        tokio::fs::read(self.cfg.bundles.join(bundle_dir).join("sleipnir"))
-            .await
-            .map_err(|_| {
-                refused(if mac {
-                    format!(
-                        "no runner bundle for {MAC_BUNDLE}: build it on a Mac with `bin/drgnx build runner-bundle --target {MAC_BUNDLE}` (macOS CI builds it)"
-                    )
-                } else {
-                    format!(
-                        "no runner bundle for {arch}: build it with `bin/drgnx build runner-bundle --arch {arch}`"
-                    )
-                })
+        let file = self.cfg.bundles.join(bundle_dir).join("sleipnir");
+        tokio::fs::read(&file).await.map_err(|_| {
+            refused(if mac {
+                format!(
+                    "no runner bundle for {MAC_BUNDLE}: the hub has no {}. Build `sleipnir` on a Mac, from the hub's \
+                     commit, and copy it there (docs/guide/runners.md, \"Add a Mac\")",
+                    file.display()
+                )
+            } else {
+                format!(
+                    "no runner bundle for {arch}: {}",
+                    bundle::build_hint(Some(arch))
+                )
             })
+        })
     }
 
     /// The hub's bundle for BUNDLE_DIR copied over CFG's sessions into `<ROOT>/bin/<version>/`, each file checked
-    /// against its sum before it takes its name: the version (a hash of its `sleipnir`, the folder's name).
+    /// against its sum before it takes its name: the files are the list of `runners::bundle`, and the version (a hash of
+    /// every one of them) is the folder's name.
     async fn copy_bundle(
         &self,
         cfg: &RunnerCfg,
@@ -868,15 +961,13 @@ impl Registry {
     ) -> Result<String, RegError> {
         let dir = self.cfg.bundles.join(bundle_dir);
         let sleipnir = self.hub_sleipnir(bundle_dir, arch).await?;
-        let bundle = bundle_version(&sleipnir);
-        let px = format!("drgnx-px-{arch}-linux-musl");
-        // a Mac takes no keyed jobs and no containers: its bundle is `sleipnir` alone; its root is the runner account's
-        // own, 0700, and its checksum tool is `shasum`
-        let files: &[&str] = if mac {
-            &["sleipnir"]
-        } else {
-            &["sleipnir", "drgnx-key", px.as_str()]
-        };
+        // the files of the one list (`runners::bundle`; a Mac's is `sleipnir` alone: it takes no keyed jobs and no
+        // containers), and the version they all give
+        let loaded = bundle::load(&dir, arch, mac, sleipnir)
+            .await
+            .map_err(refused)?;
+        let bundle = bundle::version_of(&loaded);
+        // a Mac's root is the runner account's own, 0700, and its checksum tool is `shasum`
         let (sum, made) = if mac {
             (
                 "shasum -a 256 -c -",
@@ -886,15 +977,7 @@ impl Registry {
             ("sha256sum -c -", String::new())
         };
         // the files the hub has, with their sizes: what the runner's row says of the copy while it runs
-        let mut present: Vec<(&str, u64)> = Vec::new();
-        for &file in files {
-            if file == "sleipnir" {
-                present.push((file, sleipnir.len() as u64));
-            } else if let Ok(m) = tokio::fs::metadata(dir.join(file)).await {
-                present.push((file, m.len()));
-            }
-        }
-        let total: u64 = present.iter().map(|&(_, n)| n).sum();
+        let total: u64 = loaded.iter().map(|(_, b)| b.len() as u64).sum();
         let _ends = CopyEnds {
             copying: &self.copying,
             name: cfg.name.clone(),
@@ -908,31 +991,24 @@ impl Registry {
             .await
             .map_err(owner)?
             .bundle_tries;
-        for (i, &(file, size)) in present.iter().enumerate() {
+        for (i, (file, bytes)) in loaded.iter().enumerate() {
+            let (file, size) = (file.as_str(), bytes.len() as u64);
             saman::lock(&self.copying).insert(
                 cfg.name.clone(),
                 Copying {
                     file: i + 1,
-                    files: present.len(),
+                    files: loaded.len(),
                     sent,
                     total,
                 },
             );
-            let bytes = if file == "sleipnir" {
-                sleipnir.clone()
-            } else {
-                match tokio::fs::read(dir.join(file)).await {
-                    Ok(b) => b,
-                    Err(_) => continue,
-                }
-            };
             let d = quote(&format!("{root}/bin/{bundle}"));
             // a few tries in a row, each from where the last one stopped (a lost link, a closed session); a refused
             // open is the link's own answer and ends the copy at once
             let mut tries = 0;
             loop {
                 tries += 1;
-                match self.send_file(cfg, &d, &made, sum, file, &bytes).await {
+                match self.send_file(cfg, &d, &made, sum, file, bytes).await {
                     Ok(()) => break,
                     Err(e @ RegError::Refused(_)) => return Err(e),
                     Err(e) if tries >= max_tries => return Err(e),
@@ -1003,7 +1079,15 @@ impl Registry {
         else {
             return Ok(None);
         };
-        if bundle_version(&sleipnir) == rec.bundle {
+        let loaded = bundle::load(
+            &self.cfg.bundles.join(&dir),
+            &rec.arch,
+            dir == MAC_BUNDLE,
+            sleipnir,
+        )
+        .await
+        .map_err(failed)?;
+        if bundle::version_of(&loaded) == rec.bundle {
             return Ok(None);
         }
         let cfg = self.record_cfg(rec);
@@ -1032,6 +1116,12 @@ impl Registry {
         saman::lock(&self.stale).get(name).cloned()
     }
 
+    /// Whether another runner has the account of runner NAME, as its last `serve` said.
+    pub(super) async fn account_taken(&self, name: &str) -> Result<bool, RegError> {
+        let row = self.cfg.queue.runner(name).await.map_err(owner)?;
+        Ok(row.is_some_and(|r| r.account_taken.is_some()))
+    }
+
     /// Each runner whose last bundle copy failed (its row's stale mark) given the hub's bundle again, one at a time: the
     /// copy resumes from its parts, and a runner it reached is linked again from the new bundle (placement spec §11 M8).
     /// [`Registry::redial_lost`] runs it every [`STALE_RETRY`]; `runner upgrade` stays the override.
@@ -1040,9 +1130,10 @@ impl Registry {
         for name in names {
             let at = name.clone();
             let turn = self
-                .turn(move |me| async move {
-                    // another change (an upgrade, a remove) may have ended the mark meanwhile
-                    if me.stale_bundle(&at).is_none() {
+                .turn_as(&name, "the upgrade", move |me| async move {
+                    // another change (an upgrade, a remove) may have ended the mark meanwhile; and a runner whose
+                    // account another one has is linked only when the user asks
+                    if me.stale_bundle(&at).is_none() || me.account_taken(&at).await? {
                         return Ok(());
                     }
                     let Ok(rec) = me.record(&at).await else {
@@ -1074,8 +1165,10 @@ impl Registry {
     /// from it). The call dropped, the upgrade runs to its end (the drain ends with it).
     pub async fn upgrade(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
-        self.turn(move |me| async move { me.upgraded(&name).await })
-            .await
+        self.turn_as(&name.clone(), "the upgrade", move |me| async move {
+            me.upgraded(&name).await
+        })
+        .await
     }
 
     async fn upgraded(&self, name: &str) -> Result<wire::Runner, RegError> {
@@ -1162,45 +1255,34 @@ impl Registry {
             name: name.into(),
             host: host.into(),
             trust: Trust::Mine,
-            profile: Profile::Dedicated,
+            role: Role::Shared,
             accept: Accept::All,
             root,
             prefix,
             bundle,
             arch,
             os: String::new(),
-            cores: 0,
-            mem_mib: 0,
-            disk_free_gb: 0,
-            podman: String::new(),
             linger: true,
-            landlock_abi: 0,
-            features: vec![],
             speed: None,
             image: None,
             allow_own_account: own_account,
             allow_admin: admin,
-            reserve_mib: None,
             io_pct: None,
             island: None,
             enabled: BTreeSet::new(),
-            mem_available_mib: None,
             host_keys: keys
                 .iter()
                 .map(|k| format!("{} {}", k.algo, super::cloud::b64(&k.blob)))
                 .collect(),
+            paused: None,
+            battery_pause: false,
+            local: LocalSwitches::default(),
         };
         let probe = self.probe_serve(&rec).await?;
         rec.linger = probe.linger;
-        rec.mem_available_mib = Some(probe.mem_available_mib);
+        // the OS family names its bundle; the machine's other facts go to the queue with the link ([`Self::finish_add`])
         if let Some(f) = &probe.facts {
             rec.os = f.os.clone();
-            rec.cores = f.cores;
-            rec.mem_mib = f.mem_mib;
-            rec.disk_free_gb = f.disk_free_gb;
-            rec.podman = f.podman_version.clone();
-            rec.landlock_abi = f.landlock_abi;
-            rec.features = probe.features.clone();
         }
         Ok((rec, probe))
     }
@@ -1238,38 +1320,32 @@ impl Registry {
     /// A host made a runner: the probe and the contract, the bundle, the images pulled by digest, a bench, the record,
     /// the link.
     pub async fn add(self: &Arc<Self>, p: AddParams) -> Result<wire::Runner, RegError> {
-        self.turn(move |me| async move { me.added(p).await }).await
+        // the new name's turn: a second add of the same name waits for this one and finds it recorded
+        let name = added_name(&p);
+        self.turn_as(&name, "the add", move |me| async move { me.added(p).await })
+            .await
     }
 
     async fn added(&self, p: AddParams) -> Result<wire::Runner, RegError> {
         let host = p.host.as_str().to_string();
-        let name = p
-            .name
-            .as_ref()
-            .map(|n| n.as_str().to_string())
-            .unwrap_or_else(|| default_name(&host));
+        let name = added_name(&p);
         self.base_cfg(&name, &host)
             .check()
             .map_err(|e| refused(e.message()))?;
-        check_reserve(
-            p.profile.unwrap_or(Profile::Dedicated),
-            Reserve {
-                mib: p.reserve_mib,
-                threads: p.reserve_threads,
-            },
-        )?;
+        check_reserve(Reserve {
+            mib: p.reserve_mib,
+            threads: p.reserve_threads,
+            away_mib: p.away_reserve_mib,
+            dedicated_mib: p.dedicated_reserve_mib,
+            dedicated_threads: p.dedicated_reserve_threads,
+        })?;
         let known = self.cfg.store.list().await.map_err(failed)?;
         if known.iter().any(|r| r.name == name) {
             return Err(refused(format!("{name} is a runner already")));
         }
         // the host key first (networking design 9.2): the hub never trusts an unknown one by itself and never asks; the
         // keys the user confirmed go into the record
-        let found = self
-            .cfg
-            .transport
-            .host_keys(&self.base_cfg(&name, &host))
-            .await
-            .map_err(RegError::from)?;
+        let found = self.host_keys_of(&self.base_cfg(&name, &host)).await?;
         let pin: Vec<String> = p.pin.iter().map(|s| s.as_str().to_string()).collect();
         let keys = hostkey::decide(&host, &found, &pin).map_err(|r| refused(r.to_string()))?;
         let staged = self
@@ -1312,7 +1388,7 @@ impl Registry {
             return Err(refused(refusal_text(&all_missing(probe))));
         }
         rec.trust = p.trust;
-        rec.profile = p.profile.unwrap_or(Profile::Dedicated);
+        rec.role = p.role.unwrap_or_else(|| default_role(p.trust));
         rec.io_pct = p.io_pct;
         rec.accept = p.accept.unwrap_or(Accept::All);
         let cfg = self.record_cfg(rec);
@@ -1347,29 +1423,40 @@ impl Registry {
         // the reserve is the machine's setting: the flags write it once the record is kept, before the first start reads
         // it; what a later refusal drops with the record, it takes back
         let reserve = ReserveEdit {
-            mib: p.reserve_mib.map_or(Edit::Keep, Edit::Set),
-            threads: p.reserve_threads.map_or(Edit::Keep, Edit::Set),
+            mib: Edit::set_or_keep(p.reserve_mib),
+            threads: Edit::set_or_keep(p.reserve_threads),
+            away_mib: Edit::set_or_keep(p.away_reserve_mib),
+            dedicated_mib: Edit::set_or_keep(p.dedicated_reserve_mib),
+            dedicated_threads: Edit::set_or_keep(p.dedicated_reserve_threads),
         };
         if let Err(e) = self.write_reserve(&rec.name, reserve).await {
             annall::done(self.cfg.store.remove(&rec.name).await, "registry");
             return Err(e);
         }
         // its bundle has passed no health check: no job goes there until its canary, due at its link, passes
-        self.cfg
-            .queue
-            .set_unproven(&rec.name)
-            .await
-            .map_err(owner)?;
-        if let Err(e) = self.connect(rec).await {
-            annall::done(self.cfg.store.remove(&rec.name).await, "registry");
-            annall::done(self.cfg.queue.forget_health(&rec.name).await, "registry");
-            annall::done(
-                self.write_reserve(&rec.name, reserve.undo()).await,
-                "registry",
-            );
+        if let Err(e) = self.cfg.queue.set_unproven(&rec.name).await.map_err(owner) {
+            self.take_back(&rec.name, reserve).await;
             return Err(e);
         }
+        if let Err(e) = self.connect(rec).await {
+            self.take_back(&rec.name, reserve).await;
+            return Err(e);
+        }
+        // the add's probe is the runner's first: the queue takes it as it takes a link's `probe-result`
+        self.cfg
+            .queue
+            .take_probe(&rec.name, probe.facts.clone(), probe.features.clone())
+            .await
+            .map_err(owner)?;
         Ok(())
+    }
+
+    /// What a failed add takes back once its record is kept and its reserve written: the record, the health the queue
+    /// began for it, and the reserve it set (a failure in the middle leaves no half-added runner).
+    async fn take_back(&self, name: &str, reserve: ReserveEdit) {
+        annall::done(self.cfg.store.remove(name).await, "registry");
+        annall::done(self.cfg.queue.forget_health(name).await, "registry");
+        annall::done(self.write_reserve(name, reserve.undo()).await, "registry");
     }
 
     /// The reference workload under the runner's caps, in IMG: its speed.
@@ -1395,9 +1482,20 @@ impl Registry {
     /// ([`Queue::dial`]: a login the user must do, or a changed host key, puts it in `needs login`). A runner whose
     /// recorded bundle is not the hub's gets the hub's first ([`Registry::upgrade_bundle`]), so `serve` starts from
     /// it; a failed copy is said in its row and it starts from the one it has. The record it was linked with.
+    ///
+    /// The restart is the hub's own: a link lost from its start to its end is no strike ([`Queue::restart_planned`]).
     pub async fn connect(&self, rec: &Record) -> Result<Record, RegError> {
+        self.cfg
+            .queue
+            .restart_planned(&rec.name)
+            .await
+            .map_err(owner)?;
+        let _planned = RestartEnds {
+            q: &self.cfg.queue,
+            name: &rec.name,
+        };
         if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
-            old.close().await;
+            self.close_link(&rec.name, &old).await;
         }
         let rec = match self.upgrade_bundle(rec).await {
             Ok(up) => {
@@ -1432,21 +1530,10 @@ impl Registry {
         };
         let rec = &rec;
         let cfg = self.serve_cfg(rec).await?;
-        self.cfg
-            .queue
-            .dial(&*self.cfg.transport, &cfg, self.remote(rec, &cfg))
-            .await?;
-        // what it offered at its last probe, until its next health check reads them again
-        self.cfg
-            .queue
-            .set_features(&rec.name, rec.features.clone())
-            .await
-            .map_err(owner)?;
-        self.cfg
-            .queue
-            .set_enabled(&rec.name, rec.enabled.clone())
-            .await
-            .map_err(owner)?;
+        // the record's opt-ins ride with the link in one message: no first hello is judged without them
+        let (q, t) = (&self.cfg.queue, &*self.cfg.transport);
+        let dialled = q.dial(t, &cfg, remote_of(rec)).await;
+        self.opened(&rec.name, dialled.map_err(RegError::from))?;
         // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
         self.cfg
             .queue
@@ -1455,110 +1542,26 @@ impl Registry {
         Ok(rec.clone())
     }
 
-    fn remote(&self, rec: &Record, cfg: &RunnerCfg) -> RemoteRunner {
-        RemoteRunner {
-            name: rec.name.clone(),
-            trust: forseti_trust(rec.trust),
-            accept: forseti_accept(rec.accept),
-            os: if rec.os.starts_with("macos") {
-                forseti::Os::Macos
-            } else {
-                forseti::Os::Linux
-            },
-            arch: rec.arch.clone(),
-            grace_s: cfg.grace().as_secs(),
-            image: rec.image.clone(),
-        }
-    }
-
     /// The records a test plays, put in the store before the hub's start links them ([`super::played::seed`]).
     #[cfg(feature = "test-hooks")]
     pub async fn seed_played(&self, dir: &std::path::Path) {
         super::played::seed(&*self.cfg.store, dir).await;
     }
 
-    /// Every record linked, as the hub starts. A runner that can't be reached stays recorded (and `unreachable` in
-    /// the list); `runners/check` links it again.
-    pub async fn connect_all(self: &Arc<Self>) {
-        let recs = match self.cfg.store.list().await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!("runners: the registry is unreadable: {e}");
-                return;
-            }
-        };
-        let recs = self.move_reserves(recs).await;
-        for rec in recs {
-            // one change at a time, as every other link is: a `check` or `upgrade` that comes meanwhile waits for this
-            // one (bounded by the copy's own limit, [`LONG`], and the dial's bound), never refused for the sessions it holds
-            let name = rec.name.clone();
-            let linked = self
-                .turn(move |me| async move {
-                    if let Err(e) = me.connect(&rec).await {
-                        tracing::warn!("runners: {} isn't connected: {e}", rec.name);
-                    }
-                    Ok(())
-                })
-                .await;
-            if let Err(e) = linked {
-                tracing::warn!("runners: {name} was not connected: {e}");
-            }
-        }
-    }
-
+    /// Registered runner NAME's record (this machine's, `local`, is no registered runner: [`Self::local_stored`]).
     async fn record(&self, name: &str) -> Result<Record, RegError> {
-        self.cfg
-            .store
-            .list()
-            .await
-            .map_err(failed)?
+        self.runners()
+            .await?
             .into_iter()
             .find(|r| r.name == name)
             .ok_or_else(|| refused(format!("no runner named {name}")))
     }
 
-    /// This machine as the runner `local`, in the record every runner has: a machine, with its opt-ins as
-    /// `PROJECT:FEATURE`. It is never stored (the queue holds its opt-ins in `runtime.db`) and never dialled; the list
-    /// shows it through [`Self::view`], so its row is built as any runner's is.
-    async fn local_record(&self) -> Result<Record, RegError> {
-        let features = self.cfg.queue.local_features().await.map_err(owner)?;
-        Ok(Record {
-            name: super::queue::LOCAL.into(),
-            host: super::queue::LOCAL.into(),
-            trust: Trust::Mine,
-            profile: Profile::Workstation,
-            accept: Accept::All,
-            root: String::new(),
-            prefix: String::new(),
-            bundle: String::new(),
-            arch: std::env::consts::ARCH.into(),
-            os: std::env::consts::OS.into(),
-            cores: 0,
-            mem_mib: 0,
-            disk_free_gb: 0,
-            podman: String::new(),
-            linger: false,
-            landlock_abi: 0,
-            features: features
-                .iter()
-                .map(|(f, p)| format!("{p}:{}", f.name()))
-                .collect(),
-            speed: None,
-            image: None,
-            allow_own_account: false,
-            allow_admin: false,
-            reserve_mib: None,
-            io_pct: None,
-            island: None,
-            enabled: BTreeSet::new(),
-            mem_available_mib: None,
-            host_keys: vec![],
-        })
-    }
-
     /// The runner as the list shows it.
     async fn view(&self, r: &Record) -> Result<wire::Runner, RegError> {
         let row = self.cfg.queue.runner(&r.name).await.map_err(owner)?;
+        let low_disk = row.as_ref().and_then(|row| row.low_disk.clone());
+        let account_taken = row.as_ref().and_then(|row| row.account_taken.clone());
         let (state, strikes, last_strike, passed) = match row {
             Some(row) => (row.state, row.strikes, row.last, row.checked),
             None => (wire::RunnerStatus::NotConnected, 0, None, None),
@@ -1571,26 +1574,41 @@ impl Registry {
         // the last passing health check, as the job store keeps the runner's health
         let checked = passed.map(|t| t as f64);
         let jobs = self.cfg.queue.runner_jobs(&r.name).await.map_err(owner)?;
-        let available = self.cfg.queue.available_mib(&r.name).await.map_err(owner)?;
+        let terms = self.cfg.queue.free_terms(&r.name).await.map_err(owner)?;
         let load = self.cfg.queue.load(&r.name).await.map_err(owner)?;
         let reserve = self.reserve_of(&r.name).await?;
+        // the machine's facts are the queue's, read now; a runner not probed yet has none (0 and empty)
+        let facts = self.cfg.queue.runner_facts(&r.name).await.map_err(owner)?;
+        let probe = facts.as_ref().and_then(|f| f.probe.clone());
+        let features = if r.name == super::queue::LOCAL {
+            // this machine's opt-ins as `PROJECT:FEATURE`, from its record (their one store)
+            r.enabled
+                .iter()
+                .map(|(f, p)| format!("{p}:{}", f.name()))
+                .collect()
+        } else {
+            facts
+                .as_ref()
+                .map(|f| f.features.clone())
+                .unwrap_or_default()
+        };
         Ok(wire::Runner {
             name: r.name.clone(),
             host: r.host.clone(),
             trust: r.trust,
-            profile: r.profile,
+            role: r.role,
             accept: r.accept,
             root: r.root.clone(),
             prefix: r.prefix.clone(),
             arch: r.arch.clone(),
             os: r.os.clone(),
-            cores: r.cores,
-            mem_mib: r.mem_mib,
-            disk_free_gb: r.disk_free_gb,
-            podman: r.podman.clone(),
+            cores: probe.as_ref().map_or(0, |p| p.cores),
+            mem_mib: probe.as_ref().map_or(0, |p| p.mem_mib),
+            disk_free_gb: facts.as_ref().and_then(|f| f.disk_free_gb).unwrap_or(0),
+            podman: probe.as_ref().map(|p| p.podman.clone()).unwrap_or_default(),
             linger: r.linger,
-            landlock_abi: r.landlock_abi,
-            features: r.features.clone(),
+            landlock_abi: probe.as_ref().map_or(0, |p| p.landlock_abi),
+            features,
             speed: r.speed,
             state,
             strikes,
@@ -1599,19 +1617,27 @@ impl Registry {
             checked,
             reserve_mib: reserve.mib,
             reserve_threads: reserve.threads,
-            no_room: (jobs == 0)
-                .then(|| {
-                    let available = available.or(r.mem_available_mib)?;
-                    no_room(&r.name, r.profile, reserve, available)
-                })
-                .flatten(),
+            away_reserve_mib: reserve.away_mib,
+            dedicated_reserve_mib: reserve.dedicated_mib,
+            dedicated_reserve_threads: reserve.dedicated_threads,
+            // the terms of its controller's last state: before its first, nothing is said
+            no_room: terms
+                .filter(|_| jobs == 0)
+                .and_then(|t| no_room(&r.name, r.role, t)),
+            low_disk,
             stale_bundle: self.stale_bundle(&r.name),
+            account_taken,
+            paused_by: r.paused.as_ref().map(|p| p.by.clone()),
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
             link: None,
-            load: load.map(|(ours_mib, others_mib, frozen)| wire::MemLoad {
-                ours_mib,
-                others_mib,
-                frozen,
+            presence: load.as_ref().map(|l| match l.mode {
+                forseti::ceiling::Mode::Present => wire::Presence::Present,
+                forseti::ceiling::Mode::Away => wire::Presence::Away,
+            }),
+            load: load.map(|l| wire::MemLoad {
+                ours_mib: l.ours_mib,
+                others_mib: l.others_mib,
+                frozen: l.frozen,
             }),
         })
     }
@@ -1619,11 +1645,11 @@ impl Registry {
     /// The runners, by name.
     pub async fn list(&self) -> Result<Vec<wire::Runner>, RegError> {
         let mut out = Vec::new();
-        for r in self.cfg.store.list().await.map_err(failed)? {
+        for r in self.runners().await? {
             out.push(self.view(&r).await?);
         }
         // this machine's own runner is the hub's machine, `local`: shown once, by the machine list, never as a row of
-        // the registered runners
+        // the registered runners (its record is kept with theirs, for what the user set on it)
         Ok(out)
     }
 
@@ -1637,8 +1663,10 @@ impl Registry {
             return self.view(&rec).await;
         }
         let name = name.to_string();
-        self.turn(move |me| async move { me.checked(&name).await })
-            .await
+        self.turn_as(&name.clone(), "the check", move |me| async move {
+            me.checked(&name).await
+        })
+        .await
     }
 
     async fn checked(&self, name: &str) -> Result<wire::Runner, RegError> {
@@ -1648,7 +1676,7 @@ impl Registry {
         let tools = rec.os.starts_with("macos") && !(self.cfg.toolchains)().is_empty();
         if tools {
             if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
-                old.close().await;
+                self.close_link(name, &old).await;
             }
             let cfg = self.record_cfg(&rec);
             self.mac_toolchains(&cfg, &rec.root, &rec.bundle).await;
@@ -1675,8 +1703,11 @@ impl Registry {
     /// NAME benched again.
     pub async fn bench(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
-        self.turn(move |me| async move { me.benched(&name).await })
-            .await
+        self.turn_bounded(
+            &name.clone(),
+            move |me| async move { me.benched(&name).await },
+        )
+        .await
     }
 
     async fn benched(&self, name: &str) -> Result<wire::Runner, RegError> {
@@ -1688,7 +1719,7 @@ impl Registry {
         })?;
         // the sessions are free for one command only while serve isn't running on them
         if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
-            old.close().await;
+            self.close_link(name, &old).await;
         }
         let speed = self.bench_run(&rec, &img).await;
         let again = self.connect(&rec).await;
@@ -1702,44 +1733,27 @@ impl Registry {
         self.view(&rec).await
     }
 
-    /// NAME's trust, profile or accept changed; a new profile starts `serve` again.
+    /// NAME's trust, role, accept or reserves changed. A new role or reserve goes to the linked runner in a `machine`
+    /// frame: no restart. A new island or IO limit starts `serve` again (they are its flags).
     pub async fn set(self: &Arc<Self>, p: wire::SetParams) -> Result<wire::Runner, RegError> {
-        self.turn(move |me| async move { me.changed(p).await })
+        let name = p.name.as_str().to_owned();
+        self.turn_bounded(&name, move |me| async move { me.changed(p).await })
             .await
     }
 
     async fn changed(&self, p: wire::SetParams) -> Result<wire::Runner, RegError> {
         let mut rec = self.record(p.name.as_str()).await?;
-        let profile = p.profile.unwrap_or(rec.profile);
-        // the reserve is the machine's setting: a flag writes it; a new profile without one takes the profile's own (both
-        // keys are taken out)
-        let before = self.reserve_of(&rec.name).await?;
-        let same = profile == rec.profile;
+        let role = p.role.unwrap_or(rec.role);
+        // the reserves are the machine's setting: a flag writes it; each key belongs to a role and stays over a change
+        // of role (a machine of either role may have its own reserve)
         let edit = ReserveEdit {
-            mib: match (p.reserve_mib, same) {
-                (Some(n), _) => Edit::Set(n),
-                (None, true) => Edit::Keep,
-                (None, false) => Edit::Clear,
-            },
-            threads: match (p.reserve_threads, same) {
-                (Some(n), _) => Edit::Set(n),
-                (None, true) => Edit::Keep,
-                (None, false) => Edit::Clear,
-            },
+            mib: Edit::set_or_keep(p.reserve_mib),
+            threads: Edit::set_or_keep(p.reserve_threads),
+            away_mib: Edit::set_or_keep(p.away_reserve_mib),
+            dedicated_mib: Edit::set_or_keep(p.dedicated_reserve_mib),
+            dedicated_threads: Edit::set_or_keep(p.dedicated_reserve_threads),
         };
-        let reserve = Reserve {
-            mib: match edit.mib {
-                Edit::Keep => before.mib,
-                Edit::Set(n) => Some(n),
-                Edit::Clear => None,
-            },
-            threads: match edit.threads {
-                Edit::Keep => before.threads,
-                Edit::Set(n) => Some(n),
-                Edit::Clear => None,
-            },
-        };
-        check_reserve(profile, reserve)?;
+        check_reserve(edit.apply_to(self.reserve_of(&rec.name).await?))?;
         // the island stays until it is set again; empty removes it (`serve` checks it at its start)
         let island = match &p.island {
             Some(cpus) if cpus.is_empty() => None,
@@ -1747,16 +1761,14 @@ impl Registry {
             None => rec.island.clone(),
         };
         let io_pct = io_pct_after(rec.io_pct, p.io_pct);
-        let new_profile = profile != rec.profile
-            || reserve != before
-            || island != rec.island
-            || io_pct != rec.io_pct;
+        let relink = island != rec.island || io_pct != rec.io_pct;
         let old = rec.clone();
         rec.trust = p.trust.unwrap_or(rec.trust);
-        rec.profile = profile;
+        rec.role = role;
         rec.io_pct = io_pct;
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
+        rec.battery_pause = p.battery_ok.map_or(rec.battery_pause, |ok| !ok);
         self.cfg.store.put(&rec).await.map_err(failed)?;
         // the setting is written once the record is kept (a write that fails puts the old record back), before the start
         // that reads it
@@ -1773,7 +1785,20 @@ impl Registry {
             )
             .await
             .map_err(owner)?;
-        if new_profile {
+        // the role and the reserve keys go to the linked runner as one `machine` frame, in the same session
+        self.cfg
+            .queue
+            .set_machine(&rec.name, forseti_role(rec.role))
+            .await
+            .map_err(owner)?;
+        if rec.battery_pause != old.battery_pause {
+            self.cfg
+                .queue
+                .set_battery_pause(&rec.name, rec.battery_pause)
+                .await
+                .map_err(owner)?;
+        }
+        if relink {
             self.connect(&rec).await?;
         }
         self.view(&rec).await
@@ -1784,26 +1809,12 @@ impl Registry {
         self: &Arc<Self>,
         p: wire::FeatureParams,
     ) -> Result<wire::Runner, RegError> {
-        // this machine is the runner `local`: its opt-ins are the queue's, kept in `runtime.db`, with no record
+        // this machine is the runner `local`: its opt-ins are kept in its own record, never dialled
         if p.name.as_str() == super::queue::LOCAL {
-            let mut enabled = self.cfg.queue.local_features().await.map_err(owner)?;
-            set_feature(
-                &mut enabled,
-                Trust::Mine,
-                p.project.as_str(),
-                p.feature.as_str(),
-                p.on,
-            )?;
-            if let Some(f) = Feature::parse(p.feature.as_str()) {
-                self.cfg
-                    .queue
-                    .set_local_feature(&ProjectId::from(p.project.as_str()), f, p.on)
-                    .await
-                    .map_err(owner)?;
-            }
-            return self.view(&self.local_record().await?).await;
+            return self.local_feature(p).await;
         }
-        self.turn(move |me| async move {
+        let name = p.name.as_str().to_owned();
+        self.turn(&name, move |me| async move {
             let mut rec = me.record(p.name.as_str()).await?;
             set_feature(
                 &mut rec.enabled,
@@ -1812,6 +1823,7 @@ impl Registry {
                 p.feature.as_str(),
                 p.on,
             )?;
+            me.offered(&rec.name, p.feature.as_str(), p.on).await?;
             me.cfg.store.put(&rec).await.map_err(failed)?;
             me.connect(&rec).await?;
             me.view(&rec).await
@@ -1822,7 +1834,7 @@ impl Registry {
     /// NAME back in rotation, with no strikes.
     pub async fn unbench(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
-        self.turn(move |me| async move {
+        self.turn_bounded(&name.clone(), move |me| async move {
             let rec = me.record(&name).await?;
             me.cfg.queue.unbench(&name).await.map_err(owner)?;
             me.view(&rec).await
@@ -1834,8 +1846,10 @@ impl Registry {
     /// Refused while a job is on it.
     pub async fn remove(self: &Arc<Self>, name: &str) -> Result<(), RegError> {
         let name = name.to_string();
-        self.turn(move |me| async move { me.removed(&name).await })
-            .await
+        self.turn_as(&name.clone(), "the removal", move |me| async move {
+            me.removed(&name).await
+        })
+        .await
     }
 
     async fn removed(&self, name: &str) -> Result<(), RegError> {
@@ -1847,7 +1861,7 @@ impl Registry {
             .await
             .map_err(|e| refused(e.message()))?;
         if let Some(s) = session {
-            s.close().await;
+            self.close_link(name, &s).await;
         }
         let cfg = self.base_cfg(&rec.name, &rec.host);
         let script = format!(
@@ -1871,21 +1885,12 @@ impl Registry {
         let both = ReserveEdit {
             mib: Edit::Clear,
             threads: Edit::Clear,
+            away_mib: Edit::Clear,
+            dedicated_mib: Edit::Clear,
+            dedicated_threads: Edit::Clear,
         };
         annall::done(self.write_reserve(name, both).await, "registry");
         Ok(())
-    }
-}
-
-/// Ends runner NAME's upgrade drain when the upgrade ends, however it ends (its answer, an error, or the call dropped).
-struct UpgradeEnds<'a> {
-    q: &'a Queue,
-    name: &'a str,
-}
-
-impl Drop for UpgradeEnds<'_> {
-    fn drop(&mut self) {
-        self.q.upgrade_done(self.name);
     }
 }
 
@@ -1912,7 +1917,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn host_facts(f: &sleipnir::proto::Facts) -> HostFacts {
+fn host_facts(f: &hofr::Facts) -> HostFacts {
     HostFacts {
         arch: f.arch.clone(),
         os: f.os.clone(),
@@ -1944,10 +1949,51 @@ fn all_missing(p: &Probe) -> Vec<Missing> {
     m
 }
 
+/// The queue's view of record REC: what the queue places by, and the opt-ins the user allowed, given with the link in one
+/// message.
+fn remote_of(rec: &Record) -> RemoteRunner {
+    RemoteRunner {
+        name: rec.name.clone(),
+        trust: forseti_trust(rec.trust),
+        accept: forseti_accept(rec.accept),
+        os: if rec.os.starts_with("macos") {
+            forseti::Os::Macos
+        } else {
+            forseti::Os::Linux
+        },
+        arch: rec.arch.clone(),
+        // the grace of a lingering runner: whether it lingers is its `hello`'s word at each link (`Remote::grace`), never
+        // the record's of its add
+        grace_s: RunnerCfg::LINGER_GRACE.as_secs(),
+        image: rec.image.clone(),
+        role: forseti_role(rec.role),
+        enabled: rec.enabled.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::redial::RedialRound;
     use super::*;
+
+    mod redial_wait;
+
+    // [D] pure (audits D5, D7): the queue's view of a record carries its opt-ins (taken with the link, in one message),
+    // and the grace a lingering runner gets whatever the record said of linger at its add: the runner's `hello` says
+    // whether it lingers now
+    #[test]
+    fn the_queues_view_carries_the_opt_ins_and_the_linger_grace() {
+        let mut r: Record = serde_json::from_value(serde_json::json!({
+            "name": "desktop", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
+            "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 10, "mem_mib": 1,
+            "disk_free_gb": 1, "podman": "", "linger": false, "landlock_abi": 0
+        }))
+        .unwrap();
+        r.enabled = [(Feature::Render, ProjectId::from("drgnx"))].into();
+        let q = remote_of(&r);
+        assert_eq!(q.grace_s, 600, "the hello decides");
+        assert_eq!(q.enabled, r.enabled);
+    }
 
     // [D] a local `sh` runs the wrapper as the runner's shell does
     #[test]
@@ -2019,74 +2065,64 @@ mod tests {
         }
     }
 
+    // [D] pure: a runner has one name end to end: the record's, which the hub keys its runners and its "mine" check by.
+    // `serve` named itself by its host name when it was given none, so a desktop recorded as `desktop` stamped its rows
+    // `fedora`, and the hub took its own runner's rows for a stranger's (x1a288c6ba1b2, 2026-12-18)
+    #[test]
+    fn serve_is_given_the_name_of_its_record() {
+        let r: Record = serde_json::from_value(serde_json::json!({
+            "name": "desktop", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
+            "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 10, "mem_mib": 1,
+            "disk_free_gb": 1, "podman": "", "linger": true, "landlock_abi": 0
+        }))
+        .unwrap();
+        let cmd = serve_command(&r, "hub1");
+        let at = cmd.iter().position(|a| a == "--name").expect("--name");
+        assert_eq!(cmd[at + 1], "desktop", "{cmd:?}");
+    }
+
     // [D] pure: a record kept before the allowances existed has none; each allowance becomes its `serve` flag
     #[test]
     fn the_accounts_allowances_reach_serve() {
         let mut r: Record = serde_json::from_value(serde_json::json!({
-            "name": "m", "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all", "root": "/r",
+            "name": "m", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "aarch64", "os": "macos 15.6", "cores": 10, "mem_mib": 1,
             "disk_free_gb": 1, "podman": "", "linger": true, "landlock_abi": 0
         }))
         .unwrap();
-        let mut s = forseti::SizingSettings::default();
-        assert!(serve_flags(&r, &s).is_empty());
+        assert!(serve_flags(&r).is_empty());
         r.allow_admin = true;
-        assert_eq!(serve_flags(&r, &s), ["--allow-admin"]);
+        assert_eq!(serve_flags(&r), ["--allow-admin"]);
         r.allow_own_account = true;
-        assert_eq!(
-            serve_flags(&r, &s),
-            ["--allow-own-account", "--allow-admin"]
-        );
-        s.reserve_mib = Some(2048);
-        assert_eq!(
-            serve_flags(&r, &s),
-            [
-                "--allow-own-account",
-                "--allow-admin",
-                "--reserve-mib",
-                "2048"
-            ]
-        );
-        // the reserve's threads reach `serve` with its memory: both are the machine's setting
-        s.reserve_threads = Some(2);
-        assert_eq!(
-            serve_flags(&r, &s)[2..],
-            [
-                "--reserve-mib".to_string(),
-                "2048".to_string(),
-                "--reserve-threads".to_string(),
-                "2".to_string()
-            ]
-        );
-        s.reserve_threads = None;
+        assert_eq!(serve_flags(&r), ["--allow-own-account", "--allow-admin"]);
         // the IO limit reaches `serve` too (Task 23: the desktop's 35)
         r.io_pct = Some(35);
         assert_eq!(
-            serve_flags(&r, &s)[4..],
+            serve_flags(&r)[2..],
             ["--io-pct".to_string(), "35".to_string()]
         );
         r.io_pct = None;
         // the timing island reaches `serve` at every start
         r.island = Some("0-5,12-17".into());
         assert_eq!(
-            serve_flags(&r, &s)[4..],
+            serve_flags(&r)[2..],
             ["--island".to_string(), "0-5,12-17".to_string()]
         );
         // the opt-ins reach `serve` too, one flag per project and feature
         r.enabled = [(Feature::Render, ProjectId::from("drgnx"))].into();
         assert_eq!(
-            serve_flags(&r, &s)[6..],
+            serve_flags(&r)[4..],
             ["--feature".to_string(), "drgnx:render".to_string()]
         );
         // a `mine` Linux runner's kvm is a fact for every project; a Mac or another trust sends none
-        assert!(!serve_flags(&r, &s).contains(&"*:kvm".to_string()));
+        assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
         r.os = "fedora 45".into();
-        assert!(serve_flags(&r, &s).contains(&"*:kvm".to_string()));
+        assert!(serve_flags(&r).contains(&"*:kvm".to_string()));
         // so is build-net, whose consent the hub checks (placement spec decision 2)
-        assert!(serve_flags(&r, &s).contains(&"*:build-net".to_string()));
+        assert!(serve_flags(&r).contains(&"*:build-net".to_string()));
         r.trust = Trust::MyCloud;
-        assert!(!serve_flags(&r, &s).contains(&"*:kvm".to_string()));
-        assert!(!serve_flags(&r, &s).contains(&"*:build-net".to_string()));
+        assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
+        assert!(!serve_flags(&r).contains(&"*:build-net".to_string()));
     }
 
     // [D] pure (Task 23): `runners/set` with an IO limit changes it; without one the kept limit stays
@@ -2147,6 +2183,33 @@ mod tests {
         assert!(e.is_empty());
     }
 
+    // [D] pure (the nested-containers design, 2): nested-containers is a `mine` runner's opt-in for one project, as
+    // ptrace; shared and my-cloud runners refuse it with the reason; the error for an unknown name lists it
+    #[test]
+    fn nested_containers_maps_only_on_mine_for_its_project() {
+        let mut e = BTreeSet::new();
+        set_feature(&mut e, Trust::Mine, "drgnx", "nested-containers", true).unwrap();
+        assert_eq!(
+            e,
+            [(Feature::NestedContainers, ProjectId::from("drgnx"))].into()
+        );
+        for t in [Trust::Shared, Trust::MyCloud] {
+            let mut e = BTreeSet::new();
+            let err = set_feature(&mut e, t, "drgnx", "nested-containers", true).unwrap_err();
+            assert!(
+                matches!(err, RegError::Refused(ref m) if m.contains("only on a `mine`") && m.contains("nested-containers")),
+                "{err:?}"
+            );
+            assert!(e.is_empty());
+        }
+        let err =
+            set_feature(&mut BTreeSet::new(), Trust::Mine, "drgnx", "nest", true).unwrap_err();
+        assert!(
+            matches!(err, RegError::Refused(ref m) if m.contains("nested-containers")),
+            "{err:?}"
+        );
+    }
+
     // [D] pure
     #[test]
     fn quoting_keeps_a_word_one_word() {
@@ -2157,95 +2220,6 @@ mod tests {
     use super::super::local::{Admission, LocalRunner};
     use super::super::queue::QueueCfg;
     use super::budgeted::{Budgeted, NOW};
-    use super::redial::{Wake, wake_on};
-
-    // [D] (runner networking design §8; no tick): the redial loop wakes for a change of the hub's addresses and for its
-    // one deadline, each alone; a source that ended is told once and is not waited on again. Each wait is bounded, so a
-    // wake that does not come fails in seconds.
-    #[test]
-    fn the_redial_wait_wakes_on_an_address_change_and_its_deadline() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                let q = &r.reg.cfg.queue;
-                let (tx, rx) = tokio::sync::watch::channel(0u64);
-                let mut addresses = Some(rx);
-                let hour = Duration::from_secs(3600);
-                let bound = Duration::from_secs(10);
-                // nothing came: only the deadline wakes it
-                assert_eq!(
-                    crate::clock::timeout(bound, wake_on(q, &mut addresses, Duration::ZERO)).await,
-                    Ok(Wake::Due)
-                );
-                // the hub's addresses changed
-                tx.send_modify(|n| *n += 1);
-                assert_eq!(
-                    crate::clock::timeout(bound, wake_on(q, &mut addresses, hour)).await,
-                    Ok(Wake::Address(true))
-                );
-                // the source of the addresses ended: told once, then not waited on
-                drop(tx);
-                assert_eq!(
-                    crate::clock::timeout(bound, wake_on(q, &mut addresses, hour)).await,
-                    Ok(Wake::Address(false))
-                );
-                assert!(addresses.is_none());
-            })
-        })
-        .unwrap();
-    }
-
-    fn lost_r1() -> crate::runners::link::LinkEvent {
-        crate::runners::link::LinkEvent::Lost {
-            runner: "r1".into(),
-            why: "test".into(),
-        }
-    }
-
-    // [D] (same design) a runner's lost link, applied by the hand-fed queue, wakes the redial wait
-    #[test]
-    fn the_redial_wait_wakes_on_a_lost_link() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                let q = &r.reg.cfg.queue;
-                let mut addresses = None;
-                r.q.on_link(lost_r1(), 0);
-                assert_eq!(
-                    crate::clock::timeout(
-                        Duration::from_secs(10),
-                        wake_on(q, &mut addresses, Duration::from_secs(3600))
-                    )
-                    .await,
-                    Ok(Wake::Lost)
-                );
-            })
-        })
-        .unwrap();
-    }
-
-    // [D] (same design) a lost link that the owner thread applies from its mailbox (the production path: a session's
-    // event goes to `send_link`) wakes the redial wait through the owner's own announcement
-    #[test]
-    fn a_lost_link_the_owner_thread_applies_wakes_the_redial_wait() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                let q = &r.reg.cfg.queue;
-                let mut addresses = None;
-                r.q.send_link(lost_r1()).await;
-                assert_eq!(
-                    crate::clock::timeout(
-                        Duration::from_secs(10),
-                        wake_on(q, &mut addresses, Duration::from_secs(3600))
-                    )
-                    .await,
-                    Ok(Wake::Lost)
-                );
-            })
-        })
-        .unwrap();
-    }
 
     /// A registry over [`Budgeted`] with runner `r1` recorded (not linked yet), its queue fed by its links' events.
     struct Rig {
@@ -2254,12 +2228,22 @@ mod tests {
         rec: Record,
         store: Arc<MemStore>,
         opened: Arc<Mutex<Vec<Vec<String>>>>,
+        opens: Arc<tokio::sync::Notify>,
         /// The transport's [`Budgeted::sh_fail`], [`Budgeted::part`] and [`Budgeted::inputs`].
         sh_fail: Arc<Mutex<Option<String>>>,
         part: Arc<Mutex<Option<u64>>>,
         inputs: Arc<Mutex<Vec<(String, usize)>>>,
         /// The transport's [`Budgeted::keys`].
         keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
+        serve_end: Arc<Mutex<Option<super::budgeted::ServeEnd>>>,
+        /// The transport's [`Budgeted::refuse`]; only the rows of `link_close` that need the test hooks set it.
+        #[cfg(feature = "test-hooks")]
+        refuse: Arc<Mutex<Option<String>>>,
+        /// The transport's [`Budgeted::slow_probe`]; only the rows of `probe_end` that need the test hooks set it.
+        #[cfg(feature = "test-hooks")]
+        slow_probe: Arc<Mutex<Option<u32>>>,
+        /// The transport's [`Budgeted::refused_serve`].
+        refused_serve: Arc<Mutex<Option<super::budgeted::Refused>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2296,27 +2280,25 @@ mod tests {
             .await
             .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
-        let (q, mut links) = Queue::for_test(
+        let opens = Arc::new(tokio::sync::Notify::new());
+        let (q, links) = Queue::for_test(
             b2,
             QueueCfg {
                 hub_id: "h".into(),
                 exec_root: dir.path().join("exec"),
                 local,
                 store: dir.path().join("jobs.db"),
+                store_must_exist: false,
+                disks: urdr::disk::Disks::default(),
             },
         );
         // the registry asks the owner thread, which holds every message until its restore has run
         q.restore_owned(crate::runners::queue::Kept::default(), Default::default())
             .await
             .unwrap();
-        let fed = q.clone();
-        let pump = crate::clock::spawn("test:links", async move {
-            while let Some(ev) = links.recv().await {
-                fed.on_link(ev, NOW);
-            }
-        });
+        let pump = q.feed_links(links, NOW);
         let rec: Record = serde_json::from_value(serde_json::json!({
-            "name": "r1", "host": "h", "trust": "mine", "profile": "dedicated", "accept": "all", "root": "/r",
+            "name": "r1", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 8, "mem_mib": 16384,
             "disk_free_gb": 100, "podman": "5", "linger": true, "landlock_abi": 0
         }))
@@ -2329,15 +2311,23 @@ mod tests {
         let part = Arc::new(Mutex::new(None));
         let inputs = Arc::new(Mutex::new(vec![]));
         let keys = Arc::new(Mutex::new(None));
+        let (serve_end, refuse) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+        let slow_probe = Arc::new(Mutex::new(None));
+        let refused_serve = Arc::new(Mutex::new(None));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
                 opened: opened.clone(),
+                opens: opens.clone(),
                 sh_fail: sh_fail.clone(),
                 gate,
                 part: part.clone(),
                 inputs: inputs.clone(),
                 keys: keys.clone(),
+                serve_end: serve_end.clone(),
+                refuse: refuse.clone(),
+                slow_probe: slow_probe.clone(),
+                refused_serve: refused_serve.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2362,19 +2352,30 @@ mod tests {
             rec,
             store,
             opened,
+            opens,
             sh_fail,
             part,
             inputs,
             keys,
+            serve_end,
+            #[cfg(feature = "test-hooks")]
+            refuse,
+            #[cfg(feature = "test-hooks")]
+            slow_probe,
+            refused_serve,
             _pump: pump,
             _dir: dir,
         }
     }
 
-    /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
+    /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES: a whole bundle (the other files hold
+    /// [`FILLER`]), as a copy refuses a bundle that lacks one.
     fn hub_bundle(b: &saman::Blocking, bundles: &std::path::Path, bytes: &[u8]) {
         eitri::fs::create_dir_all(b, bundles.join("x86_64")).unwrap();
         eitri::replace_file(b, &bundles.join("x86_64/sleipnir"), bytes).unwrap();
+        for (name, filler) in FILLER {
+            eitri::replace_file(b, &bundles.join("x86_64").join(name), filler).unwrap();
+        }
     }
 
     /// The program each `serve` the rig started ran from (its argv's first word), in order.
@@ -2414,8 +2415,8 @@ mod tests {
                 let after = stored(&r).await;
                 assert_eq!(after.bundle, v, "recorded");
                 assert_eq!(
-                    (after.profile, after.io_pct, after.enabled.clone()),
-                    (rec.profile, rec.io_pct, rec.enabled.clone()),
+                    (after.role, after.io_pct, after.enabled.clone()),
+                    (rec.role, rec.io_pct, rec.enabled.clone()),
                     "the user's choices kept"
                 );
                 assert_eq!(serves(&r), vec![format!("/r/bin/{v}/sleipnir")]);
@@ -2451,29 +2452,37 @@ mod tests {
         r
     }
 
-    /// START (the hub's start task) polled, a count of executor turns and never a clock, until the copy has opened its
-    /// N-th copy command (each holds the runner's sessions until its gate place comes; a part's size question is none).
+    /// STEP, which ends by an event; WHAT did not come in 30 s. The bound is real time and only for a failure: the store,
+    /// the files and the queue answer from threads of their own, so a count of executor turns can run out before them on a
+    /// loaded machine.
+    async fn bounded<T>(what: impl Fn() -> String, step: impl Future<Output = T>) -> T {
+        let given = stund::real::timeout(Duration::from_secs(30), step).await;
+        given.unwrap_or_else(|_| panic!("not in 30 s: {}", what()))
+    }
+
+    /// START (the hub's start task) polled until the copy has opened its N-th copy command (each holds the runner's
+    /// sessions until its gate place comes; a part's size question is none). Each open wakes the wait.
     async fn until_copy_command<S: std::future::Future<Output = ()> + Unpin>(
         start: &mut S,
         r: &Rig,
         n: usize,
     ) {
-        for _ in 0..10_000 {
-            if saman::lock(&r.opened)
-                .iter()
-                .filter(|c| c[0] == "sh" && !c[2].contains("wc -c"))
-                .count()
-                >= n
-            {
-                return;
+        let copies = || {
+            let opened = saman::lock(&r.opened);
+            let copy = |c: &&Vec<String>| c[0] == "sh" && !c[2].contains("wc -c");
+            opened.iter().filter(copy).count()
+        };
+        let what = || format!("copy command {n} of the start, opened: {}", copies());
+        bounded(what, async {
+            while copies() < n {
+                tokio::select! {
+                    biased;
+                    () = &mut *start => panic!("the start ended before its copy command {n} opened"),
+                    () = r.opens.notified() => {}
+                }
             }
-            tokio::select! {
-                biased;
-                () = &mut *start => panic!("the start ended before its copy command {n} opened"),
-                () = tokio::task::yield_now() => {}
-            }
-        }
-        panic!("the start's copy command {n} never opened");
+        })
+        .await;
     }
 
     /// A `check` of r1 while START's copy holds the sessions: its answer (the start polled meanwhile, as the hub's task
@@ -2515,7 +2524,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (1 of 3, 0 MB of 4 MB)"
+                    "copying the bundle (1 of 5, 0 MB of 4 MB)"
                 );
                 // the first file is in: the second is on its way, and the list says the same
                 gate.add_permits(1);
@@ -2526,7 +2535,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (2 of 3, 2 MB of 4 MB)"
+                    "copying the bundle (2 of 5, 2 MB of 4 MB)"
                 );
                 assert_eq!(
                     state(&r.reg).await,
@@ -2535,17 +2544,17 @@ mod tests {
                 );
                 // the copy ends: the start ends, the copy is recorded and the state is the link's own
                 gate.add_permits(100);
-                for _ in 0..20_000 {
-                    tokio::select! {
-                        biased;
-                        () = &mut start => break,
-                        () = tokio::task::yield_now() => {}
-                    }
-                }
+                bounded(|| "the start's end".into(), start).await;
                 assert_eq!(
                     stored(&r).await.bundle,
-                    bundle_version(&vec![7u8; 2_000_000]),
-                    "the start's copy was recorded"
+                    bundle::version(&[
+                        ("sleipnir", &vec![7u8; 2_000_000]),
+                        ("drgnx-key", &vec![1u8; 1_000_000]),
+                        ("drgnx-njosn", b"njosn"),
+                        ("drgnx-view", b"view"),
+                        ("drgnx-px-x86_64-linux-musl", &vec![1u8; 1_000_000]),
+                    ]),
+                    "the start's copy was recorded (the version holds every file)"
                 );
                 assert!(
                     !state(&r.reg).await.starts_with("copying"),
@@ -2580,16 +2589,16 @@ mod tests {
                 }
             }
             drop(start);
-            // the turn of the dropped start runs on: the copy is still under way until it ends
+            // the turn of the dropped start runs on: the copy is still under way until it ends, and `serve` opens after it
+            assert!(state(&r.reg).await.starts_with("copying"));
             gate.add_permits(100);
-            let mut left = String::new();
-            for _ in 0..20_000 {
-                left = state(&r.reg).await;
-                if !left.starts_with("copying") {
-                    break;
+            bounded(|| "the dropped start's serve".into(), async {
+                while serves(&r).is_empty() {
+                    r.opens.notified().await;
                 }
-                tokio::task::yield_now().await;
-            }
+            })
+            .await;
+            let left = state(&r.reg).await;
             assert!(
                 !left.starts_with("copying"),
                 "the dropped start left its copy state: {left}"
@@ -2781,7 +2790,7 @@ mod tests {
             let mut r = rig_with(b, Some(b"the new sleipnir"), None).await;
             // no job holds the registry yet: the one handle
             Arc::get_mut(&mut r.reg).unwrap().cfg.bundle_foreign = Some(
-                "the hub's bundle is not its own build (bundle c1 proto 1, hub c2 proto 2): run ratatoskr update"
+                "the hub's bundle is not its own build (bundle c1 proto 1, hub c2 proto 2): run drgnx update"
                     .into(),
             );
             let rec = with_choices(&r).await;
@@ -2797,7 +2806,7 @@ mod tests {
             until_ready(&r.q).await;
             let row = r.reg.list().await.unwrap().remove(0);
             let why = row.stale_bundle.unwrap_or_default();
-            assert!(why.contains("run ratatoskr update"), "{why}");
+            assert!(why.contains("run drgnx update"), "{why}");
         })
     }).unwrap();
     }
@@ -2854,16 +2863,16 @@ mod tests {
     }
 
     /// Lets the link's tasks and the pump run, the queue ticking, until runner r1 is `ready` (an unproven one's check
-    /// runs on those ticks; a bound, never a wait on time).
+    /// runs on those ticks, so the ticks go on until it passed).
     async fn until_ready(q: &Queue) {
-        for _ in 0..10_000 {
-            if q.runner_on_owner("r1").is_some_and(|r| r.state.is_ready()) {
-                return;
+        let row = || format!("r1 ready: {:?}", q.runner_on_owner("r1"));
+        bounded(row, async {
+            while !q.runner_on_owner("r1").is_some_and(|r| r.state.is_ready()) {
+                q.tick(NOW);
+                tokio::task::yield_now().await;
             }
-            q.tick(NOW);
-            tokio::task::yield_now().await;
-        }
-        panic!("r1 is not ready: {:?}", q.runner_on_owner("r1"));
+        })
+        .await;
     }
 
     /// The queue ticking at NOW as the hub's does, until the handle drops.
@@ -2908,85 +2917,13 @@ mod tests {
     }).unwrap();
     }
 
-    // [D] (the org hub's step 9, 2026-11-28): this machine is the runner `local`: `runner feature local build-net on
-    // --project P` lets it build P's images, and off takes that back; no runner record is made for it
-    #[test]
-    fn runner_feature_local_switches_this_machines_build_net_per_project() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                let p = |on: bool| -> wire::FeatureParams {
-                    serde_json::from_value(serde_json::json!(
-                        {"name": "local", "project": "drgnx", "feature": "build-net", "on": on}
-                    ))
-                    .unwrap()
-                };
-                let row = r.reg.feature(p(true)).await;
-                assert!(row.is_ok(), "{row:?}");
-                let row = row.unwrap();
-                assert_eq!(row.name, "local");
-                assert!(
-                    row.features.contains(&"drgnx:build-net".to_string()),
-                    "{row:?}"
-                );
-                let drgnx = ProjectId::from("drgnx");
-                assert!(r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
-                assert!(!r.q.local_feature_on_owner(&ProjectId::from("other"), Feature::BuildNet));
-                assert_eq!(
-                    r.store.list().await.unwrap().len(),
-                    1,
-                    "no record for local"
-                );
-                r.reg.feature(p(false)).await.unwrap();
-                assert!(!r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
-            })
-        })
-        .unwrap();
-    }
-
-    // [D] the org hub, 2026-11-28 (`runner add` answered `unreachable` for a runner it had linked): what a link
-    // shows once `connect` returns is the link's settled state, its `hello-ok` heard
-    #[test]
-    fn a_link_shows_its_settled_state_when_connect_returns() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                r.reg.connect(&r.rec).await.unwrap();
-                assert_eq!(state(&r.reg).await, "ready");
-            })
-        })
-        .unwrap();
-    }
-
-    // [D] the org hub, 2026-11-28 (a check passed at 04:36, the list still said 04:31, the time of `add`): after a
-    // passing health check the list shows that check's time
-    #[test]
-    fn a_passing_health_check_is_the_lists_checked_time() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                r.reg.connect(&r.rec).await.unwrap();
-                until_ready(&r.q).await;
-                assert_eq!(r.reg.list().await.unwrap()[0].checked, Some(5.0));
-                r.q.check_now("r1").await.unwrap();
-                r.q.tick(NOW);
-                for _ in 0..10_000 {
-                    // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges
-                    r.q.tick(NOW + 1);
-                    if r.reg.list().await.unwrap()[0].checked == Some((NOW + 1) as f64) {
-                        return;
-                    }
-                    tokio::task::yield_now().await;
-                }
-                panic!(
-                    "the list's checked time after a passing check: {:?}",
-                    r.reg.list().await.unwrap()[0].checked
-                );
-            })
-        })
-        .unwrap();
-    }
-
+    mod bundle_files;
+    mod finish_add;
     mod hostkey;
+    mod link_close;
+    mod pause;
+    mod probe_end;
     mod reserve_moves;
+    mod role;
+    mod settled;
 }

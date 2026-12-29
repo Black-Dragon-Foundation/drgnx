@@ -1,6 +1,6 @@
 //! Collections: splices, versions and epochs, windows, and the incremental operators.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

@@ -4,9 +4,9 @@
 //! past of every version to keep (the accepted versions, and the base of every fork of the stream), and the fold must leave
 //! the rest of the log valid: an event that is left must see all of the folded events of its document (or none), because its
 //! parents that are folded stand for the snapshot's text. The snapshot is the text of every document at the folded events'
-//! version. What is left of the stream (its seals, causes, sequence floors and index) is rewritten in the same transaction.
+//! version. What is left of the stream (its seals, causes, folded numbers and index) is rewritten in the same transaction.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use skra::{DocId, Event, EventId, Op, Snapshot, StreamId, Version, WriterId};
@@ -14,6 +14,7 @@ use skra::{DocId, Event, EventId, Op, Snapshot, StreamId, Version, WriterId};
 use crate::db;
 use crate::store::{Crash, PathIndex, Store, doc_of, is_text, maximal, past_of};
 use crate::stream_state::{RewriteWrite, StreamEvent, parse_version};
+use crate::types::{Stream, StreamState};
 
 /// What a compaction keeps: the versions that must stay readable. The base of every fork of the stream is kept as well.
 pub struct Keep {
@@ -32,7 +33,8 @@ pub enum Step {
 /// The bases of the forks of `s`.
 fn fork_bases(st: &Store, s: StreamId) -> villa::Result<Vec<Version>> {
     let mut q = st
-        .conn
+        .owned
+        .conn()
         .prepare("select base_version from streams where parent = ?1")
         .map_err(db)?;
     let rows = q
@@ -62,6 +64,19 @@ fn doc_maxima(evs: &[Arc<Event>]) -> HashMap<DocId, HashSet<EventId>> {
         .into_iter()
         .map(|(d, es)| (d, maximal(es.iter().copied()).0.into_iter().collect()))
         .collect()
+}
+
+/// The numbers of `evs`, for each writer in runs with no gap: `(writer, first, last)`.
+fn ranges(evs: &[Arc<Event>]) -> Vec<(WriterId, u64, u64)> {
+    let ids: BTreeSet<(WriterId, u64)> = evs.iter().map(|e| (e.id.writer, e.id.seq)).collect();
+    let mut out: Vec<(WriterId, u64, u64)> = Vec::new();
+    for (w, seq) in ids {
+        match out.last_mut() {
+            Some((lw, _, last)) if *lw == w && *last + 1 == seq => *last = seq,
+            _ => out.push((w, seq, seq)),
+        }
+    }
+    out
 }
 
 /// Whether the first `upto` events of `list` may be folded: no conflict in them is open, and what is left (and every version
@@ -118,6 +133,33 @@ fn fold_ok(list: &[Arc<Event>], upto: usize, versions: &[Version]) -> bool {
     true
 }
 
+/// A fork that can still be merged, or that has one below it, is not compacted: a merge reads the events of its list, and
+/// does not find what a compaction has folded out of them. A trunk is: each fork's base is kept.
+fn refuse_forks(st: &Store, s: StreamId) -> villa::Result<()> {
+    let row = st.stream(s)?;
+    if row.parent.is_none() {
+        return Ok(());
+    }
+    let all = st.streams()?;
+    let parent: HashMap<StreamId, Option<StreamId>> =
+        all.iter().map(|r| (r.id, r.parent)).collect();
+    let under = |mut at: StreamId| loop {
+        match parent.get(&at).copied().flatten() {
+            Some(p) if p == s => return true,
+            Some(p) => at = p,
+            None => return false,
+        }
+    };
+    let open = |r: &Stream| matches!(r.state, StreamState::Open { .. });
+    if open(&row) || all.iter().any(|r| open(r) && under(r.id)) {
+        return Err(villa::Error::conflict(format!(
+            "stream {} is a fork that is open or has an open fork: it is not compacted",
+            s.0
+        )));
+    }
+    Ok(())
+}
+
 /// Folds some of the first segments of stream `s`'s log into its snapshot: at most `max_events` events, in whole segments (one
 /// segment at least). `Done` when there is nothing more to fold.
 pub fn compact_step(
@@ -127,6 +169,7 @@ pub fn compact_step(
     keep: &Keep,
     max_events: u32,
 ) -> villa::Result<Step> {
+    refuse_forks(st, s)?;
     st.ensure_view(b, s)?;
     let list = st.list(b, s)?;
     let (pn, counts): (usize, Vec<usize>) = {
@@ -177,11 +220,7 @@ pub fn compact_step(
     let upto = pn + m;
     let folded = &list[..upto];
     let snapshot = snapshot_at(b, st, s, &list, upto)?;
-    let mut floors: HashMap<WriterId, u64> = HashMap::new();
-    for e in &list[pn..upto] {
-        let f = floors.entry(e.id.writer).or_insert(0);
-        *f = (*f).max(e.id.seq + 1);
-    }
+    let gone = ranges(&list[pn..upto]);
     debug_assert!(!folded.is_empty());
     // new files under temporary names; nothing else changes until the transaction has committed (spec 4.7.1)
     let (prepared, freed) = st
@@ -201,7 +240,7 @@ pub fn compact_step(
     let committed = prepared.committed();
     let rewrite = StreamEvent::Rewrite(RewriteWrite {
         seals,
-        floors: floors.into_iter().collect(),
+        folded: gone,
         docs,
         committed,
     });
@@ -286,7 +325,8 @@ impl Store {
     /// The seal rows of stream `s`, in the log's order.
     pub(crate) fn seal_rows(&self, s: StreamId) -> villa::Result<Vec<skra::Seal>> {
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select first_writer, first_seq, count, hash, sig from seals where stream = ?1 order by rowid")
             .map_err(db)?;
         let rows = st

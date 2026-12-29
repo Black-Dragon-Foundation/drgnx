@@ -530,6 +530,18 @@ pub(crate) fn grants_tx(conn: &Connection) -> Result<i64, urdr::SqliteError> {
     )
 }
 
+/// Whether a grant that holds at NOW lets the project READER read the records of the project OF.
+pub fn project_reads(
+    conn: &Connection,
+    reader: i64,
+    of: i64,
+    now: f64,
+) -> Result<bool, urdr::SqliteError> {
+    Ok(live(conn)?
+        .iter()
+        .any(|g| g.who == Who::Project(reader) && g.what == What::Project(of) && g.active(now)))
+}
+
 /// Every grant not retired that parses, by `n`.
 pub(crate) fn live(conn: &Connection) -> Result<Vec<Grant>, urdr::SqliteError> {
     let mut stmt = conn.prepare(
@@ -1206,6 +1218,7 @@ mod tests {
     use super::*;
     use crate::options;
     use crate::scope::testkit::{db, project, task, user, write};
+    use urdr::graph::entity::Home;
     use urdr::graph::entity::{EntityNew, Origin};
     use urdr::graph::guard::Target;
     use urdr::graph::walk::{Scope as _, Seen};
@@ -1292,7 +1305,7 @@ mod tests {
                 EntityNew {
                     id: id.into(),
                     kind: "plan".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some("p".into()),
                     status: None,
                     body: None,
@@ -1497,7 +1510,7 @@ mod tests {
         let run = |id: &str| EntityNew {
             id: id.into(),
             kind: "run".into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some("a run".into()),
             status: Some("done".into()),
             body: None,
@@ -1593,7 +1606,7 @@ mod tests {
         let raw = move |origin: Origin, i: usize| EntityNew {
             id: format!("grant:forged{i}"),
             kind: "grant".into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some("forged".into()),
             status: Some("active".into()),
             body: None,
@@ -2228,7 +2241,7 @@ mod tests {
         EntityNew {
             id: id.into(),
             kind: "option".into(),
-            project,
+            home: Home::found(project, "a fixture"),
             title: None,
             status: None,
             body: None,
@@ -2574,7 +2587,7 @@ mod tests {
                 EntityNew {
                     id: "plan:a-00001".into(),
                     kind: "plan".into(),
-                    project: Some(project),
+                    home: Home::project(project),
                     title: Some("p".into()),
                     status: Some("open".into()),
                     body: None,

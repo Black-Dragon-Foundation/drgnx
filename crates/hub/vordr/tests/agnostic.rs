@@ -12,7 +12,7 @@ const TREES: [&str; 6] = [
     "vordr/src",
     "leidangr/src/runners",
     "leidangr/src/exec",
-    "ratatoskr/src/runners",
+    "holl/src/runners",
 ];
 
 /// What product code must not hold: a tool's name, its variable prefixes and its build folder.
@@ -34,7 +34,7 @@ const DENY: [&str; 10] = [
 /// a tool's output, selection and unit listing are turned into them by its preset.
 const PLUGINS: [(&str, &str); 10] = [
     (
-        "sleipnir/src/linux/testrun.rs",
+        "sleipnir/src/jobs/testrun.rs",
         "names the test-output readers a stage's `progress` picks, one per tool (owner: the jobs panel, J3; the next \
          reader goes in a file of its own beside it)",
     ),
@@ -55,7 +55,7 @@ const PLUGINS: [(&str, &str); 10] = [
         "refuses the removed tool-named dialects, naming the `args` template (owner: runners B4)",
     ),
     (
-        "sleipnir/src/linux/parse/mod.rs",
+        "sleipnir/src/jobs/parse/mod.rs",
         "refuses the removed tool-named parsers, naming `junit` and `regex` (owner: runners B4)",
     ),
     (
@@ -89,7 +89,8 @@ fn rs_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         if eitri::fs::is_dir(b, &p) {
-            if name != "tests" {
+            // the modules of a skipped `x_tests.rs` are in the folder `x_tests`
+            if name != "tests" && !name.ends_with("_tests") {
                 rs_files(b, &p, out);
             }
         } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
@@ -133,6 +134,10 @@ fn hits(b: &saman::Blocking) -> Vec<String> {
     for tree in TREES {
         let mut files = vec![];
         rs_files(b, &root.join(tree), &mut files);
+        assert!(
+            !files.is_empty(),
+            "`{tree}` is listed and holds no source file: the list is stale"
+        );
         for f in files {
             let rel = f
                 .strip_prefix(&root)

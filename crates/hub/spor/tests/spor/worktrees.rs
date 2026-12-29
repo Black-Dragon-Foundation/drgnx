@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use super::common::{bus, open};
+use super::common::{bus, on, open};
 use proptest::prelude::*;
 use skra::{EventId, TaskId, Version, WriterId};
 use spor::{DropWhy, StreamState, WorktreeState, WtEvent};
@@ -24,7 +24,7 @@ fn an_idle_worktree_is_dropped_and_rematerialises_identically() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         assert_eq!(
             st.worktree_state(s).expect("a state"),
             WorktreeState::Absent
@@ -75,7 +75,7 @@ fn a_worktree_with_edits_not_in_the_log_is_never_evictable() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         st.worktree_event(s, &WtEvent::Materialised { at: at(1) })
             .expect("materialised");
         let un = st
@@ -118,7 +118,7 @@ fn a_merged_streams_worktree_is_evictable_at_once() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let fork = st.fork(b, trunk, TaskId(1)).expect("a fork");
         st.worktree_event(fork, &WtEvent::Materialised { at: at(1) })
             .expect("materialised");
@@ -157,7 +157,7 @@ fn a_restart_detaches_every_writer_and_keeps_the_rest() {
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
         let mut st = open(b2, d.path(), &b);
-        let a = st.trunk("main").expect("a trunk");
+        let a = st.trunk(&on("main")).expect("a trunk");
         let c = st.fork(b2, a, TaskId(2)).expect("a fork");
         for s in [a, c] {
             st.worktree_event(s, &WtEvent::Materialised { at: at(1) })
@@ -282,7 +282,7 @@ proptest! {
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
         let mut st = open(b2, d.path(), &b);
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let mut expect = WorktreeState::Absent;
         for o in ops {
             let ev = match o {

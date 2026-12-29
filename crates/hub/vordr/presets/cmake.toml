@@ -1,12 +1,14 @@
-# CMake (C, C++): the build dir via -B; ccache as the compiler cache.
-tools = ["cmake", "ctest"]
+# CMake (C, C++): the reused build folder is mounted at `build` (`cmake -B build`); ccache as the compiler cache, when the
+# project makes it the compiler's launcher.
+tools = ["cmake"]
 # the memory peaks name a compiler by the source file it builds
 unit-from-argv = '\s(\S+\.(?:c|cc|cpp|cxx|m|mm))(?:\s|$)'
-jobs-flag = ["-j", "{jobs}"]
+# `cmake --build` and `ctest` with no `-j` read these
+jobs-env = ["CMAKE_BUILD_PARALLEL_LEVEL", "CTEST_PARALLEL_LEVEL"]
 
 [outputs.build]
 path = "build"
-point = { flag = ["-B", "{dir}"] }
+point = { mount = true }
 mtime = true
 reuse = "always"
 
@@ -19,4 +21,3 @@ size-env = "CCACHE_MAXSIZE"
 [results]
 parser = "junit"
 report = "build/junit.xml"
-unit = "test"

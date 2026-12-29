@@ -18,6 +18,8 @@ pub struct Usage {
     pub cache_write: u64,
     /// The provider's own cost (OpenRouter's `usage.cost`), if it sent one.
     pub cost: Option<f64>,
+    /// The answer says that the provider cleared tool results out of the context (`context_management.applied_edits`).
+    pub cleared: bool,
 }
 
 /// The numeric fields seen so far; a later number overwrites an earlier one, anything else leaves it alone.
@@ -32,6 +34,7 @@ struct Raw {
     cache_read: Option<u64>,
     cache_write: Option<u64>,
     cost: Option<f64>,
+    cleared: bool,
 }
 
 fn num(o: &serde_json::Map<String, Value>, key: &str, into: &mut Option<u64>) {
@@ -49,6 +52,14 @@ impl Raw {
     /// `input_tokens_details.cached_tokens`: those are taken out of it and counted as cache reads, so they count once.
     fn take(&mut self, v: &Value) {
         let Some(o) = v.as_object() else { return };
+        // a non-empty `applied_edits` (a message's, or a stream's `message_delta`'s) is a clear that was done
+        let applied = o
+            .get("context_management")
+            .or_else(|| o.get("message")?.get("context_management"))
+            .and_then(|c| c.get("applied_edits")?.as_array());
+        if applied.is_some_and(|a| !a.is_empty()) {
+            self.cleared = true;
+        }
         let usage = o
             .get("usage")
             .and_then(Value::as_object)
@@ -102,6 +113,7 @@ impl Raw {
             cache_read: cr,
             cache_write: cw,
             cost: self.cost,
+            cleared: self.cleared,
         }
     }
 }

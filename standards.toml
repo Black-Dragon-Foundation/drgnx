@@ -21,6 +21,13 @@
 # `state_later = ["no-poll"]` on a `state` crate lists one state rule that still has findings there (the timers that an
 # event can replace): they are counted, not enforced, and the owner plan's batch fixes them and drops the entry. An
 # entry with no finding is itself a finding, so the list only shrinks. A new timer of that rule in another crate fails.
+# The entries `no-sqlite-dep`, `no-raw-connection` and `no-pragma` wait for the store plan's Hrafn step (after batch 7a),
+# which moves the crate behind urdr's API and drops them.
+# `lean` marks a crate that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets
+# --no-default-features`): the clippy stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built
+# nowhere else. The rule `feature-off-built` refuses such code in a crate that is not marked `lean`.
+# `platform` marks a crate that keeps every condition on the operating system in its platform modules (docs/develop/standards/platform.md):
+# the rule `platform-boundary` is enforced on it, and a crate not marked is not read by that rule.
 [crates]
 villa = { clean = true, state = true }
 annall = { clean = true, state = true }
@@ -38,18 +45,23 @@ mal = { clean = true, state = true }
 mal-gen = { clean = true, state = true }
 sattr = { clean = true, state = true }
 kvardi = { clean = true, state = true }
+styri = { clean = true, state = true }
 mot = { clean = true, state = true }
-hrafn = { clean = true, state = true }
-bifrost = { clean = true, state = true }
-urdr = { clean = true, state = true, state_later = ["no-poll"] }
+hrafn = { clean = true, state = true, lean = true, state_later = ["no-sqlite-dep", "no-raw-connection", "no-pragma"] }
+bifrost = { clean = true, state = true, lean = true }
+urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
-sleipnir = { clean = true, state = true, state_later = ["no-poll"] }
-gleipnir = { clean = true, state = true }
+sleipnir = { clean = true, platform = true, state = true, lean = true, state_later = ["no-poll"] }
+hofr = { clean = true, state = true, platform = true }
+jord = { clean = true, state = true, platform = true }
+gleipnir = { clean = true, state = true, lean = true }
+njosn = { clean = true, state = true }
 gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
 norn = { clean = true, state = true }
-glugg = { clean = true, state = true }
-ferja = { clean = true, state = true }
+verk = { clean = true, state = true }
+glugg = { clean = true, state = true, lean = true }
+ferja = { clean = true, state = true, lean = true }
 vor = { clean = true, state = true }
 mimir = { clean = true, state = true }
 ghostty-vt-sys = { clean = true, state = true }
@@ -62,32 +74,36 @@ hlaup = { clean = true, state = true }
 stund = { clean = true, state = true }
 eitri = { clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
-ratatoskr = { clean = true, state = true, state_later = ["no-poll"] }
+ratatoskr = { clean = true, state = true, lean = true }
+holl = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { clean = true, state = true }
-kvedja = { clean = true, state = true }
-eykt = { clean = true, state = true, state_later = ["no-poll"] }
+kvedja = { clean = true, state = true, lean = true }
+vaka = { clean = true, state = true, lean = true }
+eykt = { clean = true, state = true, lean = true }
 vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
 kall = { clean = true, state = true }
 safn = { clean = true, state = true }
 spegill = { clean = true, state = true }
 las = { clean = true, state = true }
-kanna = { clean = true, state = true }
+kanna = { clean = true, state = true, lean = true }
 dromi = { clean = true, state = true }
 bok = { clean = true, state = true }
-muninn = { clean = true, state = true, state_later = ["no-poll"] }
+muninn = { clean = true, state = true }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
-leidangr = { clean = true, state = true, state_later = ["no-poll"] }
-stjorn = { clean = true, state = true, state_later = ["no-poll"] }
+tulkr = { clean = true, state = true }
+leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+stjorn = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 starf = { clean = true, state = true }
 fylgja = { clean = true, state = true }
 hefill = { clean = true, state = true }
-einherjar = { clean = true, state = true }
+einherjar = { clean = true, state = true, lean = true }
+laekr = { clean = true, state = true }
+hlid = { clean = true, state = true }
 vegvisir = { clean = true, state = true }
 hrafn-embed = { clean = true, state = true }
 hermod = { clean = true, state = true }
-huginn = { clean = true, state = true }
 hlidskjalf = { clean = true, state = true }
 vefr = { clean = true, state = true }
 skra = { clean = true, state = true }
@@ -95,7 +111,7 @@ skjal = { clean = true, ui = true, state = true }
 spor = { clean = true, state = true }
 bru = { clean = true, state = true }
 ritari = { clean = true, state = true }
-skel = { clean = true, state = true }
+skel = { clean = true, state = true, lean = true }
 glitnir = { clean = true, state = true }
 logi = { clean = true, state = true }
 sja = { clean = true, state = true }
@@ -138,7 +154,15 @@ conformance = "crates/std/annall/tests/conformance.rs"
 [[standard]]
 id = "paths"
 owner = "stig"
-clippy = ["std::env::home_dir"]
+clippy = [
+  "std::env::home_dir",
+  "std::env::var",
+  "std::env::var_os",
+  "std::env::vars",
+  "std::env::vars_os",
+  "std::env::set_var",
+  "std::env::remove_var",
+]
 scan = ["no-env-home"]
 conformance = "crates/std/stig/tests/conformance.rs"
 
@@ -151,6 +175,14 @@ id = "places"
 owner = "stig"
 scan = ["no-system-place"]
 conformance = "crates/std/stig/tests/places.rs"
+
+# A condition on the operating system lives in a platform module (`linux`, `darwin` or `platform`): the scanner rule
+# `platform-boundary` (xtask/src/standards/platform_boundary.rs) refuses it elsewhere, in a crate marked `platform` in
+# [crates]. The rule is not a `scan` id: it reads the file path, so it has no site list.
+[[standard]]
+id = "platform"
+owner = "sleipnir"
+conformance = "xtask/tests/standards.rs"
 
 # The command line: one table per program drives the parser, the help, the man pages and the shell completion. The scanner
 # rule that refuses argv walking outside heiti comes with the migration of the programs (no program has moved yet).
@@ -220,8 +252,8 @@ clippy = [
     "std::fs::remove_dir_all",
     "std::fs::File::open",
     # the same questions asked of a path (`Path` and, by deref, `PathBuf`): each stats or reads the disk. `ReadDir::next` needs
-# no entry (only a banned call makes a `ReadDir`). The wasm plugin guests (crates/hub/plugins/fixtures, a separate target,
-# not a workspace crate) are outside this row: they run in a sandbox with no host disk and eitri cannot build for them.
+# no entry (only a banned call makes a `ReadDir`). The row holds for the wasm plugin guests too (crates/hub/plugins/fixtures):
+# eitri cannot build for them, and a guest that asks about files calls `wasi:filesystem` itself (`wasip2`).
     "std::path::Path::exists",
     "std::path::Path::try_exists",
     "std::path::Path::is_dir",
@@ -255,6 +287,16 @@ clippy = [
     "std::net::TcpStream::connect_timeout",
 ]
 conformance = "crates/hub/eitri/tests/sockets.rs"
+
+# The seccomp listener: the one reader of a seccomp user notification is njosn (docs/develop/njosn.md). Another crate
+# makes a filter with no listener (gleipnir's deny-list) or asks njosn; it never makes, serves or answers a listener. The
+# scanner's rule refuses the names of one: the flag that makes it, the answer that notifies it, its ioctls and answer
+# flags, rustix's `pidfd_getfd`, and `0x7fc00000` as a number.
+[[standard]]
+id = "seccomp-listener"
+owner = "njosn"
+scan = ["no-listener-outside-owner"]
+conformance = "crates/hub/njosn/tests/conformance.rs"
 
 # File watches: one OS watch instance per process (Linux allows 128 inotify instances per user, and a hub, an editor and
 # their tools share them). `eitri::watch` opens it on first use; every watcher is a subscriber of it, with its own channel.
@@ -375,6 +417,11 @@ scan = ["no-raw-scale-mul"]
 conformance = "crates/std/kvardi/tests/conformance.rs"
 
 [[standard]]
+id = "control-loops"
+owner = "styri"
+conformance = "crates/std/styri/tests/conformance.rs"
+
+[[standard]]
 id = "ui-kit"
 owner = "mot"
 scan = ["no-colour-literal"]
@@ -421,6 +468,9 @@ scan = [
     "sync-transition",
     "publish-in-transition",
     "no-content-length-framing",
+    "state-owner",
+    "act-then-record",
+    "no-blocking-on-plane",
 ]
 conformance = "crates/std/saman/tests/conformance.rs"
 
@@ -433,9 +483,14 @@ owner = "urdr"
 scan = [
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
+    "no-sqlite-dep",
+    "no-raw-connection",
+    "no-pragma",
 ]
 conformance = "crates/hub/urdr/tests/conformance.rs"
 
@@ -478,7 +533,7 @@ name = "graph"
 owner = "urdr"
 class = "source"
 db = "work.db"
-tables = ["entity", "entity_hist", "entity_fts", "entity_vec", "entity_vec_skip", "link", "link_stat", "tx", "excise_log", "project_alias", "meta"]
+tables = ["entity", "entity_hist", "entity_fts", "entity_vec", "entity_vec_skip", "link", "link_stat", "tx", "excise_log", "project_alias", "test_name", "run_test", "meta"]
 writers = ["crates/hub/urdr/src/graph/", "crates/hub/urdr/src/open.rs", "crates/hub/urdr/src/migrate.rs", "crates/hub/urdr/src/schema.rs", "crates/hub/urdr/src/schema/", "crates/hub/norn/src/write/meta.rs"]
 migrations = ["crates/hub/urdr/src/graph/schema.rs", "crates/hub/norn/src/schema.rs"]
 retired = ["kv"]
@@ -537,6 +592,7 @@ db = "work.db"
 tables = ["message"]
 writers = ["crates/hub/norn/src/write/messages.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
+records = ["Send"]
 version = "the row id"
 restart = "read from the file"
 
@@ -581,6 +637,7 @@ db = "work.db"
 tables = ["step", "step_detail", "worktree_base"]
 writers = ["crates/hub/norn/src/write/steps.rs", "crates/hub/norn/src/write/work.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
+records = ["StepNew", "StepEnd"]
 version = "the step's key"
 restart = "read from the file; an open step of a lost session is closed"
 
@@ -707,6 +764,48 @@ writers = ["crates/hub/norn/src/lifecycle/merge.rs"]
 version = "the graph's tx.id"
 restart = "read from the graph"
 
+# the typed `data` of the graph's records (docs/develop/standards/store.md, "Records"); the others get a type later
+[[store]]
+name = "memory-record"
+owner = "norn"
+class = "source"
+kinds = ["memory"]
+writers = ["crates/hub/norn/src/write/memory.rs", "crates/hub/norn/src/lifecycle/"]
+records = ["MemoryData"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+[[store]]
+name = "research-record"
+owner = "norn"
+class = "source"
+kinds = ["source", "research", "finding"]
+writers = ["crates/hub/norn/src/write/research.rs", "crates/hub/norn/src/lifecycle/"]
+records = ["SourceFields", "ResearchFields", "FindingFields"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+# a report's body is the caller's own JSON object, so `ReportNew` is not listed
+[[store]]
+name = "work-record"
+owner = "norn"
+class = "source"
+kinds = ["ask", "comment", "exec"]
+writers = ["crates/hub/norn/src/write/work.rs", "crates/hub/norn/src/write/exec.rs", "crates/hub/norn/src/lifecycle/"]
+records = ["AskNew", "CommentNew", "ExecNew", "ExecEnd"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+[[store]]
+name = "run-record"
+owner = "stjorn"
+class = "source"
+kinds = ["run"]
+writers = ["crates/hub/stjorn/src/records/runs.rs"]
+records = ["RunData"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
 # jobs.db: leidangr owns its schema (leidangr::jobs_db) and the runners owner writes its tables
 [[store]]
 name = "runners"
@@ -714,13 +813,18 @@ owner = "leidangr"
 class = "source"
 db = "jobs.db"
 tables = [
-    "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing",
-    "job_unit_pass", "attempt", "runner_health", "runner_allow",
-    "local_feature", "local_switch", "disk_fs", "disk_items", "disk_evictions", "graph_event",
-    "rq_rows", "rq_history",
+    "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing", "job_blob",
+    "job_unit_pass", "job_unit_manifest", "job_unit_reads", "job_compile_verdict", "attempt", "runner_health", "runner_allow",
+    "disk_fs", "disk_items", "disk_evictions", "graph_event",
+    "rq_rows", "rq_history", "rq_disk",
 ]
 writers = ["crates/hub/leidangr/src/runners/"]
 migrations = ["crates/hub/leidangr/src/jobs_db.rs"]
+# the record types `record-value` reads (docs/develop/standards/store.md, "Records"). A job's `place.sizing` is a copy of
+# the project file's own `jobs.sizing` table, kept as its text and parsed by `SizingSettings` at each read.
+records = ["Job", "Attempt"]
+# step 9: this machine's switches and features are its runner record's (the registry); nothing moved
+retired = ["local_switch", "local_feature"]
 version = "the job row's own version, bumped by transition()"
 restart = "queued jobs are kept; running attempts end as lost and are requeued by their rule"
 
@@ -751,11 +855,11 @@ restart = "a session whose process is gone ends as lost; wakes are kept and fire
 
 [[store]]
 name = "hub-sessions"
-owner = "ratatoskr"
+owner = "holl"
 class = "live"
 db = "runtime.db"
 tables = ["msession"]
-writers = ["crates/hub/ratatoskr/src/sessions.rs"]
+writers = ["crates/hub/holl/src/sessions.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the row id"
 restart = "read from the file; a session of a gone client is closed"
@@ -786,22 +890,22 @@ restart = "read from the file; the rows stay (the session goes on), and a lost l
 
 [[store]]
 name = "registrations"
-owner = "ratatoskr"
+owner = "hlid"
 class = "live"
 db = "runtime.db"
 tables = ["registration"]
-writers = ["crates/hub/ratatoskr/src/gateway.rs"]
+writers = ["crates/hub/hlid/src/gateway.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the row id"
 restart = "read from the file"
 
 [[store]]
 name = "hub-procs"
-owner = "ratatoskr"
+owner = "holl"
 class = "live"
 db = "runtime.db"
 tables = ["proc"]
-writers = ["crates/hub/ratatoskr/src/proc_record.rs"]
+writers = ["crates/hub/holl/src/proc_record.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the row id"
 restart = "rows of processes that are gone are deleted at start"
@@ -812,7 +916,7 @@ owner = "vitni"
 class = "source"
 db = "runtime.db"
 tables = ["meta"]
-writers = ["crates/hub/vitni/src/runtime_db.rs", "crates/hub/ratatoskr/src/server.rs"]
+writers = ["crates/hub/vitni/src/runtime_db.rs", "crates/hub/holl/src/server.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the schema number"
 restart = "read from the file"
@@ -856,8 +960,8 @@ name = "streams"
 owner = "spor"
 class = "source"
 db = "streams/streams.db"
-tables = ["streams", "writers", "doc_index", "seals", "causes", "journal_pos", "stream_setting", "stream_worktree", "seq_floor", "reverts", "quarantine"]
-writers = ["crates/hub/spor/src/stream_state.rs", "crates/hub/spor/src/writers.rs"]
+tables = ["streams", "writers", "doc_index", "seals", "causes", "journal_pos", "stream_setting", "stream_worktree", "seq_floor", "seq_folded", "writer_top", "reverts", "quarantine", "overlay", "journal_base", "on_disk", "unknown"]
+writers = ["crates/hub/spor/src/stream_state.rs", "crates/hub/spor/src/writers.rs", "crates/hub/spor/src/anchor_rows.rs"]
 migrations = ["crates/hub/spor/src/schema.rs"]
 version = "urdr::version counter `streams`"
 restart = "read from the file; segment bytes past the last committed offset are cut; an unacknowledged push ends lost"
@@ -881,8 +985,8 @@ owner = "hrafn"
 class = "derived"
 db = "code.db"
 dir = "code"
-tables = ["file", "tree", "chunk", "chunk_fts", "symbol", "symbol_fts", "ref", "path_key", "key_state", "dirty", "gone", "ngram_seg", "ngram_blob", "ngram_post", "meta"]
-writers = ["crates/hub/hrafn/src/snapshot.rs", "crates/hub/hrafn/src/snapshot/ngram.rs", "crates/hub/hrafn/src/snapshot/tier1.rs"]
+tables = ["file", "tree", "chunk", "chunk_fts", "symbol", "symbol_fts", "ref", "path_key", "key_state", "dirty", "gone", "unreadable", "ngram_seg", "ngram_blob", "ngram_post", "meta"]
+writers = ["crates/hub/hrafn/src/snapshot.rs", "crates/hub/hrafn/src/snapshot/ngram.rs", "crates/hub/hrafn/src/snapshot/tier1.rs", "crates/hub/hrafn/src/snapshot/unread.rs"]
 migrations = ["crates/hub/hrafn/src/schema.rs"]
 version = "the snapshot id"
 restart = "rebuilt from the files and git; dirty rows are indexed again"
@@ -915,7 +1019,7 @@ name = "commit-history"
 owner = "muninn"
 class = "derived"
 db = "history/<id>.db"
-tables = ["commits", "files", "fts", "hunks", "syms", "tip"]
+tables = ["commits", "files", "fts", "hunks", "key_state", "syms", "tip"]
 writers = ["crates/hub/muninn/src/search/history/store.rs"]
 migrations = ["crates/hub/muninn/src/search/history/store.rs"]
 version = "the branch tip's commit"
@@ -951,39 +1055,361 @@ restart = "read from the file"
 [raw_graph]
 writers = ["crates/hub/urdr/", "crates/hub/norn/"]
 
+# The stores whose folder has a number (docs/develop/standards/store.md, "One owner of the paths"): `owner` is the one file
+# that builds their paths. `names` are the constants that hold a file name of theirs. `makers` say where the stores of an
+# install are, and only the files of `made_in` use one: the start of the hub, the start of its processes, and the commands.
+[store_paths]
+owner = "crates/hub/runstav/src/stores.rs"
+files = ["work.db", "jobs.db", "runtime.db", "decisions.db", "search.db"]
+names = ["WORK_DB", "schema::FILE", "SCHEMA.file", "SCHEMA_CHAIN.file"]
+makers = [
+    "Stores::at",
+    "Stores::of",
+    "Stores::under",
+    "Numbers::of_install",
+    "Numbers::WITHOUT_STATE_FILE",
+]
+made_in = [
+    "crates/hub/holl/src/doctor.rs",
+    "crates/hub/holl/src/server.rs",
+    "crates/hub/holl/src/service_child.rs",
+    "crates/hub/kvedja/src/store_cli.rs",
+    "crates/hub/kvedja/src/update/guard.rs",
+    "crates/hub/kvedja/src/update/mod.rs",
+    "crates/hub/kvedja/src/update/plan.rs",
+    "crates/hub/muninn/src/process.rs",
+]
+# The streams are a folder: spor names the database in the folder that it was given
+[[store_paths.folder]]
+name = "streams"
+file = "streams.db"
+inside = "crates/hub/spor/src/store.rs"
+
+# State types with one owner module (rule `state-owner`, docs/develop/standards/state.md "State types"): the type is a
+# struct with private fields at the top of `file`, which has no child module but its tests; a public method that changes
+# it is one of `writers`. Rust's privacy then holds every write in the module. `only_from` names a function of the file
+# that only one other may call (rule `act-then-record`). A type with a lifecycle gets its row in the commit that adds it.
+[[state_type]]
+type = "Fitness"
+file = "crates/hub/leidangr/src/runners/fitness.rs"
+writers = ["step"]
+
+[[state_type]]
+type = "Stalls"
+file = "crates/hub/holl/src/stalls.rs"
+writers = ["transition"]
+
+[[state_type]]
+type = "LinkFacts"
+file = "crates/hub/leidangr/src/runners/fitness.rs"
+writers = ["account_taken", "hello", "lost", "needs_login", "preempting", "starting"]
+
+[[state_type]]
+type = "HeldControl"
+file = "crates/hub/sleipnir/src/serve/act.rs"
+only_from = { set_control = "acted", set = "set_control" }
+
+[[state_type]]
+type = "Results"
+file = "crates/hub/forseti/src/results.rs"
+writers = ["transition"]
+
+[[state_type]]
+type = "OpenProjects"
+file = "crates/hub/holl/src/projects.rs"
+writers = ["transition"]
+
+[[state_type]]
+type = "Calls"
+file = "crates/ext/sattr/src/fleet.rs"
+
+[[state_type]]
+type = "Packs"
+file = "crates/hub/holl/src/packs.rs"
+writers = ["apply", "keep_offer"]
+# Control loops (docs/develop/standards/control-loops.md "Enforced by"; rules `loop-row`, `loop-step-pure`,
+# `loop-fixed-const`, `loop-one-executor`, `loop-reason`): one row for each loop that exists in the standard's shape.
+# `loop_later` lists the rules whose findings in the row's files wait for its lane's next batch (counted, not enforced;
+# an entry with no finding is a finding, so the list only shrinks).
+[[control_loop]]
+name = "controller"
+step = "crates/hub/forseti/src/control/step.rs::step"
+owner = "crates/hub/sleipnir/src/serve/control_link.rs"
+executor = "crates/hub/sleipnir/src/serve/act.rs::acted"
+settings = "jobs.sizing"
+view = "jobs why"
+tests = ["crates/hub/forseti/tests/control_props.rs", "crates/hub/forseti/src/sim.rs"]
+
+[[control_loop]]
+name = "pace"
+step = "crates/hub/forseti/src/disk/pace.rs::step"
+state = "forseti::disk::pace::State"
+owner = "crates/hub/sleipnir/src/sync/guard.rs"
+executor = "crates/hub/sleipnir/src/sync/guard.rs::remove_tree_sliced"
+settings = "disk"
+tests = ["crates/hub/forseti/src/disk/pace_tests.rs"]
+# the podman call limits of the guard's file become `jobs.*` settings in the runner settings batch
+loop_later = ["loop-fixed-const"]
+
+# Signals and their one reader (rule `one-signal-reader`): only `readers` name the source; `views` show it and feed no
+# loop; `later` lists the files that still name it (counted, not enforced; each one's lane moves it to the reader).
+[[signal]]
+name = "psi"
+source = ["/proc/pressure", "pressure/cpu", "pressure/memory", "pressure/io", "cpu.pressure", "memory.pressure", "io.pressure"]
+readers = ["crates/hub/jord/src/linux/psi.rs"]
+views = ["crates/hub/sleipnir/src/serve/telemetry.rs"]
+# saman's stall judge reads the hub's own pressure before the runner's reader can serve it (std below hub)
+later = ["crates/std/saman/src/stall/evidence.rs"]
+
+# The tree-wide entries of the control-loops rules (rule `one-backoff`): the files whose own backoff waits for its
+# lane's batch to move to `styri::Backoff`.
+[control_loops]
+backoff_later = [
+    "crates/core/erindi/src/io.rs",
+    "crates/hub/einherjar/src/session/life.rs",
+    "crates/hub/ferja/src/sidecar.rs",
+    "crates/hub/kanna/src/lib.rs",
+    "crates/hub/mimir/src/bridge.rs",
+    "crates/hub/muninn/src/chain.rs",
+    "crates/hub/muninn/src/search/engine_hold.rs",
+    "crates/hub/muninn/src/search/project/tier2.rs",
+    "crates/std/saman/src/supervise.rs",
+    "crates/ui/tafl/src/wire.rs",
+]
+
+# The hub's connections to its crates (rule `host-port`, docs/develop/hub.md "Crates of the hub"): the traits that
+# `impls` implements keep the shape of a `Host` or a port; `base` holds the traits `Base` and `Reader`.
+[ports]
+impls = ["crates/hub/holl/src/front/hosts.rs", "crates/hub/einherjar/src/port.rs"]
+base = "crates/hub/hattr/src/host.rs"
+
+# The control plane (rule `no-blocking-on-plane`, docs/develop/standards/concurrency.md "The control plane"): the files of
+# the threads that answer the runners and the user call none of `apis` but in a closure given to one of `classes`. The
+# runtime half: each thread marks itself (`saman::plane::enter`) and the primitives ask `saman::plane::check`.
+[control_plane]
+entries = [
+    "crates/hub/leidangr/src/runners/queue/owner.rs",
+    "crates/hub/leidangr/src/runners/registry.rs",
+    "crates/hub/leidangr/src/runners/registry/connect.rs",
+    "crates/hub/leidangr/src/runners/registry/pause.rs",
+    "crates/hub/leidangr/src/runners/registry/redial.rs",
+    "crates/hub/sleipnir/src/serve/frame_loop.rs",
+]
+apis = [
+    "draugr::run",
+    "draugr::run_supervised",
+    "draugr::run_with_input",
+    "draugr::run_supervised_with_input",
+    "eitri::fs::remove_dir_all",
+    "eitri::replace_file",
+    "eitri::replace_file_mode",
+    "eitri::replace_via",
+    "eitri::tree_blocks",
+    "eitri::tree_blocks_links",
+    "eitri::tree_blocks_once",
+    "flock",
+    "stund::sleep_blocking",
+    "thread::sleep",
+]
+classes = ["off", "file_effect", "call", "control", "spawn_thread", "spawn_blocking"]
+
+# APIs that one function only may call (rule `one-caller`, docs/develop/standards/files.md "One caller"), in every crate
+# but the API's own. A `syncfs` writes every dirty page of the file system, so its time follows what other jobs wrote (the
+# merge's 90 s, the artifact commit's 201 s, desktop 2026-12-21/22): only the runner's quiet-band sync, which runs when
+# the machine is quiet, may wait so. Any other path commits its own writes (`eitri::commit_metadata`, `eitri::sync::data`).
+# Loading a grammar library runs its code, so only the registry (for a shipped pin) and two sandboxed children do it.
+[[one_caller]]
+api = "skald::job::load_for_worker"
+file = "crates/hub/hrafn/src/chunk/worker.rs"
+caller = "serve_inner"
+why = "the parse worker, which runs under the sandbox with the one library it was given"
+
+[[one_caller]]
+api = "skald::job::load_check_main"
+file = "crates/hub/kvedja/src/packs_cli.rs"
+caller = "load_check"
+why = "the load check's child, which the sandboxed launcher starts"
+
+[[one_caller]]
+api = "eitri::sync_fs"
+file = "crates/hub/sleipnir/src/sync/outputs/durable.rs"
+caller = "sync_durable"
+why = "the quiet-band sync, where a folder's files can't be flushed one by one: a syncfs waits for every other job's dirty pages"
+
+# `Home::found` is the one way to an unplaced record that takes an `Option` (docs/develop/records.md, "The project of
+# a record"): the four searches call it, and every other writer says a project, the hub or another record.
+[[one_caller]]
+api = "Home::found"
+file = "crates/hub/urdr/src/graph/entity.rs"
+caller = "named"
+why = "a search for a project: what it does not find makes a record that no agent sees"
+
+[[one_caller]]
+api = "Home::found"
+file = "crates/hub/norn/src/project.rs"
+caller = "home_at"
+why = "a search for a project: what it does not find makes a record that no agent sees"
+
+[[one_caller]]
+api = "Home::found"
+file = "crates/hub/norn/src/project.rs"
+caller = "home_of_writer"
+why = "a search for a project: what it does not find makes a record that no agent sees"
+
+[[one_caller]]
+api = "Home::found"
+file = "crates/hub/norn/src/scope.rs"
+caller = "home"
+why = "a search for a project: what it does not find makes a record that no agent sees"
+
+# The modules that write files of a project (rule `project-write-past-safe-write`, docs/develop/standards/files.md "The
+# safe write"): they write through `eitri::safe` only, so a file that holds a text nobody saw is never replaced. A module
+# that begins to write files of a project is added here in the same change.
+# Not listed, with the reason: `mirror/hidden.rs` keeps its own exchange (the swap file is a state of the mirror, and
+# the comment there says why); `laekr/src/streams/views.rs` is switched off (the hub refuses it); in
+# `laekr/src/undo/branches.rs` the hub refuses take and redo, and fork and drop_fork write the fork's own tree only;
+# `laekr/src/snapshot.rs` `restore_links` writes links, which have no text to compare: it compares the tree with the
+# preview just before, and leaves a path that changed.
+[project_writes]
+files = [
+    "crates/ui/skjal/src/document.rs",
+    "crates/hub/laekr/src/overlay/commit.rs",
+    "crates/hub/laekr/src/undo/revert.rs",
+    "crates/hub/einherjar/src/pair/disk.rs",
+    "crates/hub/einherjar/src/session/files.rs",
+    "crates/hub/holl/src/view/search/apply.rs",
+    "crates/hub/laekr/src/streams/worktrees.rs",
+    "crates/hub/leidangr/src/runners/returned_write.rs",
+    "crates/hub/bok/src/book.rs",
+    "crates/hub/kvedja/src/agents_kit/setup.rs",
+]
+apis = [
+    "eitri::replace_file",
+    "eitri::replace_file_async",
+    "eitri::replace_file_mode",
+    "eitri::replace_file_mode_async",
+    "eitri::write_regular",
+    "eitri::symlink_beneath",
+    "eitri::remove_beneath",
+    "eitri::exchange",
+    "eitri::rename_new",
+    "eitri::fs::write",
+    "eitri::fs::write_async",
+    "eitri::fs::copy",
+    "eitri::fs::rename",
+    "eitri::fs::rename_async",
+    "eitri::fs::remove_file",
+    "eitri::fs::remove_file_async",
+    "eitri::fs::write_mode",
+    "eitri::fs::write_atomic",
+    "eitri::fs::write_in_place",
+    "eitri::fs::write_via",
+    "eitri::write_in_place",
+    "eitri::replace_via",
+    "eitri::rename_file",
+    "eitri::rename_dir",
+    "eitri::create_new",
+    "eitri::exchange_async",
+    "std::fs::write",
+    "std::fs::rename",
+    "std::fs::copy",
+    "std::fs::remove_file",
+    "std::fs::File::create",
+    "std::fs::File::create_new",
+    "std::fs::OpenOptions::new",
+    "rustix::fs::renameat",
+    "rustix::fs::renameat_with",
+    "rustix::fs::unlinkat",
+    "snapshot::restore_into",
+]
+
+# In the files that hold texts of the user, a file is removed by the one rule of what may be deleted (`eitri::safe`):
+# the functions `fns` and no other.
+[project_writes.removal]
+files = [
+    "crates/hub/eitri/src/safe.rs",
+    "crates/hub/stjorn/src/records/mirror/hidden.rs",
+]
+apis = [
+    "std::fs::remove_file",
+    "rustix::fs::unlinkat",
+    "eitri::fs::remove_file",
+    "eitri::fs::remove_file_async",
+    "eitri::remove_beneath",
+    "std::fs::remove_dir_all",
+    "eitri::fs::remove_dir_all",
+    "eitri::fs::remove_dir_all_async",
+]
+fns = ["dispose_at", "remove_record"]
+# A rename, an exchange or a write ends the text that it lands on: these functions only, each of which looks first.
+moves = [
+    "std::fs::rename",
+    "std::fs::write",
+    "std::fs::copy",
+    "std::fs::File::create",
+    "rustix::fs::renameat",
+    "rustix::fs::renameat_with",
+    "eitri::exchange",
+    "eitri::exchange_async",
+    "eitri::rename_new",
+    "eitri::rename_file",
+    "eitri::replace_file",
+    "eitri::replace_file_async",
+    "eitri::replace_file_mode",
+    "eitri::replace_file_mode_async",
+    "eitri::write_regular",
+    "eitri::write_in_place",
+    "eitri::replace_via",
+    "eitri::symlink_beneath",
+    "eitri::fs::write",
+    "eitri::fs::write_async",
+    "eitri::fs::write_mode",
+    "eitri::fs::write_atomic",
+    "eitri::fs::write_in_place",
+    "eitri::fs::write_via",
+    "eitri::fs::rename",
+    "eitri::fs::rename_async",
+    "eitri::fs::copy",
+    "eitri::write::exchange_unsynced",
+    "eitri::write::rename_new_unsynced",
+    "eitri::write::replace_file_mode",
+]
+movers = ["dispose_at", "swap", "put_back", "prepare", "write", "swap_in", "keep"]
+
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
-# Settings files are read through skipan and key profiles through lykill: the UI crates do not read huginn themselves.
+# Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files
+# themselves (no `toml_edit`).
 # The token table has no settings: it sits under glitnir, skel, sja and smidja, which may use it (the switch is skipan's).
 [[layer]]
 crate = "mot"
-may_not_depend = ["skipan", "huginn"]
+may_not_depend = ["skipan", "toml_edit"]
 
 [[layer]]
 crate = "glitnir"
-may_not_depend = ["huginn"]
+may_not_depend = ["toml_edit"]
 
 # The view crates draw in logical units and never call Glitnir (scale-zoom): only the compositor takes pixels.
 [[layer]]
 crate = "sja"
-may_not_depend = ["huginn", "glitnir"]
+may_not_depend = ["toml_edit", "glitnir"]
 
 [[layer]]
 crate = "smidja"
-may_not_depend = ["huginn", "glitnir"]
+may_not_depend = ["toml_edit", "glitnir"]
 
 [[layer]]
 crate = "skel"
-may_not_depend = ["huginn"]
+may_not_depend = ["toml_edit"]
 
 # The text stack takes its fonts as a plain value (`FontSettings`); the editor maps its settings in (`app/src/fonts.rs`).
 # It knows no settings store, no hub wire and no view crate.
 [[layer]]
 crate = "stafr"
-may_not_depend = ["skipan", "runstav", "smidja", "huginn"]
+may_not_depend = ["skipan", "runstav", "smidja", "toml_edit"]
 
 [[layer]]
 crate = "ritari"
-may_not_depend = ["huginn"]
+may_not_depend = ["toml_edit"]
 
 # ui-never-waits (data-flow design 5): a UI crate holds no database and no store crate; it asks the hub, and the answer
 # comes back through saman's UiQueue.
@@ -1031,7 +1457,7 @@ may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 # which is the CLI's.
 [[layer]]
 crate = "erindi"
-may_not_depend = ["ratatoskr"]
+may_not_depend = ["ratatoskr", "holl"]
 dev = true
 
 [[layer]]
@@ -1042,119 +1468,170 @@ may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 crate = "rodd"
 may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
+# What asks the machine takes the host layer (jord), and what names the protocol takes hofr: a crate below the runners'
+# queue never builds the runner. The check is transitive.
+[[layer]]
+crate = "hattr"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "kanna"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "dromi"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "las"
+may_not_depend = ["sleipnir"]
+
 # The ratatoskr split (docs/plans/drgnx/2026-11-24-ratatoskr-split.md, section 3): the base crates depend on nothing above
 # them in the table, so a crate that is cut out never calls back into ratatoskr or a later crate. `dev = true`: a
 # dev-dependency back-edge is one too. Each wave adds its crate's row.
 [[layer]]
 crate = "stofn"
-may_not_depend = ["ratatoskr", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "vaka", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "eykt"
-may_not_depend = ["ratatoskr", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "vaka", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
-# norn sits under eykt (`eykt::project_of` asks it which project a folder is in): it never depends on a split crate.
+# vaka (the control thread, the watchdog, the forced end, the dump) answers while the hub's services do not, so it names
+# none of them: the server gives it a port. Its tests use the control socket's client (kvedja) and a real store (vitni),
+# so the row does not count dev-dependencies.
+[[layer]]
+crate = "vaka"
+may_not_depend = ["ratatoskr", "tulkr", "holl", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "hefill", "einherjar", "laekr", "kvedja", "hlid"]
+
+# norn and eykt are apart (the project of a folder is `norn::project::folder`, beside its door): norn never depends on a
+# split crate, and eykt never on norn.
 [[layer]]
 crate = "norn"
-may_not_depend = ["ratatoskr", "stofn", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "verk", "stofn", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 
 [[layer]]
 crate = "vitni"
-may_not_depend = ["ratatoskr", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "verk", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "hattr"
-may_not_depend = ["ratatoskr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "verk", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 # kall (the editors' feed) and safn (the extensions catalog) went together (one branch); safn uses none of the crates
 # between them, so its row names only the later ones.
 [[layer]]
 crate = "kall"
-may_not_depend = ["ratatoskr", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "safn"
-may_not_depend = ["ratatoskr", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 # spegill went before kall (the hub settings' rewrite goes first): its row does not name kall.
 [[layer]]
 crate = "spegill"
-may_not_depend = ["ratatoskr", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "las"
-may_not_depend = ["ratatoskr", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "verk", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "kanna"
-may_not_depend = ["ratatoskr", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "dromi"
-may_not_depend = ["ratatoskr", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "verk", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "bok"
-may_not_depend = ["ratatoskr", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "holl", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 # The rest of the split (one branch): each crate may use only the crates above it in the split's layer order
 # (stofn ... bok, then muninn, skyggna, leidangr, stjorn, starf, fylgja, einherjar), never ratatoskr.
 [[layer]]
 crate = "muninn"
-may_not_depend = ["ratatoskr", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "tulkr", "holl", "verk", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+dev = true
+
+# tulkr (the client of language servers) is under muninn, skyggna and laekr, and names no crate above itself.
+[[layer]]
+crate = "tulkr"
+may_not_depend = ["ratatoskr", "holl", "vaka", "verk", "kvedja", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "skyggna"
-may_not_depend = ["ratatoskr", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "holl", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "leidangr"
-may_not_depend = ["ratatoskr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "holl", "verk", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "stjorn"
-may_not_depend = ["ratatoskr", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "holl", "leidangr", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "starf"
-may_not_depend = ["ratatoskr", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "holl", "fylgja", "einherjar", "laekr"]
 dev = true
 
 [[layer]]
 crate = "fylgja"
-may_not_depend = ["ratatoskr", "einherjar"]
+may_not_depend = ["ratatoskr", "holl", "einherjar", "laekr"]
 dev = true
 
 [[layer]]
 crate = "einherjar"
-may_not_depend = ["ratatoskr"]
+may_not_depend = ["ratatoskr", "holl", "laekr"]
+dev = true
+
+# laekr (the streams, the undo and the git actions) is above einherjar: an undo stops, prompts and rewinds sessions.
+[[layer]]
+crate = "laekr"
+may_not_depend = ["ratatoskr", "holl", "kvedja", "leidangr"]
+dev = true
+
+# hlid (the model gateway) is above stjorn, muninn and the crates below them, and names no crate above itself.
+[[layer]]
+crate = "hlid"
+may_not_depend = ["ratatoskr", "holl", "einherjar", "laekr", "vaka", "kvedja"]
 dev = true
 
 # hefill (the agent workbench's core, plan 2026-12-13-agent-workbench) sits under vitni, which makes its table: it uses
 # urdr and the standards only, and never a crate above them.
 [[layer]]
 crate = "hefill"
-may_not_depend = ["ratatoskr", "vitni", "norn", "kvedja", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "holl", "vitni", "norn", "kvedja", "stjorn", "starf", "fylgja", "einherjar", "laekr"]
 dev = true
 
 # kvedja (the command-line client, docs/plans/drgnx/2026-12-08-cli-registry.md Task 6) sits under ratatoskr and beside
 # the hub's own layers: it reaches the clock, the foundation and (later) the crates the commands read, never the sessions.
 [[layer]]
 crate = "kvedja"
-may_not_depend = ["ratatoskr", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "holl", "starf", "fylgja", "einherjar", "laekr"]
+dev = true
+
+# holl (the hub: server, front, connections and sessions, plan 2026-12-22-hub-split-phase-c, 6.6) is above every hub
+# crate and below the binary, which it never names.
+[[layer]]
+crate = "holl"
+may_not_depend = ["ratatoskr"]
 dev = true

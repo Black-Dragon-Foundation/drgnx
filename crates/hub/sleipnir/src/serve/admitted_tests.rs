@@ -4,7 +4,7 @@
 //! test-pattern: [D] `serve` driven by hand over the fake machine; no clock.
 
 use super::*;
-use crate::proto::{FrameReader, Nonce};
+use hofr::{FrameReader, Nonce};
 use std::sync::{Arc, Mutex};
 
 /// What `serve` wrote, shared with the test.
@@ -45,7 +45,7 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
     };
     s.handle(
         b,
-        Frame::Offer {
+        Frame::Job {
             r: JobRef {
                 job: job.into(),
                 attempt: 1,
@@ -55,43 +55,40 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
-            sizing: None,
+            est: super::warm_est(NEED_MIB),
         },
     );
 }
 
-/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (2,152 MiB over its floor
-/// for jobs of 1,200 MiB; at 4,096 MiB available or more the ladder does not stop admissions) admits the first offer;
-/// the second one, offered before the first has launched, is refused as `NoRoom` against what the first holds. Without
-/// the first's grant counted, both were admitted and their grants together passed the budget at launch.
+/// [D] (the desktop's "-1261 MiB free for jobs", 2026-12-15) a machine with room for one job (3,300 MiB free; a
+/// dedicated machine keeps no floor term, its one margin is the cache margin: M6 of the 2026-12-21 audit) admits the
+/// first job; a pull before the job has launched says less than a second job needs is free for jobs (the runner's one
+/// free figure counts every admitted attempt's owed room). Without the first's memory counted, the pull still said
+/// 3,300 MiB and both were admitted.
 #[test]
-fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
+fn a_pull_before_the_first_job_launches_sees_the_firsts_memory_taken() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let cfg = crate::serve::Config {
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: forseti::Profile::Dedicated,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
             exe: None,
-            scheduler: None,
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));
-        // the floor of a dedicated machine is 2048 MiB: 2,152 MiB are left for jobs, and the ladder's stop needs less
-        // than 4,096 MiB available
-        *saman::lock(&fake.avail_mib) = 4200;
+        // a dedicated machine has no floor term: 3,300 MiB are free for jobs, enough for one job's 1,200 MiB with the
+        // cache margin of 1,024 MiB (the one room formula), not for two
+        *saman::lock(&fake.avail_mib) = 3300;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Dedicated, Default::default());
         s.handle(
             b,
             Frame::Hello {
@@ -99,6 +96,8 @@ fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
                 hub_id: "hubA".into(),
             },
         );
+        // an offer is judged on the state frame the hub heard: the first look sends it (Task 15)
+        s.ready(b);
         out.take();
         offer(&mut s, b, "j1");
         let first = out.take();
@@ -106,18 +105,79 @@ fn a_second_offer_before_the_first_launches_sees_the_firsts_memory_taken() {
             matches!(first.first(), Some(Frame::Admit { .. })),
             "{first:?}"
         );
-        offer(&mut s, b, "j2");
-        let second = out.take();
+        // the answer is the admit only; a pull after it, before the job launches or is read, counts the job's owed room
+        // (its estimate less its read use, 0): no pull says the 3,300 MiB are still free
         assert!(
-            matches!(
-                second.first(),
-                Some(Frame::Refuse {
-                    reason: Some(forseti::WaitReason::NoRoom { .. }),
-                    ..
-                })
-            ),
-            "{second:?}"
+            !first.iter().any(|f| matches!(f, Frame::State { .. })),
+            "the answer is the admit only: {first:?}"
         );
+        let pulls: Vec<i64> = first
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Pull {
+                    free_for_jobs_mib, ..
+                } => Some(*free_for_jobs_mib),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            pulls.iter().all(|f| *f <= 3300 - 1024),
+            "the first job's memory is taken: {first:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (desktop, 2026-12-22: three jobs "fit, but the runner has not asked" while an admission stood behind a syncfs)
+/// an admission is measured: its attempt's phases name `admit`, the time the offer's call ran, next to the checkout and
+/// the borrow, so `jobs check` shows a slow admission.
+#[test]
+fn an_admission_notes_its_phase() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = crate::serve::Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: None,
+            light: false,
+        };
+        let fake = super::platform::fake::Fake::new(d.path().join("run"));
+        *saman::lock(&fake.avail_mib) = 8000;
+        let out = Out::default();
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Dedicated, Default::default());
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        s.ready(b);
+        out.take();
+        offer(&mut s, b, "j1");
+        let first = out.take();
+        assert!(
+            matches!(first.first(), Some(Frame::Admit { .. })),
+            "{first:?}"
+        );
+        let dir = s
+            .live
+            .get(&("j1".to_string(), 1))
+            .map(|l| l.dir.clone())
+            .unwrap();
+        let phases: Vec<String> = crate::jobs::phases::read(b, &dir)
+            .into_iter()
+            .map(|r| r.phase)
+            .collect();
+        assert_eq!(phases, vec!["admit".to_string()], "{phases:?}");
     })
     .unwrap();
 }
@@ -138,15 +198,15 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
             reserve_mib: 700,
         },
         jobs: 1,
-        probe: false,
-        follow: Default::default(),
         expected: None,
+        est: Default::default(),
         bundle: String::new(),
         unit: None,
         record: forseti::attempt::Attempt::restored("j1", 1, 700, 7, started),
         input_key: String::new(),
         slot: None,
-        pool_base_mib: None,
+        no_trace: None,
+        test_job: false,
     }
 }
 
@@ -155,8 +215,7 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
 #[test]
 fn an_admitted_attempt_that_has_not_launched_counts_with_its_whole_reserve() {
     let meta = meta_of;
-    let running =
-        |m: &attempts::Meta| work::running_of(std::slice::from_ref(m), |_| None, |_| None);
+    let running = |m: &attempts::Meta| work::running_of(std::slice::from_ref(m), |_| None);
     let waiting = running(&meta(None));
     assert_eq!(waiting.len(), 1, "an admitted attempt counts");
     assert_eq!(
@@ -227,8 +286,10 @@ fn what_the_folder_says_of_an_attempt_is_its_records_phase() {
     assert_eq!(settled(closed, AttemptState::Finished).record.phase, closed);
 }
 
-/// [D] (`jobs start --force`) a workstation on battery refuses a job (`OnBattery`); the job the hub marked `forced` in
-/// its spec (`derived.forced`) is admitted there, and the next one without the mark is refused again
+/// [D] (the user, 2026-12-23) a shared runner on battery admits a job. With its pause set (the hub's `rules` frame) it
+/// refuses one (`OnBattery`), and it still does after a `machine` frame with other settings; the job the hub marked
+/// `forced` in its spec (`derived.forced`, `jobs start --force`) is admitted there, and the next one without the mark is
+/// refused again
 #[test]
 fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
     saman::entry(|b| {
@@ -237,17 +298,13 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
             root: d.path().join("root"),
             prefix: "t".into(),
             hub_id: "hubA".into(),
-            profile: forseti::Profile::Workstation,
             name: "fake".into(),
             watchdog: None,
             allow: Default::default(),
-            reserve_mib: None,
-            reserve_threads: None,
             io_pct: None,
             island: None,
             features: vec![],
             exe: None,
-            scheduler: None,
             light: false,
         };
         let fake = super::platform::fake::Fake::new(d.path().join("run"));
@@ -255,6 +312,7 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
         saman::lock(&fake.calls).on_battery = true;
         let out = Out::default();
         let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Shared, Default::default());
         s.handle(
             b,
             Frame::Hello {
@@ -272,7 +330,7 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
             spec.derived.forced = forced;
             s.handle(
                 b,
-                Frame::Offer {
+                Frame::Job {
                     r: JobRef {
                         job: job.into(),
                         attempt: 1,
@@ -282,12 +340,25 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
                     priority: forseti::Priority::P3,
                     expected: None,
                     input_key: String::new(),
-                    grant_hint: None,
-                    sizing: None,
+                    est: super::warm_est(512),
                 },
             );
             out.take()
         };
+        let free = offer_as(&mut s, "j0", false);
+        assert!(
+            matches!(free.first(), Some(Frame::Admit { .. })),
+            "the default: {free:?}"
+        );
+        s.handle(
+            b,
+            Frame::Rules {
+                battery_ok: false,
+                heavy_until: None,
+            },
+        );
+        s.machine(b, forseti::MachineRole::Shared, Default::default());
+        out.take();
         let plain = offer_as(&mut s, "j1", false);
         assert!(
             matches!(
@@ -317,4 +388,97 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
         );
     })
     .unwrap();
+}
+
+/// [D] (audit A9, 2026-12-18) the hub's health canary uses the bundle's helpers: a `serve` that runs from a bundle (its
+/// binary is named `sleipnir`) that lacks `drgnx-key` or `drgnx-njosn` refuses the canary, naming the file, so that the
+/// health check fails with the file's name and not later, at the first keyed or traced job; with both there, it admits.
+#[test]
+fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = d.path().join("bundle");
+        eitri::fs::create_dir_all(b, &bundle).unwrap();
+        eitri::replace_file(b, &bundle.join("sleipnir"), b"s").unwrap();
+        eitri::replace_file(b, &bundle.join("drgnx-key"), b"k").unwrap();
+        let cfg = crate::serve::Config {
+            root: d.path().join("root"),
+            prefix: "t".into(),
+            hub_id: "hubA".into(),
+            name: "fake".into(),
+            watchdog: None,
+            allow: Default::default(),
+            io_pct: None,
+            island: None,
+            features: vec![],
+            exe: Some(bundle.join("sleipnir")),
+            light: false,
+        };
+        let fake = super::platform::fake::Fake::new(d.path().join("run"));
+        *saman::lock(&fake.avail_mib) = 20_000;
+        let out = Out::default();
+        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
+        s.machine(b, forseti::MachineRole::Dedicated, Default::default());
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        out.take();
+        let canary = |s: &mut Serve<Out>, job: &str| {
+            let mut spec = tests_spec();
+            spec.kind = forseti::Kind::Canary;
+            s.handle(
+                b,
+                Frame::Job {
+                    r: JobRef {
+                        job: job.into(),
+                        attempt: 1,
+                        nonce: Nonce([1; 16]),
+                    },
+                    spec: Box::new(spec),
+                    priority: forseti::Priority::P1,
+                    expected: None,
+                    input_key: String::new(),
+                    est: super::warm_est(512),
+                },
+            );
+            out.take()
+        };
+        let first = canary(&mut s, "c1");
+        let Some(Frame::Refuse { why, .. }) = first.first() else {
+            panic!("a canary against a bundle without drgnx-njosn: {first:?}");
+        };
+        assert!(why.contains("drgnx-njosn"), "{why}");
+        eitri::replace_file(b, &bundle.join("drgnx-njosn"), b"n").unwrap();
+        // the view wrapper is a helper too
+        let third = canary(&mut s, "c3");
+        let Some(Frame::Refuse { why, .. }) = third.first() else {
+            panic!("a canary against a bundle without drgnx-view: {third:?}");
+        };
+        assert!(why.contains("drgnx-view"), "{why}");
+        eitri::replace_file(b, &bundle.join("drgnx-view"), b"v").unwrap();
+        let second = canary(&mut s, "c2");
+        assert!(
+            matches!(second.first(), Some(Frame::Admit { .. })),
+            "{second:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (audit A3) The fields that `attempt.json` cannot be read without are the ones it had when this test was written;
+/// every field added since has a default. A runner that starts again over the folders of a running attempt of the build
+/// before it reads them (a new required field would end the attempt as unreadable).
+#[test]
+fn a_new_field_of_attempt_json_has_a_default() {
+    assert_eq!(
+        crate::shape::required(&meta_of(None)),
+        [
+            "bundle", "grant", "hub_id", "priority", "r", "record", "spec"
+        ],
+        "a field added to attempt.json needs #[serde(default)]"
+    );
 }

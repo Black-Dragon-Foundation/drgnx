@@ -1,8 +1,8 @@
 //! Glitnir, the editor's compositor library (Rust only: it exports no C symbol).
 //!
 //! The crate's public API takes ids, rectangles, pixels and parameters only. It keeps no global store: a layer's
-//! picture ([`committed::Committed`]) is an immutable value the UI thread makes and the raster thread composes
-//! ([`backing`]); frame-time records have their own lock ([`stats`]).
+//! picture ([`committed::Committed`]) is an immutable value the UI thread makes and the raster thread paints
+//! ([`paint`]) into a buffer of the window ([`pool`]); frame-time records have their own lock ([`stats`]).
 
 pub mod atlas;
 pub mod backing;
@@ -19,10 +19,12 @@ pub mod icon;
 pub mod images;
 pub mod kernels;
 pub mod layer;
+pub mod masks;
 pub mod minimap;
 pub mod motion;
 #[cfg(all(test, feature = "pixman-oracle"))]
 mod oracle;
+pub mod paint;
 pub mod path;
 pub mod plan;
 pub mod pool;
@@ -31,6 +33,8 @@ pub mod probe;
 pub mod region;
 pub mod rng;
 pub mod shadow;
+mod shape;
+pub mod slots;
 pub mod snap;
 pub mod stack;
 pub mod stats;

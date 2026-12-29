@@ -2,7 +2,8 @@
 //!
 //! A test starts with `let sb = raun::Sandbox::new();`. Until `sb` drops: every stig directory is under a fresh temp
 //! HOME with the `test` profile, so nothing reaches the user's files; and the process's clock is a [`VirtualClock`],
-//! so every timer through `stund` waits on virtual time that [`Sandbox::advance`] moves. Sandboxes of one process
+//! so every timer through `stund` waits on virtual time that [`Sandbox::advance`] moves; and a call that waits on a
+//! control-plane thread panics with its name (`saman::plane::strict`). Sandboxes of one process
 //! run one at a time (under nextest each test is its own process anyway). `cargo xtask test-sandbox` proves the rule:
 //! it runs the tests with HOME pointed at an empty directory and fails if anything appears there.
 
@@ -44,6 +45,8 @@ impl Sandbox {
         stig::init_for_test(home.path());
         let clock = VirtualClock::default();
         stund::install(Arc::new(clock.clone()));
+        // a call that waits on a control-plane thread fails the test, with its name (prevention B)
+        saman::plane::strict(true);
         Sandbox {
             _stall: StallCheck::start(stall::HELD),
             home,

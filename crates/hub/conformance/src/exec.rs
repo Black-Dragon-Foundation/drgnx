@@ -4,22 +4,26 @@ use crate::evidence::{keep_evidence, kept_files};
 use crate::hub::{self, Conn, Hub, Root, StartSpec, client_proof, hub_proof, random_hex};
 use crate::matcher::{self, Captures};
 use crate::scenario::{Scenario, Step};
+use draugr::StdChild as Child;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::Arc;
 use std::time::Duration;
 use stofn::proc::{Command, Io};
 use stund::Instant;
 
+#[derive(Clone)]
 pub struct Config {
     pub hub_bin: PathBuf,
     /// The scenarios' directory, absolute (`$SCENARIOS`: fixtures beside the rows).
     pub scenarios: PathBuf,
     /// Where a failed row keeps its evidence: `<evidence>/<row name, `/` as `-`>/`, whole files (see [`keep_evidence`]).
     pub evidence: PathBuf,
+    /// The run's row watchdog ([`crate::watchdog`]): each step is told to it, so a row that passes its bound in a
+    /// step is named with that step (none: no watchdog, as in a unit test).
+    pub watch: Option<crate::watchdog::Watch>,
 }
 
 pub struct Runner<'a> {
@@ -39,19 +43,31 @@ pub struct Runner<'a> {
     active_root: Option<Arc<Root>>,
     /// What the `journal` steps have written as the editor.
     editor: Editor,
-    /// When the scenario's `bound_s` runs out: checked before each step and each `measure` repeat (a step itself
-    /// stops at its own `within_ms`).
-    deadline: Instant,
+    /// The scenario's `bound_s`, for the failure that says it ran out ([`Runner::cut`]).
     bound_s: u64,
+    /// When the whole bound ends: the steps end before it ([`crate::scenario::waits_s`]), a failure's questions by it.
+    bound_end: stund::real::Instant,
+    /// How far the `measure` that failed last had come, for the same failure.
+    repeats: Option<String>,
     /// [`Runner::end`] ran: its hubs, helpers and containers are gone.
     ended: bool,
 }
 
 type R<T = ()> = Result<T, String>;
 
+/// An error when the row's time is over: WHAT does not start.
+fn in_time(what: &str) -> R {
+    if hub::row_is_over() {
+        return Err(format!("{what} was not started"));
+    }
+    Ok(())
+}
+
 /// The editor the `journal` steps play: the one writer of its journals, so its numbers are its own.
 #[derive(Default)]
 struct Editor {
+    /// The writer this run of the editor made for itself: random, at its first edit.
+    writer: Option<skra::WriterId>,
     /// The number of the next event of the editor's writer.
     seq: u64,
     /// The last text event written for each document the hub has not given parents for yet.
@@ -120,25 +136,35 @@ pub(crate) fn run_scenario(
     s: &Scenario,
     perf: &mut Vec<(String, Vec<f64>)>,
 ) -> R {
-    let mut r = Runner {
-        cfg,
-        hubs: vec![],
-        conns: BTreeMap::new(),
-        spawned: BTreeMap::new(),
-        runner_links: BTreeMap::new(),
-        http: BTreeMap::new(),
-        caps: Captures::default(),
-        perf,
-        started: 0,
-        active_root: None,
-        editor: Editor::default(),
-        deadline: Instant::now() + Duration::from_secs(s.bound_s),
-        bound_s: s.bound_s,
-        ended: false,
-    };
+    let mut r = Runner::new(cfg, s, perf);
     let ran = r.scenario(b, s);
     r.end(b);
     ran
+}
+
+impl<'a> Runner<'a> {
+    /// The runner of the row S; its time starts now.
+    fn new(cfg: &'a Config, s: &Scenario, perf: &'a mut Vec<(String, Vec<f64>)>) -> Runner<'a> {
+        let now = stund::real::instant();
+        hub::row_waits_until(now + Duration::from_secs(crate::scenario::waits_s(s.bound_s)));
+        Runner {
+            cfg,
+            hubs: vec![],
+            conns: BTreeMap::new(),
+            spawned: BTreeMap::new(),
+            runner_links: BTreeMap::new(),
+            http: BTreeMap::new(),
+            caps: Captures::default(),
+            perf,
+            started: 0,
+            active_root: None,
+            editor: Editor::default(),
+            repeats: None,
+            bound_s: s.bound_s,
+            bound_end: now + Duration::from_secs(s.bound_s),
+            ended: false,
+        }
+    }
 }
 
 impl Runner<'_> {
@@ -148,8 +174,16 @@ impl Runner<'_> {
         let start = Instant::now();
         let mut timing = Vec::new();
         for (i, step) in s.steps.iter().enumerate() {
+            if let Some(w) = &r.cfg.watch {
+                // a watchdog that ended (it ends the run) hears nothing more
+                drop(w.send(crate::watchdog::Note::Step {
+                    n: i + 1,
+                    verb: step.verb.clone(),
+                }));
+            }
             let at = start.elapsed();
-            let ran = r.within_bound("").and_then(|()| r.step(b, step));
+            let ran = in_time("the step").and_then(|()| r.step(b, step));
+            let ran = ran.map_err(|e| r.cut(e));
             timing.push(format!(
                 "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
                 i + 1,
@@ -160,8 +194,13 @@ impl Runner<'_> {
             if let Err(e) = ran {
                 let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
                 if s.pending.is_none() {
-                    why.push_str(&r.failure_notes(b, &s.name, &timing));
+                    // the steps are over: the part of the bound that was kept from them is for the questions
+                    hub::row_waits_until(r.bound_end);
+                    why.push_str(&r.failure_notes(b, &timing));
+                    // the row's own questions first: those of the evidence take what is left of the time
                     why.push_str(&r.failure_answers(b, &s.on_failure));
+                    why.push_str(&r.failure_state(b));
+                    why.push_str(&r.failure_evidence(b, &s.name));
                 }
                 return Err(why);
             }
@@ -219,20 +258,79 @@ fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
     out
 }
 
-impl Runner<'_> {
-    /// An error once the scenario's bound has run out, saying so with WHAT it had done.
-    fn within_bound(&self, what: &str) -> R {
-        if Instant::now() < self.deadline {
-            return Ok(());
+/// How long a failure waits for a hub's dump, at most.
+const FAILURE_DUMP: Duration = Duration::from_secs(5);
+/// How long a failure waits for a hub to name its services, at most.
+const FAILURE_SERVICES: Duration = Duration::from_secs(2);
+
+/// H's answer to `services/list`, asked on a connection of its own; the connect and the answer wait WITHIN each.
+fn ask_services(b: &saman::Blocking, h: &Hub, within: Duration) -> Result<Value, String> {
+    let mut conn = Conn::open(b, &h.socket, within)?;
+    let mut caps = Captures::default();
+    Runner::do_hello(b, &mut conn, &h.cap(), &HelloSpec::user(), &mut caps, None)?;
+    let id = conn.next_id;
+    conn.send_line(
+        &json!({"id": id, "method": "services/list"}).to_string(),
+        true,
+    )?;
+    conn.expect(b, &json!({"id": id}), within, &mut caps)
+}
+
+/// The jobs service's own dump, waited for at most WITHIN: the hub's dump, which SAID (the answer of `debug stacks`)
+/// names, says where it will be, and the service can write it after the hub has its own. Empty when it is there or none
+/// is named; else the line of the failure that says it did not come.
+fn await_service_dump(b: &saman::Blocking, said: &str, within: Duration) -> String {
+    let hubs = said
+        .lines()
+        .find_map(|l| l.split_once("state is in "))
+        .map(|(_, path)| eitri::fs::read_to_string(b, path.trim()).unwrap_or_default())
+        .unwrap_or_default();
+    let Some(theirs) = hubs
+        .lines()
+        .find_map(|l| l.strip_prefix("its own dump: "))
+        .map(|p| Path::new(p.trim()))
+        .filter(|p| p.is_absolute())
+    else {
+        return String::new();
+    };
+    let begun = stund::real::instant();
+    loop {
+        // the watch is made before the look, so a file made in between is never missed
+        let folder = watch_near(b, theirs);
+        if eitri::fs::present(b, theirs) {
+            return String::new();
         }
-        Err(format!(
-            "the scenario's bound of {} s ran out{what} (\"bound_s\" in its header)",
+        let left = within.saturating_sub(stund::real::instant().saturating_duration_since(begun));
+        match folder {
+            Ok(folder) if !left.is_zero() => {
+                folder.word(b, Some(left));
+            }
+            _ => break,
+        }
+    }
+    format!(
+        "\nthe service's dump {}, which the hub's dump names, did not come within the failure's wait",
+        theirs.display()
+    )
+}
+
+impl Runner<'_> {
+    /// The step's failure E, and that the scenario's bound ran out when it did, with how far a `measure` had come. The one
+    /// place that says so: whichever wait, step or repeat met the end first only fails.
+    fn cut(&mut self, e: String) -> String {
+        let repeats = self.repeats.take().unwrap_or_default();
+        if !hub::row_is_over() {
+            return e;
+        }
+        format!(
+            "the scenario's bound of {} s ran out{repeats} (\"bound_s\" in its header): {e}",
             self.bound_s
-        ))
+        )
     }
 
-    /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure.
-    fn failure_notes(&self, b: &saman::Blocking, name: &str, timing: &[String]) -> String {
+    /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure. It asks
+    /// nothing of a hub.
+    fn failure_notes(&self, b: &saman::Blocking, timing: &[String]) -> String {
         let mut notes = format!(
             "\nthe steps (from the scenario's start):\n{}",
             timing.join("\n")
@@ -251,6 +349,22 @@ impl Runner<'_> {
                 h.name,
                 h.jsonl_problems_n(b, FAILURE_LOG_LINES)
             ));
+        }
+        notes
+    }
+
+    /// What a failure takes after the row's own questions: each live hub's services and dump, the files and processes of
+    /// the row, and the evidence of its roots.
+    fn failure_evidence(&mut self, b: &saman::Blocking, name: &str) -> String {
+        let mut notes = String::new();
+        // a hub that ended has nothing to say, and its environment now finds the hub that took its place
+        let live: Vec<usize> = (0..self.hubs.len())
+            .filter(|&i| self.hubs[i].exited().is_none())
+            .collect();
+        for h in live.into_iter().map(|i| &self.hubs[i]) {
+            notes.push_str(&self.service_waits(b, h));
+            // before the evidence is copied: the dumps are files of it
+            notes.push_str(&self.failure_dump(b, h));
         }
         // the files the row's helpers kept (a mock agent's `--log`, the recording's replay misses): gone with the root
         // once the row fails, so they are read here
@@ -293,6 +407,30 @@ impl Runner<'_> {
         notes
     }
 
+    /// Each live hub's answer to `agents/list` at a failure, on a new connection (no answer is said, and is evidence too).
+    /// The question, its connect too, takes at most half of what is left of the row's bound, so that the dump and the
+    /// evidence are still taken.
+    fn failure_state(&mut self, b: &saman::Blocking) -> String {
+        // a hub that ended has nothing to say
+        let live: Vec<usize> = (0..self.hubs.len())
+            .filter(|&i| self.hubs[i].exited().is_none())
+            .collect();
+        let mut out = String::new();
+        for i in live {
+            let within = self.failure_wait(Duration::from_millis(FAILURE_ASK_MS));
+            hub::row_waits_until(stund::real::instant() + within);
+            let answer = ask_sessions(b, &self.hubs[i], within)
+                .unwrap_or_else(|e| format!("no answer: {e}"));
+            hub::row_waits_until(self.bound_end);
+            let cut: String = answer.chars().take(FAILURE_ANSWER_CHARS).collect();
+            out.push_str(&format!(
+                "\nhub {}: agents/list at the failure: {cut}",
+                self.hubs[i].name
+            ));
+        }
+        out
+    }
+
     /// The hub's answers to the row's `on_failure` ASKS, each sent on its connection (default `c`) and waited for
     /// [`FAILURE_ASK_MS`] by its id; an ask that cannot be sent or is not answered says so.
     fn failure_answers(&mut self, b: &saman::Blocking, asks: &[Map<String, Value>]) -> String {
@@ -329,6 +467,20 @@ impl Runner<'_> {
         }
         out
     }
+}
+
+/// H's answer to `agents/list`, asked on a connection of its own; the connect and the answer wait WITHIN each.
+fn ask_sessions(b: &saman::Blocking, h: &Hub, within: Duration) -> Result<String, String> {
+    let mut conn = Conn::open(b, &h.socket, within)?;
+    let mut caps = Captures::default();
+    Runner::do_hello(b, &mut conn, &h.cap(), &HelloSpec::user(), &mut caps, None)?;
+    let id = conn.next_id;
+    conn.send_line(
+        &json!({"id": id, "method": "agents/list"}).to_string(),
+        true,
+    )?;
+    let reply = conn.expect(b, &json!({"id": id}), within, &mut caps)?;
+    Ok(reply.to_string())
 }
 
 /// How long a failure waits for each `on_failure` answer.
@@ -541,7 +693,7 @@ fn chown(b: &saman::Blocking, path: &str, (uid, gid): (u32, u32)) -> R {
         return std::os::unix::fs::chown(path, Some(uid), Some(gid))
             .map_err(|e| format!("chown {path}: {e}"));
     }
-    let sudo = std::env::var("SUDO").unwrap_or_else(|_| "sudo".into());
+    let sudo = stig::var("SUDO").unwrap_or_else(|| "sudo".into());
     let ok = Command::new(&sudo)
         .args(["-n", "chown", &format!("{uid}:{gid}"), path])
         .status(b)
@@ -1147,6 +1299,7 @@ impl Runner<'_> {
             .map(|(k, v)| (k, pre_sub(v)))
             .collect();
         self.started += 1;
+        let sequenced = args.iter().any(|a| a == "--test-sequencer");
         let mut hub = Hub::start(
             b,
             StartSpec {
@@ -1166,6 +1319,7 @@ impl Runner<'_> {
             .unwrap_or(true)
         {
             hub.wait_ready(b, Duration::from_secs(10))
+                .and_then(|()| Self::services_run(b, &hub, sequenced, Duration::from_secs(10)))
         } else {
             Ok(())
         };
@@ -1173,10 +1327,109 @@ impl Runner<'_> {
         ready
     }
 
-    /// The hub of ROOT (found with ENV, as a `run` finds it) asked for its dump (`debug stacks`): the dump lands in the hub's
-    /// log folder, which the row's evidence keeps. What it said, for the failure; never longer than the command's own
-    /// wait and a margin.
-    fn ask_dump(&self, b: &saman::Blocking, env: &BTreeMap<String, String>, root: &Root) -> String {
+    /// Wait until the process of each service of HUB runs: the hub answers before them, and a question to a service is an
+    /// error until then. A hub that keeps no service, or has no `services/list`, is ready. A hub with a sequencer
+    /// (SEQUENCED) holds the events of the services until a serving step, so it is asked to answer when they run.
+    fn services_run(b: &saman::Blocking, hub: &Hub, sequenced: bool, within: Duration) -> R {
+        let mut conn = Conn::open(b, &hub.socket, Duration::from_secs(2))?;
+        let (user, caps) = (HelloSpec::user(), &mut Captures::default());
+        Self::do_hello(b, &mut conn, &hub.cap(), &user, caps, None)?;
+        let mut ask = |conn: &mut Conn, method: &str, params: Value| {
+            let id = conn.next_id;
+            conn.next_id += 1;
+            let line = json!({"id": id, "method": method, "params": params});
+            conn.send_line(&line.to_string(), true)?;
+            conn.expect(b, &json!({"id": id}), within, caps)
+        };
+        if sequenced {
+            return ask(&mut conn, "__test_services_run", json!({}))
+                .map(drop)
+                .map_err(|e| {
+                    let log = hub.log_tail(b);
+                    format!("a service does not run: {e}; the hub's log:\n{log}")
+                });
+        }
+        let mut follows = false;
+        loop {
+            let answer = ask(&mut conn, "services/list", json!({}))?;
+            let all = answer["result"]["services"].as_array();
+            if all.is_none_or(|all| all.iter().all(|s| s["state"] == "running")) {
+                return Ok(());
+            }
+            if !follows {
+                let cursor = answer["result"]["cursor"].clone();
+                ask(&mut conn, "bus/subscribe", json!({"cursors": [cursor]}))?;
+                follows = true;
+            }
+            let moved = json!({"event": "bus/change", "data": {"store": "services"}});
+            conn.expect(b, &moved, within, &mut Captures::default())
+                .map_err(|e| {
+                    let log = hub.log_tail(b);
+                    format!("a service does not run ({answer}): {e}; the hub's log:\n{log}")
+                })?;
+        }
+    }
+
+    /// What the threads of each service process of H wait on ([`proc_waits`]); its processes are those that
+    /// `services/list` names on a connection of its own. The question, its connect too, takes at most half of what is
+    /// left of the row's bound, so that the dump and the evidence are still taken.
+    fn service_waits(&self, b: &saman::Blocking, h: &Hub) -> String {
+        let within = self.failure_wait(FAILURE_SERVICES);
+        hub::row_waits_until(stund::real::instant() + within);
+        let listed = ask_services(b, h, within);
+        hub::row_waits_until(self.bound_end);
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(e) => return format!("\nhub {}: its services are not known: {e}", h.name),
+        };
+        let mut out = String::new();
+        for s in listed["result"]["services"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let name = s["service"].as_str().unwrap_or("?");
+            match s["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) {
+                Some(pid) => out.push_str(&format!(
+                    "\nservice {name} of hub {} (pid {pid}), what it waits on:\n{}",
+                    h.name,
+                    proc_waits(b, pid)
+                )),
+                None => out.push_str(&format!(
+                    "\nservice {name} of hub {}: {}, with no process",
+                    h.name, s["state"]
+                )),
+            }
+        }
+        out
+    }
+
+    /// MOST, or half of what is left of the row's bound when that is less.
+    fn failure_wait(&self, most: Duration) -> Duration {
+        let left = self
+            .bound_end
+            .saturating_duration_since(stund::real::instant());
+        (left / 2).min(most)
+    }
+
+    /// H's dump for a failure ([`Runner::ask_dump`]), waited for at most half of what is left of the row's bound, so that
+    /// the evidence is still copied.
+    fn failure_dump(&self, b: &saman::Blocking, h: &Hub) -> String {
+        let said = self.ask_dump(b, &h.env.vars, &h.root, self.failure_wait(FAILURE_DUMP));
+        format!("\nhub {}: {said}", h.name)
+    }
+
+    /// The hub of ROOT (found with ENV, as a `run` finds it) asked for its dump (`debug stacks`): the dumps of the hub and
+    /// of its jobs service land in their log folders, which the row's evidence keeps. What it said, for the failure, once
+    /// both dumps are there; never longer than WITHIN.
+    fn ask_dump(
+        &self,
+        b: &saman::Blocking,
+        env: &BTreeMap<String, String>,
+        root: &Root,
+        within: Duration,
+    ) -> String {
+        let begun = stund::real::instant();
         let (out, err) = (
             root.path().join("debug-stacks.log"),
             root.path().join("debug-stacks.err"),
@@ -1184,6 +1437,9 @@ impl Runner<'_> {
         let log = |p: &Path| {
             eitri::open_append(b, p, Some(0o644)).map(|f| Io::file(std::os::fd::OwnedFd::from(f)))
         };
+        let text = |p: &Path| eitri::fs::read_to_string(b, p).unwrap_or_default();
+        // every ask of this root appends to the two files: what this one says starts where they end now
+        let (had_out, had_err) = (text(&out).len(), text(&err).len());
         let (Ok(out_io), Ok(err_io)) = (log(&out), log(&err)) else {
             return "the hub's dump was not asked for (no file for its answer)".into();
         };
@@ -1196,17 +1452,16 @@ impl Runner<'_> {
         let Ok(mut child) = child else {
             return "the hub's dump was not asked for (the command did not start)".into();
         };
-        // its end is the event (its pidfd), for at most 20 s; one that overran is ended
-        if !crate::wait::ends(child.id(), Some(Duration::from_secs(20))) {
+        // its end is the event (its pidfd), for at most WITHIN; one that overran is ended
+        if !crate::wait::ends(child.id(), Some(within)) {
             annall::done(child.kill(), "end the dump's ask");
         }
         annall::done(child.wait(), "reap the dump's ask");
-        let said = |p: &Path| eitri::fs::read_to_string(b, p).unwrap_or_default();
-        format!(
-            "the hub's dump: {} {}",
-            said(&out).trim(),
-            said(&err).trim()
-        )
+        let said = |p: &Path, had: usize| text(p).get(had..).unwrap_or_default().to_owned();
+        let (out, err) = (said(&out, had_out), said(&err, had_err));
+        let left = within.saturating_sub(stund::real::instant().saturating_duration_since(begun));
+        let missing = await_service_dump(b, &out, left);
+        format!("the hub's dump: {} {}{missing}", out.trim(), err.trim())
     }
 
     /// Run the program with ARGS in ROOT, COPIES at once, and wait for all (WITHIN): each one's exit code and output.
@@ -1240,8 +1495,13 @@ impl Runner<'_> {
                 .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
             children.push((child, out_path, err_path));
         }
-        // the window counts the time this run ran, not the time a loaded host took to run it
-        let mut deadline = hub::Deadline::new(within, None);
+        // the window counts the time these runs ran, not the time a loaded host took to run them: it looks at their
+        // processes (a window with no process to look at charges every millisecond: a `git init` that a host of load
+        // 59 did not run for 30 s failed a row, gate c26b)
+        let mut deadline = hub::Deadline::watching(
+            within,
+            hub::watched(None, children.iter().map(|(c, _, _)| Some(c.id()))),
+        );
         let mut done = Vec::new();
         for (mut child, out_path, err_path) in children {
             let status = loop {
@@ -1250,7 +1510,7 @@ impl Runner<'_> {
                 }
                 if deadline.left(b).is_zero() {
                     // where the hub waits while the copy still runs: its dump, kept with the row's evidence
-                    let dumped = self.ask_dump(b, env, root);
+                    let dumped = self.ask_dump(b, env, root, Duration::from_secs(20));
                     // the child is ended; it may have exited in the meantime
                     annall::done(child.kill(), "end a copy that overran");
                     annall::done(child.wait(), "reap a copy that overran");
@@ -1316,11 +1576,16 @@ impl Runner<'_> {
             .unwrap_or(1);
         let retry_until = Instant::now() + ms(&step.obj, "retry_ms", 0);
         let within = ms(&step.obj, "within_ms", 30_000);
+        // why the try before this one was not good: a try that is cut short does not hide it
+        let mut before = String::new();
         loop {
-            let outs = self.run_copies(b, &bin, &args, &env, &root, (copies, within))?;
+            let outs = self
+                .run_copies(b, &bin, &args, &env, &root, (copies, within))
+                .map_err(|e| format!("{e}{before}"))?;
             match self.check_run(b, idx, step, &outs) {
                 Ok(()) => return Ok(()),
-                Err(_) if Instant::now() < retry_until => {
+                Err(e) if Instant::now() < retry_until && !hub::row_is_over() => {
+                    before = format!("; the try before it: {e}");
                     // timer: user-schedule — the scenario's own `retry_ms`: it asks for the run to be tried again
                     stund::sleep_blocking(Duration::from_millis(100))
                 }
@@ -1701,6 +1966,7 @@ impl Runner<'_> {
             step.obj.get("json").ok_or("expect needs \"json\"")?,
             false,
         );
+        let past = step.obj.get("past").map(|p| self.subst(b, idx, p, false));
         let within = ms(&step.obj, "within_ms", 5000);
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let conn = self
@@ -1710,7 +1976,7 @@ impl Runner<'_> {
         if step.verb == "expect" {
             conn.expect(b, &pattern, within, &mut self.caps)
         } else {
-            conn.expect_next(b, &pattern, within, &mut self.caps)
+            conn.expect_next(b, &pattern, past.as_ref(), within, &mut self.caps)
         }
         .map(|_| ())
     }
@@ -1743,17 +2009,21 @@ impl Runner<'_> {
         );
         let line = format!("{request}\n");
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
-        let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
+        let pids = self.watched_pids(idx);
         let conn = self
             .conns
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
-        let mut deadline = hub::Deadline::new(within, hub_pid);
+        let mut deadline = hub::Deadline::watching(within, pids);
+        // the last reply that did not match: a wait for the next one that is cut short does not hide it
+        let mut before = String::new();
         loop {
             conn.send_bytes(line.as_bytes())?;
             let left = deadline.left(b);
             // the reply is taken off the connection whether it matches or not, so none piles up for later steps
-            let reply = conn.expect(b, &json!({ "id": id }), left, &mut Captures::default())?;
+            let reply = conn
+                .expect(b, &json!({ "id": id }), left, &mut Captures::default())
+                .map_err(|e| format!("{e}{before}"))?;
             let mut trial = self.caps.clone();
             match matcher::matches(&pattern, &reply, &mut trial) {
                 Ok(()) => {
@@ -1766,7 +2036,8 @@ impl Runner<'_> {
                         deadline.ended(within)
                     ));
                 }
-                Err(_) => {
+                Err(e) => {
+                    before = format!("; the reply before it did not match ({e}): {reply}");
                     if let Some(ms) = step.obj.get("advance_ms").and_then(Value::as_u64) {
                         conn.advance(b, ms, deadline.left(b))?;
                     }
@@ -1781,7 +2052,8 @@ impl Runner<'_> {
     /// `conn`.  The registry is the one the code holds (`runstav::registry::methods_json`, what `ratatoskr methods
     /// --json` prints); a step that names `registry` reads that file instead (a relative path is from the current
     /// directory), as a test of the runner itself does.  Each must be refused
-    /// `invalid-params` with a `path`: for `{}` one of the required keys, for the wrong type that key.  `hello`, which
+    /// `invalid-params` with a `path`: for `{}` one of the required keys, for the wrong type that key or a place in it
+    /// (`source.kind`: a value with a tag reads `[]` as one with no tag).  `hello`, which
     /// a connection says once, and a method whose classes leave out `user`, go on a fresh connection (no hello: the
     /// service class) each time.
     fn bad_params(&mut self, b: &saman::Blocking, step: &Step) -> R {
@@ -1852,9 +2124,13 @@ impl Runner<'_> {
                     Ok(a) => {
                         let code = a["error"]["code"].as_str();
                         let path = a["error"]["path"].as_str();
-                        if code != Some("invalid-params")
-                            || !path.is_some_and(|x| want.contains(&x))
-                        {
+                        let there = |x: &str| {
+                            want.iter().any(|w| {
+                                x.strip_prefix(w)
+                                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                            })
+                        };
+                        if code != Some("invalid-params") || !path.is_some_and(there) {
                             failed.push(format!(
                                 "{name} {p}: wanted invalid-params at one of {want:?}, got {a}"
                             ));
@@ -2068,7 +2344,8 @@ impl Runner<'_> {
                     "{name:?} is not a process this scenario spawned (only those can be waited for)"
                 )
             })?;
-            let mut deadline = hub::Deadline::new(within, None);
+            // the child's own time, as a hub's window is ([`hub::Deadline`])
+            let mut deadline = hub::Deadline::new(within, Some(child.id()));
             loop {
                 if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
                     break s;
@@ -2112,8 +2389,8 @@ impl Runner<'_> {
             .unwrap_or(true);
         if want && step.obj.contains_key("contains") {
             let text = self.text(b, idx, step, "contains")?;
-            let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
-            let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), hub_pid);
+            let mut deadline =
+                hub::Deadline::watching(ms(&step.obj, "within_ms", 5000), self.watched_pids(idx));
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for its folder to say so (the watch is made before each look)
@@ -2326,11 +2603,15 @@ impl Runner<'_> {
                 .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
-        // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
-        let written = if eitri::fs::present(b, &path) {
-            eitri::fs::write_in_place(b, &path, text)
+        // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did. That empties
+        // the file first, and a hub that reads it then sees an empty one; `replace` gives the new text in one step.
+        let replace = step.obj.get("replace").and_then(Value::as_bool);
+        let written = if replace.unwrap_or(false) {
+            eitri::replace_file(b, &path, text.as_bytes()).map_err(|e| e.to_string())
+        } else if eitri::fs::present(b, &path) {
+            eitri::fs::write_in_place(b, &path, text).map_err(|e| e.to_string())
         } else {
-            eitri::fs::write(b, &path, text)
+            eitri::fs::write(b, &path, text).map_err(|e| e.to_string())
         };
         written.map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(mode) = str_of(&step.obj, "mode") {
@@ -2350,24 +2631,34 @@ impl Runner<'_> {
         crate::http::file_grep_absent(b, &paths, absent.as_bytes())
     }
 
+    /// `sqlite`: the statements of `sql_file` and `sql` written into the file at `path`, then `query` read on a
+    /// read-only probe. The write never comes from a second writer of a live store: a new file is seeded
+    /// (`urdr::seed`), an existing one that no writer holds is written under its writer lease (`urdr::seed_into`), and
+    /// one that a store of a running hub holds is written by that store's owner (`__test_sql`).
     fn sqlite(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(self.text(b, idx, step, "path")?);
         if let Some(parent) = path.parent() {
             eitri::fs::create_dir_all(b, parent).map_err(|e| e.to_string())?;
         }
-        let db = urdr::open_fixture(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
+        let mut script = String::new();
         if step.obj.contains_key("sql_file") {
             let file = self.text(b, idx, step, "sql_file")?;
             let sql = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
-            urdr::run_script(&db, &sql).map_err(|e| format!("{file}: {e}"))?;
+            script.push_str(&sql);
+            script.push('\n');
         }
         for sql in self.strings(b, idx, step, "sql")? {
-            urdr::run_script(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
+            script.push_str(&sql);
+            script.push_str(";\n");
+        }
+        if !script.is_empty() {
+            self.write_sql(b, &path, &script)?;
         }
         if step.obj.contains_key("query") {
             let sql = self.text(b, idx, step, "query")?;
+            let db = urdr::open_probe(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
             let pattern = self.subst(
                 b,
@@ -2378,6 +2669,52 @@ impl Runner<'_> {
             matcher::matches(&pattern, &rows, &mut self.caps).map_err(|e| format!("{sql}: {e}"))?;
         }
         Ok(())
+    }
+
+    /// SCRIPT written into the file at PATH by the one writer it may have ([`Self::sqlite`]). The file's lease says who
+    /// that is: a refused lease (nothing is written then) means that a store of a live hub holds the file.
+    fn write_sql(&mut self, b: &saman::Blocking, path: &Path, script: &str) -> R {
+        let there = eitri::fs::exists(b, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let seeded = if there {
+            urdr::seed_into(b, path, script)
+        } else {
+            urdr::seed(b, path, script)
+        };
+        let leased = match seeded {
+            Ok(()) => return Ok(()),
+            Err(e @ urdr::Error::Leased { .. }) => format!("{}: {e}", path.display()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let i = self
+            .hubs
+            .iter_mut()
+            .position(|h| path.starts_with(h.root.path()) && h.exited().is_none())
+            .ok_or(leased)?;
+        let store = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("{}: no file name", path.display()))?
+            .to_string();
+        let hub = &self.hubs[i];
+        let mut conn = Conn::open(b, &hub.socket, Duration::from_secs(2))?;
+        conn.hub_pid = Some(hub.pid);
+        let cap = hub.cap();
+        Self::do_hello(b, &mut conn, &cap, &HelloSpec::user(), &mut self.caps, None)?;
+        let req = json!({"id": "sql", "method": "__test_sql", "params": {"store": store, "sql": [script]}});
+        conn.send_bytes(format!("{req}\n").as_bytes())?;
+        let want = json!({"id": "sql", "result": {"store": store}});
+        conn.expect(b, &want, Duration::from_secs(10), &mut Captures::default())
+            .map(drop)
+            .map_err(|e| format!("{}: __test_sql: {e}", path.display()))
+    }
+
+    /// The processes a wait of the row depends on ([`hub::watched`]): the hub of IDX, the child of every connection
+    /// (a bridge), and every process the row spawned. The window of the wait is the own time of all of them.
+    fn watched_pids(&self, idx: Option<usize>) -> Vec<u32> {
+        let hub = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
+        let conns = self.conns.values().map(Conn::child_pid);
+        let spawned = self.spawned.values().map(|c| Some(c.id()));
+        hub::watched(hub, conns.chain(spawned))
     }
 
     /// `spawn_conn`: a child whose stdin and stdout are connection `conn`.  `env` is its whole environment (`{}` is
@@ -2459,8 +2796,8 @@ impl Runner<'_> {
             .ok_or("\"capture\" names the value")?
             .to_string();
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
-        let hub_pid = idx.and_then(|i| self.hubs.get(i)).map(|h| h.pid);
-        let mut deadline = hub::Deadline::new(ms(&step.obj, "within_ms", 5000), hub_pid);
+        let mut deadline =
+            hub::Deadline::watching(ms(&step.obj, "within_ms", 5000), self.watched_pids(idx));
         loop {
             // the watch is made before the look, so a change in between is never missed
             let folder = watch_near(b, Path::new(&path))?;
@@ -2554,18 +2891,33 @@ impl Runner<'_> {
             });
         }
         let mut samples: Vec<f64> = Vec::new();
-        for _ in 0..repeat {
-            if !samples.is_empty() {
-                let mean = samples.iter().sum::<f64>() / samples.len() as f64;
-                self.within_bound(&format!(
-                    " in {name} after {} of {repeat} repeats, {mean:.1} ms each on average",
-                    samples.len()
-                ))?;
-            }
+        for n in 0..repeat {
             let t = Instant::now();
-            for s in &inner {
-                self.step(b, s)
-                    .map_err(|e| format!("in {} ({}): {e}", s.verb, name))?;
+            // the scenario looked at its time right before the first repeat
+            let ran = if n == 0 {
+                Ok(())
+            } else {
+                in_time("the next repeat")
+            };
+            let ran = ran.and_then(|()| {
+                inner.iter().try_for_each(|s| {
+                    self.step(b, s)
+                        .map_err(|e| format!("in {} ({name}): {e}", s.verb))
+                })
+            });
+            if let Err(e) = ran {
+                let mean = match samples.len() {
+                    0 => String::new(),
+                    done => format!(
+                        ", {:.1} ms each on average",
+                        samples.iter().sum::<f64>() / done as f64
+                    ),
+                };
+                self.repeats = Some(format!(
+                    " in {name} after {} of {repeat} repeats{mean}",
+                    samples.len()
+                ));
+                return Err(e);
             }
             samples.push(t.elapsed().as_secs_f64() * 1000.0);
         }

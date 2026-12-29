@@ -6,11 +6,11 @@
 //! the reference machine, 2.0 twice as fast. The whole run is bounded at [`LIMIT`]; past it the bench fails and its
 //! container is removed. The hub records the result in the runner's registry record.
 
-use crate::linux::podman::{
+use jord::linux::podman::{
     self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
 };
-use crate::linux::probe::Probe;
-use crate::linux::{run, slices};
+use jord::linux::probe::Probe;
+use jord::linux::{run, slices};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -88,7 +88,7 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
             image: image.into(),
         }],
         memory: MEMORY.into(),
-        cpus: CPUS,
+        cpus: Some(CPUS),
         pids: podman::PIDS,
         proxy: None,
         net_hosts: vec![],
@@ -107,12 +107,14 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
             writes_tree: false,
             overlay: None,
             outputs: vec![OutputMount {
+                layer: None,
                 host: target.to_path_buf(),
                 inside: "/outputs/scratch".into(),
             }],
             caches: vec![],
             git_ro: None,
             jobserver: None,
+            trace: None,
             uses: vec![],
             out: None,
             env: vec![],
@@ -126,7 +128,12 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
         job_labels: false,
         allowed: vec![],
         render_node: None,
+        fs_matrix: None,
+        installed_bundle: None,
         tmp: None,
+        view: None,
+        views: None,
+        own: vec![],
     };
     podman::argv(&req, &caps, &ra)
         .map_err(|r| villa::Error::refused(r.message))?
@@ -138,15 +145,14 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
         .collect()
 }
 
+/// The kernel's table of routes.
+fn routes(b: &saman::Blocking) -> Option<String> {
+    eitri::fs::read_to_string(b, "/proc/net/route").ok()
+}
+
 /// The default route's interface speed (`/sys/class/net/<if>/speed`), in Mbit/s.
 fn link_hint(b: &saman::Blocking) -> Option<u64> {
-    let routes = eitri::read_string(
-        b,
-        std::path::Path::new("/proc/net/route"),
-        eitri::SMALL_FILE,
-    )
-    .ok()?;
-    let iface = routes.lines().skip(1).find_map(|l| {
+    let iface = routes(b)?.lines().skip(1).find_map(|l| {
         let w: Vec<&str> = l.split_whitespace().collect();
         (w.get(1) == Some(&"00000000")).then(|| w[0].to_string())
     })?;
@@ -168,7 +174,7 @@ pub fn run(b: &saman::Blocking, root: &Path, image: &str) -> villa::Result<(Benc
         eitri::fs::create_dir_all(b, d)
             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())).with_source(e))?;
     }
-    slices::ensure_tree(b, crate::serve::SLICE_ROOT, forseti::Profile::Dedicated)?;
+    slices::ensure_tree(b, crate::serve::SLICE_ROOT)?;
     let args = argv(image, &src, &target)?;
     let name = format!("{PREFIX}{ID}");
     let out = run::limited(b, Path::new("podman"), &args, &[], LIMIT);
@@ -198,15 +204,8 @@ pub fn run(b: &saman::Blocking, root: &Path, image: &str) -> villa::Result<(Benc
     }
     let t = parse(&stdout)
         .ok_or_else(|| villa::Error::invalid(format!("the bench printed no readings: {stdout}")))?;
-    let probe = Probe::system(
-        b,
-        "runner",
-        "drgnx-bench",
-        crate::serve::SLICE_ROOT,
-        root,
-        forseti::Profile::Dedicated,
-    )
-    .map_err(|e| villa::Error::io(format!("the probe: {e}")).with_source(e))?;
+    let probe = Probe::system(b, "runner", crate::serve::SLICE_ROOT, root)
+        .map_err(|e| villa::Error::io(format!("the probe: {e}")).with_source(e))?;
     let cores = probe.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(0);
     let mem = probe.memory(b).map(|m| m.total_mib).unwrap_or(0);
     Ok((result(&t, cores, mem, link_hint(b)), t))
@@ -217,6 +216,16 @@ mod tests {
     use super::*;
 
     const IMG: &str = "registry.example/fedora@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// [D] This machine's own table of routes is read: `/proc/net` is a link, which the kernel makes.
+    #[test]
+    fn the_kernels_table_of_routes_is_read() {
+        saman::entry(|b| {
+            let text = routes(b).expect("/proc/net/route");
+            assert!(text.starts_with("Iface"), "{text}");
+        })
+        .unwrap();
+    }
 
     /// [D] The readings come from the workload's last line; the speed is the reference over their sum; the result
     /// reads and writes as the registry keeps it; the container is capped at one core and 512 MiB, with no network,
@@ -255,7 +264,8 @@ mod tests {
         let a = argv(IMG, Path::new("/r/bench/src"), Path::new("/r/bench/target")).unwrap();
         let has = |pair: [&str; 2]| a.windows(2).any(|w| w == pair);
         assert!(
-            has(["--memory", MEMORY]) && has(["--memory-swap", MEMORY]),
+            // the bench holds no keys: it may swap, like any job without keys (the allocator design 5.3.5)
+            has(["--memory", MEMORY]) && has(["--memory-swap", "-1"]),
             "{a:?}"
         );
         assert!(has(["--cpus", "1"]), "{a:?}");

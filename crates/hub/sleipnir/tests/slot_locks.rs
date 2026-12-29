@@ -1,6 +1,5 @@
-//! The slot's locks. A `flock` belongs to an open file description, and a child forked by another thread shares it
-//! until it execs; the other tests spawn git all the time, so this test runs alone in its own binary, where no other
-//! thread forks while it holds a lock.
+//! The slot's locks, through the crate's public functions. A lock that is let go is free at once, also while a child that
+//! another thread forked still has its descriptor (`sync::slot::Held`).
 
 #![cfg(feature = "sync")]
 

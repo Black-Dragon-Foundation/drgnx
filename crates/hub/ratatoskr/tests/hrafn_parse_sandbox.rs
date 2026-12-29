@@ -11,16 +11,16 @@
 #![cfg(target_os = "linux")]
 
 use gleipnir::{Sandbox, Tier};
+use holl::parse_worker::Sandboxed;
 use hrafn::Lang;
 use hrafn::chunk::worker::{Init, Launch, Worker, WorkerError, WorkerSpec};
 use hrafn::chunk::{BUDGET, chunk_file_refs};
-use ratatoskr::parse_worker::Sandboxed;
 use runstav::paths::Env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const BIN: &str = env!("CARGO_BIN_EXE_drgnx");
 
 struct Fx {
     _dir: tempfile::TempDir,
@@ -60,16 +60,15 @@ impl Fx {
 
 fn launcher(b: &saman::Blocking, fx: &Fx) -> Sandboxed {
     let bin = PathBuf::from(BIN);
-    let sb = Sandbox::detect(b, Tier::Full, ratatoskr::sandbox::helper_at(&bin), None)
+    let sb = Sandbox::detect(b, Tier::Full, holl::sandbox::helper_at(&bin), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
-    Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin)
+    Sandboxed::new(b, sb, &fx.env(), bin)
 }
 
 /// (library path, sha256) of the grammar NAME the pack job built, or of `fixture:NAME` beside the lock.
 fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
-    let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
-    let grammars =
-        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+    let lock = PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+    let grammars = PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
     let path = if let Some(fx) = name.strip_prefix("fixture:") {
         lock.parent()
             .unwrap()
@@ -79,9 +78,10 @@ fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
         skald::registry::from_lock(&eitri::fs::read(b, &lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
-            .find(|e| e.name == name)
+            .find(|e| e.name() == name)
             .unwrap_or_else(|| panic!("{name} is not in the lock"))
-            .lib
+            .lib()
+            .to_path_buf()
     };
     let sha = skald::job::file_sha256(b, &path).unwrap();
     (path, sha)
@@ -126,7 +126,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
         let (chunks, symbols, refs) = got.unwrap_or_else(|e| panic!("{e}"));
         let (c2, s2, r2) = chunk_file_refs(
             b,
-            &ratatoskr::parse_worker::test_set(b),
+            &holl::parse_worker::test_set(b),
             "Cache.cs",
             Lang::Csharp,
             false,
@@ -137,7 +137,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
         // structural search and inline values over the same sandboxed process
         let probe = "class G { void M() { Foo(2); Foo(3); } }";
         let own = hrafn::structural::Pattern::new(
-            &ratatoskr::parse_worker::test_set(b),
+            &holl::parse_worker::test_set(b),
             Lang::Csharp,
             "Foo($A)",
             None,
@@ -201,7 +201,7 @@ fn bait(b: &saman::Blocking, fx: &Fx) -> Bait {
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn the_probe_started_plainly_reaches_what_it_tries_so_its_silence_in_the_sandbox_means_something() {
     saman::entry(|b2| {
-        use ratatoskr::proc::Command;
+        use holl::proc::Command;
         let fx = Fx::new(b2);
         let b = bait(b2, &fx);
         let w = spec(b2, "probe", "probe", "fixture:probe");
@@ -314,10 +314,10 @@ fn the_load_check_of_a_fetched_library_runs_in_the_sandbox() {
             min_abi: 14,
             queries: Vec::new(),
         };
-        let launch = ratatoskr::parse_worker::check_launch_on(l);
+        let launch = holl::parse_worker::check_launch_on(l);
         let start = launch(b2, &job).unwrap_or_else(|e| panic!("{e}"));
         let out = draugr::run(b2, start.spec, Duration::from_secs(20)).unwrap();
-        drop(start.hold);
+        (start.end)(b2);
         let said = out.stderr_text();
         // the probe exits 77 when any attempt worked
         assert_ne!(out.status.code(), Some(77), "the probe escaped: {said}");
@@ -325,6 +325,62 @@ fn the_load_check_of_a_fetched_library_runs_in_the_sandbox() {
         let left = leftovers(b2, &lib);
         clean(b2, &lib);
         assert!(left.is_empty(), "the load check wrote outside: {left:?}");
+    })
+    .unwrap();
+}
+
+/// The libraries where an install has them: the pack job's work folder and `grammars/` of the default data folder of a home
+/// (`~/.local/share/drgnx`), which is closed to every sandbox. The load check answers and the worker chunks from there, and
+/// their copies are gone after them.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_library_in_the_default_data_folder_is_checked_and_parsed() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let (built, sha256) = lib_of(b, "c-sharp");
+        let grammars = fx.p("home/.local/share/drgnx/grammars");
+        let staged = grammars.join(".staging-1/.work-1/lib-c-sharp");
+        let installed = grammars.join("c-sharp/c1");
+        for d in [&staged, &installed] {
+            eitri::fs::create_dir_all(b, d).unwrap();
+            eitri::fs::copy(b, &built, d.join("lib.so")).unwrap();
+        }
+        let query = staged.join("query.scm");
+        eitri::fs::write(b, &query, "(class_declaration) @c").unwrap();
+
+        let check = holl::parse_worker::check_launch_on(launcher(b, &fx));
+        let job = skald::job::CheckJob {
+            lib: staged.join("lib.so"),
+            name: "c-sharp".into(),
+            min_abi: 14,
+            queries: vec![("queries/tags.scm".into(), query)],
+        };
+        let start = check(b, &job).unwrap_or_else(|e| panic!("{e}"));
+        let out = draugr::run(b, start.spec, Duration::from_secs(20)).unwrap();
+        (start.end)(b);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.starts_with("ok "), "{said}{}", out.stderr_text());
+
+        let mut w = Worker::new(
+            WorkerSpec {
+                pack: "csharp".into(),
+                lib: installed.join("lib.so"),
+                grammar: "c-sharp".into(),
+                sha256,
+            },
+            csharp_init(b),
+            Arc::new(launcher(b, &fx)),
+        );
+        let (_, symbols, _) = w
+            .chunk(b, "a.cs", false, "class Kept {}", BUDGET)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(symbols.iter().any(|s| s.name == "Kept"), "{symbols:?}");
+        w.stop();
+        let root = fx.p(&format!(
+            "t/drgnx-grammar-{}",
+            rustix::process::geteuid().as_raw()
+        ));
+        assert_eq!(eitri::fs::read_dir(b, root).unwrap().len(), 0);
     })
     .unwrap();
 }
@@ -337,12 +393,11 @@ fn the_load_check_on_the_reduced_tier_starts_nothing_and_says_why() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let bin = PathBuf::from(BIN);
-        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None)
-        else {
+        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, holl::sandbox::helper_at(&bin), None) else {
             annall::err_line("SKIP: no reduced tier here");
             return;
         };
-        let l = Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin);
+        let l = Sandboxed::new(b, sb, &fx.env(), bin);
         let (lib, _) = lib_of(b, "c-sharp");
         let job = skald::job::CheckJob {
             lib,
@@ -350,7 +405,7 @@ fn the_load_check_on_the_reduced_tier_starts_nothing_and_says_why() {
             min_abi: 14,
             queries: Vec::new(),
         };
-        let launch = ratatoskr::parse_worker::check_launch_on(l);
+        let launch = holl::parse_worker::check_launch_on(l);
         match launch(b, &job) {
             Ok(_) => panic!("a check started on the reduced tier"),
             Err(e) => assert!(e.contains("reduced tier"), "{e}"),
@@ -366,12 +421,11 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let bin = PathBuf::from(BIN);
-        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None)
-        else {
+        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, holl::sandbox::helper_at(&bin), None) else {
             annall::err_line("SKIP: no reduced tier here");
             return;
         };
-        let l = Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin);
+        let l = Sandboxed::new(b, sb, &fx.env(), bin);
         let w = spec(b, "csharp", "c-sharp", "c-sharp");
         match l.start(b, &w) {
             Ok(_) => panic!("a worker started on the reduced tier"),
@@ -382,6 +436,155 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
             worker.chunk(b, "a.cs", false, "class A {}", BUDGET),
             Err(WorkerError::Dead(_))
         ));
+    })
+    .unwrap();
+}
+
+/// git in DIR with a fixed identity and no user or system config.
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    let off = std::ffi::OsStr::new("/dev/null");
+    let fixed = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    let spec = draugr::Spec {
+        program: "git".into(),
+        args: fixed
+            .iter()
+            .chain(args)
+            .map(std::ffi::OsString::from)
+            .collect(),
+        env: draugr::env::build(
+            &["PATH"],
+            &[],
+            &[("GIT_CONFIG_GLOBAL", off), ("GIT_CONFIG_SYSTEM", off)],
+        ),
+        cwd: Some(dir.to_path_buf()),
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    let out = draugr::run(b, spec, Duration::from_secs(60)).unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// The job's run of the JSON grammar from a repository of the fixture's `parser.c` with EXTRA appended, in the sandbox.
+fn build_in_sandbox(
+    b: &saman::Blocking,
+    fx: &Fx,
+    name: &str,
+    extra: &str,
+) -> Result<Vec<skald::job::Staged>, skald::job::JobError> {
+    let repo = fx.p(name);
+    let src = repo.join("src");
+    eitri::fs::create_dir_all(b, src.join("tree_sitter")).unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../skald/tests/fixtures/json-grammar");
+    eitri::fs::copy(b, fixture.join("parser.c"), src.join("parser.c")).unwrap();
+    for header in eitri::fs::read_dir(b, fixture.join("tree_sitter")).unwrap() {
+        let header = header.unwrap();
+        eitri::fs::copy(
+            b,
+            header.path(),
+            src.join("tree_sitter").join(header.file_name()),
+        )
+        .unwrap();
+    }
+    let mut c = eitri::read_string(b, &src.join("parser.c"), 8 << 20).unwrap();
+    c.push_str(extra);
+    eitri::replace_file(b, &src.join("parser.c"), c.as_bytes()).unwrap();
+    git(b, &repo, &["init", "-q"]);
+    git(b, &repo, &["add", "."]);
+    git(b, &repo, &["commit", "-q", "-m", "json"]);
+    let unit = skald::job::Unit {
+        name: "json".into(),
+        repo: repo.display().to_string(),
+        commit: git(b, &repo, &["rev-parse", "HEAD"]),
+        tree_sha256: skald::job::tree_hash(b, &repo).unwrap(),
+        src: "src".into(),
+    };
+    // read from a sources folder: a fetch takes a public https address only
+    let sources = fx.p(&format!("t/sources-{name}"));
+    skald::job::copy_tree(b, &repo, &sources.join("json").join(&unit.commit)).unwrap();
+    let mut opts = sandboxed_job(b, fx, name);
+    opts.sources = Some(sources);
+    skald::job::run(b, &[unit], &[], &opts)
+}
+
+/// The pack job's options with each child under the sandbox, its staging folder the test's NAME.
+fn sandboxed_job(b: &saman::Blocking, fx: &Fx, name: &str) -> skald::job::Options {
+    skald::job::Options::new(
+        fx.p(&format!("t/staging-{name}")),
+        14,
+        holl::parse_worker::check_launch_on(launcher(b, fx)),
+        holl::parse_worker::build_launch_on(launcher(b, fx)),
+        holl::parse_worker::fetch_launch_on(launcher(b, fx)),
+    )
+}
+
+/// A few lines of a grammar's source can ask for a very large object: the compiler's child writes no file over the limit.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_grammar_source_cannot_fill_the_disk() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let got = build_in_sandbox(b, &fx, "huge", "\n__asm__(\".zero 0x40000000\");\n");
+        assert!(
+            matches!(got, Err(skald::job::JobError::Build(_))),
+            "{got:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// git runs in the sandbox and reaches its repository through the fetch's own proxy alone: a host on a private address
+/// is refused there, and the error says so. No network is used.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_fetch_of_a_private_host_is_refused() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let got = skald::job::pin(
+            b,
+            "https://10.0.0.1/repo",
+            &"0".repeat(40),
+            "src",
+            &sandboxed_job(b, &fx, "private"),
+        );
+        assert!(
+            matches!(&got, Err(skald::job::JobError::Fetch(m)) if m.contains("private address")),
+            "{got:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// A grammar's source that includes a file of the user does not get it: the compiler runs in the sandbox too. The same
+/// source without the include builds there, so the refusal is the include's.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_grammar_source_cannot_include_a_file_of_the_user() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let control = build_in_sandbox(b, &fx, "control", "\n");
+        assert!(control.is_ok(), "the control does not build: {control:?}");
+        let secret = fx.p("home/secret.h");
+        eitri::fs::write(b, &secret, "static const int drgnx_secret = 1;\n").unwrap();
+        let got = build_in_sandbox(
+            b,
+            &fx,
+            "reads",
+            &format!("\n#include \"{}\"\n", secret.display()),
+        );
+        assert!(
+            matches!(&got, Err(skald::job::JobError::Build(m)) if m.contains("secret.h")),
+            "the compiler read a file of the user: {got:?}"
+        );
     })
     .unwrap();
 }

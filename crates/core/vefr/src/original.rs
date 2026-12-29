@@ -9,6 +9,8 @@
 //!   wait) before and after every read: the kernel queues the event inside the writer's `write(2)`, so a read that
 //!   starts after the write returns sees it. Elsewhere the file's length and
 //!   modification time are compared with the ones at open. The original is then stale and every read is a `Conflict`.
+//!   A view of a file that only reads ([`Original::open_growing`]) is not stale when the file is only longer: a log
+//!   grows all the time, and the bytes up to the length at open are shown.
 //! - **Save over its own mapping:** a save writes a temporary file and renames it; the mapping keeps the old inode.
 //!
 //! The file is opened through eitri (a link in the path is refused); the map is `memmap2`'s.
@@ -179,11 +181,36 @@ pub struct Original {
     watch: Watch,
     stale: AtomicBool,
     path: PathBuf,
-    /// Held for the stat comparison where there is no inotify.
-    _file: File,
+    /// For the file's length now, and for the stat comparison where there is no inotify.
+    file: File,
+    /// A longer file is not a changed one.
+    grows: bool,
+    /// For a file that may grow: the last bytes it had when it was mapped. A file that was cut and written again does
+    /// not hold them at the same place.
+    tail: Vec<u8>,
+}
+
+/// How many of the last bytes show that a longer file is the old one with more added.
+const TAIL: usize = 64;
+
+/// The bytes of FILE before byte END, at most [`TAIL`] of them; none when the file does not hold them.
+fn tail_at(file: &File, end: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; end.min(TAIL)];
+    let from = (end - bytes.len()) as u64;
+    std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, from).ok()?;
+    Some(bytes)
 }
 
 impl Original {
+    /// [`Original::open`] for a view that only reads: what is added to the file later is accepted.
+    pub fn open_growing(b: &saman::Blocking, path: &Path) -> villa::Result<Original> {
+        let mut orig = Original::open(b, path)?;
+        orig.grows = true;
+        // a file that changed since it was mapped has no tail to compare, and a later change then makes it stale
+        orig.tail = tail_at(&orig.file, orig.len).unwrap_or_default();
+        Ok(orig)
+    }
+
     /// Maps the regular file at the absolute path `path`.
     pub fn open(b: &saman::Blocking, path: &Path) -> villa::Result<Original> {
         install_guard()?;
@@ -225,7 +252,9 @@ impl Original {
             watch,
             stale: AtomicBool::new(false),
             path: path.into(),
-            _file: file,
+            file,
+            grows: false,
+            tail: Vec::new(),
         })
     }
 
@@ -279,11 +308,15 @@ impl Original {
             }
             #[cfg(not(target_os = "linux"))]
             Watch::Stat { len, mtime } => self
-                ._file
+                .file
                 .metadata()
                 .map(|m| m.len() != *len || m.modified().ok() != *mtime)
                 .unwrap_or(true),
         };
+        // the file only grew: it still holds, at the old end, what it held there
+        if changed && self.grows && tail_at(&self.file, self.len).is_some_and(|t| t == self.tail) {
+            return false;
+        }
         if changed {
             self.stale.store(true, Ordering::Release);
         }
@@ -312,6 +345,25 @@ impl Original {
         let r = f(self.slice_unchecked(range));
         self.check()?;
         Ok(r)
+    }
+
+    /// Gives back the memory of the pages that lie whole in `range`: they are read from the file again when they are
+    /// asked for. An index of a huge file reads every byte once, and this keeps the file out of the process's memory.
+    pub fn release(&self, range: Range<usize>) {
+        #[cfg(unix)]
+        if let Some(m) = &self.map {
+            let page = page_size();
+            let (from, to) = (range.start.div_ceil(page) * page, range.end / page * page);
+            if from < to {
+                // SAFETY: the map is private, read-only and of a file: no page of it holds anything of its own, so a
+                // page that is dropped reads the same file again.
+                let done = unsafe {
+                    m.unchecked_advise_range(memmap2::UncheckedAdvice::DontNeed, from, to - from)
+                };
+                // an advice the kernel does not take costs memory only
+                drop(done);
+            }
+        }
     }
 
     /// The mapped bytes without the checks. Only for code that checks afterwards (summaries computed inside the

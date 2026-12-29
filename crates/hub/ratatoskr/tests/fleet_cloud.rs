@@ -15,18 +15,21 @@
 //! the row waits on the announcement. The credentials are fake ones built in pieces; nothing leaves the fleet's
 //! network.
 //!
-//! The drills (`mod cloud`) also install the shared `sleipnir` (a `test-hooks` build, from the share the mock mounts
+//! The drills (`mod cloud`) also install the shared runner bundle (a `test-hooks` build, from the share the mock mounts
 //! into its machines) and run the machine's watchdog with a clock file, so its limits come due when a row writes the
 //! time, and a power-off command that tells the mock the machine powered itself off (it ends, as it was started to).
 #![cfg(target_os = "linux")]
 
-use ratatoskr::runners::cloud::aws::{Aws, AwsCfg};
-use ratatoskr::runners::cloud::ca::{Agent, Ca, UserKey, pin};
-use ratatoskr::runners::cloud::creds::{Resolver, Source};
-use ratatoskr::runners::cloud::{InstanceState, Market, Provider, StartReq};
-use ratatoskr::runners::ssh_config;
-use ratatoskr::runners::transport::{Channel, Channels, LinkError, OpensshTransport, Transport};
-use ratatoskr::runners::{CloudSsh, Remote, RunnerCfg};
+#[path = "support/fleet_root.rs"]
+mod fleet_root;
+
+use holl::runners::cloud::aws::{Aws, AwsCfg};
+use holl::runners::cloud::ca::{Agent, Ca, UserKey, pin};
+use holl::runners::cloud::creds::{Resolver, Source};
+use holl::runners::cloud::{InstanceState, Market, Provider, StartReq};
+use holl::runners::ssh_config;
+use holl::runners::transport::{Channel, Channels, LinkError, OpensshTransport, Transport};
+use holl::runners::{CloudSsh, Remote, RunnerCfg};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,8 +59,7 @@ fn aws() -> Aws {
 
 /// The fleet's mock, `http://HOST:PORT/`.
 fn endpoint() -> String {
-    std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
-        .expect("fleet.sh test passes the mock's endpoint")
+    stig::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS").expect("fleet.sh test passes the mock's endpoint")
 }
 
 /// One request to the fleet's mock; its whole answer.
@@ -198,7 +200,7 @@ async fn start_on(b: &saman::Blocking, name: &str, market: Market) -> Machine {
 }
 
 /// The machine the drills' runner roots report to admission: idle, with room.
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 /// A watchdog's limits, in seconds.
@@ -245,7 +247,7 @@ impl Machine {
 
     /// SCRIPT's stdout on the machine, or its stderr as the error.
     fn try_sh(&self, b: &saman::Blocking, script: &str) -> Result<String, String> {
-        let out = ratatoskr::proc::Command::new("ssh")
+        let out = holl::proc::Command::new("ssh")
             .arg("-F")
             .arg(self.ssh_config(b))
             .arg(&self.cfg.host)
@@ -265,15 +267,9 @@ impl Machine {
             .unwrap_or_else(|e| panic!("{}: {script}: {e}", self.name()))
     }
 
-    /// A fresh runner root ~/NAME: the shared `sleipnir` as bundle `test`, and the quiet machine.
+    /// A fresh runner root NAME, with the quiet machine.
     fn install(&self, b: &saman::Blocking, name: &str) -> String {
-        let home = self.sh(b, "echo $HOME");
-        let root = format!("{home}/{name}");
-        self.sh(b, &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
-             && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
-        ));
-        root
+        crate::fleet_root::install(b, name, QUIET_MACHINE, |script| self.sh(b, script))
     }
 
     /// The base image by digest, once the machine has loaded it at boot.
@@ -332,13 +328,13 @@ impl Machine {
         root: &str,
         hub: &str,
         wd: &str,
-    ) -> (Channels, ratatoskr::proc::Piped) {
-        let mut child = ratatoskr::proc::Command::new("ssh")
+    ) -> (Channels, holl::proc::Piped) {
+        let mut child = holl::proc::Command::new("ssh")
             .arg("-F")
             .arg(self.ssh_config(b))
             .arg(&self.cfg.host)
             .arg(format!(
-                "{root}/bin/test/sleipnir serve --root {root} --prefix fl{hub} --hub-id {hub} --profile dedicated \
+                "{root}/bin/test/sleipnir serve --root {root} --prefix fl{hub} --hub-id {hub} \
                  --watchdog {wd}"
             ))
             .spawn_piped(b)
@@ -364,15 +360,34 @@ mod ca {
     #[test]
     #[ignore = "fleet"]
     fn a_cloud_machine_is_reached_by_certificate_only() {
+        // the user's agent is named by `SSH_AUTH_SOCK` in the environment, which the ssh the transport starts inherits:
+        // this process's never changes, so the row runs in a child of this binary that has it (the parent picks the path)
+        const USERS_CHILD: &str = "DRGNX_TEST_CLOUD_USERS_AGENT_CHILD";
+        let Some(users) = stig::var_os(USERS_CHILD).map(std::path::PathBuf::from) else {
+            let dir = tempfile::tempdir().unwrap();
+            let users = dir.path().join("users-agent.sock");
+            let run = raun::proc::rerun_test_inheriting(
+                "ca::a_cloud_machine_is_reached_by_certificate_only",
+                true,
+                &[
+                    ("SSH_AUTH_SOCK", users.as_os_str()),
+                    (USERS_CHILD, users.as_os_str()),
+                ],
+            )
+            .unwrap();
+            assert!(
+                run.status.success(),
+                "the row failed in its child:\n{}",
+                run.output
+            );
+            return;
+        };
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let m = start(b, "c1").await;
                 // the user's agent: a listener that records any connection
-                let users = m.runtime.path().join("users-agent.sock");
                 let fake = eitri::socket::listen_unix_async(&users).await.unwrap();
                 fake.set_nonblocking(true).unwrap();
-                // SAFETY: the rows run one at a time (--test-threads=1); the ssh the transport starts inherits it
-                unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
                 let t = OpensshTransport::for_fleet_row(m.runtime.path());
                 let ch = t
                     .open(&m.cfg)
@@ -418,7 +433,6 @@ mod ca {
                 assert!(matches!(t.open(&other).await, Err(LinkError::Refused(_))));
                 t.stop("c1-other").await;
 
-                unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
                 match fake.accept() {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                     other => panic!("the user's agent was asked: {other:?}"),
@@ -447,7 +461,11 @@ mod ca {
                 // the machine's sshd restarts with new host keys (the knob returns once it has)
                 knob(b, "rotate-hostkey", &format!("{{\"id\": \"{}\"}}", m.id));
                 match t.open(&m.cfg).await {
-                    Err(LinkError::HostKeyChanged(_)) => {}
+                    Err(LinkError::HostKeyChanged(why)) => {
+                        let state = state_of(b, &m.id);
+                        let id = &m.id;
+                        annall::eline!("end state: {id} {state}, host key changed: {why:?}");
+                    }
                     Err(e) => panic!("a changed host key must be refused as one, not {e:?}"),
                     Ok(_) => panic!("a host key that is not the pinned one was accepted"),
                 }
@@ -465,12 +483,12 @@ mod ca {
 mod cloud {
     use super::*;
     use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
-    use ratatoskr::runners::cloud::CloudError;
-    use ratatoskr::runners::cloud::meter::{CapState, Meter, Rates, StartCost, needs_login_text};
-    use ratatoskr::runners::cloud::sweep::{Bounds, Ended, Pass, Sweeper};
-    use ratatoskr::runners::link::{LinkEvent, Session};
-    use ratatoskr::runners::local::{Admission, LocalRunner};
-    use ratatoskr::runners::queue::{
+    use holl::runners::cloud::CloudError;
+    use holl::runners::cloud::meter::{CapState, Meter, Rates, StartCost, needs_login_text};
+    use holl::runners::cloud::sweep::{Bounds, Ended, Pass, Sweeper};
+    use holl::runners::link::{LinkEvent, Session};
+    use holl::runners::local::{Admission, LocalRunner};
+    use holl::runners::queue::{
         Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit,
     };
     use std::path::{Path, PathBuf};
@@ -493,7 +511,7 @@ mod cloud {
         dir: &Path,
         hub: &str,
     ) -> (
-        ratatoskr::runners::queue::TestQueue,
+        holl::runners::queue::TestQueue,
         UnboundedReceiver<LinkEvent>,
     ) {
         let (q, events) = Queue::for_test(
@@ -503,6 +521,8 @@ mod cloud {
                 exec_root: dir.to_path_buf(),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir),
                 store: dir.join("runtime.db"),
+                store_must_exist: false,
+                disks: urdr::disk::Disks::default(),
             },
         );
         q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -518,9 +538,15 @@ mod cloud {
         hub: &str,
         wd: &str,
         img: &str,
-    ) -> ratatoskr::proc::Piped {
+    ) -> holl::proc::Piped {
         let (channels, child) = m.serve(b, root, hub, wd);
-        let session = Session::start(m.name(), channels, q.route(), q.link_events());
+        let session = Session::start(
+            m.name(),
+            Default::default(),
+            channels,
+            q.route(),
+            q.link_events(),
+        );
         q.add_runner_on_owner(
             RemoteRunner {
                 os: Default::default(),
@@ -530,6 +556,8 @@ mod cloud {
                 accept: forseti::Accept::All,
                 grace_s: 120,
                 image: Some(img.into()),
+                role: forseti::MachineRole::Dedicated,
+                enabled: Default::default(),
             },
             session,
         );
@@ -561,7 +589,6 @@ mod cloud {
             timeout_s: 3600,
             restartable: true,
             writes_tree: false,
-            priority: None,
             for_user: None,
             gate: None,
             expect: Expect::default(),
@@ -578,7 +605,7 @@ mod cloud {
             local_only: false,
             writes: vec![],
             derived: Default::default(),
-            artifacts: vec![],
+            artifacts: Default::default(),
             os: Default::default(),
         };
         Submit {
@@ -592,7 +619,7 @@ mod cloud {
                 image: Some(img.into()),
                 ..Placement::default()
             },
-            pending: serde_json::Value::Null,
+            pending: None,
             inputs: None,
         }
     }
@@ -750,6 +777,13 @@ mod cloud {
                     .expect("the job is still the queue's");
                 assert_eq!(row.machine, None, "{row:?}");
                 assert!(row.waiting.is_some(), "it waits for a machine: {row:?}");
+                annall::eline!(
+                    "end state: {} {}, strikes {}, xcspot waits: {}",
+                    m.id,
+                    state_of(b, &m.id),
+                    r.strikes,
+                    row.waiting.unwrap_or_default()
+                );
             })
         })
         .unwrap()
@@ -830,6 +864,9 @@ mod cloud {
                 skuld::wait_until("the busy machine ended by its watchdog", WAIT, || {
                     ended(b, &busy.id).then_some(())
                 });
+                for (what, m) in [("idle", &idle), ("busy", &busy)] {
+                    annall::eline!("end state: {what} {} {}", m.id, state_of(b, &m.id));
+                }
             })
         })
         .unwrap()
@@ -931,6 +968,10 @@ mod cloud {
                 skuld::wait_until("the unwatched machine ended by the sweeper", WAIT, || {
                     ended(b, &unwatched.id).then_some(())
                 });
+                for (what, m) in [("watched", &watched), ("unwatched", &unwatched)] {
+                    annall::eline!("end state: {what} {} {}", m.id, state_of(b, &m.id));
+                }
+                annall::eline!("end state: the sweeper ended {:?}", swept.ended);
             })
         })
         .unwrap()

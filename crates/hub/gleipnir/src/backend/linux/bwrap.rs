@@ -651,7 +651,7 @@ mod tests {
             ] {
                 eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
             }
-            for f in ["home/u/proj/.env", "rt/s/S1/proxy.sock", "bin/ratatoskr"] {
+            for f in ["home/u/proj/.env", "rt/s/S1/proxy.sock", "bin/drgnx"] {
                 eitri::replace_file(b2, &b.join(f), b"x").unwrap();
             }
             Fx { _dir: dir, b }
@@ -707,7 +707,7 @@ mod tests {
 
         fn helper(&self) -> InnerCommand {
             InnerCommand {
-                source: self.p("bin/ratatoskr"),
+                source: self.p("bin/drgnx"),
                 inner_args: vec!["sandbox-inner".into()],
                 relay_args: vec![],
                 browser_host_args: vec![],
@@ -770,7 +770,7 @@ mod tests {
                     "{what}: the fd is the source"
                 );
             }
-            assert_eq!(fd_id(&opened.helper().fd), id(b, &fx.p("bin/ratatoskr")));
+            assert_eq!(fd_id(&opened.helper().fd), id(b, &fx.p("bin/drgnx")));
 
             // The write is swapped for a link to the canary after the open: the fd still holds the original.
             let task = fx.p("home/u/proj");

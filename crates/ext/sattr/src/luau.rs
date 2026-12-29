@@ -13,11 +13,11 @@ use bod::Origin;
 use mlua::{Lua, Table, VmState};
 
 use crate::generated::Api;
-use crate::generated::drgnx_api_v0_1_0::entry::AnsweredHow;
-use crate::generated::drgnx_api_v0_1_0::exports::entry;
-use crate::generated::drgnx_api_v0_1_0::types::Error;
+use crate::generated::drgnx_api_v0_2_0::entry::{Answer, AnsweredHow, Outcome};
+use crate::generated::drgnx_api_v0_2_0::exports::entry;
+use crate::generated::drgnx_api_v0_2_0::types::Error;
 use crate::generated::rt::HandleTable;
-use crate::{Caller, Limits};
+use crate::{Asked, Caller, Ends, Health, Limits, Stop};
 
 /// A Luau state with the API installed, for one extension.
 pub struct LuauHost {
@@ -26,6 +26,12 @@ pub struct LuauHost {
     deadline: Rc<Cell<Option<Duration>>>,
     caller: Arc<RwLock<Caller>>,
     limits: Limits,
+    health: Health,
+    /// Whether the extension was off when the running code began: a stop ends what ran before it, and what starts after
+    /// it runs, with each call into the API refused.
+    began_off: Rc<Cell<bool>>,
+    /// The number of the last call that the host gave one.
+    calls: std::cell::Cell<u64>,
     /// the extension's resource handles, held to `limits.handles`
     handles: Arc<Mutex<HandleTable>>,
     /// drops every handle and tells the editor (see [`LuauHost::unload`])
@@ -53,7 +59,7 @@ impl LuauHost {
     /// A state for EXTENSION with the API installed, sandboxed, held to LIMITS: every call may take `limits.steps`
     /// interrupt steps (a call or a loop edge each), and the state may hold `limits.memory_bytes` more than it starts
     /// with.
-    pub fn new<A: Api + 'static>(
+    pub fn new<A: Api + Ends + Send + 'static>(
         api: &Arc<Mutex<A>>,
         extension: &str,
         limits: Limits,
@@ -72,6 +78,10 @@ impl LuauHost {
         let caller = Arc::new(RwLock::new(Caller {
             extension: extension.to_string(),
             origin: Origin::Extension(extension.to_string()),
+            host: crate::HostKind::Luau,
+            place: None,
+            call: 0,
+            via: Vec::new(),
         }));
         let handles = Arc::new(Mutex::new(HandleTable::new(limits.handles)));
         crate::generated::install_luau(&lua, api, &caller, &handles, limits.max_list)
@@ -84,7 +94,14 @@ impl LuauHost {
         let budget = limits.steps;
         let deadline = Rc::new(Cell::new(None));
         let due = Rc::clone(&deadline);
+        let health = Health::new(api, extension, limits.failures);
+        let stop = health.stop.clone();
+        let began_off = Rc::new(Cell::new(false));
+        let off = Rc::clone(&began_off);
         lua.set_interrupt(move |_| {
+            if stop.stopped() && !off.get() {
+                return Err(mlua::Error::runtime("the extension was stopped"));
+            }
             counter.set(counter.get() + 1);
             if counter.get() > budget {
                 return Err(mlua::Error::runtime("the script used up its step budget"));
@@ -106,6 +123,9 @@ impl LuauHost {
             deadline,
             caller,
             limits,
+            health,
+            began_off,
+            calls: std::cell::Cell::new(0),
             handles,
             unload,
         })
@@ -122,64 +142,104 @@ impl LuauHost {
         &self.handles
     }
 
-    /// F with the step budget renewed and the call made for ORIGIN: an agent that has the extension act is the origin
-    /// of what the extension then does. A failure is a villa error.
+    /// The flag that ends this extension.
+    pub fn stop_flag(&self) -> Stop {
+        self.health.stop.clone()
+    }
+
+    /// ASKED with a number: its own, or the next one.
+    fn numbered(&self, asked: impl Into<Asked>) -> Asked {
+        let mut asked = asked.into();
+        if asked.call == 0 {
+            self.calls.set(self.calls.get() + 1);
+            asked.call = self.calls.get();
+        }
+        asked
+    }
+
+    /// F with the step budget renewed and the call made as ASKED: an agent that has the extension act is the origin of
+    /// what the extension then does, and each right is judged by the place. A failure is a villa error.
     fn guarded<T>(
         &self,
-        origin: Origin,
+        asked: Asked,
         f: impl FnOnce(&Lua) -> mlua::Result<T>,
     ) -> villa::Result<T> {
         self.steps.set(0);
         self.deadline.set(Some(
             stund::now() + Duration::from_millis(self.limits.ticks),
         ));
-        let before = self.set_origin(origin);
+        self.began_off.set(self.health.stop.stopped());
+        let before = self.enter(asked);
         let r = f(&self.lua);
-        self.set_origin(before);
+        self.enter(before);
         self.deadline.set(None);
         r.map_err(script_error)
     }
 
-    fn set_origin(&self, origin: Origin) -> Origin {
+    /// [`Self::guarded`] for a call of one of the extension's exports: none when it is off, and its failures count.
+    fn export<T>(&self, asked: Asked, f: impl FnOnce(&Lua) -> mlua::Result<T>) -> villa::Result<T> {
+        self.health.admit()?;
+        let r = self.guarded(asked, f);
+        self.health.count(r)
+    }
+
+    fn enter(&self, asked: Asked) -> Asked {
         let mut c = match self.caller.write() {
             Ok(c) => c,
             Err(p) => p.into_inner(),
         };
-        std::mem::replace(&mut c.origin, origin)
+        c.enter(asked)
     }
 
-    /// Run SRC (the extension's code, or a test's) as ORIGIN.
-    pub fn exec(&self, origin: Origin, name: &str, src: &str) -> villa::Result<()> {
-        self.guarded(origin, |lua| lua.load(src).set_name(name).exec())
+    /// Run SRC (the extension's code, or a test's) for ASKED.
+    pub fn exec(&self, asked: impl Into<Asked>, name: &str, src: &str) -> villa::Result<()> {
+        self.guarded(self.numbered(asked), |lua| {
+            lua.load(src).set_name(name).exec()
+        })
     }
 
     /// Load a chunk that returns the extension table (its exported functions).
-    pub fn load(&self, origin: Origin, name: &str, src: &str) -> villa::Result<Table> {
-        self.guarded(origin, |lua| lua.load(src).set_name(name).eval::<Table>())
+    pub fn load(&self, asked: impl Into<Asked>, name: &str, src: &str) -> villa::Result<Table> {
+        self.guarded(self.numbered(asked), |lua| {
+            lua.load(src).set_name(name).eval::<Table>()
+        })
     }
 
     /// The extension's `init`.
-    pub fn init(&self, origin: Origin, ext: &Table) -> villa::Result<()> {
-        self.guarded(origin, |lua| entry::luau_init(lua, ext))
+    pub fn init(&self, asked: impl Into<Asked>, ext: &Table) -> villa::Result<()> {
+        self.export(self.numbered(asked), |lua| entry::luau_init(lua, ext))
     }
 
-    /// The extension's `run` of the command NAME.
-    pub fn run(&self, origin: Origin, ext: &Table, name: &str) -> villa::Result<Result<(), Error>> {
-        self.guarded(origin, |lua| entry::luau_run(lua, ext, name))
+    /// The extension's `run` of the command NAME, with ARGS (JSON text), at the place of ASKED.
+    pub fn run(
+        &self,
+        asked: impl Into<Asked>,
+        ext: &Table,
+        name: &str,
+        args: &str,
+    ) -> villa::Result<Result<(), Error>> {
+        let asked = self.numbered(asked);
+        let call = asked.call;
+        self.export(asked, |lua| entry::luau_run(lua, ext, name, args, call))
     }
 
-    /// The extension's `answered`: the answer to a question it asked.
+    /// The answer to a question that the extension asked, as its `event`.
     pub fn answered(
         &self,
-        origin: Origin,
+        asked: impl Into<Asked>,
         ext: &Table,
         question: u64,
         choice: &str,
         how: AnsweredHow,
     ) -> villa::Result<()> {
-        self.guarded(origin, |lua| {
-            entry::luau_answered(lua, ext, question, choice, how)
-        })
+        let asked = self.numbered(asked);
+        let call = asked.call;
+        let what = Outcome::Answered(Answer {
+            question,
+            choice: choice.to_string(),
+            how,
+        });
+        self.export(asked, |lua| entry::luau_event(lua, ext, call, what))
     }
 
     /// What the state holds now, in bytes.

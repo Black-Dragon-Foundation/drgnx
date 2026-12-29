@@ -17,7 +17,7 @@ fn get(conn: &Tx, key: &str) -> Result<u64, CoordError> {
 }
 
 /// `meta[key] = value`, after the guard has looked at the key.
-pub(crate) fn put_text(tx: &mut WTx<'_>, key: &str, value: &str) -> Result<(), CoordError> {
+pub fn put_text(tx: &mut WTx<'_>, key: &str, value: &str) -> Result<(), CoordError> {
     guard::check_key(tx.guard(), tx.meta(), key)?;
     tx.sql().execute(
         "insert or replace into meta (key, value) values (?1, ?2)",
@@ -43,7 +43,7 @@ pub fn delete(tx: &WTx<'_>, key: &str) -> Result<(), urdr::SqliteError> {
 }
 
 /// The text of `meta[key]`, or `None`.
-pub(crate) fn get_text(conn: &Tx, key: &str) -> Result<Option<String>, CoordError> {
+pub fn get_text(conn: &Tx, key: &str) -> Result<Option<String>, CoordError> {
     match conn.query_row("select value from meta where key = ?1", [key], |r| r.get(0)) {
         Ok(v) => Ok(Some(v)),
         Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),

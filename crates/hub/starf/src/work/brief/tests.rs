@@ -5,6 +5,7 @@ use super::*;
 use norn::write::lanes::LanePut;
 use serde_json::json;
 use stjorn::records::fixture::fixed;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 
@@ -55,7 +56,7 @@ fn a_lane_brief_names_branch_worktree_last_run_and_next_step() {
                 EntityNew {
                     id: "run:rec-1".into(),
                     kind: "run".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some("check w2-red: fail".into()),
                     status: Some("done".into()),
                     body: None,

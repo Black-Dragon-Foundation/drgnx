@@ -1,5 +1,5 @@
 # yarn: a reused node_modules (a bind mount), only for the same lockfile hash.
-tools = ["node", "yarn"]
+tools = ["node"]
 
 [outputs.node_modules]
 path = "node_modules"
@@ -19,11 +19,14 @@ const w = JSON.parse(fs.readFileSync("package.json")).workspaces || [];
 const dirs = [];
 for (const x of Array.isArray(w) ? w : w.packages || []) {
   if (x.endsWith("/*")) {
-    const b = x.slice(0, -2);
-    for (const n of fs.readdirSync(b)) if (fs.existsSync(`${b}/${n}/package.json`)) dirs.push(`${b}/${n}`);
-  } else if (fs.existsSync(`${x}/package.json`)) dirs.push(x);
+    // no template string with a lone name here: the runner reads its braces as a placeholder
+    const b = x.slice(0, -1);
+    for (const n of fs.readdirSync(b)) if (fs.existsSync(b + n + "/package.json")) dirs.push(b + n);
+  } else if (fs.existsSync(x + "/package.json")) dirs.push(x);
 }
-const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(`${d}/package.json`))]);
+const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(d + "/package.json"))]);
+// no workspaces: the project is the one unit
+if (!pk.length) console.log(`${JSON.parse(fs.readFileSync("package.json")).name || "project"} .`);
 const names = pk.map(([, v]) => v.name);
 const tables = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 for (const [d, v] of pk) {
@@ -33,12 +36,10 @@ for (const [d, v] of pk) {
 ''']
 reader = "lines"
 dialect = "args:workspaces foreach --include {name}"
-name = "the workspace name"
 
 [results]
 parser = "junit"
 report = "junit.xml"
-unit = "workspace"
 
 # The packages a stage installs, offline (`deps = true`): `yarn install` fills yarn's cache folder (no package script
 # runs while the network is open); the stage installs again from it, offline.
@@ -47,6 +48,17 @@ shape = "cache"
 pins = ["yarn.lock", "**/package.json"]
 config = [".yarnrc", ".yarnrc.yml", ".npmrc"]
 hosts = ["registry.yarnpkg.com:443", "registry.npmjs.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]]
 fetch-env = { YARN_CACHE_FOLDER = "{out}" }
 use = { mode = "cow" }

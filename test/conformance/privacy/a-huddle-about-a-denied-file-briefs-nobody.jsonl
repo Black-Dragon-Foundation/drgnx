@@ -1,0 +1,36 @@
+{"scenario": "privacy/a-huddle-about-a-denied-file-briefs-nobody", "requires": ["v1", "test-hooks"], "doc": "The huddle of huddle/conflict-opens-one, about a file that the deny list took in before the pair was found: the huddle opens, neither agent is sent its brief (no prompt of either holds one), and it asks the user again with a card. The list names the file of the main checkout only, and both sessions work in worktrees."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/src && cd $ROOT/work && git init -q -b main && echo one > src/a.rs && echo one > src/b.rs && git add src && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b a $ROOT/wt-a && git worktree add -q -b b $ROOT/wt-b && echo from-b >> $ROOT/wt-b/src/a.rs && echo from-b >> $ROOT/wt-b/src/b.rs"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-a = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/a.log\"], provider = \"claude\" }, mock-b = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/b.log\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h", "args": ["--test-sequencer"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-a", "cwd": "$ROOT/wt-a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-b", "cwd": "$ROOT/wt-b"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:b", "name": "$string"}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "work/files", "params": {"session": "$a"}}, "expect": {"id": 3, "result": {"files": "$any"}}, "within_ms": 15000, "every_ms": 50}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "work/files", "params": {"session": "$b"}}, "expect": {"id": 4, "result": {"files": "$any"}}, "within_ms": 15000, "every_ms": 50}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/work/src/a.rs"}]}, "mode": "0600"}
+{"do": "send", "conn": "c", "json": {"id": 60, "method": "graph/privacy", "params": {"reload": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 60, "result": {"excised": 0}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$a", "text": "tool:edit src/a.rs\ntool:edit src/b.rs\nsay done"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 101, "method": "work/files", "params": {"session": "$a"}}, "expect": {"id": 101, "result": {"files": {"$contains": [{"path": "src/a.rs"}, {"path": "src/b.rs"}]}}}, "within_ms": 30000, "every_ms": 50}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$b", "text": "tool:edit src/a.rs\nsay done"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 102, "method": "work/files", "params": {"session": "$b"}}, "expect": {"id": 102, "result": {"files": {"$contains": [{"path": "src/a.rs"}]}}}, "within_ms": 30000, "every_ms": 50}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "__test_barrier", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"marker": "$number"}}, "within_ms": 15000}
+{"do": "sql_expect", "sql": "select count(*) from entity where kind = 'huddle' and retired_tx is null and json_extract(data, '$.state') = 'asked' and json_extract(data, '$.rule') = 'conflict' and data like '%$a%' and data like '%$b%'", "rows": [[1]], "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 70, "method": "agents/send", "params": {"id": "$a", "text": "say ENDa"}}}
+{"do": "expect", "conn": "c", "json": {"id": 70, "result": true}}
+{"do": "file", "path": "$ROOT/a.log", "contains": "ENDa", "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 71, "method": "agents/send", "params": {"id": "$b", "text": "say ENDb"}}}
+{"do": "expect", "conn": "c", "json": {"id": 71, "result": true}}
+{"do": "file", "path": "$ROOT/b.log", "contains": "ENDb", "within_ms": 30000}
+{"do": "file_grep", "paths": ["$ROOT/a.log", "$ROOT/b.log"], "absent": "[huddle "}
+{"do": "sql_expect", "sql": "select count(*) > 0 from card where kind = 'huddle' and title like '%was not sent%'", "rows": [[1]], "within_ms": 30000}

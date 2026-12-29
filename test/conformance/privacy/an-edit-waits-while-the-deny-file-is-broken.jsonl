@@ -1,0 +1,21 @@
+{"scenario": "privacy/an-edit-waits-while-the-deny-file-is-broken", "requires": ["v1"], "doc": "The user adopts a plan, then the deny file (personal-notes-deny.json) gets a problem, and the user edits the plan and saves it. The hub does not read the edit, also when the editor says that it was saved, and the mirror stays clean. When the deny file is right again, the hub takes the edit with nobody asking, and the file keeps it."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n- [ ] x\n"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": []}, "mode": "0600"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"adopted": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "pieces": 2}], "problems": []}}}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "text": "{not json", "mode": "0600"}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/privacy", "params": {"reload": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"excised": 0}}}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n- [ ] x, my own words\n"}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "records/saved", "params": {"paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "clean"}]}}, "within_ms": 15000}
+{"do": "sql_expect", "sql": "select count(*) from entity where kind = 'task' and body like '%my own words%'", "rows": [[0]]}
+{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "- [ ] x, my own words\n"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": []}, "mode": "0600"}
+{"do": "sql_expect", "sql": "select count(*) from entity where kind = 'task' and body like '%my own words%'", "rows": [[1]], "within_ms": 15000}
+{"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "- [ ] x, my own words\n"}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "graph/privacy", "params": {"reload": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"added": [], "removed": [], "excised": 0, "notice": "$absent"}}}

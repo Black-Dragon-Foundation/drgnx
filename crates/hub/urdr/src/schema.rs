@@ -15,7 +15,9 @@ mod run;
 pub mod testing;
 mod tests_macro;
 
-pub use backup::{Backup, backup, backup_at, remove_derived, restore, snapshot_path, sweep};
+pub use backup::{
+    Backup, Kept, backup, backup_at, keep, remove_derived, restore, snapshot_path, sweep,
+};
 pub use check::{dump_of, normalized};
 pub use compact::{Compacted, compact};
 pub use policy::{By, Install, Log, Outcome, install, outcomes, set_install};
@@ -203,6 +205,20 @@ pub enum RefuseWhy {
     NotOurs(i32),
     /// A source store that a rebuild would empty, at hub start (design §9.3): `update` or `store reset` decides.
     WouldLoseData(RebuildWhy),
+    /// The file at the path must be there with its tables ([`Cfg::must_exist`]), and is missing or empty.
+    Missing(std::path::PathBuf),
+    /// A source or live store whose schema number is not this program's, at a hub or process start: only the update
+    /// migrates, in a copy of the store (design of the update's states, rule 4).
+    NeedsUpdate,
+}
+
+/// The text of [`RefuseWhy::NeedsUpdate`] for the store FILE at schema FOUND, when this program reads READS: the one
+/// text of the start of the hub, of each open and of the doctor.
+pub fn needs_update(file: &str, found: u32, reads: u32) -> String {
+    format!(
+        "{file} has schema {found} and this program reads {reads}; only `drgnx update` changes it (`drgnx store apply` \
+         when this version is installed already), so it is left as it is"
+    )
 }
 
 impl Opened {
@@ -224,6 +240,8 @@ pub struct Cfg {
     pub file_mode: u32,
     /// How long an open waits for a file another connection holds ([`crate::Error::Busy`] after it).
     pub busy: std::time::Duration,
+    /// A file that is missing or empty is refused ([`RefuseWhy::Missing`]), not made.
+    pub must_exist: bool,
 }
 
 /// The wait of an open for a file another connection holds.
@@ -234,6 +252,7 @@ impl Default for Cfg {
         Cfg {
             file_mode: 0o600,
             busy: BUSY,
+            must_exist: false,
         }
     }
 }
@@ -258,6 +277,30 @@ pub fn open_with(
     cfg: Cfg,
 ) -> Result<(Option<Connection>, Opened)> {
     run::open_with(b, s, path, install, cfg)
+}
+
+/// PATH is a file of S that must be there, and its owner did not open it because NEEDED (the file, or one beside it) is
+/// missing or empty: the outcome of this process's install says so ([`outcomes`]), as an open with [`Cfg::must_exist`] does.
+pub fn missing(s: &Schema, path: &Path, needed: &Path) {
+    run::refuse_missing(s, path, needed, &install(path));
+}
+
+/// Whether the file at PATH is missing or has no tables. Read-only.
+pub(crate) fn holds_nothing(b: &saman::Blocking, path: &Path) -> Result<bool> {
+    Ok(policy::probe(b, path)?.holds_nothing())
+}
+
+/// The counters of the store at PATH set as a way back needs them: each (key, value) of META written, and a new
+/// `instance` when NEW_INSTANCE, so that a client reads all again. No schema step runs.
+pub fn stamp(path: &Path, meta: &[(&str, &str)], new_instance: bool) -> Result<()> {
+    let conn = run::rw_conn(path, BUSY)?;
+    for (key, value) in meta {
+        crate::set_meta(&conn, key, value)?;
+    }
+    if new_instance {
+        crate::set_meta(&conn, "instance", &crate::new_instance())?;
+    }
+    Ok(())
 }
 
 /// The schema S at its target on CONN, an empty database (a fixture's, a unit test's, a file put in place while the hub

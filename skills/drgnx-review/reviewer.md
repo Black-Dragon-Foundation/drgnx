@@ -22,8 +22,8 @@ The review package is the hub's, made from its own records when the task goes in
 - the run records of the task: the red run, the green run, the mutation runs (not the runs that a report names);
 - the test edits made after the red run, each with a flag: a deleted test file, a removed or weaker assertion.
 
-`work op=next` gives it in `package`. Its brief lists the open findings. Read more with `work op=task` (the task's id, with
-its links and notes) and `work op=graph` (the task's neighbours). Read the diff from BASE to HEAD with git in the worktree.
+`work op=next` gives it in `package`. Its brief lists the open findings. Read more with `work op=task_get` (the task's id, with
+its links and notes) and `work op=graph_neighbors` (the task's neighbours). Read the diff from BASE to HEAD with git in the worktree.
 If `package` is empty, the hub has no red run or no run with a commit yet: record that as a gap.
 
 Your review only reads. Do not change the working tree, the index, the head or a branch.
@@ -91,7 +91,7 @@ plan asks for it. The user decides.
 
 ## Record each finding
 
-Call `work op=finding` for each one:
+Call `work op=review_finding` for each one:
 - task: the task's id;
 - severity: critical, important or minor;
 - at: the file and the line;

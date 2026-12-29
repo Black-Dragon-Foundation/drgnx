@@ -1,6 +1,6 @@
 //! The state table: state by name, outside the slabs.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

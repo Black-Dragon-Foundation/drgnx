@@ -2,6 +2,7 @@ use super::*;
 use crate::matrix_gate::MatrixGate;
 use norn::matrix::Widening;
 use runstav::methods::matrix::Verdict;
+use urdr::graph::entity::Home;
 
 fn mgr() -> Who {
     Who {
@@ -96,7 +97,7 @@ fn no_grant_ever_opens_what_is_never_for_everyone() {
 fn graph_stub() -> urdr::Connection {
     let c = urdr::open_memory().unwrap();
     c.execute_batch(urdr::graph::schema::GRAPH_DDL).unwrap();
-    c.execute_batch("create table card (id integer primary key, kind text, title text, state text, tx integer);")
+    c.execute_batch("create table card (id integer primary key, task text, kind text, title text, state text, tx integer);")
         .unwrap();
     c
 }
@@ -117,7 +118,7 @@ fn write_entities(
             entity::EntityNew {
                 id: id.clone(),
                 kind: (*kind).to_owned(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some(title.clone()),
                 status: Some((*status).to_owned()),
                 body: None,
@@ -142,12 +143,15 @@ fn a_digest_is_at_most_4_kib_and_says_what_it_left_out() {
         .map(|n| (format!("report:{n}"), "report", "x".repeat(300), "done"))
         .collect();
     let tx = write_entities(&mut c, "other", &rows);
-    let (text, upto) = digest(&c, 0, "mgr", &[]).unwrap();
+    let (text, upto) = digest(&c, 0, "mgr", &[], &Default::default()).unwrap();
     assert!(text.len() <= DIGEST_MAX, "{} bytes", text.len());
     assert!(text.contains("and "), "{text}");
     assert_eq!(upto, tx);
     // nothing after the last look: nothing to say
-    assert_eq!(digest(&c, tx, "mgr", &[]).unwrap().0, "");
+    assert_eq!(
+        digest(&c, tx, "mgr", &[], &Default::default()).unwrap().0,
+        ""
+    );
 }
 
 /// A cleared wait point (`norn::tracker::notices::wait_cleared`'s `wait-cleared` note) wakes a hub-run manager: its
@@ -174,7 +178,7 @@ fn a_cleared_wait_is_in_the_managers_digest() {
             entity::EntityNew {
                 id: id.into(),
                 kind: "note".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: None,
                 status: None,
                 body: Some(body.into()),
@@ -188,7 +192,7 @@ fn a_cleared_wait_is_in_the_managers_digest() {
         .unwrap();
     }
     tx.commit_for_test().unwrap();
-    let (text, _) = digest(&c, 0, "mgr", &[]).unwrap();
+    let (text, _) = digest(&c, 0, "mgr", &[], &Default::default()).unwrap();
     assert!(
         text.contains("wait cleared: task:b-2 landed in rel/0.1.0 at c0ffee; task:a-3 is ready"),
         "{text}"
@@ -214,7 +218,7 @@ fn a_digest_leaves_out_what_the_manager_wrote_itself() {
         [theirs],
     )
     .unwrap();
-    let (text, _) = digest(&c, 0, "mgr", &["job j1 Done".into()]).unwrap();
+    let (text, _) = digest(&c, 0, "mgr", &["job j1 Done".into()], &Default::default()).unwrap();
     assert!(!text.contains("mine"), "{text}");
     assert!(
         text.contains("report report:b") && text.contains("card 7") && text.contains("job j1"),
@@ -226,7 +230,7 @@ fn a_digest_leaves_out_what_the_manager_wrote_itself() {
 fn agent_start_args_carry_a_role_the_hub_refuses() {
     // the role is the user's: nothing a message says is read as a role
     assert_eq!(
-        serde_json::from_value::<norn::tools::manager::AgentStartArgs>(
+        serde_json::from_value::<verk::manager::AgentStartArgs>(
             json!({"profile": "p", "role": "manager"})
         )
         .unwrap()
@@ -281,4 +285,23 @@ fn delegated_cells_round_trip_through_the_store() {
         Effective::default().cell(Action::CodeEdit).verdict,
         Verdict::Never
     );
+}
+
+/// A card's title quotes its task: the card of a task that the list keeps out is no line of the digest.
+#[test]
+fn a_digest_has_no_card_of_a_kept_out_task() {
+    let c = graph_stub();
+    c.execute_batch(
+        "insert into tx (id, at, actor, class, tool) values (1, 1.0, 'hub', 'system', 'fixture');
+         insert into card (task, kind, title, state, tx) values ('J#1', 'agent', 'CANARY title', 'open', 1);
+         insert into card (task, kind, title, state, tx) values ('J#2', 'agent', 'open title', 'open', 1);",
+    )
+    .unwrap();
+    let kept = KeptOut::of(&["task:J#1"]);
+    let (text, _) = digest(&c, 0, "mgr", &[], &kept).unwrap();
+    assert!(
+        text.contains("open title") && !text.contains("CANARY"),
+        "{text}"
+    );
+    assert_eq!(kept.left_out(), 1);
 }

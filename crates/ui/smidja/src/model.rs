@@ -242,6 +242,10 @@ pub enum OverlayKind {
     Minibuffer,
     /// A folded side opened over the center.
     Side,
+    /// The letter cards of the group jump: one letter per group, a pick focuses that group.
+    Jump,
+    /// A modal sheet over the window (the About sheet).
+    Sheet,
 }
 
 impl OverlayKind {
@@ -253,6 +257,8 @@ impl OverlayKind {
                 | OverlayKind::QuickOpen
                 | OverlayKind::Switcher
                 | OverlayKind::Side
+                | OverlayKind::Jump
+                | OverlayKind::Sheet
         )
     }
 

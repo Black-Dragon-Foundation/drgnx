@@ -44,41 +44,43 @@ use crate::supervise::ENSURE_TIMEOUT;
 
 const CALL: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
-    \x20      ratatoskr card settle CARD CHOICE [--json]\n\
-    \x20      ratatoskr message send TO TEXT [--json]\n\
-    \x20      ratatoskr message reply ID TEXT [--json]\n\
-    \x20      ratatoskr task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor C] [--json]\n\
-    \x20      ratatoskr task ready [--label L]... [--project P] [--limit N] [--json]\n\
-    \x20      ratatoskr task show ID [--history] [--json]\n\
-    \x20      ratatoskr task status ID STATUS [--reason TEXT] [--json]\n\
-    \x20      ratatoskr task approve ID spec|plan [--json]\n\
-    \x20      ratatoskr plan status PLAN TASK STATUS [--reason TEXT] [--json]\n\
-    \x20      ratatoskr records status [PATH] [--json]\n\
-    \x20      ratatoskr records conflict ID [--json]\n\
-    \x20      ratatoskr records resolve ID --keep file|graph [--json]\n\
-    \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
-    \x20      ratatoskr records mirrors [--json]\n\
-    \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
-    \x20      ratatoskr records release PATH... [--agent ID] [--json]\n\
-    \x20      ratatoskr records release --agent ID [--json]\n\
-    \x20      ratatoskr records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
-    \x20      ratatoskr queue list [--json]\n\
-    \x20      ratatoskr queue add BRANCH HEAD TARGET [--repo DIR] [--task ID]... [--waits-for MERGE]... [--json]\n\
-    \x20      ratatoskr queue order MERGE POSITION [--json]\n\
-    \x20      ratatoskr queue refuse MERGE REASON [--json]\n\
-    \x20      ratatoskr lane list [--plan PLAN] [--json]\n\
-    \x20      ratatoskr lane brief LANE [--json]\n\
-    \x20      ratatoskr flake list [--json]\n\
-    \x20      ratatoskr flake own TEST OWNER [--json]\n\
-    \x20      ratatoskr flake fixed TEST COMMIT [--json]\n\
-    \x20      ratatoskr flake wontfix TEST REASON [--json]\n\
-    \x20      ratatoskr memory list [--json]\n\
-    \x20      ratatoskr memory candidates [--json]\n\
-    \x20      ratatoskr memory show ID [--json]\n\
-    \x20      ratatoskr memory forget ID REASON [--json]\n\
-    \x20      ratatoskr memory confirm ID [--json]\n\
-    \x20      ratatoskr memory check [--recall FILE] [--json]";
+pub const USAGE: &str = "usage: drgnx card list [--open] [--json]\n\
+    \x20      drgnx card settle CARD CHOICE [--json]\n\
+    \x20      drgnx message send TO TEXT [--json]\n\
+    \x20      drgnx message reply ID TEXT [--json]\n\
+    \x20      drgnx task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor C] [--json]\n\
+    \x20      drgnx task ready [--label L]... [--project P] [--limit N] [--json]\n\
+    \x20      drgnx task show ID [--history] [--json]\n\
+    \x20      drgnx task status ID STATUS [--reason TEXT] [--json]\n\
+    \x20      drgnx task approve ID spec|plan [--json]\n\
+    \x20      drgnx plan status PLAN TASK STATUS [--reason TEXT] [--json]\n\
+    \x20      drgnx records status [PATH] [--json]\n\
+    \x20      drgnx records conflict ID [--json]\n\
+    \x20      drgnx records resolve ID --keep file|graph [--json]\n\
+    \x20      drgnx records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
+    \x20      drgnx records mirrors [--json]\n\
+    \x20      drgnx records claim PATH... [--agent ID] [--json]\n\
+    \x20      drgnx records release PATH... [--agent ID] [--json]\n\
+    \x20      drgnx records release --agent ID [--json]\n\
+    \x20      drgnx records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
+    \x20      drgnx queue list [--json]\n\
+    \x20      drgnx queue add BRANCH HEAD TARGET [--repo DIR] [--task ID]... [--waits-for MERGE]... [--json]\n\
+    \x20      drgnx queue order MERGE POSITION [--json]\n\
+    \x20      drgnx queue refuse MERGE REASON [--json]\n\
+    \x20      drgnx lane list [--plan PLAN] [--json]\n\
+    \x20      drgnx lane brief LANE [--json]\n\
+    \x20      drgnx decision accept N [--json]\n\
+    \x20      drgnx flake list [--json]\n\
+    \x20      drgnx flake own TEST OWNER [--json]\n\
+    \x20      drgnx flake fixed TEST COMMIT [--json]\n\
+    \x20      drgnx flake wontfix TEST REASON [--json]\n\
+    \x20      drgnx memory list [--json]\n\
+    \x20      drgnx memory candidates [--json]\n\
+    \x20      drgnx memory show ID [--json]\n\
+    \x20      drgnx memory forget ID REASON [--json]\n\
+    \x20      drgnx memory confirm ID [--json]\n\
+    \x20      drgnx memory export > FILE\n\
+    \x20      drgnx memory check [--recall FILE] [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -206,6 +208,10 @@ pub enum Sub {
     LaneBrief {
         lane: String,
     },
+    /// The user accepts a proposed decision (`decisions/accept`).
+    DecisionAccept {
+        decision: u64,
+    },
     /// The flake register (`flakes/list`).
     FlakeList,
     /// A flake owned (`flakes/write own`).
@@ -240,6 +246,9 @@ pub enum Sub {
     MemoryConfirm {
         id: String,
     },
+    /// Every active memory as text for a person to read (`memory/read list` and `show`): written to the output only; the
+    /// hub writes no file.
+    MemoryExport,
     /// The weekly check now, with the recall set at FILE when given (`memory/read check`).
     MemoryCheck {
         recall: Option<String>,
@@ -465,6 +474,9 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
         ("lane", ["brief", lane]) => Sub::LaneBrief {
             lane: (*lane).into(),
         },
+        ("decision", ["accept", n]) => Sub::DecisionAccept {
+            decision: id_num(n, "a decision")?,
+        },
         ("flake", ["list"]) => Sub::FlakeList,
         ("flake", ["own", test, owner]) => Sub::FlakeOwn {
             test: (*test).into(),
@@ -486,6 +498,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             reason: (*reason).into(),
         },
         ("memory", ["confirm", id]) => Sub::MemoryConfirm { id: (*id).into() },
+        ("memory", ["export"]) => Sub::MemoryExport,
         ("memory", ["check"]) => Sub::MemoryCheck {
             recall: take_opt(&mut opts, "recall")
                 .map(|f| absolute(&f))
@@ -734,15 +747,27 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             reason,
         } => {
             let view = all_pages(hub, "plans/get", json!({"plan": plan}), &["tasks"])?;
-            let Some(t) = view["tasks"]
+            let found: Vec<&Value> = view["tasks"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|t| t["number"] == json!(task))
-            else {
-                return Err(villa::Error::not_found(format!(
-                    "{plan} has no task {task}"
-                )));
+                .filter(|t| t["number"] == json!(task))
+                .collect();
+            let t = match found[..] {
+                [t] => t,
+                [] => {
+                    return Err(villa::Error::not_found(format!(
+                        "{plan} has no task {task}"
+                    )));
+                }
+                _ => {
+                    let ids: Vec<&str> = found.iter().filter_map(|t| t["id"].as_str()).collect();
+                    return Err(villa::Error::invalid(format!(
+                        "{task} is the number of more than one task of {plan}: {}; give one of their headings \
+                         another number",
+                        ids.join(" and ")
+                    )));
+                }
             };
             let mut w = json!({"number": task, "status": status});
             if let Some(r) = reason {
@@ -837,12 +862,34 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             let a = hub("records/adopt", params)?;
             let mut out = String::new();
             for f in a["adopted"].as_array().into_iter().flatten() {
+                let keys: Vec<&str> = f["not_kept"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let lost = if keys.is_empty() {
+                    String::new()
+                } else {
+                    format!("; not kept: {}", keys.join(", "))
+                };
                 out.push_str(&format!(
-                    "{}{}  {} pieces\n",
+                    "{}{}  {} pieces{lost}\n",
                     if *dry_run { "would adopt " } else { "adopted " },
                     f["path"].as_str().unwrap_or("?"),
                     f["pieces"]
                 ));
+                for key in ["created", "updated", "retired"] {
+                    let ids: Vec<&str> = f[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    if !ids.is_empty() {
+                        out.push_str(&format!("  {key}: {}\n", ids.join(", ")));
+                    }
+                }
             }
             let problems: Vec<&Value> = a["problems"].as_array().into_iter().flatten().collect();
             for p in &problems {
@@ -1047,6 +1094,17 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             }
             Ok((out, a, true))
         }
+        Sub::DecisionAccept { decision } => {
+            let a = hub(
+                "decisions/accept",
+                json!({"decision": decision.to_string()}),
+            )?;
+            Ok((
+                format!("decision {decision}: accepted (current)\n"),
+                a,
+                true,
+            ))
+        }
         Sub::FlakeOwn { test, owner } => {
             let a = hub(
                 "flakes/write",
@@ -1130,6 +1188,27 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                 true,
             ))
         }
+        Sub::MemoryExport => {
+            let a = all_pages(
+                hub,
+                "memory/read",
+                json!({"op": "list", "candidates": false}),
+                &["rows"],
+            )?;
+            let mut out = String::new();
+            for m in a["rows"].as_array().into_iter().flatten() {
+                if m["state"].as_str() != Some("active") {
+                    continue;
+                }
+                let id = m["id"].as_str().unwrap_or_default();
+                let shown = hub("memory/read", json!({"op": "show", "id": id}))?;
+                out.push_str(&export_text(&shown["rows"][0]));
+            }
+            if out.is_empty() {
+                out.push_str("no memories\n");
+            }
+            Ok((out, a, true))
+        }
         Sub::MemoryCheck { recall } => {
             let mut p = json!({"op": "check"});
             if let Some(f) = recall {
@@ -1153,6 +1232,18 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             Ok((out, a, true))
         }
     }
+}
+
+/// One memory as the text of a file (front matter, then the body), for `memory export`.
+fn export_text(row: &Value) -> String {
+    let word = |k: &str| row[k].as_str().unwrap_or("");
+    format!(
+        "<!-- file: {name}.md -->\n---\nname: {name}\ndescription: {desc}\nmetadata:\n  type: {kind}\n---\n{body}\n\n",
+        name = word("name"),
+        desc = json!(word("description")),
+        kind = word("type"),
+        body = word("body").trim_end(),
+    )
 }
 
 fn sent(a: &Value) -> (String, Value, bool) {
@@ -1246,7 +1337,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: DoorCommand) -> i32 {
     let mut client = match Client::user(b, env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr: {e}"));
+            annall::err_line(&format!("drgnx: {e}"));
             return 1;
         }
     };
@@ -1261,7 +1352,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: DoorCommand) -> i32 {
             i32::from(!ok)
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr: {e}"));
+            annall::err_line(&format!("drgnx: {e}"));
             1
         }
     }
@@ -1294,6 +1385,35 @@ mod tests {
             execute(sub, &mut hub)
         };
         (r, seen)
+    }
+
+    #[test]
+    fn memory_export_prints_every_active_memory_and_writes_nothing() {
+        let c = p("memory", &["export"]).unwrap();
+        assert_eq!(c.sub, Sub::MemoryExport);
+        let (r, seen) = run_fake(
+            &c.sub,
+            vec![
+                Ok(json!({"rows": [
+                    {"id": "memory:a", "state": "active", "name": "a"},
+                    {"id": "memory:b", "state": "invalid", "name": "b"},
+                ]})),
+                Ok(
+                    json!({"rows": [{"name": "a", "type": "feedback", "description": "say \"hi\"", "body": "Body.\n"}]}),
+                ),
+            ],
+        );
+        let (text, _, ok) = r.unwrap();
+        assert!(ok);
+        assert!(
+            text.contains(
+                "name: a\ndescription: \"say \\\"hi\\\"\"\nmetadata:\n  type: feedback\n---\nBody."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("name: b"), "{text}");
+        let methods: Vec<&str> = seen.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(methods, ["memory/read", "memory/read"], "reads only");
     }
 
     #[test]
@@ -1385,9 +1505,11 @@ mod tests {
             json!({"file": "/o/docs/plans/a.md", "task": "3", "line": 9, "message": "wibble"});
         let (r, seen) = run_fake(
             &c.sub,
-            vec![Ok(
-                json!({"dry_run": true, "adopted": [], "problems": [problem]}),
-            )],
+            vec![Ok(json!({
+                "dry_run": true,
+                "adopted": [{"path": "/o/kb/memory/m.md", "pieces": 0, "not_kept": ["scope", "tags"]}],
+                "problems": [problem],
+            }))],
         );
         assert_eq!(
             seen,
@@ -1401,6 +1523,10 @@ mod tests {
         assert!(!ok);
         assert!(
             text.contains("/o/docs/plans/a.md:9: task 3: wibble"),
+            "{text}"
+        );
+        assert!(
+            text.contains("/o/kb/memory/m.md  0 pieces; not kept: scope, tags\n"),
             "{text}"
         );
         let c = p(
@@ -1496,6 +1622,28 @@ mod tests {
         assert!(p("records", &["edited", "--tool", "edit"]).is_err());
         assert!(p("records", &["views", "--tool", "edit"]).is_err());
         assert!(p("records", &["views", "--note", "x"]).is_err());
+    }
+
+    #[test]
+    fn decision_accept_calls_the_hubs_method_and_takes_one_number() {
+        let c = p("decision", &["accept", "3"]).unwrap();
+        let (r, seen) = run_fake(
+            &c.sub,
+            vec![Ok(json!({"decision": "decision:3", "status": "current"}))],
+        );
+        assert_eq!(
+            seen,
+            [("decisions/accept".into(), json!({"decision": "3"}))]
+        );
+        assert!(r.unwrap().2);
+        for bad in [
+            &["accept"][..],
+            &["accept", "x"],
+            &["accept", "3", "4"],
+            &["list"],
+        ] {
+            assert!(p("decision", bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1729,6 +1877,18 @@ mod tests {
         );
         let (r, _) = run_fake(&o.sub, vec![Ok(json!({"version": 1, "tasks": []}))]);
         assert_eq!(r.unwrap_err().to_string(), "plan:aa-1 has no task 1");
+    }
+
+    #[test]
+    fn a_number_two_tasks_of_a_plan_have_is_refused_with_both_ids() {
+        let d = p("plan", &["status", "plan:aa-1", "1", "done"]).unwrap();
+        let view = json!({"version": 3, "tasks": [
+            {"id": "task:aa-2", "number": "1", "steps": []},
+            {"id": "task:aa-3", "number": "1", "steps": []}]});
+        let (r, seen) = run_fake(&d.sub, vec![Ok(view), Ok(json!({}))]);
+        let e = r.map(|x| x.0).unwrap_err().to_string();
+        assert!(e.contains("task:aa-2") && e.contains("task:aa-3"), "{e}");
+        assert_eq!(seen.len(), 1, "nothing is written: {seen:?}");
     }
 
     #[test]

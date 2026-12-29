@@ -1,5 +1,5 @@
 //! Vector packs (Hrafn redesign §9): an index's vectors as one file, to be exported on one machine and imported on
-//! another (`ratatoskr search export` and `import`; the hub's side is `ratatoskr::search::packs`).
+//! another (`ratatoskr search export` and `import`; the hub's side is `muninn::search::packs`).
 //!
 //! - **What is in it.** A SQLite file of two tables: `meta(key, value)`, the header (the format, the fingerprint's
 //!   record as JSON, when and by which tool it was made, and optionally the repo's URL and commit, for display only), and
@@ -182,7 +182,7 @@ pub async fn export_keys(
     scope: ExportScope,
 ) -> Result<Vec<(KeyKind, [u8; 32])>, StoreError> {
     Ok(store
-        .handle()
+        .work()
         .read(move |c| {
             let keys = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> urdr::Result<Vec<[u8; 32]>> {
                 let mut st = c.prepare(sql)?;
@@ -253,6 +253,24 @@ pub fn write_pack_with_history(
     if !eitri::create_new(b2, out, 0o600).map_err(|e| StoreError::Io(io::Error::other(e)))? {
         return Err(StoreError::Io(io::ErrorKind::AlreadyExists.into()));
     }
+    // from here the file is this call's own: a part of a pack does not stay
+    let filled = fill_pack(b2, out, header, &rows, &history);
+    if filled.is_err()
+        && let Err(e) = eitri::fs::remove_file(b2, out)
+    {
+        tracing::warn!("a part of a vector pack stays at {}: {e}", out.display());
+    }
+    filled
+}
+
+/// ROWS, HISTORY and HEADER into the new file OUT; its hash.
+fn fill_pack(
+    b2: &saman::Blocking,
+    out: &Path,
+    header: &PackHeader,
+    rows: &[(i64, QuantRow)],
+    history: &[(String, i64, [u8; 32])],
+) -> Result<[u8; 32], StoreError> {
     {
         let mut c = urdr::open_scratch(out)?;
         c.execute_batch(SCHEMA)?;
@@ -262,7 +280,7 @@ pub fn write_pack_with_history(
         let tx = c.transaction()?;
         if !history.is_empty() {
             let mut put = tx.prepare("insert into history(sha, kind, key) values (?1, ?2, ?3)")?;
-            for (sha, kind, key) in &history {
+            for (sha, kind, key) in history {
                 put.execute(params![sha, kind, key.as_slice()])?;
             }
         }
@@ -286,7 +304,7 @@ pub fn write_pack_with_history(
             let mut put = tx.prepare(
                 "insert into vec(kind, key, bits, vec, scale) values (?1, ?2, ?3, ?4, ?5)",
             )?;
-            for (kind, r) in &rows {
+            for (kind, r) in rows {
                 put.execute(params![kind, r.key.as_slice(), r.bits, r.vec, r.scale])?;
             }
         }
@@ -312,7 +330,7 @@ pub fn read_pack(b: &saman::Blocking, path: &Path) -> Result<(PackHeader, PackRe
     if !eitri::fs::is_file(b, path) {
         return Err(refuse(format!("{}: no such file", path.display())));
     }
-    let c = urdr::open_readonly(path)?;
+    let c = urdr::open_probe(path)?;
     let not_a_pack = |e: StoreError| refuse(format!("{}: not a vector pack ({e})", path.display()));
     let tables = names(
         &c,

@@ -29,7 +29,7 @@ use runstav::methods::graph::{
 };
 use serde_json::{Map, Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin, Update};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin, Update};
 use urdr::graph::link;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Tx, WriteError};
@@ -91,6 +91,11 @@ const PARSED_KINDS: &[&str] = &["spec", "step", "ruling", "todo", "file", "commi
 /// The kind an id names (`plan:/x.md` → `plan`).
 fn kind_of(id: &str) -> Option<&str> {
     id.split_once(':').map(|(k, _)| k)
+}
+
+/// Why DENY refuses a record: the problem of the user's file while that keeps every path out, else [`DENIED`].
+fn refusal(deny: &DenyList) -> String {
+    deny.closed().unwrap_or_else(|| DENIED.into())
 }
 
 fn is_denied(v: &Verdict) -> bool {
@@ -330,7 +335,7 @@ fn check_update(b: &saman::Blocking, deny: &DenyList, u: &ParsedUpdate) -> Resul
             .as_ref()
             .is_some_and(|p| PATH_KEYS.iter().any(|k| data_path_denied(b, deny, p, k)))
     {
-        return Err(DENIED.into());
+        return Err(refusal(deny));
     }
     let kind = kind_of(id).unwrap_or("");
     if RECORDS_OWN.contains(&kind) {
@@ -481,6 +486,20 @@ fn retire_source(tx: &mut Tx<'_>, source: &str, keep: &HashSet<&str>) -> Result<
     Ok(retired)
 }
 
+/// The home of a record read from the folder DIR, whose project the session's cache gave: that one, else what the
+/// folder itself shows.
+fn folder_home(
+    tx: &urdr::graph::Tx<'_>,
+    project: Option<i64>,
+    dir: Option<&Path>,
+) -> Result<Home, urdr::SqliteError> {
+    Ok(match (project, dir) {
+        (Some(n), _) => Home::project(n),
+        (None, Some(dir)) => crate::project::home_at(tx.sql(), dir)?,
+        (None, None) => crate::project::home_of_writer(tx),
+    })
+}
+
 /// Write WANT for ID: made, brought back, or given a new version when it differs; whether anything was written.
 fn apply_want(
     tx: &mut Tx<'_>,
@@ -490,12 +509,13 @@ fn apply_want(
 ) -> Result<bool, WriteError> {
     let project = want.dir.as_deref().and_then(|d| projects.project_n(d));
     let Some(cur) = entity::by_id(tx.sql(), id)? else {
+        let home = folder_home(tx, project, want.dir.as_deref())?;
         entity::create(
             tx,
             EntityNew {
                 id: id.to_string(),
                 kind: want.kind.clone(),
-                project,
+                home,
                 title: want.title.clone(),
                 status: want.status.clone(),
                 body: None,
@@ -601,6 +621,8 @@ fn apply_links(
 fn kv_put(tx: &mut Tx<'_>, key: &str, value: &str) -> Result<(), WriteError> {
     crate::write::meta::put_text(tx, key, value).map_err(|e| match e {
         CoordError::Refused(t) => WriteError::Refused(t),
+        CoordError::Missing(t) => WriteError::Missing(t),
+        CoordError::Conflict(t) => WriteError::Refused(t),
         other => WriteError::Sql(other.to_string()),
     })
 }
@@ -709,7 +731,7 @@ pub fn put_with(
     let mut accepted: Vec<ParsedSource> = Vec::new();
     for s in sources {
         let why = if source_denied(b, deny, &s) {
-            Some(DENIED.to_string())
+            Some(refusal(deny))
         } else {
             check_shape(tx, &s).err()
         };
@@ -954,7 +976,7 @@ pub fn record(
 ) -> Result<RecordAnswer, WriteError> {
     let repo = req.repo.as_str().to_string();
     if is_denied(&deny.check(b, Path::new(&repo))) || id_denied(b, deny, &req.task) {
-        return Err(WriteError::Refused(DENIED.into()));
+        return Err(WriteError::Refused(refusal(deny)));
     }
     if let Some(key) = &req.collected {
         if !api::is_collected_key(key) {
@@ -1000,12 +1022,13 @@ pub fn record(
                 cur.n
             }
             None => {
+                let home = folder_home(tx, project, Some(Path::new(&repo)))?;
                 entity::create(
                     tx,
                     EntityNew {
                         id: id.clone(),
                         kind: "commit".into(),
-                        project,
+                        home,
                         title: Some(c.subject.as_str().to_string()),
                         status: None,
                         body: None,

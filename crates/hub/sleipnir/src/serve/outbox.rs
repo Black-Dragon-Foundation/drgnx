@@ -12,6 +12,10 @@
 //! (four chunks) of `export-chunk` frames wait in the queue ([`export_room`]), and the writer tells the loop each time it
 //! takes one, so the next chunk is read on that event and never on a beat.
 //!
+//! What the attempts give back has one credit for the link: at most [`RETURNED_WINDOW`] bytes of `returned` pieces are on
+//! their way, from this queue to the hub's own, which has no limit. The hub's `returned-taken` frame gives the bytes of a
+//! piece back when it took the piece, and the end goes on at that event.
+//!
 //! Two lanes keep the queue from filling with what only the latest of matters. A frame that is a level (`ready`: the
 //! machine as it is now) or a clock (`ping`) goes into [`Slots`], one slot for each kind: a newer one replaces an older
 //! one the writer did not write yet, and a `ping` is stamped when the writer writes it, not when it was asked for. Every
@@ -24,7 +28,7 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use crate::proto::{Frame, FrameWriter};
+use hofr::{Frame, FrameWriter};
 
 /// How many frames the queue holds. A start value: the proof run measures it (the ledger says so).
 pub const FRAMES: usize = 1024;
@@ -32,6 +36,10 @@ pub const FRAMES: usize = 1024;
 /// How many bytes of one attempt's log may be sent and not yet acknowledged by the hub's `logged` frame (HTTP/2's flow
 /// control window): four chunks of the largest size.
 pub const CREDIT_WINDOW: u64 = 4 << 20;
+
+/// How many bytes of `returned` pieces, of all the attempts of the link, may be sent and not yet taken by the hub (its
+/// `returned-taken` frame): what a hub whose queue is slow holds in memory for this runner.
+pub const RETURNED_WINDOW: u64 = 8 << 20;
 
 /// The kind of the frame that carries a copy's chunk to the hub.
 pub const EXPORT_CHUNK: &str = "export-chunk";
@@ -42,7 +50,7 @@ pub const EXPORT_WINDOW: u64 = CREDIT_WINDOW;
 /// How many chunks of an export may be read now, when QUEUED of them wait in the link's queue: the window less them. The
 /// writer tells the loop each time it takes one ([`Backlog::on_low`]), and that is when the next chunk is read.
 pub fn export_room(queued: usize) -> usize {
-    ((EXPORT_WINDOW / crate::proto::MAX_CHUNK as u64) as usize).saturating_sub(queued)
+    ((EXPORT_WINDOW / hofr::MAX_CHUNK as u64) as usize).saturating_sub(queued)
 }
 
 /// The bytes of credit left to an attempt's log: WINDOW less what was SENT past what the hub ACKED. The hub's attach
@@ -273,8 +281,9 @@ impl Backlog {
     }
 }
 
-/// The loop's end of the queue: a [`Write`] whose each `write` is one whole frame ([`crate::proto::FrameWriter`]
-/// writes a frame in one write).
+/// The loop's end of the queue: a [`Write`] whose each `write` is one whole frame ([`hofr::FrameWriter`]
+/// writes a frame in one write). A copy writes to the same queue; the writer ends with the last one.
+#[derive(Clone)]
 pub struct Outbox {
     tx: mpsc::SyncSender<Msg>,
     latest: Arc<Mutex<Slots>>,
@@ -309,6 +318,11 @@ impl Write for Outbox {
             }
             Some("ready") => {
                 saman::lock(&self.latest).put_state("ready", b.to_vec());
+                self.wake()?;
+            }
+            // where the start is now: the hub needs only the last word
+            Some("starting") => {
+                saman::lock(&self.latest).put_state("starting", b.to_vec());
                 self.wake()?;
             }
             _ => {

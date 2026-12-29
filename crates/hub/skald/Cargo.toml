@@ -1,6 +1,6 @@
 [package]
 name = "skald"
-description = "The language pack format: pack.eld read as data, its schema, and the rules a fetched pack must meet"
+description = "The language pack format: pack.toml read as data, its schema, and the rules a fetched pack must meet"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,9 @@ autotests = false  # tests/main.rs is the one binary of the files that need no p
 # The load check's stand-ins for the tests of this crate and of its callers: a launcher that runs a program with no
 # sandbox (`job::plain_launch_for_tests`) and the program, `skald-load-check`, that does what `packs load-check` does.
 test-support = ["dep:annall"]
+# `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` point the loader at a test run's grammars (`registry::grammar_paths`): a
+# released binary never reads them.
+test-grammars = []
 
 [[bin]]
 name = "skald-load-check"
@@ -26,7 +29,7 @@ saman.workspace = true
 stig.workspace = true
 villa.workspace = true
 tracing.workspace = true
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
+toml.workspace = true  # pack.toml, the lock and an installed pack's record
 cc.workspace = true
 libloading.workspace = true
 regex.workspace = true
@@ -38,10 +41,12 @@ tree-sitter.workspace = true
 tree-sitter-language.workspace = true
 
 [build-dependencies]
+stig.workspace = true
 annall.workspace = true
 villa.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 skald = { path = ".", features = ["test-support"] }  # the tests' launcher and checker program
 

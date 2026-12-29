@@ -5,27 +5,25 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet --test fleet --no-run
-//! cargo build -p sleipnir --features test-hooks        # the bundle each row installs (fleet.sh test shares it)
+//! # the bundle each row installs, in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 fleet_sync::
 //! ```
 //!
-//! Each row installs the shared `sleipnir` (a `test-hooks` build, which alone fetches from a plain `http://` origin)
+//! Each row installs the shared bundle (a `test-hooks` build, which alone fetches from a plain `http://` origin)
 //! into a runner root of its own and writes the quiet machine's figures there. The origin is git's own `http-backend`
 //! served by the row from the harness. Every row is [C]: a real `serve` announces its state in frames, the queue's
 //! rows say where each job is and why, and the row waits on that.
 #![cfg(target_os = "linux")]
 
 use forseti::{Expect, JobSpec, Kind, Lane, Priority, Range, RunnerTrust, Weight};
-use ratatoskr::proc::{Command, Io};
-use ratatoskr::runners::link::{LinkEvent, Session};
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{
-    Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit,
-};
-use ratatoskr::runners::returned;
-use ratatoskr::runners::sync::{self, Frozen, Visibility};
-use ratatoskr::runners::transport::{Channel, Channels};
+use holl::proc::{Command, Io};
+use holl::runners::link::{LinkEvent, Session};
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit};
+use holl::runners::returned;
+use holl::runners::sync::{self, Frozen, Visibility};
+use holl::runners::transport::{Channel, Channels};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
@@ -37,20 +35,24 @@ use tokio::sync::mpsc::UnboundedReceiver;
 const WAIT: u64 = 120;
 
 /// The machine the rows' runners report to admission: idle, with room.
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 fn ssh_config() -> String {
-    format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
+    format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
-/// SCRIPT's stdout on RUNNER; panics when it fails.
+/// How long one command of a row on a runner may take: past it the row fails with the command's name.
+const COMMAND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// SCRIPT's stdout on RUNNER; panics when it fails or takes longer than [`COMMAND`].
 fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
-    let out = ratatoskr::proc::Command::new("ssh")
+    let out = holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
+        .deadline(COMMAND)
         .output(b)
-        .expect("ssh");
+        .unwrap_or_else(|e| panic!("{runner}: {script}: {e}"));
     assert!(
         out.status.success(),
         "{runner}: {script}: {}",
@@ -59,25 +61,9 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
+/// A fresh runner root NAME on RUNNER, with the quiet machine.
 fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
-    let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    assert!(
-        eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
-        "fleet.sh test puts sleipnir in the share"
-    );
-    let home = sh(b, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
-    sh(
-        b,
-        runner,
-        &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
-             && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
-        ),
-    );
-    root
+    crate::fleet_root::install(b, name, QUIET_MACHINE, |script| sh(b, runner, script))
 }
 
 /// The fake runner's base image, by digest.
@@ -97,14 +83,14 @@ fn serve(
     root: &str,
     prefix: &str,
     hub: &str,
-) -> (Channels, ratatoskr::proc::Piped) {
-    let mut child = ratatoskr::proc::Command::new("ssh")
-            .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
-            .arg(format!(
-                "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
-            ))
-            .spawn_piped(b)
-            .expect("ssh");
+) -> (Channels, holl::proc::Piped) {
+    let mut child = holl::proc::Command::new("ssh")
+        .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
+        .arg(format!(
+            "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub}"
+        ))
+        .spawn_piped(b)
+        .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
         Box::new(child.stdout.take().unwrap()),
@@ -149,7 +135,7 @@ async fn drive<T>(
 
 /// The user's git in DIR: no system or global config, a fixed identity.
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
-    let out = ratatoskr::proc::Command::new("git")
+    let out = holl::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -236,7 +222,7 @@ fn serve_one(b: &saman::Blocking, mut s: TcpStream, root: &Path) {
     let mut cgi = Command::new("git");
     cgi.arg("http-backend")
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("PATH", stig::var_os("PATH").unwrap())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_PROJECT_ROOT", root)
@@ -361,9 +347,9 @@ fn queue_shared(
     hub: &str,
     img: &str,
 ) -> (
-    ratatoskr::runners::queue::TestQueue,
+    holl::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
-    ratatoskr::proc::Piped,
+    holl::proc::Piped,
 ) {
     queue_on(b, dir, root, prefix, hub, img, RunnerTrust::Shared)
 }
@@ -378,9 +364,9 @@ fn queue_on(
     img: &str,
     trust: RunnerTrust,
 ) -> (
-    ratatoskr::runners::queue::TestQueue,
+    holl::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
-    ratatoskr::proc::Piped,
+    holl::proc::Piped,
 ) {
     let (q, events) = Queue::for_test(
         b,
@@ -389,11 +375,19 @@ fn queue_on(
             exec_root: dir.join("exec"),
             local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("runtime.db"),
+            store_must_exist: false,
+            disks: urdr::disk::Disks::default(),
         },
     );
     q.adopt_on_owner("xbusy", Priority::P1, now());
     let (channels, child) = serve(b, "r1", root, prefix, hub);
-    let session = Session::start("r1", channels, q.route(), q.link_events());
+    let session = Session::start(
+        "r1",
+        Default::default(),
+        channels,
+        q.route(),
+        q.link_events(),
+    );
     q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
@@ -403,6 +397,8 @@ fn queue_on(
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(img.into()),
+            role: forseti::MachineRole::Dedicated,
+            enabled: Default::default(),
         },
         session,
     );
@@ -430,7 +426,6 @@ fn job(id: &str, script: &str, frozen: Frozen, image: &str) -> Submit {
         timeout_s: 600,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),
@@ -447,7 +442,7 @@ fn job(id: &str, script: &str, frozen: Frozen, image: &str) -> Submit {
         local_only: false,
         writes: vec![],
         derived: Default::default(),
-        artifacts: vec![],
+        artifacts: Default::default(),
         os: Default::default(),
     };
     Submit {
@@ -460,7 +455,7 @@ fn job(id: &str, script: &str, frozen: Frozen, image: &str) -> Submit {
             image: Some(image.into()),
             ..Placement::default()
         },
-        pending: serde_json::Value::Null,
+        pending: None,
         inputs: Some(frozen),
     }
 }
@@ -712,14 +707,15 @@ mod sync_rows {
     }
 }
 
-/// The output pool's rows over a real `serve`: a stage's declared output is a folder that the next job borrows. The
+/// The rows of the results of builds over a real `serve`: the next job of a stage starts from what the last one built. The
 /// "tool" is a shell script of the row's own (the fixtures' cargo, CMake and pnpm images wait for their pinned digests
-/// in the registry), so these rows prove the pool, not a toolchain.
+/// in the registry), so these rows prove the runner, not a toolchain.
 mod pool_rows {
     use super::*;
     use forseti::{Derived, OutputDecl, Point, Reuse, TrimDecl};
 
-    /// A job like [`job`] on worktree TREE whose stage declares the output `target` (REUSE) at `$OUT`.
+    /// A job like [`job`] on worktree TREE whose stage declares the output `target` (REUSE) at `$OUT`. Every such job is
+    /// of one stage, as two checks of one project are: a build starts from a result of its own share only.
     fn pooled(
         id: &str,
         script: &str,
@@ -729,6 +725,7 @@ mod pool_rows {
         reuse: Reuse,
     ) -> Submit {
         let mut s = job(id, script, frozen, image);
+        s.spec.name = "pooled".into();
         s.spec.tree = PathBuf::from(tree);
         s.spec.derived = Derived {
             outputs: vec![OutputDecl {
@@ -743,6 +740,24 @@ mod pool_rows {
             env: vec![("OUT".into(), "{out:target}".into())],
             ..Derived::default()
         };
+        s
+    }
+
+    /// S with the ids of the lock files that its outputs are reused by, from the tree it is frozen from, as the hub's plan
+    /// of a stage fills them.
+    fn with_locks(b: &saman::Blocking, mut s: Submit) -> Submit {
+        let frozen = s.inputs.as_ref().expect("a pooled job has a tree");
+        let files = holl::runners::frozen::FrozenFiles::new(b, frozen).unwrap();
+        let listing: Vec<(String, String)> = files
+            .files()
+            .iter()
+            .map(|f| (f.path.clone(), f.blob.clone()))
+            .collect();
+        s.spec.derived.lock_blobs = forseti::outputs::lock_blobs(&s.spec.derived.outputs, &listing);
+        assert!(
+            !s.spec.derived.lock_blobs.is_empty(),
+            "the tree has the lock file"
+        );
         s
     }
 
@@ -777,7 +792,7 @@ mod pool_rows {
     const BUILD: &str = "for u in u1 u2; do \
         if [ ! -e $OUT/$u.src ] || [ \"$(cat $u)\" != \"$(cat $OUT/$u.src)\" ]; then cp $u $OUT/$u.src; echo built $u >> $OUT/log; fi; done";
 
-    /// [C] two worktrees take turns on one folder: the second job rebuilds only the unit that differs.
+    /// [C] the build of a second worktree starts from the first one's: it rebuilds only the unit that differs.
     #[test]
     #[ignore = "fleet"]
     fn fleet_two_worktrees_reuse_one_folder_and_rebuild_only_the_changed_unit() {
@@ -898,6 +913,7 @@ mod pool_rows {
                 p.commit(b, "lock.txt", "v1\n");
                 let install = "[ ! -e $OUT/installed ] && echo yes > $OUT/installed";
                 let first = pooled("xpl3a", install, p.freeze(b, false), &img, "/src/a", lock());
+                let first = with_locks(b, first);
                 assert_eq!(run(b, &q, &mut events, &mut outcomes, first).await, "Pass");
                 // the same lock (another file changed): nothing to install, the folder is reused
                 p.commit(b, "other.txt", "x\n");
@@ -909,10 +925,12 @@ mod pool_rows {
                     "/src/b",
                     lock(),
                 );
+                let same = with_locks(b, same);
                 assert_eq!(run(b, &q, &mut events, &mut outcomes, same).await, "Pass");
                 // a changed lock: a folder of its own, empty
                 p.commit(b, "lock.txt", "v2\n");
                 let other = pooled("xpl3c", install, p.freeze(b, false), &img, "/src/c", lock());
+                let other = with_locks(b, other);
                 assert_eq!(run(b, &q, &mut events, &mut outcomes, other).await, "Pass");
             })
         })
@@ -923,12 +941,12 @@ mod pool_rows {
     /// by the runner in the job's container as `lines`, and its "tool" counts its own runs in `$OUT/log` (it expects
     /// N earlier ones).
     fn recorded(b: &saman::Blocking, id: &str, n: u32, frozen: Frozen, img: &str) -> Submit {
-        use ratatoskr::runners::check::PackJob;
-        use ratatoskr::runners::frozen::FrozenFiles;
-        use ratatoskr::runners::unitcache::UnitCache;
+        use holl::runners::check::PackJob;
+        use holl::runners::frozen::FrozenFiles;
+        use holl::runners::unitcache::UnitCache;
         let script =
             format!("[ \"$(cat $OUT/log 2>/dev/null | wc -l)\" = {n} ] && echo ran >> $OUT/log");
-        let files = FrozenFiles::new(b, &frozen).unwrap().listing().to_vec();
+        let files = FrozenFiles::new(b, &frozen).unwrap().files().to_vec();
         let mut s = pooled(id, &script, frozen.clone(), img, "/src/a", Reuse::Always);
         s.place.pack = Some(PackJob {
             stage: "units".into(),
@@ -992,10 +1010,10 @@ mod pool_rows {
     /// A stage job like [`recorded`] whose stage has `key-paths` (one claimed folder per unit, `g1` and `g2`) and a
     /// selector dialect: SCRIPT gets the names of the units that run as its arguments.
     fn grouped(b: &saman::Blocking, id: &str, script: &str, frozen: Frozen, img: &str) -> Submit {
-        use ratatoskr::runners::check::PackJob;
-        use ratatoskr::runners::frozen::FrozenFiles;
-        use ratatoskr::runners::unitcache::UnitCache;
-        let files = FrozenFiles::new(b, &frozen).unwrap().listing().to_vec();
+        use holl::runners::check::PackJob;
+        use holl::runners::frozen::FrozenFiles;
+        use holl::runners::unitcache::UnitCache;
+        let files = FrozenFiles::new(b, &frozen).unwrap().files().to_vec();
         let mut s = pooled(id, script, frozen.clone(), img, "/src/a", Reuse::Always);
         let template: Vec<String> = ["sh", "-c", script, "sh", "{rows}"]
             .map(String::from)
@@ -1068,9 +1086,9 @@ mod pool_rows {
 
 mod telemetry_rows {
     use super::*;
-    use ratatoskr::runners::telemetry::Sink;
+    use hofr::telemetry::Level;
+    use holl::runners::telemetry::Sink;
     use runstav::methods::runners::TelemetryBatch;
-    use sleipnir::proto::telemetry::Level;
     use std::sync::Mutex;
 
     /// A sink that keeps every batch it is given.
@@ -1164,12 +1182,15 @@ mod telemetry_rows {
                 let mut rx = q
                     .telemetry_range_on_owner(
                         "r1",
-                        sleipnir::proto::telemetry::Range {
+                        hofr::telemetry::Range {
                             level: Level::Job,
                             ids: vec!["xtop".into()],
                             from: at - 60_000,
                             to: at + 1000,
                             step_ms: 0,
+                            room_bytes: 0,
+                            points: 0,
+                            place: None,
                         },
                     )
                     .expect("ask the history");
@@ -1178,7 +1199,8 @@ mod telemetry_rows {
                 })
                 .await;
                 assert!(
-                    h.series
+                    h.history
+                        .series
                         .iter()
                         .any(|s| s.id == "xtop" && s.metric == "mem_mib"),
                     "{h:?}"

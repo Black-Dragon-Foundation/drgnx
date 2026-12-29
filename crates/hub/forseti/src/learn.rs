@@ -80,7 +80,12 @@ impl Learned {
     /// A run finished as `row`; `rows` is its key's history. For each other machine with undisturbed runs of the
     /// key, `row`'s time over that machine's median is a sample of `(row.machine, other)`. A disturbed run, and a run
     /// that did not end as a pass or a red (an `oom` or an eviction ended it early), teach nothing.
-    pub fn observe_run(&mut self, row: &HistRow, rows: &[HistRow]) {
+    pub fn observe_run(
+        &mut self,
+        row: &HistRow,
+        rows: &[HistRow],
+        counts: &crate::history::Counts,
+    ) {
         let full_run = matches!(
             row.verdict,
             crate::model::Verdict::Pass | crate::model::Verdict::Red
@@ -104,7 +109,7 @@ impl Learned {
                 .filter(|r| r.machine == other)
                 .cloned()
                 .collect();
-            let median_s = expected(&theirs, &[], 1.0, None).minutes * 60.0;
+            let median_s = expected(&theirs, &[], 1.0, None, counts).minutes * 60.0;
             if median_s > 0.0 {
                 self.speed
                     .entry((row.machine.clone(), other.to_string()))
@@ -162,7 +167,7 @@ impl Learned {
             let like: Vec<HistRow> = c
                 .history
                 .iter()
-                .filter(|r| r.warm == w.warm())
+                .filter(|r| r.in_place == w.warm())
                 .cloned()
                 .collect();
             if like.iter().any(|r| !r.disturbed) {
@@ -176,7 +181,7 @@ impl Learned {
         let (own, other): (Vec<HistRow>, Vec<HistRow>) =
             rows.iter().cloned().partition(|r| r.machine == c.name);
         if own.iter().any(|r| !r.disturbed) {
-            return expected(&own, &[], 1.0, None);
+            return expected(&own, &[], 1.0, None, &c.counts);
         }
         let learned = other
             .iter()
@@ -192,11 +197,11 @@ impl Learned {
                 .filter(|r| r.machine == machine)
                 .cloned()
                 .collect();
-            let mut e = expected(&theirs, &[], 1.0, None);
+            let mut e = expected(&theirs, &[], 1.0, None, &c.counts);
             e.minutes *= k;
             return e;
         }
-        expected(&own, &other, c.speed, None)
+        expected(&own, &other, c.speed, None, &c.counts)
     }
 }
 
@@ -223,6 +228,7 @@ mod tests {
             wait_s: 0.0,
             speed: 1.0,
             history: vec![],
+            counts: Default::default(),
             cloud: None,
         }
     }
@@ -254,7 +260,7 @@ mod tests {
             verdict: Verdict::Pass,
             disturbed: false,
             at,
-            warm,
+            in_place: warm,
             disk_gib: None,
             io_mib: 0,
             sz: Default::default(),
@@ -407,19 +413,20 @@ mod tests {
         );
         // A run of this key on the laptop took 900 s where the desktop's median is 600 s: 1.5.
         let ran = row("laptop", 900.0, true, 2);
-        l.observe_run(&ran, &c.history);
+        l.observe_run(&ran, &c.history, &Default::default());
         assert_eq!(l.ratio("laptop", "desktop"), Some(1.5));
         assert_eq!(l.ratio("desktop", "laptop"), None);
         assert_eq!(finish_with(&j, &c, 0, &l, None).expected_s, 900.0);
         // A disturbed run, another key's rows or the machine's own rows teach nothing.
         let mut disturbed = row("laptop", 6000.0, true, 3);
         disturbed.disturbed = true;
-        l.observe_run(&disturbed, &c.history);
+        l.observe_run(&disturbed, &c.history, &Default::default());
         let mut elsewhere = row("server", 100.0, true, 1);
         elsewhere.key = "other".into();
         l.observe_run(
             &row("laptop", 100.0, true, 4),
             &[elsewhere, row("laptop", 50.0, true, 1)],
+            &Default::default(),
         );
         assert_eq!(l.ratio("laptop", "desktop"), Some(1.5));
         assert_eq!(l.ratio("laptop", "server"), None);

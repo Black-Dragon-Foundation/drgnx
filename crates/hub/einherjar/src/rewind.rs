@@ -16,6 +16,7 @@ pub use runstav::methods::history::RestoreLevel;
 use runstav::wire::Error;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use stjorn::cleared::{Draft, Facts, Out};
 
 /// Whether CAPS (an agent's `agentCapabilities`) advertise `sessionCapabilities.fork`.
 pub fn can_fork(caps: Option<&Value>) -> bool {
@@ -224,13 +225,14 @@ async fn labelled(
     cwd: &Path,
     task: Option<&str>,
     from: i64,
-) -> String {
-    let facts = handoff::summary(front, &t.sid, cwd, task, Some(t.seq)).await;
-    format!(
+) -> (String, Vec<String>) {
+    let (facts, records) = handoff::summary(front, &t.sid, cwd, task, Some(t.seq)).await;
+    let text = format!(
         "[Restored by summary: this conversation goes back to step {} of session {}; steps {from}-{} are not restored \
          as a conversation, and what follows is what they left.]\n{facts}",
         t.seq, t.sid, t.seq
-    )
+    );
+    (text, records)
 }
 
 /// What the new conversation is told first at LEVEL for POINT: the user's MESSAGE alone when the conversation itself
@@ -243,19 +245,17 @@ pub async fn first_text(
     t: &Target,
     (cwd, task): (&Path, Option<&str>),
     message: Option<String>,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<(String, Vec<String>)>, Error> {
     let from = match (level, point.retained) {
         (_, Some((from, _))) => from,
         (RestoreLevel::Summary, None) => 1,
-        _ => return Ok(message),
+        _ => return Ok(message.map(|m| (m, Vec::new()))),
     };
     let Some(m) = message else {
         return Err(needs_message());
     };
-    Ok(Some(format!(
-        "{}\n\n{m}",
-        labelled(front, t, cwd, task, from).await
-    )))
+    let (summary, records) = labelled(front, t, cwd, task, from).await;
+    Ok(Some((format!("{summary}\n\n{m}"), records)))
 }
 
 /// Whether the conversation restored to POINT is told a summary, which goes with the user's message: a Summary level,
@@ -330,8 +330,18 @@ pub async fn rewind_conversation(
         (&cwd, task.as_deref()),
         first.clone(),
     )
-    .await?;
-    let summary = labelled(
+    .await?
+    .map(|(text, records)| {
+        Draft::new(
+            Facts {
+                records,
+                ..Default::default()
+            },
+            text,
+            first.clone().map(Out::user),
+        )
+    });
+    let (summary, records) = labelled(
         front,
         t,
         &cwd,
@@ -339,6 +349,11 @@ pub async fn rewind_conversation(
         steps.first().map_or(1, |(s, _)| s.seq),
     )
     .await;
+    let facts = Facts {
+        records,
+        ..Default::default()
+    };
+    let summary = Draft::new(facts, summary, None);
     // the swap's launch goes on from the session's own row (`Detached`, then `Resuming`); one with no process running
     // is resumed for it on its cell
     let cell = hub.cell(front, &t.sid).await?;
@@ -463,16 +478,26 @@ pub async fn fork_conversation(
     let (started, landed) = session::open_with(hub, front, p, caller, None, sid, &attach).await?;
     stages.at("the session opened (agent started, conversation forked)");
     let level = landed.unwrap_or(RestoreLevel::Summary);
-    let text = if level == point.level {
-        told.unwrap_or(first)
+    let (text, records) = if level == point.level {
+        told.unwrap_or_else(|| (first.clone(), Vec::new()))
     } else {
         let from = steps.first().map_or(1, |(s, _)| s.seq);
-        format!(
-            "{}\n\n{first}",
-            labelled(front, t, ctx.0, ctx.1, from).await
-        )
+        let (summary, records) = labelled(front, t, ctx.0, ctx.1, from).await;
+        (format!("{summary}\n\n{first}"), records)
     };
-    hub.prompt(&started.id, text, Origin::User)?;
+    // held: the user's own words go alone
+    let facts = Facts {
+        records,
+        ..Default::default()
+    };
+    let out = match stjorn::cleared::judged(front, facts, text).await {
+        Some(out) => out,
+        None => {
+            stjorn::cleared::held_card(front, &started.id).await;
+            Out::user(first)
+        }
+    };
+    hub.prompt(&started.id, out, Origin::User)?;
     stages.at("the message queued");
     link_fork(front, caller, &started.id, t, level).await;
     stages.at("the fork's link written");

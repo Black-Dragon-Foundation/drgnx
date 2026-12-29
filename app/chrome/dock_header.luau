@@ -3,8 +3,7 @@
 local ui = require "drgnx.ui"
 
 ui.present("DockHeader", function(ui, h)
-  ui.row({ height = 34, center = true, gap = 6, pad = { left = 12, right = 8 }, role = "heading",
-           label = "Dock header" }, function(ui)
+  ui.pane_head({ role = "heading", label = "Dock header" }, function(ui)
     ui.text(function() return h.title end, { style = "strong" })
   end)
 end)

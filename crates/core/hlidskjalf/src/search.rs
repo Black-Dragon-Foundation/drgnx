@@ -1,8 +1,9 @@
 //! Minimap search (design X1): a query's hits over the whole text, found in slices of the main thread's time.
 //!
-//! A literal query, or an Emacs regexp in the subset [`translate`] carries, runs here; anything else is Lisp's
-//! (`re-search-forward` in idle slices), so the counts stay Emacs's own.  The subset never matches a newline, so the
-//! text is scanned a line at a time, each line its own haystack: `^` and `$` are the line's ends, as in Emacs.  A
+//! A literal query, or a regexp in Emacs's regexp syntax (a query dialect of the editor's search) in the subset
+//! [`translate`] carries, runs here; for anything else `translate` answers `None`.  The subset never matches a
+//! newline, so the text is scanned a line at a time, each line its own haystack: `^` and `$` are the line's ends, as
+//! in that dialect.  A
 //! scan starts over when the text changes; its hits are positions (with the column a hit starts at, tabs expanded),
 //! kept sorted.  Empty matches are not hits (`how-many` counts them).
 

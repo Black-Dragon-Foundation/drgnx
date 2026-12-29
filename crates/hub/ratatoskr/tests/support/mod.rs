@@ -3,9 +3,9 @@
 
 mod hub;
 
-pub use hub::{BIN, FAILED_AFTER, Hub, Root, ping};
+pub use hub::{BIN, FAILED_AFTER, Hub, Root, ask, ping, send};
 
-use ratatoskr::proc::{Command, Io};
+use holl::proc::{Command, Io};
 use runstav::paths;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -24,6 +24,98 @@ impl Root {
     pub fn stalled(&self, b: &saman::Blocking) -> Option<String> {
         hub::stalled_in(b, &self.stall_file())
     }
+
+    /// The text of every `.jsonl` log under this root's state folder: the hub's and its services'.
+    #[cfg(feature = "test-hooks")]
+    pub fn logs(&self, b: &saman::Blocking) -> String {
+        let mut files = Vec::new();
+        hub::files_under(b, &self.dir.path().join("s"), 6, &mut files);
+        files
+            .iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
+            .filter_map(|f| eitri::fs::read_to_string(b, f).ok())
+            .collect()
+    }
+}
+
+/// The journal of `doc` in the folder JOURNALS names its file, FILE, when nothing of it does yet: the hub takes a journal
+/// for the project of its file.
+pub fn name_journal(b: &saman::Blocking, journals: &Path, doc: skra::DocId, file: &Path) {
+    if skra::Journal::file_of(b, journals, doc).is_some() {
+        return;
+    }
+    let dir = journals.join(format!("{:016x}", doc.0));
+    eitri::fs::create_dir_all(b, &dir).unwrap();
+    let seg = skra::Segment::open(b, &dir, "0000.seg").unwrap();
+    seg.append(&skra::Record::Text {
+        doc,
+        path: Some(file.to_path_buf()),
+        text: Vec::new(),
+    })
+    .unwrap();
+    seg.sync(b).unwrap();
+}
+
+/// The evidence quotes a hub's log, its stack dumps and its last stall, and of every other file only the name and the
+/// size: a key is never printed, when its bytes are text too, and nor is a file whose name only looks like one of those.
+#[test]
+fn the_evidence_quotes_a_closed_list_of_files_and_never_a_key() {
+    saman::entry(|b| {
+        let state = tempfile::tempdir().unwrap();
+        let hub = state.path().join("drgnx/hub");
+        for (name, text) in [
+            ("log/hub-2026-01-02.jsonl", "a line of the log"),
+            ("log/stacks-1798135596102.txt", "a stack dump"),
+            ("last-stall.txt", "stalled: canary-0"),
+            ("streams/seal.key", "the text of a key"),
+            ("log/stacks-key.txt", "a text of another file"),
+        ] {
+            let file = hub.join(name);
+            eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+            eitri::fs::write(b, &file, text).unwrap();
+        }
+        let said = hub::files_evidence(b, state.path());
+        for quoted in ["a line of the log", "a stack dump", "stalled: canary-0"] {
+            assert!(said.contains(quoted), "{quoted} is not in: {said}");
+        }
+        for (name, size, text) in [
+            ("streams/seal.key", 17, "the text of a key"),
+            ("log/stacks-key.txt", 22, "a text of another file"),
+        ] {
+            let line = format!("{name} ({size} bytes, not quoted)");
+            assert!(said.contains(&line), "{line} is not in: {said}");
+            assert!(!said.contains(text), "{name} is quoted: {said}");
+        }
+    })
+    .unwrap();
+}
+
+/// How long a wait on a hub's index may take before the test calls it failed: below nextest's end (5 minutes), so that
+/// the test fails with its own message (the last answer and the hub's stderr), never by nextest's kill, which prints
+/// neither. Never what makes anything pass.
+pub const SETTLED_AFTER: u64 = 240;
+
+/// `skuld::wait_until(what, secs, ...)` for a hub's test: LOOK notes into its argument the last thing it saw (a status
+/// answer), and a wait that is not met fails with that text and the hub's stderr, which holds every warning and error of
+/// its log and its panics. A wait with a bound near nextest's end uses [`SETTLED_AFTER`].
+pub fn wait_with_hub<T>(
+    hub: &Hub,
+    b: &saman::Blocking,
+    what: &str,
+    secs: u64,
+    mut look: impl FnMut(&mut String) -> Option<T>,
+) -> T {
+    let mut last = String::new();
+    let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        skuld::wait_until(what, secs, || look(&mut last))
+    }));
+    match waited {
+        Ok(found) => found,
+        Err(_) => panic!(
+            "{what}: not within {secs} s\nthe last answer: {last}\nthe hub's stderr (its log's warnings and errors):\n{}",
+            hub.stderr_text(b)
+        ),
+    }
 }
 
 impl Hub {
@@ -36,8 +128,55 @@ impl Hub {
     }
 
     /// This hub's test blocks its workers on purpose: its end does not fail the test for the stall line.
+    #[cfg(feature = "test-hooks")]
     pub fn stall_expected(&mut self) {
         self.stalls_expected = true;
+    }
+
+    /// This hub, of ROOT, did not answer in time: its stall lines, logs, stderr and threads as they are now go to the
+    /// test's output, where they outlive the root.
+    #[cfg(feature = "test-hooks")]
+    pub fn say_evidence(&self, b: &saman::Blocking, root: &Root) {
+        hub::hung_evidence(b, root.dir.path(), &self.stderr, &self.stalls, self.pid());
+    }
+
+    /// How long the machine's work waits now, and what each thread of this hub and of its services does.
+    #[cfg(all(feature = "test-hooks", target_os = "linux"))]
+    pub fn machine_evidence(&self, b: &saman::Blocking) -> Vec<String> {
+        hub::machine_evidence(b, self.pid())
+    }
+
+    /// What RUN gives. When it is not there after WITHIN, the evidence of this hub, of ROOT, is taken at that moment: after
+    /// the answer, nothing shows any more what it waited for.
+    #[cfg(feature = "test-hooks")]
+    pub fn watched<T>(
+        &self,
+        b: &saman::Blocking,
+        root: &Root,
+        within: std::time::Duration,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (done, waits) = channel::<()>();
+        let (told, tells) = channel::<()>();
+        let (dir, stderr, stalls, pid) = (
+            root.dir.path().to_path_buf(),
+            self.stderr.clone(),
+            self.stalls.clone(),
+            self.pid(),
+        );
+        saman::spawn_thread("hub-late", move |b| {
+            let _told = told;
+            if let Err(RecvTimeoutError::Timeout) = saman::recv_timeout(b, &waits, within) {
+                hub::hung_evidence(b, &dir, &stderr, &stalls, pid);
+            }
+        })
+        .unwrap();
+        let given = run();
+        drop(done);
+        // the thread sends nothing: its end closes the channel
+        annall::done(saman::recv(b, &tells), "the evidence is told");
+        given
     }
 
     /// The hub's exit status, when it has ended: waited for, not looked for.
@@ -73,6 +212,7 @@ impl Client {
     }
 
     /// A connection whose lines carry `__seq` from SEQ.
+    #[cfg(feature = "test-hooks")]
     pub fn gated(b: &saman::Blocking, socket: &Path, seq: &Arc<AtomicU64>) -> Client {
         Client {
             seq: Some(seq.clone()),
@@ -140,7 +280,7 @@ impl Client {
     /// hand are no install.
     pub fn import_builtin(&mut self, id: u64) {
         let volume =
-            std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume");
+            stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume");
         let spec = hrafn_embed::default_model();
         self.send(
             json!({"id": id, "method": "search/model-import", "params": {
@@ -152,6 +292,7 @@ impl Client {
 }
 
 /// `ratatoskr-mock`, in the test build's profile folder ([`skuld::profile_dir`]); built once when it is not there.
+#[cfg(feature = "test-hooks")]
 pub fn mock_binary(b: &saman::Blocking) -> PathBuf {
     skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None)
 }
@@ -172,7 +313,7 @@ impl ExecHandshake {
     pub fn spawn(
         b: &saman::Blocking,
         cmd: &mut Command,
-    ) -> std::io::Result<(std::process::Child, ExecHandshake)> {
+    ) -> std::io::Result<(draugr::StdChild, ExecHandshake)> {
         let (reader, writer) = std::io::pipe()?;
         let child = cmd.spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)?;
         drop(writer);
@@ -186,6 +327,8 @@ impl ExecHandshake {
 
     /// Block until the child has exec'd and `/proc/PID/exe` names its new image.
     pub fn wait(mut self, b: &saman::Blocking) {
+        // Linux reads `/proc` with it; macOS has nothing to read
+        _ = b;
         let mut sink = Vec::new();
         std::io::Read::read_to_end(&mut self.pipe, &mut sink).unwrap();
         // past the exec's point of no return: the image change follows (the deadline only bounds a failure)

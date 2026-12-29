@@ -2,6 +2,8 @@
 //! the shutdown.
 
 use super::*;
+use runstav::methods::matrix::Role;
+use stjorn::cleared::Out;
 
 impl Session {
     /// The reader task: the agent's updates, requests and exit.
@@ -240,7 +242,7 @@ impl Session {
                         // a chat's write of its project goes through the pair door, on a task of its own
                         let me = self.clone();
                         crate::clock::spawn("session:pair-write", async move {
-                            let w = norn::tools::pair::PairWrite::Whole {
+                            let w = verk::pair::PairWrite::Whole {
                                 path: path_of(&v),
                                 content: v
                                     .get("content")
@@ -315,7 +317,10 @@ impl Session {
                         stderr_tail: stderr,
                         stop_due,
                     };
-                    let fx = self.apply(life::Event::Exited(exit));
+                    let done = self
+                        .cell
+                        .step(life::Event::Exited(exit), super::cell::By::Process(self));
+                    let (fx, leaving) = self.cell.performed(done);
                     if !fx.contains(&life::Effect::ProcessGone) {
                         self.changed();
                         return;
@@ -328,7 +333,7 @@ impl Session {
                         st.orphan_running("agent-exited");
                     }
                     self.drain_steps();
-                    self.clean_up(&fx, Going::Exited).await;
+                    self.cell.clean_up(&fx, leaving, Going::Exited).await;
                     self.launch_again(&fx);
                 }
             }
@@ -443,14 +448,14 @@ impl Session {
     /// A prompt from ORIGIN, through the session's one door ([`SessionCell::prompt`]).  Idle, it goes behind whatever a
     /// Stop held back and the queue is delivered; during a turn it waits in the queue (ahead of the ordinary ones when
     /// the profile's mode is `steer`).  It never cancels: `interrupt` mode queues too, and only Stop cancels.
-    pub fn prompt(self: &Arc<Self>, text: String, origin: Origin) -> Result<(), Error> {
+    pub fn prompt(self: &Arc<Self>, text: Out, origin: Origin) -> Result<(), Error> {
         self.prompt_keyed(text, origin, None)
     }
 
     /// [`Session::prompt`] for a prompt the hub knows by KEY ([`Session::holds_key`]).
     pub fn prompt_keyed(
         self: &Arc<Self>,
-        text: String,
+        text: Out,
         origin: Origin,
         key: Option<String>,
     ) -> Result<(), Error> {
@@ -459,23 +464,18 @@ impl Session {
 
     /// [`Session::prompt`] only when the session is free ([`TurnCore::is_free`]): `false`, and nothing queued, steered or
     /// sent, when it is not.  Checked and taken under one lock, so a turn cannot start in between.
-    pub fn prompt_if_free(self: &Arc<Self>, text: String, origin: Origin) -> Result<bool, Error> {
+    pub fn prompt_if_free(self: &Arc<Self>, text: Out, origin: Origin) -> Result<bool, Error> {
         self.prompt_with(text, origin, None, true)
     }
 
     pub(super) fn prompt_with(
         self: &Arc<Self>,
-        text: String,
+        text: Out,
         origin: Origin,
         key: Option<String>,
         only_free: bool,
     ) -> Result<bool, Error> {
-        let item = Queued {
-            text,
-            origin,
-            steer: false,
-            key,
-        };
+        let item = Queued::new(text, origin).keyed(key);
         self.cell.prompt(item, only_free)
     }
 
@@ -490,48 +490,127 @@ impl Session {
 
     /// One turn of ITEM, and what follows it: the stop entry, the steps closed, the transcript written, the next
     /// queued prompt unless a Stop or a pause holds it.  The prompt goes only if the turn is still to send (the core's
-    /// `Sending` step, under the state's lock): the hub's end may have put it back in the queue since it began.
+    /// `Sending` step, then [`TurnCore::writes`], both under the state's lock): a Stop, an exit or the hub's end may have
+    /// put it back in the queue since it began.  Each wait before the send has a limit, and at the limit the turn goes on
+    /// or ends: a disk that gives no answer is no turn that runs for ever.
     pub(super) async fn turn(self: Arc<Self>, turn: u64, item: Queued) {
-        let send = self
-            .locked()
-            .proc_step(TurnEvent::Sending { turn })
-            .fx
-            .contains(&TurnEffect::Prompt { turn });
+        // each step before the send is logged: a turn that never sends shows how far it came
+        tracing::debug!(sid = %self.id, turn, "turn: taken");
+        // the history's place before that tree: what comes after it is newer than every tree of the turn
+        let mark = self.history_mark().await;
+        tracing::debug!(sid = %self.id, turn, "turn: the history mark done");
+        // the turn's first step holds the tree as it is before the agent hears of the turn: taken by the step writer
+        // once that step is written, it could already hold the turn's first write.  The prompt is still the queue's
+        // while git runs: a Stop, an exit or the hub's end takes the turn back at once
+        let before = self.tree_before().await;
+        tracing::debug!(sid = %self.id, turn, "turn: the tree done");
+        // the list is asked again now that the prompt leaves the queue: it may have waited for long, over a restart too
+        if let Some(facts) = item.facts() {
+            let front = self.front();
+            let held = match &front {
+                Some(f) => stjorn::cleared::held_kept(f.as_ref(), facts).await,
+                None => true,
+            };
+            if held {
+                let stepped = self.locked().proc_step(TurnEvent::Withheld { turn });
+                let withheld = stepped.fx.contains(&TurnEffect::PutBack { turn });
+                self.after_turn_event(stepped);
+                if withheld {
+                    self.flush_transcript();
+                    if let Some(f) = front {
+                        stjorn::cleared::held_card(f.as_ref(), &self.id).await;
+                        // a message goes back to the queue of its sender: a list that only could not be asked loses
+                        // no text
+                        crate::deliver::put_back(f.writer(), std::slice::from_ref(&item)).await;
+                        // a runner's session that was given nothing would wait for ever: it ends, and the runner
+                        // goes on
+                        let message = item
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("message:"));
+                        // a session that has a conversation keeps it: the text is dropped, and the card says so
+                        let told = self.locked().core().was_ever_told();
+                        if !told
+                            && !message
+                            && item.origin == Origin::Hub
+                            && self.job_id().is_some()
+                            && self.cell().role() != Role::Manager
+                            && let Err(e) = f.agent_hub().kill(&self.id).await
+                        {
+                            tracing::warn!(sid = self.id, "not ended: {}", e.message);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        let send = {
+            let mut st = self.locked();
+            let stepped = st.proc_step(TurnEvent::Sending { turn });
+            let send = stepped.fx.contains(&TurnEffect::Prompt { turn });
+            if send {
+                // an older turn's tree is not this one's
+                st.before.take();
+                st.before_mark = mark;
+                match before {
+                    Ok(tree) => st.before = tree,
+                    Err(late) => tracing::warn!(
+                        sid = %self.id,
+                        turn,
+                        "the snapshot before the turn is not waited for any longer ({late}): the turn has no checkpoint"
+                    ),
+                }
+            }
+            send
+        };
         tracing::debug!(sid = %self.id, turn, send, "turn: sending");
         if !send {
             return;
         }
-        // the turn's first step holds the tree as it is before the agent hears of the turn: taken by the step writer
-        // once that step is written, it could already hold the turn's first write
-        if let Some(s) = &self.snap {
-            let tree = s.before_turn(&self.id, &self.cwd).await;
-            tracing::debug!(sid = %self.id, turn, taken = tree.is_some(), "turn: the snapshot before it");
-            lock(&self.state).before = tree;
-        }
         // its entry is the agent's now: in the transcript file first, then off the queue in the row (a hub that dies
         // between the two runs the prompt again at the next start; it never loses it), both landed before it goes
         self.flush_transcript();
-        self.disk.written().await;
-        self.commit().await;
+        tracing::debug!(sid = %self.id, turn, "turn: the transcript handed to its writer");
+        // the test's delay below counts from here: a scenario moves its clock once it sees the row, and a delay that began
+        // after the row could miss that move and never end
+        #[cfg(feature = "test-hooks")]
+        let row_from = crate::clock::now();
+        let mut kept = Ok(());
+        let landed = async {
+            self.disk.written().await;
+            tracing::debug!(sid = %self.id, turn, "turn: the transcript on disk");
+            kept = self.keep_row(None).await;
+            tracing::debug!(sid = %self.id, turn, "turn: the row kept");
+        };
+        // timer: deadline: a disk (or a store) that does not answer tells nobody, so only the clock can end this wait
+        if let Err(late) = crate::clock::timeout(DISK_WITHIN, landed).await {
+            annall::done(self.done.send(TurnEnd(turn, Sent::Late(late))), "done send");
+            return;
+        }
+        if let Err(refused) = kept {
+            annall::done(
+                self.done.send(TurnEnd(turn, Sent::NotKept(refused))),
+                "done send",
+            );
+            return;
+        }
         // `RATATOSKR_TEST_ASK_DELAY_MS` (test-hooks): the turn's step is out but its ask not yet told, for a scenario
         // that must wait for the ask rather than the step
         #[cfg(feature = "test-hooks")]
         {
             static DELAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             let ms = *DELAY.get_or_init(|| {
-                std::env::var("RATATOSKR_TEST_ASK_DELAY_MS")
-                    .ok()
+                stig::var("RATATOSKR_TEST_ASK_DELAY_MS")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0)
             });
             if ms > 0 {
-                crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+                crate::clock::sleep_until(row_from + std::time::Duration::from_millis(ms)).await;
             }
         }
-        // the user's words reach the agent: its current ask from here on (told before the agent can write)
-        if item.origin == Origin::User {
+        let ask = (item.origin == Origin::User).then(|| {
             let (session, text, at) = (self.id.clone(), item.text.clone(), now());
-            self.asks.send(if item.steer {
+            if item.steer {
                 crate::work::asks::AskEv::SteerDelivered { session, text, at }
             } else {
                 crate::work::asks::AskEv::UserMessage {
@@ -541,20 +620,50 @@ impl Session {
                     message_id: item.key.clone(),
                     at,
                 }
-            });
-        }
+            }
+        });
         let block = json!({"type": "text", "text": item.origin.frame(&item.text)});
         let blocks = serde_json::from_value(json!([block])).unwrap_or_default();
-        // a Stop since `Sending` waited for the prompt's line: its cancel goes after it (`Written`)
-        let sent = self.conn.send_prompt(&self.acp, blocks, None);
+        let policy = self.policy();
+        // the line and its `Written` are one step under the lock: what ends the turn finds a prompt that went or one that
+        // it can put back, never one in between
+        let (sent, stepped) = {
+            let mut st = self.locked();
+            if !st.core().writes(turn) {
+                tracing::debug!(sid = %self.id, turn, "turn: over before its prompt went");
+                return;
+            }
+            // the user's words reach the agent: its current ask from here on (told before the agent can write)
+            if let Some(ask) = ask {
+                self.asks.send(ask);
+            }
+            let sent = self.conn.send_prompt(&self.acp, blocks, None);
+            st.policy = policy;
+            // a Stop since `Sending` waited for the prompt's line: its cancel goes after it (`Written`)
+            let stepped = sent
+                .is_ok()
+                .then(|| st.proc_step(TurnEvent::Written { turn }));
+            (sent, stepped)
+        };
         tracing::debug!(sid = %self.id, turn, ok = sent.is_ok(), "turn: the prompt written");
-        self.proc_event(TurnEvent::Written { turn });
+        if let Some(stepped) = stepped {
+            self.after_turn_event(stepped);
+        }
         let out = match sent {
-            Ok(answer) => answer.await,
-            Err(e) => Err(e),
+            Ok(answer) => Sent::Answered(answer.await),
+            Err(e) => Sent::Refused(e),
         };
         // the reader task ends the turn, after the updates the agent sent before its answer
         annall::done(self.done.send(TurnEnd(turn, out)), "done send");
+    }
+
+    /// The tree as it is before a turn reaches the agent (none: the session takes no snapshots, or this one failed).
+    async fn tree_before(&self) -> Result<Option<String>, crate::clock::Elapsed> {
+        let Some(snap) = &self.snap else {
+            return Ok(None);
+        };
+        // timer: deadline: a git that waits (a slow or lost file system) tells nobody, so only the clock can end this wait
+        crate::clock::timeout(SNAPSHOT_WITHIN, snap.before_turn(&self.id, &self.cwd)).await
     }
 
     pub(super) fn finish_turn(self: &Arc<Self>, end: TurnEnd) {
@@ -564,6 +673,11 @@ impl Session {
         // ENDING as the step saw it, under its lock: a hub that begins ending after the step ends what it started
         let (stepped, ending) = {
             let mut st = self.locked();
+            let not_sent = out.why_not();
+            if not_sent.is_some() && !st.core().writes(turn) {
+                // an exit or a kill took the prompt back first, and it has said why
+                return;
+            }
             st.open = None;
             let mut rest = Map::new();
             let mut used = TurnUse::default();
@@ -583,7 +697,14 @@ impl Session {
                 }
             }
             let ev = match &out {
-                Ok(o) => {
+                Sent::Late(_) | Sent::NotKept(_) | Sent::Refused(_) => {
+                    tracing::warn!(sid = %self.id, turn, why = not_sent, "turn: not sent");
+                    rest.insert("text".into(), json!(not_sent));
+                    rest.insert("stop".into(), json!("Error"));
+                    st.push(EntryType::Error, rest);
+                    TurnEvent::NotSent { turn, jobs }
+                }
+                Sent::Answered(Ok(o)) => {
                     rest.insert("stop".into(), json!(format!("{:?}", o.stop)));
                     st.push(EntryType::Stop, rest);
                     used = turn_use(o);
@@ -597,12 +718,12 @@ impl Session {
                         jobs,
                     }
                 }
-                Err(hermod::Error::Closed) => TurnEvent::PromptFailed {
+                Sent::Answered(Err(hermod::Error::Closed)) => TurnEvent::PromptFailed {
                     turn,
                     closed: true,
                     jobs,
                 },
-                Err(e) => {
+                Sent::Answered(Err(e)) => {
                     rest.insert("text".into(), json!(e.to_string()));
                     // the editor tells this error, which ends the turn, from one inside a turn (a refused wait)
                     rest.insert("stop".into(), json!("Error"));

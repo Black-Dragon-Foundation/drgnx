@@ -12,13 +12,13 @@
 //!
 //! The folders are the runner's whole memory of its attempts: a new `serve` lists them at `hello`.
 
-use crate::proto::{AttemptInfo, AttemptState, JobRef};
 use forseti::{Expected, Grant, JobSpec, Priority};
+use hofr::{AttemptInfo, AttemptState, JobRef};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const META: &str = "attempt.json";
+pub use crate::linux::jobexec::META;
 pub const LOG: &str = "log";
 
 /// Whether the hub's list NAMED names R: the whole reference, the nonce included, never the job's id and attempt alone.
@@ -39,14 +39,11 @@ pub struct Meta {
     /// The `{jobs}` of the grant: the units the attempt's command runs at once (0: an attempt from before sizing: one).
     #[serde(default)]
     pub jobs: u32,
-    /// The attempt holds the probe slot: its whole cap is reserved, and at most `probes` such attempts run at once.
-    #[serde(default)]
-    pub probe: bool,
-    /// What a probe's reservation follows (the hub's `probe-margin` and `probe-floor`, from the offer's sizing).
-    #[serde(default)]
-    pub follow: forseti::sizing::ProbeFollow,
     #[serde(default)]
     pub expected: Option<Expected>,
+    /// The key's estimate the offer carried: the controller's figure for the job (its `owed` growth, a shed, a freeze).
+    #[serde(default)]
+    pub est: forseti::estimate::KeyEstimate,
     /// The `bin/<name>` folder whose `sleipnir` runs the attempt's job-exec.
     pub bundle: String,
     /// The unit, once started.
@@ -61,10 +58,13 @@ pub struct Meta {
     /// The checkout slot the attempt reads (its id), once it started on one.
     #[serde(default)]
     pub slot: Option<String>,
-    /// The cap a job in the jobserver was admitted with, MiB: the base of its pool's cap (`forseti::alloc::pool_cap`), kept
-    /// beside the cap the raises changed, so a `serve` that starts again knows what the tokens add to it.
+    /// Why the attempt is not recorded (recorded keys): its slot does not hold the tree the hub keyed. Set by the checkout.
     #[serde(default)]
-    pub pool_base_mib: Option<u64>,
+    pub no_trace: Option<forseti::recorded::NoTraceReason>,
+    /// Its stage names a parser that reads rows: a test job, which gives its room before a build of the same priority
+    /// does. Set at the launch, from the parser the hub named.
+    #[serde(default)]
+    pub test_job: bool,
 }
 
 impl Meta {
@@ -139,6 +139,32 @@ pub fn write_record(
     write_meta(b, dir, &meta)
 }
 
+/// What an attempt (META) wrote for itself only, as paths in its folder: its `/tmp`, its layers and mount folders, its copies
+/// of the tree and the private folders of its declared outputs. Nothing reads them once its record is closed. The log, the
+/// result, the records and what it gives back (`returned.*`) are not scratch.
+pub fn scratch(meta: &Meta) -> Vec<PathBuf> {
+    use std::path::Component;
+    let own = [
+        "tmp",
+        "cow",
+        "ro",
+        "tree",
+        "tree.upper",
+        "tree.work",
+        super::BASE,
+    ];
+    let outputs = meta.spec.derived.outputs.iter().filter_map(|d| {
+        // a declared name is one plain folder name; any other is no folder of ours
+        let mut parts = Path::new(&d.name).components();
+        matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        )
+        .then(|| Path::new(super::platform::OUTPUTS_DIR).join(&d.name))
+    });
+    own.iter().map(PathBuf::from).chain(outputs).collect()
+}
+
 /// One attempt folder as `serve` finds it.
 #[derive(Clone, Debug)]
 pub struct Found {
@@ -148,6 +174,11 @@ pub struct Found {
     pub log_len: u64,
     /// Seconds since its record was last written.
     pub age_s: u64,
+    /// The freeze the folder's marks say it is under ([`frozen_of`]).
+    pub frozen: Option<hofr::FrozenInfo>,
+    /// The controller's record of a running attempt ([`jobexec::Control`](crate::linux::jobexec::Control)): what a
+    /// `serve` that starts again takes up (a slow, a freeze).
+    pub control: crate::linux::jobexec::Control,
 }
 
 impl Found {
@@ -173,8 +204,32 @@ impl Found {
             r: self.meta.r.clone(),
             state: self.state,
             log_offset: self.log_len,
+            frozen: self.frozen.clone(),
         }
     }
+}
+
+/// The freeze the folder DIR says the attempt is under, from its record ([`jobexec::Control`](crate::linux::jobexec::Control),
+/// the one store of both): the user's (`jobs pause`, `by_user` with who) or the controller's (with the figures of the
+/// freeze). The record's freeze ends when the attempt goes on, so one that stands is a freeze that stands. The time box
+/// left is the whole box here: a folder says nothing of how long the job ran on the clock that its job-exec counts, and
+/// the `serve` that holds the attempt says its own figure (`Serve::on_the_jobs_clock`).
+pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<hofr::FrozenInfo> {
+    use crate::linux::jobexec;
+    let ctl = jobexec::Control::read(b, dir);
+    let by = ctl.by_user.clone();
+    if by.is_none() && ctl.frozen_since_ms.is_none() {
+        return None;
+    }
+    Some(hofr::FrozenInfo {
+        by,
+        need_mib: ctl.need_mib,
+        signal: ctl.signal,
+        pct: ctl.pct,
+        since_ms: ctl.frozen_since_ms.unwrap_or(0),
+        box_left_s: meta.spec.timeout_s.max(1),
+        disk_mbs: ctl.disk_mbs,
+    })
 }
 
 /// The state of the attempt in DIR with META: finished once its `result.json` is there, running while its unit is
@@ -191,7 +246,7 @@ pub fn state(
         Some(unit) => active(unit),
         None => held,
     };
-    if eitri::fs::present(b, dir.join(crate::linux::result::RESULT)) {
+    if eitri::fs::present(b, dir.join(crate::jobs::result::RESULT)) {
         AttemptState::Finished
     } else if alive {
         AttemptState::Running
@@ -267,7 +322,17 @@ fn scan_with(
                 .and_then(|t| now.duration_since(t).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let frozen = (state == AttemptState::Running)
+                .then(|| frozen_of(b2, &dir, &meta))
+                .flatten();
+            let control = if state == AttemptState::Running {
+                crate::linux::jobexec::Control::read(b2, &dir)
+            } else {
+                Default::default()
+            };
             Some(Found {
+                frozen,
+                control,
                 state,
                 log_len: eitri::fs::metadata(b2, dir.join(LOG))
                     .map(|m| m.len())

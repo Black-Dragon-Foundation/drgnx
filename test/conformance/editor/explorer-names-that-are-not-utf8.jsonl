@@ -1,0 +1,16 @@
+{"scenario": "editor/explorer-names-that-are-not-utf8", "requires": ["v1"], "doc": "A folder and a file whose names are not UTF-8 are listed with the bytes of their names (each byte that is not UTF-8 as NUL and two hex digits), the folder is listed again under that name, and its watch tells it under that name. It proves that the hub loses no byte of a name on the way out or on the way back."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "explorer", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/resync", "data": {"store": "explorer", "head": {"store": "explorer", "instance_id": "$capture:instance", "version": "$number"}}}, "within_ms": 10000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/w && cd $ROOT/w && d=$(printf 'd\\351') && mkdir \"$d\" && echo x > \"$d/in.txt\" && echo x > \"$(printf 'f\\351.txt')\""], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"entries": [{"name": "d\u0000E9", "folder": true}, {"name": "f\u0000E9.txt", "folder": false}], "total": 2}}}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "explorer/list", "params": {"dir": "$ROOT/w/d\u0000E9", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"entries": [{"name": "in.txt", "folder": false}], "total": 1}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > \"$ROOT/w/$(printf 'd\\351')/new.txt\""], "expect_code": 0}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/d\u0000E9"]}}}, "within_ms": 10000}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "explorer/list", "params": {"dir": "$ROOT/w/d\u0000E9", "watch": false}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"entries": [], "total": 0}}}

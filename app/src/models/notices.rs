@@ -28,19 +28,57 @@ tafl::model! {
         pub line: String,
         /// The command that acts on the notice, when it has one.
         pub command: Option<String>,
+        /// The words of its button, and the command of it; both empty when it has none.
+        pub action_label: String,
+        pub action: String,
+        /// The words of a second button that only takes the notice away (empty: it has none).
+        pub later: String,
+        /// The path that the notice names, on one line of its own under the words; empty when it names none.
+        pub path: String,
     }
 }
 
+/// The commands that a notice's button runs in the window that shows it. A notice of the hub can name others: those have
+/// no button here.
+const BUTTONS: [&str; 5] = [
+    "file.open-unsaved",
+    "file.open-changed",
+    "file.show-kept",
+    "window.close",
+    COPY_PATH,
+];
+/// The command that copies the path of a notice. The path is the last line of the text of a notice that has it.
+pub(crate) const COPY_PATH: &str = "notices.copy-path";
+/// The command of the second button.
+const LATER: [&str; 1] = ["notices.dismiss"];
+
 fn row_of(e: &Entry) -> NoticeRow {
+    let of = |ids: &[&str], f: fn(&tidindi::Action) -> &String| {
+        let mut all = e.notice.actions.iter();
+        all.find(|a| ids.contains(&a.id.as_str()) && !a.label.is_empty())
+            .map(f)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let action = of(&BUTTONS, |a| &a.id);
+    let whole = e.notice.text.as_str();
+    let (text, path) = match whole.rsplit_once('\n') {
+        Some(parts) if action == COPY_PATH => parts,
+        _ => (whole, ""),
+    };
     NoticeRow {
         id: e.id.0,
         level: e.notice.level.name().to_owned(),
         source: e.notice.source.clone(),
         title: e.notice.title.clone(),
-        text: e.notice.text.clone(),
+        text: text.to_owned(),
+        path: path.to_owned(),
         count: e.count,
         line: e.line(),
         command: e.notice.command.clone(),
+        action_label: of(&BUTTONS, |a| &a.label),
+        action,
+        later: of(&LATER, |a| &a.label),
     }
 }
 
@@ -105,6 +143,14 @@ impl Rows {
     /// The toasts' rows now, newest first.
     pub fn toast_rows(&self, e: &mut Engine) -> Vec<NoticeRow> {
         e.pull(self.shown_toasts)
+    }
+
+    /// The id of the notice that the toast object O shows (none: it is no toast now).
+    pub fn id_of(&self, e: &mut Engine, o: Obj<NoticeRow>) -> Option<u64> {
+        e.pull(self.held_toasts)
+            .iter()
+            .find(|(_, x)| x.erase() == o.erase())
+            .map(|(id, _)| *id)
     }
 
     /// The one writer: bring the lists to the list NOTICES now holds, when its version moved. True when they changed.

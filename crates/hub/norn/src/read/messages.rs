@@ -12,7 +12,7 @@ macro_rules! cols {
 
 const COLS: &str = cols!();
 
-/// One message row, typed.  `from_user` is true for a message from the user's own Emacs (sender NULL or `user`);
+/// One message row, typed.  `from_user` is true for a message from the user's own editor (sender NULL or `user`);
 /// `answers` is the question it answers (M12f-C7-2).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Message {

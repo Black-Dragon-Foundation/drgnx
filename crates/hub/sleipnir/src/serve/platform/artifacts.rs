@@ -18,14 +18,20 @@ use crate::artifact::expand::{self, Ctx};
 use crate::artifact::image::{self, RECORD, Recorded};
 use crate::artifact::store::{Begun, Store};
 use crate::artifact::{command, name_ok};
-use crate::linux::podman::{
+use jord::linux::overlay::Overlay;
+use jord::linux::podman::{
     ART_INSIDE, BUILD_CACHE_INSIDE, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE,
     OutputMount, RunnerArgs, UseMount, WORK,
 };
+use jord::ownvar::OwnVar;
 
 use super::OUTPUTS_DIR;
 /// Where an artifact build sees its build folder (`{build}`).
 const BUILD_INSIDE: &str = "/outputs/build";
+/// A fetch's copy of its newest earlier folder (`{prev}`): the mount's name (a fetch that also uses an artifact of
+/// this name is refused) and where the job sees it.
+const PREV_NAME: &str = "_prev";
+const PREV_INSIDE: &str = "/art/_prev";
 
 /// An artifact build's build folder on the host: one folder of the attempt's outputs.
 fn build_dir(dir: &Path) -> PathBuf {
@@ -119,9 +125,11 @@ fn image_of(
 /// The attempt `prepare` resolves: its id (`<job>.<attempt>`) and the folders the output pool lent it, by output name.
 pub(super) struct Attempt<'a> {
     pub id: &'a str,
-    pub pooled: &'a [(String, PathBuf)],
+    pub pooled: &'a [crate::sync::outputs::Pooled],
     /// The `{jobs}` the grant ran the job at ([`forseti::size`]; 0 reads as one).
     pub jobs: u32,
+    /// An overlay mounts in its folder ([`super::LaunchReq::layers`]); without one a `cow` use is a copy.
+    pub layers: bool,
 }
 
 /// The output mounts of MOUNTS (`mounts_for`'s, outputs first, one per declared output of OUTPUTS): an output the pool
@@ -130,25 +138,30 @@ pub(super) struct Attempt<'a> {
 fn output_mounts(
     mounts: &[cache::Mount],
     outputs: &[forseti::OutputDecl],
-    pooled: &[(String, PathBuf)],
+    pooled: &[crate::sync::outputs::Pooled],
 ) -> Vec<OutputMount> {
     mounts
         .iter()
         .filter(|m| m.kind == MountKind::Output)
         .zip(outputs)
-        .map(|(m, o)| OutputMount {
-            host: pooled
-                .iter()
-                .find(|(name, _)| *name == o.name)
-                .map_or_else(|| m.host.clone(), |(_, h)| h.clone()),
-            inside: m.inside.clone(),
+        .map(|(m, o)| {
+            let lent = pooled.iter().find(|p| p.name == o.name);
+            OutputMount {
+                layer: lent.and_then(|p| p.layer.as_ref()).map(|l| Overlay {
+                    upper: l.upper.clone(),
+                    work: l.work.clone(),
+                    below: l.below.clone(),
+                }),
+                host: lent.map_or_else(|| m.host.clone(), |p| p.path.clone()),
+                inside: m.inside.clone(),
+            }
         })
         .collect()
 }
 
 /// The output mounts OUTPUTS (`output_mounts`'s: one per declared output of DECLS, in order, then any other) as a stage
 /// with its own layer over its tree mounts them: each declared one at its path under the stage's folder CWD, where the
-/// tool writes it ([`crate::linux::overlay::output_inside`]); the others (an artifact build's folder) as they are.
+/// tool writes it ([`jord::linux::overlay::output_inside`]); the others (an artifact build's folder) as they are.
 fn in_layer(
     outputs: Vec<OutputMount>,
     decls: &[forseti::OutputDecl],
@@ -159,7 +172,7 @@ fn in_layer(
         .enumerate()
         .map(|(i, mut m)| {
             if let Some(d) = decls.get(i) {
-                m.inside = crate::linux::overlay::output_inside(cwd, d);
+                m.inside = jord::linux::overlay::output_inside(cwd, d);
             }
             m
         })
@@ -341,7 +354,7 @@ pub(super) fn prepare(
         });
     }
     if spec.derived.host {
-        return host_stage(b2, root, dir, src, spec, at);
+        return host_stage(b2, root, dir, src, spec, at, &ra.own);
     }
     let mut image = ImageRef::Name("job".into());
     let mut uses: Vec<UseMount> = vec![];
@@ -358,17 +371,15 @@ pub(super) fn prepare(
             .outputs
             .iter()
             .map(|o| {
-                // where `in_layer` mounts it for a stage that writes its tree in its own layer
-                let inside = if spec.writes_tree {
-                    forseti::outputs::inside_of(o)
-                } else {
-                    crate::linux::overlay::output_inside(&spec.cwd, o)
-                };
-                (o.name.clone(), inside)
+                (
+                    o.name.clone(),
+                    forseti::outputs::contract(&spec.cwd, o).inside,
+                )
             })
             .collect(),
         jobs: at.jobs.max(1),
         keys: spec.keys.iter().cloned().collect::<BTreeSet<_>>(),
+        island: jord::ownvar::island(&ra.own).map(String::from),
         ..Ctx::default()
     };
     let using = Using {
@@ -376,8 +387,9 @@ pub(super) fn prepare(
         store: &store,
         spec,
         job_dir: dir,
+        layers: at.layers,
     };
-    for u in &spec.artifacts {
+    for u in spec.artifacts.iter() {
         use_of(b2, &using, u, &mut image, &mut uses, &mut ctx.arts)?;
     }
     // the caches, by role
@@ -395,12 +407,11 @@ pub(super) fn prepare(
     let networked = !spec.derived.hosts.is_empty();
     let specs = suite_caches(spec);
     let mounts = cache::mounts_for(&job, &spec.derived.outputs, &specs);
-    let pooled: &[(String, PathBuf)] = if networked { &[] } else { pooled };
+    let pooled: &[crate::sync::outputs::Pooled] = if networked { &[] } else { pooled };
     let mut outputs = output_mounts(&mounts, &spec.derived.outputs, pooled);
-    // a stage that does not write its tree writes it in its own layer, its outputs mounted inside that at their paths
-    if !spec.writes_tree {
-        outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
-    }
+    // every pooled output is mounted by the one contract, whatever the stage writes: at the tool's default path
+    // (`/work/<cwd>/<path>`), and named by the point's variable (below)
+    outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
     for o in &outputs {
         eitri::fs::create_dir_all(b2, &o.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", o.host.display())))?;
@@ -411,6 +422,7 @@ pub(super) fn prepare(
         eitri::fs::create_dir_all(b2, &host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
         outputs.push(OutputMount {
+            layer: None,
             host,
             inside: BUILD_INSIDE.into(),
         });
@@ -456,16 +468,43 @@ pub(super) fn prepare(
             };
         ctx.out = Some(OUT_INSIDE.into());
         out = Some(part);
+        // a fetch whose steps name `{prev}` starts from the newest earlier folder of its entry: the job's own copy of it
+        // (hard links), so a removal of the original during the job takes nothing from it; none is an empty folder
+        if b.kind == "fetch" && b.steps.iter().flatten().any(|s| s.contains("{prev}")) {
+            if ctx.arts.contains_key(PREV_NAME) {
+                return Err(villa::Error::invalid(format!(
+                    "a fetch that names {{prev}} may not use an artifact named {PREV_NAME}"
+                )));
+            }
+            let fetch = variant(spec, "fetch");
+            let earlier =
+                crate::artifact::fetch::newest(b2, &store, project, fetch, &b.name, &b.key);
+            let host = dir.join("prev");
+            // a prepare made again in the same folder makes its copy again
+            if eitri::fs::present(b2, &host) {
+                eitri::fs::remove_dir_all(b2, &host)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
+            }
+            crate::artifact::fetch::link_copy(b2, earlier.as_deref(), &host)?;
+            uses.push(UseMount::Dir {
+                host,
+                name: PREV_NAME.into(),
+            });
+            ctx.prev = Some(PREV_INSIDE.into());
+        }
     }
     // the argv and the variables; the job's tools are looked up in its image before its command, whatever command it is
     // now (the pack's, or a units plan's)
     let argv = match build {
         Some(b) => command::container_argv(&b.steps, &ctx)?,
-        None if spec.derived.expand => forseti::toolcheck::argv(
-            &spec.derived.tools,
-            expand::expand(&command_of(spec), &ctx)?,
-        ),
-        None => forseti::toolcheck::argv(&spec.derived.tools, spec.command.clone()),
+        None => {
+            let command = if spec.derived.expand {
+                expand::expand(&command_of(spec), &ctx)?
+            } else {
+                spec.command.clone()
+            };
+            forseti::toolcheck::argv(&spec.derived.tools, image_name(spec), command)
+        }
     };
     let mut pairs: Vec<(String, String)> = vec![];
     for c in &spec.derived.caches {
@@ -476,6 +515,10 @@ pub(super) fn prepare(
     }
     // each cache whose tool keeps its own size gets its share (`size-env`): the tool trims at write time
     pairs.extend(cache::size_vars(&specs));
+    // a tool that reads its output folder from a variable gets the contract's path, before the stage's own variables
+    for o in &spec.derived.outputs {
+        pairs.extend(forseti::outputs::contract(&spec.cwd, o).env);
+    }
     pairs.extend(spec.derived.env.iter().cloned());
     let (env, key_vars) = if spec.derived.expand || !pairs.is_empty() {
         let e = expand::expand_env(&pairs, &ctx)?;
@@ -505,9 +548,20 @@ fn command_of(spec: &JobSpec) -> Vec<String> {
     }
 }
 
+/// The image that SPEC's job runs in, for a person: the image artifact, else the digest of its key (`Ctx::start` starts it
+/// in no other), else the runners' own.
+fn image_name(spec: &JobSpec) -> &str {
+    spec.artifacts
+        .iter()
+        .find(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"))
+        .map(|u| u.name.as_str())
+        .or(spec.derived.toolchain.as_deref())
+        .unwrap_or("the runners' own, runners.image")
+}
+
 /// A `host` stage's command: expanded with the host's own folders (the source, the output folders and caches the
 /// container job would mount), run in the attempt's transient scope with no container. It uses no artifact and holds no
-/// key: neither has a place without a container.
+/// key: neither has a place without a container. OWN: what the runner itself sets, after the job's own variables.
 fn host_stage(
     b: &saman::Blocking,
     root: &Path,
@@ -515,6 +569,7 @@ fn host_stage(
     src: &Path,
     spec: &JobSpec,
     at: &Attempt,
+    own: &[OwnVar],
 ) -> villa::Result<Plan> {
     if !spec.artifacts.is_empty() || !spec.keys.is_empty() {
         return Err(bad("a host stage uses no artifact and no key"));
@@ -540,6 +595,7 @@ fn host_stage(
     let mut ctx = Ctx {
         src: src.display().to_string(),
         jobs: at.jobs.max(1),
+        island: jord::ownvar::island(own).map(String::from),
         ..Ctx::default()
     };
     for (o, m) in spec.derived.outputs.iter().zip(&outputs) {
@@ -571,7 +627,11 @@ fn host_stage(
     // as a container job: each cache whose tool keeps its own size gets its share
     pairs.extend(cache::size_vars(&specs));
     pairs.extend(spec.derived.env.iter().cloned());
-    let env = expand::expand_env(&pairs, &ctx)?.vars;
+    let mut env = expand::expand_env(&pairs, &ctx)?.vars;
+    env.extend(own.iter().map(|v| {
+        let (name, value) = v.pair();
+        (name.to_string(), value.to_string())
+    }));
     let cwd = if spec.cwd == Path::new(".") || spec.cwd.as_os_str().is_empty() {
         src.to_path_buf()
     } else {
@@ -592,6 +652,8 @@ struct Using<'a> {
     store: &'a Store,
     spec: &'a JobSpec,
     job_dir: &'a Path,
+    /// [`Attempt::layers`].
+    layers: bool,
 }
 
 /// One use U of an artifact by the job of J: a read-only mount (into USES, its path inside in ARTS), or the IMAGE the
@@ -609,6 +671,7 @@ fn use_of(
         store,
         spec,
         job_dir,
+        layers,
     } = *j;
     let project = spec.project.as_str();
     if !name_ok(&u.name) {
@@ -635,8 +698,8 @@ fn use_of(
         )));
     }
     match (u.kind.as_str(), u.use_.as_str()) {
-        // a `command` or a `fetch` artifact: a read-only bind, or a `cow` overlay over it, at `/art/NAME` or under the
-        // job's tree (`at`)
+        // a `command` or a `fetch` artifact: a read-only bind, or a `cow` overlay over it (a copy of it where none mounts), at
+        // `/art/NAME` or under the job's tree (`at`)
         ("command" | "fetch", "ro") => {
             match &u.at {
                 Some(at) => uses.push(UseMount::At {
@@ -649,6 +712,23 @@ fn use_of(
                     name: u.name.clone(),
                 }),
             }
+            arts.insert(u.name.clone(), inside_of(u));
+        }
+        // no overlay mounts here: a copy of the attempt's own, at the same place (an artifact is never left out, whatever
+        // its size)
+        ("command" | "fetch", "cow") if !layers => {
+            let cow = job_dir.join("cow").join(&u.name);
+            let host = cow.join("copy");
+            eitri::fs::create_dir_all(b2, &cow)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", cow.display())))?;
+            crate::sync::slot::own_copy(b2, &dir, &host).map_err(|e| {
+                villa::Error::io(format!("the job's copy of the artifact {}: {e}", u.name))
+            })?;
+            uses.push(UseMount::Copy {
+                host,
+                name: u.name.clone(),
+                at: u.at.clone(),
+            });
             arts.insert(u.name.clone(), inside_of(u));
         }
         ("command" | "fetch", "cow") => {
@@ -860,7 +940,11 @@ pub(super) fn done_with(
             let reached = eitri::fs::read_to_string(b2, dir.join(crate::net::REACHED_FILE))
                 .map(|t| crate::net::reached_hosts(&t))
                 .unwrap_or_default();
-            crate::artifact::fetch::finish(b2, part, passed, &b.key.0, &reached, &mut reg, now)?;
+            let of = crate::artifact::fetch::FetchOf {
+                key: &b.key.0,
+                name: &b.name,
+            };
+            crate::artifact::fetch::finish(b2, part, passed, of, &reached, &mut reg, now)?;
         }
         "image" => {
             // the image this job built (its iidfile) is named on the job folder's item before anything else happens, so
@@ -1286,6 +1370,7 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let ra = RunnerArgs::local("0000aaaa");
             let Plan::Run(r) = prepare(b, &root, &dir, &src, &spec, &at, &ra).unwrap() else {
@@ -1328,12 +1413,86 @@ mod tests {
                 id: "t.2",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let dir2 = t.path().join("job2");
             eitri::fs::create_dir_all(b, &dir2).unwrap();
             prepare(b, &root, &dir2, &src, &bad, &at2, &ra).unwrap();
             done(b, &root, &dir2, &bad, false).unwrap();
             assert!(committed(b, &store, p, bad.role, "fetch", &bkey).is_none());
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (incremental deps-cargo). A fetch whose steps name `{prev}` gets the newest earlier folder of the
+    /// same entry as a copy of the job's own (so the disk guard's removal of the original takes nothing from it), mounted
+    /// read-only, and `{prev}` names it; with no earlier folder it is an empty folder. A fetch that does not name it gets
+    /// no such mount.
+    #[test]
+    fn a_fetch_that_names_prev_gets_a_copy_of_the_newest_earlier_folder() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, _, src) = folders(b, t.path());
+            let ra = RunnerArgs::local("0000aaaa");
+            let steps = vec![vec![
+                "cp".to_string(),
+                "-R".into(),
+                "{prev}/x".into(),
+                "{out}/x".into(),
+            ]];
+            let with_prev = |c: char| {
+                let mut s = fetch_spec(c);
+                s.derived.build.as_mut().unwrap().steps = steps.clone();
+                s
+            };
+            // the job's mount of its earlier folder, and the argv
+            let run = |spec: &JobSpec, job: &str| {
+                let dir = t.path().join(job);
+                eitri::fs::create_dir_all(b, &dir).unwrap();
+                let at = Attempt {
+                    id: job,
+                    pooled: &[],
+                    jobs: 1,
+                    layers: true,
+                };
+                let Plan::Run(r) = prepare(b, &root, &dir, &src, spec, &at, &ra).unwrap() else {
+                    panic!("a container job")
+                };
+                let prev = r.uses.iter().find_map(|u| match u {
+                    UseMount::Dir { host, name } if name == PREV_NAME => Some(host.clone()),
+                    _ => None,
+                });
+                (dir, r, prev)
+            };
+            let first = with_prev('a');
+            let (dir1, r1, prev1) = run(&first, "j1");
+            let prev1 = prev1.expect("a fetch that names {prev} gets the mount");
+            assert!(prev1.starts_with(&dir1), "the job's own copy: {prev1:?}");
+            assert!(
+                eitri::fs::read_dir(b, &prev1).unwrap().next().is_none(),
+                "no earlier folder: empty"
+            );
+            assert!(
+                // the steps run as one script: the path is a word of it
+                r1.argv
+                    .iter()
+                    .any(|a| a.contains(&format!("'{PREV_INSIDE}/x'"))),
+                "{:?}",
+                r1.argv
+            );
+            eitri::fs::write(b, r1.out.unwrap().join("x"), "one").unwrap();
+            done(b, &root, &dir1, &first, true).unwrap();
+            // the second fetch of the entry: a copy of the first's folder
+            let (dir2, _, prev2) = run(&with_prev('b'), "j2");
+            let prev2 = prev2.expect("the mount");
+            assert!(prev2.starts_with(&dir2), "{prev2:?}");
+            assert_eq!(
+                eitri::fs::read_to_string(b, prev2.join("x")).unwrap(),
+                "one"
+            );
+            // a fetch that does not name it
+            let (_, _, none) = run(&fetch_spec('c'), "j3");
+            assert_eq!(none, None);
         })
         .unwrap();
     }
@@ -1359,11 +1518,16 @@ mod tests {
                 stats: None,
             }];
             spec.derived.outputs = vec![decl("target")];
-            let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+            let pooled = [crate::sync::outputs::Pooled {
+                name: "target".to_string(),
+                path: PathBuf::from("/r/pool/p/o1/data"),
+                layer: None,
+            }];
             let at = Attempt {
                 id: "t.1",
                 pooled: &pooled,
                 jobs: 1,
+                layers: true,
             };
             let Plan::Run(r) = prepare(
                 b,
@@ -1461,6 +1625,7 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let Plan::Run(r) = prepare(
                 b,
@@ -1496,8 +1661,9 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
-            let Plan::Host { env, .. } = host_stage(b, &root, &dir, &src, &spec, &at).unwrap()
+            let Plan::Host { env, .. } = host_stage(b, &root, &dir, &src, &spec, &at, &[]).unwrap()
             else {
                 panic!("a host stage")
             };
@@ -1532,8 +1698,9 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
-            host_stage(b, &root, &dir, &src, &sized_cache_spec(), &at).unwrap();
+            host_stage(b, &root, &dir, &src, &sized_cache_spec(), &at, &[]).unwrap();
             assert!(
                 !cache_items(b, &root).is_empty(),
                 "the cache folder of a host stage is not in the register"
@@ -1571,6 +1738,7 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let r = prepare(
                 b,
@@ -1700,6 +1868,7 @@ mod tests {
                     id,
                     pooled: &[],
                     jobs: 1,
+                    layers: true,
                 };
                 prepare(
                     b2,
@@ -1777,6 +1946,7 @@ mod tests {
                     store: &store,
                     spec: &spec,
                     job_dir: &dir,
+                    layers: true,
                 };
                 use_of(b, &using, &u, &mut image, &mut uses, &mut arts).map(|()| uses)
             };
@@ -1804,6 +1974,81 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] tmpfs root. Where no overlay mounts, a `cow` use is a copy in the attempt's folder, at the same place inside: what
+    /// the job writes there is not in the artifact, and a plan made again (the units listing, then the job) finds the same
+    /// copy with what was written.
+    #[test]
+    fn a_cow_use_with_no_overlay_is_a_copy_that_leaves_the_artifact_unchanged() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, _src) = folders(b, t.path());
+            let store = Store::at(&root);
+            let key = ArtifactKey("a".repeat(64));
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.build = None;
+            let v = variant(&spec, "command");
+            let part = store.begin(b, spec.project.as_str(), v, "command", &key);
+            let part = part.unwrap().part().unwrap();
+            eitri::fs::create_dir(b, part.path().join("d")).unwrap();
+            eitri::replace_file(b, &part.path().join("d/lib"), b"1").unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            let artifact = part.commit(b, &mut reg, 1).unwrap();
+            let text = |at: &Path| eitri::fs::read_to_string(b, at.join("d/lib")).ok();
+            for (name, at) in [("deps", None), ("more", Some("vendor"))] {
+                let u = ArtifactUse {
+                    name: name.into(),
+                    kind: "command".into(),
+                    use_: "cow".into(),
+                    at: at.map(String::from),
+                    key: key.clone(),
+                    route: None,
+                    build: None,
+                };
+                let planned = || {
+                    let using = Using {
+                        b,
+                        store: &store,
+                        spec: &spec,
+                        job_dir: &dir,
+                        layers: false,
+                    };
+                    let (mut image, mut uses, mut arts) =
+                        (ImageRef::Name("job".into()), vec![], BTreeMap::new());
+                    use_of(b, &using, &u, &mut image, &mut uses, &mut arts).unwrap();
+                    assert_eq!(arts.get(name), Some(&inside_of(&u)));
+                    match &uses[..] {
+                        [UseMount::Copy { host, at: to, .. }] if to.as_deref() == at => {
+                            host.clone()
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                };
+                let copy = planned();
+                assert!(copy.starts_with(dir.join("cow")), "{copy:?}");
+                assert_eq!(text(&copy).as_deref(), Some("1"));
+                // the store's files are read-only, and a job may change the mode of what is its own
+                let lib = copy.join("d/lib");
+                let own = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+                eitri::fs::set_permissions(b, &lib, own).unwrap();
+                eitri::fs::write_in_place(b, &lib, b"2").unwrap();
+                assert_eq!(planned(), copy);
+                assert_eq!(text(&copy).as_deref(), Some("2"), "the same copy");
+                assert_eq!(text(&artifact).as_deref(), Some("1"), "never written");
+            }
+        })
+        .unwrap();
+    }
+
+    // [D] pure: the look for a job's tools names the image that runs: the artifact, the digest of the key (the runner starts
+    // no other), and the setting for a job whose key names none
+    #[test]
+    fn the_toolcheck_names_the_image_that_runs() {
+        let mut spec = crate::serve::tests_spec();
+        assert!(image_name(&spec).contains("runners.image"));
+        spec.derived.toolchain = Some("sha256:0a1b".into());
+        assert_eq!(image_name(&spec), "sha256:0a1b");
+    }
+
     /// [D] tmpfs root. A runner-placed stage whose image lacks a tool its project file names ends before its command,
     /// saying which, even when its command is the one a units plan put in place of the pack's (w5f step 9, and v8's
     /// item 3: the plan's template had no toolcheck, so the runner ran `gotestsum` and failed with no reason).
@@ -1821,6 +2066,7 @@ mod tests {
             }
             let mut spec = crate::serve::tests_spec();
             spec.derived.tools = vec!["gotestsum".into()];
+            spec.derived.toolchain = Some("sha256-0a1b".into());
             // the units plan's command, in place of the pack's
             spec.command = vec!["gotestsum".into(), "--".into(), "./one".into()];
             let plan = prepare(
@@ -1833,6 +2079,7 @@ mod tests {
                     id: "t.1",
                     pooled: &[],
                     jobs: 1,
+                    layers: true,
                 },
                 &RunnerArgs::local("0000aaaa"),
             )
@@ -1841,7 +2088,7 @@ mod tests {
                 panic!("a container job")
             };
             // what the image runs, run here (no gotestsum on this path either)
-            let ran = crate::tool::limited(
+            let ran = jord::tool::limited(
                 b,
                 Path::new("/bin/sh"),
                 &[
@@ -1862,7 +2109,10 @@ mod tests {
             };
             assert!(
                 said.contains("Some(127)")
-                    && said.contains("toolcheck: the image has no gotestsum"),
+                    && said.contains("toolcheck: the image has no gotestsum")
+                    // the image, and the line to write
+                    && said.contains("the image: sha256-0a1b")
+                    && said.contains("tools = [...]"),
                 "{:?}: {said}",
                 r.argv
             );
@@ -1895,7 +2145,11 @@ mod tests {
         };
         let outs = [decl("target"), decl("deps")];
         let mounts = cache::mounts_for(&job, &outs, &[]);
-        let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+        let pooled = [crate::sync::outputs::Pooled {
+            name: "target".to_string(),
+            path: PathBuf::from("/r/pool/p/o1/data"),
+            layer: None,
+        }];
         let got = output_mounts(&mounts, &outs, &pooled);
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].host, Path::new("/r/pool/p/o1/data"));
@@ -1911,14 +2165,17 @@ mod tests {
         let outs = [decl("target"), decl("deps")];
         let mounts = vec![
             OutputMount {
+                layer: None,
                 host: "/r/pool/p/o1/data".into(),
                 inside: "/outputs/target".into(),
             },
             OutputMount {
+                layer: None,
                 host: "/r/jobs/j.1/outputs/deps".into(),
                 inside: "/outputs/deps".into(),
             },
             OutputMount {
+                layer: None,
                 host: "/r/jobs/j.1/build".into(),
                 inside: BUILD_INSIDE.into(),
             },
@@ -1946,10 +2203,11 @@ mod tests {
                 id: "j.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let src = d.path().join("src");
             let Plan::Host { argv, env, cwd } =
-                host_stage(b, &root, &dir, &src, &spec, &at).unwrap()
+                host_stage(b, &root, &dir, &src, &spec, &at, &[]).unwrap()
             else {
                 panic!("not a host plan");
             };
@@ -1965,7 +2223,49 @@ mod tests {
             assert_eq!(env, [("OUT".to_string(), out)]);
             assert_eq!(cwd, Some(src.clone()));
             spec.keys = vec!["K".into()];
-            assert!(host_stage(b, &root, &dir, &src, &spec, &at).is_err());
+            assert!(host_stage(b, &root, &dir, &src, &spec, &at, &[]).is_err());
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root. A job on the machine's island gets the island's CPUs where its pack writes `{island}`, in a container
+    /// and on the host; a host stage also gets the runner's variable (a container's is the container command's). A job
+    /// that has no island is refused with the placeholder's name.
+    #[test]
+    fn a_job_on_the_island_gets_its_cpus_by_the_placeholder() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/j.1"));
+            let src = d.path().join("src");
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.expand = true;
+            spec.command = vec!["measure".into(), "{island}".into()];
+            let at = Attempt {
+                id: "j.1",
+                pooled: &[],
+                jobs: 1,
+                layers: true,
+            };
+            let on = RunnerArgs {
+                own: vec![OwnVar::Island("0-5".into())],
+                ..RunnerArgs::local("0000aaaa")
+            };
+            let plan = |spec: &JobSpec, ra: &RunnerArgs| {
+                prepare(b, &root, &dir, &src, spec, &at, ra).map_err(|e| e.to_string())
+            };
+            for host in [false, true] {
+                spec.derived.host = host;
+                let (argv, env) = match plan(&spec, &on) {
+                    Ok(Plan::Run(r)) => (r.argv.clone(), r.env.clone()),
+                    Ok(Plan::Host { argv, env, .. }) => (argv, env),
+                    Err(e) => panic!("host {host}: {e}"),
+                };
+                assert_eq!(argv.last().map(String::as_str), Some("0-5"), "host {host}");
+                let named = env.contains(&("DRGNX_PERF_ISLAND".into(), "0-5".into()));
+                assert_eq!(named, host, "{env:?}");
+                let e = plan(&spec, &RunnerArgs::local("0000aaaa")).err();
+                assert!(e.is_some_and(|e| e.contains("{island}")), "host {host}");
+            }
         })
         .unwrap();
     }
@@ -1982,6 +2282,7 @@ mod tests {
                 id: "j.1",
                 pooled: &[],
                 jobs: 3,
+                layers: true,
             };
             let mut spec = crate::serve::tests_spec();
             spec.derived.host = true;
@@ -1989,15 +2290,73 @@ mod tests {
             spec.command = ["cargo", "build", "-j", "{jobs}"]
                 .map(String::from)
                 .to_vec();
-            let argv = |spec: &forseti::JobSpec| match host_stage(b, &root, &dir, &src, spec, &at)
-                .unwrap()
-            {
-                Plan::Host { argv, .. } => argv,
-                _ => panic!("not a host plan"),
-            };
+            let argv =
+                |spec: &forseti::JobSpec| match host_stage(b, &root, &dir, &src, spec, &at, &[])
+                    .unwrap()
+                {
+                    Plan::Host { argv, .. } => argv,
+                    _ => panic!("not a host plan"),
+                };
             assert_eq!(argv(&spec), ["cargo", "build", "-j", "3"]);
             spec.derived.jobserver = true;
             assert_eq!(argv(&spec), ["cargo", "build"]);
+        })
+        .unwrap();
+    }
+
+    /// [D] (the install-bundle runs p34-ib1 and p34-ib2, 2026-12-19: the pooled `target` folder stayed empty, every run
+    /// compiled cold) a pooled output folder is always where the tool writes: a stage that writes its tree (it declares
+    /// `outputs`) gets the folder at `/outputs/NAME`, so the tool must be told (the point's variable), as a stage in its
+    /// own layer finds it at its path under `/work`.
+    #[test]
+    fn a_pooled_folder_of_a_tree_writing_stage_is_one_the_tool_writes_into() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/t.1"));
+            let src = d.path().join("src");
+            let folder = d.path().join("r/pool/p/o1/data");
+            let pooled = [crate::sync::outputs::Pooled {
+                name: "target".to_string(),
+                path: folder.clone(),
+                layer: None,
+            }];
+            let at = Attempt {
+                id: "t.1",
+                pooled: &pooled,
+                jobs: 1,
+                layers: true,
+            };
+            for writes_tree in [false, true] {
+                let mut spec = crate::serve::tests_spec();
+                spec.writes_tree = writes_tree;
+                let mut target = decl("target");
+                target.point = Point::Env("CARGO_TARGET_DIR".into());
+                spec.derived.outputs = vec![target];
+                let Plan::Run(r) = prepare(
+                    b,
+                    &root,
+                    &dir,
+                    &src,
+                    &spec,
+                    &at,
+                    &RunnerArgs::local("0000aaaa"),
+                )
+                .unwrap() else {
+                    panic!("a container job")
+                };
+                let m = r.outputs.iter().find(|o| o.host == folder).unwrap();
+                let at_default = m.inside == "/work/target";
+                let named = r
+                    .env
+                    .iter()
+                    .any(|(k, v)| k == "CARGO_TARGET_DIR" && *v == m.inside);
+                assert!(
+                    at_default || named,
+                    "writes_tree {writes_tree}: the folder is at {} and the tool is not told: {:?}",
+                    m.inside,
+                    r.env
+                );
+            }
         })
         .unwrap();
     }

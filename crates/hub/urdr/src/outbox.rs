@@ -80,15 +80,18 @@ pub fn put(
     Ok(c.last_insert_rowid())
 }
 
+/// The effects that SQL selects. A column of another type than its own is an empty word (a time: 0), so one damaged row
+/// does not take the others from the start: its owner finds that the payload does not decode.
 fn read(c: &Connection, sql: &str, store: &str) -> Result<Vec<Effect>> {
     let mut st = c.prepare(sql)?;
     let rows = st.query_map([store], |r| {
+        let word = |i: usize| r.get::<_, String>(i).unwrap_or_default();
         Ok(Effect {
             id: r.get(0)?,
-            kind: r.get(1)?,
-            payload: r.get(2)?,
-            delivery: Delivery::of(&r.get::<_, String>(3)?),
-            at: r.get::<_, i64>(4)?.max(0) as u64,
+            kind: word(1),
+            payload: word(2),
+            delivery: Delivery::of(&word(3)),
+            at: r.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)

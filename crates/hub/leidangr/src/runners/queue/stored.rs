@@ -7,7 +7,7 @@ use forseti::HistRow;
 pub(super) struct StoredRun {
     pub(super) key: String,
     pub(super) machine: String,
-    pub(super) warm: bool,
+    pub(super) in_place: bool,
     pub(super) wall: f64,
     pub(super) cpu: f64,
     pub(super) peak: Option<i64>,
@@ -20,14 +20,16 @@ pub(super) struct StoredRun {
     pub(super) cores: Option<i64>,
     pub(super) jobs: i64,
     pub(super) reuse: String,
-    pub(super) predicted: Option<String>,
-    pub(super) warm_figure_mib: i64,
     pub(super) censored_cpu: bool,
     pub(super) units: String,
     /// What `peak` counts (`forseti::history::MEM_BASIS`); 0: a row of the older definition, the page cache included.
     pub(super) mem_basis: i64,
     /// The most compilers the run ran at one look (`forseti::RowSizing::peak_par`); 0: none was measured.
     pub(super) peak_par: i64,
+    /// The most jobserver tokens the run's pool held (`forseti::RowSizing::tokens`); 0: none was recorded.
+    pub(super) tokens_max: i64,
+    /// The run was paused while it ran: its peak counts, its times do not.
+    pub(super) disturbed: bool,
 }
 
 impl StoredRun {
@@ -45,9 +47,9 @@ impl StoredRun {
             cpu_s: self.cpu,
             mem_peak_mib: self.peak.unwrap_or(0).max(0) as u64,
             verdict: serde_json::from_str(&self.verdict).ok()?,
-            disturbed: false,
+            disturbed: self.disturbed,
             at: self.at.max(0.0) as u64,
-            warm: self.warm,
+            in_place: self.in_place,
             disk_gib: None,
             io_mib: self.io_mib.max(0) as u64,
             sz: forseti::RowSizing {
@@ -55,15 +57,10 @@ impl StoredRun {
                 censored_mem: self.censored_mem,
                 jobs: self.jobs.max(0) as u32,
                 reuse: forseti::history::Reuse::from_word(&self.reuse),
-                predicted: self.predicted.as_deref().and_then(|p| match p {
-                    "cold" => Some(forseti::Predicted::Cold),
-                    "warm" => Some(forseti::Predicted::Warm),
-                    _ => None,
-                }),
-                warm_figure_mib: self.warm_figure_mib.max(0) as u64,
                 censored_cpu: self.censored_cpu,
                 units: serde_json::from_str(&self.units).unwrap_or_default(),
                 peak_par: self.peak_par.max(0) as u32,
+                tokens: self.tokens_max.max(0) as u32,
             },
         })
     }

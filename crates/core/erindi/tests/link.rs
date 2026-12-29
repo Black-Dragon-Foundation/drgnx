@@ -4,7 +4,7 @@
 //! name. What it receives (apart from `hello`) it hands to the test, in order.
 
 use erindi::stub::Stub;
-use erindi::{CloseReason, Delivery, DialFailure, Hub, Opts, State};
+use erindi::{Arrived, CloseReason, Delivery, DialFailure, Directed, Hub, Opts, State, StoreId};
 use runstav::methods::bus::Heads;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
@@ -78,6 +78,57 @@ async fn read_file(path: std::path::PathBuf) -> std::io::Result<String> {
 
 fn method(v: &Value) -> &str {
     v["method"].as_str().unwrap()
+}
+
+/// The next request of the editor channel, within 5 s (a request that never comes fails the row).
+async fn next_directed(rx: &mut tokio::sync::mpsc::Receiver<Arrived>) -> Arrived {
+    let rx = std::cell::RefCell::new(rx);
+    skuld::wait_until_async("a request of the editor channel", 5, || async {
+        rx.borrow_mut().try_recv().ok()
+    })
+    .await
+}
+
+/// Waits (within 5 s) until the stub has the editor's `subscribe`; the stub writes its answer before it takes anything
+/// else, so a request that the stub pushes after this one comes after the answer on the wire.
+async fn subscribed(stub: &mut Stub) {
+    let stub = std::cell::RefCell::new(stub);
+    skuld::wait_until_async("the editor's subscribe", 5, || async {
+        while let Some(v) = stub.borrow_mut().try_next_any() {
+            if v["method"] == "subscribe" {
+                return Some(());
+            }
+        }
+        None
+    })
+    .await;
+}
+
+/// The stub's next request of any kind, which must be METHOD.
+async fn expect(stub: &mut Stub, want: &str) {
+    // bounded: a link that never gets this far fails the test on an assertion in seconds, not on a hang
+    let stub = std::cell::RefCell::new(stub);
+    let got = skuld::wait_until_async(want, 5, || async { stub.borrow_mut().try_next_any() }).await;
+    assert_eq!(method(&got), want, "{got}");
+}
+
+/// A bus change of `settings` at VERSION of instance INSTANCE, as the hub pushes it.
+fn settings_change(instance: &str, version: u64) -> Value {
+    json!({"event": "bus/change", "data": {
+        "store": "settings", "instance_id": instance, "version": version,
+        "delta": {"kind": "settings", "keys": ["zoom"]}}})
+}
+
+/// A bus resync of `settings` to the head (INSTANCE, VERSION).
+fn settings_resync(instance: &str, version: u64) -> Value {
+    json!({"event": "bus/resync", "data": {
+        "store": "settings", "reason": "instance_changed",
+        "head": {"store": "settings", "instance_id": instance, "version": version}}})
+}
+
+/// A request of the editor feed that the link does not know by name.
+fn marker(n: u64) -> Value {
+    json!({"event": "agents-attention", "data": {"n": n}})
 }
 
 type Echo = serde_json::Map<String, Value>;
@@ -306,6 +357,35 @@ async fn eof_without_newline() {
     .await;
 }
 
+// The error of a call keeps the hub's `data`, so that the caller knows whether a write may have run. An error with no
+// `data`, or with a shape this build does not know, is still the hub's error.
+async fn an_unavailable_answer_says_whether_the_call_was_sent() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let stub = Stub::start(false).await;
+    let hub = open(&stub, opts());
+    for (params, sent) in [
+        (
+            json!({"data": {"kind": "service", "service": "index", "state": "backoff", "sent": true}}),
+            Some(true),
+        ),
+        (
+            json!({"data": {"kind": "service", "service": "index", "state": "down", "sent": false}}),
+            Some(false),
+        ),
+        (json!({}), None),
+        (json!({"data": ["of another build"]}), None),
+    ] {
+        let e = hub
+            .call::<_, Value>("away", &params, LONG)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Unavailable, "{e}");
+        assert_eq!(e.message(), "the service is away");
+        assert_eq!(erindi::sent(&e), sent, "{params}");
+    }
+}
+
 async fn an_answer_decodes_into_runstav_types_and_an_unknown_key_is_a_typed_error() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
@@ -410,7 +490,7 @@ async fn an_idle_connection_wakes_zero_times() {
 async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    // the socket's folder is private to this user (the link refuses another); the fake `ratatoskr` is run from the build's
+    // the socket's folder is private to this user (the link refuses another); the fake `drgnx` is run from the build's
     // own folder, where programs may run (a temp folder may be `noexec`)
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("drgnx");
@@ -420,7 +500,7 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
         .unwrap();
     let log = dir.join("ensure.log");
     let bins = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let bin = bins.path().join("ratatoskr");
+    let bin = bins.path().join("drgnx");
     write_file(
         bin.clone(),
         format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display()),
@@ -471,5 +551,174 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     })
     .await;
     assert_eq!(read_file(log.clone()).await.unwrap(), "ensure\n");
+}
+
+async fn the_editor_channel_delivers_a_pair_apply_as_a_typed_request() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let mut stub = Stub::start(false).await;
+    let hub = open(&stub, opts());
+    let mut rx = hub.take_directed().unwrap();
+    subscribed(&mut stub).await;
+    stub.push(&json!({"event": "pair-apply", "data": {
+        "write": 7, "session": "s1", "step": 0, "ordinal": 1, "file": "/work/a.rs",
+        "edits": [{"kind": "replace", "old": "a", "new": "b"}], "ttl_ms": 1000}}));
+    let got = next_directed(&mut rx).await;
+    assert_eq!(got.link, 1, "the first connection is link 1");
+    match got.what {
+        Directed::PairApply(p) => assert_eq!(p.write, 7),
+        other => panic!("a pair-apply was expected, got {other:?}"),
+    }
+}
+
+async fn an_unknown_editor_event_reaches_the_receiver_as_other() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let mut stub = Stub::start(false).await;
+    let hub = open(&stub, opts());
+    let mut rx = hub.take_directed().unwrap();
+    subscribed(&mut stub).await;
+    stub.push(&marker(3));
+    let got = next_directed(&mut rx).await;
+    assert_eq!(
+        got.what,
+        Directed::Other { event: "agents-attention".to_owned(), data: json!({"n": 3}) }
+    );
+    assert!(hub.take_directed().is_err(), "the receiver is handed out once");
+}
+
+async fn subscribe_follows_bus_subscribe_on_every_ready() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let mut stub = Stub::start(false).await;
+    let hub = open(&stub, opts());
+    let _rx = hub.follow(&["settings"]);
+    // queued at once, before the connection is proven
+    let one = hub.call::<_, Echo>("one", &json!({}), LONG);
+    expect(&mut stub, "bus/subscribe").await;
+    expect(&mut stub, "subscribe").await;
+    expect(&mut stub, "one").await;
+    one.await.unwrap();
+    stub.drop_connection();
+    until(&hub, "the loss seen", |s| matches!(s, State::Backoff { .. })).await;
+    let two = hub.call::<_, Echo>("two", &json!({}), LONG);
+    skuld::wait_until_async("the backoff timer", 30, || async {
+        (clock.sleepers() >= 1).then_some(())
+    })
+    .await;
+    clock.advance(Duration::from_secs(1));
+    expect(&mut stub, "bus/subscribe").await;
+    expect(&mut stub, "subscribe").await;
+    expect(&mut stub, "two").await;
+    two.await.unwrap();
+}
+
+async fn hello_carries_the_editor_session() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let stub = Stub::start(false).await;
+    let hub = open(
+        &stub,
+        Opts { session: Some("session-1".to_owned()), ..opts() },
+    );
+    ready(&hub).await;
+    assert_eq!(stub.hello_params().unwrap()["session"], "session-1");
+}
+
+async fn a_hub_of_another_commit_is_mismatch_and_refuses_calls() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let mut stub = Stub::start(false).await;
+    stub.set_commit("bbb");
+    let hub = open(&stub, Opts { commit: Some("aaa".to_owned()), ..opts() });
+    // queued before the connection is proven: refused when the hub turns out to be another build
+    let early = hub.call::<_, Echo>("search/status", &json!({}), LONG);
+    let (ours, theirs) = skuld::wait_until_async("the mismatch", 5, || async {
+        match hub.state() {
+            State::Mismatch { ours, theirs, .. } => Some((ours, theirs)),
+            _ => None,
+        }
+    })
+    .await;
+    assert_eq!((ours.as_str(), theirs.as_str()), ("aaa", "bbb"));
+    assert_eq!(early.await.unwrap_err().kind(), villa::Kind::Refused);
+    let late = hub.call::<_, Echo>("search/status", &json!({}), LONG).await;
+    assert_eq!(late.unwrap_err().kind(), villa::Kind::Refused);
+    // status goes, and it is the first thing the hub hears: no subscription was sent
+    let status = hub.call::<_, Echo>("status", &json!({}), LONG);
+    expect(&mut stub, "status").await;
+    assert_eq!(status.await.unwrap()["echo"], "status");
+    assert!(!hub.state().is_ready());
+}
+
+async fn no_own_commit_skips_the_commit_check() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let stub = Stub::start(false).await;
+    stub.set_commit("bbb");
+    let hub = open(&stub, opts());
+    ready(&hub).await;
+    let echo = hub.call::<_, Echo>("search/status", &json!({}), LONG).await.unwrap();
+    assert_eq!(echo["echo"], "search/status");
+}
+
+async fn heads_coalesce_a_burst_into_the_latest_version() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let mut stub = Stub::start(false).await;
+    let hub = open(&stub, opts());
+    let mut rx = hub.take_directed().unwrap();
+    let mut heads = hub.heads(&["settings"]);
+    subscribed(&mut stub).await;
+    stub.push(&settings_resync("i1", 0));
+    for v in 1..=100 {
+        stub.push(&settings_change("i1", v));
+    }
+    // the marker comes after every change on the wire: when it is here, all 100 were applied
+    stub.push(&marker(1));
+    next_directed(&mut rx).await;
+    let map = heads.latest().expect("the burst is one change of the heads");
+    let head = &map[&StoreId::from("settings")];
+    assert_eq!(head.cursor.version, 100, "one read gives the newest version");
+    assert!(heads.latest().is_none(), "the burst woke the reader once");
+}
+
+async fn a_resync_is_never_lost_in_the_coalesce() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let mut stub = Stub::start(false).await;
+    let hub = open(&stub, opts());
+    let mut rx = hub.take_directed().unwrap();
+    let mut heads = hub.heads(&["settings"]);
+    subscribed(&mut stub).await;
+    stub.push(&settings_change("A", 5));
+    stub.push(&settings_resync("B", 9));
+    stub.push(&settings_change("B", 10));
+    stub.push(&marker(1));
+    next_directed(&mut rx).await;
+    let map = heads.changed().await.unwrap();
+    let head = &map[&StoreId::from("settings")];
+    assert_eq!(head.resyncs, 1, "the resync is counted though the reader never saw (B, 9)");
+    assert_eq!((head.cursor.instance_id.as_str(), head.cursor.version), ("B", 10));
+}
+
+async fn a_full_editor_channel_drops_the_request_and_counts_it() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let mut stub = Stub::start(false).await;
+    let hub = open(&stub, Opts { directed_cap: 2, ..opts() });
+    let mut rx = hub.take_directed().unwrap();
+    subscribed(&mut stub).await;
+    for n in 1..=3 {
+        stub.push(&marker(n));
+    }
+    skuld::wait_until_async("the third request dropped", 5, || async {
+        (hub.directed_dropped() == 1).then_some(())
+    })
+    .await;
+    assert_eq!(next_directed(&mut rx).await.what, Directed::Other { event: "agents-attention".to_owned(), data: json!({"n": 1}) });
+    assert_eq!(next_directed(&mut rx).await.what, Directed::Other { event: "agents-attention".to_owned(), data: json!({"n": 2}) });
+    assert!(rx.try_recv().is_err(), "the third was dropped, not queued");
+    assert_eq!(hub.directed_dropped(), 1);
 }
 }

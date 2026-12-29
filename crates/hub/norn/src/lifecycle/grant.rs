@@ -24,7 +24,7 @@ pub(crate) fn create(
         entity::EntityNew {
             id,
             kind: "grant".into(),
-            project: None,
+            home: entity::Home::HUB,
             title: Some(title),
             status: Some("active".into()),
             body: None,

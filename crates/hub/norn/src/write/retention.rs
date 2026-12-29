@@ -407,6 +407,50 @@ mod tests {
         assert_eq!(left, vec![named, open, recent]);
     }
 
+    /// With the foreign keys on (urdr turns them on at every open), retention deletes a step's detail before the step and keeps
+    /// a step that another step names: no orphan is left, and no delete is refused (store batch 7a, the foreign_keys
+    /// step).
+    #[test]
+    fn step_retention_with_the_keys_on_leaves_no_orphan() {
+        let mut c = db7();
+        let on: i64 = c
+            .query_row("pragma foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            on, 1,
+            "urdr opens every connection with its foreign keys on"
+        );
+        let mut tx = tx_of(&mut c);
+        let old = NOW - 200.0 * DAY;
+        let step = |tx: &WTx<'_>, seq: i64, op: Option<i64>, undone: Option<i64>| {
+            tx.sql()
+                .execute(
+                    "insert into step (session, seq, class, start, end, history_op, undone_by) \
+                     values ('s1', ?1, 'tool', ?2, ?2, ?3, ?4)",
+                    (seq, old, op, undone),
+                )
+                .unwrap();
+            let id = tx.sql().last_insert_rowid();
+            tx.sql()
+                .execute(
+                    "insert into step_detail (step, origin) values (?1, 'acp')",
+                    [id],
+                )
+                .unwrap();
+            id
+        };
+        let named = step(&tx, 1, None, None);
+        let undone = step(&tx, 2, None, None);
+        step(&tx, 3, Some(named), None);
+        step(&tx, 4, None, Some(undone));
+        step(&tx, 5, None, None);
+        let pruned = run(&mut tx, &bounds(), NOW, None, &[]).unwrap();
+        assert_eq!(pruned.step_details, 5);
+        assert_eq!(pruned.steps, 3, "not the two that other steps name");
+        let orphans: i64 = count(&tx, "select count(*) from pragma_foreign_key_check");
+        assert_eq!(orphans, 0);
+    }
+
     #[test]
     fn a_table_at_its_bound_loses_only_its_oldest_unprotected_rows() {
         let mut c = db7();

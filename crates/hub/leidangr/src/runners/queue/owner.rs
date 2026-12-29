@@ -25,7 +25,7 @@ pub struct Out {
     pub holds: Vec<Hold>,
     /// What each job of `fx.starts` and `fx.evict` starts from (its `Pending`), read by the owner with the batch: the job
     /// layer never asks the queue for it.
-    pub pending: HashMap<String, Value>,
+    pub(crate) pending: HashMap<String, crate::exec::Pending>,
     /// A panic made the owner build its state again from the job store ([`Queue::rebuild`]): the job layer runs the
     /// restart story now (`Queue::restore_owned`, with the jobs whose units live), and until it has run the owner holds
     /// every other message.
@@ -104,7 +104,12 @@ pub(super) fn serve(
     out: mpsc::UnboundedSender<Out>,
     mut core: Core,
 ) -> Option<jb::Ended> {
-    batches(b, &q, inbox, out, &mut core);
+    {
+        // the owner answers the runners and the user: no call that waits runs on it (prevention B; the file work goes to
+        // the queue's file thread). The close below may wait: it is the thread's end, after the last answer
+        let _plane = saman::plane::enter("runners-queue");
+        batches(b, &q, inbox, out, &mut core);
+    }
     // a no-op for a writer that ended in the stop's batch
     core.store.close(b, jb::CLOSE_BOUND);
     core.store.ended()
@@ -191,10 +196,10 @@ fn batches(
                     "runners: the queue's owner thread panicked in a batch ({text}): rebuilding from the job store"
                 );
                 if !limit.allow(base.elapsed(), q.rebuild_cap()) {
-                    tracing::error!(
-                        "runners: the queue's owner thread panicked {} times in a minute: it stops, and every ask is cancelled",
+                    q.goes_down(format!(
+                        "the queue's owner thread panicked {} times in a minute, the last time with: {text}. `drgnx stop` and `drgnx ensure` start it again",
                         q.rebuild_cap() + 1
-                    );
+                    ));
                     return;
                 }
                 q.tick_pending.store(false, Ordering::SeqCst);
@@ -239,23 +244,54 @@ fn batches(
     }
 }
 
-/// The words of `StoreTooSlow`: an ask that waited [`jb::ASK_ACK_BOUND`] for the ack of its batch.
+/// The words of `StoreTooSlow`: an ask that waited `jobs.sizing.store.ask-bound-s` for the ack of its batch.
 pub const STORE_TOO_SLOW: &str =
     "the job store is too slow: the answer waits for its write to jobs.db";
 
-/// ASK's answer, or a `timeout` error with [`STORE_TOO_SLOW`] once [`jb::ASK_ACK_BOUND`] has passed on the clock `stund`
-/// has installed (the hub's, virtual in its tests; a unit test's `stund::Manual`), else the system's. The ask's transition
-/// stays in its batch: the same request asked again finds its first outcome.
+/// ASK's answer, or a `timeout` error once the owner made NO PROGRESS for BOUND (`jobs.sizing.store.ask-bound-s`) on the clock `stund` has
+/// installed (the hub's, virtual in its tests; a unit test's `stund::Manual`), else the system's. Progress is a message
+/// that the owner ended ([`kinds::Kinds::ended`]): an owner that works through its messages keeps the ask waiting, as the
+/// bound is on silence, not on the whole time. The error names what the owner is busy with ([`owner_busy`]), or is
+/// [`STORE_TOO_SLOW`] when the owner was idle for most of the bound and the answer waits for the writer's ack. The ask's
+/// transition stays in its batch: the same request asked again finds its first outcome.
 /// The wait is on the heap: every method of the hub awaits an ask, and a timer beside each would grow their futures past
 /// a small stack.
 fn acked_within<'a, R: 'a>(
+    kinds: &'a kinds::Kinds,
+    bound: std::time::Duration,
     ask: impl std::future::Future<Output = villa::Result<R>> + Send + 'a,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = villa::Result<R>> + Send + 'a>> {
     Box::pin(async move {
-        stund::timeout(jb::ASK_ACK_BOUND, ask)
-            .await
-            .map_err(|_| store_too_slow())?
+        let mut ask = Box::pin(ask);
+        let mut seen = kinds.ended();
+        loop {
+            match stund::timeout(bound, &mut ask).await {
+                Ok(answer) => return answer,
+                Err(_) => {
+                    let now = kinds.ended();
+                    if now == seen {
+                        return Err(owner_busy(kinds, bound));
+                    }
+                    // the owner ended messages in this window: it works, and the silence starts again
+                    seen = now;
+                }
+            }
+        }
     })
+}
+
+/// What an ask that the owner did not answer in its bound says: a `timeout` error that names the message the owner is in,
+/// and for how long, or [`STORE_TOO_SLOW`] when that message is not the reason of the silence: the owner waits for one, or
+/// it took this one in the later half of the bound (the answer waits for the writer).
+fn owner_busy(kinds: &kinds::Kinds, bound: std::time::Duration) -> villa::Error {
+    match kinds.in_hand() {
+        Some((kind, took)) if took >= bound / 2 => villa::Error::timeout(format!(
+            "the queue's owner made no progress for {} s: it is busy with a `{kind}` message for {} s",
+            bound.as_secs(),
+            took.as_secs()
+        )),
+        _ => store_too_slow(),
+    }
 }
 
 /// `StoreTooSlow`: a `timeout` error with [`STORE_TOO_SLOW`], whichever wait reached the bound.
@@ -276,15 +312,20 @@ fn run(
 ) -> bool {
     let report = q.mail.report();
     let began = crate::clock::now();
+    // the thread's own time, for the warning of a slow batch: real, as each message's is (a virtual clock that a test
+    // moves during the batch is no time the thread took; the idle minute's flake, gate c53-all). The report's batch time
+    // stays on the hub's clock, as the owner watchdog reads it.
+    let began_real = crate::clock::real_now();
     // one `now` for the whole batch
     let now = q.now_secs();
     let mut fx = Ticked::default();
     let mut stop = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
     #[cfg(any(test, feature = "test-support"))]
-    let mut settles: Vec<(bool, tokio::sync::oneshot::Sender<Vec<Outcome>>)> = vec![];
-    // what the link events of a hand-fed queue made: answered to the test that settles (it reads it as the answer of its feed)
-    let mut taken: Vec<Outcome> = vec![];
+    let mut settles: Vec<(
+        super::hand::Upto,
+        tokio::sync::oneshot::Sender<Vec<Outcome>>,
+    )> = vec![];
     // a hand-fed queue passes only for a message that drives it ([`Queue::step`]); the hub's owner for each batch
     let stepping = q.stepping();
     let mut driven = !stepping;
@@ -320,29 +361,49 @@ fn run(
                 let lost = LinkEvent::ends_link(&ev);
                 let mut got = core.handle(b, q, Msg::Link(ev), now);
                 if stepping {
-                    taken.append(&mut got.outcomes);
+                    // answered to the test that settles (it reads it as the answer of its feed), in this batch or a later one
+                    #[cfg(any(test, feature = "test-support"))]
+                    core.taken.append(&mut got.outcomes);
                 } else {
                     fx.outcomes.append(&mut got.outcomes);
                 }
                 q.announce_link(lost);
             }
-            Msg::Submit { s, reply } => match Queue::check_kind(&s.spec)
-                .and_then(|()| q.check_needs_in(b, core, &s.spec))
-            {
-                Err(e) => {
-                    saman::delivered(reply.send(Err(e.message().to_string())), "submit refusal");
-                }
-                Ok(()) => {
-                    let id = s.id.clone();
-                    q.enter_in(b, core, *s, now);
-                    #[cfg(test)]
-                    if q.panic_after_submit.swap(false, Ordering::SeqCst) {
-                        panic!("a test panic after a submit entered the store");
+            Msg::Submit { s, request, reply } => {
+                if let Some(first) = request.as_ref().and_then(|r| core.store.made_by(r)) {
+                    let first = first
+                        .map(Submitted::Before)
+                        .map_err(|e| e.message().to_string());
+                    // it waits for the batch of the first, as every answer does
+                    core.gate.push(Box::new(move |_, _, _| {
+                        saman::delivered(
+                            reply.send(first),
+                            "submit answer of a request made before",
+                        );
+                    }));
+                } else {
+                    match Queue::check_kind(&s.spec)
+                        .and_then(|()| q.check_needs_in(b, core, &s.spec))
+                    {
+                        Err(e) => {
+                            saman::delivered(
+                                reply.send(Err(e.message().to_string())),
+                                "submit refusal",
+                            );
+                        }
+                        Ok(()) => {
+                            let id = s.id.clone();
+                            q.enter_once_in(b, core, *s, request.as_ref(), now);
+                            #[cfg(test)]
+                            if q.panic_after_submit.swap(false, Ordering::SeqCst) {
+                                panic!("a test panic after a submit entered the store");
+                            }
+                            waiting.push((id, reply));
+                            core.wake = core.wake.or(Wake::BOTH);
+                        }
                     }
-                    waiting.push((id, reply));
-                    core.wake = core.wake.or(Wake::BOTH);
                 }
-            },
+            }
             // an ask that changed what placement reads asks for a pass; one that only read does not
             Msg::Ask(f) | Msg::Setup(f) => core.around(|core| f(b, q, core)),
             Msg::FileDone { what, then } => {
@@ -351,9 +412,9 @@ fn run(
                 core.around(|core| fx.outcomes.append(&mut then(b, q, core)));
             }
             #[cfg(any(test, feature = "test-support"))]
-            Msg::Settle(pass, reply) => {
-                driven |= pass;
-                settles.push((pass, reply));
+            Msg::Settle(upto, reply) => {
+                driven |= upto == super::hand::Upto::Pass;
+                settles.push((upto, reply));
             }
             Msg::Told(checks) => {
                 for c in checks {
@@ -368,9 +429,32 @@ fn run(
             }
             Msg::Restore { kept, alive, reply } => {
                 q.restore_kept_in(core, *kept);
-                fx.outcomes
-                    .append(&mut q.restart_in(b, core, &|id| alive.contains(id), now));
-                restores.push(reply);
+                let found = alive.found(b);
+                fx.outcomes.append(&mut q.restart_in(b, core, &*found, now));
+                Queue::publish_disk_limits(core, now);
+                // the jobs here that still run after the restart: their processes were adopted
+                let adopted: HashSet<String> = core
+                    .store
+                    .live_all()
+                    .into_iter()
+                    .filter(|j| {
+                        matches!(
+                            j.phase,
+                            jb::Phase::Running {
+                                site: jb::Site::Local,
+                                ..
+                            } | jb::Phase::Frozen {
+                                site: jb::Site::Local,
+                                ..
+                            } | jb::Phase::Stopping {
+                                site: jb::Site::Local,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|j| j.id.clone())
+                    .collect();
+                restores.push((reply, adopted));
                 core.wake = core.wake.or(Wake::BOTH);
                 driven = true;
             }
@@ -379,15 +463,26 @@ fn run(
                 q.ack_pending.store(false, Ordering::SeqCst);
                 if let Some(why) = core.store.failure() {
                     // nothing after the last ack is on the disk: no promise made on it is kept, and every ask that waits
-                    // for it gets `Cancelled`; the next owner reads the file as it is
-                    tracing::error!(
-                        "runners: the job store's writer failed; the queue stops: {why}"
-                    );
+                    // for it gets an error with the reason; the next owner reads the file as it is
+                    q.goes_down(format!("the job store ended: {why}"));
                     core.gate.drop_all();
                     return false;
                 }
+                // a tree does not compile: the other stages of its check stop now, not at the next event
+                if core.store.has_early_stops() {
+                    core.wake = core.wake.or(Wake::BOTH);
+                }
+                // the writer computed another number of disk jobs for a machine: what waits for it is placed again
+                if core.disk_limit.take_moved() {
+                    core.wake = core.wake.or(Wake::BOTH);
+                }
                 // the writer caught up: what its lag held back is placed
-                if core.behind_hold && !core.store.behind().holds_starts() {
+                if core.behind_hold
+                    && !core
+                        .store
+                        .behind()
+                        .holds_starts(true, &core.settings_of(LOCAL, None).store)
+                {
                     core.wake = core.wake.or(Wake::BOTH);
                 }
             }
@@ -408,7 +503,8 @@ fn run(
         for (_, reply) in waiting.drain(..) {
             // the store holds it as far as the owner decided: the answer waits for the ack like any other
             core.gate.push(Box::new(move |_, _, _| {
-                saman::delivered(reply.send(Ok(None)), "submit answer at the stop");
+                let waits = Ok(Submitted::New(None));
+                saman::delivered(reply.send(waits), "submit answer at the stop");
             }));
         }
     }
@@ -418,6 +514,8 @@ fn run(
         let began_tick = crate::clock::real_now();
         // the checks that ended since the last batch are told before this one's own work
         ends = q.untold_ends(b, core, sent);
+        // and the stages of a tree that does not compile stop before this turn could place them
+        q.stop_early(b, core, now);
         let mut t = core.pass(b, q, now);
         fx.starts = std::mem::take(&mut t.starts);
         fx.outcomes.append(&mut t.outcomes);
@@ -439,10 +537,10 @@ fn run(
             }
         }
         let out = out.clone();
-        core.gate
-            .push(Box::new(move |_, q, _| match reply.send(Ok(slot)) {
+        core.gate.push(Box::new(move |_, q, _| {
+            match reply.send(Ok(Submitted::New(slot))) {
                 Ok(()) => {}
-                Err(Ok(Some(slot))) => {
+                Err(Ok(Submitted::New(Some(slot)))) => {
                     slot.disarm();
                     let made = Out {
                         fx: Ticked {
@@ -460,7 +558,8 @@ fn run(
                     }));
                 }
                 Err(_) => {}
-            }));
+            }
+        }));
     }
     if !(fx.starts.is_empty() && fx.outcomes.is_empty() && fx.evict.is_empty() && ends.is_empty())
         || !holds.is_empty()
@@ -490,9 +589,9 @@ fn run(
     // a test's settle with a pass is answered after everything this batch made: the output goes through the same file
     // thread, in order
     #[cfg(any(test, feature = "test-support"))]
-    for (pass, reply) in settles {
-        let mine = std::mem::take(&mut taken);
-        if pass {
+    for (upto, reply) in settles {
+        let mine = std::mem::take(&mut core.taken);
+        if upto != super::hand::Upto::Taken {
             core.gate.push(Box::new(move |_, q, _| {
                 q.files.run(Box::new(move |_b| {
                     saman::delivered(reply.send(mine), "a test's settle");
@@ -507,10 +606,10 @@ fn run(
     Queue::write_disk_rows(core);
     // the restore is answered when what it decided is on the disk, and after what it gave the job layer (the same file
     // thread, in order): the job layer then runs its restart story over it
-    for r in restores {
+    for (r, adopted) in restores {
         core.gate.push(Box::new(move |_, q, _| {
             q.files.run(Box::new(move |_b| {
-                saman::delivered(r.send(()), "restore reply");
+                saman::delivered(r.send(adopted), "restore reply");
             }));
         }));
     }
@@ -522,8 +621,8 @@ fn run(
         let state = core.store.close(b, jb::CLOSE_BOUND);
         core.end_turn(b, q);
         core.gate.drop_all();
-        if matches!(state, jb::WriterState::Stuck { .. }) {
-            q.writer_stuck(b, core, &state);
+        if matches!(state, urdr::StoreState::Stuck { .. }) {
+            q.writer_stuck(core, &state);
         }
     }
     q.writer_look(core);
@@ -531,6 +630,7 @@ fn run(
     q.publish_clock(core, now);
     let took = began.elapsed();
     report.batch_took(u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
+    let took = began_real.elapsed();
     if took > Duration::from_millis(100) {
         tracing::warn!(
             "runners: the queue's owner thread took {took:?} for a batch; most of it: {}",
@@ -652,6 +752,32 @@ impl Queue {
         saman::lock(&self.panicked).clone()
     }
 
+    /// The owner thread is about to end by itself, WHY (the first reason stays): the one writer of [`Queue::down`].
+    fn goes_down(&self, why: String) {
+        tracing::error!("runners: down: {why}");
+        // a second reason comes from the end that the first one began
+        self.down.get_or_init(|| why);
+        self.went_down.send_replace(true);
+    }
+
+    /// Turns true when the queue goes down.
+    pub fn down_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.went_down.subscribe()
+    }
+
+    /// Why the queue takes nothing more: its owner thread ended by itself. None while it runs, and after a stop.
+    pub fn down(&self) -> Option<&str> {
+        self.down.get().map(String::as_str)
+    }
+
+    /// The answer R of an ask; an error of a queue that is down says why, not only that the ask was cancelled.
+    fn or_down<R>(&self, r: villa::Result<R>) -> villa::Result<R> {
+        r.map_err(|e| match self.down() {
+            Some(why) => villa::Error::new(e.kind(), format!("the runners are down: {why}")),
+            None => e,
+        })
+    }
+
     /// A tick soon: one `Tick` in the mailbox, whoever asks while it waits.
     pub fn tick_soon(&self) {
         if !self.tick_pending.swap(true, Ordering::SeqCst) {
@@ -675,23 +801,68 @@ impl Queue {
         self: &Arc<Self>,
         s: Submit,
     ) -> villa::Result<Result<Option<Slot>, String>> {
-        acked_within(self.mail.ask(|reply| Msg::Submit {
-            s: Box::new(s),
-            reply,
-        }))
-        .await
+        Ok(match self.submit_once(s, None).await? {
+            Ok(Submitted::New(slot)) => Ok(slot),
+            Ok(Submitted::Before(id)) => Err(format!("job {id} answered a job with no request")),
+            Err(why) => Err(why),
+        })
     }
 
-    /// The restart story: KEPT put back, the store's restart over the jobs ALIVE says still run here. Until it has run
-    /// the owner holds every other message.
+    /// [`Queue::submit_owned`] of a REQUEST that may come again: the job that it made before is the answer then.
+    pub async fn submit_once(
+        self: &Arc<Self>,
+        s: Submit,
+        request: Option<Request>,
+    ) -> villa::Result<Result<Submitted, String>> {
+        let answer = acked_within(
+            &self.kinds,
+            self.local.store_bounds().ask_bound(),
+            self.mail.ask(|reply| Msg::Submit {
+                s: Box::new(s),
+                request,
+                reply,
+            }),
+        )
+        .await;
+        self.or_down(answer)
+    }
+
+    /// The job that REQUEST made before, when it did ([`Store::made_by`]).
+    pub async fn made(&self, request: &Request) -> villa::Result<Option<String>> {
+        let request = request.clone();
+        self.ask_owner(move |_, _, st| st.store.made_by(&request))
+            .await?
+            .transpose()
+    }
+
+    /// The restart story: KEPT put back, and the store's restart with the kernel's word on each job's process here. Until
+    /// it has run the owner holds every other message. The jobs here that go on: those whose processes it adopted, and
+    /// those whose process is gone and left its own exit (LEFT), which the caller ends.
+    pub async fn restore(
+        &self,
+        kept: Kept,
+        left: super::core::LeftBy,
+    ) -> villa::Result<HashSet<String>> {
+        self.mail
+            .ask(|reply| Msg::Restore {
+                kept: Box::new(kept),
+                alive: Alive::Kernel(left),
+                reply,
+            })
+            .await
+    }
+
+    /// [`Queue::restore`] for a test's queue, whose jobs have no real process: the jobs in ALIVE live, the others are gone.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn restore_owned(&self, kept: Kept, alive: HashSet<String>) -> villa::Result<()> {
         self.mail
             .ask(|reply| Msg::Restore {
                 kept: Box::new(kept),
-                alive,
+                alive: Alive::Ids(alive),
                 reply,
             })
             .await
+            .map(|_adopted| ())
     }
 
     /// F run on the owner thread over the state, with its answer. F may use the queue's methods, never `ask` (an error
@@ -700,16 +871,21 @@ impl Queue {
         &self,
         f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        acked_within(self.mail.ask(|reply| {
-            Msg::Ask(Box::new(
-                move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
-                    let touched = st.store.touched();
-                    let answer = f(b, q, st);
-                    st.answer(reply, answer, touched, "owner ask reply");
-                },
-            ))
-        }))
-        .await
+        let answer = acked_within(
+            &self.kinds,
+            self.local.store_bounds().ask_bound(),
+            self.mail.ask(|reply| {
+                Msg::Ask(Box::new(
+                    move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                        let touched = st.store.touched();
+                        let answer = f(b, q, st);
+                        st.answer(reply, answer, touched, "owner ask reply");
+                    },
+                ))
+            }),
+        )
+        .await;
+        self.or_down(answer)
     }
 
     /// F run on the owner thread over the state, with no answer and no permit: a message made where nothing can wait (in
@@ -727,11 +903,16 @@ impl Queue {
         &self,
         f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        acked_within(self.mail.ask(|reply| Self::setup_msg(f, reply))).await
+        acked_within(
+            &self.kinds,
+            self.local.store_bounds().ask_bound(),
+            self.mail.ask(|reply| Self::setup_msg(f, reply)),
+        )
+        .await
     }
 
     /// [`Queue::setup_ask`] from a thread with no runtime, which blocks: the answer, or `StoreTooSlow` once
-    /// [`jb::ASK_ACK_BOUND`] has passed on the clock this thread reads (the same bound and error as an async ask's, with
+    /// the ask bound (`jobs.sizing.store.ask-bound-s`) has passed on the clock this thread reads (the same bound and error as an async ask's, with
     /// no tokio timer). Only the test door (`hand`) calls it.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn setup_ask_blocking<R: Send + 'static>(
@@ -739,7 +920,10 @@ impl Queue {
         f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
         self.mail
-            .ask_within(|reply| Self::setup_msg(f, reply), jb::ASK_ACK_BOUND)
+            .ask_within(
+                |reply| Self::setup_msg(f, reply),
+                self.local.store_bounds().ask_bound(),
+            )
             .map_err(|e| {
                 if e.kind() == villa::Kind::Timeout {
                     store_too_slow()
@@ -799,7 +983,8 @@ impl Queue {
     /// jobs are the store's, so none ends. What is not job state carries over: the readers of settings, the ends that
     /// waited for a tick, the disk register's sources, the telemetry watchers, the store's bus, the runners' upgrade
     /// drains and links (each says `hello` again and is ready at its `hello-ok`, as at a new link). The slots made
-    /// before it are of an older generation: their release is ignored. The keyed logs' redactors go, as at a hub
+    /// before it are of an older generation: their release is ignored. The copies of the registry's records (the
+    /// pauses, this machine's opt-ins) carry over. The keyed logs' redactors go, as at a hub
     /// restart. The old connection ends before the fresh one opens (one writing connection). False when the store does
     /// not open again: its file is gone from the old state, and the owner ends.
     pub(super) fn rebuild(&self, b: &saman::Blocking, st: &mut Core) -> bool {
@@ -817,22 +1002,30 @@ impl Queue {
         st.gate.drop_all();
         // a writer stuck past the bound: no rebuild in this process. The forced end ends it, and the next start rebuilds
         // from the store
-        if matches!(state, jb::WriterState::Stuck { .. }) {
-            self.writer_stuck(b, st, &state);
+        if matches!(state, urdr::StoreState::Stuck { .. }) {
+            self.writer_stuck(st, &state);
             return false;
         }
-        // the next writer opens with the end of the old one: no path opens beside a writer that has not ended
-        let Some(ended) = st.store.ended() else {
+        // another file stands at the path, or none: it does not hold what the old writer wrote, so it is not opened
+        if let (urdr::StoreState::Ended(urdr::state::End::FileChanged(_)), Some(why)) =
+            (&state, st.store.failure())
+        {
+            self.goes_down(format!("the job store ended: {why}"));
+            return false;
+        }
+        // the next writer opens with the end of the old one, on the same disks (the hub's): no path opens beside a writer
+        // that has not ended
+        let (Some(ended), Some(disks)) = (st.store.ended(), st.store.disks()) else {
             tracing::error!("runners: the old job store's writer has no end: no rebuild");
             return false;
         };
-        let mut store = match jb::Store::open_writer_after(b, &self.store_file, &ended) {
+        let mut store = match jb::Store::open_writer_after(b, &self.store_file, &ended, &disks) {
             Ok(s) => s,
             Err(e) => {
-                tracing::error!(
-                    "runners: the job store does not open again; the queue is stopped: {}",
+                self.goes_down(format!(
+                    "the job store does not open again: {}",
                     e.message()
-                );
+                ));
                 // the old state has no file now: the owner ends, and every ask is cancelled
                 return false;
             }
@@ -858,22 +1051,33 @@ impl Queue {
         fresh.outbox = std::mem::take(&mut st.outbox);
         fresh.disk.carry_sources(&mut st.disk);
         fresh.telemetry = std::mem::take(&mut st.telemetry);
+        // the copies of the registry's records (the pauses, this machine's opt-ins): the registry writes them only at a
+        // change, so the fresh state takes them, never an empty set (audit D5)
+        fresh.paused = std::mem::take(&mut st.paused);
+        fresh.local_enabled = std::mem::take(&mut st.local_enabled);
         for (name, mut r) in std::mem::take(&mut st.runners) {
+            r.session.send(fresh.machine_frame(&name, r.r.role));
             r.session.send(Frame::Hello {
                 version: PROTO_VERSION,
                 hub_id: self.hub_id.clone(),
             });
-            r.state = RunnerState::Unreachable { since: 0 };
+            // another runner that has its account still has it: only the user's word dials it again
+            let taken = r.link.account().map(String::from);
+            r.link = LinkFacts::new_link();
+            if let Some(who) = taken {
+                r.link.account_taken(who);
+            }
             r.next_check = 0;
             r.check = None;
             r.skew = None;
             r.heard_at = None;
             r.ready = None;
-            r.room = None;
-            r.gap_until = 0;
-            r.probe_held.clear();
-            r.pressure_held.clear();
+            r.version = Default::default();
+            r.pull = None;
+            r.waiting_told = None;
+            r.prio_told.clear();
             r.busy_held.clear();
+            r.slot_ended.clear();
             r.never_held.clear();
             fresh.runners.insert(name, r);
         }
@@ -896,12 +1100,12 @@ impl Queue {
     /// The job store's writer is STATE (`Stuck`): the stall record (the writer, its call, since when), then the forced
     /// end. When the forced end returns (a test's), the owner waits for the writer to end: it never ends before it, so
     /// the hub's lock goes only with the process, and the bound of this wait is the forced end.
-    pub(super) fn writer_stuck(&self, b: &saman::Blocking, st: &mut Core, state: &jb::WriterState) {
-        if let jb::WriterState::Stuck { since, call } = state {
+    pub(super) fn writer_stuck(&self, st: &mut Core, state: &urdr::StoreState) {
+        if let urdr::StoreState::Stuck { since_ms, call } = state {
             tracing::error!(
                 writer = "jobs.db",
-                call = ?call,
-                since_ms = since,
+                call = %call,
+                since_ms = since_ms,
                 "runners: the job store's writer is stuck past its close's bound: the forced end"
             );
         }
@@ -909,7 +1113,7 @@ impl Queue {
             Some(f) => f(state),
             None => std::process::exit(FORCED_EXIT),
         }
-        st.store.join_writer(b);
+        st.store.join_writer();
     }
 
     /// How many rebuilds a minute the owner makes before it stops.
@@ -949,6 +1153,9 @@ impl Queue {
         };
         if !self.files.stop(b) {
             tracing::error!("runners: the queue's file thread ended in a panic");
+        }
+        if !self.disk.stop(b) {
+            tracing::error!("runners: the queue's disk thread ended in a panic");
         }
         ended
     }

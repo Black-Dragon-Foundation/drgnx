@@ -12,10 +12,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use saman::{Serial, Turn};
-use skra::{Journal, WriterId};
+use skra::{Journal, Told, WriterId};
 
 /// The counters and the journal roots they were seeded from.
 #[derive(Debug, Default)]
@@ -37,11 +37,21 @@ impl Numbers {
     }
 }
 
-/// What the clones of one space share: the numbers (a short data lock) and the turn of the space's disk steps.
-#[derive(Debug, Default)]
+/// What the clones of one space share: the numbers (a short data lock), the turn of the space's disk steps, and what runs
+/// when a journal's trouble begins or ends.
+#[derive(Default)]
 struct Shared {
     numbers: Mutex<Numbers>,
     steps: Serial,
+    told: OnceLock<Told>,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeqSpace")
+            .field("numbers", &self.numbers)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Each writer's next event number, shared by the documents of one set.
@@ -85,18 +95,41 @@ impl SeqSpace {
     /// Raises the counters to every number the journals under `root` hold; once for each root. The read of the journals
     /// runs in the space's turn, with no data lock held: no number is drawn while it runs, and a second caller for the
     /// same root finds it seeded.
-    pub(crate) fn seed(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+    pub fn seed(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
         let _turn = self.enter(b);
         if self.lock().seeded.contains(root) {
             return Ok(());
         }
-        let found = Journal::next_seqs(b, root)?;
+        self.take_in(Journal::next_seqs(b, root)?);
+        self.lock().seeded.insert(root.to_path_buf());
+        Ok(())
+    }
+
+    /// [`Self::seed`] for an editor whose own writer is new in this run ([`WriterId::new_run`]), so no journal has a
+    /// number of it: from this call on no step waits for the read. The caller runs [`SeedLater::read`] on a file thread.
+    pub fn seed_later(&self, root: &Path) -> SeedLater {
+        self.lock().seeded.insert(root.to_path_buf());
+        SeedLater {
+            space: self.clone(),
+            root: root.to_path_buf(),
+        }
+    }
+
+    fn take_in(&self, found: BTreeMap<WriterId, u64>) {
         let mut n = self.lock();
         for (w, next) in found {
             n.raise(w, next);
         }
-        n.seeded.insert(root.to_path_buf());
-        Ok(())
+    }
+
+    /// `told` runs when the trouble of a journal of the set begins or ends ([`crate::Document::trouble`]), on the thread
+    /// that finds it. The first one given counts.
+    pub fn on_trouble(&self, told: Told) {
+        self.inner.told.get_or_init(|| told);
+    }
+
+    pub(crate) fn told(&self) -> Option<Told> {
+        self.inner.told.get().cloned()
     }
 
     /// Takes in what `other` has (a document that joins the set): its numbers and the roots it seeded from.
@@ -110,5 +143,19 @@ impl SeqSpace {
             mine.raise(*w, *n);
         }
         mine.seeded.extend(theirs.seeded.iter().cloned());
+    }
+}
+
+/// The read of a root's journals that no step waits for ([`SeqSpace::seed_later`]).
+pub struct SeedLater {
+    space: SeqSpace,
+    root: PathBuf,
+}
+
+impl SeedLater {
+    /// Reads the journals and raises the counters.
+    pub fn read(self, b: &saman::Blocking) -> villa::Result<()> {
+        self.space.take_in(Journal::next_seqs(b, &self.root)?);
+        Ok(())
     }
 }

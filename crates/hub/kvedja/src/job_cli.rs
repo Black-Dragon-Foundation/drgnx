@@ -288,6 +288,10 @@ pub fn format_job(job: &JobSummary) -> String {
             ),
             "writeln",
         );
+        let waits = col(t, "waits");
+        if !waits.is_empty() {
+            annall::done(writeln!(out, "    {waits}"), "writeln");
+        }
     }
     let est = job.estimate.clone().unwrap_or(Value::Null);
     let usd = est.get("usd").and_then(Value::as_f64).unwrap_or(0.0);
@@ -422,7 +426,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr job: no working directory: {e}"));
+            annall::err_line(&format!("drgnx job: no working directory: {e}"));
             return 1;
         }
     };
@@ -444,12 +448,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobCommand) -> i32 {
                 0
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr job: {e}"));
+                annall::err_line(&format!("drgnx job: {e}"));
                 1
             }
         },
         Err(e) => {
-            annall::err_line(&format!("ratatoskr job: {e}"));
+            annall::err_line(&format!("drgnx job: {e}"));
             1
         }
     }
@@ -475,6 +479,27 @@ mod tests {
             .map(|j| format!("{}=====\n", format_job(j)))
             .collect();
         assert_eq!(texts.concat(), golden);
+    }
+
+    // [D] pure: a task whose gates wait says why, under its own line
+    #[test]
+    fn a_task_that_waits_for_its_gates_says_why() {
+        let job: JobSummary = serde_json::from_value(serde_json::json!({
+            "id": "j1",
+            "tasks": [
+                {"n": 1, "title": "T", "role": "code", "profile": "p", "status": "in-review",
+                 "waits": "the gates wait: the author check c runs at the tip"},
+                {"n": 2, "title": "U", "role": "code", "profile": "p", "status": "ready"},
+            ],
+        }))
+        .unwrap();
+        let text = format_job(&job);
+        let lines: Vec<&str> = text.lines().skip(2).take(3).collect();
+        assert_eq!(
+            lines[1], "    the gates wait: the author check c runs at the tip",
+            "{text}"
+        );
+        assert!(lines[2].starts_with("  Task 2: U"), "{text}");
     }
 
     #[test]

@@ -238,8 +238,10 @@ fn hex16_collision_is_refused_by_meta() {
     .unwrap();
 }
 
-/// Pattern D (Review Focus 4). While one writer holds the cache a second is refused, saying who holds it; a reader is
-/// never blocked and sees the writer's commits; once the writer is gone, another may write.
+/// Pattern D (Review Focus 4). While a writer in another process holds the cache's lease (urdr's `<db>.writer`; here a
+/// lock that no lease of this process holds), a second writer is refused, saying who holds it; a reader is never
+/// blocked and sees the writer's commits; once the lock is gone, another may write. (A writer of this process is waited
+/// for: `urdr`'s lease tests.)
 #[test]
 fn second_writer_is_refused_readers_continue() {
     saman::entry(|b| {
@@ -249,26 +251,26 @@ fn second_writer_is_refused_readers_continue() {
             w.put(KeyKind::Chunk, DIMS, &[(key(1), v([1.0, 0.0, 0.0, 0.0]))])
                 .await
                 .unwrap();
+            let mut lock = w.path().as_os_str().to_owned();
+            lock.push(".writer");
+            w.shutdown(b);
+            let mut elsewhere = eitri::open_lock(b, std::path::Path::new(&lock), 0o600).unwrap();
+            elsewhere.try_lock().unwrap();
+            // the other process's PID, as its lease writes it into the lock file
+            std::io::Write::write_all(&mut *elsewhere, b"4194305").unwrap();
             match crate::open_writer_on(dir.path(), &fp('a'), REC).await {
                 Err(e @ StoreError::Busy { .. }) => {
                     let why = e.to_string();
                     assert!(why.contains("the cache is written by hub"), "{why}");
-                    assert!(why.contains(&std::process::id().to_string()), "{why}");
+                    // the lock file names the writer that holds the lease
+                    assert!(why.contains("4194305"), "{why}");
                 }
                 Err(e) => panic!("refused for another reason: {e}"),
                 Ok(_) => panic!("a second writer was let in"),
             }
             let r = crate::open_on(dir.path(), &fp('a'), REC).await.unwrap();
             assert_eq!(r.has(KeyKind::Chunk, &[key(1)]).await.unwrap(), [true]);
-            w.put(KeyKind::Chunk, DIMS, &[(key(2), v([0.0, 1.0, 0.0, 0.0]))])
-                .await
-                .unwrap();
-            assert_eq!(
-                r.has(KeyKind::Chunk, &[key(1), key(2)]).await.unwrap(),
-                [true, true],
-                "the reader sees the next commit"
-            );
-            w.shutdown(b);
+            drop(elsewhere);
             let next = writer_on(dir.path()).await;
             next.put(KeyKind::Chunk, DIMS, &[(key(3), v([0.0, 0.0, 1.0, 0.0]))])
                 .await
@@ -394,6 +396,29 @@ fn held_keys_survive_collect() {
         .unwrap();
         assert_eq!(c.collect(0).await.unwrap(), 1);
         assert_eq!(kept(&c).await, [false, true, false, false]);
+    })
+}
+
+/// Pattern D. What a holder forgets goes at once with its vector, with no collection; a key that another holder has keeps
+/// its vector, until that one forgets it too.
+#[test]
+fn a_forgotten_key_loses_its_vector_unless_another_holder_has_it() {
+    saman::block_on_current(async {
+        let (dir, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = writer_on(dir.path()).await;
+        four(&c).await;
+        for (who, keys) in [("s1", [key(1), key(2)]), ("s2", [key(2), key(3)])] {
+            c.hold(who, root.path(), KeyKind::Chunk, &keys, &[], 1000)
+                .await
+                .unwrap();
+        }
+        let gone = c.forget("s1", KeyKind::Chunk, &[key(1), key(2)]).await;
+        assert_eq!(gone.unwrap(), 1);
+        assert_eq!(kept(&c).await, [false, true, true, true]);
+        assert!(c.held("s1", KeyKind::Chunk).await.unwrap().is_empty());
+        let gone = c.forget("s2", KeyKind::Chunk, &[key(2)]).await;
+        assert_eq!(gone.unwrap(), 1);
+        assert_eq!(kept(&c).await, [false, false, true, true]);
     })
 }
 

@@ -20,7 +20,7 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$SOCKET_DIR/s/$sid/mcp.sock", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "alpha"}}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_create", "args": {"title": "alpha"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": "$any"}}
 {"do": "sql_expect", "sql": "select a.title, json_extract(a.data, '$.channel'), json_extract(a.data, '$.by'), t.title from link l join entity a on a.n = l.src join entity t on t.n = l.dst where l.kind = 'asked' order by t.title", "rows": [["plan the cache", "manager", "user", "alpha"]]}
 {"do": "kill", "hub": "h", "signal": "TERM"}
@@ -31,7 +31,7 @@
 {"do": "connect", "conn": "m2", "hub": "h2", "socket": "path:$SOCKET_DIR/s/$sid/mcp.sock", "as": "raw"}
 {"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "beta"}}}}}
+{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_create", "args": {"title": "beta"}}}}}
 {"do": "expect", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "result": "$any"}, "within_ms": 30000}
 {"do": "sql_expect", "sql": "select a.title, t.title from link l join entity a on a.n = l.src join entity t on t.n = l.dst where l.kind = 'asked' order by t.title", "rows": [["plan the cache", "alpha"], ["plan the cache", "beta"]]}
 {"do": "kill", "hub": "h2", "signal": "TERM"}
@@ -42,7 +42,7 @@
 {"do": "connect", "conn": "m3", "hub": "h3", "socket": "path:$SOCKET_DIR/s/$sid/mcp.sock", "as": "raw"}
 {"do": "send", "conn": "m3", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m3", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m3", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "gamma"}}}}}
+{"do": "send", "conn": "m3", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_create", "args": {"title": "gamma"}}}}}
 {"do": "expect", "conn": "m3", "json": {"jsonrpc": "2.0", "id": 2, "result": "$any"}, "within_ms": 30000}
 {"do": "sql_expect", "sql": "select a.title, t.title from link l join entity a on a.n = l.src join entity t on t.n = l.dst where l.kind = 'asked' order by t.title", "rows": [["plan the cache", "alpha"], ["plan the cache", "beta"], ["plan the cache", "gamma"]]}
 {"do": "sql_expect", "sql": "select count(*) from entity where kind = 'ask'", "rows": [[1]]}

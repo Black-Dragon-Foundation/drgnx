@@ -14,7 +14,7 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1
 
 /// `NIDHOGG_SHELL_FORCE_CSD`: set and neither empty nor `0` forces client-side decorations (a test switch).
 pub fn force_csd_from_env() -> bool {
-    std::env::var_os("NIDHOGG_SHELL_FORCE_CSD").is_some_and(|v| !v.is_empty() && v != "0")
+    stig::var_os("NIDHOGG_SHELL_FORCE_CSD").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 delegate_noop!(MainState: ZxdgDecorationManagerV1);

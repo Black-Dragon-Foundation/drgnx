@@ -5,7 +5,7 @@ use crate::discover::{ChainKey, Discovery};
 use crate::fallback::{Faces, is_emoji, pick};
 use crate::settings::RoleFont;
 use glitnir::atlas::AtlasKind;
-use harfrust::{Buffer, ShapeOptions, ShaperFont};
+use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One shaped glyph.
@@ -16,6 +16,8 @@ pub(crate) struct G {
     pub x: f32,
     pub adv: f32,
     pub kind: AtlasKind,
+    /// The byte of the shaped text where the glyph's cluster starts.
+    pub cluster: u32,
 }
 
 /// The open state: fontconfig's lists, the open faces and one shaping buffer.
@@ -39,7 +41,7 @@ impl Inner {
         self.faces.reset();
     }
 
-    /// TEXT in font RF at SIZE device px: the glyphs and the total advance.
+    /// TEXT in font RF at SIZE device px, with the FEATURES of the font: the glyphs and the total advance.
     pub fn line(
         &mut self,
         b2: &saman::Blocking,
@@ -47,6 +49,7 @@ impl Inner {
         text: &str,
         lang: Option<&str>,
         size: f32,
+        features: &[Feature],
     ) -> (Vec<G>, f32) {
         let key = ChainKey {
             family: rf.family.clone(),
@@ -76,7 +79,9 @@ impl Inner {
             let Some((cand, weight)) = cand else {
                 continue;
             };
-            let Some(face) = self.faces.open(b2, &cand.file, cand.index, weight) else {
+            // a font with no italic letters of its own is slanted; an emoji stays as it is
+            let slant = rf.italic && cand.upright && !is_emoji(cluster);
+            let Some(face) = self.faces.open(b2, cand, (weight, slant)) else {
                 continue;
             };
             match runs.last_mut() {
@@ -97,7 +102,9 @@ impl Inner {
             harfrust::shape(
                 &ShaperFont::new(&face.hb),
                 &mut buf,
-                ShapeOptions::new().point_size(Some(size)),
+                ShapeOptions::new()
+                    .point_size(Some(size))
+                    .features(features),
             )
             .expect("harfrust shapes a buffer it was given");
             let k = size / face.upem;
@@ -109,6 +116,7 @@ impl Inner {
                     x: pen + gp.x_offset as f32 * k,
                     adv,
                     kind: face.kind(gi.glyph_id),
+                    cluster: u32::try_from(a + gi.cluster as usize).unwrap_or(u32::MAX),
                 });
                 pen += adv;
             }

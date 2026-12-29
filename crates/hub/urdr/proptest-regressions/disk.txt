@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9ce6c928bb6188424557fb61b7763f7055b332275090fb4a0514acd4d65e5c41 # shrinks to ops = [Report(0, Some((1, CommitSlow { ms: 0 })))]

@@ -115,13 +115,11 @@ pub fn mask_of(shapes: &[Shape], size_px: u32) -> Option<Mask> {
 }
 
 /// Make sure the A8 atlas holds KEY when it is an icon's: rasterised on the first use of its name, size and scale.
-/// Whether the atlas holds it.
+/// Whether the atlas holds it. A use of its page: an icon that is made next does not take that page while another one was
+/// used less recently.
 pub fn ensure(atlases: &mut Atlases, key: &GlyphId) -> bool {
     if key.font != ICON_FONT {
         return false;
-    }
-    if atlases.a8.contains(key) {
-        return true;
     }
     atlases
         .a8
@@ -525,6 +523,9 @@ mod tests {
             "columns-2",
             "ellipsis",
             "file",
+            "file-plus",
+            "list",
+            "list-filter",
         ] {
             let m = mask(name, 16).unwrap_or_else(|| panic!("{name} has no mask"));
             assert!(total(&m) > 8.0, "{name}: ink {}", total(&m));

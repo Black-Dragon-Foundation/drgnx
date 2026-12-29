@@ -1,18 +1,19 @@
 //! The placeholders of an argv or an environment, expanded on the runner, where the paths are.
 //!
-//! `{src}` (the source), `{out}` (an artifact build's output folder), `{build}` (the build folder), `{art:NAME}` (an
+//! `{src}` (the source), `{out}` (an artifact build's output folder), `{prev}` (a fetch build's copy of the newest earlier
+//! folder of the same entry), `{build}` (the build folder), `{art:NAME}` (an
 //! artifact the job uses), `{cache:NAME}` (a named cache), `{input.NAME}` (an input), `{jobs}` (the job's parallelism),
 //! `{deadline}` (epoch seconds), `{island}` (the timing island's CPUs), `{gate:NAME}` (an author's read-only view of the
 //! gate's partition of a cache) and `{key:NAME}` (a key, in an environment only).
 //!
 //! - An unknown or unset placeholder is an error that names it; nothing expands to an empty string. The error is the
 //!   pack's refusal (its detail is `infra::PACK`): the attempt ends `infra: pack`, which never strikes the runner.
-//! - `{{` and `}}` are a literal brace. A brace pair that is not a lowercase word (`{}`, `${HOME}`, `{1,2}`) is literal
-//!   text and stays.
+//! - What a placeholder is, and what is literal text, is [`forseti::placeholder`]'s rule, which the pack reader has too.
 //! - **A key's value never gets here.** `{key:NAME}` is the whole value of an environment entry, and what comes back is
 //!   the key's name and the variable it goes to ([`Expanded::keys`], the pairs `drgnx-key exec NAME=VAR` takes): the
 //!   value is read by `drgnx-key` inside the container, so it is in no argv, stamp, evidence or log.
 
+use forseti::placeholder::{Part, literal_way, parts};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the placeholders stand for on this runner (paths as the job sees them, inside its container).
@@ -21,6 +22,8 @@ pub struct Ctx {
     pub src: String,
     /// The artifact build's output folder; none outside a build.
     pub out: Option<String>,
+    /// A fetch build's copy of the newest earlier folder of the same fetch (`{prev}`); none outside a fetch.
+    pub prev: Option<String>,
     pub build: String,
     /// The stage's declared outputs, each at its fixed path inside (`{out:NAME}`).
     pub outputs: BTreeMap<String, String>,
@@ -42,64 +45,6 @@ pub struct Ctx {
 pub struct Expanded {
     pub vars: Vec<(String, String)>,
     pub keys: Vec<(String, String)>,
-}
-
-/// Which placeholder a brace pair is.
-enum Part<'a> {
-    Text(String),
-    Name(&'a str),
-}
-
-/// A brace pair's content is a placeholder word: lowercase letters and `-`, then optionally `:` or `.` and a name.
-fn is_word(s: &str) -> bool {
-    let (head, tail) = match s.find([':', '.']) {
-        Some(i) => (&s[..i], Some(&s[i + 1..])),
-        None => (s, None),
-    };
-    !head.is_empty()
-        && head.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-        && tail.is_none_or(|t| !t.is_empty())
-}
-
-fn parts(s: &str) -> Vec<Part<'_>> {
-    let mut out: Vec<Part<'_>> = vec![];
-    let mut text = String::new();
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'{' if b.get(i + 1) == Some(&b'{') => {
-                text.push('{');
-                i += 2;
-            }
-            b'}' if b.get(i + 1) == Some(&b'}') => {
-                text.push('}');
-                i += 2;
-            }
-            b'{' => match s[i + 1..].find('}') {
-                Some(n) if is_word(&s[i + 1..i + 1 + n]) => {
-                    if !text.is_empty() {
-                        out.push(Part::Text(std::mem::take(&mut text)));
-                    }
-                    out.push(Part::Name(&s[i + 1..i + 1 + n]));
-                    i += n + 2;
-                }
-                _ => {
-                    text.push('{');
-                    i += 1;
-                }
-            },
-            _ => {
-                let ch = s[i..].chars().next().unwrap_or_default();
-                text.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-    }
-    if !text.is_empty() {
-        out.push(Part::Text(text));
-    }
-    out
 }
 
 fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
@@ -124,6 +69,10 @@ fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
             ctx.out.as_deref().unwrap_or_default(),
             "only an artifact build has an output",
         ),
+        "prev" => set(
+            ctx.prev.as_deref().unwrap_or_default(),
+            "only a fetch build has an earlier folder",
+        ),
         "island" => set(
             ctx.island.as_deref().unwrap_or_default(),
             "the job has no island",
@@ -145,7 +94,10 @@ fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
             Some(("key", _)) => Err(format!(
                 "the placeholder {{{name}}} is a key: it is allowed only as the whole value of an environment variable"
             )),
-            _ => Err(format!("the placeholder {{{name}}} is unknown")),
+            _ => Err(format!(
+                "the placeholder {{{name}}} is unknown ({})",
+                literal_way(name)
+            )),
         },
     }
 }
@@ -336,12 +288,13 @@ mod tests {
         Ctx {
             src: "/work".into(),
             out: Some("/out".into()),
+            prev: None,
             build: "/outputs/build".into(),
             outputs: [("tree".to_string(), "/outputs/tree".to_string())].into(),
             arts: [("hub-bin".to_string(), "/art/hub-bin".to_string())].into(),
             caches: [("ccache".to_string(), "/cache/ccache".to_string())].into(),
             gates: [("ccache".to_string(), "/cache-gate/ccache".to_string())].into(),
-            inputs: [("nidhogg".to_string(), "/in/nidhogg".to_string())].into(),
+            inputs: [("seed".to_string(), "/in/seed".to_string())].into(),
             jobs: 6,
             deadline: 1_700_000_000,
             island: None,
@@ -468,7 +421,7 @@ mod tests {
                 "{art:hub-bin}/bin/hub",
                 "--cache={cache:ccache}",
                 "--secondary={gate:ccache}",
-                "--in={input.nidhogg}",
+                "--in={input.seed}",
                 "--until={deadline}",
                 "--cpus={island}",
                 "--out={out}",
@@ -487,12 +440,34 @@ mod tests {
                 "/art/hub-bin/bin/hub",
                 "--cache=/cache/ccache",
                 "--secondary=/cache-gate/ccache",
-                "--in=/in/nidhogg",
+                "--in=/in/seed",
                 "--until=1700000000",
                 "--cpus=0-3",
                 "--out=/out",
             ])
         );
+    }
+
+    /// `{prev}` is the runner's read-only copy of the newest earlier folder of the same fetch (an empty folder when
+    /// there is none): only a fetch build has it; anywhere else it is the pack's refusal.
+    #[test]
+    fn prev_is_the_earlier_fetchs_folder_and_only_a_fetchs() {
+        let fetch = Ctx {
+            prev: Some("/prev".into()),
+            ..ctx()
+        };
+        assert_eq!(
+            expand(
+                &v(&["cp", "-R", "{prev}/vendor/a", "{out}/vendor/a"]),
+                &fetch
+            )
+            .unwrap(),
+            v(&["cp", "-R", "/prev/vendor/a", "/out/vendor/a"])
+        );
+        let e = expand(&v(&["ls", "{prev}"]), &ctx()).unwrap_err();
+        assert_eq!(e.detail(), Some(forseti::classify::infra::PACK), "{e:?}");
+        assert!(e.to_string().contains("{prev}"), "{e}");
+        assert!(e.to_string().contains("fetch"), "{e}");
     }
 
     #[test]
@@ -502,6 +477,9 @@ mod tests {
             .message()
             .to_string();
         assert!(e.contains("{nope}"), "{e}");
+        // a command in a language with braces of its own: the words say how to write them, and that text expands to them
+        assert!(e.contains("write a literal `{nope}` as `{{nope}}`"), "{e}");
+        assert_eq!(expand(&v(&["${{nope}}"]), &ctx()).unwrap(), v(&["${nope}"]));
         let e = expand(&v(&["{art:missing}"]), &ctx())
             .unwrap_err()
             .message()

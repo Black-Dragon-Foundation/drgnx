@@ -195,16 +195,21 @@ pub(crate) async fn handshake(
     stream: UnixStream,
     cap: &Cap,
     stuck: Duration,
+    session: Option<&str>,
 ) -> Result<Proven, DialFailure> {
     let mut wire = Wire::new(stream);
-    match stund::timeout(stuck, exchange(&mut wire, cap)).await {
+    match stund::timeout(stuck, exchange(&mut wire, cap, session)).await {
         Err(_) => Err(DialFailure::Stuck),
         Ok(Err(f)) => Err(f),
         Ok(Ok(hello)) => Ok(Proven { wire, hello }),
     }
 }
 
-async fn exchange(wire: &mut Wire, cap: &Cap) -> Result<HelloReply, DialFailure> {
+async fn exchange(
+    wire: &mut Wire,
+    cap: &Cap,
+    session: Option<&str>,
+) -> Result<HelloReply, DialFailure> {
     // the challenge is the first line
     let hub_nonce = loop {
         let v = message(wire).await?;
@@ -216,16 +221,16 @@ async fn exchange(wire: &mut Wire, cap: &Cap) -> Result<HelloReply, DialFailure>
         }
     };
     let mine = proof::nonce().map_err(|_| DialFailure::Refused)?;
-    wire.queue(&json!({
-        "id": 0,
-        "method": "hello",
-        "params": {
-            "proto": PROTO,
-            "nonce": mine,
-            "proof": proof::client_proof(cap, &hub_nonce, &mine),
-            "client": "editor",
-        },
-    }));
+    let mut params = json!({
+        "proto": PROTO,
+        "nonce": mine,
+        "proof": proof::client_proof(cap, &hub_nonce, &mine),
+        "client": "editor",
+    });
+    if let Some(session) = session {
+        params["session"] = json!(session);
+    }
+    wire.queue(&json!({"id": 0, "method": "hello", "params": params}));
     flush(wire).await?;
     let reply = loop {
         let v = message(wire).await?;

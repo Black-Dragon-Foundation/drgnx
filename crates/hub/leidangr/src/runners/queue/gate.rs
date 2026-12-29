@@ -4,9 +4,10 @@
 //! caused it. One [`Gate`] per queue holds those thunks in order, each bound to a batch number.
 //!
 //! A thunk made in a turn is first unbound; the turn's end numbers the turn's batch and binds every unbound thunk to that
-//! number ([`Gate::bind`]: the number of the last batch sent, so a turn that wrote nothing binds to a batch that may be
-//! acknowledged already). [`Gate::take_ready`] gives the thunks whose batch is acknowledged, in order. A thunk never runs
-//! before one made earlier: one session sends its frames in the order the owner decided them.
+//! number ([`Gate::bind`], `Store::written_in`: a turn that wrote nothing binds to a batch that may be acknowledged
+//! already, and one whose batch a full store queue did not take binds to the number that the batch gets later).
+//! [`Gate::take_ready`] gives the thunks whose batch is acknowledged, in order. A thunk never runs before one made earlier:
+//! one session sends its frames in the order the owner decided them.
 
 use super::*;
 use std::collections::VecDeque;
@@ -76,6 +77,14 @@ impl Gate {
         drop(dropped);
     }
 
+    /// The batch that the last thunk waits for.
+    #[cfg(test)]
+    pub(crate) fn last_bound(&self) -> Option<u64> {
+        saman::lock(&self.items)
+            .back()
+            .and_then(|(after, _)| *after)
+    }
+
     /// How many thunks wait.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -88,8 +97,9 @@ impl Core {
     /// acknowledged runs (and what that makes, until nothing more is ready).
     pub(super) fn end_turn(&mut self, b: &saman::Blocking, q: &Queue) {
         loop {
+            Queue::publish_due(self);
             self.store.seal();
-            self.gate.bind(self.store.seq());
+            self.gate.bind(self.store.written_in());
             self.store.publish_acked();
             let ready = self.gate.take_ready(self.store.acked());
             if ready.is_empty() {

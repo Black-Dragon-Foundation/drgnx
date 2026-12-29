@@ -1,0 +1,12 @@
+{"scenario": "workbench/a-hub-run-write-tells-the-agent-of-a-text-set-aside", "requires": ["v1", "test-hooks"], "doc": "A write of a hub-run agent that finds a side file of an earlier write with a text of its own keeps that text in another file, and the agent is told where it is. What makes it fail: the hub dropping the answer of the write."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'one\\n' > a.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && mkdir -p .git/drgnx && printf 'a text that nobody saw\\n' > .git/drgnx/$(printf %s \"$(pwd -P)/b.rs\" | sha256sum | cut -c1-32).side"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$a", "text": "fs:write b.rs NEW"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "file", "path": "$ROOT/p/b.rs", "contains": "NEW", "within_ms": 30000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "drgnx wrote", "within_ms": 30000}

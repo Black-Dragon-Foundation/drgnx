@@ -267,7 +267,7 @@ pub fn test_end_popup_after(mtm: MainThreadMarker, secs: f64, choose: Option<isi
 }
 
 /// Test hook: `secs` from now, in every run loop mode, post `f34` to window number `window`, ending a row's read with no
-/// time limit (the only read that starts Emacs's idleness) when what it waits for has not come; arming again replaces
+/// time limit (the only read that starts the host's idleness) when what it waits for has not come; arming again replaces
 /// the wake armed before, and a negative `secs` disarms it.
 #[cfg(feature = "test-hooks")]
 pub fn test_wake_after(mtm: MainThreadMarker, window: isize, secs: f64) {

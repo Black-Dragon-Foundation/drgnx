@@ -16,6 +16,12 @@ use super::jobpack::Source;
 pub struct Green {
     /// `(stage, unit)`, in the gate's order.
     pub missing: Vec<(String, String)>,
+    /// The traced stages whose units cannot be judged, because no runner of the stage's architecture has told its key
+    /// facts yet: their units are missing, and `lines` says why.
+    pub no_facts: Vec<String>,
+    /// `(stage, unit)` of the units that are green by the whole-tree pass and not by a manifest: they can never be
+    /// recorded, and each passed at exactly this tree.
+    pub by_tree: Vec<(String, String)>,
 }
 
 /// The stages the project file's `[gate]` names, in its order, each with its `max-age`.
@@ -57,18 +63,27 @@ pub fn missing_of(answers: Vec<(String, Option<Vec<String>>)>) -> Green {
                     .map(move |u| (stage.clone(), u))
             })
             .collect(),
+        no_facts: vec![],
+        by_tree: vec![],
     }
 }
 
 /// The `MISSING stage unit` lines, one each.
 pub fn lines(g: &Green) -> String {
-    g.missing
-        .iter()
-        .map(|(s, u)| match u.is_empty() {
-            true => format!("MISSING {s}\n"),
-            false => format!("MISSING {s} {u}\n"),
-        })
-        .collect()
+    let missing = g.missing.iter().map(|(s, u)| match u.is_empty() {
+        true => format!("MISSING {s}\n"),
+        false => format!("MISSING {s} {u}\n"),
+    });
+    let notes = g.no_facts.iter().map(|s| {
+        format!("NOTE {s}: no runner's facts are known, so its recorded units are missing\n")
+    });
+    // the rule that made a unit green is named when it is not the usual one (a manifest or a declared key)
+    let by_tree = g.by_tree.iter().map(|(s, u)| {
+        format!(
+            "NOTE {s} {u}: green by the whole-tree pass (the unit can never be recorded; it passed at exactly this tree)\n"
+        )
+    });
+    missing.chain(notes).chain(by_tree).collect()
 }
 
 /// The stages with something missing, once each, in the gate's order: what `--run` submits.
@@ -85,7 +100,7 @@ pub fn run_stages(g: &Green) -> Vec<String> {
 /// What `jobs output` says of stage STAGE at WORKTREE's tree when no pass answers it: what to run.
 pub fn no_pass_text(stage: &str, worktree: &str) -> String {
     format!(
-        "no passed run of the stage `{stage}` at this tree (or its job is gone): run `ratatoskr jobs check {worktree} {stage}`"
+        "no passed run of the stage `{stage}` at this tree (or its job is gone): run `drgnx jobs check {worktree} {stage}`"
     )
 }
 
@@ -151,9 +166,38 @@ mod tests {
                 ("nextest".into(), "b".into()),
                 ("deny".into(), ".".into()),
             ],
+            ..Green::default()
         };
         assert_eq!(run_stages(&g), ["nextest", "deny"]);
         assert!(run_stages(&Green::default()).is_empty());
+    }
+
+    // [D] pure: a unit that is green by the whole-tree pass says so: its rule is not a manifest
+    #[test]
+    fn lines_name_the_rule_of_a_unit_green_by_the_tree_pass() {
+        let g = Green {
+            by_tree: vec![("nextest".into(), "sandbox".into())],
+            ..Green::default()
+        };
+        let text = lines(&g);
+        assert!(
+            text.contains("NOTE nextest sandbox: green by the whole-tree pass"),
+            "{text}"
+        );
+        assert!(!text.contains("MISSING"), "{text}");
+    }
+
+    // [D] pure: a traced stage whose runner facts are unknown is missing, and the line says why: the user must not read it
+    // as an old record
+    #[test]
+    fn a_traced_stage_with_no_runner_facts_says_so() {
+        let mut g = missing_of(vec![("nextest".into(), Some(vec!["a".into()]))]);
+        g.no_facts = vec!["nextest".into()];
+        assert_eq!(
+            lines(&g),
+            "MISSING nextest a\nNOTE nextest: no runner's facts are known, so its recorded units are missing\n"
+        );
+        assert_eq!(exit_code(&Ok(g)), 1);
     }
 
     // [D] pure: a stage the store has no unit list for at this tree (no gate run listed it, as on a new tree) is never
@@ -189,7 +233,7 @@ mod tests {
                 .to_string();
             assert!(e.contains("xtask-bin"), "{e}");
             assert!(
-                e.contains("ratatoskr jobs check /w/wt xtask-bin"),
+                e.contains("drgnx jobs check /w/wt xtask-bin"),
                 "it names the command: {e}"
             );
             assert!(e.contains(&no_pass_text("xtask-bin", "/w/wt")), "{e}");
@@ -240,6 +284,9 @@ run = ["audit"]
         }
         fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
             Ok(vec![])
+        }
+        fn base_files(&self) -> &dyn crate::runners::netid::Files {
+            &crate::runners::netid::NoFiles
         }
     }
 

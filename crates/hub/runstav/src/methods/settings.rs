@@ -26,7 +26,7 @@ pub struct OptionChange {
     /// as a change with no value (`redacted`).
     #[serde(default)]
     pub value: Option<Text>,
-    /// The file it is in (`settings.el`, a workspace file).
+    /// The file it is in (`settings.toml`, a workspace file).
     pub file: Bounded<String, 4096>,
     /// Its line there (none for a removed setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +136,18 @@ pub struct Proposed {
     /// Who asks (`agent:SID`).
     pub agent: String,
     pub reason: String,
+}
+
+/// What the editor did with a [`Proposed`] change, as the hub's editors' feed tells the settings tool that waits for
+/// it. Not on the wire: the editor's side is `settings/confirm`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorAnswer {
+    /// No editor is connected: the change stays proposed.
+    NoEditor,
+    /// The editor has it; no answer within the wait.
+    Sent,
+    /// The editor wrote it (`ok`), or refused it with its error (the tx is undone).
+    Confirmed { ok: bool, error: Option<String> },
 }
 
 /// The `settings/explain` event (to the editor): an agent's `settings_get`; the editor answers `settings/explained`

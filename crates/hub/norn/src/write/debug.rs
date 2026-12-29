@@ -5,22 +5,21 @@
 
 use crate::store::{CoordError, WTx};
 use serde_json::Value;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 
 /// The entity id of run RUN.
 pub fn id_of(run: &str) -> String {
     format!("debug_run:{run}")
 }
 
-/// Record run RUN (DATA, its record; ENDED: it has ended) under TITLE in PROJECT: created at its start, its data and
-/// status replaced after.
+/// Record run RUN (DATA, its record; ENDED: it has ended) under TITLE, in the project of its `root`: created at its
+/// start, its data and status replaced after.
 pub fn put(
     tx: &mut WTx<'_>,
     run: &str,
     title: &str,
     ended: bool,
     data: Value,
-    project: Option<i64>,
 ) -> Result<String, CoordError> {
     let id = id_of(run);
     let status = if ended { "ended" } else { "recording" };
@@ -43,7 +42,7 @@ pub fn put(
                 EntityNew {
                     id: id.clone(),
                     kind: "debug_run".into(),
-                    project,
+                    home: root_home(tx, data["root"].as_str())?,
                     title: Some(title.to_owned()),
                     status: Some(status.into()),
                     body: None,
@@ -57,6 +56,14 @@ pub fn put(
         }
     }
     Ok(id)
+}
+
+/// The home of a debug record about the folder ROOT.
+fn root_home(tx: &WTx<'_>, root: Option<&str>) -> Result<Home, CoordError> {
+    Ok(match root {
+        Some(root) => crate::project::home_at(tx.sql(), std::path::Path::new(root))?,
+        None => crate::project::home_of_writer(tx),
+    })
 }
 
 /// Run RUN's record retired (its file was removed with the retention).
@@ -82,7 +89,6 @@ pub fn hypothesis(
     title: &str,
     state: &str,
     evidence: &[String],
-    project: Option<i64>,
 ) -> Result<String, CoordError> {
     if !HYPOTHESIS_STATES.contains(&state) {
         return Err(CoordError::Refused(format!(
@@ -116,7 +122,10 @@ pub fn hypothesis(
                 EntityNew {
                     id: eid.clone(),
                     kind: "debug_hypothesis".into(),
-                    project,
+                    home: match entity::by_id(tx.sql(), &format!("session:{agent}"))? {
+                        Some(session) => Home::like(&session),
+                        None => root_home(tx, Some(root))?,
+                    },
                     title: Some(title.to_owned()),
                     status: Some(state.to_owned()),
                     body: None,
@@ -142,15 +151,7 @@ mod tests {
     fn a_run_is_recorded_then_ended_then_retired() {
         let mut c = db7();
         let mut tx = tx_of(&mut c);
-        let id = put(
-            &mut tx,
-            "r1-1",
-            "Python: stock",
-            false,
-            json!({"stops": 0}),
-            None,
-        )
-        .unwrap();
+        let id = put(&mut tx, "r1-1", "Python: stock", false, json!({"stops": 0})).unwrap();
         assert_eq!(id, "debug_run:r1-1");
         put(
             &mut tx,
@@ -158,7 +159,6 @@ mod tests {
             "Python: stock",
             true,
             json!({"stops": 3, "outcome": "exited"}),
-            None,
         )
         .unwrap();
         let e = entity::by_id(tx.sql(), &id).unwrap().unwrap();
@@ -196,7 +196,6 @@ mod tests {
             "reserve goes negative",
             "open",
             &ev,
-            None,
         )
         .unwrap();
         assert_eq!(id, "debug_hypothesis:h1");
@@ -208,7 +207,6 @@ mod tests {
             "reserve goes negative",
             "confirmed",
             &["fork f2".to_owned()],
-            None,
         )
         .unwrap();
         let e = entity::by_id(tx.sql(), &id).unwrap().unwrap();
@@ -227,9 +225,9 @@ mod tests {
             )
         );
         // another agent's, and a state that is none of the three, are refused
-        let e = hypothesis(&mut tx, "h1", "s2", "/p", "x", "rejected", &[], None).unwrap_err();
+        let e = hypothesis(&mut tx, "h1", "s2", "/p", "x", "rejected", &[]).unwrap_err();
         assert!(e.to_string().contains("another agent's"), "{e}");
-        let e = hypothesis(&mut tx, "h2", "s1", "/p", "x", "maybe", &[], None).unwrap_err();
+        let e = hypothesis(&mut tx, "h2", "s1", "/p", "x", "maybe", &[]).unwrap_err();
         assert!(e.to_string().contains("not maybe"), "{e}");
     }
 }

@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+[features]
+# the four functions that no product code may call yet (`snapshot`, `mirror`, `ingest_commit`, `materialise`)
+test-hooks = []
 
 [dependencies]
 villa.workspace = true
@@ -18,6 +21,7 @@ stund.workspace = true  # clocks
 stig.workspace = true  # the name of the home variable a push's ssh needs
 gix.workspace = true
 similar = { workspace = true }  # the line diff of an ingest
+tracing.workspace = true  # the line of a file that a walk leaves out
 
 [dev-dependencies]
 hulda.workspace = true

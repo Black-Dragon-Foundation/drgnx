@@ -8,12 +8,14 @@
 //!   the one `transition` that changes a stream's state. Reads, merges with conflicts as events, undo by one writer,
 //!   compaction and redaction are the store's methods and functions.
 
+mod anchor_rows;
 pub mod egwalker;
 
 pub mod coarse;
 mod engine;
 mod log;
 mod merge;
+pub mod overlay;
 mod publish;
 mod read;
 mod redact;
@@ -22,6 +24,8 @@ mod retain;
 mod revert;
 mod schema;
 mod seal;
+#[cfg(test)]
+mod shape_tests;
 mod store;
 mod stream_settings;
 mod stream_state;
@@ -30,11 +34,12 @@ mod undo;
 mod worktree;
 mod writers;
 
+pub use anchor_rows::{JournalBase, OnDisk};
 pub use coarse::{
     COARSE_ABOVE_DEFAULT, CoarseWhy, HUB_MERGE_BUDGET, MERGE_MEM_FACTOR, MergeBudget, MergeMode,
     line_conflicts, merge_mode,
 };
-pub use read::{DocAt, TakeRow};
+pub use read::{CHANGED_OUTSIDE, DocAt, NO_LIST, TakeRow, UNASKED, WITHHELD, Walk, no_history};
 pub use redact::{Redacted, redact};
 pub use retain::{Keep, Step, compact_step};
 pub use revert::{RevertCmd, RevertEvent, RevertRow, RevertState, TakeHunk, UndoFile, revert_next};
@@ -44,8 +49,8 @@ pub use stream_state::{
     Effect, RewriteWrite, StreamEvent, TakeWrite, id_str, parse_id, transition,
 };
 pub use types::{
-    Cause, CloseWhy, ConflictView, DropWhy, Kept, MergeReport, Stream, StreamState, TakeFrom,
-    Taken, UndoScope, WorktreeState, WriterKind, WriterSpec, WtEvent,
+    Cause, CloseWhy, ConflictView, DropWhy, EDITOR_MACHINE, Kept, MergeReport, RepoBranch, Stream,
+    StreamState, TakeFrom, Taken, UndoScope, WorktreeState, WriterKind, WriterSpec, WtEvent,
 };
 
 /// A SQLite or other error as the store's `villa::Error`.

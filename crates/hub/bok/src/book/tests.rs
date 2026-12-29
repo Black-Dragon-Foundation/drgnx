@@ -160,7 +160,59 @@ fn saving_writes_the_runs_outputs_and_leaves_stale_ones_as_the_file_had_them() {
     })
     .unwrap();
 }
+/// A save does not write over a text that another program put into the file.
+#[test]
+fn saving_over_a_file_that_changed_is_refused() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("n.ipynb");
+        eitri::fs::write(b2, &path, NB).unwrap();
+        let mut b = Book::open(&path, NB.to_string()).unwrap();
+        eitri::fs::write(b2, &path, "theirs").unwrap();
+        b.save(b2).expect_err("another text is in the file");
+        assert_eq!(eitri::fs::read_to_string(b2, &path).unwrap(), "theirs");
+    })
+    .unwrap();
+}
 
+/// A save that landed and then failed: the book takes the new text's id, so the next save goes over it.
+#[test]
+fn a_save_that_landed_with_an_error_leaves_the_book_on_the_new_text() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        // in a checkout the write's own files are in the git folder, so only the sync after the exchange fails
+        eitri::fs::create_dir_all(b2, d.path().join(".git")).unwrap();
+        let folder = d.path().join("sub");
+        eitri::fs::create_dir_all(b2, &folder).unwrap();
+        let path = folder.join("n.ipynb");
+        eitri::fs::write(b2, &path, NB).unwrap();
+        let mut b = Book::open(&path, NB.to_string()).unwrap();
+        let mode = |bits: u32| {
+            eitri::fs::set_permissions(b2, &folder, PermissionsExt::from_mode(bits)).unwrap();
+        };
+        b.sync(&[sync("c1", Kind::Code, "first")]);
+        // entries are reached and renamed, and the folder cannot be opened to sync it
+        mode(0o300);
+        let failed = b.save(b2);
+        mode(0o700);
+        failed.expect_err("the folder was not synced");
+        assert!(
+            eitri::fs::read_to_string(b2, &path)
+                .unwrap()
+                .contains("first"),
+            "the write landed"
+        );
+        b.sync(&[sync("c1", Kind::Code, "second")]);
+        b.save(b2).unwrap();
+        assert!(
+            eitri::fs::read_to_string(b2, &path)
+                .unwrap()
+                .contains("second")
+        );
+    })
+    .unwrap();
+}
 #[test]
 fn a_file_over_the_size_limit_is_refused_before_it_is_parsed() {
     let e = Book::open(

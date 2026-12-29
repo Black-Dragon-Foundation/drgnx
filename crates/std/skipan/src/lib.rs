@@ -23,8 +23,9 @@ use serde_json::Value;
 mod file;
 mod shipped;
 mod theme;
+mod wire;
 use file::FileSpec;
-pub use file::parse_toml;
+pub use file::{inside, parse_toml};
 pub use shipped::define_shipped;
 pub use theme::{THEME_KEY, ThemeSwitch};
 
@@ -166,7 +167,23 @@ pub enum Merge {
     /// For a set-like list: the levels' items are joined, and a level drops an item of a lower one with a
     /// `KEY-remove` list beside the key.
     Union,
+    /// As `Replace`, but the value of the repository's file ([`Level::Project`]) is joined with the one below it: a
+    /// repository can make the user's value stricter, and never less strict.
+    Narrow(Narrow),
 }
+
+/// The join of a [`Merge::Narrow`] setting: the repository's value, then the one below it (the user's), give the value for
+/// the project. The definer knows what stricter is for its key.
+#[derive(Clone, Copy, Debug)]
+pub struct Narrow(pub fn(&Value, &Value) -> Value);
+
+impl PartialEq for Narrow {
+    fn eq(&self, other: &Narrow) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for Narrow {}
 
 /// What a bad entry in a file does to its setting.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -339,12 +356,27 @@ struct Entry {
     remove: Vec<Value>,
 }
 
+/// What the last read of one file did not take in.
+#[derive(Clone, PartialEq, Eq)]
+enum Unread {
+    /// The whole file, and why: its level stays as it was.
+    File { why: String, path: Option<String> },
+    /// These keys, each with its problem and the line of its entry; the rest of the file stands.
+    Keys {
+        keys: BTreeMap<String, String>,
+        lines: BTreeMap<String, u32>,
+        path: Option<String>,
+    },
+}
+
 /// One consistent view of every setting: it never changes after it is made.
 #[derive(Clone, Default)]
 pub struct SettingsSnapshot {
     defs: BTreeMap<String, Def>,
     /// (key, level, tag): the tag is the id of a scoped or project level (`*` for a global override), else empty
     entries: BTreeMap<(String, Level, String), Entry>,
+    /// (level, tag) of each file that the last read did not take in whole.
+    unread: BTreeMap<(Level, String), Unread>,
     generation: u64,
 }
 
@@ -385,29 +417,50 @@ impl SettingsSnapshot {
         if def.merge == Merge::Union {
             return Ok(self.resolve_union(key, def, scope));
         }
+        let (value, from) = self.most_specific(key, def, scope, None);
+        if let Merge::Narrow(join) = def.merge
+            && from.level == Level::Project
+        {
+            let (below, _) = self.most_specific(key, def, scope, Some(Level::Project));
+            return Ok((join.0(value, below), from));
+        }
+        Ok((value.clone(), from))
+    }
+
+    /// The value of the most specific level that has one, of the levels under UNDER when it is given.
+    fn most_specific<'a>(
+        &'a self,
+        key: &str,
+        def: &'a Def,
+        scope: &Scope,
+        under: Option<Level>,
+    ) -> (&'a Value, Provenance) {
         for level in Level::ALL.into_iter().rev() {
             if level == Level::BuiltIn {
                 break;
             }
+            if under.is_some_and(|under| level >= under) {
+                continue;
+            }
             for tag in scope.tags(level).into_iter().flatten() {
                 if let Some(e) = self.entry(key, level, tag) {
-                    return Ok((
-                        e.value.clone(),
+                    return (
+                        &e.value,
                         Provenance {
                             level,
                             source: e.source.clone(),
                         },
-                    ));
+                    );
                 }
             }
         }
-        Ok((
-            def.default.clone(),
+        (
+            &def.default,
             Provenance {
                 level: Level::BuiltIn,
                 source: Source::Default,
             },
-        ))
+        )
     }
 
     /// The levels' lists joined from the least specific up: each level first drops what it removes, then adds its
@@ -463,6 +516,82 @@ impl SettingsSnapshot {
 
     pub fn provenance_in(&self, key: &str, scope: &Scope) -> villa::Result<Provenance> {
         Ok(self.resolve(key, scope)?.1)
+    }
+
+    /// Where the setting's value for SCOPE comes from, the most specific one first: two when a repository's value is joined
+    /// with one below it ([`Merge::Narrow`]).
+    pub fn sources_in(&self, key: &str, scope: &Scope) -> villa::Result<Vec<Provenance>> {
+        let def = self.def(key)?;
+        let from = self.resolve(key, scope)?.1;
+        let below = match def.merge {
+            Merge::Narrow(_) if from.level == Level::Project => {
+                Some(self.most_specific(key, def, scope, Some(Level::Project)).1)
+            }
+            _ => None,
+        };
+        // the shipped value says nothing: the repository's stands as it is
+        let below = below.filter(|p| p.level != Level::BuiltIn);
+        Ok(std::iter::once(from).chain(below).collect())
+    }
+
+    /// The level whose file can say another value of KEY for SCOPE than the value here, and why: the last read refused
+    /// the file, or its entry of KEY. None when no such file can change the value (a more specific level holds it, or
+    /// every file was read). For a reader that must not go on with a fallback.
+    pub fn unread_in(&self, key: &str, scope: &Scope) -> Option<(Level, &str)> {
+        self.unread_note(key, scope)
+            .map(|(level, why, _, _)| (level, why))
+    }
+
+    /// Where the file of [`SettingsSnapshot::unread_in`] is, and the line of KEY's entry, each when it is known.
+    pub fn unread_place(&self, key: &str, scope: &Scope) -> Option<(Level, &str, Option<u32>)> {
+        let (level, _, path, line) = self.unread_note(key, scope)?;
+        Some((level, path?, line))
+    }
+
+    fn unread_note(
+        &self,
+        key: &str,
+        scope: &Scope,
+    ) -> Option<(Level, &str, Option<&str>, Option<u32>)> {
+        let def = self.defs.get(key)?;
+        for level in Level::ALL.into_iter().rev() {
+            if level == Level::BuiltIn {
+                break;
+            }
+            for tag in scope.tags(level).into_iter().flatten() {
+                let problem = match self.unread.get(&(level, tag.to_string())) {
+                    Some(Unread::File { why, path }) => Some((why, path, None)),
+                    Some(Unread::Keys { keys, lines, path }) => keys
+                        .get(key)
+                        .map(|why| (why, path, lines.get(key).copied())),
+                    None => None,
+                };
+                if let Some((why, path, line)) = problem {
+                    return Some((level, why, path.as_deref(), line));
+                }
+                // this value holds, whatever a file below says; a union takes every level, and a repository's value that is
+                // joined takes the one below it
+                let holds = match def.merge {
+                    Merge::Replace => true,
+                    Merge::Union => false,
+                    Merge::Narrow(_) => level != Level::Project,
+                };
+                if holds && self.entry(key, level, tag).is_some() {
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// Note what the read of the file of LEVEL and TAG refused, in place of what an earlier read did.
+    fn note_unread(&mut self, level: Level, tag: &str, unread: Unread) {
+        let at = (level, tag.to_string());
+        if matches!(&unread, Unread::Keys { keys, .. } if keys.is_empty()) {
+            self.unread.remove(&at);
+        } else {
+            self.unread.insert(at, unread);
+        }
     }
 
     /// What a bad entry of the setting does (the hub keeps the last good value of a [`OnError::LastGood`] key).
@@ -1036,14 +1165,24 @@ impl Settings {
                 .map_err(|p| {
                     villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
                 })?;
-                Some(parsed.entries)
+                Some((parsed.entries, parsed.bad, parsed.lines, &spec.path))
             }
             None => None,
         };
         // the commit, in one short lock, onto the settings as they are now (a define or a clear since the copy stays)
         let mut g = self.lock();
         let mut next = (*g.cur).clone();
-        if let Some(entries) = fresh {
+        if let Some((entries, bad, lines, path)) = fresh {
+            let path = Some(path.display().to_string());
+            next.note_unread(
+                level,
+                tag,
+                Unread::Keys {
+                    keys: bad,
+                    lines,
+                    path,
+                },
+            );
             next.entries
                 .retain(|(_, l, t), _| !(*l == level && t == tag));
             for (k, e) in entries {
@@ -1085,11 +1224,14 @@ impl Settings {
         };
         let mut problems = Vec::new();
         let mut read = Vec::new();
+        let mut refused = Vec::new();
         for ((level, tag), spec) in files {
             let text = match read_text(b, readers.get(&level), &spec.path) {
                 Ok(t) => t,
                 Err(e) => {
-                    problems.push(format!("{}: {e}", spec.path.display()));
+                    let problem = format!("{}: {e}", spec.path.display());
+                    problems.push(problem.clone());
+                    refused.push((level, tag, problem, spec.path.display().to_string()));
                     continue;
                 }
             };
@@ -1107,22 +1249,34 @@ impl Settings {
             ) {
                 Ok(p) => p,
                 Err(problem) => {
-                    problems.push(problem);
+                    problems.push(problem.clone());
+                    refused.push((level, tag, problem, spec.path.display().to_string()));
                     continue;
                 }
             };
             problems.extend(parsed.problems);
-            read.push((level, tag, parsed.entries, parsed.bad));
+            let path = spec.path.display().to_string();
+            read.push((level, tag, parsed.entries, parsed.bad, parsed.lines, path));
         }
         // the commit, in one short lock, onto the settings as they are now
         let mut g = self.lock();
         let mut next = (*g.cur).clone();
-        for (level, tag, entries, bad) in read {
+        for (level, tag, why, path) in refused {
+            let path = Some(path);
+            next.note_unread(level, &tag, Unread::File { why, path });
+        }
+        for (level, tag, entries, bad, lines, path) in read {
+            let note = Unread::Keys {
+                keys: bad.clone(),
+                lines,
+                path: Some(path),
+            };
+            next.note_unread(level, &tag, note);
             let mut fresh: BTreeMap<(String, Level, String), Entry> = entries
                 .into_iter()
                 .map(|(k, e)| ((k, level, tag.clone()), e))
                 .collect();
-            for key in bad {
+            for key in bad.into_keys() {
                 let id = (key.clone(), level, tag.clone());
                 if next
                     .defs
@@ -1164,6 +1318,9 @@ impl Settings {
             let generation = next.generation;
             g.cur = Arc::new(next);
             Self::announce(&mut g, changed, generation);
+        } else if next.unread != g.cur.unread {
+            // no value moved, but whether the files say the same did: no new generation, and nobody is told
+            g.cur = Arc::new(next);
         }
         Ok(problems)
     }

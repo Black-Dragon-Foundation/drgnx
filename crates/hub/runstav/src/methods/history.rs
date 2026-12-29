@@ -361,10 +361,11 @@ pub struct ForkDropParams {
     pub id: String,
 }
 
-/// Two history branches of one project (`Forked.branch`, `Forked.source_branch`).
+/// Two history branches (`Forked.branch`, `Forked.source_branch`) of the repository that the checkout WORKTREE is in.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompareParams {
+    pub worktree: String,
     pub a: String,
     pub b: String,
     /// How many hunks at most, over all the files: 1 to [`HUNKS_MAX_LIMIT`]; [`HUNKS_DEFAULT_LIMIT`] when not given.
@@ -419,6 +420,10 @@ pub struct Compared {
     /// How many hunks follow this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
+    /// The files that are left out of this answer: the hub does not know the editor's text of them (they changed outside
+    /// the editor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
 }
 
 /// `history/blame`: who wrote the characters START..END (0-based offsets in the document's LF text) of PATH in the
@@ -471,10 +476,12 @@ pub struct Blamed {
     pub remaining: Option<u64>,
 }
 
-/// `history/hunks`: what changed on the history branch BRANCH since record SINCE.
+/// `history/hunks`: what changed on the history branch BRANCH, of the repository that the checkout WORKTREE is in, since
+/// record SINCE.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BranchHunksParams {
+    pub worktree: String,
     pub branch: String,
     pub since: i64,
     /// How many hunks at most, over all the files: 1 to [`SPANS_MAX_LIMIT`]; [`SPANS_DEFAULT_LIMIT`] when not given.
@@ -518,6 +525,10 @@ pub struct BranchHunks {
     /// How many hunks follow this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
+    /// The files that are left out of this answer: the hub does not know the editor's text of them (they changed outside
+    /// the editor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
 }
 
 /// `git/blame`: PATH of the worktree at WORKTREE_ROOT, as the editor's tracked buffer holds it (else the file).
@@ -688,7 +699,7 @@ pub struct EolFitParams {
     pub items: Vec<EolItem>,
 }
 
-/// One diagnostic: the client's KEY for it, the buffer POSITION (Emacs's) it starts at, and its TEXT.
+/// One diagnostic: the client's KEY for it, the buffer POSITION (the host's) it starts at, and its TEXT.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EolItem {
@@ -723,7 +734,7 @@ pub struct GitBlameLineParams {
     /// Relative to the worktree.
     pub path: String,
     pub worktree_root: String,
-    /// The buffer position (Emacs's: 1-based, in characters) of the line.
+    /// The buffer position (the host's: 1-based, in characters) of the line.
     pub pos: i64,
     /// The columns the text may take; under 20 nothing is answered, over 80 it is cut to 80.
     pub width: i64,
@@ -795,7 +806,7 @@ pub enum HunkMarkKind {
     Deleted,
 }
 
-/// One gutter mark: the line (1-based) and the position (Emacs's, 1-based, in characters) the line starts at.
+/// One gutter mark: the line (1-based) and the position (the host's, 1-based, in characters) the line starts at.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HunkMark {

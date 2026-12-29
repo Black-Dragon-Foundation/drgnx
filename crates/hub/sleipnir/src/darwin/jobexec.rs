@@ -1,9 +1,9 @@
-//! job-exec on a Mac: the process [`super::attempt::launch`] starts in a session of its own. It runs the job's
+//! job-exec on a Mac: the process [`jord::darwin::attempt::launch`] starts in a session of its own. It runs the job's
 //! command, always under `sandbox-exec` (never unconfined: a command that isn't is refused), with its output on a pipe
 //! job-exec copies into the attempt's log (the job can't touch its attempt folder's files); keeps the Mac from idle sleep while it runs (`caffeinate -i -w`); stops it at its timeout, counted
 //! on `CLOCK_MONOTONIC` (which counts sleep: Rust's `Instant` on macOS doesn't), or when a kill reason appears; and
 //! writes `result.json` judged as on Linux (`forseti::classify`). On a stop the verdict is written first, then the
-//! whole process group goes, job-exec with it. Its memory cap is [`super::memwatch`]'s: past it every process of the
+//! whole process group goes, job-exec with it. Its memory cap is [`jord::darwin::memwatch`]'s: past it every process of the
 //! job is killed, the verdict is `oom` and the overshoot is recorded. It watches the runner folder's disk too (Linux's
 //! job helper does it there, [`disk`]): below the floor, the running job that grew most is stopped `infra: disk`.
 //!
@@ -14,14 +14,14 @@
 //! It reads the same `job.json` ([`JobExec`]) as Linux's: the slice is unused, and a keyed job or one with a helper
 //! is refused (a Mac runner never gets keys). Plain Unix: the rows run on Linux.
 
-use super::memwatch::{self, MARKER};
+use crate::jobs::parse;
+use crate::jobs::result::{ResultJson, RowResult};
 use crate::linux::disk;
 use crate::linux::jobexec::{HelperSpec, JobExec, KILL_REASON, read_kill_reason};
-use crate::linux::parse;
-use crate::linux::probe::Probe;
-use crate::linux::result::{ResultJson, RowResult};
 use forseti::Verdict;
 use forseti::classify::{ExitEvidence, infra};
+use jord::darwin::memwatch::{self, MARKER};
+use jord::linux::probe::Probe;
 use std::fs;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
@@ -239,7 +239,7 @@ impl Awake {
     fn start(b: &saman::Blocking) -> Option<Awake> {
         let pool = saman::Executor::new(1).ok()?;
         let pid = std::process::id().to_string();
-        let spec = crate::linux::run::spec(
+        let spec = jord::linux::run::spec(
             b,
             Path::new("/usr/bin/caffeinate"),
             &["-i", "-w", &pid],
@@ -276,7 +276,7 @@ fn watch(
     ) {
         annall::eline!("sleipnir job-exec: the disk start record: {e}");
     }
-    let started = draugr::spawn_std(b, &job, &opts);
+    let started = draugr::spawn_direct(b, &job, &opts);
     // our ends of the log's pipe closed: only the job holds them now
     drop((job, opts));
     let mut child = match started {
@@ -295,9 +295,9 @@ fn watch(
     let every = (memwatch::TICK.as_millis() / TICK.as_millis()).max(1) as u32;
     // the runner folder is the attempt folder's grandparent (`<root>/jobs/<id>.<attempt>`)
     let root = dir.parent().and_then(Path::parent).map(Path::to_path_buf);
-    let probe = root.as_ref().and_then(|r| {
-        Probe::system(b, "", "", "drgnx-runner", r, forseti::Profile::Dedicated).ok()
-    });
+    let probe = root
+        .as_ref()
+        .and_then(|r| Probe::system(b, "", "drgnx-runner", r).ok());
     let disk_every = (disk::EVERY.as_millis() / TICK.as_millis()).max(1) as u32;
     // idle sleep held off while job-exec lives (a Mac on battery still sleeps at lid close)
     let awake = cfg!(target_os = "macos").then(|| Awake::start(b)).flatten();
@@ -308,7 +308,9 @@ fn watch(
             && let (Some(p), Some(r)) = (&probe, &root)
         {
             // writes the kill reason when it is this job's to stop; the check below stops it
-            disk::check(b, p, r, dir, None);
+            if let Some(line) = disk::check(b, p, r, dir, None) {
+                tracing::warn!("{line}");
+            }
         }
         if tick.is_multiple_of(every) {
             let s = memwatch::scan(b, me, sid, born, marker);
@@ -376,14 +378,22 @@ fn watch(
 }
 
 fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
-    let mut log = vec![];
-    if let Ok(f) = eitri::fs::open(b, &spec.log) {
-        // what could be read is what the parser gets; a log that ends early is no reason to lose the verdict
-        if let Err(e) = f.take(crate::linux::jobexec::LOG_CAP).read_to_end(&mut log) {
-            tracing::debug!(error = %e, "reading the job's log");
-        }
+    // the stage's report when it names one, else the log
+    let (text, missing) = jord::linux::overlay::report_text(b, spec.report.as_ref(), &spec.log);
+    if let Some(why) = &missing {
+        crate::linux::jobexec::note_in_log(b, &spec.log, why);
     }
-    let parsed = parse::parse(&spec.parser, &log);
+    let text = text.unwrap_or_else(|| {
+        let mut log = vec![];
+        if let Ok(f) = eitri::fs::open(b, &spec.log) {
+            // what could be read is what the parser gets; a log that ends early is no reason to lose the verdict
+            if let Err(e) = f.take(crate::linux::jobexec::LOG_CAP).read_to_end(&mut log) {
+                tracing::debug!(error = %e, "reading the job's log");
+            }
+        }
+        log
+    });
+    let parsed = parse::parse(&spec.parser, &text);
     let reason = read_kill_reason(b, dir);
     let evicted = reason.as_deref() == Some(crate::linux::jobexec::EVICTED);
     let ev = ExitEvidence {
@@ -395,6 +405,8 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
         },
         // the watchdog's kill is the job's own OOM (the kernel's counter on Linux), never `red`
         oom_kill_grew: seen.oom,
+        // no work slice to hold a contention kill apart
+        contention_oom: false,
         oomd_line: None,
         // no systemd-oomd on a Mac
         oomd_marked: false,
@@ -410,6 +422,12 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
     let disturbed = eitri::fs::present(b, dir.join(crate::linux::jobexec::DISTURBED));
     let verdict = match forseti::classify::classify(&ev) {
         Verdict::Red if disturbed => Verdict::Suspect("disturbed: evicted while it ran".into()),
+        // a report the stage names and did not write is its red when it must show rows (as on Linux)
+        Verdict::Pass | Verdict::Suspect(_)
+            if missing.is_some() && spec.expect.min_ran.is_some_and(|n| n > 0) =>
+        {
+            Verdict::Red
+        }
         v => v,
     };
     let infra = match &verdict {
@@ -453,9 +471,16 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
             + u64::try_from(ru.ru_oublock).unwrap_or(0))
         .saturating_mul(512)
         .div_ceil(1024 * 1024),
+        written_mib: u64::try_from(ru.ru_oublock)
+            .unwrap_or(0)
+            .saturating_mul(512)
+            .div_ceil(1024 * 1024),
+        disk_end: None,
         mem_overshoot_mib: Some(seen.peak.saturating_sub(spec.grant.mem_cap_mib << 20) >> 20),
         peaks: vec![],
         cache: None,
+        recorded: None,
+        phases: vec![],
         disturbed,
         log: spec.log.display().to_string(),
     }
@@ -464,7 +489,7 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux::parse::Parser;
+    use crate::jobs::parse::Parser;
     use forseti::{Expect, Grant};
     use std::path::PathBuf;
 
@@ -493,9 +518,12 @@ mod tests {
             stall_s: None,
             silent_s: None,
             cpu_s: None,
+            cpu_runs: 0,
             unit_from_argv: None,
             helper: None,
             cache_stats: None,
+            no_trace: None,
+            own: None,
         }
     }
 
@@ -585,7 +613,7 @@ mod tests {
             assert!(!stop && !eitri::fs::present(b, &marker));
             assert!(eitri::fs::present(
                 b,
-                d.path().join(crate::linux::result::RESULT)
+                d.path().join(crate::jobs::result::RESULT)
             ));
         })
         .unwrap();
@@ -623,6 +651,44 @@ mod tests {
                 run_unchecked(b, d.path(), &red, None).0.verdict,
                 Verdict::Red
             );
+        })
+        .unwrap();
+    }
+
+    /// [D] The rows come from the report the stage writes; a report that must show rows and is not written is a red
+    /// job, and the log says which.
+    #[test]
+    fn the_rows_come_from_the_stages_report() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            // the real place: a Mac's temporary folder is under a link, and a report is read following none
+            let report = eitri::fs::canonicalize(b, d.path())
+                .unwrap()
+                .join("junit.xml");
+            let xml = "<testsuite><testcase name=\"b\"><failure/></testcase></testsuite>";
+            let mut s = spec(
+                d.path(),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    &format!("printf '%s' '{xml}' > '{}'", report.display()),
+                ],
+            );
+            s.parser = Parser::from_name("junit").unwrap();
+            s.expect.min_ran = Some(1);
+            s.report = Some(jord::linux::overlay::ReportFile {
+                rel: "junit.xml".into(),
+                host: report.clone(),
+            });
+            let r = run_unchecked(b, d.path(), &s, None).0;
+            assert_eq!(r.failing, ["b"], "{:?}", r.verdict);
+            assert_eq!(r.verdict, Verdict::Red);
+            eitri::fs::remove_file(b, &report).unwrap();
+            s.argv = vec!["/usr/bin/true".into()];
+            let r = run_unchecked(b, d.path(), &s, None).0;
+            assert_eq!(r.verdict, Verdict::Red, "rows asked, no report");
+            let log = eitri::read_string(b, &d.path().join("log"), eitri::SMALL_FILE).unwrap();
+            assert!(log.contains("junit.xml"), "{log}");
         })
         .unwrap();
     }
@@ -677,7 +743,7 @@ mod tests {
             )
             .unwrap();
             // gone, or a zombie its new parent hasn't reaped yet: either way not running
-            let ps = crate::linux::run::limited(
+            let ps = jord::linux::run::limited(
                 b,
                 Path::new("ps"),
                 &["-o", "stat=", "-p", pid.trim()],
@@ -724,28 +790,35 @@ mod tests {
     #[test]
     fn a_job_below_the_disk_floor_is_stopped() {
         saman::entry(|b| {
-        let root = tempfile::tempdir().unwrap();
-        eitri::replace_file(b, std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
-                "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#))
+            let root = tempfile::tempdir().unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&root.path().join(jord::linux::probe::TEST_MACHINE)),
+                AsRef::<[u8]>::as_ref(
+                    &r#"{
+                "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#,
+                ),
+            )
+            .unwrap();
+            let dir = root.path().join("jobs").join("m1.1");
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let s = spec(
+                &dir,
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "head -c 100000 /dev/zero > grown; sleep 60",
+                ],
+            );
+            let (r, stop) = run_unchecked(b, &dir, &s, None);
+            assert!(stop);
+            assert!(
+                matches!(&r.verdict, Verdict::Infra(w) if w == infra::DISK),
+                "{:?}",
+                r.verdict
+            );
+        })
         .unwrap();
-        let dir = root.path().join("jobs").join("m1.1");
-        eitri::fs::create_dir_all(b, &dir).unwrap();
-        let s = spec(
-            &dir,
-            &[
-                "/bin/sh",
-                "-c",
-                "head -c 100000 /dev/zero > grown; sleep 60",
-            ],
-        );
-        let (r, stop) = run_unchecked(b, &dir, &s, None);
-        assert!(stop);
-        assert!(
-            matches!(&r.verdict, Verdict::Infra(w) if w == infra::DISK),
-            "{:?}",
-            r.verdict
-        );
-    }).unwrap();
     }
 
     /// [D] A kill reason written while the command runs stops it: the verdict names the reason, and the group is to

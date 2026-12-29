@@ -17,7 +17,7 @@ impl Queue {
     /// Carries out what the store's transitions caused (FX): an end goes to the artifact index and the checks, the
     /// maps of its attempts go, and the job layer hears it (OUT), unless its caller tells it itself (TOLD: a job here
     /// ends only at its exit, which the job layer tells); a cancel goes to the attempt's runner; a forgotten attempt
-    /// leaves every map keyed by it. A unit here is stopped by the job layer, which asked for the stop.
+    /// leaves every map keyed by it. A unit here is stopped by the job layer: the kill effect reaches it as an outcome.
     pub(super) fn carry(
         &self,
         b: &saman::Blocking,
@@ -53,6 +53,7 @@ impl Queue {
         let JobEffect { id, e } = je;
         match e {
             jb::Effect::Ended(v) => {
+                Self::disk_run_ended(st, id, now);
                 st.attempts.forget(id);
                 st.refresh_routes(id);
                 Self::put_attempts(st, id);
@@ -65,14 +66,16 @@ impl Queue {
                 if told == Some(id) {
                     return;
                 }
-                let Some(j) = st.store.get(id) else { return };
-                let result = j
-                    .phase
+                let (Some(attempt), Some(phase)) = (st.store.attempt(id), st.store.phase(id))
+                else {
+                    return;
+                };
+                let result = phase
                     .ended()
                     .map_or_else(|| json!({"verdict": v}), Self::end_result);
                 out.push(Outcome::Done {
                     id: id.to_string(),
-                    attempt: j.attempt,
+                    attempt,
                     result,
                     shared: None,
                     machine: None,
@@ -89,7 +92,8 @@ impl Queue {
                 self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, id);
             }
-            jb::Effect::Kill => {}
+            // the unit's process is the job layer's: it kills it, whoever asked (a told stop is still a kill to carry out)
+            jb::Effect::Kill => out.push(Outcome::Kill { id: id.to_string() }),
             // the freezer follows the store: the job's unit here (the job layer freezes and thaws it), a `thaw` frame to a
             // runner (a runner froze its attempt before it said so, and never thaws it by itself)
             jb::Effect::Freeze { .. } => out.push(Outcome::Freeze {
@@ -119,6 +123,24 @@ impl Queue {
                     rn.session.send(Frame::Thaw { r });
                 }
             }
+            // `jobs pause` of a job on a runner: the runner freezes the attempt and answers with `froze`
+            jb::Effect::FreezeAsk {
+                runner,
+                attempt,
+                by,
+            } => {
+                let Some(held) = st.attempts.attempt(id, attempt) else {
+                    return;
+                };
+                let r = JobRef {
+                    job: id.to_string(),
+                    attempt,
+                    nonce: held.nonce,
+                };
+                if let Some(rn) = st.runners.get(&runner) {
+                    rn.session.send(Frame::Freeze { r, by });
+                }
+            }
             jb::Effect::Forget { attempt } => self.forget(b, st, id, attempt),
         }
     }
@@ -130,7 +152,7 @@ impl Queue {
     pub(super) fn started_in(&self, b: &saman::Blocking, st: &mut Core, id: &str, site: &jb::Site) {
         let starting = st
             .store
-            .get(id)
+            .live_job(id)
             .is_some_and(|j| matches!(&j.phase, Phase::Starting { site: s, .. } if s == site));
         if starting {
             let now = crate::clock::wall_secs() as u64;
@@ -145,8 +167,10 @@ impl Queue {
     /// The start of job ID's current attempt was carried out (launched here, offered to a runner): acknowledged in the
     /// store's outbox, so a restart finds no start it must call lost.
     pub(super) fn started_ack(st: &mut Core, id: &str, site: &jb::Site) {
-        let Some(j) = st.store.get(id) else { return };
-        if let Err(e) = st.store.settle_start(id, j.attempt, site) {
+        let Some(attempt) = st.store.attempt(id) else {
+            return;
+        };
+        if let Err(e) = st.store.settle_start(id, attempt, site) {
             tracing::warn!(
                 "runners: job {id}: its start is not acknowledged: {}",
                 e.message()
@@ -155,7 +179,8 @@ impl Queue {
     }
 
     /// Attempt ATTEMPT of job ID left its job (requeued, or the job ended): what the queue kept for it goes. The
-    /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's.
+    /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's. A job that goes back to the
+    /// queue, for whatever reason, keeps this attempt's log apart ([`super::log_aside`]); a job that ended keeps its `log`.
     fn forget(&self, b: &saman::Blocking, st: &mut Core, id: &str, attempt: u32) {
         let key = (id.to_string(), attempt);
         if let Some(bundle) = st.syncs.remove(&key).and_then(|s| s.bundle) {
@@ -164,6 +189,13 @@ impl Queue {
         st.keyed.remove(&key);
         st.on.remove(id);
         self.redactors().remove(&key);
+        // what was leased for the job goes with its attempt; the next one asks again
+        self.keys.leases(|l| l.release(id));
+        if st.job(id).is_some_and(|j| j.phase.queued()) {
+            self.keep_log(st, id, attempt);
+            // what its runner still sends of it is a late attempt's log, never the start of the next attempt's
+            st.refresh_routes(id);
+        }
     }
 
     /// The result the job layer is told of END, an end the store gave (a runner's verdict is told with its own
@@ -173,27 +205,28 @@ impl Queue {
     }
 
     /// The hub started again at NOW (its restart story, read from the store): the attempt protocol gets back the
-    /// attempts the store kept, every one still open detached until its runner's `hello`; every live job takes the
-    /// store's restart (ALIVE says which jobs here still run, adopted by their units: the rest end). What ended goes to
-    /// the job layer. A second call changes nothing.
+    /// attempts the store kept, every one still open detached until its runner's `hello`, and of a job that ended only the
+    /// late ones, which that `hello` stops; every live job takes the
+    /// store's restart (FOUND says what the kernel has of each job's process here: the adopted run on, the rest end). What
+    /// ended goes to the job layer. A second call changes nothing.
     pub(super) fn restart_in(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        alive: &dyn Fn(&str) -> bool,
+        found: &dyn Fn(&jb::Job) -> jb::Found,
         now: u64,
     ) -> Vec<Outcome> {
         let mut out = vec![];
         if st.attempts.attempts().next().is_none() {
             for (job, n, a) in st.store.attempt_rows() {
-                let Some(j) = st.job(&job) else { continue };
+                let Some(j) = st.job(&job) else {
+                    // of a job that ended only a late attempt counts still: its runner may run it, and the hello stops it
+                    if a.state == attempts::AttemptState::Requeued {
+                        st.attempts.restore(&job, n, a, false, false, false);
+                    }
+                    continue;
+                };
                 let current = j.attempt == n;
-                // a requeued attempt whose rows the next one reruns still stops when its runner lists it
-                if a.state == attempts::AttemptState::Requeued
-                    && selects_rows(&j.spec, j.place.suite.as_ref())
-                {
-                    st.cancel_late.insert((job.clone(), n));
-                }
                 let stopping = matches!(j.phase, Phase::Stopping { .. });
                 st.attempts
                     .restore(&job, n, a, current, j.spec.restartable, stopping);
@@ -211,10 +244,13 @@ impl Queue {
         }
         self.carry(b, st, replay.effects, None, now, &mut out);
         let ctx = st.ctx_local(now);
-        match st.store.restart(alive, &ctx) {
+        match st.store.restart(found, &ctx) {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
+        self.end_unheld(b, st, now, &mut out);
+        self.logs_aside(st);
+        self.rebuild_on(st, now);
         // the artifact copies' restart story follows their jobs' (spec §12)
         self.copies_restart(b, st, now);
         let jobs: BTreeSet<String> = st
@@ -230,6 +266,41 @@ impl Queue {
         }
         st.ask_place();
         out
+    }
+
+    /// The jobs on runners as backfill and the machine lines count them, read again from the store after a restart (F16): an
+    /// attempt a runner still holds is adopted at its hello, and its room is what its placing kept on the job
+    /// ([`jb::Room`]). One already counted stays as it is.
+    fn rebuild_on(&self, st: &mut Core, now: u64) {
+        for j in st.store.live_all_arcs() {
+            if j.phase.runner().is_none() {
+                continue;
+            }
+            if st.on.contains_key(&j.id) {
+                continue;
+            }
+            let room = j.room.unwrap_or(jb::Room {
+                reserve_mib: j.spec.mem_mib.min,
+                cores: j.spec.cores.min,
+                expected_s: st
+                    .settings_of(j.phase.runner().unwrap_or(LOCAL), None)
+                    .history
+                    .default_minutes
+                    * 60.0,
+                since: now,
+                priority: j.own,
+            });
+            st.on.insert(
+                j.id.clone(),
+                OnMachine {
+                    since: room.since,
+                    expected_s: room.expected_s,
+                    need_mib: room.reserve_mib,
+                    cores: room.cores,
+                    in_place: false,
+                },
+            );
+        }
     }
 
     /// A job that runs here since before a hub restart (its unit adopted): it counts against this machine's room until
@@ -252,7 +323,7 @@ impl Queue {
             own,
             spec: blank_spec(id),
             place: Placement::default(),
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         };
         let ctx = st.ctx_local(now);
@@ -268,7 +339,7 @@ impl Queue {
                         room: Some(jb::Room {
                             reserve_mib: 512,
                             cores: 1,
-                            expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
+                            expected_s: st.settings_of(LOCAL, None).history.default_minutes * 60.0,
                             since: now,
                             priority: own,
                         }),
@@ -320,10 +391,11 @@ impl Queue {
         now: u64,
     ) -> Option<End> {
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
-            let result = e.result();
-            st.keep_counts(id, &result);
+            let mut result = e.result();
+            let rows = st.keep_counts(id, &result);
             st.apply(id, jb::Event::Exited(e.exit), now);
-            let mut ev = Self::evidence_of(st, id, &result, None);
+            let mut ev = Self::evidence_of(st, id, &mut result, None);
+            ev.rows = rows;
             ev.failure = e.failure.clone();
             ev.cache = e.cache;
             let fx = st.apply_ended(id, e.verdict.clone(), &ev, None, now);
@@ -336,7 +408,7 @@ impl Queue {
                 self.record_run(st, &j.spec, LOCAL, &result, now);
             }
         }
-        st.store.get(id)?.phase.ended().cloned()
+        st.store.phase(id)?.ended().cloned()
     }
 
     /// Tests of the job layer: job ID ended on RUNNER with VERDICT at NOW, as the store has it when a runner's `finished`
@@ -364,9 +436,12 @@ impl Queue {
         fx.extend(st.apply(
             id,
             jb::Event::Verdict {
+                attempt: verdict.clone(),
                 verdict,
+                ran_on: None,
                 failure,
                 cache: None,
+                phases: vec![],
             },
             now,
         ));
@@ -383,8 +458,7 @@ impl Queue {
 
     /// Job ID's process here exited, or it never started (its slot dropped): its room goes with the store's end. One
     /// that left without a verdict ([`Queue::ran_here`]: stopped, timed out, never started) ends cancelled for the
-    /// jobs that need it; one still queued is stopped. Its reservation file, what other schedulers read of it, goes
-    /// too.
+    /// jobs that need it; one still queued is stopped.
     pub(super) fn release_in(&self, b: &saman::Blocking, st: &mut Core, id: &str) {
         let now = crate::clock::wall_secs() as u64;
         // a start that went no further (the launch failed) is carried out too: nothing to call lost at a restart
@@ -406,12 +480,12 @@ impl Queue {
         let mut out = vec![];
         self.carry(b, st, fx, Some(id), now, &mut out);
         st.outbox.extend(out);
-        self.local.release(b, id);
     }
 
     /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after (ended cancelled when it was queued,
     /// stopping where an attempt runs: its runner is told, and a unit here is the job layer's to stop). A job the store
-    /// doesn't hold, or that has ended, is refused, saying so. What ended goes to the job layer at the next tick.
+    /// doesn't hold, or that has ended, is refused, saying so. The caller records the job's own end when it ended here; what
+    /// else ended (a job that needs it) goes to the job layer at the next tick.
     pub(super) fn stop_in(
         &self,
         b: &saman::Blocking,
@@ -420,32 +494,58 @@ impl Queue {
         by: &str,
         now: u64,
     ) -> villa::Result<Phase> {
-        let j = st
+        self.stop_told(b, st, id, by.into(), Some(id), now)
+    }
+
+    /// [`Queue::stop_in`]; the job layer hears every end but that of the job TOLD, whose caller records it.
+    pub(super) fn stop_told(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        by: jb::By,
+        told: Option<&str>,
+        now: u64,
+    ) -> villa::Result<Phase> {
+        let was = st
             .store
-            .get(id)
+            .phase(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
-        if j.phase.ended().is_some() {
+        if was.ended().is_some() {
             return Err(villa::Error::invalid(format!(
                 "job {id} has ended: {}",
-                jb::render::phase(&j.phase)
+                jb::render::phase(&was)
             )));
         }
-        let stop = jb::Stop {
-            by: by.to_string(),
-            at: now,
-        };
+        let stop = jb::Stop { by, at: now };
         let ctx = st.ctx_for(now, id);
         let fx = st.store.apply(id, jb::Event::Stop(stop), &ctx)?;
         let mut out = vec![];
-        self.carry(b, st, fx, Some(id), now, &mut out);
+        self.carry(b, st, fx, told, now, &mut out);
         st.outbox.extend(out);
         let phase = st
             .store
-            .get(id)
-            .map(|j| j.phase)
+            .phase(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
         st.ask_place();
         Ok(phase)
+    }
+
+    /// Stops the jobs whose tree does not compile by the word of another stage of their check, after the commit that says it
+    /// (`job::check::early_stops`). One that ended meanwhile has its own end. Nobody waits for these stops, so the job layer
+    /// hears each end from here: else a job that never started would have no record of its end.
+    pub(super) fn stop_early(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
+        for (id, by) in st.store.early_stops() {
+            if st.job(&id).is_none_or(|j| j.phase.ended().is_some()) {
+                continue;
+            }
+            if let Err(e) = self.stop_told(b, st, &id, by, None, now) {
+                tracing::warn!(
+                    "runners: job {id} goes on, its stop failed: {}",
+                    e.message()
+                );
+            }
+        }
     }
 
     /// The cloud machine of RUNNER is gone (the sweeper ended it, or the cap did): its open attempts requeue at once,
@@ -469,17 +569,98 @@ impl Queue {
         out
     }
 
-    /// Job ID is bumped to priority 1 (the user's `exec/bump`); false when the queue doesn't hold it.
-    pub(super) fn bump_in(&self, st: &mut Core, id: &str) -> bool {
-        if st.job(id).is_none() {
+    /// `jobs pause` of job ID by BY: one transition of the job store ([`jb::Event::Paused`]); the job's phase after.
+    pub(super) fn pause_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        by: &str,
+        now: u64,
+    ) -> villa::Result<Phase> {
+        self.user_event(b, st, id, jb::Event::Paused { by: by.to_string() }, now)
+    }
+
+    /// `jobs resume` of job ID ([`jb::Event::Resumed`]); the job's phase after.
+    pub(super) fn resume_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        now: u64,
+    ) -> villa::Result<Phase> {
+        self.user_event(b, st, id, jb::Event::Resumed, now)
+    }
+
+    /// The user's event EV for job ID through the store's one writer, its effects carried out.
+    fn user_event(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        ev: jb::Event,
+        now: u64,
+    ) -> villa::Result<Phase> {
+        if !st.store.holds(id) {
+            return Err(villa::Error::not_found(format!("no job {id} in the queue")));
+        }
+        let ctx = st.ctx_for(now, id);
+        let fx = st.store.apply(id, ev, &ctx)?;
+        let mut out = vec![];
+        self.carry(b, st, fx, Some(id), now, &mut out);
+        st.outbox.extend(out);
+        st.ask_place();
+        st.store
+            .phase(id)
+            .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))
+    }
+
+    /// `jobs priority`: the scheduler's priority of every live job in IDS is NUMBER (a running job keeps its attempt; only
+    /// the order of the queue changes). The ids that changed.
+    pub(super) fn reprioritize_in(&self, st: &mut Core, ids: &[String], number: u8) -> Vec<String> {
+        let to = Priority::from_number(number);
+        ids.iter()
+            .filter(|id| self.set_own_in(st, id, to))
+            .cloned()
+            .collect()
+    }
+
+    /// The one writer of a job's live priority (`own`), for `jobs priority`, a bump and a joining check's raise alike:
+    /// live job ID goes to TO, and the queue is asked to place again at once (an event; a running job keeps its attempt,
+    /// the allocator reads the new priority). The start's `asked_priority` is never rewritten. False when ID is not a
+    /// live job of the queue, or the store refused the write (logged).
+    pub(super) fn set_own_in(&self, st: &mut Core, id: &str, to: Priority) -> bool {
+        let live = st.job(id).is_some_and(|j| j.phase.ended().is_none());
+        if !live {
             return false;
         }
-        st.store.edit(id, |j| j.own = Priority::P1).is_ok()
+        if let Err(e) = st.store.edit(id, |j| j.own = to) {
+            tracing::warn!("runners: job {id}: {}", e.message());
+            return false;
+        }
+        st.ask_place();
+        true
+    }
+
+    /// The ids of the live jobs of the check tagged TAG.
+    pub(super) fn tagged_in(&self, st: &mut Core, tag: &str) -> Vec<String> {
+        st.store
+            .live()
+            .into_iter()
+            .filter(|j| j.place.tag.as_deref() == Some(tag))
+            .map(|j| j.id)
+            .collect()
+    }
+
+    /// Job ID is bumped to priority 1 (the user's `exec/bump`); false when the queue doesn't hold it live (an ended job
+    /// is not bumped: `exec/bump` then answers that no queue holds it).
+    pub(super) fn bump_in(&self, st: &mut Core, id: &str) -> bool {
+        self.set_own_in(st, id, Priority::P1)
     }
 
     /// What job ID starts from (its `Pending`).
-    pub(super) fn pending_in(&self, st: &mut Core, id: &str) -> Option<Value> {
-        st.job(id).map(|j| j.pending).filter(|v| !v.is_null())
+    pub(super) fn pending_in(&self, st: &mut Core, id: &str) -> Option<crate::exec::Pending> {
+        st.job(id).and_then(|j| j.pending)
     }
 
     /// Every job the job store holds, ended or not (LIVE: only those that have not ended, a canary left out), by id.
@@ -491,9 +672,36 @@ impl Queue {
         }
     }
 
-    /// Job ID as the job store holds it, ended or not.
+    /// Job ID as the job store holds it, ended or not, for the tests: a product reader reads the record off the owner
+    /// ([`Queue::job`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn job_in(&self, st: &mut Core, id: &str) -> Option<QJob> {
-        st.store.get(id)
+        st.store.record(id)
+    }
+
+    /// The jobs of a listing and each live one's row and facts ([`Queue::listed`]): the store's own bodies, none copied.
+    pub(super) fn listed_in(&self, st: &mut Core, live_only: bool, now: u64) -> JobList {
+        // a canary is no job of the live list, and it is one of the list of all
+        let (jobs, ended): (Vec<Arc<jb::Job>>, Vec<jb::EndedFacts>) = if live_only {
+            (st.store.live_arcs(), Vec::new())
+        } else {
+            let mut jobs = st.store.unended_arcs();
+            let (here, in_file) = st.store.ended_for_list();
+            jobs.extend(here);
+            (jobs, in_file)
+        };
+        let minutes = st.quiet_minutes.as_ref().map_or(QUIET_MINUTES, |r| r());
+        let mut rows = HashMap::new();
+        for j in jobs.iter().filter(|j| j.phase.ended().is_none()) {
+            let row = self.row_in(st, &j.id);
+            let live = if j.phase.queued() {
+                Default::default()
+            } else {
+                st.live.row(&j.id, now, minutes)
+            };
+            rows.insert(j.id.clone(), (row, live));
+        }
+        JobList { jobs, ended, rows }
     }
 
     /// Job ID's row as the job store has it, while it is live: where its attempt is (none while it waits), the
@@ -610,9 +818,41 @@ impl Queue {
         Ok(Moved::Requeued)
     }
 
+    /// The projects' send modes may have changed: each queued job goes by its project's mode as MODE says it now (none: the
+    /// settings do not know the project, and the mode the job came with stands), and the queue places again when one
+    /// moved. A wider mode is only for a job that is ready to leave: its inputs are frozen for a runner, and its starter's
+    /// `machines` cell was asked. Another one stays here, as it was started. The ids that changed.
+    pub(super) fn send_modes_in(
+        &self,
+        st: &mut Core,
+        mode: &dyn Fn(&str) -> Option<SendMode>,
+    ) -> Vec<String> {
+        let mut changed = vec![];
+        for q in st.store.live() {
+            if !q.phase.queued() {
+                continue;
+            }
+            let Some(to) = mode(q.spec.project.as_str()) else {
+                continue;
+            };
+            let may_widen = !q.place.cell_unasked && st.frozen(&q).is_some();
+            if to == q.place.send || (to.wider_than(q.place.send) && !may_widen) {
+                continue;
+            }
+            match st.store.edit(&q.id, |j| j.place.send = to) {
+                Ok(_) => changed.push(q.id),
+                Err(e) => tracing::warn!("runners: job {}: {}", q.id, e.message()),
+            }
+        }
+        if !changed.is_empty() {
+            st.ask_place();
+        }
+        changed
+    }
+
     /// `jobs start --force` of queued job ID by BY: the job's soft holds are passed ([`Placement::forced_by`]: placement
-    /// skips the head's reservation, a probe slot that waits, a pressure and the battery for it, and the machine's
-    /// admission reads its limits as [`forseti::Limits::forced`]). The record names BY and one WARN line says so. A job
+    /// skips a pressure and the battery for it, and the machine's admission passes the battery; the room a machine keeps
+    /// for another job still holds). The record names BY and one WARN line says so. A job
     /// the queue doesn't hold, or one that is not queued, is refused, saying so.
     pub(super) fn force_job_in(&self, st: &mut Core, id: &str, by: &str) -> villa::Result<()> {
         let q = st
@@ -620,6 +860,13 @@ impl Queue {
             .ok_or_else(|| villa::Error::invalid(format!("no job {id} in the queue")))?;
         if !q.phase.queued() {
             return Err(villa::Error::refused(format!("job {id} is not queued")));
+        }
+        // a job held for jobs, a path, its inputs or the user waits for a fact, not for a soft hold of a machine
+        if matches!(q.phase, Phase::Held(_)) {
+            return Err(villa::Error::refused(format!(
+                "job {id} is held, not waiting on a machine: {}; --force passes the machines' soft holds only",
+                jb::render::phase(&q.phase)
+            )));
         }
         tracing::warn!("runners: job {id} started past its soft holds by {by}");
         st.store
@@ -689,6 +936,7 @@ impl Queue {
         );
         let mut out = vec![];
         self.apply(b, st, effects, now, &mut out);
+        Self::put_attempts(st, id);
         st.ask_place();
         Ok(out)
     }

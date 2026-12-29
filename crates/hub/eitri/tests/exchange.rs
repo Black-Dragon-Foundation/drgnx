@@ -4,7 +4,39 @@
 
 use std::os::unix::fs::symlink;
 
-use eitri::{FsError, exchange};
+use eitri::{FsError, exchange, rename_new};
+
+/// A name that is taken, by a file or by a link that leads nowhere, is left as it is, and so is the file that wanted it.
+#[test]
+fn a_rename_to_a_new_name_takes_only_a_free_one() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let [from, taken, link, free] =
+            ["from", "taken", "link", "free"].map(|n| dir.path().join(n));
+        eitri::replace_file(b, &from, b"the hub's render").unwrap();
+        eitri::replace_file(b, &taken, b"the user's save").unwrap();
+        symlink(dir.path().join("nowhere"), &link).unwrap();
+        assert!(!rename_new(b, &from, &taken).unwrap());
+        assert_eq!(
+            eitri::read_string(b, &taken, 64).unwrap(),
+            "the user's save"
+        );
+        assert!(!rename_new(b, &from, &link).unwrap());
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(
+            eitri::read_string(b, &from, 64).unwrap(),
+            "the hub's render"
+        );
+        assert!(rename_new(b, &from, &free).unwrap());
+        assert_eq!(
+            eitri::read_string(b, &free, 64).unwrap(),
+            "the hub's render"
+        );
+        assert!(!from.exists());
+        assert!(rename_new(b, &from, &free).is_err(), "nothing to rename");
+    })
+    .unwrap();
+}
 
 #[test]
 fn two_files_trade_their_bytes() {

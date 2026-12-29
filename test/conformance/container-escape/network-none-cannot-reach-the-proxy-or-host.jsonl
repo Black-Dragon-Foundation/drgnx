@@ -7,5 +7,5 @@
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do":"send","conn":"c","json":{"id":1,"method":"exec/start","params":{"argv":["sh","-c","test \"$(grep -c : /proc/net/dev)\" = 1 && ! wget -q -T 2 -O /dev/null http://127.0.0.1:9 2>/dev/null && ! wget -q -T 2 -O /dev/null http://10.0.2.2:9 2>/dev/null && ! wget -q -T 2 -O /dev/null http://169.254.1.2:9 2>/dev/null && echo unreachable"],"cwd":"$ROOT/work","kind":"container","image":"busybox"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 120000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 100000}
 {"do":"expect","conn":"e","json":{"event":"exec-done","data":{"id":"$job","status":"done","summary":{"exit":0,"lines":{"$contains":["unreachable"]}}}},"within_ms":60000}

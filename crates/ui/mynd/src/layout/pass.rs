@@ -13,6 +13,7 @@ use kvardi::{Lp, Scale};
 use stafr::{Fonts, LineCache, Role as TextRole};
 use tafl::Engine;
 
+use super::text::wrap_lines;
 use super::{Anchor, Heights, Layout, LpRect};
 use crate::block::{Axis, BlockId, Kind, Size, Style, Tree};
 
@@ -32,7 +33,9 @@ pub(crate) struct Cons {
 }
 
 /// A block's last layout: what it was laid out for, its size, its children with their offsets in it (`None`: hidden by
-/// the drop order), the text it showed, its baseline, and for a list the anchor and length it was laid out at.
+/// the drop order), the text it showed, its baseline, for a list the anchor and length it was laid out at, and the lines
+/// that a text which wraps was set in: the drawing takes them from here and never breaks the text itself, so it has the
+/// lines that the height is of.
 pub(crate) struct Entry {
     pub cons: Cons,
     pub size: (f32, f32),
@@ -40,6 +43,7 @@ pub(crate) struct Entry {
     pub content: Option<String>,
     pub baseline: Option<f32>,
     pub list: Option<(Option<Anchor>, usize)>,
+    pub lines: Vec<String>,
 }
 
 /// What laying a block out gives, before it is kept.
@@ -48,15 +52,22 @@ struct Out {
     kids: Vec<(BlockId, Option<(f32, f32)>)>,
     baseline: Option<f32>,
     list: Option<(Option<Anchor>, usize)>,
+    lines: Vec<String>,
 }
 
 impl Out {
     fn leaf(size: (f32, f32)) -> Out {
+        Out::of(size, Vec::new())
+    }
+
+    /// A box of SIZE with the children KIDS.
+    fn of(size: (f32, f32), kids: Vec<(BlockId, Option<(f32, f32)>)>) -> Out {
         Out {
             size,
-            kids: Vec::new(),
+            kids,
             baseline: None,
             list: None,
+            lines: Vec::new(),
         }
     }
 }
@@ -74,6 +85,12 @@ struct Sizing {
     height: Option<Size>,
     drop: Option<u32>,
     spacer: bool,
+    /// A text the row may make narrower than its words.
+    cut: bool,
+    /// The most of a row that is too narrow that such a text has.
+    share: Option<f32>,
+    /// The most width that a block of a row has when it has no width of its own.
+    at_most: Option<f32>,
 }
 
 /// The text role and colour of a text in STYLE (HEADING: a heading's text).
@@ -87,14 +104,35 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Muted => (TextRole::Ui, mot::Token::Muted),
         Style::Subtle => (TextRole::Caption, mot::Token::Subtle),
         Style::Code => (TextRole::Code, mot::Token::Fg),
+        Style::Compare => (TextRole::Compare, mot::Token::Fg),
         Style::Heading => (TextRole::Heading, mot::Token::Fg),
+        Style::Display => (TextRole::Display, mot::Token::Fg),
         Style::Italic => (TextRole::UiItalic, mot::Token::Fg),
+        Style::LabelMedium => (TextRole::Button, mot::Token::Fg),
+        Style::Label => (TextRole::Label, mot::Token::Fg),
+        Style::LabelStrong => (TextRole::LabelStrong, mot::Token::Fg),
+        Style::Small => (TextRole::Small, mot::Token::Muted),
+        Style::Digits => (TextRole::Digits, mot::Token::Muted),
+        Style::Section => (TextRole::Section, mot::Token::Subtle),
+        Style::Mark => (TextRole::Mark, mot::Token::Fg),
+        Style::ListCode => (TextRole::ListCode, mot::Token::Fg),
+        Style::Link => (TextRole::Button, mot::Token::Accent),
+        Style::LinkSmall => (TextRole::ButtonSmall, mot::Token::Accent),
+        Style::Group => (TextRole::Group, mot::Token::Muted),
+        Style::State => (TextRole::State, mot::Token::Fg),
+        Style::Medium => (TextRole::UiMedium, mot::Token::Fg),
+        Style::Control => (TextRole::Button, mot::Token::Fg),
     }
 }
 
 /// The padding of block B's node, or none: left, top, right, bottom (logical px).
 fn pad_of(tree: &Tree, b: BlockId) -> crate::block::Pad {
     tree.get(b).and_then(|n| n.mods.pad).unwrap_or_default()
+}
+
+/// The gap of block B's own, or none.
+fn pad_gap(tree: &Tree, b: BlockId) -> Option<Lp> {
+    tree.get(b).and_then(|n| n.mods.gap)
 }
 
 /// C inside the padding P: what a track gives its blocks.
@@ -129,6 +167,8 @@ pub(crate) struct Pass<'a> {
     content: HashMap<BlockId, String>,
     /// The lists whose rows in view moved: (the list, its first row, how many).
     pub windows: Vec<(BlockId, usize, usize)>,
+    /// The columns whose room is another one now ([`crate::Ui::room`]).
+    pub rooms: Vec<(BlockId, (usize, usize))>,
 }
 
 impl<'a> Pass<'a> {
@@ -151,6 +191,7 @@ impl<'a> Pass<'a> {
             descend: HashSet::new(),
             content: HashMap::new(),
             windows: Vec::new(),
+            rooms: Vec::new(),
         }
     }
 
@@ -176,6 +217,10 @@ impl<'a> Pass<'a> {
         for r in roots {
             for b in tree.subtree(r.block) {
                 let Some(n) = tree.get(b) else { continue };
+                // it has no box of its own: the track above holds its blocks, and compares them
+                if self.spliced(b) {
+                    continue;
+                }
                 let content = content_of(self.e, &n.kind);
                 let list = match &n.kind {
                     Kind::Each {
@@ -190,8 +235,7 @@ impl<'a> Pass<'a> {
                     Some(en) => {
                         en.content != content
                             || en.list != list
-                            || en.kids.len() != n.children.len()
-                            || en.kids.iter().zip(&n.children).any(|(a, c)| a.0 != *c)
+                            || !en.kids.iter().map(|k| k.0).eq(self.laid(b))
                     }
                 };
                 if let Some(c) = content {
@@ -240,6 +284,9 @@ impl<'a> Pass<'a> {
             height: n.and_then(|n| n.mods.height),
             drop: n.and_then(|n| n.mods.drop_order),
             spacer: n.is_some_and(|n| matches!(n.kind, Kind::Spacer)),
+            cut: n.is_some_and(|n| n.mods.cut),
+            share: n.and_then(|n| n.mods.share),
+            at_most: n.and_then(|n| n.mods.at_most).map(|l| l.0),
         };
         // a branch (a `when`, a `switch`) with one block takes that block's sizes: a fill inside it fills the parent's room
         if n.is_some_and(|n| matches!(n.kind, Kind::Branch { .. }))
@@ -255,6 +302,98 @@ impl<'a> Pass<'a> {
             };
         }
         own
+    }
+
+    /// Whether B is only a holder of blocks (a `when`, a `switch`, an `each` and its items) with no modifier that makes
+    /// it a box of its own: its blocks are then blocks of the track that holds it, with that track's axis, gap and
+    /// alignment, and it has no place itself.
+    fn spliced(&self, b: BlockId) -> bool {
+        let Some(n) = self.tree.get(b) else {
+            return false;
+        };
+        let Some(up) = n.parent.and_then(|p| self.tree.get(p)) else {
+            return false;
+        };
+        let holder = match n.kind {
+            Kind::Branch { .. }
+            | Kind::Each {
+                windowed: false, ..
+            } => true,
+            Kind::Item { .. } => matches!(
+                up.kind,
+                Kind::Each {
+                    windowed: false,
+                    ..
+                }
+            ),
+            _ => false,
+        };
+        let m = &n.mods;
+        holder
+            && !matches!(
+                up.kind,
+                Kind::Stack | Kind::Split { .. } | Kind::Each { windowed: true, .. }
+            )
+            && m.width.is_none()
+            && m.height.is_none()
+            && m.drop_order.is_none()
+            && m.gap.is_none()
+            && m.pad.is_none()
+            && m.fill.is_none()
+            && m.ring.is_none()
+            && m.press.is_none()
+            && m.label.is_none()
+            && m.role.is_none()
+            && m.round.is_none()
+            && m.mark_top.is_none()
+            && m.rule_below.is_none()
+            && !m.centre
+            && !m.ring_current
+    }
+
+    /// The blocks B lays out: its children, a holder among them replaced by what it holds. A stack, a split and a
+    /// windowed list lay their own children.
+    fn laid(&self, b: BlockId) -> Vec<BlockId> {
+        let mut out = Vec::new();
+        for c in self.tree.children(b) {
+            if self.spliced(c) {
+                out.extend(self.laid(c));
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The row or column a box of blocks (B: a `show`, or a `when` with modifiers) stands in, through the holders above
+    /// it: B lays its blocks along that track. `None`: B is no such box, or stands in no track.
+    fn track_above(&self, b: BlockId) -> Option<(BlockId, Axis)> {
+        let holds = |k: &Kind| {
+            matches!(
+                k,
+                Kind::Branch { .. }
+                    | Kind::Show { .. }
+                    | Kind::Item { .. }
+                    | Kind::Each {
+                        windowed: false,
+                        ..
+                    }
+            )
+        };
+        let n = self.tree.get(b)?;
+        if !holds(&n.kind) {
+            return None;
+        }
+        let mut at = n.parent;
+        while let Some(p) = at {
+            let up = self.tree.get(p)?;
+            match up.kind {
+                Kind::Track(axis) => return Some((p, axis)),
+                ref k if holds(k) => at = up.parent,
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// The line height of ROLE, logical px.
@@ -304,12 +443,32 @@ impl<'a> Pass<'a> {
             | Kind::View(_)
             | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b2, b, c),
+            Kind::Track(Axis::Row) if n.mods.strip => self.strip(b2, b, c),
             Kind::Track(Axis::Row) => self.row(b2, b, c),
+            Kind::Branch { .. }
+            | Kind::Show { .. }
+            | Kind::Each {
+                windowed: false, ..
+            } if matches!(self.track_above(b), Some((_, Axis::Row))) => self.row(b2, b, c),
             Kind::Split { .. } => self.split(b2, b, c),
             Kind::Stack => self.stack(b2, b, c),
             Kind::Each { windowed: true, .. } => self.list(b2, b, c),
             _ => self.column(b2, b, c),
         };
+        if let Some(room) = &n.mods.room {
+            // a side that is not given is only measured: it says nothing about the place
+            let was = self.e.peek(room.now);
+            let reached = |steps: &[f32], given: Option<f32>, was: usize| {
+                given.map_or(was, |g| steps.iter().filter(|s| **s <= g).count())
+            };
+            let now = (
+                reached(&room.widths, c.w, was.0),
+                reached(&room.heights, c.h, was.1),
+            );
+            if now != was {
+                self.rooms.push((b, now));
+            }
+        }
         let size = out.size;
         self.relayout.remove(&b);
         self.lay.cache.insert(
@@ -321,6 +480,7 @@ impl<'a> Pass<'a> {
                 content: self.content.get(&b).cloned(),
                 baseline: out.baseline,
                 list: out.list,
+                lines: out.lines,
             },
         );
         size
@@ -334,17 +494,30 @@ impl<'a> Pass<'a> {
         };
         let text = self.content.get(&b).cloned().unwrap_or_default();
         match &n.kind {
+            // an empty text of no given size takes no room, so no gap either
+            Kind::Text { .. } if text.is_empty() && c.w.is_none() && c.h.is_none() => {
+                Out::leaf((0.0, 0.0))
+            }
             Kind::Text { heading, .. } => {
                 let (role, _) = text_style(n.mods.style, *heading);
                 let w = self.measure(b2, role, &text);
                 let m = self.fonts.metrics(b2, role, self.scale);
                 let eff = self.scale.effective();
-                let h = c.h.unwrap_or(m.line_height.0 as f32 / eff);
+                let line = m.line_height.0 as f32 / eff;
+                let lines = match c.w {
+                    _ if !n.mods.wrap => Vec::new(),
+                    Some(room) => {
+                        let room = Lp(room).to_px(self.scale).0;
+                        wrap_lines(b2, self.fonts, role, &text, room, self.scale)
+                    }
+                    // its own width: one line, whatever the rounding to px gives the box
+                    None => vec![text],
+                };
+                let h = c.h.unwrap_or(line * lines.len().max(1) as f32);
                 Out {
-                    size: (c.w.unwrap_or(w), h),
-                    kids: Vec::new(),
                     baseline: Some((h + (m.ascent.0 - m.descent.0) as f32 / eff) / 2.0),
-                    list: None,
+                    lines,
+                    ..Out::leaf((c.w.unwrap_or(w), h))
                 }
             }
             Kind::Icon(_) => Out::leaf((c.w.unwrap_or(ICON), c.h.unwrap_or(ICON))),
@@ -352,8 +525,18 @@ impl<'a> Pass<'a> {
                 Out::leaf((c.w.unwrap_or(ICON + PAD), c.h.unwrap_or(ICON + PAD)))
             }
             Kind::Button { .. } => {
-                let w = self.measure(b2, TextRole::Ui, &text) + 2.0 * PAD;
-                let h = self.line(b2, TextRole::Ui) + PAD;
+                let (role, pad) = crate::kit::button_text(&n.mods);
+                let h = if n.mods.small {
+                    crate::kit::size::BUTTON_SMALL
+                } else {
+                    crate::kit::size::BUTTON
+                };
+                let key = n.mods.keycap.as_deref().map_or(0.0, |key| {
+                    self.measure(b2, TextRole::Caption, key)
+                        + 2.0 * crate::kit::size::KEY_PAD
+                        + crate::kit::size::BUTTON_KEY_GAP
+                });
+                let w = self.measure(b2, role, &text) + key + 2.0 * pad;
                 Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(h)))
             }
             Kind::Input { .. } => {
@@ -370,9 +553,12 @@ impl<'a> Pass<'a> {
         let tree = self.tree;
         let p = pad_of(tree, b);
         let c = inner(outer, p);
-        let centre = tree.get(b).is_some_and(|n| n.mods.centre);
-        let kids = tree.children(b);
-        let gap = tree.get(b).and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
+        // a `show` or a boxed `when` in a row centres and spaces its blocks as that row does
+        let like = tree.get(self.track_above(b).map_or(b, |t| t.0));
+        let centre = like.is_some_and(|n| n.mods.centre);
+        let kids = self.laid(b);
+        let gap = pad_gap(tree, b).or_else(|| like.and_then(|n| n.mods.gap));
+        let gap = gap.map_or(0.0, |g| g.0);
         let n = kids.len();
         let mut size = vec![(0.0f32, 0.0f32); n];
         let mut fill: Vec<Option<f32>> = vec![None; n];
@@ -399,6 +585,10 @@ impl<'a> Pass<'a> {
                 _ => None,
             };
             size[i] = self.lay(b2, *k, Cons { w, h: cross(&s) });
+            if let Some(most) = s.at_most.filter(|m| w.is_none() && size[i].0 > *m) {
+                let w = Some(most);
+                size[i] = self.lay(b2, *k, Cons { w, h: cross(&s) });
+            }
         }
         // a block that is empty (a `when` with its condition false, a `switch` with nothing to show) takes no gap
         let mut hidden: Vec<bool> = (0..n)
@@ -409,6 +599,16 @@ impl<'a> Pass<'a> {
             shown.iter().map(|i| size[*i].0).sum::<f32>()
                 + gap * shown.len().saturating_sub(1) as f32
         };
+        // too narrow: a text that may have only a share of the row is cut to it first
+        if let Some(room) = c.w.filter(|room| used(&hidden, &size) > *room) {
+            for (i, k) in kids.iter().enumerate() {
+                let most = sizings[i].share.map(|share| room * share);
+                if let Some(w) = most.filter(|w| *w < size[i].0) {
+                    let h = cross(&sizings[i]);
+                    size[i] = self.lay(b2, *k, Cons { w: Some(w), h });
+                }
+            }
+        }
         if let Some(room) = c.w {
             let mut ranks: Vec<u32> = sizings.iter().filter_map(|s| s.drop).collect();
             ranks.sort_unstable();
@@ -422,6 +622,22 @@ impl<'a> Pass<'a> {
                         hidden[i] = true;
                     }
                 }
+            }
+        }
+        // still too wide: the texts that may be cut give up what is over, first first, and last those that have only a
+        // share already
+        if let Some(room) = c.w {
+            let mut over = used(&hidden, &size) - room;
+            let mut order: Vec<(usize, &BlockId)> = kids.iter().enumerate().collect();
+            order.sort_by_key(|(i, _)| sizings[*i].share.is_some());
+            for (i, k) in order {
+                if over <= 0.0 || hidden[i] || fill[i].is_some() || !sizings[i].cut {
+                    continue;
+                }
+                let w = (size[i].0 - over).max(0.0);
+                over -= size[i].0 - w;
+                let h = cross(&sizings[i]);
+                size[i] = self.lay(b2, *k, Cons { w: Some(w), h });
             }
         }
         let free = c.w.map(|room| (room - used(&hidden, &size)).max(0.0));
@@ -471,15 +687,89 @@ impl<'a> Pass<'a> {
             out.push((*k, Some((p.left + x, p.top + dy))));
             x += size[i].0;
         }
-        Out {
-            size: (
-                outer.w.unwrap_or(x + p.left + p.right),
-                outer.h.unwrap_or(tall + p.top + p.bottom),
-            ),
-            kids: out,
-            baseline: None,
-            list: None,
+        let size = (
+            outer.w.unwrap_or(x + p.left + p.right),
+            outer.h.unwrap_or(tall + p.top + p.bottom),
+        );
+        Out::of(size, out)
+    }
+
+    /// A strip: an icon, words and buttons. All on one line, the buttons at the right, when they fit; else the buttons go
+    /// below the words, at the left, on as many lines as they need, and the words have what the icon leaves. A button is
+    /// never cut. A text after the words is one that must be read: when the two do not fit on one line, it goes to a line of
+    /// its own under them.
+    fn strip(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
+        use crate::kit::size;
+        let p = pad_of(self.tree, b);
+        let room = inner(outer, p).w;
+        let gap = pad_gap(self.tree, b).map_or(0.0, |g| g.0);
+        let kids = self.laid(b);
+        let given = |s: Sizing| match s.width {
+            Some(Size::Fixed(l)) => Some(l.0),
+            _ => None,
+        };
+        let mut sizes = Vec::with_capacity(kids.len());
+        for k in &kids {
+            let w = given(self.sizing(*k));
+            sizes.push(self.lay(b2, *k, Cons { w, h: None }));
         }
+        let own = kids.get(2).and_then(|k| self.tree.get(*k));
+        let own = own.is_some_and(|n| matches!(n.kind, Kind::Text { .. }));
+        let head = kids.len().min(if own { 3 } else { 2 });
+        // the room after a part
+        let after = |i: usize| if own && i == 1 { size::S1 } else { gap };
+        let whole = (0..sizes.len())
+            .map(|i| {
+                let gap = if i + 1 < sizes.len() { after(i) } else { 0.0 };
+                sizes[i].0 + gap
+            })
+            .sum::<f32>();
+        let mut at = Vec::with_capacity(kids.len());
+        let high = if room.is_none_or(|room| whole <= room) {
+            let tall = sizes.iter().map(|s| s.1).fold(size::HEAD, f32::max);
+            let mut x = 0.0;
+            for (i, s) in sizes.iter().enumerate() {
+                if i == head {
+                    x += room.map_or(0.0, |room| room - whole);
+                }
+                at.push((p.left + x, (tall - s.1) / 2.0));
+                x += s.0 + after(i);
+            }
+            tall
+        } else {
+            let room = room.unwrap_or(whole);
+            // the words, in what is before them on their line
+            let before = sizes.first().map_or(0.0, |s| s.0 + gap);
+            // the text after the words stays beside them while the two fit
+            let beside = own && before + sizes[1].0 + size::S1 + sizes[2].0 <= room;
+            if !beside {
+                for (size, k) in sizes.iter_mut().zip(&kids).take(head).skip(1) {
+                    let w = Some((room - before).max(0.0));
+                    *size = self.lay(b2, *k, Cons { w, h: None });
+                }
+            }
+            let tall = |s: &[(f32, f32)]| s.iter().map(|s| s.1).fold(0.0f32, f32::max);
+            let first = &sizes[..if beside { head } else { head.min(2) }];
+            let (mut x, mut y, mut line) = (0.0, size::STRIP_PAD, tall(first));
+            for (i, s) in sizes.iter().enumerate() {
+                if own && i == 2 && !beside {
+                    x = before;
+                    y += line + size::S1;
+                    line = s.1;
+                } else if i == head || (i > head && x + s.0 > room) {
+                    x = 0.0;
+                    y += line + size::S1;
+                    line = tall(&sizes[i..]);
+                }
+                at.push((p.left + x, y + (line - s.1) / 2.0));
+                x += s.0 + after(i);
+            }
+            y + line + size::STRIP_PAD
+        };
+        Out::of(
+            (outer.w.unwrap_or(whole + p.left + p.right), high),
+            kids.into_iter().zip(at.into_iter().map(Some)).collect(),
+        )
     }
 
     /// A split: its two sides share its width half and half and take its height (each scrolls inside it).
@@ -497,12 +787,7 @@ impl<'a> Pass<'a> {
             out.push((*k, Some((half.unwrap_or(s.0) * i as f32, 0.0))));
             tall = tall.max(s.1);
         }
-        Out {
-            size: (c.w.unwrap_or(0.0), c.h.unwrap_or(tall)),
-            kids: out,
-            baseline: None,
-            list: None,
-        }
+        Out::of((c.w.unwrap_or(0.0), c.h.unwrap_or(tall)), out)
     }
 
     /// A stack: its blocks over each other at its top left, in z order; a `place`d one takes its content's size (its
@@ -546,12 +831,7 @@ impl<'a> Pass<'a> {
         }
         // in z order again
         out.sort_by_key(|(k, _)| kids.iter().position(|x| x == k));
-        Out {
-            size: (c.w.unwrap_or(wide), c.h.unwrap_or(tall)),
-            kids: out,
-            baseline: None,
-            list: None,
-        }
+        Out::of((c.w.unwrap_or(wide), c.h.unwrap_or(tall)), out)
     }
 
     /// A column (and a card, a branch, an item, a presentation, a root): its blocks stretch to its width unless they
@@ -560,8 +840,10 @@ impl<'a> Pass<'a> {
         let tree = self.tree;
         let p = pad_of(tree, b);
         let c = inner(outer, p);
-        let kids = tree.children(b);
-        let gap = tree.get(b).and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
+        let kids = self.laid(b);
+        let like = self.track_above(b).and_then(|t| tree.get(t.0));
+        let gap = pad_gap(tree, b).or_else(|| like.and_then(|n| n.mods.gap));
+        let gap = gap.map_or(0.0, |g| g.0);
         let n = kids.len();
         let mut size = vec![(0.0f32, 0.0f32); n];
         let sizings: Vec<Sizing> = kids.iter().map(|k| self.sizing(*k)).collect();
@@ -617,7 +899,27 @@ impl<'a> Pass<'a> {
                 },
             );
         }
-        let mut y = 0.0f32;
+        // a column with `centre` sets its blocks in the middle: each as wide as its content, and the whole of them in the
+        // middle of the height it was given
+        let centre = tree.get(b).is_some_and(|x| x.mods.centre);
+        if centre && let Some(room) = c.w {
+            for (i, k) in kids.iter().enumerate() {
+                if fill[i].is_none() && !empty[i] && sizings[i].width.is_none() {
+                    let h = Some(size[i].1);
+                    let fit = self.lay(b2, *k, Cons { w: None, h });
+                    size[i] = if fit.0 > room {
+                        self.lay(b2, *k, Cons { w: c.w, h })
+                    } else {
+                        fit
+                    };
+                }
+            }
+        }
+        let taken: f32 = size.iter().map(|s| s.1).sum::<f32>() + gaps;
+        let mut y = match c.h {
+            Some(h) if centre => ((h - taken) / 2.0).max(0.0),
+            _ => 0.0,
+        };
         let mut wide = 0.0f32;
         let mut out = Vec::with_capacity(n);
         let mut shown = 0;
@@ -628,19 +930,19 @@ impl<'a> Pass<'a> {
                 }
                 shown += 1;
             }
-            out.push((*k, Some((p.left, p.top + y))));
+            let x = match c.w {
+                Some(room) if centre => ((room - size[i].0) / 2.0).max(0.0),
+                _ => 0.0,
+            };
+            out.push((*k, Some((p.left + x, p.top + y))));
             y += size[i].1;
             wide = wide.max(size[i].0);
         }
-        Out {
-            size: (
-                outer.w.unwrap_or(wide + p.left + p.right),
-                outer.h.unwrap_or(y + p.top + p.bottom),
-            ),
-            kids: out,
-            baseline: None,
-            list: None,
-        }
+        let size = (
+            outer.w.unwrap_or(wide + p.left + p.right),
+            outer.h.unwrap_or(y + p.top + p.bottom),
+        );
+        Out::of(size, out)
     }
 
     /// A windowed list: its built rows are measured, then placed from its anchor (the anchor's row at its offset, the
@@ -680,8 +982,8 @@ impl<'a> Pass<'a> {
             None => heights.total(len).0,
         });
         self.lay.heights.insert(b, heights);
-        let anchor = self.lay.anchors.get(&b).copied();
-        let (a, off) = anchor
+        let mut anchor = self.lay.anchors.get(&b).copied();
+        let (mut a, mut off) = anchor
             .and_then(|x| list.index_now(self.e, x.key).map(|i| (i, x.offset.0)))
             .unwrap_or((0, 0.0));
         // the rows built are the view's rows and one screen of overscan above (`Ui::list`'s formula)
@@ -703,6 +1005,30 @@ impl<'a> Pass<'a> {
             };
             inside + est * (hi - lo - bhi.saturating_sub(blo).min(hi - lo)) as f32
         };
+        // the one limit of a list's position, whatever moved it (a key, a filter, a resize, the wheel): no room is left
+        // above the first row, nor below the last while rows stand above the view. A list that was given no height is
+        // only measured: its position stays.
+        if len > 0 && (c.h.is_some() || n.mods.max_rows.is_some()) {
+            let was = (a, off);
+            let under = height - (off + sum(a, len));
+            if under > 0.0 {
+                off += under;
+            }
+            // the first row would stand below the top: the list starts there
+            if off - sum(0, a) > 0.0 {
+                (a, off) = (0, 0.0);
+            }
+            if (a, off) != was
+                && let Some(key) = list.key_now(self.e, a)
+            {
+                let held = Anchor {
+                    key,
+                    offset: Lp(off),
+                };
+                self.lay.anchors.insert(b, held);
+                anchor = Some(held);
+            }
+        }
         let want = if len == 0 {
             (0, 0)
         } else {
@@ -735,10 +1061,8 @@ impl<'a> Pass<'a> {
             })
             .collect();
         Out {
-            size: (c.w.unwrap_or(wide), height),
-            kids,
-            baseline: None,
             list: Some((anchor, len)),
+            ..Out::of((c.w.unwrap_or(wide), height), kids)
         }
     }
 }

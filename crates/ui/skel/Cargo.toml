@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
-description = "skel, Nidhogg's native Wayland shell layer (linked into Emacs through nidhogg/glue's libnhglue.a)"
+description = "skel, drgnx's native shell layer: windows, input, fonts and the main wait, on Wayland and macOS"
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
-# an rlib only: nidhogg/glue's libnhglue.a is the one Rust static library Emacs links
+# an rlib only: the app links it
 [lib]
 crate-type = ["rlib"]
 
@@ -42,6 +43,7 @@ saman.workspace = true
 villa.workspace = true
 stig.workspace = true
 annall.workspace = true
+tracing.workspace = true  # the file chooser's failures, the steps of the display's opening
 kvardi.workspace = true
 eitri.workspace = true  # the compositor socket's connect
 glitnir = { path = "../glitnir", version = "0.1.0" }
@@ -61,11 +63,26 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "sys
 raun.workspace = true
 tempfile.workspace = true  # each recorder test's scratch folder
 
+# the desktop's file chooser (mod dialog): the portal over the session bus
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy"] }
+
+# a mock portal on a socket pair (tests/dialog.rs), never the user's session bus
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }
+tokio = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", features = ["exception"], optional = true }
 objc2-foundation = { version = "0.3", optional = true }
 objc2-app-kit = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p skel --test it -E 'test(/^<file>::/)'`; the
+# modules that drive the Wayland backend are behind `cfg(feature = "wayland")` in tests/main.rs
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

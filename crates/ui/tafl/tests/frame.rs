@@ -1,6 +1,6 @@
 //! Transactions and frames: writes coalesce into one frame; a frame over budget defers whole blocks.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

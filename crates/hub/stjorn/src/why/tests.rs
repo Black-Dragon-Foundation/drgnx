@@ -4,6 +4,7 @@
 use super::*;
 use crate::records::adopt::tests::put;
 use crate::records::fixture::fixed;
+use urdr::graph::entity::Home;
 use urdr::graph::{Class, TxMeta};
 
 #[test]
@@ -37,7 +38,7 @@ fn a_decision_rests_on_a_finding_with_its_grade_and_source() {
                 norn::recorded::Record {
                     id: "spec:s1".into(),
                     kind: "spec".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some("a spec".into()),
                     status: Some("accepted".into()),
                     body: None,
@@ -59,12 +60,20 @@ fn a_decision_rests_on_a_finding_with_its_grade_and_source() {
         })
         .await
         .unwrap();
-        let tree = why(&f.db, "spec:s1").await.unwrap().unwrap();
+        let tree = why(&f.db, "spec:s1", Default::default())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(tree.children.len(), 1, "{tree:?}");
         let finding = &tree.children[0];
         assert_eq!(finding.grade.as_deref(), Some("first-hand"));
         assert_eq!(finding.children[0].line, "https://example.org/one");
         assert!(tree.text().contains("[first-hand]"), "{}", tree.text());
-        assert!(why(&f.db, "spec:nope").await.unwrap().is_none());
+        assert!(
+            why(&f.db, "spec:nope", Default::default())
+                .await
+                .unwrap()
+                .is_none()
+        );
     })
 }

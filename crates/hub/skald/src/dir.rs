@@ -7,6 +7,9 @@ use crate::check::{Claims, Problem, ProblemKind, Source, check, p};
 use crate::highlights;
 use crate::manifest::{Manifest, read};
 
+/// The manifest's file in a pack folder.
+pub const MANIFEST: &str = "pack.toml";
+
 #[derive(Debug)]
 pub struct Report {
     pub manifest: Option<Manifest>,
@@ -90,14 +93,14 @@ pub fn check_dir(b: &saman::Blocking, dir: &Path, source: Source, claims: &Claim
     let mut problems = Vec::new();
     let manifest = match file_bytes(b, dir) {
         Err(e) => {
-            problems.push(p(ProblemKind::Missing, "pack.eld", e));
+            problems.push(p(ProblemKind::Missing, MANIFEST, e));
             None
         }
         Ok(bytes) => match read(&bytes) {
             Err(e) => {
                 problems.push(p(
                     ProblemKind::Schema,
-                    e.path.clone().unwrap_or_else(|| "pack.eld".into()),
+                    e.path.clone().unwrap_or_else(|| MANIFEST.into()),
                     e.message,
                 ));
                 None
@@ -144,5 +147,5 @@ pub fn check_dir(b: &saman::Blocking, dir: &Path, source: Source, claims: &Claim
 }
 
 fn file_bytes(b: &saman::Blocking, dir: &Path) -> Result<Vec<u8>, String> {
-    eitri::fs::read(b, dir.join("pack.eld")).map_err(|e| format!("pack.eld: {e}"))
+    eitri::fs::read(b, dir.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))
 }

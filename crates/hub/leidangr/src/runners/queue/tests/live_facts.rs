@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::exec::feed::Delivery;
+use hofr::{AttemptInfo, AttemptState, RunningTest, TestProgress};
 use runstav::methods::runners::{TestProgress as WireProgress, TestsEvent};
-use sleipnir::proto::{AttemptInfo, AttemptState, RunningTest, TestProgress};
 
 /// Job `x1` placed on `r1`, admitted and started at 101: the attempt's ref.
 fn running_on_r1(q: &Arc<Queue>) -> JobRef {
@@ -236,12 +236,14 @@ fn quiet_needs_no_repair_after_a_restart() {
                     r,
                     state: AttemptState::Running,
                     log_offset: 0,
+                    frozen: None,
                 }],
                 missing: vec![],
+                ceiling_mib: 0,
             };
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             frame(&q, "r1", again, 2100);
             assert_eq!(quiet_at(&q, 2100 + 599, 10), None);

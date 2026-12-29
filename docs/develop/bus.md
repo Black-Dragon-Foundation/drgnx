@@ -38,19 +38,25 @@ committed. A write with no `req` that changed no row is no version: the writer r
 start task that wrote nothing used to put an empty change on the bus, which a new subscriber read as a move.) A keyed
 write keeps its `tx` row, because a repeat replays the answer stored there, so it is a version with no ids.
 
-The stores whose truth is the hub's memory (`machines`, `runners`) are `straumr::Volatile` owners: the instance is made when the
+The stores whose truth is the hub's memory (`machines`, `runners`, `packs`) are `straumr::Volatile` owners: the instance is made when the
 hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
-`runners/list` are the reads; the events `machines-changed` and `runners-changed` are gone. Also on the bus:
+`runners/list` are the reads (`packs/list` for `packs`, delta kind `packs`, the names of the packs that changed); the events `machines-changed` and `runners-changed` are gone. Also on the bus:
 `hrafn/<project>` (the code index's published snapshots),
 `hrafn-state/<project>` (the root's state: a `Volatile` owner, since the state is the hub's memory and the user's pause;
 a pause, a resume, a stop or a change of the reason is one change with the delta kind `state`, from
 `muninn::search::project::Inner::announce`; see [hrafn-index.md](hrafn-index.md)) and `settings` (what is in effect
 moved).
 
+`explorer` is the folders the editors watch for the Explorer (`explorer/list` with `watch`; [the hub](hub.md)): a
+`Volatile` owner (`holl::explorer::watch::Dirs`), one change with the delta kind `folders` (`dirs`) for each burst of
+changes in a watched folder, and one for each watched folder of a repository whose git marks changed. The change names
+the folder, as path text that keeps every byte of its name ([the hub](hub.md), "The Explorer's listing"); the editor
+lists it again. A subscriber that resyncs lists every folder it keeps again.
+
 `disk-pressure/<device>` is the pressure of one disk, the one state that every store on it shares (`urdr::disk`). The disk
 is the one owner (a `Volatile`, made when the hub gives a store of the disk a bus) and publishes one change, with the delta
-kind `disk_pressure` (`disk`, `state`, `held_by`, `why`, `at_ms`), for each move of the pressure, never a repeat (a fall
-that waits for the hold is not a move). Two changes of it join into the newer one. `hub/status` lists the disks that left
+kind `disk_pressure` (`disk`, `state`, `held_by`, `why`, `at_ms`), for each move of the pressure, never a repeat.
+Two changes of it join into the newer one. `hub/status` lists the disks that left
 `normal` (`disk_pressure`).
 
 `store-pressure/<folder>/<file>` is the pressure of one Hrafn store file (the code store and the vector cache of each
@@ -58,7 +64,7 @@ project). The store's own thread is the one owner (a `Volatile`, made when the h
 and publishes one change, with the delta kind `pressure` (`store`, `state`, `why`, `at_ms`), for each move of its
 pressure, never a repeat. A pressure fact is the whole state of its store, so two changes of it join into the newer one.
 A store that never leaves `normal` publishes nothing. Readers ask the bus for the newest change (`Bus::last`,
-`Bus::lasts_of`): `hub/status` (`pressure`, with the age of the move) and `ratatoskr doctor` do, and no list of stores is
+`Bus::lasts_of`): `hub/status` (`pressure`, with the age of the move) and `drgnx doctor` do, and no list of stores is
 kept anywhere else.
 
 An owner registers its store when its file is open (`Bus::register(store, instance, version)`), so a restarted hub serves

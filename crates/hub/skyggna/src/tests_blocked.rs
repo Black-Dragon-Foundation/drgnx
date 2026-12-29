@@ -267,12 +267,7 @@ fn a_strangers_listener_on_the_adapters_port_ends_the_session_unconnected() {
         let stranger = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         stranger.set_nonblocking(true).unwrap();
         let port = stranger.local_addr().unwrap().port();
-        let l = blocked::Blocked::new(
-            sleeping(port),
-            std::env::vars_os().collect(),
-            std::env::temp_dir(),
-            None,
-        );
+        let l = blocked::Blocked::new(sleeping(port), stig::vars(), std::env::temp_dir(), None);
         let e = match l.connect().await {
             Ok(_) => panic!("connected to a stranger's listener"),
             Err(e) => e,

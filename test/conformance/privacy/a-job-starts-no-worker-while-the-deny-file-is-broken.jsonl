@@ -1,0 +1,18 @@
+{"scenario": "privacy/a-job-starts-no-worker-while-the-deny-file-is-broken", "requires": ["v1", "test-hooks"], "doc": "The deny file does not parse: every record with a tie to a file is kept out, a job's task among them, so its worker is not started, the task's agent card says why, and the mock agent never ran."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--script\", \"$ROOT/w.txt\", \"--log\", \"$ROOT/w.log\"], provider = \"claude\" } }\nagents.routes = { implement = \"mock-claude\" }\n", "mode": "600"}
+{"do": "write_file", "path": "$ROOT/plan.md", "text": "# Plan\n\n**Repo:** $ROOT/repo\n\n### Task 1: Add the note\n\n**Role:** implement\n\nAdd note.txt.\n"}
+{"do": "write_file", "path": "$ROOT/w.txt", "text": "say ok\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "job/propose", "params": {"plan": "$ROOT/plan.md"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "status": "proposed"}}, "within_ms": 10000}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "text": "{not json", "mode": "0600"}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/privacy", "params": {"reload": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"excised": 0}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "job/approve", "params": {"id": "$job"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$job"}}, "within_ms": 10000}
+{"do": "sql_expect", "sql": "select title from card where job = '$job' and kind = 'agent'", "rows": [["the deny list keeps this task from agents, or it cannot be asked"]], "within_ms": 60000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $ROOT/w.log"], "expect_code": 0}

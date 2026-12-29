@@ -25,12 +25,14 @@ fn an_ended_job_is_busy_in_its_tree_until_its_end_is_taken() {
                 !r.busy_in_tree(&d.path().join("other")).await,
                 "busy only in its own tree"
             );
-            r.settled(&id);
+            r.settled(&id).await.unwrap();
             assert!(!r.busy_in_tree(&tree).await, "its end taken");
-            // ends dropped (the reader lagged) are all taken at once
-            run_to_done(&r, &tree, "exit 0").await;
+            // a reader that lagged asks for the ends that it has not taken
+            let missed = run_to_done(&r, &tree, "exit 0").await;
             assert!(r.busy_in_tree(&tree).await);
-            r.settled_all();
+            let owed = r.owed_ends().await.unwrap();
+            assert_eq!(owed.iter().map(|d| &d.id).collect::<Vec<_>>(), [&missed]);
+            r.settled(&missed).await.unwrap();
             assert!(!r.busy_in_tree(&tree).await);
         })
     })
@@ -63,7 +65,7 @@ fn a_tree_named_through_a_link_is_busy_with_its_jobs() {
                 r.busy_in_tree(&d.path().join("real/tree")).await,
                 "by its true name"
             );
-            r.settled(&id);
+            r.settled(&id).await.unwrap();
             assert!(!r.busy_in_tree(&d.path().join("link/tree")).await);
         })
     })

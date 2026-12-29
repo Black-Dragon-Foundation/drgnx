@@ -10,18 +10,31 @@
 //!   other file does no work. The rules that need the whole tree (a new `use` of a crate the layers refuse, a file of
 //!   another crate that a change makes wrong) are the gate's: `cargo xtask standards` without `--changed` runs every
 //!   check on every file.
+//! - A full run (not `--changed`) also refuses every Lisp data file of the tree (`no-lisp-data`, `data.rs`).
 //! - Every member and every separate workspace (the root's `exclude`) is scanned. A file has at most `MAX_LINES`
 //!   lines (`file-size`); like the other rules it is enforced in a crate marked clean.
 //! - `standards --commit-msg MSGFILE FILE…` (the commit-msg hook): a commit touching a crate not yet clean must be a
 //!   migration (its subject starts with `migrate`).
 
 mod allows;
+mod data;
 mod deps;
+mod feature_off;
 mod locks;
+mod loops;
+mod one_caller;
+mod plane;
+mod platform_boundary;
+mod ports;
+mod project_writes;
+mod records;
+mod reopen;
 mod scan;
 mod schema;
 mod state;
+mod state_types;
 mod stores;
+mod summary;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -30,19 +43,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use table::{Member, Table};
 
 /// The most lines a code file has (AGENTS.md, "State: one owner, one writer", "Size").
 const MAX_LINES: usize = 3000;
 
+/// The stack of a thread that parses Rust: the main thread's usual 8 MiB, not the 2 MiB of a new one, as the parser and
+/// the visitors recurse into nested code.
+const STACK: usize = 8 << 20;
+
 /// The id of the standard whose scan rules are the state rules (`state.rs`).
 const STATE_ID: &str = "state";
 
-/// The id of the standard whose scan rules are the store rules (`one-writer`, `one-door`, `raw-graph-write`,
-/// `no-sqlite-open`; they are scanned in `state.rs`): enforced on a crate marked `state`, as the state rules are, and its
-/// row's owner is the crate they skip.
+/// The id of the standard whose scan rules are the store rules (`one-writer`, `one-door`, `store-path`, `raw-graph-write`,
+/// `no-sqlite-open`, `no-raw-connection`, `no-pragma`, scanned in `state.rs`; `no-sqlite-dep`, read from the manifests in
+/// `deps.rs`): enforced on a crate marked `state`, as the state rules are, and its row's owner is the crate they skip.
 const STORE_ID: &str = "store";
+
+/// The scan rules enforced in every crate, whatever its marks: no crate has a finding of them left.
+const EVERY_CRATE: &[&str] = &["reopen-without-end", one_caller::RULE, project_writes::RULE];
 
 /// The id of the standard whose scan rule is `no-system-place`: enforced on a crate marked `places`.
 const PLACES_ID: &str = "places";
@@ -116,13 +137,31 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
     Ok(a)
 }
 
+/// The rule `page-in-summary` alone, for the documentation book's workflow.
+pub fn doc_summary(b: &saman::Blocking) -> villa::Result<ExitCode> {
+    let a = parse(Vec::new()).map_err(villa::Error::invalid)?;
+    let table = Table::load(b, &a.root)?;
+    let findings = summary::check(b, &a.root);
+    Ok(report(&table, findings, &BTreeMap::new(), false))
+}
+
 pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let a = parse(args).map_err(villa::Error::invalid)?;
     let table = Table::load(b, &a.root)?;
     // `--changed` costs what the change costs: a change of no .rs file and no table input does no scan at all
     let scope = Scope::of(a.changed.as_deref(), a.commit_msg.is_some());
+    // the table of contents of the docs: a full run, and a change of a file under `docs/`
+    let pages = a
+        .changed
+        .as_deref()
+        .is_none_or(|c| c.iter().any(|p| p.starts_with("docs")));
     if !scope.tables && !scope.rust {
-        return Ok(report(&table, Vec::new(), false));
+        let findings = if pages && a.commit_msg.is_none() {
+            summary::check(b, &a.root)
+        } else {
+            Vec::new()
+        };
+        return Ok(report(&table, findings, &BTreeMap::new(), false));
     }
     let members = table::members(b, &a.root)?;
     let separate = table::separate(b, &a.root);
@@ -144,8 +183,11 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
     }
     let mut findings = Vec::new();
+    if pages {
+        findings = summary::check(b, &a.root);
+    }
     if scope.tables {
-        findings = table::check(b, &a.root, &table, &members, &separate);
+        findings.extend(table::check(b, &a.root, &table, &members, &separate));
         findings.extend(table::check_separate(b, &a.root, &table, &separate));
         for (path, text) in table::clippy_files(b, &a.root, &table, &scanned) {
             let on_disk = eitri::fs::read_to_string(b, &path).unwrap_or_default();
@@ -163,7 +205,39 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             }
         }
         findings.extend(deps::check(b, &a.root, &table, &members));
+        findings.extend(deps::sqlite_dep(b, &a.root, &table, &members));
+        findings.extend(deps::test_support(b, &a.root, &members));
         findings.extend(locks::check(b, &a.root, &separate));
+    }
+    // a declared state type's shape and the control plane's files: when the table changes, or one of their files
+    let named = |file: &str| {
+        a.changed
+            .as_deref()
+            .is_some_and(|c| c.iter().any(|p| p == Path::new(file)))
+    };
+    let row_changed = table.state_type.iter().any(|r| named(&r.file))
+        || table.control_plane.entries.iter().any(|e| named(e));
+    if scope.tables || row_changed {
+        let mut read = |f: &str| eitri::fs::read_to_string(b, a.root.join(f)).ok();
+        findings.extend(state_types::check(&table.state_type, &mut read));
+        findings.extend(plane::check(&table.control_plane, &mut read));
+    }
+    // the hub's connections: when the table changes, or a file that holds one
+    let port_changed = a.changed.as_deref().is_some_and(|c| {
+        c.iter()
+            .any(|p| p.ends_with("host.rs") || p.ends_with("hosts.rs"))
+    });
+    if scope.tables || port_changed {
+        let src = |name: &str| {
+            let m = members.iter().find(|m| m.name == name)?;
+            Some(table::rel(&a.root, &m.dir.join("src")))
+        };
+        let mut read = |f: &str| eitri::fs::read_to_string(b, a.root.join(f)).ok();
+        findings.extend(ports::check(&table.ports, &src, &mut read));
+    }
+    // no Lisp data file in the tree: a walk of every file, so the gate's full run only
+    if a.changed.is_none() {
+        findings.extend(data::check(b, &a.root));
     }
     // the crates whose files are read: all of them, or those that hold a changed .rs file (the helper pre-pass needs
     // the whole crate, the scan only the changed files)
@@ -172,8 +246,36 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         .as_deref()
         .map(|c| crates_of(&a.root, &scanned, c));
     let files = rust_files(b, &scanned, only.as_ref());
+    // the loops rules read every file for themselves: a thread of their own, beside the passes below
+    let table = Arc::new(table);
+    let looped = {
+        let (root, table, files) = (a.root.clone(), table.clone(), files.clone());
+        let changed = a.changed.clone();
+        saman::spawn_thread_with_stack("standards:loops", Some(STACK), move |b| {
+            loops_check(b, &root, &table, &files, changed.as_deref())
+        })?
+    };
     let helpers = guard_helpers(&mut |f| eitri::fs::read_to_string(b, f).ok(), &files);
     let logging = log_crates(b, &a.root, &files);
+    // the record types of the stores: a type that a listed one leads to can be in any file of the workspace
+    if scope.tables
+        || a.changed
+            .as_deref()
+            .is_none_or(|c| c.iter().any(|p| p.extension().is_some_and(|e| e == "rs")))
+    {
+        // every file, also with --changed: a store's record is in its owner's crate, which the change need not touch
+        let every = match only {
+            Some(_) => rust_files(b, &scanned, None),
+            None => files.clone(),
+        };
+        let sources: Vec<records::Source> = every
+            .iter()
+            .map(|(f, k)| (table::rel(&a.root, f), k.clone()))
+            .collect();
+        let mut read = |f: &str| eitri::fs::read_to_string(b, a.root.join(f)).ok();
+        findings.extend(records::check(&table.store, &sources, &mut read));
+    }
+    let mut wanted = Vec::new();
     for (file, krate) in files {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
@@ -185,21 +287,74 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
         let guards = helpers.get(&krate).cloned().unwrap_or_default();
         let starts_log = logging.contains(&krate);
-        findings.extend(scan_file(
-            b, &a.root, &table, &file, &krate, guards, starts_log,
-        ));
+        wanted.push((file, krate, guards, starts_log));
     }
-    Ok(report(&table, findings, a.changed.is_none()))
+    let scanned = scan_files(b, &a.root, &table, wanted)?;
+    let looped = joined(b, looped);
+    findings.extend(looped.findings);
+    findings.extend(scanned);
+    Ok(report(
+        &table,
+        findings,
+        &looped.counted,
+        a.changed.is_none(),
+    ))
+}
+
+/// The control-loops rules ([`loops`]) on the run's Rust files: on a full run every file, on a `--changed` run the
+/// changed ones and every file a `[[control_loop]]` row names (its step, owner and tests: a row's rules need them all).
+fn loops_check(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Table,
+    files: &[(PathBuf, String)],
+    changed: Option<&[PathBuf]>,
+) -> loops::Outcome {
+    let row_files: BTreeSet<String> = table
+        .control_loop
+        .iter()
+        .flat_map(|r| {
+            let file = |s: &str| s.rsplit_once("::").map_or(s, |(f, _)| f).to_string();
+            [file(&r.step), r.owner.clone(), file(&r.executor)]
+                .into_iter()
+                .chain(r.tests.iter().cloned())
+        })
+        .collect();
+    let mut texts = BTreeMap::new();
+    let wanted = files
+        .iter()
+        .map(|(f, _)| table::rel(root, f))
+        .filter(|rel| changed.is_none_or(|c| c.iter().any(|p| Path::new(rel) == p)))
+        .chain(row_files);
+    for rel in wanted {
+        if let Ok(text) = eitri::fs::read_to_string(b, root.join(&rel)) {
+            texts.insert(rel, text);
+        }
+    }
+    loops::check(
+        &table.control_loop,
+        &table.signal,
+        &table.control_loops,
+        &texts,
+        changed.is_none(),
+    )
 }
 
 /// FULL: the run read every file of every crate (a `--changed` run did not, so a count of zero proves nothing).
-fn report(table: &Table, mut findings: Vec<Finding>, full: bool) -> ExitCode {
+fn report(
+    table: &Table,
+    mut findings: Vec<Finding>,
+    looped: &BTreeMap<(String, String), usize>,
+    full: bool,
+) -> ExitCode {
     findings.sort_by(|x, y| (&x.file, x.line).cmp(&(&y.file, y.line)));
     // the state rules (their standard's id is `state`, or `store` for the store rules) are enforced on a crate marked
-    // `state` and not listed in its `state_later` for that rule, the others on a clean one
+    // `state` and not listed in its `state_later` for that rule, the others on a clean one; `EVERY_CRATE`'s in every crate
     let enforced = |f: &Finding| {
         f.krate.as_deref().is_none_or(|k| {
-            if f.id == STATE_ID || f.id == STORE_ID {
+            if EVERY_CRATE.contains(&f.rule.as_str()) {
+                true
+            } else if f.id == STATE_ID || f.id == STORE_ID {
                 table.is_state(k) && !table.is_state_later(k, &f.rule)
             } else if f.id == PLACES_ID {
                 table.is_places(k)
@@ -253,6 +408,12 @@ fn report(table: &Table, mut findings: Vec<Finding>, full: bool) -> ExitCode {
     for ((k, rule), n) in &deferred {
         out.push_str(&format!(
             "standards: {n} `{rule}` finding(s) in `{k}`, listed in its `state_later` (not enforced; its plan's batch fixes them and drops the entry)\n"
+        ));
+    }
+    for ((rule, at), n) in looped {
+        out.push_str(&format!(
+            "standards: {n} `{rule}` finding(s) in `{at}`, listed in a later entry of standards.toml (not enforced; its lane's batch fixes them and drops the entry) [{}]\n",
+            loops::ID
         ));
     }
     // a `state_later` entry with no finding left is stale: the list only shrinks (a `--changed` run reads part of the
@@ -473,6 +634,48 @@ fn log_crates(b: &saman::Blocking, root: &Path, files: &[(PathBuf, String)]) -> 
     out
 }
 
+/// The findings of [`scan_file`] on each of FILES, in their order: the files are dealt to a thread for each processor.
+fn scan_files(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Arc<Table>,
+    files: Vec<(PathBuf, String, BTreeSet<String>, bool)>,
+) -> villa::Result<Vec<Finding>> {
+    let count = files.len();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, count.max(1));
+    // dealt in turns, so that the large files of one crate do not all go to one thread
+    let mut hands: Vec<Vec<_>> = (0..threads).map(|_| Vec::new()).collect();
+    for (at, file) in files.into_iter().enumerate() {
+        hands[at % threads].push((at, file));
+    }
+    let mut running = Vec::new();
+    for hand in hands {
+        let (root, table) = (root.to_path_buf(), table.clone());
+        running.push(saman::spawn_thread_with_stack(
+            "standards:scan",
+            Some(STACK),
+            move |b| {
+                hand.into_iter()
+                    .map(|(at, (file, krate, guards, starts_log))| {
+                        let found = scan_file(b, &root, &table, &file, &krate, guards, starts_log);
+                        (at, found)
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )?);
+    }
+    let mut found: Vec<_> = running.into_iter().flat_map(|t| joined(b, t)).collect();
+    found.sort_by_key(|(at, _)| *at);
+    Ok(found.into_iter().flat_map(|(_, f)| f).collect())
+}
+
+/// What THREAD gave; its panic goes on in this thread, so a scan that broke never reads as a clean one.
+fn joined<T>(b: &saman::Blocking, thread: std::thread::JoinHandle<T>) -> T {
+    saman::join(b, thread).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 fn scan_file(
     b: &saman::Blocking,
     root: &Path,
@@ -543,12 +746,14 @@ fn scan_file(
         hub: relative.starts_with("crates/hub/"),
         rel: &relative,
         test_file: is_test_path(&relative),
+        test_module: table.store_paths.in_text(&text) && declared_for_tests(b, root, &relative),
         source: &text,
         uses_sql: ["rusqlite", "WTx", ".sql()"]
             .iter()
             .any(|k| text.contains(k)),
         stores: &table.store,
         raw: &table.raw_graph,
+        store_paths: &table.store_paths,
         owns_store: table
             .standard
             .iter()
@@ -563,6 +768,23 @@ fn scan_file(
         hits.extend(state::scan(&parsed, &ctx));
     }
     hits.extend(allows::check(&parsed, table, krate));
+    hits.extend(feature_off::check(&parsed, table, krate));
+    hits.extend(platform_boundary::check(&parsed, table, krate, &relative));
+    // a test file's calls are tests' calls (its module is under `#[cfg(test)]` in its parent)
+    if !is_test_path(&relative) {
+        hits.extend(one_caller::check(
+            &table.one_caller,
+            &relative,
+            krate,
+            &parsed,
+        ));
+        hits.extend(project_writes::check(
+            &table.project_writes,
+            &relative,
+            krate,
+            &parsed,
+        ));
+    }
     hits.into_iter()
         .map(|h| Finding {
             file: rel.clone(),
@@ -586,6 +808,25 @@ fn is_test_path(rel: &str) -> bool {
         || name == "tests.rs"
         || name.ends_with("_tests.rs")
         || name.starts_with("tests_")
+}
+
+/// Whether the module of the file REL is declared for tests only (`#[cfg(test)] mod testkit;`) in its parent's file.
+fn declared_for_tests(b: &saman::Blocking, root: &Path, rel: &str) -> bool {
+    let path = Path::new(rel);
+    let (Some(folder), Some(name)) = (path.parent(), path.file_stem()) else {
+        return false;
+    };
+    let parents = ["mod.rs", "lib.rs", "main.rs"].map(|f| folder.join(f));
+    parents
+        .into_iter()
+        .chain([folder.with_extension("rs")])
+        .filter_map(|p| eitri::fs::read_to_string(b, root.join(p)).ok())
+        .filter_map(|text| syn::parse_file(&text).ok())
+        .flat_map(|file| file.items)
+        .any(|item| {
+            matches!(&item, syn::Item::Mod(m)
+                if m.content.is_none() && name == m.ident.to_string().as_str() && state::is_test(&m.attrs))
+        })
 }
 
 fn parse_failure(file: PathBuf, krate: &str, why: String) -> Finding {

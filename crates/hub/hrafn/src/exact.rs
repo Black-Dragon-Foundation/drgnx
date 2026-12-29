@@ -16,6 +16,7 @@
 //! The edit set (§3a.6) is built here too: each hit as `(path, blob, range, captures, new text)`, and [`check`] lists
 //! the hits a newer snapshot no longer holds. The writer that applies it lands with B2a.
 
+use crate::aside::{Asides, Body};
 use crate::door::TreeGit;
 use crate::files::{BINARY_PROBE, Caller, visible_flags, visible_name};
 use crate::ngram::Candidates;
@@ -270,6 +271,95 @@ pub fn scan_with(
 
 /// The structural PATTERN's matches (`hrafn::structural`) over the files of its language that READS names, read as
 /// [`scan`] reads them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's
+/// Q's hits in ASIDES, the texts that are not on disk (a deleted path has no hit), in path order, at most `q.limit` in all. The files are visible to Q's caller as the scan's are; each hit's blob is
+/// the git blob id of that text, so a hit never points into bytes the snapshot holds. A text with a NUL in its first
+/// 8 KiB is binary and has no hit.
+pub fn scan_texts(q: &ExactQuery, asides: &Asides) -> Result<Vec<ExactHit>, ExactError> {
+    let m = matcher(q)?;
+    let mut out: Vec<ExactHit> = Vec::new();
+    for aside in asides.iter() {
+        let Body::Text(bytes) = &aside.body else {
+            continue;
+        };
+        let path = &aside.path;
+        let room = q.limit.saturating_sub(out.len());
+        if room == 0 {
+            break;
+        }
+        if !visible_name(path, q.include_ignored, q.caller) {
+            continue;
+        }
+        if q.paths.as_ref().is_some_and(|g| !g.allows(path)) {
+            continue;
+        }
+        if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
+            continue;
+        }
+        let blob = blob_id(bytes);
+        let mut searcher = SearcherBuilder::new()
+            .line_number(true)
+            .multi_line(q.multiline)
+            .binary_detection(BinaryDetection::none())
+            .bom_sniffing(false)
+            .encoding(None)
+            .build();
+        let mut sink = Hits {
+            m: &m,
+            path,
+            blob: &blob,
+            room,
+            hits: Vec::new(),
+        };
+        searcher
+            .search_slice(&m, bytes, &mut sink)
+            .map_err(ExactError::Io)?;
+        out.extend(sink.hits);
+    }
+    Ok(out)
+}
+
+/// The structural PATTERN's matches in ASIDES, as [`scan_texts`] reads them: parsed
+/// at read time, only the files of the pattern's language, at most `q.limit` hits. A text that does not parse has no hit.
+pub fn scan_pattern_texts(
+    pattern: &crate::structural::Pattern,
+    q: &ExactQuery,
+    asides: &Asides,
+) -> Vec<ExactHit> {
+    let lang = pattern.lang();
+    let mut out: Vec<ExactHit> = Vec::new();
+    for aside in asides.iter() {
+        let Body::Text(bytes) = &aside.body else {
+            continue;
+        };
+        let path = &aside.path;
+        if out.len() >= q.limit {
+            break;
+        }
+        if !visible_name(path, q.include_ignored, q.caller)
+            || q.paths.as_ref().is_some_and(|g| !g.allows(path))
+            || crate::files::classify(path, b"").0 != lang
+        {
+            continue;
+        }
+        let blob = blob_id(bytes);
+        let Ok(found) = pattern.find(bytes) else {
+            continue;
+        };
+        let room = q.limit - out.len();
+        out.extend(found.into_iter().take(room).map(|m| ExactHit {
+            path: path.clone(),
+            blob: blob.clone(),
+            line: m.line,
+            text: first_line(bytes, m.start),
+            captures: vec![Some(
+                String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
+            )],
+            range: m.start..m.end,
+        }));
+    }
+    out
+}
+
 /// one capture is the whole match.
 pub fn scan_pattern(
     b: &saman::Blocking,

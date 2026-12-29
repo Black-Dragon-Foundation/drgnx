@@ -8,7 +8,9 @@ use super::engine_limits::Limits;
 use super::engine_pick::{
     self, BatteryGpu, Config, EngineDevice, GpuSet, Machine, NoGpu, Pin, Plan, VendorPick, Visible,
 };
+use super::reads;
 use crate::settings::RuntimeValues as Values;
+use hattr::reads::Reads;
 use hrafn_embed::EngineAsset;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +26,21 @@ pub struct EngineSettings {
 }
 
 impl EngineSettings {
+    /// As the settings of FROM say it now.
+    pub fn read(from: &dyn Reads) -> villa::Result<EngineSettings> {
+        Ok(EngineSettings::from_values(&Values {
+            search_gpus: reads::GPUS.get(from)?,
+            search_battery_gpu: reads::BATTERY_GPU.get(from)?,
+            search_no_gpu: reads::NO_GPU.get(from)?,
+            search_cpu_limit: reads::CPU_LIMIT.get(from)?,
+            search_memory_limit: reads::MEMORY_LIMIT.get(from)?,
+            search_vram_limit: reads::VRAM_LIMIT.get(from)?,
+            search_gpu_busy: reads::GPU_BUSY.get(from)?,
+            search_engine_keep_warm: reads::KEEP_WARM.get(from)?,
+            ..Values::default()
+        }))
+    }
+
     pub fn from_values(v: &Values) -> EngineSettings {
         let mut s = EngineSettings::default();
         let mut keep = |r: villa::Result<()>| {
@@ -64,6 +81,14 @@ impl EngineSettings {
     pub fn key(&self) -> String {
         format!("{:?}|{:?}|{:?}", self.cfg, self.limits, self.keep_warm)
     }
+}
+
+/// Whether the built-in model's worker takes the measured device on battery, by the settings of FROM: the local sources run
+/// on battery and the chosen GPUs do too (`dgpu`). A value that keeps the discrete GPU asleep (`pause`, `igpu`), or
+/// `search.battery-engine` off, keeps the worker on the CPU path there.
+pub fn builtin_gpu_on_battery(from: &dyn Reads) -> villa::Result<bool> {
+    Ok(reads::BATTERY_ENGINE.get(from)?
+        && EngineSettings::read(from)?.cfg.battery == BatteryGpu::Discrete)
 }
 
 /// An asset of the plan and where it stands.
@@ -195,7 +220,7 @@ pub fn consent_text(model: &str, given: u64, items: &[(String, u64)]) -> (u64, S
         ));
     }
     text.push_str(&format!(
-        "\nin all {total} bytes ({} MiB). To consent, run:\n  ratatoskr search download {model} --consent-bytes {total}",
+        "\nin all {total} bytes ({} MiB). To consent, run:\n  drgnx search download {model} --consent-bytes {total}",
         total.div_ceil(1 << 20)
     ));
     (total, text)

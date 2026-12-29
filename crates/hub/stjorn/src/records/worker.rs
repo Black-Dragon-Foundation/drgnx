@@ -51,6 +51,12 @@ impl Worker {
 
     /// EVENT for the mirror at PATH, after every event sent before it: the mirror's state after it.
     pub async fn send(&self, path: &Path, event: Event) -> villa::Result<State> {
+        let sent = self.moved(path, event).await;
+        self.tell_kept();
+        sent
+    }
+
+    async fn moved(&self, path: &Path, event: Event) -> villa::Result<State> {
         let db = &self.db;
         let lane = self.mirrors.lane();
         let changes_set = matches!(event, Event::Adopt | Event::Forget(_));
@@ -76,12 +82,39 @@ impl Worker {
 
     /// Every mirror finished from its row (the hub's start), each one told; then the list written.
     pub async fn restart(&self) -> villa::Result<Vec<(PathBuf, State)>> {
-        let all = mirror::restart(self.mirrors.lane(), &self.db).await?;
+        let all = mirror::restart(self.mirrors.lane(), &self.db).await;
+        // also when a mirror failed: the ones before it may have kept a save
+        self.tell_kept();
+        let all = all?;
         for (p, s) in &all {
             (self.emit)("mirror-state", state_body(p, s));
         }
         self.write_list().await?;
         Ok(all)
+    }
+
+    /// Another deny list is in force: the mirrors that ended are looked at again too, because one of them may have a text in
+    /// its swap file that waited ([`mirror::look_at_ended`]).
+    pub async fn look_at_ended(&self) -> villa::Result<()> {
+        let looked = mirror::look_at_ended(self.mirrors.lane(), &self.db).await;
+        self.tell_kept();
+        looked
+    }
+
+    /// The user hears of the saves that the moves put beside their files since the last word: one notice, with the number
+    /// of files.
+    pub fn tell_kept(&self) {
+        let n = self.mirrors.lane().take_kept();
+        if n > 0 {
+            let body = json!({
+                "source": "hub",
+                "level": "warning",
+                "key": "records-save-kept",
+                "life": "event",
+                "text": mirror::saves_beside(n),
+            });
+            (self.emit)("notice", body);
+        }
     }
 
     /// The hooks' list (`mirrors.json`): every mirror that is not detached.

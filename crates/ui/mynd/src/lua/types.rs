@@ -4,9 +4,10 @@
 //! `Documents::expose`, `expose_pairs` and `expose_ranged` are its only writers.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use tafl::{AnyList, AnyObj, Dyn, Engine, Model, ModelRef, Monotone, Rd};
+use tafl::{AnyList, AnyObj, Dyn, Engine, Model, ModelRef, Monotone, Rd, Schema};
 
 use super::fuzzy;
 use crate::spatial::Pair;
@@ -14,8 +15,9 @@ use crate::view::{RangeFn, Ranged, range_fn};
 
 /// What reads field NAME of the object at O; `None` when the type has no such field.
 pub(crate) type ReadFn = fn(&Rd, ModelRef, &str) -> Option<Dyn>;
-/// What gives the items of L whose field FIELD matches the query KEY reads (fuzzy, case-insensitive), natively.
-pub(crate) type MatchFn = fn(&mut Engine, AnyList, u32, Query) -> Option<AnyList>;
+/// What gives the items of L whose field FIELD matches the query KEY reads (fuzzy, case-insensitive), natively. With
+/// ORDER (a text field that holds each item's place), a match at the start of FIELD comes first, then the place.
+pub(crate) type MatchFn = fn(&mut Engine, AnyList, u32, Option<u32>, Query) -> Option<AnyList>;
 /// What gives the items of L for which F holds.
 pub(crate) type FilterFn = fn(&mut Engine, AnyList, Pred) -> Option<AnyList>;
 /// A match's query, read from cells.
@@ -33,6 +35,8 @@ pub(crate) struct Ty {
     pub filter: FilterFn,
     /// Field NAME's index in the type's schema.
     pub field: fn(&str) -> Option<u32>,
+    /// The type's schema (the override stub names its fields).
+    pub schema: fn() -> &'static Schema,
 }
 
 /// What reads an alignment item's pair (`Pair`) when its type is known by name.
@@ -59,6 +63,7 @@ impl Types {
                     let i = T::schema().fields.iter().position(|f| f.name == name)?;
                     u32::try_from(i).ok()
                 },
+                schema: T::schema,
             },
         );
     }
@@ -109,15 +114,35 @@ fn match_of<T: Model + Send + Sync>(
     e: &mut Engine,
     l: AnyList,
     field: u32,
+    order: Option<u32>,
     key: Query,
 ) -> Option<AnyList> {
     let l = l.downcast::<T>()?;
-    let out = l.filter_by(
+    let key = Rc::new(key);
+    let query = key.clone();
+    let mut out = l.filter_by(
         e,
-        move |r| (field, key(r)),
+        move |r| (field, query(r)),
         pred::<T>,
         Monotone::Yes(refines),
     );
+    if let Some(order) = order {
+        out = out.sort_by_with(
+            e,
+            move |r| key(r).to_lowercase(),
+            move |o, r, query| {
+                let v = o.get(r);
+                let text = |i| {
+                    T::field_dyn(&v, i)
+                        .as_text()
+                        .map(|t| t.to_string())
+                        .unwrap_or_default()
+                };
+                let later = !text(field).to_lowercase().starts_with(query.as_str());
+                (later, text(order))
+            },
+        );
+    }
     Some(out.erase())
 }
 

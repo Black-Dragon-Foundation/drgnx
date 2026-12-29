@@ -16,13 +16,20 @@
 //! `DRGNX_TEST_REQUEST_TOKENS` one request's token budget when it is to be compared with the hub's.
 
 use hrafn::{Query, Scope, missing, search};
-use ratatoskr::search::EMBED_TEXT_VERSION;
-use ratatoskr::search::engine::{EngineSpec, LocalEngine, SelfCheck};
-use ratatoskr::search::project::{Project, ProjectSpec, SAVE_DEBOUNCE};
-use ratatoskr::search::sources::{DocSource, Source};
+use muninn::search::EMBED_TEXT_VERSION;
+use muninn::search::engine::{EngineSpec, LocalEngine, SelfCheck};
+use muninn::search::project::{Project, ProjectSpec, SAVE_DEBOUNCE};
+use muninn::search::send::{Gate, NotOfFiles};
+use muninn::search::sources::{DocSource, Source};
+use norn::deny::SharedDeny;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 /// The longest the first index of the corpus may take before the row fails.
 const INDEX_LIMIT: Duration = Duration::from_secs(1800);
@@ -30,7 +37,7 @@ const INDEX_LIMIT: Duration = Duration::from_secs(1800);
 const FILL_LIMIT: Duration = Duration::from_secs(300);
 
 fn var(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set (the module's doc)"))
+    stig::var(name).unwrap_or_else(|| panic!("{name} is not set (the module's doc)"))
 }
 
 fn out(line: &str) {
@@ -38,7 +45,7 @@ fn out(line: &str) {
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -52,7 +59,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// A git repository at DIR of this checkout's `crates/hub/hrafn/src` (its `.rs` files, as `src/…`), or of
 /// `DRGNX_TEST_CORPUS` when set (a binary built in a container runs elsewhere, where its build path does not exist).
 fn corpus(b: &saman::Blocking, dir: &Path) -> Vec<String> {
-    let from = std::env::var_os("DRGNX_TEST_CORPUS").map_or_else(
+    let from = stig::var_os("DRGNX_TEST_CORPUS").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrafn/src"),
         PathBuf::from,
     );
@@ -88,21 +95,21 @@ fn engine() -> Arc<LocalEngine> {
         record: (gguf.record)(EMBED_TEXT_VERSION),
         label: format!("the engine ({} on the row's device)", gguf.id),
         ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
-        ubatch: std::env::var("DRGNX_TEST_REQUEST_TOKENS")
+        ubatch: stig::var("DRGNX_TEST_REQUEST_TOKENS")
             .map_or(hrafn_embed::models::QWEN3_MAX_TOKENS, |v| {
                 v.parse().unwrap()
             }),
-        idle: ratatoskr::search::engine::IDLE,
+        idle: muninn::search::engine::IDLE,
         selfcheck: gguf
             .selfcheck()
             .map(|(text, vector)| SelfCheck { text, vector }),
         device: Some(var("DRGNX_TEST_DEVICE")),
-        limits: ratatoskr::search::engine_limits::Limits::default(),
+        limits: muninn::search::engine_limits::Limits::default(),
         systemd: None,
         hold: None,
-        free: Some(Arc::new(ratatoskr::search::engine_hold::free_native)),
+        free: Some(Arc::new(muninn::search::engine_hold::free_native)),
         devices: Default::default(),
-        keep_warm: ratatoskr::search::engine::KeepWarm::OnDemand,
+        keep_warm: muninn::search::engine::KeepWarm::OnDemand,
     }))
 }
 
@@ -200,13 +207,12 @@ fn edit_to_vector_and_engine_start() {
         let files = corpus(b, &root);
         let e = engine();
         let p = Project::open(ProjectSpec {
-            door: norn::project::Door::in_dir(b, state.path()),
+            door: Arc::new(norn::project::Door::in_dir(b, state.path())),
             root: root.clone(),
-            caches: ratatoskr::search::caches::Caches::new(state.path()),
+            caches: muninn::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
-            parsers: ratatoskr::parse_worker::test_parsers(b),
+            deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
+            parsers: holl::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: Vec::new(),
             power_root: PathBuf::from("/nonexistent"),
@@ -318,7 +324,7 @@ fn edit_to_vector_and_engine_start() {
             let texts: Vec<String> = dirty.iter().map(|(_, _, t)| t.clone()).collect();
             let started = stund::real::instant();
             if !texts.is_empty() {
-                e.embed_docs(&texts).await.unwrap();
+                e.embed_docs(&texts, &gate()).await.unwrap();
             }
             let embed = started.elapsed();
             out(&format!(

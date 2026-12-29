@@ -6,7 +6,7 @@
 //! call) or the diff (changed since a call); then `handle: H:…`, the handle of the whole range as it is now (left out when
 //! every part was unchanged: the lines say it); then `more: lines A-B` when the default cut the range.
 
-use crate::handle::Handle;
+use crate::handle::{Checkout, Handle};
 use crate::ledger::{Kind, Sent, diff, judge, lines, unchanged_text};
 use crate::seen::{Put, SeenEvent, SeenState, ledger_of, state_of, transition};
 
@@ -54,11 +54,12 @@ pub fn read(
     ledger: &[Sent],
     t: &Target,
     file: &str,
-    fresh: bool,
+    asked: Asked<'_>,
     limit: Option<u32>,
     now: u64,
     max_calls: u64,
 ) -> Result<Outcome, Failure> {
+    let Asked { fresh, at, .. } = asked;
     let total = file.split_inclusive('\n').count() as u32;
     if t.start > total {
         return Err(Failure::Refused(format!(
@@ -98,7 +99,7 @@ pub fn read(
     for p in &parts {
         match &p.kind {
             Kind::Unchanged { call, handle } if !fresh => {
-                out.push(unchanged_text(p.start, p.end, *call, handle));
+                out.push(unchanged_text(p.start, p.end, *call, handle, at));
             }
             Kind::Changed { old_text, .. } if !fresh => {
                 every_part_unchanged = false;
@@ -114,7 +115,9 @@ pub fn read(
     let mut puts = Vec::new();
     if !every_part_unchanged {
         let handle = handle_of(&sent, file);
-        out.push(format!("handle: {}", handle.fmt()));
+        if let Some(at) = at {
+            out.push(format!("handle: {}", handle.text(at)));
+        }
         puts.push(Put {
             text: lines(file, sent.start, sent.end),
             handle,
@@ -138,6 +141,18 @@ fn push_numbered(out: &mut Vec<String>, file: &str, start: u32, end: u32) {
     }
 }
 
+/// How a read under a key is to be answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asked<'a> {
+    /// The caller says that it lost what it was sent.
+    pub fresh: bool,
+    /// More than one agent can ask under the key and the request does not say which, so every line of the range is
+    /// answered ([`crate::ledger::may_serve_many`]).
+    pub whole: bool,
+    /// The checkout that the answer's handle is for; none when it is not known, and the answer then names no handle.
+    pub at: Option<&'a Checkout>,
+}
+
 /// [`read`] for the agent KEY, over its ledger in the store: the ledger is read, the read is judged, and what it sent is
 /// recorded (and, for a `fresh` read, what the client lost is dropped) in the caller's transaction.
 pub fn through(
@@ -145,7 +160,7 @@ pub fn through(
     key: &str,
     t: &Target,
     file: &str,
-    fresh: bool,
+    asked: Asked<'_>,
     limit: Option<u32>,
     max_calls: u64,
 ) -> Result<String, Failure> {
@@ -154,7 +169,15 @@ pub fn through(
         None => 0,
     };
     let ledger = ledger_of(c, key)?;
-    let outcome = read(&ledger, t, file, fresh, limit, calls + 1, max_calls)?;
+    let mut outcome = read(&ledger, t, file, asked, limit, calls + 1, max_calls)?;
+    if asked.whole {
+        let fresh = Asked {
+            fresh: true,
+            ..asked
+        };
+        let all = read(&[], t, file, fresh, limit, calls + 1, max_calls)?;
+        (outcome.text, outcome.puts) = (all.text, all.puts);
+    }
     if let Some(call) = outcome.lost {
         transition(c, key, SeenEvent::Lost { call })?;
     }
@@ -171,13 +194,7 @@ pub fn through(
 
 /// The handle of the whole range of T, as FILE holds it now.
 pub fn handle_of(t: &Target, file: &str) -> Handle {
-    Handle::of(
-        &t.path,
-        t.symbol.as_deref(),
-        &crate::ledger::lines(file, t.start, t.end),
-        t.start,
-        t.end,
-    )
+    Handle::in_file(&t.path, t.symbol.as_deref(), file, t.start, t.end)
 }
 
 #[cfg(test)]

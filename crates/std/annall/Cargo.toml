@@ -8,8 +8,9 @@ license.workspace = true
 publish = false
 
 [features]
-# `daily::capture`: this thread's log lines, for the hub's tests. Never on in a release build.
-test-support = []
+# `daily::capture`: this thread's log lines, for the hub's tests, and `daily::subscriber_to` with saman's log scope (a
+# test's own log on a thread, carried to the threads and tasks it starts). Never on in a release build.
+test-support = ["saman/log-scope"]
 
 [dependencies]
 villa.workspace = true
@@ -21,12 +22,12 @@ tracing-appender.workspace = true
 eitri.workspace = true  # the daily files (`daily`)
 stund.workspace = true  # the day a daily file is named for
 saman.workspace = true  # the capture's lock
+libc.workspace = true   # `detach_output`; the stderr sink test points descriptor 2 at a pipe
 
 [dev-dependencies]
 raun.workspace = true
 tempfile.workspace = true
 skuld = { path = "../../hub/skuld", version = "0.1.0" }  # waits in the stderr-queue test
-libc.workspace = true   # the stderr sink test points descriptor 2 at a pipe
 
 [lints]
 workspace = true

@@ -15,6 +15,7 @@ use hrafn::{CodeStore, ExportScope, KeyKind, QuantRow, StoreError};
 use hrafn_embed::fingerprint::{Fingerprint, FingerprintRecord, Identity};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// What the answer to an export says, and the CLI prints before the path (spec §3: a vector pack is source-equivalent).
 pub const WARNING: &str = "Vectors leak content: inversion attacks recover most short inputs (Vec2Text 92% exact on 32-token inputs; defences unreliable). A vector pack is treated as source-equivalent: this file can recreate the code's text. Share it only where you would share the code.";
@@ -85,6 +86,91 @@ pub async fn export(
     export_with(caches, store, scope, out, created_at, repo, None).await
 }
 
+/// A pack under a temporary name that a question made: the name is that question's alone. Each one who can still write the
+/// file holds this, and the file goes when the last holder lets go, unless it took its last name ([`Pending::kept`]).
+pub(crate) struct Pending {
+    path: PathBuf,
+    done: AtomicBool,
+}
+
+impl Pending {
+    /// The pack that is written at PATH.
+    pub(crate) fn at(path: PathBuf) -> Arc<Pending> {
+        Arc::new(Pending {
+            path,
+            done: AtomicBool::new(false),
+        })
+    }
+
+    /// A pack on its way to TARGET: beside it, under a name that no other question has.
+    pub(crate) fn beside(target: &Path) -> Arc<Pending> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut name = target.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".pending-{}-{n}.vpack", std::process::id()));
+        Pending::at(target.with_file_name(name))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The pack is not this one's to remove any more: it has its last name, or it is gone.
+    pub(crate) fn kept(&self) {
+        self.done.store(true, Ordering::Release);
+    }
+
+    /// The file is not there after this.
+    pub(crate) fn gone(b: &saman::Blocking, at: &Path) -> std::io::Result<()> {
+        match eitri::fs::remove_file(b, at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn warn_stays(b: &saman::Blocking, at: &Path) {
+    if let Err(e) = Pending::gone(b, at) {
+        tracing::warn!("search: the pack {} stays: {e}", at.display());
+    }
+}
+
+impl Drop for Pending {
+    /// Nobody is left who could give the pack out, so it goes.
+    fn drop(&mut self) {
+        if !self.done.load(Ordering::Acquire) {
+            let at = std::mem::take(&mut self.path);
+            crate::clock::spawn("search:pack-goes", async move {
+                if let Err(e) = crate::clock::blocking(move |b| warn_stays(b, &at)).await {
+                    tracing::warn!("search: a pack was not removed: {e}");
+                }
+            });
+        }
+    }
+}
+
+/// WRITE on a blocking thread, which holds HELD until WRITE has ended, also when the caller is gone by then: a removal
+/// that came first would leave behind what WRITE wrote after it. When the thread is the last holder, it removes the pack
+/// itself. THEN runs after that.
+pub(crate) async fn held_write<T: Send + 'static>(
+    held: Option<Arc<Pending>>,
+    write: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+    then: impl FnOnce() + Send + 'static,
+) -> villa::Result<T> {
+    crate::clock::blocking(move |b| {
+        let written = write(b);
+        if let Some(last) = held.and_then(Arc::into_inner)
+            && !last.done.load(Ordering::Acquire)
+        {
+            warn_stays(b, &last.path);
+            last.kept();
+        }
+        then();
+        written
+    })
+    .await
+}
+
 /// [`export`], with the history's vectors and rows too when HISTORY is given (`--history`, off by default: a commit
 /// message can name people and machines).
 pub async fn export_with(
@@ -92,6 +178,19 @@ pub async fn export_with(
     store: &CodeStore,
     scope: ExportScope,
     out: &Path,
+    created_at: i64,
+    repo: (Option<String>, Option<String>),
+    history: Option<&super::history::History>,
+) -> Result<Exported, PackError> {
+    export_held(caches, store, scope, (out, None), created_at, repo, history).await
+}
+
+/// [`export_with`] for a question: the thread that writes OUT holds HELD ([`held_write`]).
+pub(crate) async fn export_held(
+    caches: &Caches,
+    store: &CodeStore,
+    scope: ExportScope,
+    (out, held): (&Path, Option<Arc<Pending>>),
     created_at: i64,
     repo: (Option<String>, Option<String>),
     history: Option<&super::history::History>,
@@ -148,12 +247,10 @@ pub async fn export_with(
         .filter(|(_, k, key)| carried.contains(&(*k, *key)))
         .collect();
     let path = out.to_path_buf();
-    let sha = joined(
-        crate::clock::blocking(move |b| {
-            write_pack_with_history(b, &path, &header, rows.into_iter(), &history_rows)
-        })
-        .await,
-    )??;
+    let write = move |b: &saman::Blocking| {
+        write_pack_with_history(b, &path, &header, rows.into_iter(), &history_rows)
+    };
+    let sha = joined(held_write(held, write, || {}).await)??;
     Ok(Exported {
         path: out.to_path_buf(),
         sha256: hex(&sha),
@@ -396,8 +493,9 @@ async fn hold_all(
     Ok(())
 }
 
-/// The sweep ends the store it opened; one another holds (a project opened meanwhile) stays open. True when it ended it.
-async fn end_if_sole(store: Arc<CodeStore>) -> Result<bool, PackError> {
+/// Ends the store that its caller opened (the sweep, a closed root's change); one another holds (a project opened
+/// meanwhile) stays open. True when it ended it.
+pub(super) async fn end_if_sole(store: Arc<CodeStore>) -> Result<bool, PackError> {
     match Arc::try_unwrap(store) {
         Ok(only) => {
             joined(crate::clock::blocking(move |_b| only.shutdown()).await)?;
@@ -431,7 +529,7 @@ mod tests {
             let caches = Caches::new(dir.path());
             let store = opened(&caches, "proj").await;
             let path = CodeStore::path_of(dir.path(), "proj");
-            let building = |c: &rusqlite::Connection| -> i64 {
+            let building = |c: &urdr::Connection| -> i64 {
                 c.query_row(
                     "select count(*) from ngram_seg where state = 'building'",
                     [],

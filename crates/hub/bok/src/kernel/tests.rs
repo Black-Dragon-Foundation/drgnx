@@ -693,13 +693,15 @@ fn recording(log: &Path, transport: Transport, tail: &str) -> Kernelspec {
     s
 }
 
-/// The transports LOG names, in order; it is read on a blocking thread.
+/// The transports LOG names, in order; it is read on a blocking thread. The log is made by the kernel's own redirect, so
+/// a log that cannot be read means the kernel never ran (the start failed before it): that is the failure, never "no
+/// transport tried".
 async fn transports(log: &Path) -> Vec<String> {
-    let log = log.to_path_buf();
-    crate::clock::blocking(move |b| eitri::fs::read_to_string(b, &log))
+    let path = log.to_path_buf();
+    crate::clock::blocking(move |b| eitri::fs::read_to_string(b, &path))
         .await
         .unwrap()
-        .unwrap_or_default()
+        .unwrap_or_else(|e| panic!("the kernel's log {} cannot be read: {e}", log.display()))
         .lines()
         .map(|l| l.replace("\"transport\":", "").replace('"', ""))
         .collect()
@@ -725,7 +727,7 @@ fn a_kernel_that_refuses_ipc_is_started_once_more_over_tcp_and_the_error_names_b
             assert_eq!(
                 transports(&log).await,
                 ["ipc", "tcp"],
-                "one try each, in that order"
+                "one try each, in that order; the start said: {e}"
             );
             assert!(
                 e.message().contains("over ipc")
@@ -756,7 +758,7 @@ fn a_kernelspec_that_says_tcp_is_tried_over_tcp_only() {
             .await
             .err()
             .unwrap();
-            assert_eq!(transports(&log).await, ["tcp"]);
+            assert_eq!(transports(&log).await, ["tcp"], "the start said: {e}");
             assert!(!e.message().contains("over ipc"), "{e}");
         })
     })
@@ -785,7 +787,7 @@ fn a_kernel_that_started_and_was_not_ready_is_not_tried_over_tcp() {
             .await
             .err()
             .unwrap();
-            assert_eq!(transports(&log).await, ["ipc"]);
+            assert_eq!(transports(&log).await, ["ipc"], "the start said: {e}");
             assert!(e.message().contains("not ready within"), "{e}");
         })
     })

@@ -47,7 +47,6 @@ pub fn job_create(tx: &mut WTx<'_>, j: NewJob, now: f64) -> Result<String, Coord
             by,
         ),
     )?;
-    let project = tx.meta().project;
     let caller = crate::lifecycle::caller_of(tx);
     let mut made: Vec<(i64, i64)> = Vec::new();
     for t in &j.tasks {
@@ -56,7 +55,7 @@ pub fn job_create(tx: &mut WTx<'_>, j: NewJob, now: f64) -> Result<String, Coord
             tx,
             crate::lifecycle::task::Birth {
                 id: entity_id(&tid),
-                project,
+                home: crate::project::home_of_writer(tx),
                 title: Some(t.title.clone()),
                 body: None,
                 priority: None,

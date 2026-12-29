@@ -3,7 +3,7 @@
 //! - `llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID]` prints `MOCK-LLM-PORT N` and serves a scripted
 //!   provider on 127.0.0.1.  With `--tls` it makes a certificate authority and a leaf for `localhost` and 127.0.0.1
 //!   at start, writes the CA's certificate (PEM, no key) to CA_FILE, prints `MOCK-LLM-CA CA_FILE` before the port
-//!   line and serves TLS; the keys stay in memory.  Else plain.  A port of `test/fixtures/mock-llm.el`.  The
+//!   line and serves TLS; the keys stay in memory.  Else plain.  The
 //!   script is a JSON array of answers `{path, match?, status, delay_ms, body, headers, once, chunks, content_type,
 //!   no_end}`; the first whose `path` is a prefix of the request path and whose `match` occurs in the body answers,
 //!   else 404 `{}`.  `once` answers once and goes; `status` 0 never answers; `chunks` `[[delay_ms, text]…]` streams
@@ -45,12 +45,14 @@
 //!   a test swaps the model under one URL; EMBED_DIMS is what every text but the hub's probe text gets, for a server that
 //!   lies about its dimensions).
 //!
-//! - `embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] LLAMA-SERVER-ARGS...` is llama.cpp's
+//! - `embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] [--crash-on WORD] LLAMA-SERVER-ARGS...` is llama.cpp's
 //!   `llama-server` as the hub's local engine starts it (a wrapper script execs it under that name): it takes `--port P`
 //!   (0: a free one) and `-c N` from llama-server's own arguments, ignores the rest, logs `{"start": ARGS}`, prints
 //!   llama-server's line `main: server is listening on http://127.0.0.1:PORT - starting the main loop` on stderr, and
 //!   answers `GET /health`, `GET /props`, `POST /tokenize` (one token per byte; logged `{"tokenize": N}`) and `POST
-//!   /v1/embeddings` (logged `{"embed": INPUTS}`; vectors as `embed` makes them). `--perturb` gives other vectors (a GGUF
+//!   /v1/embeddings` (logged `{"embed": INPUTS}`; vectors as `embed` makes them). `--selfcheck FILE` (`{"text", "vector"}`,
+//!   the reference of the hub's engine self-check) answers that text with that vector, so the hub takes the stand-in for
+//!   a real engine. `--perturb` gives other vectors (a GGUF
 //!   whose vectors are off); `--crash-once FILE` exits inside the first embeddings request when FILE does not exist
 //!   yet, and makes it. `--list-devices` (with `--devices FILE`) prints `Available devices:` and FILE's lines, as llama.cpp
 //!   does, logs `{"list": true}` and ends: no server starts. An embeddings request is logged `{"arrive": INPUTS}` when it
@@ -108,7 +110,7 @@ fn main() {
         Some("cdp-drive") => cdp_drive(b, &args[1..]),
         Some("dbus-proxy") => dbus_proxy(b, &args[1..]),
         _ => die(
-            "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",
+            "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--selfcheck FILE] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",
         ),
     }
 }).unwrap_or_else(|e| panic!("{e}"));
@@ -1091,6 +1093,7 @@ fn embed_serve(
     dims: usize,
     model_file: &Option<String>,
     log: &Option<Mutex<File>>,
+    refuse: Option<&str>,
 ) {
     let Some(req) = read_request(&mut sock) else {
         return;
@@ -1178,7 +1181,9 @@ fn embed_serve(
         })),
         _ => None,
     };
+    let refused = refuse.is_some_and(|r| req.path == "/embed" && body.contains(r));
     let (status, text) = match answer {
+        Some(_) if refused => (413, r#"{"error": "refused"}"#.to_string()),
         Some(v) => (200, v.to_string()),
         None => (404, "{}".to_string()),
     };
@@ -1191,7 +1196,7 @@ fn embed_serve(
     annall::done(sock.shutdown(Shutdown::Write), "end an embedding answer");
 }
 
-/// `embed [--dims N] [--log FILE] [--parent PID]`: prints `MOCK-EMBED-PORT N` and serves TEI's and Ollama's embedding
+/// `embed [--dims N] [--log FILE] [--refuse TEXT] [--parent PID]`: prints `MOCK-EMBED-PORT N` and serves TEI's and Ollama's embedding
 /// requests on 127.0.0.1 only (a client that resolves `localhost` to `::1` first must fall back).
 fn embed(b: &saman::Blocking, args: &[String]) {
     if flag(args, "--as", 1).is_some_and(|a| a[0] == "llama-server") {
@@ -1204,12 +1209,14 @@ fn embed(b: &saman::Blocking, args: &[String]) {
     watch_parent(args);
     let model_file = Arc::new(flag(args, "--model-file", 1).map(|f| f[0].clone()));
     let log = Arc::new(open_log(b, args));
+    // a request with a text that holds this gets 413: a server that refuses one text
+    let refuse = Arc::new(flag(args, "--refuse", 1).map(|f| f[0].clone()));
     let listener =
         TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
     announce("MOCK-EMBED-PORT", &listener);
     for sock in listener.incoming().flatten() {
-        let (log, model_file) = (log.clone(), model_file.clone());
-        go(move |b| embed_serve(b, sock, dims, &model_file, &log));
+        let (log, model_file, refuse) = (log.clone(), model_file.clone(), refuse.clone());
+        go(move |b| embed_serve(b, sock, dims, &model_file, &log, refuse.as_deref()));
     }
 }
 
@@ -1228,7 +1235,22 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     });
     let ctx: u64 = value(&["-c", "--ctx-size"]).map_or(4096, |c| c.parse().unwrap_or(4096));
     let perturb = args.iter().any(|a| a == "--perturb");
+    let reference: Arc<Option<(String, Vec<f64>)>> = Arc::new(value(&["--selfcheck"]).map(|f| {
+        let text = eitri::fs::read_to_string(b, &f).unwrap_or_default();
+        let v: Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| die(&format!("--selfcheck {f}: {e}")));
+        let vector: Vec<f64> = v["vector"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_f64).collect())
+            .unwrap_or_default();
+        let Some(text) = v["text"].as_str().filter(|_| !vector.is_empty()) else {
+            die("--selfcheck FILE has a `text` and a `vector`");
+        };
+        (text.to_owned(), vector)
+    }));
     let crash_once = Arc::new(value(&["--crash-once"]));
+    // `--crash-on WORD`: each embeddings request with a text that holds WORD ends the process
+    let crash_on = Arc::new(value(&["--crash-on"]));
     let log = Arc::new(open_log(b, args));
     if args.iter().any(|a| a == "--list-devices") {
         log_line(&log, &json!({"list": true}));
@@ -1259,6 +1281,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     ));
     for sock in listener.incoming().flatten() {
         let (log, crash_once, order) = (log.clone(), crash_once.clone(), order.clone());
+        let (reference, crash_on) = (reference.clone(), crash_on.clone());
         // each connection's thread has its own token: the caller's cannot leave its thread
         saman::spawn_thread("ratatoskr-mock", move |b| {
             let l = Llama {
@@ -1266,7 +1289,9 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
                 dims,
                 ctx,
                 perturb,
+                reference: &reference,
                 crash_once: &crash_once,
+                crash_on: crash_on.as_deref(),
                 log: &log,
                 order: &order,
             };
@@ -1328,7 +1353,9 @@ struct Llama<'a> {
     dims: usize,
     ctx: u64,
     perturb: bool,
+    reference: &'a Option<(String, Vec<f64>)>,
     crash_once: &'a Option<String>,
+    crash_on: Option<&'a str>,
     log: &'a Option<Mutex<File>>,
     order: &'a Order,
 }
@@ -1340,7 +1367,9 @@ fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
         dims,
         ctx,
         perturb,
+        reference,
         crash_once,
+        crash_on,
         log,
         order,
     } = *l;
@@ -1411,7 +1440,15 @@ fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
                 annall::done(eitri::fs::write(b2, f, b"crashed"), "the crash marker");
                 std::process::exit(1);
             }
+            if crash_on.is_some_and(|word| inputs.iter().any(|t| t.contains(word))) {
+                std::process::exit(1);
+            }
             let vector = |t: &str| {
+                if let Some((check, v)) = reference
+                    && check == t
+                {
+                    return v.clone();
+                }
                 let v = embed_vector(t, dims);
                 if !perturb {
                     return v;

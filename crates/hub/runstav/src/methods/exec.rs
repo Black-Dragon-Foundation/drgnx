@@ -11,13 +11,13 @@ use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).
+/// What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b). A project runner's rows are
+/// a runner stage's (its pack's `regex:` parser), not a kind of local job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ExecKind {
     Cargo,
     Ert,
-    Domr,
     Other,
     Container,
     /// An input of a stage: a fetch, image or command artifact's build (`artifact` names it).
@@ -69,7 +69,7 @@ pub enum ExecStatus {
 pub struct ExecSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i32>,
-    /// The failing tests' names the parser found (cargo test, ERT, domr).
+    /// The failing tests' names the parser found (cargo test, ERT).
     #[serde(default, deserialize_with = "null_as_empty")]
     pub failing: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -150,6 +150,10 @@ pub struct ExecRow {
     /// epoch; none: it is not quiet, or it does not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_since: Option<u64>,
+    /// Why a running job stands still (its processes are frozen: the user's pause, or its runner's), in words; none: it
+    /// goes on. Its `status` stays `running`: it keeps its machine, its room and its attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     /// What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<super::runners::CacheHits>,
@@ -619,51 +623,51 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "exec/start", ExecStart(StartParams) -> Started,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, served_by: Runners,
             doc: "a job the hub queues and runs on whichever allowed machine finishes it first (machine auto), this one (local) or a runner; a container job from the allowed images only",
             check: check_start,
         ),
         method!(
             "exec/bump", ExecBump(ById) -> ExecRow,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, served_by: Runners,
             doc: "a queued job raised to priority 1 (the user's own connections only)",
         ),
         method!(
             "exec/get", ExecGet(ById) -> ExecRow,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "one job: its status and, once it ended, its summary",
         ),
         method!(
             "exec/list", ExecList(ListParams) -> Jobs,
             size: Paged { default: LIST_DEFAULT_LIMIT, max: LIST_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "the jobs (a session's, or the running ones), newest first",
         ),
         method!(
             "exec/stop", ExecStop(ById) -> ExecRow,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, served_by: Runners,
             doc: "a running job ended (its unit stopped); its starter is woken as for any end",
         ),
         method!(
             "exec/log", ExecLog(LogParams) -> LogSlice,
             size: Ranged { default_bytes: 65536 },
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "lines of a job's log (at most 1000 a call), its end (tail_bytes), or bytes of it with the time of each line (at, max_bytes)",
             check: check_log,
         ),
         method!(
             "exec/log/subscribe", ExecLogSubscribe(LogSubscribe) -> LogSubscribed,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "the connection hears a job's log from byte `at` on: its bytes so far, then each new chunk (`exec/log-chunk`, at most 64 KiB, cut at a line end), a `exec/log-resync` when it is too slow, and `exec/log-end` when the job ends; a job that ended sends the rest and the end at once",
         ),
         method!(
             "exec/log/unsubscribe", ExecLogUnsubscribe(ById) -> bool,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "the connection no longer hears a job's log; refused for a job the hub does not know",
         ),
     ]

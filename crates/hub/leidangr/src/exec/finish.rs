@@ -2,6 +2,16 @@ use super::queued::{exit_of, status_of};
 use super::*;
 use crate::runners::job::Phase;
 
+/// A plain job a hub before this one ran here: the job store's restore says whether its process was adopted.
+struct Candidate {
+    id: String,
+    pid: Option<i32>,
+    start_time: Option<u64>,
+    /// It takes room here (a server takes none).
+    timeboxed: bool,
+    own: forseti::Priority,
+}
+
 /// The answer to the user's stop of job ID, one the queue made itself (an artifact's build), from what the job store
 /// said of the stop (STOPPED). It has no folder, so the row is the made one.
 pub(super) fn queue_stop_answer(id: &str, stopped: villa::Result<Phase>) -> Result<ExecRow, Error> {
@@ -53,7 +63,7 @@ impl Inner {
 
     /// The graph entity of a job that starts (best effort: a store that is not ready loses the record, not the job).
     pub(super) async fn record_start(&self, m: &Meta) -> Option<String> {
-        let w = self.hooks.writer.as_ref()?;
+        let w = self.hooks.work.as_ref()?;
         let new = norn::write::exec::ExecNew {
             project: None,
             starter: m.session.clone(),
@@ -64,12 +74,7 @@ impl Inner {
             timebox_s: m.timebox_s.unwrap_or(0) as i64,
             started: m.started,
         };
-        let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "exec/start");
-        match w
-            .db
-            .write(meta, move |tx| norn::write::exec::create(tx, new))
-            .await
-        {
+        match w.started(new).await {
             Ok(id) => Some(id),
             Err(e) => {
                 tracing::warn!("job {}: not recorded: {e}", m.id);
@@ -78,8 +83,34 @@ impl Inner {
         }
     }
 
+    /// What STOP, the progress guard's, leaves in job ID's folder before its process group goes: the report and the log's
+    /// last line, then the reason.
+    async fn write_stuck(&self, id: &str, stop: pguard::Stop) {
+        let slice = self.guard_slice_dir(id).await;
+        let dir = self.dir(id);
+        annall::done(
+            crate::clock::blocking(move |b| {
+                let log = dir.join("log");
+                if let Err(e) = pguard::stuck_report(b, &dir, &stop, slice.as_deref(), &log) {
+                    tracing::warn!("the stuck report: {e}");
+                }
+                use std::io::Write;
+                if let Ok(mut f) = eitri::fs::append(b, &log, false) {
+                    annall::done(writeln!(f, "{}", pguard::log_line(&stop)), "writeln");
+                }
+                let why = format!("infra: {}", pguard::verdict_text(&stop));
+                annall::done(
+                    eitri::fs::write(b, dir.join("why"), why),
+                    "the why of an infra stop",
+                );
+            })
+            .await,
+            "crate::clock::blocking",
+        );
+    }
+
     /// Wait for the job to end (or its time box, or its relay), then record the end.  CHILD is the process this hub
-    /// started; none: a job re-attached after a restart, watched by polling.  RELAY is a networked job's: when its
+    /// started; none: a job re-attached after a restart, watched by its process id.  RELAY is a networked job's: when its
     /// channel ends first (or a graceful hub stop asks), the job ends `infra: proxy`.  GUARD: the progress guard's
     /// limits, when the job has it ([`guard_of`]); a stop ends the job `infra: stuck (<rule>)`.
     pub(super) async fn watch(
@@ -93,14 +124,25 @@ impl Inner {
         let _watching = Watching::new(&self, id);
         let mut relay = relay;
         let mut acks = Vec::new();
-        let Some(meta) = self.meta(id).await else {
-            return;
+        let meta = match self.meta(id).await {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("job {id}: not watched, the next start of the hub watches it: {e}");
+                return;
+            }
         };
         let dir = self.dir(id);
         // a job without a time box has no timer arm: it ends only by itself or by a stop
         let time_up = async {
             match meta.time_left() {
                 Some(left) => crate::clock::sleep(left).await,
+                None => std::future::pending().await,
+            }
+        };
+        let stuck = async {
+            match guard {
+                Some(l) => self.guard(id, l).await,
                 None => std::future::pending().await,
             }
         };
@@ -112,29 +154,10 @@ impl Inner {
                         None => std::future::pending().await,
                     }
                 };
-                let stuck = async {
-                    match guard {
-                        Some(l) => self.guard(id, l).await,
-                        None => std::future::pending().await,
-                    }
-                };
                 tokio::select! {
                     _ = c.wait() => {}
                     stop = stuck => {
-                        // the report and the log line, then the reason; the job's group goes, and its slice at the end
-                        let slice = self.guard_slice_dir(id).await;
-                        let (d, s) = (dir.clone(), stop);
-                        annall::done(crate::clock::blocking(move |b| {
-                            if let Err(e) = pguard::stuck_report(b, &d, &s, slice.as_deref(), &d.join("log")) {
-                                tracing::warn!("the stuck report: {e}");
-                            }
-                            use std::io::Write;
-                            if let Ok(mut f) = eitri::fs::append(b, d.join("log"), false) {
-                                annall::done(writeln!(f, "{}", pguard::log_line(&s)), "writeln");
-                            }
-                            annall::done(eitri::fs::write(b, d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
-                        })
-                        .await, "crate::clock::blocking");
+                        self.write_stuck(id, stop).await;
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
                             annall::done(c.wait().await, "mod");
@@ -177,19 +200,24 @@ impl Inner {
                         wait_gone(p, t).await;
                     }
                 };
-                tokio::select! {
-                    () = gone => {}
+                let over = tokio::select! {
+                    () = gone => false,
+                    stop = stuck => {
+                        self.write_stuck(id, stop).await;
+                        true
+                    }
                     () = time_up => {
                         write_why(&dir, "timed-out", "the why of a time box").await;
-                        if let Some(p) = meta.pid {
-                            crate::clock::real(draugr::kill_group(
-                                p,
-                                Duration::from_secs(2),
-                                &draugr::RealSignaller,
-                            ))
-                            .await;
-                        }
+                        true
                     }
+                };
+                if over && let Some(p) = meta.pid {
+                    crate::clock::real(draugr::kill_group(
+                        p,
+                        Duration::from_secs(2),
+                        &draugr::RealSignaller,
+                    ))
+                    .await;
                 }
             }
         }
@@ -218,23 +246,66 @@ impl Inner {
     /// Write the job's result once: status from `why` and the exit file, the summary from the log; record it in the
     /// store; tell the subscribers.
     pub(super) async fn finish(&self, id: &str) {
-        if self.end(id).await.is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
+        self.finish_at(id, None).await;
+    }
+
+    /// [`Inner::finish`] of a job that ended at AT, before this hub started (none: it ended now), so the time that it ran
+    /// is its own and not the hub's absence too.
+    async fn finish_at(&self, id: &str, at: Option<f64>) {
+        self.finish_or_keep(id, at).await;
+        self.finish_kept().await;
+    }
+
+    /// Records the end of each job that met a failed read of the store, in a task of its own.
+    pub(super) fn finish_left(self: &Arc<Self>) {
+        if saman::lock(&self.unfinished).is_empty() {
             return;
+        }
+        let me = self.clone();
+        self.tasks.spawn("exec:finish-left", async move {
+            me.finish_kept().await;
+        });
+    }
+
+    async fn finish_kept(&self) {
+        let kept = saman::lock(&self.unfinished).clone();
+        for (id, end) in kept {
+            self.finish_or_keep(&id, Some(end.ended)).await;
+        }
+    }
+
+    /// Records the end of job ID. A store that cannot be read loses no end: the job is kept in `unfinished`, and the next
+    /// end of a job or the next question about a tree tries again.
+    async fn finish_or_keep(&self, id: &str, at: Option<f64>) {
+        let ended = at.unwrap_or_else(now);
+        match self.record_end(id, at).await {
+            Ok(()) => {
+                saman::lock(&self.unfinished).remove(id);
+            }
+            Err(e) => {
+                tracing::error!("job {id}: its end is not recorded yet, it is tried again: {e}");
+                let why = e.message().to_string();
+                saman::lock(&self.unfinished).insert(id.to_string(), Unfinished { ended, why });
+                saman::lock(&self.finishing).remove(id);
+            }
+        }
+    }
+
+    /// The record of job ID's end, once: a second call, also one beside the first, changes nothing.
+    async fn record_end(&self, id: &str, at: Option<f64>) -> villa::Result<()> {
+        if self.end(id).await?.is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
+            return Ok(());
         }
         // a job that never started here (no meta: an artifact job whose build could not start) still leaves the
         // queue, so the jobs that need it end naming it instead of waiting on it
-        let Some(meta) = self.meta(id).await else {
+        let Some(meta) = self.meta(id).await? else {
             annall::done(self.queue.release(id).await, "release");
-            return;
+            return Ok(());
         };
-        // busy in its tree from before its result shows until the reader of the ends has taken it ([`Unsettled`])
-        if self.unsettled.on.load(Ordering::SeqCst) {
-            (saman::lock(&self.unsettled.jobs)).push((id.to_string(), PathBuf::from(&meta.cwd)));
-        }
         let dir = self.dir(id);
         // whether it ran in place on this machine's own tree, as the job store says (a job it never held ran here); one
         // that ran through this machine's runner ran on a copy of its inputs, as on any runner
-        let here = self.queue.job(id).await.ok().flatten().is_none_or(|j| {
+        let here = self.queue.job(id).await?.is_none_or(|j| {
             j.phase
                 .site()
                 .is_none_or(|s| matches!(s, crate::runners::job::Site::Local))
@@ -249,13 +320,13 @@ impl Inner {
         if self.hooks.systemd && here {
             let slice = unit::job_slice_name(id);
             annall::done(
-                crate::clock::blocking(move |b| sleipnir::linux::slices::forget(b, &slice)).await,
+                crate::clock::blocking(move |b| jord::linux::slices::forget(b, &slice)).await,
                 "crate::clock::blocking",
             );
         }
         // a job here ran on its tree as it was while it ran (a runner's ran on the inputs frozen at its submit): when
         // the tree's key moved since the submit, its facts go, so it is no one's evidence and never reused
-        if here && let Some(f) = self.facts(id).await {
+        if here && let Some(f) = self.facts(id).await? {
             let cwd = PathBuf::from(&meta.cwd);
             let key = f.tree_key.clone();
             let before: Option<Snap> = crate::disk::read(dir.join(SNAP))
@@ -288,16 +359,9 @@ impl Inner {
         // A process that ran here ends its job now, as its folder says it ended (the exit its wrapper wrote, the reason
         // the hub wrote before it killed it): the job store's end, which the status, the exit and the summary below read.
         // A job the store ended already (a runner's verdict, a stop while it queued, a wait that ran out) keeps that end.
-        if self
-            .queue
-            .job(id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|j| j.phase.ended().is_none())
-        {
-            let at = dir.clone();
-            let exit = crate::clock::blocking(move |b| unit::read_exit(b, &at))
+        if (self.queue.job(id).await?).is_some_and(|j| j.phase.ended().is_none()) {
+            let folder = dir.clone();
+            let exit = crate::clock::blocking(move |b| unit::read_exit(b, &folder))
                 .await
                 .ok()
                 .flatten();
@@ -312,7 +376,7 @@ impl Inner {
                 (_, Some(_)) => forseti::Verdict::Red,
                 _ => forseti::Verdict::Infra(LOST.into()),
             };
-            let wall_s = (now() - meta.started).max(0.0);
+            let wall_s = (at.unwrap_or_else(now) - meta.started).max(0.0);
             // a red here failed its one step: its exit and the last lines of its log (a time out or an infra end is
             // filled from its verdict by the store)
             let log = if verdict == forseti::Verdict::Red {
@@ -342,16 +406,16 @@ impl Inner {
                 "ended",
             );
         }
-        let Some(stored) = self.queue.job(id).await.ok().flatten() else {
+        let Some(stored) = self.queue.job(id).await? else {
             annall::done(self.queue.release(id).await, "release");
-            return;
+            return Ok(());
         };
         let Some(store_end) = stored.phase.ended() else {
             // the store holds it still (its end could not be taken): its slot goes, which ends or stops it, and the
             // next finish records it
             saman::lock(&self.finishing).remove(id);
             annall::done(self.queue.release(id).await, "release");
-            return;
+            return Ok(());
         };
         let status = status_of(store_end);
         let exit = exit_of(&stored);
@@ -398,13 +462,7 @@ impl Inner {
             .run("leidangr-log-rows", move |b| rows_of(b, &log_path))
             .await
             .unwrap_or_default();
-        let word = match status {
-            ExecStatus::Done => "done",
-            ExecStatus::Stopped => "stopped",
-            ExecStatus::TimedOut => "timed-out",
-            ExecStatus::Infra => "infra",
-            _ => "lost",
-        };
+        let word = word_of(status);
         vordr::rows::close(&mut rows, word, exit);
         // the summary names the failed rows (a build row too), the job's own row left out
         let failed: Vec<String> = vordr::rows::failing(&rows)
@@ -418,10 +476,17 @@ impl Inner {
         let end = End {
             status,
             exit,
-            ended: now(),
+            ended: at.unwrap_or_else(now),
             summary,
             rows,
         };
+        // kept before the record below, which says that the end is recorded: a hub that ends between them tells it too
+        if self.hooks.work.is_some() && meta.entity.is_some() {
+            annall::done(
+                self.queue.keep_work_end(id, now() as u64).await,
+                "the end kept for the work graph",
+            );
+        }
         // what the job layer read of its log: an output beside the log, and the sign that the end is recorded
         let recorded = Recorded {
             ended: end.ended,
@@ -440,19 +505,10 @@ impl Inner {
         if let Err(e) = written {
             tracing::warn!("job {id}: summary not written: {e}");
         }
-        if let (Some(w), Some(entity)) = (self.hooks.writer.as_ref(), meta.entity.clone()) {
-            let e = norn::write::exec::ExecEnd {
-                status: word.into(),
-                exit,
-                ended: end.ended,
-                summary: serde_json::to_value(&end.summary).ok(),
-            };
-            let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "exec/end");
-            if let Err(err) =
-                w.db.write(tx, move |tx| norn::write::exec::finish(tx, &entity, e))
-                    .await
-            {
-                tracing::warn!("job {id}: end not recorded: {err}");
+        if let (Some(w), Some(entity)) = (self.hooks.work.as_ref(), meta.entity.clone()) {
+            // an answer now says that the work graph takes ends again: the ones it did not answer follow
+            if self.tell_work_end(w.as_ref(), id, entity, &end).await {
+                self.tell_left_work_ends().await;
             }
         }
         self.queue.set_guard_line(id, None);
@@ -486,21 +542,99 @@ impl Inner {
         };
         // the job's last step goes before its end
         self.look_progress(id, true).await;
-        if let Some(ed) = &self.hooks.editors {
+        if let Some(ed) = &self.hooks.events {
             ed.broadcast("exec-done", json!(done));
         }
         annall::done(self.queue.release(id).await, "release");
         annall::done(self.events.send(JobEvent::Done(done)), "events send");
+        Ok(())
+    }
+
+    /// Tells the work graph W that job ID, its record ENTITY, ended as END says; false when no answer came, and the end
+    /// stays kept.
+    async fn tell_work_end(&self, w: &dyn Work, id: &str, entity: String, end: &End) -> bool {
+        let said = norn::write::exec::ExecEnd {
+            status: word_of(end.status).into(),
+            exit: end.exit,
+            ended: end.ended,
+            summary: Some(end.summary.clone()),
+        };
+        match w.ended(entity, said).await {
+            // an answer that the graph will not take it is final; any other error is no answer
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    villa::Kind::NotFound | villa::Kind::Refused | villa::Kind::Invalid
+                ) =>
+            {
+                tracing::warn!("job {id}: end not recorded: {e}");
+            }
+            Err(e) => {
+                tracing::warn!("job {id}: its end is told again later: {e}");
+                return false;
+            }
+            Ok(()) => {}
+        }
+        annall::done(self.queue.work_end_told(id).await, "the end told");
+        true
+    }
+
+    /// Tells the work graph each end that it has not answered for, until one gets no answer. It takes an end that it has
+    /// already without a second wake.
+    pub(super) async fn tell_left_work_ends(&self) {
+        let Some(w) = self.hooks.work.clone() else {
+            return;
+        };
+        for id in self.queue.work_ends().await.unwrap_or_default() {
+            let (meta, end) = match (self.meta(&id).await, self.end(&id).await) {
+                (Ok(meta), Ok(end)) => (meta, end),
+                (Err(e), _) | (_, Err(e)) => {
+                    tracing::warn!("job {id}: its end is told again later: {e}");
+                    return;
+                }
+            };
+            let Some(entity) = meta.and_then(|m| m.entity) else {
+                // the job's record is gone: there is nothing left to tell
+                annall::done(self.queue.work_end_told(&id).await, "the end told");
+                continue;
+            };
+            // no record of its end yet: [`Inner::finish`] writes it and tells it
+            let Some(end) = end else {
+                continue;
+            };
+            if !self.tell_work_end(w.as_ref(), &id, entity, &end).await {
+                return;
+            }
+        }
+    }
+
+    /// The process group of job ID's unit here goes (the store's stop of it, `Outcome::Kill` of the queue): the one
+    /// place that kills a job's process. A process that is not the job's (its pid is another start) is left alone, and so
+    /// is a job with no process (it ends at its launch).
+    pub(super) async fn kill_unit(&self, id: &str) {
+        let meta = match self.meta(id).await {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("job {id}: its process was not ended: {e}");
+                return;
+            }
+        };
+        if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
+            && unit::same_process_async(p, t).await
+        {
+            draugr::kill_group(p, Duration::from_secs(2), &draugr::RealSignaller).await;
+        }
     }
 
     pub(super) async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
-        let Some(meta) = self.meta(id).await else {
+        if self.meta(id).await.map_err(wire_of)?.is_none() {
             // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it ends
             // cancelled, and the stages that wait on it end at the next tick, naming it
             let stopped = self.queue.stop(id, "you", now() as u64).await;
             return queue_stop_answer(id, stopped);
-        };
-        if self.end(id).await.is_none() {
+        }
+        if self.end(id).await.map_err(wire_of)?.is_none() {
             // subscribed before the first look, so an end after it is an event this receiver holds
             let mut events = self.events.subscribe();
             // the stop is the job store's (kept, so it survives a restart)
@@ -509,7 +643,11 @@ impl Inner {
                 // still waiting in the queue: it never starts
                 Some(Phase::Ended(_)) => {
                     self.finish(id).await;
-                    return self.row(id).await.ok_or_else(|| no_job(id));
+                    return self
+                        .row(id)
+                        .await
+                        .map_err(wire_of)?
+                        .ok_or_else(|| no_job(id));
                 }
                 // on a runner: cancelled there; its end comes back through the link (or at once when it can't be
                 // told)
@@ -517,7 +655,7 @@ impl Inner {
                     self.pump();
                     annall::done(
                         crate::clock::timeout(STOP_WAIT, async {
-                            while self.end(id).await.is_none() {
+                            while matches!(self.end(id).await, Ok(None)) {
                                 if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
                                     events.recv().await
                                 {
@@ -528,19 +666,18 @@ impl Inner {
                         .await,
                         "crate::clock::timeout",
                     );
-                    return self.row(id).await.ok_or_else(|| no_job(id));
+                    return self
+                        .row(id)
+                        .await
+                        .map_err(wire_of)?
+                        .ok_or_else(|| no_job(id));
                 }
-                _ => {
-                    if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
-                        && unit::same_process_async(p, t).await
-                    {
-                        draugr::kill_group(p, Duration::from_secs(2), &draugr::RealSignaller).await;
-                    }
-                }
+                // here: the store's stop is a kill effect, which the queue gives the job layer ([`Inner::kill_unit`])
+                _ => {}
             }
             // the watcher records the end, then says so: wait for that, at most 5 s on the hub's clock
             let ended = crate::clock::timeout(STOP_WAIT, async {
-                while self.end(id).await.is_none() {
+                while matches!(self.end(id).await, Ok(None)) {
                     if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
                         events.recv().await
                     {
@@ -568,59 +705,47 @@ impl Inner {
                         ));
                     }
                 }
-                return self.row(id).await.ok_or_else(|| no_job(id));
+                return self
+                    .row(id)
+                    .await
+                    .map_err(wire_of)?
+                    .ok_or_else(|| no_job(id));
             }
             annall::done(ended.await, "mod");
         }
-        self.row(id).await.ok_or_else(|| no_job(id))
-    }
-
-    /// The jobs whose process lives now: their folder has meta with a pid and a start time that still name a process, and
-    /// no record of an end. What the queue's restart takes as `alive` when its state is built again after a panic: such a
-    /// job keeps running, whatever the job store says of how it started. Blocking (it reads the job folders). It
-    /// reads the job store as its last acknowledged batch left it ([`Queue::read_jobs_acked`]: it acts outside on what it
-    /// reads), as [`Inner::reattach`] does: no ask, so it never waits for the owner, which holds every ask until its
-    /// restore has run.
-    pub(super) fn live_units(&self, b: &saman::Blocking) -> HashSet<String> {
-        let mut alive = HashSet::new();
-        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
-            .queue
-            .read_jobs_acked()
-            .into_iter()
-            .map(|j| (j.id.clone(), j))
-            .collect();
-        for e in eitri::fs::read_dir(b, &self.root)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let id = e.file_name().to_string_lossy().to_string();
-            if let Some(j) = jobs.get(&id)
-                && self.end_from(b, j).is_none()
-                && let Some(m) = Self::meta_from(j)
-                && matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(b, p, t))
-            {
-                alive.insert(id);
-            }
-        }
-        alive
+        self.row(id)
+            .await
+            .map_err(wire_of)?
+            .ok_or_else(|| no_job(id))
     }
 
     /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state
     /// gave out (to the job layer's ends of the batch that panicked) may not have been carried out. Blocking (it reads
-    /// the job folders); the store as acknowledged, as [`Inner::live_units`] reads it.
+    /// the job folders). It reads the job store as its last acknowledged batch left it ([`Queue::read_jobs_acked`]: it
+    /// acts outside on what it reads): no ask, so it never waits for the owner, which holds every ask until its restore
+    /// has run.
     pub(super) fn unrecorded_ends(&self, b: &saman::Blocking) -> Vec<String> {
+        // only the ended jobs with a folder and no record of their end are read whole
         self.queue
-            .read_jobs_acked()
-            .into_iter()
-            .filter(|j| {
-                j.phase.ended().is_some()
-                    && eitri::fs::is_dir(b, self.dir(&j.id))
-                    && Self::meta_from(j).is_some()
-                    && self.end_from(b, j).is_none()
+            .read_jobs_acked_where(|id, ended| {
+                ended && eitri::fs::is_dir(b, self.dir(id)) && !self.end_recorded(b, id)
             })
-            .map(|j| j.id)
+            .into_iter()
+            .filter(|j| Self::meta_from(j).is_some() && self.end_from(b, j).is_none())
+            .map(|j| j.id.clone())
             .collect()
+    }
+
+    /// [`Inner::unrecorded_ends`] on a blocking thread, which the stop of the tasks waits for.
+    pub(super) async fn unrecorded_ends_off(self: &Arc<Self>) -> villa::Result<Vec<String>> {
+        let (me, held) = (self.clone(), self.reads.subscribe());
+        crate::clock::blocking(move |b| {
+            let ids = me.unrecorded_ends(b);
+            drop(me);
+            drop(held);
+            ids
+        })
+        .await
     }
 
     /// Records the end of every job the store ended whose folder has no record: the one place that settles what a hub
@@ -628,16 +753,13 @@ impl Inner {
     /// nothing left, returns 0.
     pub(super) async fn finish_unrecorded(self: &Arc<Self>) -> usize {
         let mut recorded = 0;
-        let me = self.clone();
-        let ids = crate::clock::blocking(move |b| me.unrecorded_ends(b))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("exec: the ended jobs' folders were not read: {e}");
-                vec![]
-            });
+        let ids = self.unrecorded_ends_off().await.unwrap_or_else(|e| {
+            tracing::warn!("exec: the ended jobs' folders were not read: {e}");
+            vec![]
+        });
         for id in ids {
             self.finish(&id).await;
-            if self.end(&id).await.is_some() {
+            if matches!(self.end(&id).await, Ok(Some(_))) {
                 recorded += 1;
             }
         }
@@ -649,13 +771,17 @@ impl Inner {
     /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end
     /// comes back); one the store ended has its end recorded now.
     pub(super) fn reattach(self: &Arc<Self>, b2: &saman::Blocking) {
-        let mut running = HashSet::new();
-        // ended by this hub itself (a networked or keyed job): the store's restart leaves them to it
-        let mut ending = HashSet::new();
+        // the plain jobs that ran here: the job store's restore says which it adopted
+        let mut candidates: Vec<Candidate> = vec![];
+        // the wrappers whose command never ran, by the process that leads each one's unit
+        let mut never_ran: Vec<i32> = vec![];
+        // the jobs that ended with the last hub, or while none ran: this start only records their end
+        let mut ending: HashSet<String> = HashSet::new();
         // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
-        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
+        // an ended job whose end is recorded has nothing left to do here, so its record is not read
+        let jobs: std::collections::HashMap<String, Arc<crate::runners::job::Job>> = self
             .queue
-            .read_jobs_acked()
+            .read_jobs_acked_where(|id, ended| !(ended && self.end_recorded(b2, id)))
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
@@ -667,7 +793,7 @@ impl Inner {
             let id = e.file_name().to_string_lossy().to_string();
             let job = jobs.get(&id).cloned();
             if let Some(j) = &job
-                && let Some(mut m) = Self::meta_from(j)
+                && let Some(m) = Self::meta_from(j)
                 && self.end_from(b2, j).is_none()
             {
                 if job
@@ -677,13 +803,9 @@ impl Inner {
                     continue;
                 }
                 // a start here whose process the store does not hold (the last hub stopped between the launch and its
-                // record): its unit is looked up by its fixed name, and a live one is the job's process, kept in the
-                // store before the restart story runs. What kind of job it is (a relay, keys) is the row's, never the
-                // OS's: it takes the restart story of a job of that kind that ran (a keyed or networked one ends with
-                // its reason, a plain one is adopted). The row is read here (`meta_from` above parsed its start
-                // request). No unit: the store's restart puts it back in the queue (it never ran), and no second unit
-                // of the job starts while the first lives
-                let mut relayed = m.relay.is_some();
+                // record): its command never ran, for its wrapper was never told to go ([`unit::go`]). The wrapper ends
+                // by itself; one whose unit (looked up by its fixed name) still lives is ended before the store's
+                // restart, so no second unit of the job meets the first
                 if m.pid.is_none()
                     && matches!(
                         j.phase,
@@ -692,27 +814,13 @@ impl Inner {
                             ..
                         }
                     )
-                    && let Some((needs_relay, keyed)) = Self::kind_from(j)
-                    && let Some((pid, start_time)) = self.scope_leader(b2, &id)
+                    && let Some((pid, _)) = self.scope_leader(b2, &id)
                 {
-                    self.queue.found_unit(
-                        &id,
-                        crate::runners::job::Proc {
-                            pid,
-                            start_time,
-                            unit: Some(unit::unit_name(&id)),
-                            relay: None,
-                            keyed,
-                            entity: None,
-                            at: now(),
-                        },
-                    );
-                    (m.pid, m.start_time, m.keyed) = (Some(pid), Some(start_time), keyed);
-                    relayed |= needs_relay;
+                    never_ran.push(pid);
                 }
-                // a networked job lost its relay with the last hub: it is ended, not adopted (B3), and left out of
-                // `running`, so the sweep below takes its sidecar
-                if relayed {
+                // a networked job lost its relay with the last hub: it is ended, not adopted (B3), and the sweep below
+                // takes its sidecar
+                if m.relay.is_some() {
                     ending.insert(id.clone());
                     let me = self.clone();
                     self.tasks.spawn("exec:end-relayed", async move {
@@ -722,7 +830,7 @@ impl Inner {
                             let shell = me.hooks.shell_env.clone();
                             annall::done(
                                 crate::clock::blocking(move |b| {
-                                    sleipnir::linux::podman::run_limited(
+                                    jord::linux::podman::run_limited(
                                         b,
                                         &podman,
                                         &["rm", "-f", "-t", "0", &name],
@@ -741,7 +849,6 @@ impl Inner {
                 }
                 // a keyed job's key socket and log went with the last hub: it is ended, not adopted
                 if m.keyed {
-                    ending.insert(id.clone());
                     let me = self.clone();
                     // read here, on this blocking thread: the task below only signals
                     let same = m.pid.filter(|&p| {
@@ -765,68 +872,158 @@ impl Inner {
                     });
                     continue;
                 }
-                let alive = matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(b2, p, t));
-                let me = self.clone();
                 // the store ended it but its end was not recorded here
                 if job.as_ref().is_some_and(|j| j.phase.ended().is_some()) {
+                    let me = self.clone();
                     self.tasks.spawn("exec:end-recorded", async move {
                         me.finish(&id).await;
                     });
                     continue;
                 }
-                // it ran here and its process is gone: the store's restart ends it, and its end comes back
-                if !alive {
-                    tracing::info!(
-                        job = id,
-                        pid = ?m.pid,
-                        "exec: a job that ran here has no process now: the store's restart ends it"
-                    );
-                    continue;
-                }
-                tracing::info!(job = id, pid = ?m.pid, "exec: a job adopted: its process is watched again");
-                running.insert(id.clone());
-                // its group is the job store's again: the hub's writer records it, and the next hub finds the row
-                let adopted_pid = m.pid.filter(|_| alive);
-                if let Some(p) = adopted_pid {
-                    draugr::groups::register(b2, p, draugr::groups::Owner::JobStore);
-                }
-                // it still takes its room here (a server takes none)
-                if m.timebox_s.is_some() {
-                    let own = job.map_or(forseti::Priority::P1, |j| j.own);
-                    self.queue.adopt(b2, &id, own, now() as u64);
-                }
-                self.tasks.spawn("exec:watch", async move {
-                    crate::clock::real_long(me.watch(&id, None, None, None, None)).await;
-                    // the job ended: its row goes with its group
-                    if let Some(p) = adopted_pid {
-                        draugr::groups::forget(p);
-                    }
+                // whether its process lives is the job store's restart's to say (the kernel, at the restore below): one
+                // it adopts is watched again, one it does not ends there with its reason, and its end comes back
+                let own = job.map_or(forseti::Priority::P1, |j| j.own);
+                candidates.push(Candidate {
+                    id,
+                    pid: m.pid,
+                    start_time: m.start_time,
+                    timeboxed: m.timebox_s.is_some(),
+                    own,
                 });
             }
         }
         let me = self.clone();
-        let alive: HashSet<String> = running.union(&ending).cloned().collect();
         self.tasks.spawn("exec:queue-restore", async move {
-            me.clone().restore(alive).await;
+            for pid in never_ran {
+                crate::clock::real(draugr::kill_group(
+                    pid,
+                    Duration::from_secs(2),
+                    &draugr::RealSignaller,
+                ))
+                .await;
+            }
+            let adopted = me.clone().restore().await;
+            for c in candidates {
+                if !adopted.contains(&c.id) {
+                    tracing::info!(
+                        job = c.id,
+                        pid = ?c.pid,
+                        "exec: a job that ran here has no process now: the job store's restart ended it"
+                    );
+                    continue;
+                }
+                // it ended by itself while no hub ran: its own exit file is its result, and nothing of it is left to
+                // watch (its time box may be over since, which would name the wrong end)
+                if let (Some(pid), Some(t)) = (c.pid, c.start_time)
+                    && !unit::runs_async(pid, t).await
+                {
+                    tracing::info!(job = c.id, "exec: a job ended while no jobs service ran: its exit file says how");
+                    ending.insert(c.id.clone());
+                    let me = me.clone();
+                    me.clone().tasks.spawn("exec:end-left", async move {
+                        let exit = me.dir(&c.id).join("exit");
+                        let at = crate::clock::blocking(move |b| {
+                            let m = eitri::fs::metadata(b, &exit).ok()?.modified().ok()?;
+                            Some(m.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        me.finish_at(&c.id, at).await;
+                    });
+                    continue;
+                }
+                tracing::info!(job = c.id, pid = ?c.pid, "exec: a job adopted: its process is watched again");
+                me.watch_adopted(c).await;
+            }
             me.restored.send_replace(true);
+            me.sweep_leftovers(ending);
             me.finish_unrecorded().await;
+            me.tell_left_work_ends().await;
         });
-        // a podman client that died with the last hub leaves its container (and a networked job its sidecar): remove
-        // those of this hub's label no running job owns, and the relay images of an older binary
-        if let Some(podman) = self.hooks.podman.clone() {
-            let shell = self.hooks.shell_env.clone();
-            let px_dir = self.hooks.px_dir.clone();
+    }
+
+    /// An adopted job of the last hub, C: its group is the job store's again, it takes its room here again (a server
+    /// takes none), and its process is watched until its end.
+    async fn watch_adopted(self: &Arc<Self>, c: Candidate) {
+        let me = self.clone();
+        let (id, pid, timeboxed, own) = (c.id.clone(), c.pid, c.timeboxed, c.own);
+        annall::done(
             crate::clock::blocking(move |b| {
-                let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
-                container::remove_leftovers(
-                    b,
-                    &shell,
-                    &podman,
-                    &container::owner_tag(b),
-                    &running,
-                    current.as_deref(),
-                )
-            });
-        }
+                if let Some(p) = pid {
+                    draugr::groups::register(b, p, draugr::groups::Owner::JobStore);
+                }
+                if timeboxed {
+                    me.queue.adopt(b, &id, own, now() as u64);
+                }
+            })
+            .await,
+            "crate::clock::blocking",
+        );
+        // guarded as under the hub that started it: the limits are those of its start request
+        let guard = self
+            .queue
+            .job(&c.id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|j| guard_of(&j.pending.clone()?.into_spec(j.place.clone())));
+        let me = self.clone();
+        self.tasks.spawn("exec:watch", async move {
+            crate::clock::real_long(me.watch(&c.id, None, None, None, guard)).await;
+            if let Some(p) = c.pid {
+                draugr::groups::forget(p);
+            }
+        });
+    }
+
+    /// A podman client that died with the last hub leaves its container (and a networked job its sidecar): those of this
+    /// hub's label that are no live attempt's here are removed, and the relay images of an older binary. The job store
+    /// says what is live, asked when the containers are listed, so a job that starts beside the sweep is known: it is in
+    /// the store before its container is made. The jobs in ENDING ended with the last hub: what they left goes.
+    fn sweep_leftovers(self: &Arc<Self>, ending: HashSet<String>) {
+        let queue = self.queue.clone();
+        let Some(podman) = self.hooks.podman.clone() else {
+            return;
+        };
+        let shell = self.hooks.shell_env.clone();
+        let px_dir = self.hooks.px_dir.clone();
+        // a task of the hub's own: a blocking step whose handle is dropped at once is cancelled when it has not begun, so
+        // the sweep would run on some starts and not on others
+        self.tasks.spawn("exec:leftovers", async move {
+            annall::done(
+                crate::clock::blocking(move |b| {
+                    let live = || {
+                        // a job that ended runs nothing here
+                        let jobs = queue.read_jobs_acked_where(|_, ended| !ended).into_iter();
+                        jobs.filter(|j| j.phase.here() && !ending.contains(&j.id))
+                            .map(|j| (j.id.clone(), j.attempt))
+                            .collect()
+                    };
+                    let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
+                    container::remove_leftovers(
+                        b,
+                        &shell,
+                        &podman,
+                        &container::owner_tag(b),
+                        &live,
+                        current.as_deref(),
+                    )
+                })
+                .await,
+                "crate::clock::blocking",
+            );
+        });
+    }
+}
+
+/// The word for how a job ended, as its rows and its record in the work graph say it.
+fn word_of(status: ExecStatus) -> &'static str {
+    match status {
+        ExecStatus::Done => "done",
+        ExecStatus::Stopped => "stopped",
+        ExecStatus::TimedOut => "timed-out",
+        ExecStatus::Infra => "infra",
+        _ => "lost",
     }
 }

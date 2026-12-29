@@ -1,20 +1,25 @@
-//! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2).
+//! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2); its body, the
+//! one commit loop, is [`crate::serve`].
 
 use crate::disk::Disks;
+use crate::keeper::Keeper;
 use crate::pressure::{Event, Gauge, Limits, Reading};
+use crate::serve::{Ask, Body, Job, Kind, Req, Serve, Then};
+use crate::state::{Input, StoreState, Track};
 use crate::sync::{Before, Syncer};
-use crate::wal::Frames;
-use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec, open_store};
+use crate::writes::{Acks, Seq, Writes};
+use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec};
 use saman::owner::ThreadEnd;
 use saman::tree::End;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stund::Instant;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const QUEUE: usize = 256;
+/// The bound of a store's queue (an owner that hands over writes reads [`Handle::queued`] against it).
+pub const QUEUE: usize = 256;
 
 /// How many background requests wait for the thread at most, the one that runs not counted: a background caller that
 /// finds the room taken waits for it (its own backpressure), an interactive caller never does.
@@ -24,12 +29,12 @@ pub(crate) const BACKGROUND: usize = 32;
 /// which the thread checkpoints between two requests (about 1000 pages: SQLite's own automatic threshold, which runs
 /// inside the commit that crosses it and so makes that commit, and every request behind it, wait for the disk). The
 /// file's size is no measure: a checkpoint leaves it as large as it was.
-const WAL_SOFT: u64 = 4 << 20;
+pub(crate) const WAL_SOFT: u64 = 4 << 20;
 
 /// `journal_size_limit`: the WAL a restart of the log cuts back to this size. It only bounds the file on the disk; the
-/// pressure and the checkpoint trigger read the pending frames ([`Frames`]), so a file that stays at this size with
+/// pressure and the checkpoint trigger read the pending frames ([`crate::wal::Frames`]), so a file that stays at this size with
 /// nothing pending is calm.
-const WAL_LIMIT: i64 = 64 << 20;
+pub(crate) const WAL_LIMIT: i64 = 64 << 20;
 
 /// Whose request it is. The thread takes every waiting interactive request before a background one: a request of the
 /// editor, a query or the control plane waits for the one request that runs, never for the work behind it.
@@ -41,76 +46,18 @@ pub enum Lane {
     Background,
 }
 
-/// What a [`Handle::write_then`] runs after the transaction: the committed value, or none.
-type Then<R> = Box<dyn FnOnce(Option<&R>) + Send>;
-
-/// A request's closure: it runs on the store thread with the connection and the thread's beat (for a `COMMIT`). It
-/// answers the measurement of its own work, when it made one (a commit's time): the thread feeds it to its pressure gauge,
-/// the one writer of that state.
-type Run = Box<dyn FnOnce(&Connection, &saman::beat::Beat) -> Option<Event> + Send>;
-
-/// A request on the thread's channel or in its queues.
-struct Req {
-    /// Where it was asked from (the `read` or `write` call's place).
-    at: &'static std::panic::Location<'static>,
-    /// Whether it writes.
-    write: bool,
-    run: Run,
-    /// When the handle sent it: the time since is the age of a background request, the pressure's evidence.
-    queued: stund::Pace,
-}
-
-enum Job {
-    /// A request, for a lane.
-    Run(Lane, Req),
-    /// A checkpoint ran: the frames in the log, and the frames it copied back (the sync thread's report).
-    Checkpointed(u64, u64),
-    Stop,
-}
-
-/// The requests the thread has taken from its channel and not run: one queue for each lane.
-#[derive(Default)]
-struct Waiting {
-    interactive: std::collections::VecDeque<Req>,
-    background: std::collections::VecDeque<Req>,
-    /// The stop was taken: nothing more is read, what waits runs, then the thread ends.
-    stopping: bool,
-    /// The newest report of a checkpoint, until the thread has counted it.
-    checkpointed: Option<(u64, u64)>,
-}
-
-impl Waiting {
-    fn take(&mut self, job: Job) {
-        match job {
-            Job::Checkpointed(log, done) => self.checkpointed = Some((log, done)),
-            Job::Run(Lane::Interactive, req) => self.interactive.push_back(req),
-            Job::Run(Lane::Background, req) => self.background.push_back(req),
-            Job::Stop => self.stopping = true,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.interactive.is_empty() && self.background.is_empty()
-    }
-}
-
 /// Whether a checkpoint's report asks the next checkpoint at once: it copied frames back and more than [`WAL_SOFT`] bytes
 /// of frames still wait. A report that copied nothing means a reader holds the log: asking again would only spin, and the
 /// next write asks as it always did.
-fn asks_again(copied: u64, pending_bytes: u64) -> bool {
+pub(crate) fn asks_again(copied: u64, pending_bytes: u64) -> bool {
     copied > 0 && pending_bytes > WAL_SOFT
 }
 
 /// The store thread's one writer of its own pressure: EVENT goes to the GAUGE, the store's own reading is published when
 /// the pressure moved (a reading that only got newer wakes nobody), and the store tells its disk its level: the disk's one
 /// state is what producers wait on ([`crate::disk`]). A change is one log line.
-fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
+pub(crate) fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
     let now = Instant::now();
-    // a test's new limits come with their hold: the disk holds by it from now on
-    #[cfg(feature = "test-hooks")]
-    if let Event::JudgeBy(limits) = event {
-        out.member.set_hold(limits.hold);
-    }
     let mut moved = false;
     out.watch.send_if_modified(|r| {
         moved = gauge.observe(now, event);
@@ -146,50 +93,121 @@ fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
 }
 
 /// Where the store thread says its pressure: the watch every reader holds, and the change bus once the hub gives one.
-struct Out {
-    watch: watch::Sender<Reading>,
+pub(crate) struct Out {
+    pub(crate) watch: watch::Sender<Reading>,
     /// The store's place on its disk: it says the store's level, and leaves when the thread ends.
-    member: crate::disk::Member,
+    pub(crate) member: crate::disk::Member,
     /// The store's folder and file (`code/ab12.db`): its name in the fact.
-    name: String,
-    bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
+    pub(crate) name: String,
+    pub(crate) bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
     /// The read lane's record of the reads in flight (the handles' too).
-    held: Arc<crate::readers::Log>,
+    pub(crate) held: Arc<crate::readers::Log>,
 }
 
-/// How many reader threads a store has (each owns a read-only connection of its file).
-const READERS: usize = 2;
+/// How many reader threads a writable store has (each owns a read-only connection of its file); a read-only store's
+/// [`Mode::ReadOnly`] names its own.
+pub const READERS: usize = 2;
+
+/// One read: the reader thread's token and its connection (`&mut`, for a caller that uses a backup or a savepoint).
+pub(crate) type ReadJob = Box<dyn FnOnce(&saman::Blocking, &mut Connection) + Send>;
 
 /// A message to a reader thread.
-enum ReadMsg {
-    Run(Box<dyn FnOnce(&Connection) + Send>),
+pub(crate) enum ReadMsg {
+    /// A read.
+    Run(ReadJob),
     Stop,
 }
 
 /// The store's read lane: threads that each own a connection of the file that only reads, so a read never waits for a
 /// request or a commit of the owner thread (WAL readers and the writer do not block each other). The owner thread ends them.
-struct Readers {
-    tx: std::sync::mpsc::Sender<ReadMsg>,
+pub(crate) struct Readers {
+    pub(crate) tx: std::sync::mpsc::Sender<ReadMsg>,
+    rx: Arc<Mutex<std::sync::mpsc::Receiver<ReadMsg>>>,
     threads: Vec<std::thread::JoinHandle<()>>,
+    /// How many threads the lane has once its file is open.
+    n: usize,
+    /// Where each read is recorded while it runs.
+    reads: crate::running::Reads,
 }
 
 impl Readers {
-    /// [`READERS`] threads on read-only connections of PATH (opened here, so a failure is the caller's).
-    fn start(path: &std::path::Path) -> Result<Readers> {
+    /// N threads on read-only connections of PATH (opened here, so a failure is the caller's); each read is recorded in
+    /// READS while it runs.
+    pub(crate) fn start(
+        path: &std::path::Path,
+        n: usize,
+        reads: crate::running::Reads,
+    ) -> Result<Readers> {
+        let mut lane = Readers::deferred(n, reads);
+        lane.threads = lane.threads_on(path)?;
+        Ok(lane)
+    }
+
+    /// The lane of a store whose file is not there yet (`NotReady(Missing)`): no thread until the open
+    /// ([`Readers::restart`]), so a read asked meanwhile waits for the file.
+    pub(crate) fn deferred(n: usize, reads: crate::running::Reads) -> Readers {
         let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
-        let rx = Arc::new(Mutex::new(rx));
+        Readers {
+            tx,
+            rx: Arc::new(Mutex::new(rx)),
+            threads: Vec::new(),
+            n,
+            reads,
+        }
+    }
+
+    /// The threads end and new ones open the file at PATH (another file stands there, or the file is there now): the
+    /// channel stays, so a read asked meanwhile waits for the new threads.
+    pub(crate) fn restart(&mut self, b: &saman::Blocking, path: &std::path::Path) -> Result<()> {
+        self.stop(b);
+        self.threads = self.threads_on(path)?;
+        Ok(())
+    }
+
+    /// The threads end and their connections close; the channel stays, so a read asked meanwhile waits for the next
+    /// threads ([`Readers::restart`]).
+    pub(crate) fn stop(&mut self, b: &saman::Blocking) {
+        for _ in 0..self.threads.len() {
+            saman::delivered(self.tx.send(ReadMsg::Stop), "urdr readers stop");
+        }
+        for t in self.threads.drain(..) {
+            if saman::join(b, t).is_err() {
+                tracing::warn!("a urdr reader thread panicked");
+            }
+        }
+    }
+
+    /// The lane's reader threads, each on a read-only connection of PATH.
+    fn threads_on(&self, path: &std::path::Path) -> Result<Vec<std::thread::JoinHandle<()>>> {
         let mut threads = Vec::new();
-        for _ in 0..READERS {
+        for _ in 0..self.n {
             // `mode=ro`: the owner thread is the store's one writer, and a `read` that writes fails with the error that
             // names it (it belongs on `write`, or on `on_owner` when it needs the owner connection)
-            let conn = crate::open::open_readonly(path)?;
-            let rx = rx.clone();
+            let mut conn = crate::open::open_readonly(path)?;
+            let (rx, reads) = (self.rx.clone(), self.reads.clone());
+            let path = path.to_path_buf();
             let thread = saman::spawn_thread("urdr-read", move |b| {
+                mark_own_thread();
                 loop {
                     // one reader waits for the next message; the others wait for the lock
                     let msg = saman::recv(b, &saman::lock(&rx));
                     match msg {
-                        Ok(ReadMsg::Run(job)) => job(&conn),
+                        Ok(ReadMsg::Run(job)) => {
+                            // to the end of the arm: until the connection has no state of the file any more
+                            let _runs = reads.begin();
+                            job(b, &mut conn);
+                            // a read that left its connection inside a transaction holds a snapshot that would block
+                            // the checkpoints: the connection is closed and a fresh one takes its place
+                            if !conn.is_autocommit() {
+                                match crate::open::open_readonly(&path) {
+                                    Ok(fresh) => conn = fresh,
+                                    Err(e) => {
+                                        tracing::warn!("a urdr reader cannot reopen its file: {e}");
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         Ok(ReadMsg::Stop) | Err(_) => break,
                     }
                 }
@@ -198,11 +216,11 @@ impl Readers {
             .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
             threads.push(thread);
         }
-        Ok(Readers { tx, threads })
+        Ok(threads)
     }
 
     /// Every read asked so far runs, then the threads end and their connections close.
-    fn end(self, b: &saman::Blocking) {
+    pub(crate) fn end(self, b: &saman::Blocking) {
         for _ in &self.threads {
             saman::delivered(self.tx.send(ReadMsg::Stop), "urdr readers stop");
         }
@@ -214,30 +232,194 @@ impl Readers {
     }
 }
 
-/// What the store thread runs now: where its request came from and since when.
-type Running = Arc<Mutex<Option<(&'static std::panic::Location<'static>, Instant)>>>;
-
-/// Owns the store thread. `shutdown` ends it and waits (a blocking call: off the runtime); a drop without it only reports
-/// and asks the thread to end, and never waits. Pending requests fail with `Error::Closed`.
-pub struct Store {
-    tx: mpsc::Sender<Job>,
-    /// The thread and its end: the ask, the thread's own end signal, the join.
-    thread: ThreadEnd,
-    /// The thread's heartbeat (see [`Store::beat`]).
-    beat: Arc<saman::beat::Beat>,
+/// F on a reader thread of the lane READS, recorded in HELD while it runs (ROOM, when there is one, is held until it has
+/// run). The one send of a read to a lane: a store's handle and an owned file's [`crate::ReadLane`] both use it.
+pub(crate) async fn lane_read<R: Send + 'static>(
+    reads: &std::sync::mpsc::Sender<ReadMsg>,
+    held: &Arc<crate::readers::Log>,
+    room: Option<tokio::sync::OwnedSemaphorePermit>,
+    at: &'static std::panic::Location<'static>,
+    f: impl FnOnce(&saman::Blocking, &mut Connection) -> Result<R> + Send + 'static,
+) -> Result<R> {
+    let (reply, answer) = oneshot::channel();
+    let held = Arc::clone(held);
+    let label = format!("{}:{}", at.file(), at.line());
+    let run = Box::new(move |b: &saman::Blocking, conn: &mut Connection| {
+        let _room = room;
+        let held = held.begin(label);
+        let out = catch_unwind(AssertUnwindSafe(|| f(b, conn)));
+        // the read is no longer in flight when its caller has the answer
+        drop(held);
+        saman::delivered(
+            reply.send(out.unwrap_or(Err(Error::Panicked))),
+            "urdr read reply",
+        );
+    });
+    reads.send(ReadMsg::Run(run)).map_err(|_| Error::Closed)?;
+    answer.await.map_err(|_| Error::Closed)?
 }
 
-/// A thread's beat named NAME: not critical (the thread does not know its place in the hub). The owner that opened the
-/// store and knows its stall stops the hub's work says so: `store.beat().set_critical(true)`.
-pub(crate) fn beat_of(name: &'static str) -> Arc<saman::beat::Beat> {
-    saman::beat::Beat::new(name, &["request", "commit", "maintain"], BUDGET, false)
+/// FOLDER, or the nearest folder above it that is there (a store's folder that is not made yet is on that disk).
+fn nearest_folder<'p>(b: &saman::Blocking, folder: &'p std::path::Path) -> &'p std::path::Path {
+    let mut at = folder;
+    loop {
+        if eitri::fs::metadata(b, at).is_ok_and(|m| m.is_dir()) {
+            return at;
+        }
+        match at.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(up) => at = up,
+            None => return std::path::Path::new("."),
+        }
+    }
+}
+
+/// The name of the store thread of the file at PATH, `urdr:<file name>`: a thread list or a stack names the file.
+pub(crate) fn thread_name(path: &std::path::Path) -> String {
+    format!(
+        "urdr:{}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    )
+}
+
+/// The store's folder and file (`code/ab12.db`): its name in the pressure's fact.
+pub(crate) fn name_of(path: &std::path::Path) -> String {
+    let part = |p: Option<&std::ffi::OsStr>| {
+        p.map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    match path.parent().and_then(std::path::Path::file_name) {
+        Some(dir) => format!("{}/{}", part(Some(dir)), part(path.file_name())),
+        None => part(path.file_name()),
+    }
+}
+
+/// What the store thread runs now: where its request came from and since when.
+pub(crate) type Running = Arc<Mutex<Option<(&'static std::panic::Location<'static>, Instant)>>>;
+
+/// Owns the store thread. `shutdown` ends it and waits (a blocking call: off the runtime). A drop without it asks the
+/// thread to end; the drop of the last of the store and its handles also joins the thread when it is not on a runtime's
+/// thread or on one of the store's own threads, so the file's lease is free when that drop returns ([`Ends`]). Pending
+/// requests fail with `Error::Closed`.
+pub struct Store {
+    /// The thread's end and the store's state, shared with every handle: the last of them to go ends the thread.
+    ends: Arc<Ends>,
+    /// The thread's heartbeat (see [`Store::beat`]).
+    beat: Arc<saman::beat::Beat>,
+    /// What the thread runs now, for a close that does not end in its bound.
+    running: Running,
+}
+
+/// The store thread's end and the store's state: one per store, held by the store and by each of its handles. When the
+/// last of them goes, the thread is ended and joined there, unless that drop runs on a runtime's thread (it must not
+/// block) or on one of the store's own threads (it would wait for itself): then the thread's own drop reports once and
+/// asks, and the lease goes when the thread ends.
+pub(crate) struct Ends {
+    /// The thread and its end: the ask, the thread's own end signal, the join.
+    thread: Mutex<ThreadEnd>,
+    /// The store's state: its thread writes it; the close gives only `Stuck` and `Panicked`, through the same transition.
+    track: Track,
+}
+
+std::thread_local! {
+    /// Whether this thread is one of a store's own (its owner thread, a reader, the sync thread): a drop there never
+    /// joins the store thread.
+    static OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mark the calling thread as one of a store's own threads ([`Ends`]).
+pub(crate) fn mark_own_thread() {
+    OWN.with(|own| own.set(true));
+}
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let thread = self
+            .thread
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tokio::runtime::Handle::try_current().is_ok() || OWN.with(std::cell::Cell::get) {
+            // the thread's own drop reports (once) and asks; the lease goes when the thread ends
+            return;
+        }
+        if thread.end_unbounded() == End::Panicked {
+            tracing::warn!("the urdr store thread panicked outside a request");
+            self.track.transition(Input::Panicked);
+        }
+    }
+}
+
+/// Held by the store thread's body: when the thread unwinds from a panic, the store's state is `Ended(Panicked)` through
+/// its one transition, and the owner is woken to read it. A quiet end writes nothing here (the thread wrote `Closed`).
+struct PanicEnd {
+    track: Track,
+    wake: Option<crate::writes::OnAcks>,
+}
+
+impl Drop for PanicEnd {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        tracing::error!("the urdr store thread panicked: the store has ended");
+        self.track.transition(Input::Panicked);
+        if let Some(wake) = &self.wake
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(wake.as_ref())).is_err()
+        {
+            tracing::warn!("a store's owner wake panicked");
+        }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // the owner's drop ends the thread: a handle left is served `Error::Closed`, and the last of them joins it
+        let thread = saman::lock(&self.ends.thread);
+        if !thread.ended() {
+            thread.ask();
+        }
+    }
+}
+
+/// How a store opens: what [`Store::spawn_in`] takes besides the file.
+pub(crate) struct Opts<'a> {
+    pub(crate) limits: Limits,
+    /// What the sync thread runs ahead of each checkpoint (a test holds the thread).
+    pub(crate) before: Option<Before>,
+    /// The disks the store joins (none: a private one).
+    pub(crate) disks: Option<&'a Disks>,
+    /// The threads of the read lane (none: the mode's).
+    pub(crate) readers: Option<usize>,
+    pub(crate) health: saman::beat::Health,
+    pub(crate) writes: Writes,
+}
+
+impl Opts<'_> {
+    pub(crate) fn standard() -> Opts<'static> {
+        Opts {
+            limits: Limits::standard(),
+            before: None,
+            disks: None,
+            readers: None,
+            health: saman::beat::Health::Shown,
+            writes: Writes::default(),
+        }
+    }
+}
+
+/// A thread's beat named NAME, whose stall means HEALTH for the hub: the owner that opens the store knows its place in
+/// the hub (`Health::Service` for a store whose stall stops the hub's work, `Health::Shown` for the others) and gives it
+/// at the open, so the beat says so from the open on.
+pub(crate) fn beat_of(name: &'static str, health: saman::beat::Health) -> Arc<saman::beat::Beat> {
+    saman::beat::Beat::new(name, &["request", "commit", "open"], BUDGET, health)
 }
 
 /// The label of a `COMMIT` in the beat (see [`beat_of`]).
 pub(crate) const COMMIT: usize = 1;
 
-/// The label of the writer's maintenance (`VACUUM`, the checkpoint) in the beat (see [`beat_of`]).
-pub(crate) const MAINTAIN: usize = 2;
+/// The label of a store's open (its file, a schema step and the backup before it) in the beat (see [`beat_of`]).
+const OPEN: usize = 2;
 
 /// `COMMIT` on CONN, the beat saying so: a commit takes as long as the disk takes (the fsync), so it is no stall
 /// (`State::Slow`: the control plane reports its age). The request goes on as `Busy` after it.
@@ -254,6 +436,29 @@ pub(crate) fn commit(
 /// How long a store's request may run before the watchdog counts the thread as stalled.
 const BUDGET: Duration = Duration::from_secs(5);
 
+/// The opens of the process so far: what makes the versions of two opens of one file unlike.
+static OPENS: AtomicU64 = AtomicU64::new(0);
+
+/// The version of a store's file in this process ([`Handle::version`]): the open it belongs to and the commits since. The
+/// versions of two opens say nothing about each other, so neither reaches the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version {
+    open: u64,
+    commits: u64,
+}
+
+impl Version {
+    /// The version of the open numbered OPEN after COMMITS commits, for a test of what keeps values by version.
+    pub const fn of(open: u64, commits: u64) -> Version {
+        Version { open, commits }
+    }
+
+    /// Whether what was read at SELF holds every commit that NOW counts.
+    pub const fn reaches(self, now: Version) -> bool {
+        self.open == now.open && self.commits >= now.commits
+    }
+}
+
 /// A cheap, cloneable way to send closures to the store thread.
 #[derive(Clone)]
 pub struct Handle {
@@ -264,12 +469,18 @@ pub struct Handle {
     lane: Lane,
     /// The room of the background lane: a background request holds one permit until it has run.
     room: Arc<tokio::sync::Semaphore>,
-    /// The store's read lane (none: a read-only store reads on its owner thread).
+    /// The store's read lane.
     reads: Option<std::sync::mpsc::Sender<ReadMsg>>,
     /// Whether `read` goes to the read lane; [`Handle::on_owner`] turns it off.
     pooled: bool,
     /// How many checkpoints the thread has run (a fact for `doctor`).
     checkpoints: Arc<std::sync::atomic::AtomicU64>,
+    /// This open of the store, unlike each other one of the process ([`Version`]).
+    open: u64,
+    /// How many times the file changed since the store opened ([`Handle::version`]).
+    version: Arc<std::sync::atomic::AtomicU64>,
+    /// Who the store's thread tells of each change ([`Handle::on_commit`]).
+    commits: crate::serve::Commits,
     /// The reads of the read lane that run now ([`Handle::held_readers`]).
     held: Arc<crate::readers::Log>,
     /// What the store's own thread says of its work ([`Handle::own_pressure`]): the thread is its one writer.
@@ -282,12 +493,22 @@ pub struct Handle {
     sink: Arc<std::sync::OnceLock<straumr::Volatile>>,
     /// The store's folder and file (`code/ab12.db`): the name of its fact.
     name: Arc<str>,
+    /// The last write's number, and the lock that makes the order of the numbers the order of the queue.
+    seq: Arc<Mutex<Seq>>,
+    /// The store's acks: its thread is the one writer.
+    acks: Acks,
+    /// The store's state.
+    state: watch::Receiver<StoreState>,
+    /// The posts and handed-over writes the full queue refused ([`Handle::dropped_posts`]).
+    dropped: Arc<AtomicU64>,
+    /// The thread's end, shared with the store: the last of the store and its handles to go ends it ([`Ends`]).
+    _ends: Arc<Ends>,
 }
 
 impl Store {
     /// Open the file (migrating a read-write one) on the caller, then move the connection to its own thread.
     pub fn spawn(b: &saman::Blocking, spec: StoreSpec) -> Result<(Store, Handle)> {
-        Store::spawn_with(b, spec, Limits::DEFAULT)
+        Store::spawn_with(b, spec, Limits::standard())
     }
 
     /// [`Store::spawn`] judging its pressure by LIMITS (a test's small numbers).
@@ -301,13 +522,63 @@ impl Store {
 
     /// [`Store::spawn`] on the disks of DISKS: the store shares its disk's one pressure with every store that DISKS holds
     /// on the same device (the hub makes one `Disks` and opens every store on it). [`Store::spawn`] makes a private
-    /// `Disks`, on which the store is alone.
+    /// `Disks`, on which the store is alone. HEALTH is what a stall of the store means for the hub (its beat's class,
+    /// from the open on): `Health::Service` for a store whose stall stops the hub's work, else `Health::Shown`.
     pub fn spawn_on(
         b: &saman::Blocking,
         spec: StoreSpec,
         disks: &Disks,
+        health: saman::beat::Health,
     ) -> Result<(Store, Handle)> {
-        Store::spawn_in(b, spec, Limits::DEFAULT, None, Some(disks))
+        Store::spawn_in(
+            b,
+            spec,
+            Opts {
+                disks: Some(disks),
+                health,
+                ..Opts::standard()
+            },
+        )
+    }
+
+    /// [`Store::spawn_on`] for a store whose owner says how it commits (WRITES: what a failed write does, the group limit,
+    /// the publish hook).
+    pub fn spawn_writes(
+        b: &saman::Blocking,
+        spec: StoreSpec,
+        disks: &Disks,
+        health: saman::beat::Health,
+        writes: Writes,
+    ) -> Result<(Store, Handle)> {
+        Store::spawn_in(
+            b,
+            spec,
+            Opts {
+                disks: Some(disks),
+                health,
+                writes,
+                ..Opts::standard()
+            },
+        )
+    }
+
+    /// [`Store::spawn_on`] with READERS threads on the read lane (at least one), for a store whose readers run long and
+    /// many at once (Hrafn's queries): the number is the owner's data, never a literal at the call.
+    pub fn spawn_readers(
+        b: &saman::Blocking,
+        spec: StoreSpec,
+        disks: &Disks,
+        readers: usize,
+    ) -> Result<(Store, Handle)> {
+        Store::spawn_in(
+            b,
+            spec,
+            Opts {
+                disks: Some(disks),
+                readers: Some(readers.max(1)),
+                ..Opts::standard()
+            },
+        )
     }
 
     /// [`Store::spawn_with`] with BEFORE, which the sync thread runs ahead of each checkpoint (a test holds the thread).
@@ -317,106 +588,164 @@ impl Store {
         limits: Limits,
         before: Option<Before>,
     ) -> Result<(Store, Handle)> {
-        Store::spawn_in(b, spec, limits, before, None)
+        Store::spawn_in(
+            b,
+            spec,
+            Opts {
+                limits,
+                before,
+                ..Opts::standard()
+            },
+        )
     }
 
-    /// The one open: DISKS (none: a private one, with LIMITS' hold) say which disk the store joins.
+    /// The one open: OPTS' disks (none: a private one, with the limits' hold) say which disk the store joins; its health
+    /// is the class of the store's beat; its writes say how the store commits. A writable store takes the file's lease
+    /// (`<file>.writer`) first: a writer of the file in another process refuses it ([`Error::Leased`]), and one of this
+    /// process is waited for until its end.
     pub(crate) fn spawn_in(
         b: &saman::Blocking,
         spec: StoreSpec,
-        limits: Limits,
-        before: Option<Before>,
-        disks: Option<&Disks>,
+        opts: Opts<'_>,
     ) -> Result<(Store, Handle)> {
-        let writable = !matches!(spec.mode, Mode::ReadOnly);
-        let mut conn = open_store(b, &spec)?;
-        // the frames in the log after the last commit: SQLite's WAL hook sets it on this thread, and this thread reads it
-        let log = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        // the bytes of a WAL page, for the frames' size
-        let page: u64 = if writable {
-            // the WAL is checkpointed by the sync thread, never inside a commit and never by this thread (`WAL_SOFT`)
-            conn.pragma_update(None, "wal_autocheckpoint", 0)?;
-            conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
-            // the hook comes after the pragma: `wal_autocheckpoint` registers a hook of its own and this one replaces it
-            let held = log.clone();
-            conn.wal_hook(Some(move |_wal: &mut rusqlite::hooks::Wal, frames| {
-                held.store(u64::try_from(frames).unwrap_or(0), Ordering::Relaxed);
-                Ok(())
-            }))?;
-            let size: i64 = conn.query_row("pragma page_size", [], |r| r.get(0))?;
-            u64::try_from(size).unwrap_or(4096)
-        } else {
-            4096
-        };
-        let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
-        // a writable store reads on connections of its own, and its WAL is flushed by a thread of its own
-        let readers = if writable {
-            Some(Readers::start(&spec.path)?)
-        } else {
-            None
-        };
-        let reads = readers.as_ref().map(|r| r.tx.clone());
-        let syncer = if writable {
-            let counted = Arc::new(std::sync::atomic::AtomicU64::new(0));
-            Some((
-                Syncer::start(&spec.path, counted.clone(), before, {
-                    // weak: the report does not keep the thread's queue open
-                    let weak = tx.downgrade();
-                    Box::new(move |log, done| {
-                        if let Some(tx) = weak.upgrade()
-                            && tx.try_send(Job::Checkpointed(log, done)).is_err()
-                        {
-                            // the report is lost: the pending count stays high until the next checkpoint's report
-                            tracing::debug!(
-                                "urdr: a checkpoint's report found the store's queue full"
-                            );
-                        }
-                    })
-                })?,
-                counted,
-            ))
-        } else {
-            None
-        };
-        let running: Running = Arc::default();
-        let seen = running.clone();
-        let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
-        let mine = beat.clone();
-        let checkpoints = syncer.as_ref().map_or_else(
-            || Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            |(_, counted)| counted.clone(),
-        );
-        let syncer = syncer.map(|(s, _)| s);
-        let path = spec.path.clone();
-        // the store's folder and file (`code/ab12.db`): its name in the pressure's fact
-        let name = {
-            let part = |p: Option<&std::ffi::OsStr>| {
-                p.map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            };
-            match path.parent().and_then(std::path::Path::file_name) {
-                Some(dir) => format!("{}/{}", part(Some(dir)), part(path.file_name())),
-                None => part(path.file_name()),
-            }
-        };
-        let (pressure_tx, own) = watch::channel(Reading::UNSEEN);
-        let sink = Arc::new(std::sync::OnceLock::new());
-        let held = crate::readers::Log::new(name.as_str().into());
+        let Opts {
+            limits,
+            before,
+            disks,
+            readers,
+            health,
+            writes,
+        } = opts;
+        let writable = !matches!(spec.mode, Mode::ReadOnly { .. });
         // the store's place on its disk (the device of the file's folder): a store opened with no `Disks` is alone on a
         // private one
         let private;
         let disks = match disks {
             Some(d) => d,
             None => {
-                private = Disks::new(stund::current_provider(), limits.hold);
+                private = Disks::default();
                 &private
             }
         };
+        // one writer of the file, in this process and in any other: the lease is held until the connection is closed. A
+        // store with an opening rule whose file cannot be made yet (its folder is not there) starts `NotReady(Missing)`:
+        // its next group (or `open_again`) takes the lease and opens the file (`Serve::reopen`). Why, for the log.
+        let mut missing: Option<String> = None;
+        let lease = if writable {
+            match crate::lease::Lease::take(b, &spec.path) {
+                Ok(l) => Some(l),
+                Err(e @ Error::Leased { .. }) => return Err(e),
+                Err(e) if writes.open.is_some() => {
+                    missing = Some(e.to_string());
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+        // the beat exists before the open and is busy in `open` during it: a slow open (a slow disk, a schema step, the
+        // backup before it) is the store's stall, judged by its health class (a `Service` store is `degraded`, the hub
+        // is not killed); an open that fails drops the beat with it
+        let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file), health);
+        beat.busy(OPEN);
+        // the drill's slow open (test-hooks)
+        #[cfg(feature = "test-hooks")]
+        disks.wait_open_hold(Some(&beat));
+        let opened = match &missing {
+            Some(_) => None,
+            None => match crate::serve::open_owner(b, &spec, writes.open.as_ref()) {
+                Ok(x) => Some(x),
+                Err(e) if writes.open.is_some() => {
+                    missing = Some(e.to_string());
+                    None
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        // a store with no file yet holds a stand-in connection that serves nothing (every group opens the file first)
+        let (mut conn, outcome) = match opened {
+            Some(x) => x,
+            None => (crate::open::stand_in()?, None),
+        };
+        let id = crate::serve::file_id(b, &spec.path);
+        // the frames in the log after the last commit: SQLite's WAL hook sets it on this thread, and this thread reads it
+        let log = Arc::new(AtomicU64::new(0));
+        // the rows each write touches, for the publish hook
+        let touched: Option<crate::serve::Touched> =
+            writes.publish.as_ref().map(|_| Arc::default());
+        // the bytes of a WAL page, for the frames' size
+        let page: u64 = if writable && missing.is_none() {
+            crate::serve::prepare(&mut conn, &log, touched.as_ref())?
+        } else {
+            4096
+        };
+        // one place more than the requests may take: the stop's own ([`ThreadEnd`]'s ask, below)
+        let (tx, rx) = mpsc::channel::<Job>(QUEUE + 1);
+        // every store reads on connections of its own (a read-only store too: its owner thread only holds the file open);
+        // a writable store's WAL is flushed by a thread of its own
+        let n = readers.unwrap_or_else(|| spec.mode.readers());
+        let readers = Some(match missing {
+            Some(_) => Readers::deferred(n, disks.reads().clone()),
+            None => Readers::start(&spec.path, n, disks.reads().clone())?,
+        });
+        let reads = readers.as_ref().map(|r| r.tx.clone());
+        // the fault drill's hold of these disks' sync threads (test-hooks)
+        #[cfg(feature = "test-hooks")]
+        let before = disks.held_before(before);
+        let counted = Arc::new(AtomicU64::new(0));
+        // the sync thread's start, again after a re-open: its reports go to the store's queue
+        let make_syncer: Option<crate::serve::MakeSyncer> = writable.then(|| {
+            let (counted, weak, limit) = (counted.clone(), tx.downgrade(), limits.wal_hard);
+            let running = disks.reads().clone();
+            Box::new(move |path: &std::path::Path| {
+                let weak = weak.clone();
+                Syncer::start(
+                    path,
+                    limit,
+                    running.clone(),
+                    counted.clone(),
+                    before.clone(),
+                    Box::new(move |ran| {
+                        // weak: the report does not keep the thread's queue open
+                        if let Some(tx) = weak.upgrade()
+                            && tx.try_send(Job::Checkpointed(ran)).is_err()
+                        {
+                            // the report is lost: the pending count stays high until the next checkpoint's report
+                            tracing::debug!(
+                                "urdr: a checkpoint's report found the store's queue full"
+                            );
+                        }
+                    }),
+                )
+            }) as crate::serve::MakeSyncer
+        });
+        // a store with no file yet starts its sync thread at its open (`Serve::reopen`)
+        let syncer = match &make_syncer {
+            Some(make) if missing.is_none() => Some(make(&spec.path)?),
+            _ => None,
+        };
+        let running: Running = Arc::default();
+        // the open is done: the thread waits for work
+        beat.idle();
+        let mine = beat.clone();
+        let checkpoints = counted;
+        let path = spec.path.clone();
+        // the store's folder and file (`code/ab12.db`): its name in the pressure's fact
+        let name = name_of(&path);
+        let (pressure_tx, own) = watch::channel(Reading::UNSEEN);
+        let sink = Arc::new(std::sync::OnceLock::new());
+        let held = crate::readers::Log::new(name.as_str().into());
+        #[cfg(feature = "test-hooks")]
+        if let Some(s) = &syncer {
+            disks.hold_asks(s.asker());
+        }
         let folder = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(std::path::Path::new("."));
-        let member = disks.join(b, folder, &name)?;
+        // a folder that is not there yet is on the disk of the nearest one that is
+        let member = disks.join(b, nearest_folder(b, folder), &name)?;
         let pressure = member.watch();
         let disk = member.viewer();
         let out = Out {
@@ -426,135 +755,102 @@ impl Store {
             bus: sink.clone(),
             held: held.clone(),
         };
-        let asker = tx.clone();
+        let (track, state) = Track::new();
+        match &missing {
+            Some(why) => {
+                tracing::info!(path = %path.display(), "urdr: the store's file cannot be made yet ({why}): it opens at its next group");
+                track.transition(Input::Opened(Err(crate::state::NotReady::Missing(
+                    why.clone(),
+                ))));
+            }
+            None => track.transition(crate::serve::input_of(outcome.as_ref())),
+        }
+        let (acks_tx, acks) = watch::channel(0);
+        let on_panic = PanicEnd {
+            track: track.clone(),
+            wake: writes.on_acks.clone(),
+        };
+        let version = Arc::new(AtomicU64::new(0));
+        let open = OPENS.fetch_add(1, Ordering::Relaxed);
+        let commits = crate::serve::Commits::default();
+        let serve = Serve::new(crate::serve::Parts {
+            spec,
+            writes,
+            writable,
+            conn,
+            id,
+            log: log.clone(),
+            touched,
+            readers,
+            make_syncer,
+            track: track.clone(),
+            acks: acks_tx,
+            running: running.clone(),
+            reads: disks.reads().clone(),
+            version: version.clone(),
+            open,
+            commits: commits.clone(),
+            lease,
+        });
+        // the stop's own place in the queue, taken now: a full queue cannot refuse it, and it is sent once
+        let place = tx.clone().try_reserve_owned().map_err(|_| Error::Closed)?;
+        let place = Mutex::new(Some(place));
         let thread = ThreadEnd::start(
-            "urdr",
+            &thread_name(&path),
             move || {
-                // a full queue refuses: the caller asks again once the thread has taken some
-                if asker.try_send(Job::Stop).is_err() {
-                    tracing::debug!("the urdr store's queue is full: the stop is asked again");
+                if let Some(place) = saman::lock(&place).take() {
+                    place.send(Job::Stop);
                 }
             },
             move |b| {
                 // a panic of a request reads as `Dead`, a quiet end as `Idle`
                 let _alive = mine.guard();
-                // the pressure: this thread is its one writer, and a restart starts it `Normal` again
-                let mut gauge = Gauge::new(limits);
-                let mut waiting = Waiting::default();
-                // a write left the WAL past `WAL_SOFT`: a checkpoint is due (an event of a request, never a timer)
-                let mut due = false;
-                // the frames that wait for a checkpoint: this thread is their one writer
-                let mut frames = Frames::default();
-                loop {
-                    // what has come is taken in, so that the next request is chosen by lane
-                    while !waiting.stopping {
-                        match rx.try_recv() {
-                            Ok(job) => waiting.take(job),
-                            Err(mpsc::error::TryRecvError::Empty) => break,
-                            Err(mpsc::error::TryRecvError::Disconnected) => {
-                                waiting.stopping = true;
-                            }
-                        }
-                    }
-                    // a checkpoint ran: what it copied back is no longer pending, and the gauge hears it
-                    if let Some((in_log, copied)) = waiting.checkpointed.take() {
-                        frames.checkpointed(in_log, copied);
-                        let pending = frames.pending() * page;
-                        feed(&mut gauge, &out, Event::Checkpointed(pending));
-                        // the report is an event: it asks the next checkpoint while frames wait over the soft limit and
-                        // this one made progress (no progress is a reader holding the log: a write asks again)
-                        if asks_again(copied, pending)
-                            && let Some(s) = &syncer
-                        {
-                            s.ask();
-                        }
-                    }
-                    let next = waiting.interactive.pop_front();
-                    let next = match next {
-                        Some(req) => Some(req),
-                        None if due => {
-                            // asked of the sync thread, which flushes on a connection of its own: nothing here waits
-                            due = false;
-                            if let Some(s) = &syncer {
-                                s.ask();
-                            }
-                            continue;
-                        }
-                        None => {
-                            let depth = waiting.background.len();
-                            let req = waiting.background.pop_front();
-                            if let Some(req) = &req {
-                                // what a background request waited, and how many wait with it: the pressure's evidence
-                                let age = req.queued.since(Instant::now());
-                                feed(&mut gauge, &out, Event::QueueAge(age));
-                                feed(&mut gauge, &out, Event::Depth(depth));
-                            }
-                            req
-                        }
-                    };
-                    let Some(Req {
-                        at,
-                        write,
-                        run: job,
-                        ..
-                    }) = next
-                    else {
-                        if waiting.stopping {
-                            break;
-                        }
-                        match rx.blocking_recv() {
-                            Some(job) => waiting.take(job),
-                            None => waiting.stopping = true,
-                        }
-                        continue;
-                    };
-                    *saman::lock(&seen) = Some((at, Instant::now()));
-                    mine.busy(0);
-                    let measured = job(&conn, &mine);
-                    mine.idle();
-                    *saman::lock(&seen) = None;
-                    if let Some(event) = measured {
-                        feed(&mut gauge, &out, event);
-                    }
-                    if write {
-                        frames.committed(log.load(Ordering::Relaxed));
-                        let wal = frames.pending() * page;
-                        feed(&mut gauge, &out, Event::Wal(wal));
-                        if wal > WAL_SOFT {
-                            due = true;
-                        }
-                    }
-                }
-                debug_assert!(waiting.is_empty());
-                // every connection of the file closes before the thread's end signal: the readers' and the sync
-                // thread's too
-                if let Some(r) = readers {
-                    r.end(b);
-                }
-                if let Some(s) = syncer {
-                    s.end(b);
-                }
-                drop(conn);
+                // a panic of the thread itself is its end, written as it unwinds (never found out later by a close)
+                let _on_panic = on_panic;
+                mark_own_thread();
+                // the pressure, the frames that wait for a checkpoint and the sync thread: this thread is their one writer,
+                // and a restart starts the pressure `Normal` again
+                let keeper = Keeper::new(Gauge::new(limits), out, page, log.clone(), syncer);
+                serve.run(b, rx, keeper, &mine);
             },
         )
         .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+        let ends = Arc::new(Ends {
+            thread: Mutex::new(thread),
+            track,
+        });
         let handle = Handle {
-            tx: tx.clone(),
+            tx,
             writable,
-            running,
+            running: running.clone(),
             lane: Lane::Interactive,
             room: Arc::new(tokio::sync::Semaphore::new(BACKGROUND)),
             reads,
             pooled: true,
             checkpoints,
+            open,
+            version,
+            commits,
             held,
             own,
             pressure,
             disk,
             sink,
             name: name.into(),
+            seq: Arc::default(),
+            acks,
+            state,
+            dropped: Arc::default(),
+            _ends: ends.clone(),
         };
-        Ok((Store { tx, thread, beat }, handle))
+        Ok((
+            Store {
+                ends,
+                beat,
+                running,
+            },
+            handle,
+        ))
     }
 
     /// The thread's heartbeat: `Busy` with label `request` while a request runs, `Idle` between them, `Dead` when the
@@ -565,16 +861,63 @@ impl Store {
 
     /// A handle that asks the thread to stop, and says when it has, with no runtime ([`Stopper`]): the hub's forced end.
     pub fn stopper(&self) -> Stopper {
-        self.thread.stopper()
+        saman::lock(&self.ends.thread).stopper()
     }
 
-    /// Stop the thread and wait for it, which closes the connection: the one end of a store (a drop only reports).
-    /// Blocking: not for an async worker. The stop waits for room in a full queue, so it is always delivered.
-    pub fn shutdown(mut self) {
-        saman::delivered(self.tx.blocking_send(Job::Stop), "urdr store stop");
-        if self.thread.end_unbounded() == End::Panicked {
+    /// Stop the thread and wait for it, which closes the connection: the store's end on any thread ([`Ends`] for a drop).
+    /// It blocks until the thread has written what was queued before and has ended; it never waits for room in the queue
+    /// (so a runtime's thread may call it, as the graph writer's callers do): the stop has its own place there.
+    pub fn shutdown(self) {
+        if saman::lock(&self.ends.thread).end_unbounded() == End::Panicked {
             tracing::warn!("the urdr store thread panicked outside a request");
+            self.ends.track.transition(Input::Panicked);
         }
+    }
+
+    /// The store's state now ([`StoreState`]).
+    pub fn state(&self) -> StoreState {
+        self.ends.track.now()
+    }
+
+    /// Stop the thread and wait for its end at most BOUND (real time; a protocol deadline: the hub's stop gives it). The
+    /// end, `Ended(Closed)` (or `Ended(Panicked)`), or `Stuck` with what the thread runs: such a thread is left, and the
+    /// hub's stop forces its end. Blocking: not for an async worker. What is queued before the stop is written first; the
+    /// stop has its own place in the queue, so a full one takes it too, and a `Stuck` thread that goes on ends by it.
+    pub fn close(&self, bound: Duration) -> StoreState {
+        let end = saman::lock(&self.ends.thread).end(bound);
+        match end {
+            End::Stuck { after, call } => {
+                let (call, since) = match *saman::lock(&self.running) {
+                    Some((at, since)) => (format!("{}:{}", at.file(), at.line()), since.elapsed()),
+                    None => (call, after),
+                };
+                self.ends.track.transition(Input::Stuck {
+                    since_ms: u64::try_from(since.as_millis()).unwrap_or(u64::MAX),
+                    call,
+                });
+            }
+            End::Panicked => self.ends.track.transition(Input::Panicked),
+            // the thread's own end gave `Closed` (or an end before it)
+            _ => {}
+        }
+        self.ends.track.now()
+    }
+
+    /// The end of a store whose close was `Stuck`, waited for with no bound: `Ended`. Only the forced end's wait calls
+    /// it (the process ends first when the thread does not). Blocking: not for an async worker.
+    pub fn join(&self) -> StoreState {
+        // the thread writes its own end as it ends (`Closed`, or `Panicked` as it unwinds): nothing is read in here
+        if saman::lock(&self.ends.thread).end_unbounded() == End::Panicked {
+            self.ends.track.transition(Input::Panicked);
+        }
+        // a thread that ended with neither (it never reached its own end): its own typed end, never read as a panic
+        if !self.ends.track.now().is_end() {
+            tracing::warn!(
+                "the urdr store thread ended after a stuck close with no end of its own"
+            );
+            self.ends.track.transition(Input::JoinedStuck);
+        }
+        self.ends.track.now()
     }
 }
 
@@ -600,6 +943,24 @@ impl Handle {
         self.held.held(limit)
     }
 
+    /// The version of the file in this process: it goes up with each commit of the store's thread (its one writer), before
+    /// a write of that commit is answered. What is made from a read and kept has this version as its key: take the version
+    /// first and begin the read after that, so the value is never older than its key. The commits to a file that this
+    /// process only reads are another's and are not counted here, so each call then gives a version that nothing reaches:
+    /// what is made from such a file is never kept.
+    pub fn version(&self) -> Version {
+        if !self.writable {
+            return Version {
+                open: OPENS.fetch_add(1, Ordering::SeqCst),
+                commits: 0,
+            };
+        }
+        Version {
+            open: self.open,
+            commits: self.version.load(Ordering::SeqCst),
+        }
+    }
+
     /// How many checkpoints the thread has run between two requests.
     pub fn checkpoints(&self) -> u64 {
         self.checkpoints.load(Ordering::Relaxed)
@@ -619,10 +980,15 @@ impl Handle {
 
     /// A receiver of the disk's readings, for a producer that waits on the pressure: it reads the value
     /// (`borrow_and_update`) before it waits for `changed`, so a change in between is not lost. The receiver is told when
-    /// the pressure or the pending fall moves (a report, a leave, the fall at the hold's end), never for a reading that
-    /// only got newer. It closes when the last store of the disk has ended ([`crate::pressure::calm`] returns then).
+    /// the pressure moves (a report, a leave), never for a reading that only got newer. It closes when the last store of
+    /// the disk has ended ([`crate::pressure::calm`] returns then).
     pub fn pressure_watch(&self) -> crate::pressure::Watch {
         self.pressure.clone()
+    }
+
+    /// The store's disk: which one it is, its reading and the store that holds it; none once the disk has ended.
+    pub fn disk_view(&self) -> Option<crate::disk::DiskView> {
+        self.disk.view()
     }
 
     /// The store's pressure is the fact `store-pressure/<folder>/<file>` on BUS from now on: the store thread publishes one
@@ -649,12 +1015,12 @@ impl Handle {
     #[track_caller]
     pub fn observe(&self, event: Event) -> impl std::future::Future<Output = Result<()>> + Send {
         let at = std::panic::Location::caller();
-        self.submit(at, |_| Ok(()), false, None, Some(event))
+        self.ask(at, Kind::Read, Box::new(|_, _| Ok(())), None, Some(event))
     }
 
-    /// How many requests wait on the channel now (the one running is not counted).
+    /// How many requests wait on the channel now (the one running is not counted, nor the place kept for the stop).
     pub fn queued(&self) -> usize {
-        self.tx.max_capacity() - self.tx.capacity()
+        (self.tx.max_capacity() - self.tx.capacity()).saturating_sub(1)
     }
 
     /// What the store thread runs now: the place its request was asked from (`file:line`) and for how long; none when it
@@ -675,7 +1041,7 @@ impl Handle {
     }
 
     /// Run `f` with a read-only connection of the file, on a reader thread of the store: a read never waits for a write,
-    /// a commit or a checkpoint of the owner thread (a read-only store reads on its owner thread). It sees every commit
+    /// a commit or a checkpoint of the owner thread (every store has the lane, a read-only one too). It sees every commit
     /// that ended before it was asked.
     #[track_caller]
     pub fn read<R: Send + 'static>(
@@ -685,9 +1051,44 @@ impl Handle {
         let at = std::panic::Location::caller();
         async move {
             match (&self.reads, self.pooled) {
-                (Some(reads), true) => self.submit_read(reads, at, f).await,
-                _ => self.submit(at, f, false, None, None).await,
+                (Some(reads), true) => self.submit_read(reads, at, move |_b, c| f(c)).await,
+                _ => {
+                    self.ask(at, Kind::Read, Box::new(move |c, _| f(c)), None, None)
+                        .await
+                }
             }
+        }
+    }
+
+    /// [`read`](Self::read) inside one read transaction: every statement of `f` sees the file as it was at `f`'s first
+    /// read, whatever commits meanwhile (a reader that needs one version of several queries, as Hrafn's planned read does).
+    /// The transaction ends with `f`.
+    #[track_caller]
+    pub fn read_tx<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<R>> + Send {
+        self.read(move |c| {
+            // deferred: the snapshot starts at the first read of `f`; the guard rolls back at the end, `Ok` or `Err`
+            let tx = c.unchecked_transaction()?;
+            let out = f(&tx);
+            drop(tx);
+            out
+        })
+    }
+
+    /// [`read`](Self::read) for a caller that needs the reader thread's own token and its connection as `&mut` (a backup
+    /// copy, a savepoint): `f` runs on a reader thread. A connection that `f` leaves inside a transaction is closed and
+    /// replaced, so it never holds a snapshot that would block a checkpoint.
+    #[track_caller]
+    pub fn read_with<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&saman::Blocking, &mut Connection) -> R + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<R>> + Send {
+        let at = std::panic::Location::caller();
+        async move {
+            let reads = self.reads.as_ref().ok_or(Error::Closed)?;
+            self.submit_read(reads, at, move |b, c| Ok(f(b, c))).await
         }
     }
 
@@ -696,7 +1097,7 @@ impl Handle {
         &self,
         reads: &std::sync::mpsc::Sender<ReadMsg>,
         at: &'static std::panic::Location<'static>,
-        f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &mut Connection) -> Result<R> + Send + 'static,
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
@@ -710,23 +1111,12 @@ impl Handle {
                     .map_err(|_| Error::Closed)?,
             ),
         };
-        let (reply, answer) = oneshot::channel();
-        let held = Arc::clone(&self.held);
-        let label = format!("{}:{}", at.file(), at.line());
-        let run = Box::new(move |conn: &Connection| {
-            let _room = room;
-            let _held = held.begin(label);
-            let out = catch_unwind(AssertUnwindSafe(|| f(conn)));
-            saman::delivered(
-                reply.send(out.unwrap_or(Err(Error::Panicked))),
-                "urdr read reply",
-            );
-        });
-        reads.send(ReadMsg::Run(run)).map_err(|_| Error::Closed)?;
-        answer.await.map_err(|_| Error::Closed)?
+        lane_read(reads, &self.held, room, at, f).await
     }
 
-    /// Run `f` on the store thread inside `BEGIN IMMEDIATE`; committed on `Ok`, rolled back on `Err` or panic.
+    /// Run `f` on the store thread in the next group (`BEGIN IMMEDIATE`, with the writes queued behind it); answered after
+    /// the group's `COMMIT`. An `Err` or a panic rolls back `f`'s own savepoint (`OnFail::Isolate`) or ends the store
+    /// (`OnFail::EndStore`); a group whose `COMMIT` fails answers [`Error::Group`].
     #[track_caller]
     pub fn write<R: Send + 'static>(
         &self,
@@ -738,7 +1128,8 @@ impl Handle {
             if !writable {
                 return Err(Error::ReadOnly);
             }
-            self.submit(at, f, true, None, None).await
+            self.ask(at, Kind::Write(0), Box::new(move |c, _| f(c)), None, None)
+                .await
         }
     }
 
@@ -758,22 +1149,229 @@ impl Handle {
                 then(None);
                 return Err(Error::ReadOnly);
             }
-            self.submit(at, f, true, Some(Box::new(then)), None).await
+            self.ask(
+                at,
+                Kind::Write(0),
+                Box::new(move |c, _| f(c)),
+                Some(Box::new(then)),
+                None,
+            )
+            .await
         }
     }
 
-    /// REPORT is a measurement the request hands its thread (a test's); a commit's time is reported by the commit itself.
-    async fn submit<R: Send + 'static>(
+    /// F as a write with no answer, for a record nobody waits for (a write that a later write repeats): it returns at once,
+    /// whatever the disk does, and F runs in the next group. It never waits for the queue: a full queue refuses the post
+    /// ([`Error::Full`]), counted in [`Handle::dropped_posts`], so a storm of posts never blocks its caller and never grows
+    /// without bound. A post whose closure refuses, or whose group fails, is lost.
+    #[track_caller]
+    pub fn post(&self, f: impl FnOnce(&Connection) -> Result<()> + Send + 'static) -> Result<()> {
+        let at = std::panic::Location::caller();
+        self.post_body(at, Box::new(move |c: &mut Connection, _| f(c)))
+    }
+
+    /// [`write`](Self::write) of a body that takes the owner connection and its write's [`Seq`] (the graph writer: its
+    /// publish hook joins what each write did with the group's rows by that number).
+    pub(crate) fn write_body<R: Send + 'static>(
         &self,
         at: &'static std::panic::Location<'static>,
+        f: Body<R>,
+    ) -> impl std::future::Future<Output = Result<R>> + Send {
+        let writable = self.writable;
+        async move {
+            if !writable {
+                return Err(Error::ReadOnly);
+            }
+            self.ask(at, Kind::Write(0), f, None, None).await
+        }
+    }
+
+    /// [`post`](Self::post) of a body that takes the owner connection and its write's [`Seq`].
+    pub(crate) fn post_body(
+        &self,
+        at: &'static std::panic::Location<'static>,
+        f: Body<()>,
+    ) -> Result<()> {
+        self.hand_over(at, f).map(drop).inspect_err(|e| {
+            if matches!(e, Error::Full) {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+    }
+
+    /// F as a write with no answer for a caller that cannot wait (a queue owner on its own thread): its [`Seq`], at once.
+    /// The store's [`Handle::acks`] say when it has its final answer. A full queue refuses it ([`Error::Full`]): never a
+    /// wait. A store whose owner hands its writes over this way commits with `OnFail::EndStore`, so a write that fails ends
+    /// the store, and the owner opens it again.
+    #[track_caller]
+    pub fn enqueue(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<()> + Send + 'static,
+    ) -> Result<Seq> {
+        let at = std::panic::Location::caller();
+        self.hand_over(at, Box::new(move |c: &mut Connection, _| f(c)))
+    }
+
+    /// The write F, handed over with no answer: a [`Seq`], or [`Error::Full`].
+    fn hand_over(&self, at: &'static std::panic::Location<'static>, f: Body<()>) -> Result<Seq> {
+        if !self.writable {
+            return Err(Error::ReadOnly);
+        }
+        let permit = self.tx.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(()) => Error::Full,
+            mpsc::error::TrySendError::Closed(()) => Error::Closed,
+        })?;
+        let ask = Ask {
+            f: Some(f),
+            out: None,
+            then: None,
+            reply: None,
+            room: None,
+        };
+        Ok(self.send_write(permit, at, Box::new(ask), None))
+    }
+
+    /// The posts and handed-over writes that the full queue refused since the store opened.
+    pub fn dropped_posts(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// The store's acks: the highest [`Seq`] up to which every write has its final answer. It never goes back.
+    pub fn acks(&self) -> Acks {
+        self.acks.clone()
+    }
+
+    /// The store's state now.
+    pub fn state(&self) -> StoreState {
+        self.state.borrow().clone()
+    }
+
+    /// The store's state as an event ([`state`](Self::state)).
+    pub fn state_watch(&self) -> watch::Receiver<StoreState> {
+        self.state.clone()
+    }
+
+    /// F on the store thread, after the group that holds the write SEQ has committed and before that group's answers:
+    /// it sees that write and every one before it (a queue owner's read of what it wrote). A request of the same queue as
+    /// the writes, so it is bounded with them.
+    #[track_caller]
+    pub fn after_commit<R: Send + 'static>(
+        &self,
+        seq: Seq,
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
-        in_txn: bool,
+    ) -> impl std::future::Future<Output = Result<R>> + Send {
+        let at = std::panic::Location::caller();
+        async move {
+            self.ask(
+                at,
+                Kind::After(seq),
+                Box::new(move |c: &mut Connection, _| f(c)),
+                None,
+                None,
+            )
+            .await
+        }
+    }
+
+    /// [`after_commit`](Self::after_commit) with no answer, for a caller that cannot wait (a queue owner on its own
+    /// thread): F runs on the store thread after the group that holds the write SEQ has committed, and sends its result
+    /// where it wants. It never waits for the queue: a full queue refuses it ([`Error::Full`]). An F that does not run
+    /// (the store ended first) is dropped.
+    #[track_caller]
+    pub fn after_commit_post(
+        &self,
+        seq: Seq,
+        f: impl FnOnce(&Connection) + Send + 'static,
+    ) -> Result<()> {
+        let at = std::panic::Location::caller();
+        let permit = self.tx.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(()) => Error::Full,
+            mpsc::error::TrySendError::Closed(()) => Error::Closed,
+        })?;
+        let ask = Ask::<()> {
+            f: Some(Box::new(move |c: &mut Connection, _| {
+                f(c);
+                Ok(())
+            })),
+            out: None,
+            then: None,
+            reply: None,
+            room: None,
+        };
+        permit.send(Job::Run(
+            self.lane,
+            Req {
+                at,
+                kind: Kind::After(seq),
+                ask: Box::new(ask),
+                queued: stund::Pace::sent_at(Instant::now()),
+                report: None,
+            },
+        ));
+        Ok(())
+    }
+
+    /// F on the store thread after each change of the file, with the version that counts it, before the writes of that
+    /// change are answered. F is short: the store takes nothing while it runs.
+    pub fn on_commit(&self, f: Arc<dyn Fn(Version) + Send + Sync>) {
+        saman::lock(&self.commits).push(f);
+    }
+
+    /// A `TRUNCATE` checkpoint, run by the store's sync thread on its own connection: it copies the whole log back and
+    /// cuts it to nothing (the scrub after an excision). Answers whether it did; a reader that holds the log keeps it
+    /// from doing so.
+    pub async fn checkpoint_truncate(&self) -> Result<bool> {
+        if !self.writable {
+            return Err(Error::ReadOnly);
+        }
+        #[cfg(feature = "test-hooks")]
+        let _waiting = crate::wait::begin();
+        let (reply, answer) = oneshot::channel();
+        self.tx
+            .send(Job::Truncate(reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        answer.await.map_err(|_| Error::Closed)?
+    }
+
+    /// The write ASK on the reserved place PERMIT: its number is given under the lock, so the order of the numbers is the
+    /// order of the queue.
+    fn send_write(
+        &self,
+        permit: mpsc::Permit<'_, Job>,
+        at: &'static std::panic::Location<'static>,
+        ask: Box<dyn crate::serve::Asked>,
+        report: Option<Event>,
+    ) -> Seq {
+        let mut last = saman::lock(&self.seq);
+        *last += 1;
+        let seq = *last;
+        permit.send(Job::Run(
+            self.lane,
+            Req {
+                at,
+                kind: Kind::Write(seq),
+                ask,
+                queued: stund::Pace::sent_at(Instant::now()),
+                report,
+            },
+        ));
+        seq
+    }
+
+    /// The request F of KIND, answered on the store thread. REPORT is a measurement the request hands its thread (a
+    /// test's); a commit's time is reported by the group itself.
+    async fn ask<R: Send + 'static>(
+        &self,
+        at: &'static std::panic::Location<'static>,
+        kind: Kind,
+        f: Body<R>,
         then: Option<Then<R>>,
         report: Option<Event>,
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
-        // a background request holds its room until it has run (or was dropped unrun)
+        // a background request holds its room until it has answered (or was dropped unrun)
         let room = match self.lane {
             Lane::Interactive => None,
             Lane::Background => Some(
@@ -784,62 +1382,29 @@ impl Handle {
             ),
         };
         let (reply, answer) = oneshot::channel();
-        let job = Job::Run(
-            self.lane,
-            Req {
-                at,
-                write: in_txn,
-                queued: stund::Pace::sent_at(Instant::now()),
-                run: Box::new(move |conn: &Connection, beat: &saman::beat::Beat| {
-                    let _room = room;
-                    // how long the COMMIT took: the disk's own time (real time, whatever clock a test installs)
-                    let mut committed = None;
-                    let out = catch_unwind(AssertUnwindSafe(|| {
-                        if !in_txn {
-                            return f(conn);
-                        }
-                        conn.execute_batch("BEGIN IMMEDIATE")?;
-                        match f(conn) {
-                            // A failed COMMIT (BUSY, FULL, IOERR, a deferred constraint) may leave the transaction open:
-                            // roll it back, or every later BEGIN IMMEDIATE fails and the write lock stays held.
-                            Ok(v) => {
-                                let began = stund::real::instant();
-                                let ended = commit(conn, beat);
-                                committed = Some(Event::Commit(began.elapsed()));
-                                ended.map(|()| v).map_err(|e| {
-                                    if !conn.is_autocommit() {
-                                        rollback(conn);
-                                    }
-                                    Error::from(e)
-                                })
-                            }
-                            Err(e) => {
-                                rollback(conn);
-                                Err(e)
-                            }
-                        }
-                    }));
-                    if out.is_err() && in_txn {
-                        rollback(conn);
-                    }
-                    if let Some(then) = then {
-                        let value = match &out {
-                            Ok(Ok(v)) => Some(v),
-                            _ => None,
-                        };
-                        if catch_unwind(AssertUnwindSafe(|| then(value))).is_err() {
-                            tracing::warn!("a store closure's follow-up panicked");
-                        }
-                    }
-                    saman::delivered(
-                        reply.send(out.unwrap_or(Err(Error::Panicked))),
-                        "urdr store reply",
-                    );
-                    committed.or(report)
-                }),
-            },
-        );
-        self.tx.send(job).await.map_err(|_| Error::Closed)?;
+        let ask = Box::new(Ask {
+            f: Some(f),
+            out: None,
+            then,
+            reply: Some(reply),
+            room,
+        });
+        let permit = self.tx.reserve().await.map_err(|_| Error::Closed)?;
+        match kind {
+            Kind::Write(_) => {
+                self.send_write(permit, at, ask, report);
+            }
+            other => permit.send(Job::Run(
+                self.lane,
+                Req {
+                    at,
+                    kind: other,
+                    ask,
+                    queued: stund::Pace::sent_at(Instant::now()),
+                    report,
+                },
+            )),
+        }
         answer.await.map_err(|_| Error::Closed)?
     }
 }
@@ -852,6 +1417,8 @@ pub(crate) fn rollback(conn: &Connection) {
 }
 
 #[cfg(test)]
+mod full_queue_tests;
+#[cfg(test)]
 mod tests {
     /// The store thread says what it runs now: the place its request was asked from and how long it has run; idle
     /// when nothing runs.
@@ -862,6 +1429,7 @@ mod tests {
             let spec = StoreSpec {
                 path: dir.path().join("t.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&TABLE_T),
             };
             let (store, h) = Store::spawn(b, spec).unwrap();
@@ -921,6 +1489,7 @@ mod tests {
                 StoreSpec {
                     path: dir.path().join("t.db"),
                     mode: Mode::ReadWrite { file_mode: 0o600 },
+                    must_exist: false,
                     schema: Some(&TABLE_T),
                 },
             )
@@ -961,6 +1530,32 @@ mod tests {
         .unwrap();
     }
 
+    /// The drop of a store's last handle off a runtime thread ends the store and joins its thread: the lease is free when
+    /// the drop returns, so the file opens again at once with no `Leased` (the owner goes first, a handle last).
+    #[test]
+    fn a_store_whose_last_handle_is_dropped_opens_again_at_once() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = |path: std::path::PathBuf| StoreSpec {
+                path,
+                mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
+                schema: Some(&TABLE_T),
+            };
+            let file = dir.path().join("t.db");
+            let (store, h) = Store::spawn(b, spec(file.clone())).unwrap();
+            let more = h.clone();
+            drop(store);
+            drop(h);
+            drop(more);
+            match Store::spawn(b, spec(file)) {
+                Ok((again, _h)) => again.shutdown(),
+                Err(e) => panic!("the file did not open again after the last handle's drop: {e}"),
+            }
+        })
+        .unwrap();
+    }
+
     /// A store opened on the file again after a runtime thread's holder ended the old one (its `shutdown`, on a blocking
     /// class) never meets the old thread: the close is done before the file opens.
     #[test]
@@ -970,6 +1565,7 @@ mod tests {
             let spec = |path: std::path::PathBuf| StoreSpec {
                 path,
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&TABLE_T),
             };
             let file = dir.path().join("t.db");
@@ -980,7 +1576,7 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(
-                    !saman::live_threads().contains(&"urdr".to_string()),
+                    !saman::live_threads().contains(&"urdr:t.db".to_string()),
                     "the old thread is gone before the file opens again"
                 );
                 saman::spawn_blocking("urdr-test-open", move |b| {
@@ -1012,6 +1608,7 @@ mod tests {
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&TABLE_T),
             };
             let (store, handle) = Store::spawn(b, spec).unwrap();
@@ -1074,6 +1671,7 @@ mod tests {
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&DEFERRED),
             };
             let (store, handle) = Store::spawn(b, spec).unwrap();
@@ -1143,7 +1741,7 @@ mod tests {
                 false
             }))
             .unwrap();
-            let beat = beat_of("urdr-test-commit");
+            let beat = beat_of("urdr-test-commit", saman::beat::Health::Shown);
             beat.busy(0);
             let mine = beat.clone();
             let committing =
@@ -1176,6 +1774,7 @@ mod lane_tests {
         let spec = StoreSpec {
             path: dir.path().join("l.db"),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&LANES),
         };
         let (store, h) = Store::spawn(b, spec).unwrap();
@@ -1453,12 +2052,13 @@ mod lane_tests {
             let spec = StoreSpec {
                 path: dir.path().join("l.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&LANES),
             };
             let (release, gate) = std::sync::mpsc::channel::<()>();
             // the first checkpoint takes the receiver out and waits on it; a later one finds none and goes on
             let gate = Arc::new(Mutex::new(Some(gate)));
-            let before: Before = Arc::new(move || {
+            let before: Before = Arc::new(move |_at| {
                 let Some(rx) = saman::lock(&gate).take() else {
                     return;
                 };
@@ -1505,6 +2105,71 @@ mod lane_tests {
         })
         .unwrap();
     }
+
+    /// The fault drill's hold of a `Disks` value: every sync thread of its stores is asked and waits in the hold, the
+    /// stores still write and read, a store of another `Disks` is not held, and the end of the hold lets each checkpoint
+    /// run.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn the_disks_hold_holds_every_sync_thread_of_its_stores_and_no_other() {
+        saman::entry(|b| {
+            // one folder for each store: the schema names the file
+            let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+            let spec = |i: usize| StoreSpec {
+                path: dirs[i].path().join("l.db"),
+                mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
+                schema: Some(&LANES),
+            };
+            let (disks, other) = (Disks::default(), Disks::default());
+            let shown = saman::beat::Health::Shown;
+            let (s1, h1) = Store::spawn_on(b, spec(0), &disks, shown).unwrap();
+            let (s2, h2) = Store::spawn_on(b, spec(1), &disks, shown).unwrap();
+            let (s3, h3) = Store::spawn_on(b, spec(2), &other, shown).unwrap();
+            assert_eq!(
+                disks.hold_sync(true, true),
+                2,
+                "both stores' sync threads are asked"
+            );
+            skuld::wait_until("both sync threads wait in the hold", 10, || {
+                (disks.held_syncs() == 2).then_some(())
+            });
+            assert_eq!(other.held_syncs(), 0);
+            saman::block_on_current(async {
+                for h in [&h1, &h2, &h3] {
+                    stund::real::timeout(
+                        ANSWER,
+                        h.write(|c| Ok(c.execute("insert into t values (1)", [])?)),
+                    )
+                    .await
+                    .expect("a write waited for the held sync thread")
+                    .unwrap();
+                    let n = stund::real::timeout(
+                        ANSWER,
+                        h.read(|c| {
+                            Ok(c.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))?)
+                        }),
+                    )
+                    .await
+                    .expect("a read waited for the held sync thread")
+                    .unwrap();
+                    assert_eq!(n, 1);
+                }
+            });
+            let before = (h1.checkpoints(), h2.checkpoints());
+            assert_eq!(disks.hold_sync(false, false), 0);
+            skuld::wait_until("the held checkpoints run", 10, || {
+                (disks.held_syncs() == 0
+                    && h1.checkpoints() > before.0
+                    && h2.checkpoints() > before.1)
+                    .then_some(())
+            });
+            for s in [s1, s2, s3] {
+                s.shutdown();
+            }
+        })
+        .unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -1525,6 +2190,7 @@ mod pressure_tests {
         StoreSpec {
             path: dir.join("p.db"),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&PRESSURE),
         }
     }
@@ -1584,6 +2250,7 @@ mod pressure_tests {
 
     /// A test that waits for a store's work can take the disk's speed out of the judgement: a store told to judge by
     /// limits no disk reaches stays `normal` through commits that its own limits would call slow.
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn a_store_told_to_judge_by_other_limits_ignores_a_slow_commit() {
         saman::entry(|b| {
@@ -1771,6 +2438,7 @@ mod pressure_tests {
     /// extension, no 70 MiB write), the limits of a commit's time and a request's age are out of reach (the real WAL
     /// limits stay), and a slow commit is forced by an event to show that the disk's speed decides nothing here (a loaded
     /// disk once made the small commit that cuts the log take 4.4 s, and the old test read `saturated` for it).
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn a_large_wal_file_with_no_frame_pending_reads_normal_and_asks_for_no_checkpoint() {
         saman::entry(|b| {
@@ -1785,6 +2453,10 @@ mod pressure_tests {
             let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
             let h = h.on_owner();
             saman::block_on_current(async {
+                // the sync thread cuts a large log that it finds at its start. Its first answer comes after that look, so
+                // the file below is not what it finds there
+                assert!(h.checkpoint_truncate().await.unwrap());
+                let ran = h.checkpoints();
                 // one small write makes the WAL file; its length is then set past `wal_hard` and `journal_size_limit`
                 h.write(|c| Ok(c.execute("insert into t values (0)", [])?))
                     .await
@@ -1799,13 +2471,16 @@ mod pressure_tests {
                     .await
                     .unwrap();
                 // a slow disk, forced: a commit that took 4.4 s
-                h.observe(Event::Commit(Duration::from_millis(4470)))
-                    .await
-                    .unwrap();
+                h.observe(Event::Commit {
+                    took: Duration::from_millis(4470),
+                    bytes: 0,
+                })
+                .await
+                .unwrap();
                 h.read(|_| Ok(())).await.unwrap();
                 let reading = h.pressure();
                 assert_eq!(reading.pressure, Pressure::Normal, "{reading:?}");
-                assert_eq!(h.checkpoints(), 0, "a small write asks for no checkpoint");
+                assert_eq!(h.checkpoints(), ran, "a small write asks for no checkpoint");
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();
@@ -1814,20 +2489,30 @@ mod pressure_tests {
         .unwrap();
     }
 
-    /// Frames that wait for a checkpoint past the limit still raise `checkpoint-behind`.
+    /// Frames that wait for a checkpoint past the limit raise `checkpoint-behind`. The commit that brings them asks for a cut
+    /// of the log too, which would copy them back at once, so the sync thread stands still until the reading is seen.
     #[test]
     fn pending_frames_past_the_limit_raise_checkpoint_behind() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let limits = Limits {
                 wal_warn: 1 << 20,
+                wal_clear: 1 << 19,
                 wal_hard: 2 << 20,
                 ..Limits::DEFAULT
             };
-            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let released = std::sync::Mutex::new(released);
+            let before: Before = Arc::new(move |_at| {
+                // a dropped sender lets it go for good, also when the test fails
+                if saman::entry(|b| saman::recv(b, &saman::lock(&released))).is_err() {
+                    tracing::debug!("the test's hold has no token");
+                }
+            });
+            let (store, h) = Store::spawn_tuned(b, spec(dir.path()), limits, Some(before)).unwrap();
             let h = h.on_owner();
-            saman::block_on_current(async {
-                // 3 MiB: past the hard limit and under `WAL_SOFT`, so no checkpoint runs
+            saman::block_on_current(async move {
+                // 3 MiB: past the hard limit
                 h.write(|c| Ok(c.execute("insert into t values (zeroblob(3145728))", [])?))
                     .await
                     .unwrap();
@@ -1841,7 +2526,7 @@ mod pressure_tests {
                     )
                 })
                 .await;
-                assert_eq!(h.checkpoints(), 0);
+                drop(release);
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();
@@ -1852,22 +2537,16 @@ mod pressure_tests {
 }
 
 #[cfg(test)]
-mod hold_tests {
-    //! test-pattern: pure (a gauge, a watch, a queue and a clock the test moves; no store thread, no disk): the state's hold
-    //! and the one deadline that ends it.
+mod disk_tests {
+    //! test-pattern: pure (a gauge, a watch and the owner's upkeep state; no store thread, no disk): what a store's events
+    //! make of its own state and of its disk's.
     use super::*;
     use crate::pressure::Pressure;
 
-    /// The store's events reach its disk: the rise wakes the disk's waiters at once; the calm report two seconds on falls
-    /// the store's own state at once and leaves the disk's up, with its fall pending; and the deadline alone, at the hold's
-    /// end, falls the disk and wakes the waiters (the lost wakeup of batch 3: no other event comes).
-    #[test]
-    fn a_stores_events_reach_its_disk_and_the_deadline_ends_the_state() {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
-        let disks = Disks::new(stund::current_provider(), Limits::DEFAULT.hold);
-        let member = disks.join_device(3, "code/ab.db").unwrap();
-        let mut disk = member.watch();
+    /// A store alone on its disk: what its gauge feeds, and the watches of its disk and of its own state.
+    fn alone() -> (Out, crate::pressure::Watch, crate::pressure::Watch) {
+        let member = Disks::default().join_device(3, "code/ab.db").unwrap();
+        let disk = member.watch();
         let (tx_own, rx_own) = watch::channel(Reading::UNSEEN);
         let out = Out {
             member,
@@ -1876,6 +2555,36 @@ mod hold_tests {
             bus: Arc::default(),
             held: crate::readers::Log::new("code/ab.db".into()),
         };
+        (out, disk, rx_own)
+    }
+
+    /// A commit's bytes come from the frames that it left in the log: 24 MiB in 700 ms is a disk that is well, and the
+    /// next commit, as long and with one page, is slow.
+    #[test]
+    fn a_commits_bytes_are_the_frames_that_it_wrote() {
+        let (out, disk, _own) = alone();
+        let limits = Limits {
+            wal_warn: u64::MAX,
+            wal_hard: u64::MAX,
+            ..Limits::DEFAULT
+        };
+        let log = Arc::new(AtomicU64::new(0));
+        let mut keeper =
+            crate::keeper::Keeper::new(Gauge::new(limits), out, 4096, Arc::clone(&log), None);
+        let took = Some(Duration::from_millis(700));
+        log.store(6144, Ordering::Relaxed);
+        keeper.committed(took);
+        assert_eq!(disk.borrow().pressure, Pressure::Normal);
+        log.store(6145, Ordering::Relaxed);
+        keeper.committed(took);
+        assert!(matches!(disk.borrow().pressure, Pressure::Elevated { .. }));
+    }
+
+    /// The store's events reach its disk: the rise wakes the disk's waiters at once, and so does the checkpoint's report
+    /// that ends the state (no other event comes).
+    #[test]
+    fn a_stores_events_reach_its_disk_and_the_checkpoints_report_ends_the_state() {
+        let (out, mut disk, rx_own) = alone();
         let mut gauge = Gauge::new(Limits::DEFAULT);
         feed(&mut gauge, &out, Event::Wal(80 << 20));
         assert!(
@@ -1883,24 +2592,10 @@ mod hold_tests {
             "the rise wakes the disk's waiters"
         );
         disk.mark_unchanged();
-        // two seconds on: the calm report; the store's own state is calm at once, the disk's fall waits for the hold
-        clock.advance(Duration::from_secs(2));
         feed(&mut gauge, &out, Event::Checkpointed(0));
         assert_eq!(rx_own.borrow().pressure, Pressure::Normal);
-        assert!(disk.has_changed().unwrap(), "the pending fall wakes");
-        assert!(matches!(
-            disk.borrow_and_update().pressure,
-            Pressure::Saturated { .. }
-        ));
-        // the hold's end: only the deadline acts, and the watch carries the fall
-        skuld::wait_until("the deadline sleeps", 10, || {
-            (clock.sleepers() == 1).then_some(())
-        });
-        clock.advance(Duration::from_secs(8));
-        skuld::wait_until("the disk fell", 10, || {
-            (disk.borrow().pressure == Pressure::Normal).then_some(())
-        });
         assert!(disk.has_changed().unwrap(), "the fall wakes");
+        assert_eq!(disk.borrow().pressure, Pressure::Normal);
     }
 
     /// A report that made progress and leaves more than the soft limit pending asks the next checkpoint at once; one that

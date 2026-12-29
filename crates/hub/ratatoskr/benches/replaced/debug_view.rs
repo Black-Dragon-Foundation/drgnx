@@ -12,12 +12,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ratatoskr::debug::session::{ScopeVars, Stop};
-use ratatoskr::view::debug::model::{
+use holl::debug::session::{ScopeVars, Stop};
+use holl::view::debug::model::{
     Bps, Input, Opened, PAGE_CAP, SessionView, Tree, Var, chunks, doc, lines,
 };
-use ratatoskr::view::debug::rows::{Room, rows};
-use ratatoskr::view::explorer::RowLook;
+use holl::view::debug::rows::{Room, rows};
+use holl::view::explorer::RowLook;
 use serde_json::{Value, json};
 
 fn p95(mut v: Vec<Duration>) -> Duration {

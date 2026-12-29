@@ -23,7 +23,7 @@ impl Fx {
             eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
         }
         eitri::fs::symlink(b2, b.join("config"), b.join("config-link")).unwrap();
-        eitri::fs::write(b2, b.join("bin/ratatoskr"), "x").unwrap();
+        eitri::fs::write(b2, b.join("bin/drgnx"), "x").unwrap();
         Fx { _dir: dir, b }
     }
 
@@ -204,7 +204,7 @@ fn a_write_root_holding_a_target_is_refused() {
 fn pins_only_existing_files() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        // Emacs's folder settings are not drgnx's: never pinned.
+        // The host's folder settings are not drgnx's: never pinned.
         fx.file(b, "w/.dir-locals.el");
         eitri::fs::create_dir(b, fx.p("w/.drgnx")).unwrap();
         fx.file(b, "w/target.el");
@@ -239,7 +239,7 @@ fn the_bwrap_argv_has_the_ro_binds() {
         let roots = vec![fx.p("w")];
         let s = spec(roots.clone(), settings_pins(b, &roots), Target::LinuxBwrap);
         let valid = validate(b, s, &fx.ctx(vec![]), Target::LinuxBwrap).expect("valid");
-        let helper = crate::helper_at(&fx.p("bin/ratatoskr"));
+        let helper = crate::helper_at(&fx.p("bin/drgnx"));
         let opened =
             gleipnir::backend::linux::bwrap::open_sources(b, &valid, &helper).expect("opened");
         let (argv, _fds) = gleipnir::bwrap::argv(&valid, opened, &["/bin/true".into()]);

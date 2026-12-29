@@ -18,7 +18,14 @@ right instead of being migrated later.
 | `scan` | the scanner's rule ids |
 | `conformance` | the test that drives the API |
 
-`[crates]` marks crates `clean` (no finding; everything enforced) and `ui` (code on the UI thread). `[[layer]]` rows say
+`[crates]` marks crates `clean` (no finding; everything enforced) and `ui` (code on the UI thread). It marks `lean` a crate
+that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets --no-default-features`).
+The `clippy` stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built by no other stage: the rule
+`standards/feature-off-built` refuses such code (in `cfg`, `cfg_attr` and `cfg!`) in a crate that is not marked `lean`.
+`platform` marks a crate whose conditions on the operating system are all in its platform modules (a `linux`, `darwin` or
+`platform` folder or file): the rule `platform/platform-boundary` refuses them anywhere else in such a crate
+([platform.md](platform.md)).
+`[[layer]]` rows say
 what a crate may not depend on, directly or through other workspace crates. A row with `dev = true` also counts the
 crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dependencies never count. A row whose
 `crate` is not a workspace member is a finding.
@@ -38,13 +45,25 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
 - Every workspace member and every separate workspace (the root `Cargo.toml`'s `exclude`: the fuzz crates, the plugin
   fixtures and template, hrista) is scanned and marked in `[crates]`. A member must have `[lints] workspace = true`,
   and a separate workspace its own `[lints]` that deny the table's lints (the root's do not reach it).
-  `tooling/drgnx-check.sh`'s `workspaces` stage runs clippy on each separate workspace.
+  The `workspaces` stage, a stage of the gate, runs clippy on each separate workspace.
 - A separate workspace's `Cargo.lock` agrees with its manifests (`[standards/nested-lock]`): for its package and each path
   package it reaches, the lock lists the package's version and the dependency names its `Cargo.toml` names. The runner's
   `deps-cargo` fetch vendors from these locks with `--locked`, so a stale one fails a job; the rule reads the files as
-  text (no cargo, no network), and cargo makes the lock current.
+  text (no cargo, no network), and cargo makes the lock current. It visits each crate once, however many routes lead to
+  it, and reads each manifest once.
+- The per-file scan runs on a thread for each processor, and the control-loops rules on a thread beside it. The findings
+  are sorted by file and line, so their order does not depend on the threads.
+- No Emacs Lisp data (`[standards/no-emacs-era-data]`, a full run only): no tracked `.eld` or `.elc` file, and no `.el`
+  file except the grammar fixtures of Hrafn's Emacs Lisp chunker (`crates/hub/hrafn/tests/fixtures/`). Data is TOML.
 - A code file has at most 3,000 lines (`[standards/file-size]`, enforced like the other rules in a clean crate): split
   it along its state types.
+- No Lisp data file is in the tree (`[standards/no-lisp-data]`, the full run only): a file whose name ends in `.eld` or
+  `.elc` is refused wherever it is (`target`, `node_modules` and dot folders are skipped). Every data file is TOML with
+  a `schema` number and one typed reader in its owner crate ([settings.md](../settings.md#data-files)). A name that
+  only holds `.eld` (`corpus.eld.gz`) passes, and so does an eval corpus row (`.jsonl`) that names an old `.eld` path.
+- Every page of `docs/` has an entry in the book's table of contents, `docs/SUMMARY.md` (`[standards/page-in-summary]`):
+  a full run, and a `--changed` run with a file under `docs/`. `cargo xtask doc-summary` asks this rule alone, for the
+  documentation book's workflow.
 - `--changed FILE…` (the pre-commit hook) checks those files and costs what the change costs: the table's checks run
   only when a changed file feeds them (`standards.toml`, a `Cargo.toml`, a `clippy.toml`, a `REPLACED.md`,
   `store-map.md`), the scan reads only the crates that hold a changed `.rs` file, and a change of any other file does no
@@ -115,14 +134,18 @@ the edits that do not overlap and checks the tree again.
   In code this target does not compile, the `blocking` rule reads the call's text: a call that already passes a
   token's name first (`b`, `b2`, …), an async form, and a helper that takes no token are not listed. A second run on
   the same tree changes nothing.
+- **Its own target folder.** The fixer's cargo checks build in `ROOT/target`, whatever `CARGO_TARGET_DIR` the caller
+  has: what a check says (which units compiled, which failed) is a fact of that tree, and a folder that another
+  workspace shares would mix in the units of a package of the same name and path. A job on the runners has the
+  variable set (the output contract); the fixer's own checks, and its tests, do not follow it.
 - **The report.** `target/fix-report.json` and the same as text: for each site rewritten the rule, file and line, and
   for each site left the rule, file, line and the reason; each follow-on and its verdict; every error that the last
   check still has, with its file and line. The exit code is 1 when such an error is left, else 0 (always 0 with
   `--dry-run`).
-- **The shipped build (`--ship`).** The release build compiles `-p sleipnir -p ferja --bins` and `-p ratatoskr --bin
-  ratatoskr`, each call alone, so with a feature set of its own: not the workspace's, which the gate's clippy builds
+- **The shipped build (`--ship`).** The release build compiles `-p sleipnir -p ferja --bins`, `-p ratatoskr --bin drgnx`
+  and `-p drgnx --bin drgnx-editor`, each call alone, so with a feature set of its own: not the workspace's, which the gate's clippy builds
   with `--all-features`. Code under `cfg(not(feature = "test-hooks"))` is compiled there and in no other check, so the
-  default run never sees its sites. `fix RULE --ship` runs the same rounds over those two calls (no `-p`; the host
+  default run never sees its sites. `fix RULE --ship` runs the same rounds over those three calls (no `-p`; the host
   triple stands for the musl one) and then reports a shipped binary it could not compile. The sites that no check
   compiles are not listed (the default run lists them). Run it after the default run, on a clean tree:
   `fix='blocking,unblock --ship'`. The check script's `ship` stage proves that the tree compiles and lints clean there.
@@ -187,7 +210,7 @@ site outside its owner. Code that cannot meet a standard yet sits in a crate tha
 
 ## The pages
 
-[errors](errors.md) · [logging](logging.md) · [paths](paths.md) · [files](files.md) · [processes](processes.md) · [sockets](sockets.md) · [watch](watch.md) ·
+[errors](errors.md) · [logging](logging.md) · [paths](paths.md) · [files](files.md) · [processes](processes.md) · [sockets](sockets.md) · [seccomp-listener](seccomp-listener.md) · [watch](watch.md) ·
 [time](time.md) · [concurrency](concurrency.md) · [data-hygiene](data-hygiene.md) · [test-harness](test-harness.md) ·
 [commands](commands.md) · [keys](keys.md) · [settings](settings.md) · [prompts](prompts.md) · [attention](attention.md) ·
 [api-versioning](api-versioning.md) · [ui-reactivity](ui-reactivity.md) · [lists-views](lists-views.md) ·

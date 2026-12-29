@@ -3,6 +3,10 @@
 //! takes the jobs in the order they were sent and awaits each on the files' blocking class
 //! ([`saman::blocking::FS`]) before it takes the next: the jobs run in order, the job gets the class's
 //! [`saman::Blocking`] token, and the pool's worker never blocks on the disk.
+//!
+//! A job that may never end (a look at a folder on a mount that hangs) has a queue of its own (a second
+//! [`Background`]), so that no other job waits for it. An open request and a file's read are threads of their own
+//! ([`crate::looks`]).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -58,7 +62,14 @@ impl Background {
         }
     }
 
-    /// Wait until every job sent before this call has run (a test or a tool; never the UI thread, never a pool worker).
+    /// Wait until ENDED, the end of a thread outside the queue, resolves (a test or a tool; never the UI thread, never a
+    /// pool worker).
+    pub fn wait<T>(&self, ended: tokio::sync::oneshot::Receiver<T>) {
+        drop(self.pool.block_on(ended));
+    }
+
+    /// Wait until every job sent before this call has run (a
+    /// test or a tool; never the UI thread, never a pool worker).
     pub fn flush(&self) {
         let consumer = saman::lock(&self.queue).consumer.take();
         // the consumer ends only when the queue is empty, so the jobs sent before this call have run when it has

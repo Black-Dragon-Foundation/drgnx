@@ -3,7 +3,7 @@
 //! `step` table with its anchors (message id, turn id, decision log version, step snapshot: a tree in the worktree's
 //! shadow repository, `refs/drgnx/s/<sid>/<seq>`), the `agent-step` event, and `timeline/get`.
 //!
-//! The classifier itself is in `ratatoskr::agents::session` (it sees the updates as they arrive: text between tool
+//! The classifier itself is in `einherjar::session` (it sees the updates as they arrive: text between tool
 //! calls is `think`, a tool call runs from `in_progress` to `completed`, a permission request is `user-wait` because
 //! the hub answers it, a paused session is `paused`); this module reads the table back and takes the snapshots.
 
@@ -208,7 +208,7 @@ impl EditCell {
 /// change applies at once) and the shared state.
 #[derive(Clone)]
 pub struct Snap {
-    root: PathBuf,
+    root: snapshot::Checkpoints,
     state: Arc<SnapState>,
     settings: Arc<crate::settings::Settings>,
 }
@@ -217,7 +217,7 @@ impl Snap {
     /// None until the store's folders are known (a front without a state folder takes no snapshots).
     pub fn of(front: &dyn Host) -> Option<Snap> {
         let dirs = front.dirs().get()?;
-        let root = dirs.hub.join("checkpoints");
+        let root = dirs.checkpoints.clone();
         front.timelines().state.attach(&root);
         Some(Snap {
             root,
@@ -229,7 +229,7 @@ impl Snap {
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(root: PathBuf, settings: Arc<crate::settings::Settings>) -> Snap {
         Snap {
-            root,
+            root: snapshot::Checkpoints::unguarded(root),
             state: Arc::default(),
             settings,
         }
@@ -248,6 +248,27 @@ impl Snap {
             .ok()?
             .map_err(|e| tracing::warn!(sid, "turn snapshot not taken: {e}"))
             .ok()
+    }
+
+    /// The folder of the checkpoints.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The tree of WORKTREE as it is now, held for SID until its refs are pruned, and the folder of the checkpoints it
+    /// is in: taken before a call that may write runs. None when snapshots are stopped or git does not answer.
+    pub async fn call_tree(&self, sid: &str, worktree: &Path) -> Option<(PathBuf, String)> {
+        if self.state.stopped.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
+        let tree =
+            crate::clock::blocking(move |b| snapshot::write_tree_before(b, &root, &wt, &sid_))
+                .await
+                .ok()?
+                .map_err(|e| tracing::warn!(sid, "the tree before a call is not taken: {e}"))
+                .ok()?;
+        Some((self.root.to_path_buf(), tree))
     }
 
     /// The tree of WORKTREE before SID's agent's next write is served, kept in CELLS (edit steps closed before the write

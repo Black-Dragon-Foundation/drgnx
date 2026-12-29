@@ -9,12 +9,12 @@ The pure parts live in the `vordr` crate (no I/O, `serde` only); the hub's side 
 
 ## Rows and failure classes
 
-Every job the hub runs keeps its rows in `result.json` (`docs/develop/hub.md`, "Jobs"): `vordr::rows` reads cargo test,
-ERT and domr lines from the whole log, whatever the job's kind, as `{name, verdict, class?, symbols?}`:
+Every job the hub runs keeps its rows in `result.json` (`docs/develop/hub.md`, "Jobs"): `vordr::rows` reads cargo test
+and ERT lines from the whole log, whatever the job's kind, as `{name, verdict, class?, symbols?}`:
 
 | Class | Means | Read from |
 |---|---|---|
-| `assert` | an assertion or a panic in the test | `test X ... FAILED`; an ERT `(ert-test-failed …)` condition; domr `FAIL` |
+| `assert` | an assertion or a panic in the test | `test X ... FAILED`; an ERT `(ert-test-failed …)` condition |
 | `build` | the test didn't build; `symbols` names what the errors say is missing | rustc's `error[E0425]`-style errors and `could not compile`; ERT `(void-function S)` / `(void-variable S)`; `FAILED  load FILE` |
 | `error` | any other error | another ERT condition; a job that failed with no failing row |
 | `timeout` | the job ran out of time | the job's end |
@@ -28,7 +28,7 @@ At submit the hub records what a job runs on in its folder's `facts.json` (`vord
 
 - **tree key:** the commit's tree id from the hardened capture (`sleipnir::sync::capture`: no hook, fsmonitor or outside
   config runs), plus `+` and the first 16 hex digits of the overlay's input key when anything is uncommitted;
-- **env stamp:** this machine's `emacs`, `rustc` and `cargo` `--version` lines (as `core/drgnx-affected.el`'s stamp),
+- **env stamp:** this machine's `rustc` and `cargo` `--version` lines (`leidangr::exec::env_stamp`),
   with a container job's image; a job a runner took reads `runner NAME`;
 - **platform:** `OS-ARCH/local`, or `runner/NAME`;
 - **selector:** the folder relative to the tree's top, the command, and `DRGNX_TEST_SELECTOR` / `DRGNX_TEST_ONLY` when
@@ -75,30 +75,30 @@ is a red. Row `vordr::redfirst::a_run_that_failed_without_a_test_result_is_no_ru
 
 ## The rule pack
 
-A rule pack (`vordr::pack::Pack`, Emacs Lisp data read by huginn, never evaluated) names the gates a job meets and
-their parameters: `:rules` (each `:id`, one of `red-first`, `author-check`, `trailers`, `rule-tests`,
-`affected-groups`, `merge-notes`, `flake-hold`, `push-gate`, `review`, and `:kind`: `enforced` and `checked` gate the
-merge, `routing` and `advice` don't), `:test-globs` (test files; `*` matches across `/`), `:compile-fail-reds` (the
-languages whose build reds count when they name a symbol the task adds), `:batch-size`, the `:author-check`,
-`:rule-tests` and `:push-tiers` commands (`(:name N :dir D :run (ARG …))`), `:groups` (the command that lists the
-groups a range affects; `%r` is the range), `:no-cache`, `:shared-paths` (clean merges there still need intent
-notes), `:context-share`, `:procedures` (`(:name N :path P :roles (ROLE …))`, P relative to the pack's file) and
-`:models` (`(:role R :paths (GLOB …) :profiles (PROFILE …))`).
+A rule pack (`vordr::pack::Pack`, a TOML file read as data, never evaluated) names the gates a job meets and
+their parameters: `name`, `version`, `[[rules]]` (each `id`, one of `red-first`, `author-check`, `trailers`,
+`rule-tests`, `affected-groups`, `merge-notes`, `flake-hold`, `push-gate`, `review`, and `kind`: `enforced` and
+`checked` gate the merge, `routing` and `advice` don't), `test_globs` (test files; `*` matches across `/`),
+`compile_fail_reds` (the languages whose build reds count when they name a symbol the task adds), `batch_size`, the
+`author_check`, `rule_tests` and `push_tiers` commands (`{ name = N, dir = D, run = [ARG, …] }`), `groups` (the command
+that lists the groups a range affects; `%r` is the range), `no_cache`, `shared_paths` (clean merges there still need
+intent notes), `context_share`, `procedures` (`{ name = N, path = P, roles = [ROLE, …] }`, P relative to the pack's
+file) and `models` (`{ role = R, paths = [GLOB, …], profiles = [PROFILE, …] }`).
 
 **Procedures.** A procedure is a short provider-neutral write-up (executing a plan, red first, debugging, merging by
 intent). Its text is read beside the pack when the plan is proposed (at most 8 KiB; a missing file refuses the
 proposal) and frozen with the pack. Every agent has the tool `procedure_get {name?}` (norn `tools::procedure`): the
-job's procedure by name, or their names. A brief's Gates part names them and carries in full those whose `:roles` hold
+job's procedure by name, or their names. A brief's Gates part names them and carries in full those whose `roles` hold
 the task's role. drgnx-default has none.
 
-**Routing by role.** A task runs on the first profile its job's pack routes its role to; a route with `:paths` wins for a
+**Routing by role.** A task runs on the first profile its job's pack routes its role to; a route with `paths` wins for a
 task whose body names a matching path (a backticked word with a `/`). A plan line `**Profile:** NAME` (or a graph
 plan's task profile) narrows that: one outside the role's profiles refuses the proposal. A role the pack doesn't route
 runs on the settings' route (`drgnx-agents-routes`), as before; a reassignment (`job/reassign`) still wins.
 
-drgnx ships `etc/orch/drgnx-default.eld`: red first, the author check and affected groups, with no project's
+drgnx ships `etc/orch/drgnx-default.toml`: red first, the author check and affected groups, with no project's
 commands (any project's: its author check is the task's own tests at the tip). The push gate needs a project's own
-tiers, so a project's pack turns it on; a pack whose push gate names no `:push-tiers` doesn't read. A plan names another with a `**Pack:** FILE` line (relative to the plan);
+tiers, so a project's pack turns it on; a pack whose push gate names no `push_tiers` doesn't read. A plan names another with a `**Pack:** FILE` line (relative to the plan);
 a pack that doesn't read, or names a rule or kind the hub doesn't know, refuses the proposal. The proposal carries
 the pack, so the user approves it with the plan, and the approval records it as the job's `rule_pack` entity
 (`norn::write::evidence::rule_pack`); the gates read that record, never the file again.
@@ -113,7 +113,7 @@ branch read again); the queue places that tip and the merge takes it only when i
 - **Trailers** (`trailers` on): no commit in base..tip has a `Co-authored-by` line, a "Generated with …" line, or a
   `…-by:` trailer naming a model or its maker (`vordr::gates::trailers`).
 - **Red first** (below).
-- **The author check** (`author-check` on): each of the pack's `:author-check` commands and `:rule-tests` (the rule
+- **The author check** (`author-check` on): each of the pack's `author_check` commands and `rule_tests` (the rule
   tests alone when only `rule-tests` is on) passed at the tip's tree; its run is the newest job at the tip's tree key
   with the command's selector, made with this machine's env stamp and platform now (`vordr::gates::current`: an old
   green after a toolchain bump, or a runner's, is no run; unit test `only_runs_with_this_machines_stamp_and_platform_count`).
@@ -125,12 +125,18 @@ command and image, and the test selector variables its selector names, so the re
 its commit beside the task's tree (uncommitted files in the task's tree are never part of it), which goes when the job
 ends. A run is claimed in the same step as the check that none is in flight (`Runs::claim`), so two gates asking at
 once (two pushes) start it once (unit test `a_run_is_claimed_once_until_it_ends`). The watcher that settles them
-settles every ended run again when it falls behind the job events (`Runs::take_ended`).
+asks the runner which ends are owed when it falls behind the job events, and again after a read or a write failed, so
+no end is lost; an end that comes twice is one record (test `an_end_that_the_reader_missed_is_evidence_once`).
 
 **The hub's log** says what the gates decide of each task's merge, an info line each time it changes ("the gates
 wait: …", "the gates hold the merge: …", "the gates pass the merge: …"; a failure to judge is a warning), and of
 each run they start: "the gate runs CMD at COMMIT" with its job and tree (a start refused: a warning naming why),
 then "the gate's run ended: red|green", or a warning when it ended as no evidence and why (`orch::evidence::settle`).
+
+**The task shows why it waits.** While a task is `in-review`, `job/status` gives what the gates said of it last in the
+task's `waits` ("the gates wait: …", "the gates hold the merge: …"), and `drgnx job status` prints it under the task. The
+text is read from its one owner (`review::PlanHooks`, `Hooks::waits`); a pass, a new round of review and a stop of the
+job end it, and a change of it is a `job` event.
 
 **Runs the gates start** are an agent's command, or the pack's over the tree an agent wrote, so they run as an agent's
 job does, as a **sealed job** (`exec::start_sealed`, starter `Starter::Sealed`): in the session's launch shape, on
@@ -144,8 +150,9 @@ key) saying what is wrong; a red-first wait with no run of the task's tests to r
 run in the task's tree has no result yet (a session's `exec/start` on its way, `exec::Runner::busy_in_tree`, which
 looks the tree up by its true name as the jobs' folders are recorded, so a tree named through a link (macOS's `/var`
 is `/private/var`) still matches; a job there
-queued or running, or one that ended whose end the evidence watcher has not recorded yet, so a tick between a run's
-end and its evidence never holds): red first then waits, and the next tick judges it with that run (a start that answered later
+queued or running, or one that ended whose end the evidence watcher has not recorded yet (an owed end, which the job
+store keeps from the batch that ends the job, also over a restart), so a tick between a run's end and its evidence never
+holds): red first then waits, and the next tick judges it with that run (a start that answered later
 than the review came, as on the macOS lane; row `runner/a-gate-waits-for-a-run-still-starting`, whose hub answers
 `exec/start` only after a gate has found the start on its way and waits for it, with the test hook
 `RATATOSKR_TEST_EXEC_START_HELD`: held on that event, not on a clock). Its actions:
@@ -165,7 +172,7 @@ rules don't hold for its session: the hub is working, not the agent. (The gates 
 which the lease reaper leaves alone, so nothing needs renewing.)
 
 **Context rotation for workflow tasks.** A task whose job has a rule pack rotates its agent past the pack's
-`:context-share` tokens (the supervisor's `context` rule; 120 000 in `drgnx-default`, 0 turns it off): the same
+`context_share` tokens (the supervisor's `context` rule; 120 000 in `drgnx-default`, 0 turns it off): the same
 path as a manager's rotation (when its turn ends, a fresh session in the same worktree), told its task's brief and to
 read the tree's log and status first.
 
@@ -177,13 +184,13 @@ from their merge base and needs a note for:
 
 - each **hunk both sides changed**, as `PATH:FIRST-LAST` in the base's lines (ranges that overlap or touch, joined:
   git conflicts on neighbouring lines too; `vordr::notes::conflicts`);
-- each **shared file** (the pack's `:shared-paths`) both sides changed apart, as `PATH`: a clean merge there is
+- each **shared file** (the pack's `shared_paths`) both sides changed apart, as `PATH`: a clean merge there is
   still audited.
 
 A note is a line of the merge commit's message:
 
 ```text
-Merge-note: core/x.el:12-18 ours=1a2b3c4 theirs=5d6e7f8 resolution=both | the new key and the renamed one both stay
+Merge-note: src/x.rs:12-18 ours=1a2b3c4 theirs=5d6e7f8 resolution=both | the new key and the renamed one both stay
 ```
 
 `resolution` is `ours`, `theirs`, `both` or `new`; the reason after `|` is required. Each cited commit (7 characters
@@ -194,7 +201,7 @@ or a note without a reason holds the task's merge (a `gate` card naming each); l
 ## The merge queue
 
 A task whose gates passed is **ready** (`orch::queue`, in memory: after a restart tasks are ready again as their
-gates pass again). The next **batch** is the earliest ready tasks, up to the pack's `:batch-size`, leaving out a task
+gates pass again). The next **batch** is the earliest ready tasks, up to the pack's `batch_size`, leaving out a task
 whose tip conflicts with an earlier member's (`git merge-tree`): it waits for the next batch, after the earlier one
 merged. A batch stays until its members merged or left the job's review (dropped, sent back, a card); members merge
 one at a time in readiness order, each `--no-ff`. A batch forms outside the queue's lock (its conflict check is git
@@ -204,7 +211,7 @@ with no rule pack merges as before, each task as it passes.
 
 ## Affected groups
 
-With `affected-groups` on and a `:groups` command in the pack (`drgnx-org`: `bin/drgnx test --affected %r --json`;
+With `affected-groups` on and a `groups` command in the pack (`drgnx-org`: `bin/drgnx test --affected %r --json`;
 `drgnx-default` names none, so it runs no groups), the batch's first member merges only when the batch's groups are
 green (`orch::groups`, `vordr::groups`):
 
@@ -212,7 +219,7 @@ green (`orch::groups`, `vordr::groups`):
   commit-tree`: no worktree, no ref moves). Its tree key is the batch's: the same members in any order give the same
   tree, and so do the later members once the first merged, so their turn reuses the runs.
 - **The groups** come from the base's own tool: the command runs in a detached worktree of the line's HEAD with `%r`
-  = `HEAD..COMBINED` (its `test/affected.eld`, never the batch's); listed once per tree. It runs as a gate run (an
+  = `HEAD..COMBINED` (its `test/affected.toml`, never the batch's); listed once per tree. It runs as a gate run (an
   agent's sandbox, on this machine) in a time box of 300 s, its output to `.drgnx-groups.json` in that tree; the gate
   waits while it runs. A listing without groups is never red: a timeout or the machine's end (`timeout`, `infra`)
   lists once more and holds the second time; a non-zero exit or output that isn't the JSON (`error`) holds at once,
@@ -220,7 +227,7 @@ green (`orch::groups`, `vordr::groups`):
   `the_groups_listing_is_a_time_boxed_run_whose_timeout_is_no_red`.
 - **Each group** runs at the combined commit as a gate run (a detached worktree that goes when the job ends); its end
   is evidence of `batch:JOB@TREE`.
-- **Green:** every group's newest run at the tree (made with this machine's env stamp and platform now) passed, or failed only rows the base's `test/frozen.eld` lists.
+- **Green:** every group's newest run at the tree (made with this machine's env stamp and platform now) passed, or failed only rows the base's `test/frozen.toml` lists.
   Any other red goes to the reruns (next section).
 
 ## Reruns, interaction reds, flakes
@@ -245,7 +252,7 @@ the cause, never listed. A held batch's card offers `Waive once…`, which the g
 ## The push gate
 
 Under a pack with `push-gate` on, a job's agent asking to push (the matrix's `push.ci` or `push.main`) is refused
-until each of the pack's `:push-tiers` has a green run on the tree of each commit the push sends, with the env stamp
+until each of the pack's `push_tiers` has a green run on the tree of each commit the push sends, with the env stamp
 the hub has now, on Linux (`vordr::push::judge`, `orch::push`). Runs on another tree, env stamp or platform never
 count. The gate reads the command (`orch::push::parse`): `git` and its global options (`-C DIR`, `-c K=V`,
 `--no-pager`, …), each push in a list of commands (`;`, `&&`, `|`), and the source of each refspec (`+SRC:DST`; none
@@ -265,9 +272,8 @@ every push of a job recorded with one.
 
 1. The **test commit** is the first commit. It may touch any file: an inline `#[cfg(test)] mod tests` is fine.
 2. A hub job at the test commit's tree (its tree key) failed rows of class `assert`. A `build` row counts only when
-   the pack's `:compile-fail-reds` has its language (cargo's `build` rows are Rust, an ERT row Emacs Lisp) and it
-   names a symbol the task's non-test change adds (an item or field of a Rust file above its `#[cfg(test)]`, an Emacs
-   Lisp definition). A `timeout`, `error` or `infra` row is not a red, and a run with no other failing row is no run
+   the pack's `compile_fail_reds` has its language (cargo's `build` rows are Rust) and it
+   names a symbol the task's non-test change adds (an item or field of a Rust file above its `#[cfg(test)]`). A `timeout`, `error` or `infra` row is not a red, and a run with no other failing row is no run
    ("Evidence"). A test commit whose tests pass at it (the implementation came with them) is held.
 3. A job with the same selector and env stamp at the tip passed the same rows (for a build red: failed none).
 4. The test commit's test lines (a test path's added lines, a Rust file's below its `#[cfg(test)]`) are still at the
@@ -291,14 +297,16 @@ gate at the merge is the same for every provider, and a provider without hooks m
 
 ## Policy from the base
 
-The gates' policy files, `test/affected.eld`, `test/frozen.eld` and `test/flaky.eld` (`vordr::pack::POLICY_PATHS`),
+The gates' policy files, the jobs file, `test/affected.toml`, `test/frozen.toml` and `test/flaky.toml`
+(`vordr::pack::POLICY_PATHS`),
 are read at the line's base commit (`orch::policy::Policy::at`), never at the tip: a tip can't change the rules it is
 judged by. A tip that edits one is a `code.ci-config` change at its merge (`runner::git`), so the user answers it.
+The project's presets (`.drgnx/presets/`) ask in the same way: they hold commands too.
 
 ## The Flow lens
 
-`work/flow/subscribe {view, map, job?}` opens the Work space's fourth lens view (`modules/tools/drgnx-work-flow.el`;
-`F` from any lens view). It is a hub-fed view like the Board (`work::trail`): the hub reads the job (the named one,
+`work/flow/subscribe {view, map, job?}` opens the Work space's fourth lens view
+(`F` from any lens view). It is a hub-fed view like the Board (`work::trail`): the hub reads the job (the named one,
 else the newest running job), its tasks and their evidence, its rule pack, its merge queue (ready and batch) and its
 open `gate` cards, and builds the model and the rows (`work::trail::flow`, pure):
 
@@ -308,8 +316,7 @@ open `gate` cards, and builds the model and the rows (`work::trail::flow`, pure)
   before then the run shows neither;
 - a row per task, a column per gate: Brief, Red first, Build, Author check, Merge batch, Review, each heading with its
   Lucide icon. Each cell is a chip in its state's face (`drgnx-work-flow-chip-ok` passed, `-run` running, `-held`
-  held, with a lock, `-err` failed, `-wait` waiting; drgnx-work-flow.el, the UI font over the theme's chips; under
-  drgnx's themes, where boxes take Nidhogg's `:fit text`, a pill as the mockup's `.g`: padded 6 by 3 px in its own
+  held, with a lock, `-err` failed, `-wait` waiting; the UI font over the theme's chips; a pill as the mockup's `.g`: padded 6 by 3 px in its own
   colour, fully rounded and as tall as its text, the fill confined to it on the 30 px rows), an empty
   ring where a gate has nothing yet, and the label face where the pack has no such gate or a gate waits on another
   ("waits red"). Red first is the oldest red run's failing rows ("N failed · base"; "no red · held" at review
@@ -334,10 +341,10 @@ open `gate` cards, and builds the model and the rows (`work::trail::flow`, pure)
   (the batch's across the table without a push gate), each row of a card filled to its edge in
   `drgnx-work-flow-card`. A machine's line names each check in the code face (`drgnx-work-flow-code`) with its tick
   after it; a member's line has its tip in the code face and what the queue said to it right-aligned; the batch ends
-  with what a red does (each tip reruns alone). The rings and the rows' rules are Glitnir blocks (Nidhogg's `glitnir-blocks`): the hub
+  with what a red does (each tip reruns alone). The rings and the rows' rules are Glitnir blocks: the hub
   marks them on the rows with the text property `drgnx-work-flow-block` (`["ring" ID X0 X1]` on a card's span of each
   of its rows, `["rule" KEY X0 X1]` on the headings and each task row, device px; on a GUI the column heads are 24
-  logical px high and each task row 30, as in the mockup, by a 1 px space that high first on the row), and drgnx-work-flow.el turns the
+  logical px high and each task row 30, as in the mockup, by a 1 px space that high first on the row), and the client turns the
   marks into the window parameter after each patch, only when they changed (ring radius 8 in `drgnx-border` over
   `default`, rules in `drgnx-border-subtle`; faces, so a theme change recolours them). The selected task's row (the
   row `task:ID`, not its chip in the strip) gets the mockup's accent, a `bar` block 2 logical px wide at its left edge

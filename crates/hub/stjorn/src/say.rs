@@ -891,7 +891,9 @@ pub async fn perform(
         };
         let next = match e {
             SayEffect::Prompt(text) => {
-                if let Err(e) = front.agents().prompt(sid, text, Origin::Hub) {
+                // the user's words of the goal, or the check's answer on the agent's own proposal
+                let out = crate::cleared::Out::relayed(text);
+                if let Err(e) = front.agents().prompt(sid, out, Origin::Hub) {
                     tracing::warn!(
                         sid,
                         "say: the planning session took no prompt: {}",

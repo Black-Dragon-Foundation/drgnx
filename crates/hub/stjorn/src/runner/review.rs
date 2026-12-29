@@ -69,7 +69,8 @@ struct State {
     gates: HashMap<String, i64>,
     /// Task id → when it began to wait for its agent's turn to end.
     since: HashMap<String, f64>,
-    /// Task id → what the gates last said of it, waiting or holding (logged once each time it changes).
+    /// Task id → what the gates last said of it, waiting or holding (logged once each time it changes, and shown with the
+    /// task: `Hooks::waits`).
     waits: HashMap<String, String>,
 }
 
@@ -89,6 +90,12 @@ impl PlanHooks {
             tracing::info!(job, task = tid, "{line}");
             st.waits.insert(tid.to_owned(), line);
         }
+    }
+
+    /// Whether no work that a pass started is under way.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn idle(&self) -> bool {
+        self.st().working.is_empty()
     }
 
     fn busy(&self, key: &str) -> bool {
@@ -124,7 +131,12 @@ impl Hooks for PlanHooks {
             let mut st = self.st();
             st.reviewers.retain(|t, _| !t.starts_with(&prefix));
             st.gates.retain(|t, _| !t.starts_with(&prefix));
+            st.waits.retain(|t, _| !t.starts_with(&prefix));
         })
+    }
+
+    fn waits(&self, task: &str) -> Option<String> {
+        self.st().waits.get(task).cloned()
     }
 
     fn carded<'a>(
@@ -486,9 +498,10 @@ impl PlanHooks {
         let tid = t.row.id.as_str();
         if count(data, "nudged", tid) == 0 {
             set_count(front, job, "nudged", tid, Some(1)).await?;
-            let text = format!(
-                "[drgnx] Your turn ended but task {tid} is not finished. Finish it and call complete_task; if \
-                 something blocks you, say what and call update_task with needs-input."
+            let text = crate::cleared::Out::fixed(
+                "[drgnx] Your turn ended but task {} is not finished. Finish it and call work op=job_complete; if \
+                 something blocks you, say what and call work op=job_update with needs-input.",
+                &[crate::cleared::Id::record(tid)],
             );
             front.agents().prompt(&s.id, text, Origin::Hub)?;
         } else {
@@ -498,7 +511,7 @@ impl PlanHooks {
                 job,
                 Some(tid),
                 "stalled",
-                "its agent's turns end without complete_task",
+                "its agent's turns end without work op=job_complete",
                 json!({}),
             )
             .await?;
@@ -598,7 +611,8 @@ impl PlanHooks {
             // (`orch::gates`): ending the session now would drop the start it is waiting on, so the worker stays until
             // the job ends its sessions
             let on_its_way = match w.cwd.as_deref() {
-                Some(cwd) => front.exec().busy_in(Path::new(cwd)).await,
+                // no answer is busy: the worker stays
+                Some(cwd) => front.jobs().busy_in(Path::new(cwd)).await.unwrap_or(true),
                 None => false,
             };
             if !on_its_way {
@@ -668,6 +682,8 @@ impl PlanHooks {
     /// Start the reviewer of task TID of job JOB: the task's changes are looked at in the trusted repository (none:
     /// a card), the clash rules may hold the review, then an agent of the `review` route reads the work.
     async fn begin_review(&self, front: &Arc<dyn Host>, job: &str, tid: &str) -> Result<(), Error> {
+        // a new round of review: what the gates said of the round before is over
+        self.st().waits.remove(tid);
         let Some(l) = load(front, job, true).await? else {
             return Ok(());
         };
@@ -801,6 +817,20 @@ impl PlanHooks {
         notes: &[String],
     ) -> Result<(), Error> {
         let tid = t.row.id.as_str();
+        // judged first: the task's title is in the reviewer's prompt
+        if let Some(why) = crate::brief::task_held(front.as_ref(), tid).await {
+            raise_card(
+                front,
+                &service(),
+                job,
+                Some(tid),
+                "review",
+                why,
+                json!({"review": true}),
+            )
+            .await?;
+            return Ok(());
+        }
         let profile = profile
             .or_else(|| route(front, "review").into_iter().next())
             .unwrap_or_else(|| "claude".into());
@@ -852,7 +882,31 @@ impl PlanHooks {
                 prompt.push_str(&format!("\n- {n}"));
             }
         }
-        front.agents().prompt(&sid, prompt, Origin::Hub)?;
+        let facts = crate::cleared::Facts {
+            records: vec![crate::brief::record_of_task(tid)],
+            ..Default::default()
+        };
+        match crate::cleared::judged(front.as_ref(), facts, prompt).await {
+            Some(out) => front.agents().prompt(&sid, out, Origin::Hub)?,
+            None => {
+                // held between the judgement and the prompt: no reviewer waits for words that do not come
+                self.st().reviewers.remove(tid);
+                annall::done(front.agents().kill(&sid).await, "review");
+                let why =
+                    "no reviewer: the deny list keeps this task from agents, or it cannot be asked";
+                raise_card(
+                    front,
+                    &service(),
+                    job,
+                    Some(tid),
+                    "review",
+                    why,
+                    json!({"review": true}),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
         changed(front, job).await;
         Ok(())
     }
@@ -1636,6 +1690,21 @@ async fn start_clash_reviewer(
     };
     let data = data_of(&l.job);
     let repo = PathBuf::from(l.job.repo.clone().unwrap_or_default());
+    // a question that was held waits on the card for the reviewer that can be given it
+    let kept_asks = c.data.as_ref().and_then(|d| d.get("asks")?.as_str());
+    let asks = asks
+        .map(str::to_owned)
+        .or_else(|| kept_asks.map(str::to_owned));
+    let asks = asks.as_deref();
+    // judged first: the card's title, files and sides are the reviewer's prompt
+    let files = card_files(&c);
+    let task_held = match c.task.as_deref() {
+        Some(t) => crate::brief::task_held(front, t).await.is_some(),
+        None => false,
+    };
+    if task_held || crate::brief::held_files(front, l.job.repo.clone(), files).await {
+        return held_clash(front, &c, DENIED_CLASH, asks).await;
+    }
     let git = front.runs().git();
     // the job's tree sits beside the task trees: any started task shows where
     let Some(t) = l
@@ -1672,6 +1741,25 @@ async fn start_clash_reviewer(
         .into_iter()
         .next()
         .unwrap_or_else(|| "claude".into());
+    // the prompt is judged before a session starts: a reviewer that is given nothing would wait for ever. The card's
+    // files lie under the job's checkout and under the reviewer's tree
+    let Some(mut roots) = crate::cleared::roots(front, &cwd).await else {
+        let why = "git does not say where its files are";
+        return held_clash(front, &c, why, asks).await;
+    };
+    roots.extend(l.job.repo.clone());
+    let facts = crate::cleared::Facts {
+        records: c
+            .task
+            .iter()
+            .map(|t| crate::brief::record_of_task(t))
+            .collect(),
+        files: card_files(&c),
+        roots,
+    };
+    let Some(out) = crate::cleared::judged(front, facts, clash_prompt(&c, asks)).await else {
+        return held_clash(front, &c, DENIED_CLASH, asks).await;
+    };
     let starts = d.get("starts").and_then(Value::as_i64).unwrap_or(0) + 1;
     let started = front
         .agents()
@@ -1708,13 +1796,63 @@ async fn start_clash_reviewer(
         m.insert("starts".into(), json!(starts));
         m.insert("reviewer".into(), json!(sid2));
         m.remove("reviewer_gone");
+        m.remove("held");
+        m.remove("asks");
     })
     .await?;
-    front
-        .agents()
-        .prompt(&sid, clash_prompt(&c, asks), Origin::Hub)?;
+    front.agents().prompt(&sid, out, Origin::Hub)?;
     changed(front, job).await;
     Ok(())
+}
+
+const DENIED_CLASH: &str = "the deny list keeps this clash from agents, or it cannot be asked";
+
+/// No reviewer for clash card C, for the reason WHY. The reason goes on the clash's own card, once, and so does what
+/// the user ASKS; its task goes on, and the next pass asks again.
+async fn held_clash(
+    front: &dyn Host,
+    c: &Card,
+    why: &str,
+    asks: Option<&str>,
+) -> Result<(), Error> {
+    // the pass comes every 2 s: what the card says already is not written again
+    let said = c.data.as_ref().and_then(|d| d.get("asks"));
+    if let Some(asks) = asks
+        && said.and_then(Value::as_str) != Some(asks)
+    {
+        let asks = asks.to_owned();
+        patch_card(front, c.id, move |m| {
+            m.insert("asks".into(), json!(asks));
+        })
+        .await?;
+    }
+    if c.data.as_ref().is_some_and(|d| d.get("held").is_some()) {
+        return Ok(());
+    }
+    let held = format!("no clash reviewer: {why}");
+    let title = format!("clash {} has {held}", c.id);
+    patch_card(front, c.id, move |m| {
+        m.insert("held".into(), json!(held));
+    })
+    .await?;
+    // a card of its own: no view shows the reason on the clash's card
+    crate::cleared::say_held(front, title, json!({"clash": c.id})).await;
+    if let Some(job) = c.job.as_deref() {
+        changed(front, job).await;
+    }
+    Ok(())
+}
+
+/// The files that CARD names.
+fn card_files(card: &Card) -> Vec<String> {
+    card.data
+        .as_ref()
+        .and_then(|d| d.get("files"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Clash card C as its reviewer reads it.
@@ -1843,19 +1981,23 @@ async fn manager_hook_card(
     if !settled {
         return Err(invalid(format!("Card {cid} is already settled")));
     }
+    // the card's number, not the branch: a branch's name can hold any word
+    let card = [crate::cleared::Id::number(cid)];
     let text = match action {
-        "retry" => {
-            format!("[hub] The user asked to retry the merge of {branch}: call merge again.")
-        }
+        "retry" => Some(crate::cleared::Out::fixed(
+            "[hub] The user asked to retry the merge of card {}: call merge again.",
+            &card,
+        )),
         "dismiss" => {
             front.manager().dismiss_hook(branch);
-            format!(
-                "[hub] The user dismissed the before-commit hook for {branch}: call merge again, the hook will not stop it."
-            )
+            Some(crate::cleared::Out::fixed(
+                "[hub] The user dismissed the before-commit hook of card {}: call merge again, the hook will not stop it.",
+                &card,
+            ))
         }
-        _ => String::new(),
+        _ => None,
     };
-    if !text.is_empty() {
+    if let Some(text) = text {
         annall::done(front.agents().prompt(manager, text, Origin::Hub), "review");
     }
     serde_json::from_value(json!({"id": manager})).map_err(|e| invalid(e.to_string()))
@@ -2010,10 +2152,10 @@ async fn act(
             let note = match kind {
                 "merge-conflict" => Some(format!(
                     "Merging your branch into job/{job} conflicted ({title}). Merge job/{job} into your branch, resolve \
-                     the conflicts, commit, then call complete_task."
+                     the conflicts, commit, then call work op=job_complete."
                 )),
                 "gate" => Some(format!(
-                    "The hub's gates hold your merge ({title}). Fix what they name, commit, then call complete_task."
+                    "The hub's gates hold your merge ({title}). Fix what they name, commit, then call work op=job_complete."
                 )),
                 _ => None,
             };
@@ -2052,7 +2194,7 @@ async fn act(
             front
                 .writer()
                 .write(caller, "job/card", move |tx| {
-                    norn::write::evidence::record(tx, &e, None).map(|_| ())
+                    norn::write::evidence::record(tx, &e).map(|_| ())
                 })
                 .await
                 .map_err(fail)?;
@@ -2203,7 +2345,7 @@ async fn settle_clash(front: &dyn Host, l: &Loaded, card: &Card, side: &str) -> 
                 if let Some(t) = card.task.as_deref() {
                     let note = format!(
                         "Your branch changes what decision #{} says will not be built ({subject}): revert your \
-                         changes to {}, commit, then call complete_task.",
+                         changes to {}, commit, then call work op=job_complete.",
                         decision_of(first).unwrap_or(0),
                         files.join(", ")
                     );
@@ -2252,7 +2394,7 @@ async fn discuss(front: &dyn Host, job: &str, card: &Card, asks: &str) -> Result
     match alive {
         Some(sid) => front.agents().prompt(
             sid,
-            format!("The user asks:\n{}", quote(asks)),
+            crate::cleared::Out::user(format!("The user asks:\n{}", quote(asks))),
             Origin::User,
         ),
         None => start_clash_reviewer(front, job, card.id, Some(asks)).await,
@@ -2436,6 +2578,19 @@ mod tests {
             Some((None, "ask the user".into()))
         );
         assert_eq!(recommendation("I recommend A"), None);
+    }
+
+    // [D] pure: what the gates say of a task in review is shown with it; a task that is not in review waits for no gate
+    #[test]
+    fn a_task_whose_gates_wait_shows_the_reason() {
+        let (runs, hooks) = (super::super::Runs::default(), PlanHooks::default());
+        runs.set_hooks(Arc::new(hooks.clone()));
+        let shown = |status: &str| super::super::gate_wait(&runs, "j1#1", Some(status));
+        assert_eq!(shown("in-review"), None, "the gates said nothing yet");
+        let why = "the gates wait: a run in the task's tree has no result yet";
+        hooks.said("j1", "j1#1", why.into());
+        assert_eq!(shown("in-review").as_deref(), Some(why));
+        assert_eq!(shown("running"), None, "its agent works on it again");
     }
 
     /// git ARGS in DIR, on a blocking thread.

@@ -12,12 +12,12 @@
 use crate::fixture::{Canary, Fixture};
 use crate::row::{After, KillWho, Layer, Need, Platform, Raw, Row, Setup, TierName};
 use crate::{ProbeLine, errno_from_name};
+use draugr::StdChild as Child;
 use saman::lock;
 use serde_json::Value;
 use std::fmt;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -960,7 +960,7 @@ fn drive(
 ) -> villa::Result<Driven> {
     use std::os::unix::process::ExitStatusExt;
     // its stdin is closed, its stdout and stderr are pipes this function reads
-    let mut child = draugr::spawn_std(b2, &cmd.spec, &cmd.opts)
+    let mut child = draugr::spawn_direct(b2, &cmd.spec, &cmd.opts)
         .map_err(|e| villa::Error::invalid(format!("cannot start {:?}: {e}", cmd.spec.program)))?;
     let run_for = Duration::from_secs(60);
     let began = stund::real::instant();

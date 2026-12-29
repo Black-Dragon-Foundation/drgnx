@@ -20,8 +20,11 @@ fn the_first_hello_starts_the_network_watch_and_the_stop_ends_it() {
                 hub_id: "hubA".into(),
             },
         );
-        #[cfg(target_os = "linux")]
-        assert!(s.net_watch.is_some(), "the hello starts the watch");
+        assert_eq!(
+            s.net_watch.is_some(),
+            crate::platform::WATCHES_NET,
+            "the hello starts the watch where the host announces its network"
+        );
         s.net_stop(b);
         assert!(s.net_watch.is_none(), "the stop takes the watch");
     })

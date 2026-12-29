@@ -478,8 +478,10 @@ fn a_steps_row_carries_the_sessions_machine() {
             command: None,
             context: None,
             before: None,
+            mark: None,
             call_end: None,
             diffs: Vec::new(),
+            earlier: Vec::new(),
             cell: None,
         };
         let (row, _, _) = step_row(&closed, &sink, &ctx);
@@ -555,8 +557,10 @@ fn closed_steps_reach_the_step_table_in_order_and_are_announced() {
                 command: None,
                 context: None,
                 before: None,
+                mark: None,
                 call_end: None,
                 diffs: Vec::new(),
+                earlier: Vec::new(),
                 cell: None,
             })
             .unwrap();
@@ -661,8 +665,10 @@ fn queued_steps_are_written_in_one_transaction() {
                 command: None,
                 context: None,
                 before: None,
+                mark: None,
                 call_end: None,
                 diffs: Vec::new(),
+                earlier: Vec::new(),
                 cell: None,
             })
             .unwrap();
@@ -743,8 +749,10 @@ fn the_step_event_carries_the_unit() {
                 command: None,
                 context: None,
                 before: None,
+                mark: None,
                 call_end: None,
                 diffs: Vec::new(),
+                earlier: Vec::new(),
                 cell: None,
             })
             .unwrap();
@@ -831,8 +839,10 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
             context: None,
             call_end: None,
             diffs: Vec::new(),
+            earlier: Vec::new(),
             cell: Some(cell.clone()),
             before: None,
+            mark: None,
         })
         .unwrap();
         // the step is announced though its row is lost
@@ -862,6 +872,91 @@ async fn coord_db(file: PathBuf) -> norn::store::CoordDb {
     crate::clock::blocking(move |b| norn::store::CoordDb::spawn(b, file))
         .await
         .unwrap()
+}
+
+#[test]
+fn the_tree_after_a_step_is_of_the_place_from_before_the_turn() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = crate::coord::Writer {
+            db: coord_db(dir.path().join("work.db")).await,
+            signals: Arc::new(crate::coord::Signals::default()),
+        };
+        let wt = dir.path().join("wt");
+        eitri::fs::create_dir_all_async(&wt).await.unwrap();
+        eitri::fs::write_async(wt.join("a.txt"), "edited")
+            .await
+            .unwrap();
+        let settings = Arc::new(crate::settings::Settings::new());
+        let sink = StepSink {
+            writer,
+            editors: Arc::new(crate::settings::agents::Editors::default()),
+            bus: tokio::sync::broadcast::channel(16).0,
+            snap: Some(crate::timeline::Snap::for_test(
+                dir.path().join("cp"),
+                settings,
+            )),
+            scopes: None,
+            tools: None,
+            asks: None,
+            stamps: None,
+            presence: None,
+            traces: None,
+            predict: None,
+        };
+        let ctx = StepCtx {
+            flow: Arc::default(),
+            session: "a1".into(),
+            task: None,
+            agent: "mock".into(),
+            provider: None,
+            cwd: wt.clone(),
+            acp: None,
+            machine: Arc::new(Mutex::new(crate::work::machines::LOCAL.to_string())),
+            history: None,
+        };
+        let flow = ctx.flow.clone();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let done = crate::clock::spawn_untracked(module_path!(), write_steps(rx, sink, ctx, None));
+        // the turn's first step carries the place; a later step of the turn does not, and its tree is of the same
+        // place: a write of the agent can have landed before the writer comes to the step
+        for (class, mark) in [(StepClass::Think, Some(3)), (StepClass::Tool, None)] {
+            tx.send(ClosedStep {
+                open: OpenStep {
+                    class,
+                    start: 1.0,
+                    tool: (class == StepClass::Tool).then(|| "Edit a.txt".into()),
+                    tool_kind: (class == StepClass::Tool).then(|| "edit".into()),
+                    tool_id: None,
+                    message_id: None,
+                    key: 0,
+                    mcp: false,
+                    parent_tool: None,
+                },
+                end: 2.0,
+                turn_id: None,
+                tokens_in: 1,
+                tokens_out: 1,
+                cache_read: 0,
+                cache_write: 0,
+                cost: None,
+                detail: None,
+                command: None,
+                context: None,
+                before: None,
+                mark,
+                call_end: None,
+                diffs: Vec::new(),
+                earlier: Vec::new(),
+                cell: None,
+            })
+            .unwrap();
+        }
+        drop(tx);
+        done.await.unwrap();
+        let after = flow.starts.take(None).expect("a tree after the last step");
+        assert_eq!((after.mark, after.before_run), (3, false));
+    })
 }
 
 /// Three steps of a turn through the writer: a think, an edit tool call, the turn's last think (with the turn id).
@@ -934,8 +1029,10 @@ async fn written_turn(dir: &Path) -> (crate::coord::Writer, Vec<norn::read::step
             command: None,
             context: None,
             before: None,
+            mark: None,
             call_end: None,
             diffs: Vec::new(),
+            earlier: Vec::new(),
             cell: None,
         })
         .unwrap();
@@ -1079,12 +1176,7 @@ fn a_hold_cancels_when_the_tool_call_completes_and_holds_the_queue() {
     st.turn_step(
         &mut row,
         TurnEvent::Send {
-            item: Queued {
-                text: "go".into(),
-                origin: Origin::User,
-                steer: false,
-                key: None,
-            },
+            item: Queued::new(Out::user("go".into()), Origin::User),
             steer_mode: false,
             if_free: false,
         },
@@ -1370,6 +1462,21 @@ fn a_start_with_a_project_and_no_task_is_a_project_chat() {
         launch::kind(start_role(Some(Role::Chat), true), project, scratch),
         Kind::Chat
     );
+}
+
+/// An agent under bwrap sees neither the data dir nor the hub's own folder, so its MCP bridge is the copy of this
+/// program that bwrap binds for the inner helper. The other sandboxes mount nothing: the program has its host path there.
+#[test]
+fn an_agent_under_bwrap_starts_its_bridge_by_the_helpers_path() {
+    use gleipnir::Target;
+    let host = PathBuf::from("/data/bin/drgnx");
+    assert_eq!(
+        bridge_program(Some(Target::LinuxBwrap), host.clone()),
+        Path::new(gleipnir::HELPER_INSIDE)
+    );
+    for sandbox in [None, Some(Target::LinuxReduced), Some(Target::Macos)] {
+        assert_eq!(bridge_program(sandbox, host.clone()), host, "{sandbox:?}");
+    }
 }
 
 /// A chat in a project starts under the shipped presets (`chat.project-read` asks) and is refused, naming the row,

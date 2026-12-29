@@ -15,7 +15,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct Entry {
     nonce: Nonce,
-    /// The attempt is not its job's current one: its log is `log.N`.
+    /// The attempt is not its job's current one, or its job went back to the queue: its log is `log.N`.
     pub(super) late: bool,
     /// The job keeps keys: its log goes through the attempt's redactor.
     pub(super) keyed: bool,
@@ -29,9 +29,8 @@ pub(super) struct Routes {
 
 impl Routes {
     /// JOB's rows as the attempt protocol ATTEMPTS has them now: every attempt of the job, `late` unless it is the
-    /// current one; none when the protocol holds no attempt of it. KEYED: the job keeps keys.
+    /// current one and its job did not leave it; none when the protocol holds no attempt of it. KEYED: the job keeps keys.
     pub(super) fn set_job(&self, attempts: &attempts::Core, job: &str, keyed: bool) {
-        let current = attempts.current(job).map(|(n, _)| n);
         let mut by = saman::lock(&self.by);
         by.retain(|(_, j, _), _| j != job);
         for (n, a) in attempts.of(job) {
@@ -39,7 +38,7 @@ impl Routes {
                 (a.runner.clone(), job.to_string(), n),
                 Entry {
                     nonce: a.nonce,
-                    late: current != Some(n),
+                    late: attempts.late_log(job, n),
                     keyed,
                 },
             );
@@ -93,10 +92,46 @@ impl Routes {
 }
 
 impl Core {
-    /// JOB's attempts changed (placed, restored, forgotten): its routes follow, in the same message.
+    /// JOB's attempts changed (placed, restored, forgotten): its routes follow, in the same message. The job may have
+    /// ended while a late attempt of it runs on: its record still says whether that attempt's log holds keys. With no
+    /// record (pruned) nobody knows, so its log may hold them.
     pub(super) fn refresh_routes(&self, job: &str) {
-        let keyed = self.job(job).is_some_and(|j| !j.place.keys.is_empty());
+        let keyed = self
+            .store
+            .late_facts(job)
+            .is_none_or(|j| !j.keys.is_empty());
         self.routes.set_job(&self.attempts, job, keyed);
+    }
+}
+
+impl Queue {
+    /// Attempt R's redactor, over VALUES, the keys of its job that are here; its log is taken in from where the hub's copy
+    /// ends (FROM_COPY), or from the start (a new attempt). Where it starts; none, and no redactor, for a job with no
+    /// record: nobody knows its keys, so nothing can be masked.
+    pub(super) fn new_redactor(
+        &self,
+        b: &saman::Blocking,
+        st: &Core,
+        r: &JobRef,
+        values: &[secrecy::SecretString],
+        from_copy: bool,
+    ) -> Option<u64> {
+        // the record outlives the job's end: a late attempt's log has the keys too
+        st.store.holds(&r.job).then_some(())?;
+        let late = st.attempts.late_log(&r.job, r.attempt);
+        let consumed = if from_copy {
+            eitri::fs::metadata(b, log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
+        } else {
+            0
+        };
+        self.redactors().insert(
+            (r.job.clone(), r.attempt),
+            Redacting {
+                r: Redactor::new(values),
+                consumed,
+            },
+        );
+        Some(consumed)
     }
 }
 

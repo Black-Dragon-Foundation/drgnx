@@ -14,17 +14,17 @@
 {"do": "connect", "conn": "m2", "hub": "h", "socket": "path:$sock2", "as": "raw"}
 {"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "the fix"}}}}}
+{"do": "send", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_create", "args": {"title": "the fix"}}}}}
 {"do": "expect", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"done": {"id": "$capture:t"}}}}}
-{"do": "send", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "claim", "id": "$t"}}}}}
+{"do": "send", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_claim", "args": {"id": "$t"}}}}}
 {"do": "expect", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"done": {"id": "$t", "ver": "$capture:v1", "lease": "$capture:l1"}}}}}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "tasks/write", "params": {"op": "reassign", "id": "$t", "ver": "$v1", "to": "agent:$sid2", "note": "two takes it"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$t"}}}
-{"do": "send", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "complete", "id": "$t", "lease": "$l1", "note": "finished"}}}}}
+{"do": "send", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_complete", "args": {"id": "$t", "lease": "$l1", "note": "finished"}}}}}
 {"do": "expect", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 4, "result": {"structuredContent": {"lease_lost": {"by": "user", "how": "reassign", "note": {"text": "two takes it"}}}}}}
 {"do": "sql_expect", "sql": "select status, assignee = 'agent:$sid2', lease_holder from entity where id = '$t'", "rows": [["open", 1, null]]}
-{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "claim", "id": "$t"}}}}}
+{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_claim", "args": {"id": "$t"}}}}}
 {"do": "expect", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"done": {"id": "$t", "lease": "$capture:l2"}}}}}
-{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "complete", "id": "$t", "lease": "$l2"}}}}}
+{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_complete", "args": {"id": "$t", "lease": "$l2"}}}}}
 {"do": "expect", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"done": {"id": "$t"}}}}}
 {"do": "sql_expect", "sql": "select status, lease_epoch > $l1 from entity where id = '$t'", "rows": [["in-review", 1]]}

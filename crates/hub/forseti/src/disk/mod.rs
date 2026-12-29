@@ -1,18 +1,17 @@
-//! The disk rules (editing-model design §4.8): what drgnx keeps on a machine's disk, when each kind of item may go,
-//! and whether a job's disk need fits ([`hold::disk_hold`]).
+//! What drgnx keeps on a machine's disk, when each kind of item reads as evictable, and whether a job's disk need
+//! fits ([`hold::disk_hold`]). The one source of the floors and the ages is the [`policy::DiskPolicy`].
 //!
-//! - Every machine evicts below [`DiskRules::evict_below_gb`] free and stops running jobs below
-//!   [`DiskRules::stop_below_gb`]; admission keeps the stop floor free after the job's need ([`hold::disk_hold`]).
-//! - Build output may go after [`DiskRules::build_idle_s`] unused, a recording after
-//!   [`DiskRules::recording_idle_s`], everything else after [`DiskRules::other_idle_s`] ([`rule_of`]).
+//! - A machine cleans below the policy's `clean_below` free and stops running jobs below its `stop_floor`
+//!   ([`FsReading::level`]); admission keeps the stop floor free after the job's need ([`hold::disk_hold`]).
+//! - An item reads as evictable once it was unused for its kind's [`policy::KindPolicy::idle_s`]: build output 24 h, a
+//!   recording 30 days, everything else 3 days, by default ([`state_of`]).
 //! - An active item is never evictable; a pinned one only to the owner's quota, never by age ([`state_of`]).
 //!
 //! The item kinds of every line are reserved here (runners, the streams, the records). Pure: the runner's guard
-//! (`sleipnir::sync::guard`) and the hub's register (`ratatoskr::runners::disk`) read these rules and carry out what
-//! they decide.
+//! (`sleipnir::sync::guard`) and the hub's register (`ratatoskr::runners::disk`) read the policy and carry out what
+//! it decides.
 //!
-//! The disk engine (runner disk design, spec §5 and §6) lives in the sub-modules, beside the rules above until the
-//! callers move onto it:
+//! The disk engine (runner disk design, spec §5 and §6) lives in the sub-modules:
 //!
 //! - [`policy`]: the policy resolved against the disk's size, the child shares of projects;
 //! - [`value`]: the value of an item (cost to make again, decayed uses, bytes);
@@ -21,9 +20,13 @@
 
 pub mod freed;
 pub mod hold;
+pub mod pace;
 pub mod pass;
 pub mod plan;
 pub mod policy;
+pub mod real;
+pub mod roles;
+pub mod source;
 pub mod state;
 pub mod value;
 
@@ -31,6 +34,8 @@ pub mod value;
 mod freed_tests;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod pace_tests;
 #[cfg(test)]
 mod pass_tests;
 #[cfg(test)]
@@ -49,6 +54,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::JobTrust;
 
 pub use freed::{Measure, Sizing};
+pub use source::{DiskSource, HUB_MACHINE};
 
 /// The compiler cache's budget, GB (the shared `sccache` of a machine).
 pub const COMPILER_CACHE_GB: u64 = 15;
@@ -57,54 +63,6 @@ const HOUR_S: u64 = 3600;
 const DAY_S: u64 = 24 * HOUR_S;
 /// A gigabyte, as the floors and quotas count it.
 const GB: u64 = 1_000_000_000;
-
-/// A machine's disk rules ([`DiskRules::standard`]: §4.8's values).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DiskRules {
-    /// Below this much free, GB, the guard evicts until it is free again.
-    pub evict_below_gb: u64,
-    /// Below this much free, GB, running jobs stop (`infra: disk`), the one that grew most first; admission keeps it
-    /// free after a job's need.
-    pub stop_below_gb: u64,
-    /// Build output (build dirs, a job's outputs) may go after this long unused.
-    pub build_idle_s: u64,
-    /// Everything else may go after this long unused.
-    pub other_idle_s: u64,
-    /// Images: the newest this many per name are kept.
-    pub keep_images_per_name: u32,
-    /// The owner's cap on what drgnx keeps on this machine, GB; none: no quota.
-    pub quota_gb: Option<u64>,
-    /// A removal waits while IO `full avg10` is above this, percent ...
-    pub pace_io_full_pct: f64,
-    /// ... at most this long per removal.
-    pub pace_max_s: u64,
-    /// A recording may go after this long unused (the user, 2026-11-23: 30 days).
-    pub recording_idle_s: u64,
-}
-
-impl DiskRules {
-    /// §4.8's rules: evict below 80 GB, stop below 20 GB; build output after 24 h, a recording after 30 days, the
-    /// rest after 3 days; the newest two images per name; no quota; removals paced at IO full 20 %, 60 s at most.
-    pub fn standard() -> DiskRules {
-        DiskRules {
-            evict_below_gb: 80,
-            stop_below_gb: 20,
-            build_idle_s: DAY_S,
-            other_idle_s: 3 * DAY_S,
-            keep_images_per_name: 2,
-            quota_gb: None,
-            pace_io_full_pct: 20.0,
-            pace_max_s: 60,
-            recording_idle_s: 30 * DAY_S,
-        }
-    }
-}
-
-impl Default for DiskRules {
-    fn default() -> DiskRules {
-        DiskRules::standard()
-    }
-}
 
 /// What an item on a machine's disk is. The kinds of every line are here (B1's streams, urdr's backups and recordings
 /// among them; the runner's bundle versions, telemetry day files and git mirrors, and the hub's model files).
@@ -203,45 +161,6 @@ impl ItemKind {
     }
 }
 
-/// Which age rule a kind follows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KindRule {
-    /// [`DiskRules::build_idle_s`].
-    BuildAge,
-    /// [`DiskRules::other_idle_s`].
-    OtherAge,
-    /// [`DiskRules::recording_idle_s`].
-    RecordingAge,
-    /// Never by age.
-    Pinned,
-}
-
-/// The age rule of kind K: build dirs and outputs the build age; a stream log never ages; a recording the recording
-/// age; every other kind (backups included: their source keeps the newest two nightlies live) the other age.
-pub const fn rule_of(k: ItemKind) -> KindRule {
-    match k {
-        ItemKind::BuildDir | ItemKind::Output => KindRule::BuildAge,
-        ItemKind::StreamLog
-        | ItemKind::Version
-        | ItemKind::ShadowRepo
-        | ItemKind::VectorCache
-        | ItemKind::Blobs => KindRule::Pinned,
-        ItemKind::Recording => KindRule::RecordingAge,
-        ItemKind::Telemetry | ItemKind::Mirror | ItemKind::Model | ItemKind::DebugRun => {
-            KindRule::OtherAge
-        }
-        ItemKind::JobFolder
-        | ItemKind::Artifact
-        | ItemKind::Slot
-        | ItemKind::Cache
-        | ItemKind::Image
-        | ItemKind::StreamWorktree
-        | ItemKind::RecordsBackup
-        | ItemKind::StoreBackup
-        | ItemKind::Unknown => KindRule::OtherAge,
-    }
-}
-
 /// An item's state now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -254,6 +173,16 @@ pub enum ItemState {
     Evictable,
     /// Kept by a pin (a queued job's, the user's, or its kind's): the owner's quota never takes it.
     Pinned,
+}
+
+/// A state as `disk_items.state` and the CLI write it.
+pub fn state_word(s: ItemState) -> &'static str {
+    match s {
+        ItemState::Active => "active",
+        ItemState::Idle => "idle",
+        ItemState::Evictable => "evictable",
+        ItemState::Pinned => "pinned",
+    }
 }
 
 /// One item drgnx put on a machine's disk. Times are epoch seconds; `id` is unique on its machine.
@@ -303,24 +232,24 @@ pub fn names(set: &BTreeSet<String>, id: &str) -> bool {
         && set.contains(head)
 }
 
-/// I's state at NOW: active beats pinned beats age; the age is [`rule_of`]'s.
+/// I's state at NOW: active beats pinned beats age; the age is the policy's `idle_s` of the item's kind (none: the kind
+/// never ages and reads as pinned).
 pub fn state_of(
     i: &DiskItem,
     now: u64,
     active: &BTreeSet<String>,
     pinned: &BTreeSet<String>,
-    r: &DiskRules,
+    p: &policy::DiskPolicy,
 ) -> ItemState {
     if names(active, &i.id) {
         return ItemState::Active;
     }
-    let limit = match rule_of(i.kind) {
-        KindRule::Pinned => return ItemState::Pinned,
-        _ if names(pinned, &i.id) => return ItemState::Pinned,
-        KindRule::BuildAge => r.build_idle_s,
-        KindRule::OtherAge => r.other_idle_s,
-        KindRule::RecordingAge => r.recording_idle_s,
+    let Some(limit) = p.kind(i.kind).idle_s else {
+        return ItemState::Pinned;
     };
+    if names(pinned, &i.id) {
+        return ItemState::Pinned;
+    }
     if now.saturating_sub(i.last_used) >= limit {
         ItemState::Evictable
     } else {
@@ -347,27 +276,11 @@ pub struct Pins {
     /// pinned one. The hub names them ([`merged_ids`]); a family names its instances like the other sets ([`names`]).
     #[serde(default)]
     pub merged: BTreeSet<String>,
-}
-
-/// Which rule of the guard's order for the output pool's folders chose one: the folder holds nothing, no stage borrowed
-/// it, or it is not its stage's newest. The newest folder of each stage is kept to the stop floor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FolderRule {
-    Empty,
-    NoStage,
-    NotNewest,
-}
-
-impl FolderRule {
-    /// The rule in words.
-    pub fn text(self) -> &'static str {
-        match self {
-            FolderRule::Empty => "it holds nothing",
-            FolderRule::NoStage => "no stage borrowed it",
-            FolderRule::NotNewest => "it is not its stage's newest",
-        }
-    }
+    /// The measured cost (whole seconds, `max(cpu_s, wall_s)` of its build) of each artifact copy the runner holds, by its
+    /// register id: the hub's artifact table is its one holder, and the runner's plan values the copy by it in place of
+    /// its kind's prior (the disk plan review of 2026-12-20, option B). An artifact with no measured build is not named.
+    #[serde(default)]
+    pub costs: BTreeMap<String, u64>,
 }
 
 /// Why an item is evicted.
@@ -382,8 +295,6 @@ pub enum Why {
     CacheBudget,
     /// The hub ordered it, for this reason.
     Ordered(String),
-    /// A pool folder went for WHY, and RULE of the folder order chose it.
-    Folder { rule: FolderRule, why: Box<Why> },
 }
 
 impl Why {
@@ -394,7 +305,6 @@ impl Why {
             Why::Quota => "quota".into(),
             Why::CacheBudget => "cache budget".into(),
             Why::Ordered(why) => format!("ordered: {why}"),
-            Why::Folder { rule, why } => format!("{}; {}", why.text(), rule.text()),
         }
     }
 }
@@ -429,10 +339,13 @@ pub struct ClassUse {
     pub items: u32,
     pub bytes: u64,
     pub evictable_bytes: u64,
+    /// How many of the items have a size that is not read: `bytes` is no size of the kind then.
+    #[serde(default)]
+    pub measuring: u32,
 }
 
 /// ITEMS per kind at NOW under PINS, in [`ItemKind::ALL`]'s order; a kind with no item is left out.
-pub fn classes(items: &[DiskItem], now: u64, pins: &Pins, r: &DiskRules) -> Vec<ClassUse> {
+pub fn classes(items: &[DiskItem], now: u64, pins: &Pins, p: &policy::DiskPolicy) -> Vec<ClassUse> {
     // a clone family's shared bytes count once, with its first member ([`freed`])
     let weights = freed::Freeing::new(items);
     ItemKind::ALL
@@ -446,7 +359,7 @@ pub fn classes(items: &[DiskItem], now: u64, pins: &Pins, r: &DiskRules) -> Vec<
                 .iter()
                 .filter(|i| {
                     kind != ItemKind::Unknown
-                        && state_of(i, now, &pins.active, &pins.pinned, r) == ItemState::Evictable
+                        && state_of(i, now, &pins.active, &pins.pinned, p) == ItemState::Evictable
                 })
                 .map(|i| weights.weight(&i.id))
                 .sum();
@@ -455,6 +368,7 @@ pub fn classes(items: &[DiskItem], now: u64, pins: &Pins, r: &DiskRules) -> Vec<
                 items: of.len() as u32,
                 bytes: of.iter().map(|i| weights.weight(&i.id)).sum(),
                 evictable_bytes,
+                measuring: of.iter().filter(|i| !i.sizing.settled()).count() as u32,
             })
         })
         .collect()
@@ -470,13 +384,18 @@ pub fn owners_quota(machine_gb: Option<u64>, hub_gb: Option<u64>) -> Option<u64>
 }
 
 /// A runner's disk report (`Frame::Disk`; the laptop's local runner builds it in-process): free and total bytes of its
-/// folder's filesystem, the bytes drgnx keeps there, the owner's quota (bytes), btrfs's unallocated bytes where the
-/// filesystem is btrfs, the use per kind, and every item it keeps (the whole set: the hub replaces what it had).
+/// folder's filesystem, the real bytes drgnx keeps there ([`real`]; the items and the use per kind have real sizes too),
+/// the owner's quota (bytes), btrfs's unallocated bytes where the filesystem is btrfs, the use per kind, and every item it
+/// keeps (the whole set: the hub replaces what it had).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiskReport {
     pub free: u64,
     pub total: u64,
     pub ours: u64,
+    /// The count of the same items before compression, where the disk holds less ([`real::Rates::estimate`]): the size of one
+    /// item or kind is then an estimate. None: the count is the size.
+    #[serde(default)]
+    pub counted: Option<u64>,
     #[serde(default)]
     pub quota: Option<u64>,
     #[serde(default)]
@@ -503,9 +422,9 @@ pub struct DiskReport {
     /// The hash of the policy the runner keeps (empty: none from a hub yet): the hub sends its policy when it differs.
     #[serde(default)]
     pub policy_hash: String,
-    /// The runner's profile: the policy the hub resolves for its disk depends on it.
+    /// The runner's role: the policy the hub resolves for its disk depends on it.
     #[serde(default)]
-    pub profile: Option<crate::model::Profile>,
+    pub role: Option<crate::model::MachineRole>,
     /// The state of each item, with its reason (`kept: in budget`, `doomed`, `held by a job`).
     #[serde(default)]
     pub states: BTreeMap<String, state::ItemState>,
@@ -515,17 +434,24 @@ pub struct DiskReport {
     /// What other programs hold on the disk (spec §5.5): listed, never planned.
     #[serde(default)]
     pub foreign: Vec<Foreign>,
-    /// The owner's quota that the runner's last pass could not meet: it removed nothing for it, and this names what holds
-    /// the rest (none: met, or no quota).
+    /// The budget (the owner's quota, a kind's `max`, `total`) that the runner's last pass could not meet: it removed no
+    /// live item for it, and this names what holds the rest and the biggest pool folder (none: every budget met).
     #[serde(default)]
     pub quota_short: Option<QuotaShort>,
+    /// Why a build starts from an older result than the last one: the results whose parts did not become one folder, and the
+    /// parts whose files could not be made durable, a line each. Empty: nothing is wrong.
+    #[serde(default)]
+    pub stuck: Vec<String>,
 }
 
-/// A quota that no removal can meet ([`plan::Shortfall`] on the wire): OVER bytes stay above it although everything that
-/// may go would go; HOLDER (an item id) is the biggest item that stays, HOLDER_BYTES its size, held by a running job, a
-/// pin or its `min-age`, as HELD_BY says.
+/// A budget that no removal can meet ([`plan::Shortfall`] on the wire): BUDGET (the quota, a kind's `max`, `total`) stays
+/// OVER bytes above it although everything that may go would go, and the pass removed no live item for it; HOLDER (an item
+/// id) is the biggest item that stays, HOLDER_BYTES its size, held by a running job, a pin or its `min-age`, as HELD_BY
+/// says; POOL is the biggest pool folder that stays.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaShort {
+    #[serde(default)]
+    pub budget: plan::Budget,
     pub over: u64,
     pub holder: String,
     pub holder_bytes: u64,
@@ -533,6 +459,8 @@ pub struct QuotaShort {
     /// The clone family of the holder, when it has one: the quota takes a family whole or not at all.
     #[serde(default)]
     pub family: Option<String>,
+    #[serde(default)]
+    pub pool: Option<plan::PoolFolder>,
 }
 
 /// Disk use that is not drgnx's, as a runner reads it: the container engine's total, a path of `disk.report-paths`.
@@ -565,24 +493,22 @@ pub struct Btrfs {
     pub dynamic_reclaim: Option<bool>,
 }
 
-/// How little unallocated space btrfs has left, worst last.
+/// How little unallocated space btrfs has left, worst last. It is shown and it is in the notice; no removal and no start
+/// reads it: a btrfs with much free space inside its chunks can have 0 unallocated, and the disk guard reads the free space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BtrfsLevel {
     Ok,
     /// Under 32 GiB unallocated.
     Warn,
-    /// Under 16 GiB: a guard pass runs as if the disk were below the floor.
-    Floor,
-    /// Under 4 GiB: `io_heavy` jobs wait (`WaitReason::DiskAlloc`).
-    Hold,
+    /// Under 16 GiB.
+    Low,
 }
 
-/// B's level by its unallocated bytes (the shell's: 32 / 16 / 4 GiB).
+/// B's level by its unallocated bytes.
 pub fn btrfs_level(b: &Btrfs) -> BtrfsLevel {
     match b.unallocated {
-        u if u < 4 * GIB => BtrfsLevel::Hold,
-        u if u < 16 * GIB => BtrfsLevel::Floor,
+        u if u < 16 * GIB => BtrfsLevel::Low,
         u if u < 32 * GIB => BtrfsLevel::Warn,
         _ => BtrfsLevel::Ok,
     }
@@ -694,10 +620,11 @@ impl FsReading {
         self.quota_free.map_or(self.free, |q| q.min(self.free))
     }
 
-    /// The worst finding under R: bytes (the effective free space against the floors), inodes (under a twentieth
-    /// free warns, under a hundredth alarms), a read-only flip, btrfs's levels, and what the adapter noted. A tmpfs
-    /// is memory: the memory ladder judges it, never the disk.
-    pub fn level(&self, r: &DiskRules) -> FsLevel {
+    /// The worst finding under P: bytes (the effective free space against the policy's floors: under `clean_below`
+    /// warns, under `stop_floor` alarms), inodes (under a twentieth free warns, under a hundredth alarms), a read-only
+    /// flip, btrfs's levels, and what the adapter noted. A tmpfs is memory: the memory ladder judges it, never the
+    /// disk.
+    pub fn level(&self, p: &policy::DiskPolicy) -> FsLevel {
         if self.memory {
             return FsLevel::Ok;
         }
@@ -705,9 +632,9 @@ impl FsReading {
             return FsLevel::Alarm;
         }
         let free = self.effective_free();
-        let mut level = if free < r.stop_below_gb.saturating_mul(GB) {
+        let mut level = if free < p.stop_floor {
             FsLevel::Alarm
-        } else if free < r.evict_below_gb.saturating_mul(GB) {
+        } else if free < p.clean_below {
             FsLevel::Warn
         } else {
             FsLevel::Ok
@@ -728,7 +655,7 @@ impl FsReading {
             level = level.max(match btrfs_level(b) {
                 BtrfsLevel::Ok => FsLevel::Ok,
                 BtrfsLevel::Warn => FsLevel::Warn,
-                BtrfsLevel::Floor | BtrfsLevel::Hold => FsLevel::Alarm,
+                BtrfsLevel::Low => FsLevel::Alarm,
             });
             if btrfs_meta_alarm(b) {
                 level = FsLevel::Alarm;
@@ -737,11 +664,9 @@ impl FsReading {
         self.notes.iter().fold(level, |l, n| l.max(n.level))
     }
 
-    /// What admission reads of it.
+    /// What admission reads of it: the read-only flip.
     pub fn health(&self) -> DiskHealth {
         DiskHealth {
-            unallocated: self.btrfs.as_ref().map(|b| b.unallocated),
-            network: self.network,
             read_only: self.read_only,
         }
     }
@@ -750,29 +675,8 @@ impl FsReading {
 /// What admission reads of the runner's work disk ([`FsReading::health`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskHealth {
-    /// btrfs's unallocated bytes.
-    #[serde(default)]
-    pub unallocated: Option<u64>,
-    #[serde(default)]
-    pub network: bool,
     #[serde(default)]
     pub read_only: bool,
-}
-
-impl DiskRules {
-    /// The rules for a machine of TOTAL_GB: the standard ones, but on a hosted CI machine (a ~14 GB disk) the floors
-    /// scale to it: stop at a seventh of the disk, evict at twice that.
-    pub fn for_machine(total_gb: u64, hosted: bool) -> DiskRules {
-        let standard = DiskRules::standard();
-        if !hosted {
-            return standard;
-        }
-        DiskRules {
-            stop_below_gb: (total_gb / 7).clamp(1, standard.stop_below_gb),
-            evict_below_gb: (total_gb * 2 / 7).clamp(2, standard.evict_below_gb),
-            ..standard
-        }
-    }
 }
 
 /// What the hub does with the balance notice, from the memory of the last one.
@@ -847,6 +751,7 @@ pub fn merged_ids(
 
 #[cfg(test)]
 mod tests {
+    use super::policy::{DiskPolicy, KindPolicy, defaults_kind};
     use super::*;
 
     pub(crate) fn item(id: &str, kind: ItemKind, last_used: u64) -> DiskItem {
@@ -869,9 +774,96 @@ mod tests {
 
     const NOW: u64 = 10_000_000;
 
+    /// A policy with the floors a 900 GB disk gets (stop 20 GB, clean 80 GB); every kind has its built-in rules.
+    fn pol() -> DiskPolicy {
+        DiskPolicy {
+            stop_floor: 20 * GB,
+            clean_below: 80 * GB,
+            ..DiskPolicy::default()
+        }
+    }
+
     fn state(i: &DiskItem, active: &[&str], pinned: &[&str]) -> ItemState {
         let set = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<BTreeSet<_>>();
-        state_of(i, NOW, &set(active), &set(pinned), &DiskRules::standard())
+        state_of(i, NOW, &set(active), &set(pinned), &pol())
+    }
+
+    /// [D] pure: each kind's idle age is its kind's `idle_s` in the policy, so a policy that sets another age moves
+    /// the point where an item reads as evictable, and a kind with none never ages.
+    #[test]
+    fn an_items_age_is_its_kinds_idle_age_in_the_policy() {
+        let mut p = pol();
+        p.kinds.insert(
+            ItemKind::Cache,
+            KindPolicy {
+                idle_s: Some(2 * DAY_S),
+                ..defaults_kind(ItemKind::Cache)
+            },
+        );
+        let at = |p: &DiskPolicy, k, last_used| {
+            state_of(
+                &item("x", k, last_used),
+                NOW,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                p,
+            )
+        };
+        assert_eq!(
+            at(&p, ItemKind::Cache, NOW - 2 * DAY_S + 1),
+            ItemState::Idle
+        );
+        assert_eq!(
+            at(&p, ItemKind::Cache, NOW - 2 * DAY_S),
+            ItemState::Evictable
+        );
+        // the other kinds keep their built-in age
+        assert_eq!(at(&p, ItemKind::Image, NOW - 2 * DAY_S), ItemState::Idle);
+        p.kinds.insert(
+            ItemKind::Slot,
+            KindPolicy {
+                idle_s: None,
+                ..defaults_kind(ItemKind::Slot)
+            },
+        );
+        assert_eq!(at(&p, ItemKind::Slot, 0), ItemState::Pinned);
+    }
+
+    /// [D] pure (§4.8, the user, 2026-11-23): the built-in idle ages are 24 h for build output, 30 days for a recording,
+    /// no age for the kinds that are reported only or never go by age, and 3 days for every other kind.
+    #[test]
+    fn the_built_in_idle_ages_are_24h_30d_none_and_3d() {
+        for k in ItemKind::ALL {
+            let want = match k {
+                ItemKind::BuildDir | ItemKind::Output => Some(DAY_S),
+                ItemKind::Recording => Some(30 * DAY_S),
+                ItemKind::StreamLog
+                | ItemKind::Version
+                | ItemKind::ShadowRepo
+                | ItemKind::VectorCache
+                | ItemKind::Blobs => None,
+                _ => Some(3 * DAY_S),
+            };
+            assert_eq!(defaults_kind(k).idle_s, want, "{k:?}");
+        }
+    }
+
+    /// [D] pure: the level reads the policy's floors, not fixed ones: under `clean_below` warns, under `stop_floor`
+    /// alarms, and another policy moves both.
+    #[test]
+    fn the_level_reads_the_policys_floors() {
+        let small = DiskPolicy {
+            stop_floor: 5 * GB,
+            clean_below: 10 * GB,
+            ..DiskPolicy::default()
+        };
+        // 8 GiB free is 8.6 GB: under clean (10 GB), over stop (5 GB)
+        assert_eq!(fs(8).level(&small), FsLevel::Warn);
+        assert_eq!(fs(3).level(&small), FsLevel::Alarm);
+        assert_eq!(fs(12).level(&small), FsLevel::Ok);
+        // the same 12 GiB is under the standard clean floor
+        assert_eq!(fs(12).level(&pol()), FsLevel::Alarm);
+        assert_eq!(fs(30).level(&pol()), FsLevel::Warn);
     }
 
     /// [D] pure (§4.8): build output may go after 24 h unused, everything else after 3 days.
@@ -909,23 +901,24 @@ mod tests {
             );
         }
         assert_eq!(COMPILER_CACHE_GB, 15);
-        let r = DiskRules::standard();
-        assert_eq!(
-            (r.evict_below_gb, r.stop_below_gb, r.keep_images_per_name),
-            (80, 20, 2)
-        );
-        assert_eq!(r.quota_gb, None);
+        assert_eq!(defaults_kind(ItemKind::Image).keep_newest, Some(2));
     }
 
     /// [D] pure (parallel lines §2.1): every reserved kind has its rule: a stream log never ages, a recording at 30
     /// days, a backup at 3 days.
     #[test]
     fn each_reserved_kind_has_its_rule() {
-        assert_eq!(rule_of(ItemKind::StreamLog), KindRule::Pinned);
-        assert_eq!(rule_of(ItemKind::Recording), KindRule::RecordingAge);
-        assert_eq!(rule_of(ItemKind::RecordsBackup), KindRule::OtherAge);
-        assert_eq!(rule_of(ItemKind::StoreBackup), KindRule::OtherAge);
-        assert_eq!(rule_of(ItemKind::StreamWorktree), KindRule::OtherAge);
+        assert_eq!(defaults_kind(ItemKind::StreamLog).idle_s, None);
+        assert_eq!(defaults_kind(ItemKind::Recording).idle_s, Some(30 * DAY_S));
+        assert_eq!(
+            defaults_kind(ItemKind::RecordsBackup).idle_s,
+            Some(3 * DAY_S)
+        );
+        assert_eq!(defaults_kind(ItemKind::StoreBackup).idle_s, Some(3 * DAY_S));
+        assert_eq!(
+            defaults_kind(ItemKind::StreamWorktree).idle_s,
+            Some(3 * DAY_S)
+        );
         assert_eq!(
             state(&item("l", ItemKind::StreamLog, 0), &[], &[]),
             ItemState::Pinned
@@ -998,7 +991,7 @@ mod tests {
             item("c", ItemKind::Unknown, 0),
         ];
         let pins = Pins::default();
-        let c = classes(&items, NOW, &pins, &DiskRules::standard());
+        let c = classes(&items, NOW, &pins, &pol());
         assert_eq!(c.len(), 2);
         assert_eq!(
             (c[0].kind, c[0].items, c[0].bytes, c[0].evictable_bytes),
@@ -1021,8 +1014,7 @@ mod tests {
         }
     }
 
-    /// [D] pure (Task 28): the shell's levels: under 32 GiB unallocated warns, under 16 a pass runs as if below the
-    /// floor, under 4 `io_heavy` jobs wait.
+    /// [D] pure: the levels that are shown: under 32 GiB unallocated warns, under 16 is low.
     #[test]
     fn btrfs_levels_follow_the_unallocated_bytes() {
         let at = |g| btrfs_level(&btrfs(g));
@@ -1030,10 +1022,8 @@ mod tests {
         assert_eq!(at(32), BtrfsLevel::Ok);
         assert_eq!(at(31), BtrfsLevel::Warn);
         assert_eq!(at(16), BtrfsLevel::Warn);
-        assert_eq!(at(15), BtrfsLevel::Floor);
-        assert_eq!(at(4), BtrfsLevel::Floor);
-        assert_eq!(at(3), BtrfsLevel::Hold);
-        assert!(BtrfsLevel::Hold > BtrfsLevel::Floor && BtrfsLevel::Floor > BtrfsLevel::Warn);
+        assert_eq!(at(15), BtrfsLevel::Low);
+        assert_eq!(at(0), BtrfsLevel::Low);
         // the slack in data chunks: allocated less used (the "126 GB stuck")
         assert_eq!(btrfs_slack(&btrfs(40)), 200 * GIB);
     }
@@ -1058,7 +1048,7 @@ mod tests {
         };
         let mut meta = r.clone();
         meta.btrfs.as_mut().unwrap().meta_used = 9 * GIB;
-        assert_eq!(meta.level(&DiskRules::standard()), FsLevel::Alarm);
+        assert_eq!(meta.level(&pol()), FsLevel::Alarm);
     }
 
     /// [D] pure: the notice comes under 16 GiB unallocated, or with over 50 GiB of slack while the reclaim counters
@@ -1140,7 +1130,7 @@ mod tests {
     /// of the total (ext4 and xfs run out of inodes before bytes).
     #[test]
     fn free_inodes_below_the_bar_warn_like_bytes() {
-        let r = DiskRules::standard();
+        let r = pol();
         assert_eq!(fs(200).level(&r), FsLevel::Ok);
         assert_eq!(fs(70).level(&r), FsLevel::Warn);
         assert_eq!(fs(15).level(&r), FsLevel::Alarm);
@@ -1163,7 +1153,7 @@ mod tests {
         assert_eq!(f.effective_free(), 500 * GIB);
         f.quota_free = Some(30 * GIB);
         assert_eq!(f.effective_free(), 30 * GIB);
-        assert_eq!(f.level(&DiskRules::standard()), FsLevel::Warn);
+        assert_eq!(f.level(&pol()), FsLevel::Warn);
         f.quota_free = Some(900 * GIB);
         assert_eq!(f.effective_free(), 500 * GIB);
     }
@@ -1174,40 +1164,8 @@ mod tests {
         let mut f = fs(500);
         assert!(!f.health().read_only);
         f.read_only = true;
-        assert_eq!(f.level(&DiskRules::standard()), FsLevel::Alarm);
+        assert_eq!(f.level(&pol()), FsLevel::Alarm);
         assert!(f.health().read_only);
-    }
-
-    /// [D] pure: what admission reads of the work disk: btrfs's unallocated bytes, the network flag, the ro flip.
-    #[test]
-    fn health_carries_what_admission_reads() {
-        let mut f = fs(500);
-        f.btrfs = Some(btrfs(3));
-        f.network = true;
-        assert_eq!(
-            f.health(),
-            DiskHealth {
-                unallocated: Some(3 * GIB),
-                network: true,
-                read_only: false
-            }
-        );
-    }
-
-    /// [D] pure: on a hosted machine (about 14 GB) the floors scale to it: stop 2 GB, evict (warn) 4 GB; a big
-    /// machine keeps the standard rules, and so does a small one that is not hosted.
-    #[test]
-    fn hosted_floors_scale_to_the_machine() {
-        let h = DiskRules::for_machine(14, true);
-        assert_eq!((h.stop_below_gb, h.evict_below_gb), (2, 4));
-        assert_eq!(DiskRules::for_machine(14, false), DiskRules::standard());
-        let big = DiskRules::for_machine(2000, true);
-        assert_eq!(
-            (big.stop_below_gb, big.evict_below_gb),
-            (20, 80),
-            "never above the standard floors"
-        );
-        assert_eq!(DiskRules::for_machine(0, true).stop_below_gb, 1);
     }
 
     /// [D] pure: a merged or retired worktree's items are named; one on an integration ref never is.

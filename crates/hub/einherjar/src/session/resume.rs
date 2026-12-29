@@ -1,6 +1,7 @@
 //! Sessions across a restart and a swap: the rows read back, a resume, a relaunch, a rotate.
 
 use super::*;
+use stjorn::cleared::{Draft, Facts, Out};
 
 /// The rows `asession` kept, as cells again after a restart, every one not ended: each row through the restart rules
 /// ([`life::restart`]) and written, then launched when they say so (`session/resume`, else `session/load`: the
@@ -175,17 +176,16 @@ pub(super) async fn restart_manager_from_graph(
     row: &Row,
     cell: &Arc<SessionCell>,
 ) {
-    front.mcp().mark_manager(&row.0);
     let first = crate::manager::restart_prompt(front, &row.0).await;
-    // the hub just started: no socket is open yet, so the manager mark is read when the launch opens it
+    // its row says manager: each bind of its socket serves the manager tools
     cell.apply(life::Event::Launching {
-        how: life::How::Fresh(first),
+        how: life::How::Fresh(Box::new(first)),
     });
 }
 
 /// Manager SID closed and started afresh with FIRST (its digest and open decisions): the rotation past
 /// `agents-manager-context` and the restart of a manager made one.  The hub session, its row, workers and budget stay.
-pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first: String) -> bool {
+pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first: Draft) -> bool {
     let Ok(old) = hub.find_process(sid) else {
         return false;
     };
@@ -198,7 +198,7 @@ pub async fn rotate(hub: &super::super::Hub, front: &dyn Host, sid: &str, first:
         return false;
     };
     cell.apply(life::Event::Launching {
-        how: life::How::Fresh(first),
+        how: life::How::Fresh(Box::new(first)),
     });
     cell.run_launch(front, epoch).await.is_ok()
 }
@@ -209,18 +209,27 @@ pub async fn close_for_swap(old: &Arc<Session>, swap: life::SwapKind) {
     old.detach_for_swap(swap).await;
 }
 
-/// Session SID's recorded role is now ROLE (the user made it a manager).
+/// Session SID's recorded role is now ROLE (the user made it a manager): the one writer of a role change. The row first;
+/// once it has the role, the cell's view of the row in the same call, so every reader of the session's role (its
+/// matrix columns, its socket, its tools' checks) reads the new role at once, with no rotation to carry it (F6b). A row
+/// that is not written leaves the view as it was.
 pub async fn record_role(hub: &super::super::Hub, sid: &str, role: &str) {
-    if let Some(db) = hub.db()
-        && let Err(e) = store::set_role(db, sid, role).await
-    {
+    let Some(db) = hub.db() else {
+        return;
+    };
+    if let Err(e) = store::set_role(db, sid, role).await {
         tracing::warn!(sid, "cannot record a session's role: {e}");
+        return;
+    }
+    if let Ok(cell) = hub.find_cell(sid) {
+        cell.recorded_role(role);
     }
 }
 
 impl Session {
+    /// Its role, as its row says now (its cell's view of the row; F6b): never a copy of its own.
     pub fn role(&self) -> Role {
-        self.role
+        self.cell().role()
     }
     pub fn parent(&self) -> Option<&str> {
         self.parent.as_deref()
@@ -262,21 +271,21 @@ impl Session {
 
     /// Where the user's messages to this session come from, as an ask records it.
     pub(super) fn ask_channel(&self) -> &'static str {
-        match (self.role, &self.document) {
+        match (self.role(), &self.document) {
             (Role::Manager, _) => "manager",
             (_, Some(_)) => "brainstorm",
             _ => "chat",
         }
     }
 
-    /// Whether the session's folder is one the user trusted (`trusted-folders.eld`, [`fylgja::trust`]): fail closed.  A
+    /// Whether the session's folder is one the user trusted (`trusted-folders.toml`, [`fylgja::trust`]): fail closed.  A
     /// problem with the file is said once per change to every editor.
     pub(super) async fn cwd_trusted(&self) -> bool {
         let env = runstav::paths::Env::process();
         let Some(home) = env.vars.get(stig::HOME_VAR).cloned() else {
             return false;
         };
-        let file = runstav::paths::state_dir(&env).join("trusted-folders.eld");
+        let file = runstav::paths::state_dir(&env).join("trusted-folders.toml");
         let (hub, cwd) = (self.hub.clone(), self.cwd.clone());
         let Ok(answer) = saman::blocking::FS
             .run("einherjar-trust", move |b| {
@@ -355,6 +364,9 @@ impl SessionCell {
         epoch: u64,
     ) -> Result<Option<RestoreLevel>, Error> {
         let mut epoch = epoch;
+        // the process that left is gone first: its transcript written, its asks ended by the session's id (which would
+        // end the restore begun below too)
+        self.left().await;
         // the session is being restored from here, whatever door launched it (a restart's row, a send, a wake, a retry):
         // its socket serves while the launch runs, and what it writes before the attempt restores its ask is held for
         // that ask, not dropped. Every attempt that succeeds restores it; when none does, nothing will (NoRestore)
@@ -375,7 +387,7 @@ impl SessionCell {
             let fx = self.apply(life::Event::LaunchFailed { epoch, why });
             self.commit(None).await;
             // a first start that failed ends the session (no process ran: its own list only)
-            self.clean_up(&fx, Going::Exited).await;
+            self.clean_up(&fx, None, Going::Exited).await;
             match life::launch_epoch(&fx) {
                 Some(next) => epoch = next,
                 None => return failed(err),
@@ -498,7 +510,7 @@ impl SessionCell {
                     e.message
                 );
                 // the summary handoff (Task 26): a new session on the same hub id, told what the old one left
-                let handoff = super::super::handoff::summary(
+                let (handoff, records) = super::super::handoff::summary(
                     front,
                     &sid,
                     Path::new(&cwd),
@@ -508,7 +520,14 @@ impl SessionCell {
                 .await;
                 let why = life::LaunchFail::Unrestorable {
                     why: e.message.clone(),
-                    notice: format!("{RESTART_NOTICE}\n\n{handoff}"),
+                    notice: Some(Box::new(Draft::new(
+                        Facts {
+                            records,
+                            ..Default::default()
+                        },
+                        format!("{RESTART_NOTICE}\n\n{handoff}"),
+                        Some(Out::fixed(RESTART_NOTICE, &[])),
+                    ))),
                 };
                 return Err(Failed::Attempt(why, e));
             }
@@ -522,7 +541,7 @@ impl SessionCell {
         };
         let fresh = how != life::How::Resume;
         let level = l.level;
-        let workspace = eykt::project::workspace_of(front.tools().db(), &ident.cwd).await;
+        let workspace = norn::project::folder::workspace_of(front.tools().db(), &ident.cwd).await;
         let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
         // a manager's restart or rotation, and a resume that could not restore, are told FIRST; a fork what its level
         // needs
@@ -542,13 +561,18 @@ impl SessionCell {
                     (told, false)
                 } else {
                     match message {
-                        Some(m) => (Some(format!("{summary}\n\n{m}")), false),
+                        Some(m) => (Some(summary.followed_by(m)), false),
                         None => (Some(summary), true),
                     }
                 }
             }
-            life::How::Fresh(first) => (Some(first), false),
+            life::How::Fresh(first) => (Some(*first), false),
             life::How::Resume => (None, false),
+        };
+        // judged as the new conversation takes it, and again when it leaves the queue
+        let told = match told {
+            Some(draft) => draft.judge(front, &sid).await,
+            None => None,
         };
         if fresh && let Some(db) = hub.db() {
             insert_row(db, &s).await;
@@ -566,9 +590,8 @@ impl SessionCell {
         // `RATATOSKR_TEST_RESTORE_DELAY_MS` (test-hooks): the restore comes that late, as on a loaded machine, while the
         // session's socket already serves
         #[cfg(feature = "test-hooks")]
-        if let Some(ms) = std::env::var("RATATOSKR_TEST_RESTORE_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        if let Some(ms) =
+            stig::var("RATATOSKR_TEST_RESTORE_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
         {
             crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
         }
@@ -605,12 +628,7 @@ impl SessionCell {
         // the queue and the holds as the row keeps them (a restart's through its rules: a pause on a turn that is gone
         // drops with it, a wheel being taken is held), what it is told first at the queue's front (a fork's, a fresh
         // start's), held when a fork's summary waits for the user's message; the core is made from it as the launch lands
-        let told = told.map(|text| Queued {
-            text,
-            origin: Origin::Hub,
-            steer: false,
-            key: None,
-        });
+        let told = told.map(|out| Queued::new(out, Origin::Hub));
         let Some(first) = s.landed(epoch, told, hold) else {
             // a stop or a kill reached the session while its agent launched: the session has ended, and the process
             // that came up goes with no session to serve
@@ -625,10 +643,8 @@ impl SessionCell {
                 format!("session {sid} ended while it launched"),
             )));
         };
-        // the row is `Live` from `landed`: the process serves the cell from the same step.  A wake or a send that comes
-        // while the row is written finds this process, which starts its turn; a cell with no process drops the turn
-        // its core decided, and the prompt is lost.
-        s.cell().install(s.clone());
+        // the row is `Live` from `landed`, and the process is in the cell's slot from the same step: a wake or a send
+        // that comes while the row is written reaches it
         // the user held its wheel when the hub ended: still held, from the same snapshot
         if lock(&s.state).core().wheel().is_some() {
             s.pair.hold(&sid, true);
@@ -639,16 +655,24 @@ impl SessionCell {
             lock(&s.state).step_begin(StepClass::JobWait, None);
         }
         s.commit().await;
-        // `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS` (test-hooks): the session is back in the hub's table that late after its
-        // agent has resumed or loaded, as when the machine is loaded (a restart serves while it brings the sessions back)
+        // `RATATOSKR_TEST_RESUME_INSERT_DELAY_MS` (test-hooks): the launch ends that late after its row has landed
+        // (before the agent is read and its first turn sent), as when the machine is loaded
         #[cfg(feature = "test-hooks")]
-        if let Some(ms) = std::env::var("RATATOSKR_TEST_RESUME_INSERT_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        if let Some(ms) =
+            stig::var("RATATOSKR_TEST_RESUME_INSERT_DELAY_MS").and_then(|v| v.parse::<u64>().ok())
         {
             crate::clock::sleep(Duration::from_millis(ms)).await;
+            // the event a row waits for: no await from here to the launch's look at the cell
+            tracing::info!(sid = s.id, "the launch goes on after its test delay");
         }
-        hub.insert(s.clone());
+        // after the row has landed: a kill, a stop or a swap meanwhile took the process, and cleans it up
+        if !s.cell().serves(&s) {
+            return Err(Failed::Gone(internal(format!(
+                "session {} ended while it launched",
+                s.id
+            ))));
+        }
+        super::spawn::follow_folder(front, &s);
         crate::stall::spawn("session:run", s.clone().run(rx, done));
         // what the launch decided (its first turn), now that the session serves its sid; then the wait on its jobs
         s.perform(first);

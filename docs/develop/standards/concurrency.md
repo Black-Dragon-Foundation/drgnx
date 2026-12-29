@@ -33,10 +33,23 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   scope. The installed clock (`stund::install`) is not carried; every thread reads it anyway. The thread clock's guard
   gives a reused thread (a blocking pool's) its own clock back after the work. No starter's caller sets a clock by
   hand, and in a release build nothing is carried.
+- **The log scope** (feature `log-scope`, which only dev-dependencies turn on: a product build has no scoped path).
+  `saman::log_scope(dispatch)` is the one way to set it: a test's own `tracing` dispatcher for this thread, while its
+  guard lives. The same starters carry it as they carry the clock: a thread or a blocking thread gets it for the work
+  (its guard gives a reused thread its scope from before back), and a task gets it as its own at each poll. With no
+  scope set nothing is carried, and every thread and task logs to the global dispatcher; a default set by hand
+  (`tracing::dispatcher::set_default`) is never carried. `annall::err_line` on a thread in a scope
+  (`saman::in_log_scope`) writes its line to the scope, as the stderr of the work it stands for. The user is the
+  in-process runner's double (`leidangr::runners::here`), whose `serve` and every thread and task it starts write their
+  lines to `<runner root>/serve.err`, as a runner process's stderr goes to its own pipe, and not to the hub's stderr.
 - `Cancel::child()` is cancelled with its parent; work checks `cancelled().await` at its awaits.
 - The UI loop runs posted closures with `UiLoop::run_pending`, never waiting, each under the `Watchdog`: over 8 ms is
   a warning, over 100 ms an error event with the handler's name.
 - `lock` recovers a poisoned mutex: the next caller sees what the panicking holder left, and the editor keeps going.
+- `lock` on a runtime worker records the line that asked for the lock while it waits (`saman::stall::lock_wait`), and the
+  stall watchdog's line prints it with the time of the wait. Only a caller that must wait pays for the record; a free lock
+  costs one compare-exchange, as `Mutex::lock` does. The thread that holds the lock is not recorded: that would be a write
+  at every lock.
 
 **Blocking classes** (`saman::blocking`). Work that blocks a thread (git, a file walk, SQLite, a long computation) runs
 through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-name", move || …).await`.
@@ -57,6 +70,21 @@ through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-na
   starts; a computation, `CPU`. A store thread of `urdr` is its own
   thread and needs no class.
 
+**A crew** (`saman::crew::Crew`). One short computation that is cut into parts, whose caller waits for it on a thread of its
+own (the raster and the bands of a picture): `Crew::shared().each(threads, parts, |part| …)`.
+
+- The parts and the closure may borrow from the caller: the call returns only when no other thread is in the closure, also
+  after a panic. The one `unsafe` of this is in `crew.rs`.
+- The caller takes parts too, so a call never waits for a thread to come, and a slow thread costs one part. Make more parts
+  than threads.
+- The threads are made when a call first asks for that many, and they stay. Between the calls they sleep on a condition:
+  no spin, no timer. Several callers share them; the oldest call gets a helper first.
+- The helpers have the priority of the thread that made them, never a lower one: the caller waits for the last part, so it
+  would wait for the least important thread of the machine. To take less of the machine, ask for fewer threads.
+- A part that panics ends the call: the parts that nobody has are dropped, and the answer is `crew::Panicked`.
+- A call blocks its thread: never on the UI thread or on a runtime's worker. Work that can be `'static` and that a task waits
+  for goes to `blocking::CPU`.
+
 **The `&Blocking` token** (`saman::Blocking`). A call that blocks its thread on a disk or a child process takes a
 `&saman::Blocking` as its first argument. The compiler then refuses a blocking call from code that has no token, and an
 async task has none:
@@ -70,7 +98,7 @@ async task has none:
 - The helpers that take it: every function of `eitri::fs`; `eitri::{open_path, read_regular, remove_beneath,
   exchange}`; `eitri::socket`'s binds and connects (and `stofn::socket::bind_socket`); `saman::join`, `saman::recv` and `saman::recv_timeout`;
   `draugr::run` and `run_with_input`; `stofn::proc::Command::output` and `status`;
-  `ratatoskr::streams::Service::call_sync`; `norn::project::run_blocking`; and norn's `Door::*_blocking`.
+  `laekr::streams::Service::call_sync`; `norn::project::run_blocking`; and norn's `Door::*_blocking`.
 - Each helper has an async form for a task: the same name with `_async` (`eitri::fs::write_async`,
   `draugr::run_async`, `Command::output_async`), or the async method the `_blocking` or `_sync` one wraps
   (`Door::identify`, `Service::call`). The `eitri` forms run on the `FS` class; `draugr` and `stofn` await the child on
@@ -133,7 +161,7 @@ async task has none:
 - The thread calls `inbox.batch(max)`: one blocking take, then only what is already queued. There is no timed wait, so a
   test fills the mailbox first and the batch is the same each run.
 - A job the owner runs gets the OWNER thread's token, never the caller's: the job type takes `&saman::Blocking` first
-  (`ratatoskr::streams`' `Job = Box<dyn FnOnce(&saman::Blocking, &mut Store) + Send>`, so `Service::call(|b, st| …)`;
+  (`laekr::streams`' `Job = Box<dyn FnOnce(&saman::Blocking, &mut Store) + Send>`, so `Service::call(|b, st| …)`;
   the hang record thread's sink `FnMut(&saman::Blocking, Out)`). The same holds for a callback that runs on a blocking
   thread (einherjar's pair-write `Record`: `FnOnce(&saman::Blocking, &Path, &[u8])`).
 - Each message carries the wait hook's guard from its send (`saman::wait`); `Batch::holds` gives them back, and the
@@ -145,14 +173,19 @@ async task has none:
   rebuilds its state from its store; `saman` gives the loop no rule for that.
 - **The end of a thread's owner** (`saman::owner::ThreadEnd`): one pattern for every type that owns an OS thread.
   `ThreadEnd::start(name, ask, body)` runs the body on a thread; the guard made at its start sets the end signal when the
-  body returns or unwinds (a state of the guard, never an `is_finished` poll). `ask()` only asks. `end(&mut self, bound)`
+  body returns or unwinds (a state of the guard, never an `is_finished` poll). `ask()` only asks, and the ask must reach
+  the thread whatever its queue holds (a flag with a wake, a sender that is dropped, a place of the channel that is
+  reserved at the start): the end asks once and then waits for the signal. `end(&mut self, bound)`
   asks, waits for the signal at most `bound`, and joins only after it; a thread that is late ends as `End::Stuck` and is
   left (named by `live_threads()`), never joined. A second `end` gives the same answer. In a stop tree, `Tree::thread(spec,
   thread)` asks at the stop and awaits the signal on a task: no pool thread and no extra thread waits. `Drop` only
   reports ("dropped without its end") and asks; it never joins. `Tree::blocking` (a closure that asks and joins, for an
   owner that cannot give a `ThreadEnd`) runs on a thread of its own, so a stop that does not return holds no runtime's
   drop (a runtime's drop waits for every task on its blocking pool). `ThreadEnd::detach` lets a test's helper thread go,
-  and `wait_blocking` waits for a thread that ends by itself. The scanner rule `concurrency/join-in-drop` refuses a
+  and `wait_blocking` waits for a thread that ends by itself. `ThreadEnd::stopper()` gives what the forced end of the
+  process needs, with no handle: `ask()`, and `wait_ended(b, bound)`, which waits for the same signal at most `bound`. The
+  signal's lock is held only to set or read the flag, so a stuck thread cannot hold the wait past its bound
+  (`Spec::forced` puts a stopper in the stop tree). The scanner rule `concurrency/join-in-drop` refuses a
   zero-argument `.join()` or a `.blocking_send(..)` in the body of an `impl Drop`: a type with a thread gives an explicit
   `end` and a `Drop` that only reports.
 - **No token made in a drop** (`concurrency/no-token-in-drop`, enforced outside saman). The body of an `impl Drop`
@@ -198,8 +231,15 @@ async task has none:
   beats, takes no lock and waits for nothing. The `Mailbox` owner has one (`OwnerReport::beat`), so a stuck tick shows.
   A store thread of `urdr` (and its graph writer) has one too (`Store::beat`, `Writer::beat`): busy with the label
   `request` while a request or a batch runs, with a 5 s budget. A thread does not know its place in the hub; the code
-  that opened the store says so with `beat.set_critical(true)` (for `runtime.db` and the work graph), and the control
-  thread counts only a critical beat as a stall of the hub. A call that takes as long as the disk takes (a `COMMIT`, a
+  that opens a store gives its class at the open (`Store::spawn_on(…, Health::Service)` for `runtime.db`), and the
+  store's beat exists before the open and is busy with the label `open` during it, so a slow open at the hub's start
+  (a slow disk, a schema step) is `degraded`, not a hub with no beat. Stores opened another way say so after the open
+  with `beat.set_health(Health::Service)` (`work.db`, `jobs.db`).
+  Every beat has one `Health` (`Beat::new` takes it): `Process` (the control thread, the accept loop, the canaries: a
+  stall means the hub is stuck, so the ping is held and the hang is counted), `Service` (a store, the runners queue's
+  owner, a supervised child or link: a stall gives one dump, one warning, one notice and `degraded` in `status`, then
+  `Recovered` when it moves, and never holds the ping, counts a hang or forces an end) or `Shown` (only shown in
+  `status`). One owner has one `Beat`. A call that takes as long as the disk takes (a `COMMIT`, a
   `VACUUM`, the checkpoint: the labels `commit` and `maintain`) is `beat.slow(label)`: a `Slow` beat is never a stall,
   however old; `status` shows it with its label and age. A request that does its own work stays busy, and its budget is
   the rule. Nothing waits inside the work.db writer's transaction for another thread, a file or git: the close rule
@@ -224,17 +264,55 @@ async task has none:
   swaps it in and reads what it displaced on a blocking class, one call per step. A session's `gateway.sock` is bound and
   served outside the session table's lock (`Sessions::gateway_socket`, one bind for each session).
 
-**Supervision** (`saman::supervise`). A child process the hub keeps (the local runner, the embedding engine, the embed
-worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running`, `Backoff { until, restarts }`,
-`Down { reason }`), and one writer, the pure `transition(state, event, policy, history, now)`. The rules are OTP's:
+**The control plane** (`saman::plane`, prevention B, 2026-12-21). A thread that answers the runners and the user (the
+hub's queue owner `runners-queue`, `serve`'s loop `serve-loop`) marks itself with `saman::plane::enter(NAME)` for the
+time it answers. The owner crates' primitives that wait ask `saman::plane::check(WHAT)` first: `draugr::run` and its
+kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks` (and `_links`, `_once`), the atomic writes `eitri::replace_file` (and `_mode`,
+`replace_via`: each syncs, and a sync waits behind every other write of the disk; desktop 2026-12-22, a `result.json`
+write on `serve`'s loop stood still 52 s behind a pool release and the link was lost), and `stund::sleep_blocking`
+through a hook that the first
+`enter` installs (`stund::on_blocking_wait`: stund can not depend on saman). An async owner, the registry's turn of a
+runner (`runners-registry`), is marked in each of its polls (`saman::plane::marked`): its ssh dial is async and waits
+off the thread, so it passes; a blocking call in a turn does not. On a marked thread the check panics under raun's sandbox
+(`saman::plane::strict`) and says one warning per call site elsewhere. The work goes to a blocking class or a file
+thread (`Blocking::off`, the queue's `file_effect`, `serve`'s calls), which runs unmarked. The static half is the rule
+`no-blocking-on-plane` over `standards.toml [control_plane]`: a file in `entries` calls none of `apis` but in a closure
+given to one of `classes`. The tests that prove each thread answers while slow work stands still:
+`queue::tests::findings::a_slow_disk_pass_holds_no_message_of_the_queue`,
+`registry::tests::pause::a_pause_answers_while_another_runners_dial_stands_still` and
+`sync::outputs::lock_hold_tests::a_borrow_probes_and_mounts_with_the_partition_lock_free` and
+`serve::platform_tests::parallel_record::the_end_of_an_attempt_writes_its_result_file_off_the_loop` (a call that a test
+drives by hand runs its work under `saman::plane::off`, so only the loop's own part meets the check).
 
-- A `Policy` says what an end means. `Permanent`: started again after every end. `Transient`: only after a crash; a normal
-  end (the engine that stops after its idle time) is `Down { Stopped }`, counts nothing, and the owner starts it again at
-  its next request. `Temporary`: never started again by the supervisor.
+**The work meter** (`saman::plane::spend`, `saman::plane::turn_spent`, prevention D). Work that grows with data calls
+`spend(n)`: one unit per entry of eitri's directory reads (`tree_blocks`, `remove_tree`, `fs::read_dir`), one per row
+of the job store's memory that the owner reads (`live_arcs`, `jobs` and their kin), and the steps of a unit key's walk
+(forseti counts them in `passkey::Steps`, with no saman; `unitcache::metered` spends them). Only a marked thread counts,
+and only in a debug build. `turn_spent()` gives the count since the last read and clears it: the runner model's scale
+check reads it per owner turn and fails a turn whose units grow with the size of the fixture.
+
+**Supervision** (`saman::supervise`). A child process the hub keeps (the local runner, the embedding engine, the embed
+worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running { pid }`, `Backoff { until, restarts,
+how }`, `Down { reason }`), and one writer, the pure `transition(state, event, policy, history, now)`. The rules are
+OTP's:
+
+- A `Policy` says what an end means (`restart`), when the child counts as running (`start`) and how many handled ends in
+  a row put it down (`handled_in_a_row`).
+- `restart`: `Permanent` is started again after every end. `Transient`: only after a crash; a normal end (the engine that
+  stops after its idle time) is `Down { Stopped }`, counts nothing, and the owner starts it again at its next request.
+  `Temporary`: never started again by the supervisor.
+- `start`: `OnSpawn` (a child with no hello) runs when its owner starts it. `Hello { within }` runs only at its hello,
+  with its process id; the owner ends it when none comes in `within`. `pid` is `None` when the owner did not report a
+  process id; it does not say that there is no process.
+- The end of a process is typed (`How`), and `Backoff` and `Down { Intensity }` keep the last one.
 - The restart intensity is 3 restarts in 60 s (`INTENSITY`, `WINDOW`). The next crash puts the child `Down { Intensity }`:
   it stays down until the hub restarts, with one WARN and one notice (`set_notice_sink`; the hub sends it as a `notice`
   event). A restart waits 1 s, 2 s, then 4 s (at most 8 s).
-- `Supervised` owns one child's state, its restart times and its non-critical `Beat` (label `starting`, `running`,
+- An end that the owner handled (it removed the cause: `handled_end`) does not count for the intensity, and waits as each
+  other restart. The third handled end in a row (`HANDLED_IN_A_ROW`) with no `progress()` between is `Down { Handled }`,
+  however far apart they are.
+- An owner may refuse its child (`refuse`, with a reason of its own type): `Down { Refused }` until the hub restarts.
+- `Supervised` owns one child's state, its restart history and its `Service` `Beat` (label `starting`, `running`,
   `backoff` or `down`). It starts no process: the caller starts and ends it (through `draugr`). A child that runs all the
   time uses `Supervised::run(start)`, which starts it again after a crash. A child that starts on demand (the engine, the
   embed worker, the parse workers) tells its `Supervised` with `started()` and `ended(normal)`, ignores the backoff (it

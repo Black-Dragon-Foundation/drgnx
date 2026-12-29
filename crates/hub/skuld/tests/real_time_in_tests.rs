@@ -7,7 +7,7 @@
 //!
 //! Exempt:
 //! - a test that is `#[ignore = "timing: …"]` (a timing test, run by the timing lane) and `tests/timing.rs`;
-//! - `skuld`'s own `wait_until` (`skuld/src/wait.rs`) and the hub clock's module (`ratatoskr/src/clock*`);
+//! - `skuld`'s own `wait_until` (`skuld/src/wait.rs`) and the hub clock's module (`holl/src/clock*`);
 //! - `tokio::time::sleep` inside a paused tokio test (`#[tokio::test(start_paused = true)]`, or a body that calls
 //!   `tokio::time::pause()`): the sleep is virtual there;
 //! - `Instant::now` inside a paused test, in a file that imports tokio's `Instant`, unless written
@@ -495,7 +495,7 @@ fn marker_problems(rel: &str, src: &str) -> Vec<String> {
 fn exempt(rel: &str) -> bool {
     rel.ends_with("skuld/src/wait.rs")
         || rel.ends_with("/tests/timing.rs")
-        || rel.contains("ratatoskr/src/clock")
+        || rel.contains("holl/src/clock")
         || rel.contains("eykt/src/clock")
 }
 
@@ -631,7 +631,10 @@ fn no_real_time_in_test_code() {
 ///
 /// Back to 38, 2026-11-29: Hrafn's two exact-search speed rows (`exact_speed_tree`, `exact_speed_chromium`) are
 /// benchmarks, opt-in ignored tests run only on request (docs/develop/runtime.md, "The speed benchmarks"), not rows of the timing lane.
-const TIMING_ROWS_AT_MOST: usize = 38;
+///
+/// 37, 2026-12-27: the rows `large_file_blame_times` and `a_lone_write_waits_max_wait_for_company` named tests that are
+/// gone, and `judge_one_answer_over_5000_tied_records`, a performance budget, came.
+const TIMING_ROWS_AT_MOST: usize = 37;
 
 #[test]
 fn the_timing_lane_list_only_shrinks() {

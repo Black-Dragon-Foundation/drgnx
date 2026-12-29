@@ -63,7 +63,7 @@ want sccache "$sccache" "$(sccache --version)"
 want cargo-deny "$deny" "$(cargo-deny --version)"
 want cargo-nextest "$nextest" "$(cargo-nextest nextest --version)"
 want zig "$zig" "$(zig version)"
-for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin; do
   [ -d "$RUSTUP_HOME/toolchains/$rust-$(uname -m)-unknown-linux-gnu/lib/rustlib/$triple" ] ||
     { echo "mise-tools.sh: no standard library for $triple" >&2; exit 1; }
 done

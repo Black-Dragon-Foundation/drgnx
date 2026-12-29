@@ -3,42 +3,91 @@
 
 use super::*;
 
-/// [D] btrfs with under 16 GiB unallocated runs a pass as if the disk were below the floor, though `df` reads plenty:
-/// build output idle over two hours goes; with 40 GiB unallocated it stays.
+/// [D] A btrfs with 0 bytes unallocated and much free space inside its chunks removes nothing and holds no job, also on a
+/// network disk.
 #[test]
-fn a_btrfs_under_16_gib_runs_a_pass_as_if_below_the_floor() {
+fn a_btrfs_with_nothing_unallocated_removes_nothing_and_holds_no_job() {
     saman::entry(|b| {
         let clock = stund::Manual::default();
         clock.advance(Duration::from_secs(10 * 3600));
         let _clock = clock.on_this_thread();
-        let btrfs = |gib: u64| forseti::disk::FsReading {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let root = d.path().join("root");
+        let idle = crate::sync::register::epoch_s() - 3 * 3600;
+        put(b, d.path(), "outputs/idle3h", ItemKind::Output, idle);
+        saman::lock(&calls).fs = vec![forseti::disk::FsReading {
             mount: "/".into(),
             fstype: "btrfs".into(),
             free: 500 * GB,
             total: 1000 * GB,
             adapter: true,
+            network: true,
             btrfs: Some(forseti::disk::Btrfs {
-                unallocated: gib << 30,
+                unallocated: 0,
+                data_total: 900 * GB,
+                data_used: 400 * GB,
                 ..Default::default()
             }),
             ..Default::default()
-        };
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, _, calls, _) = serve(b, d.path());
-        let root = d.path().join("root");
-        let idle = crate::sync::register::epoch_s() - 3 * 3600;
-        put(b, d.path(), "outputs/idle3h", ItemKind::Output, idle);
-        saman::lock(&calls).fs = vec![btrfs(40)];
+        }];
         s.guard_pass_now();
-        assert!(
-            eitri::fs::present(b, root.join("outputs/idle3h")),
-            "plenty unallocated: nothing goes"
+        let kept = eitri::fs::present(b, root.join("outputs/idle3h"));
+        out.take();
+        s.handle(
+            b,
+            Frame::Job {
+                r: jr(),
+                spec: Box::new(crate::serve::tests_spec()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                est: Default::default(),
+            },
         );
-        saman::lock(&calls).fs = vec![btrfs(10)];
-        s.guard_pass_now();
+        let frames = out.take();
+        let admitted = frames.iter().any(|f| matches!(f, Frame::Admit { .. }));
+        assert_eq!(
+            (kept, admitted),
+            (true, true),
+            "(kept, admitted): {frames:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] An idle runner whose disk was read-only looks at it again by itself: no job runs there whose end would report the
+/// disk, so the refused job has the free-space check armed, and its report of the writable disk ends the hub's hold.
+#[test]
+fn a_disk_that_is_writable_again_is_reported_by_an_idle_runner() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(48 * 3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let fs = |read_only: bool| forseti::disk::FsReading {
+            mount: "/".into(),
+            fstype: "ext4".into(),
+            free: 500 * GB,
+            total: 1000 * GB,
+            read_only,
+            ..Default::default()
+        };
+        saman::lock(&calls).fs = vec![fs(true)];
+        offer(b, &mut s);
+        out.take();
+        saman::lock(&calls).fs = vec![fs(false)];
+        s.disk.last_pass = s.disk.last_pass - Duration::from_secs(24 * 3600);
+        assert!(s.tick(b) == Next::Go);
+        let frames = out.take();
         assert!(
-            !eitri::fs::present(b, root.join("outputs/idle3h")),
-            "under 16 GiB: the idle build output goes"
+            frames
+                .iter()
+                .any(|f| matches!(f, Frame::Disk(r) if r.fs.iter().all(|f| !f.read_only))),
+            "the check reports the writable disk: {frames:?}"
         );
     })
     .unwrap();
@@ -92,7 +141,7 @@ fn the_free_space_check_has_a_timer_only_while_something_waits_for_disk() {
             "an idle runner reports no disk at a tick: {frames:?}"
         );
         // an offer refused for disk waits: the check is due, and its report is the whole disk
-        s.room.refused_disk("w1", 0, Default::default());
+        s.link.refused("w1", true, false);
         assert!(s.disk_check_due());
         assert!(s.tick(b) == Next::Go);
         let frames = out.take();
@@ -101,13 +150,85 @@ fn the_free_space_check_has_a_timer_only_while_something_waits_for_disk() {
             "the check reports: {frames:?}"
         );
         // the job is admitted elsewhere or its need is covered: the wait ends, and so does the timer
-        s.room.admitted("w1");
+        s.link.released("w1");
         assert!(!s.disk_check_due());
     })
     .unwrap();
 }
 
-/// [D] The work disk's health as the Linux platform reads it (a read-only flip, btrfs's unallocated bytes) is what admission
+/// [D] (the fleet's disk drill, 2026-12-25) A job that the hub holds for this disk is not offered, so the hub says it: the
+/// disk is checked for it as for a refused offer, soon and not after the interval of a quiet disk, and the hub hears the room
+/// of that read at once.
+#[test]
+fn a_job_that_the_hub_holds_for_the_disk_has_the_free_space_check() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(48 * 3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        saman::lock(&calls).disk_free = [10 * GB].into();
+        s.disk.next_check = Some(Duration::from_secs(1800));
+        let held = |disk_mib| Frame::JobWaiting {
+            yes: true,
+            disk_mib,
+        };
+        s.handle(b, held(Some(40 << 10)));
+        assert!(!s.disk_check_due(), "it looked now");
+        out.take();
+        s.disk.last_pass = s.disk.last_pass - Duration::from_secs(61);
+        assert!(s.disk_check_due());
+        // something outside drgnx went away
+        saman::lock(&calls).disk_free = [90 * GB].into();
+        assert!(s.tick(b) == Next::Go);
+        let frames = out.take();
+        let mut rooms = frames.iter().rev().filter_map(|f| match f {
+            Frame::State { disk, .. } => disk.map(|d| d.free_mib),
+            _ => None,
+        });
+        assert_eq!(rooms.next(), Some((90 * GB) >> 20), "{frames:?}");
+        s.handle(b, held(None));
+        s.disk.last_pass = s.disk.last_pass - Duration::from_secs(24 * 3600);
+        assert!(!s.disk_check_due(), "nothing waits");
+    })
+    .unwrap();
+}
+
+/// [D] A pass makes the room that a job held for the disk needs, over what the policy cleans to; a need that no removal
+/// can meet costs nothing.
+#[test]
+fn a_pass_makes_the_room_of_a_held_job_or_removes_nothing_for_it() {
+    saman::entry(|b| {
+        for (free_gb, goes) in [(95, false), (299, true)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut s, _out, calls, _) = serve(b, d.path());
+            hello(b, &mut s);
+            for n in ["artifacts/a", "artifacts/b", "artifacts/c"] {
+                put_of(b, d.path(), n, ItemKind::Artifact, 0, 100 * GB);
+            }
+            saman::lock(&calls).disk_free = [free_gb * GB].into();
+            let there = || {
+                let at = |n: &str| d.path().join("root/artifacts").join(n);
+                ["a", "b", "c"]
+                    .iter()
+                    .filter(|n| eitri::fs::present(b, at(n)))
+                    .count()
+            };
+            s.handle(
+                b,
+                Frame::JobWaiting {
+                    yes: true,
+                    disk_mib: Some((300 * GB) >> 20),
+                },
+            );
+            assert_eq!(there() < 3, goes, "{free_gb} GB free: {} left", there());
+        }
+    })
+    .unwrap();
+}
+
+/// [D] The work disk's health as the Linux platform reads it (a read-only flip) is what admission
 /// refuses for, and the refusal is followed at once by the `disk` frame that says it, so the hub holds the job until a report
 /// says the disk is fine. Every disk event after it (a job's end, an output commit) reports again while the refusal stands, and
 /// no timer does.

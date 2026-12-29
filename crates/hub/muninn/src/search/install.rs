@@ -185,6 +185,8 @@ pub struct Installs {
     db: urdr::Handle,
     /// This hub run: an `Installing` row of another run was cut off.
     run: String,
+    /// Told after each row that [`apply`](Self::apply) stored.
+    stored: tokio::sync::watch::Sender<u64>,
 }
 
 /// Runs of this process, so two owners made in the same microsecond are two runs.
@@ -201,7 +203,13 @@ impl Installs {
                 std::process::id(),
                 RUNS.fetch_add(1, Ordering::Relaxed)
             ),
+            stored: tokio::sync::watch::channel(0).0,
         }
+    }
+
+    /// Changes when a row changed: a model may be ready now, or gone.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.stored.subscribe()
     }
 
     /// MODEL's row; none: never asked for.
@@ -217,10 +225,10 @@ impl Installs {
         let run = self.run.clone();
         let now = crate::clock::wall_secs().max(0.0) as u64;
         let name = model.to_owned();
-        super::kept::change_install(&self.db, model, move |old| {
+        let (stored, out) = super::kept::change_install(&self.db, model, move |old| {
             let row: Option<Install> = old.and_then(|text| serde_json::from_str(&text).ok());
             match step(row.as_ref(), &ev, &run, now) {
-                Err(refused) => (None, Err(refused)),
+                Err(refused) => (None, (false, Err(refused))),
                 Ok(next) => {
                     let body = match &next {
                         Some(n) if next != row => match serde_json::to_string(n) {
@@ -232,12 +240,17 @@ impl Installs {
                         },
                         _ => None,
                     };
-                    (body, Ok(next))
+                    let stored = body.is_some();
+                    (body, (stored, Ok(next)))
                 }
             }
         })
         .await
-        .unwrap_or(Ok(None))
+        .unwrap_or((false, Ok(None)));
+        if stored {
+            self.stored.send_modify(|n| *n += 1);
+        }
+        out
     }
 
     /// The restart story for MODELS: an install cut off by the hub's end has failed.
@@ -312,6 +325,15 @@ impl std::fmt::Display for ImportError {
     }
 }
 
+/// One phase of an import in the hub's log, with how long it took since BEGUN; the next phase's start. A slow import says
+/// which part was slow.
+pub(super) fn phase(name: &str, what: &str, begun: stund::Instant) -> stund::Instant {
+    let now = crate::clock::now();
+    let ms = now.saturating_duration_since(begun).as_millis() as u64;
+    tracing::info!(phase = name, what, ms, "search: import phase");
+    now
+}
+
 /// FILE from the folder FROM into DIR under NAME (the file's own name when none): its sum checked first, then linked
 /// (a hard link, on the same filesystem) or copied (across filesystems; a copy is checked again), and it lands under
 /// its real name only whole.
@@ -332,11 +354,13 @@ pub fn place(
         file: file.name.to_string(),
     };
     let sum = |p: &Path| hrafn_embed::cache::sha256_file(b, p).map_err(io);
+    let begun = crate::clock::now();
     if eitri::fs::metadata(b, &source).map_err(io)?.len() != file.bytes
         || sum(&source)? != file.sha256
     {
         return Err(corrupt());
     }
+    let begun = phase("sum-source", file.name, begun);
     let dest = dir.join(file.name);
     if let Some(parent) = dest.parent() {
         eitri::fs::create_dir_all(b, parent).map_err(io)?;
@@ -347,12 +371,16 @@ pub fn place(
     }
     if eitri::fs::hard_link(b, &source, &part).is_err() {
         eitri::fs::copy(b, &source, &part).map_err(io)?;
+        let begun = phase("copy", file.name, begun);
         if sum(&part)? != file.sha256 {
             annall::done(eitri::fs::remove_file(b, &part), "std::fs::remove_file");
             return Err(corrupt());
         }
+        phase("sum-copy", file.name, begun);
     }
+    let begun = crate::clock::now();
     eitri::rename_file(b, &part, &dest).map_err(|e| ImportError::Io(e.to_string()))?;
+    phase("place", file.name, begun);
     Ok(dest)
 }
 

@@ -10,17 +10,17 @@ use super::life::{
     WheelHold, core_of, publication, restart, status_of, transition, waiting_on,
 };
 use super::turn_core::{HoldSource, TurnCore, TurnEffect, TurnEvent};
-use crate::queue::{Origin, Queued};
+use crate::queue::{Origin, Out, Queued};
 
 const NOW: Stamp = 1_000_000;
 
+/// The notice of a conversation that could not be restored.
+fn restarted() -> stjorn::cleared::Draft {
+    stjorn::cleared::Draft::new(Default::default(), "[restarted]".into(), None)
+}
+
 fn user(text: &str) -> Queued {
-    Queued {
-        text: text.into(),
-        origin: Origin::User,
-        steer: false,
-        key: None,
-    }
+    Queued::new(Out::user(text.into()), Origin::User)
 }
 
 /// The user's prompt TEXT, through the door.
@@ -97,12 +97,8 @@ fn a_second_resume_while_resuming_launches_nothing() {
     let mut core = core_of(&r);
     let wake = |job: &str| Event::Wake {
         job: job.into(),
-        item: Queued {
-            text: format!("[job {job} done]"),
-            origin: Origin::Hub,
-            steer: false,
-            key: Some(format!("wake:{job}")),
-        },
+        item: Queued::new(Out::user(format!("[job {job} done]")), Origin::Hub)
+            .keyed(Some(format!("wake:{job}"))),
     };
     let first = step(&mut r, &mut core, wake("x1"), &p);
     assert_eq!(launches(&first), 1, "{first:?}");
@@ -225,7 +221,7 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
         epoch,
         why: LaunchFail::Unrestorable {
             why: "no such conversation".into(),
-            notice: "[restarted]".into(),
+            notice: Some(Box::new(restarted())),
         },
     };
     // a late failure of an older epoch changes nothing
@@ -241,7 +237,7 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
         "{fx:?}"
     );
     assert!(
-        matches!(&r.life, Life::Resuming { epoch: 3, how: How::Fresh(n), tries: 0, retry_at: None, .. } if n == "[restarted]"),
+        matches!(&r.life, Life::Resuming { epoch: 3, how: How::Fresh(n), tries: 0, retry_at: None, .. } if **n == restarted()),
         "{:?}",
         r.life
     );
@@ -271,7 +267,7 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
         "{fx:?}"
     );
     assert!(
-        matches!(&r.life, Life::Resuming { epoch: 4, how: How::Fresh(n), .. } if n == "[restarted]"),
+        matches!(&r.life, Life::Resuming { epoch: 4, how: How::Fresh(n), .. } if **n == restarted()),
         "a retry keeps its how: {:?}",
         r.life
     );
@@ -329,9 +325,10 @@ fn a_resume_whose_profile_is_gone_keeps_the_session_for_the_user() {
         Some(WaitsOn::User(UserWait::LaunchFailed))
     );
     let peer = Event::Prompt {
-        item: Queued {
-            origin: Origin::Peer("w1".into()),
-            ..user("from w1")
+        item: {
+            let mut peers = user("from w1");
+            peers.origin = Origin::Peer("w1".into());
+            peers
         },
         if_free: false,
     };
@@ -716,13 +713,16 @@ fn a_restart_goes_on_from_each_state() {
     // (the conformance case agents/resume-after-restart: the prompt queued behind it is the next turn)
     let mut unsent = row(Life::Live { epoch: 1 });
     unsent.turn = TurnMark::Unsent;
-    unsent.queue.push("first".into(), Origin::User, false);
+    unsent
+        .queue
+        .push(Out::user("first".into()), Origin::User, false);
     let (after, _) = restart(&unsent, NOW);
     assert_eq!(after.turn, TurnMark::Idle);
     assert_eq!(after.queue.len(), 1);
     let mut sent = row(Life::Live { epoch: 1 });
     sent.turn = TurnMark::Sent;
-    sent.queue.push("next".into(), Origin::User, false);
+    sent.queue
+        .push(Out::user("next".into()), Origin::User, false);
     let (after, _) = restart(&sent, NOW);
     assert_eq!(
         after.turn,
@@ -789,7 +789,8 @@ fn the_state_and_its_since_survive_a_restart() {
 #[test]
 fn the_core_comes_back_from_the_row() {
     let mut r = row(Life::Live { epoch: 1 });
-    r.queue.push("waiting".into(), Origin::User, false);
+    r.queue
+        .push(Out::user("waiting".into()), Origin::User, false);
     r.holds.insert(Hold::Held {
         source: Source::Stop,
     });
@@ -797,7 +798,8 @@ fn the_core_comes_back_from_the_row() {
     assert_eq!(core.queue().len(), 1, "the queue from the row");
     assert!(core.start_next().is_empty(), "held: nothing starts");
     let mut free = row(Life::Live { epoch: 1 });
-    free.queue.push("waiting".into(), Origin::User, false);
+    free.queue
+        .push(Out::user("waiting".into()), Origin::User, false);
     let mut core = core_of(&free);
     core.ready();
     assert!(

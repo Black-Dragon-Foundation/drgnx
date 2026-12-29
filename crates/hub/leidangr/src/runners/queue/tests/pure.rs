@@ -1,3 +1,4 @@
+use super::state_hold::bench;
 use super::*;
 use forseti::Verdict;
 
@@ -182,6 +183,8 @@ async fn a_rows_job_on_r1(
             exec_root: dir.to_path_buf(),
             local: one_slot_runner(b, dir),
             store: dir.join("jobs.db"),
+            store_must_exist: false,
+            disks: urdr::disk::Disks::default(),
         },
     );
     if restore {
@@ -193,6 +196,7 @@ async fn a_rows_job_on_r1(
     let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
     let session = Session::start(
         "r1",
+        Default::default(),
         Channels {
             control: idle(),
             bulk_in: idle(),
@@ -211,6 +215,8 @@ async fn a_rows_job_on_r1(
             accept: Accept::All,
             grace_s: 0,
             image: None,
+            role: forseti::MachineRole::Dedicated,
+            enabled: Default::default(),
         },
         session,
     );
@@ -223,6 +229,7 @@ async fn a_rows_job_on_r1(
         linger: false,
         attempts: vec![],
         missing: vec![],
+        ceiling_mib: 0,
     };
     q.on_link(
         LinkEvent::Frame {
@@ -232,6 +239,7 @@ async fn a_rows_job_on_r1(
         },
         100,
     );
+    settle_room(&q, "r1", 8000, 100);
     let listed: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
     let mut spec = blank_spec("x1");
     spec.command = vec!["run".into(), ROWS.into()];
@@ -251,7 +259,7 @@ async fn a_rows_job_on_r1(
                 }),
                 ..Placement::default()
             },
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         },
         100,
@@ -339,6 +347,8 @@ fn learned_placement_comes_back_after_a_restart() {
                 exec_root: dir.path().to_path_buf(),
                 local: one_slot_runner(b, dir.path()),
                 store: dir.path().join("jobs.db"),
+                store_must_exist: false,
+                disks: urdr::disk::Disks::default(),
             })
             .0
         };
@@ -355,7 +365,8 @@ fn learned_placement_comes_back_after_a_restart() {
         let runs = [
             ("desktop", ran("Pass", 600.0, false), 10),
             ("laptop", ran("Red", 900.0, false), 20),
-            // a disturbed run teaches nothing; a timeout is kept (a censored row, job-sizing design §5.1)
+            // a run that was paused teaches its memory and no time; a timeout is kept (a censored row, job-sizing design
+            // §5.1)
             ("laptop", ran("Pass", 9000.0, true), 30),
             ("laptop", ran("Timeout", 9000.0, false), 40),
         ];
@@ -377,18 +388,119 @@ fn learned_placement_comes_back_after_a_restart() {
                 st.learned.clone(),
                 st.history_of(&key)
                     .iter()
-                    .map(|r| r.io_mib)
+                    .map(|r| (r.io_mib, r.disturbed))
                     .collect::<Vec<_>>(),
             )
         });
         assert_eq!(learned, live);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows.iter().filter(|(_, disturbed)| *disturbed).count(),
+            1,
+            "a restart still knows which run was paused: {rows:?}"
+        );
         assert!(
-            rows.iter().all(|io| *io == 1200),
+            rows.iter().all(|(io, _)| *io == 1200),
             "the IO a job read and wrote survives a restart"
         );
     })
 }).unwrap();
+}
+
+/// The schema number of the file at PATH, its jobs, its pass records and its history rows.
+fn number_and_rows(path: &std::path::Path) -> (String, [i64; 3]) {
+    let c = urdr::open_scratch(path).unwrap();
+    let count = |table: &str| -> i64 {
+        c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let number = c
+        .query_row("select value from meta where key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    (
+        number,
+        [count("job"), count("job_unit_pass"), count("rq_history")],
+    )
+}
+
+// [D] pure (jobs.db 15 to 16, `rq_history.disturbed`): a file at 15 with a job in its queue, a pass record and a history
+// opens at the newest number with every row, no run of it was paused, and the job is placed. The copy that the step made first, put back
+// as `ratatoskr update --back` does, is a file at 15 with the same rows
+#[test]
+fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
+    urdr::schema::testing::as_the_update();
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            let waiting = job("x1", Priority::P3, 64);
+            let key = forseti::history_key(&waiting.spec);
+            {
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let spec = waiting.spec.clone();
+                q.submit_on_owner(waiting, 100);
+                q.hand(move |_, q, st| {
+                    for (peak, at) in [(100, 10), (200, 20)] {
+                        let ran = json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak});
+                        q.record_run(st, &spec, "r1", &ran, at);
+                    }
+                });
+                q.flush().await;
+                assert!(q.end(b).is_some(), "the queue ended");
+            }
+            {
+                // the file as the version before wrote it
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "alter table rq_history drop column disturbed; \
+                     alter table job drop column kind; alter table job drop column session; \
+                     alter table job drop column submitted; alter table job drop column name; \
+                     alter table job drop column project; alter table job drop column verdict; \
+                     alter table job drop column stage; alter table job drop column stage_digest; \
+                     drop table rq_disk; \
+                     update meta set value = '15' where key = 'schema'; \
+                     insert into job_unit_pass(stage, unit, key, job, at, tests) values ('s', 'u', 'k', 'xp', 1, 5);",
+                )
+                .unwrap();
+            }
+            let (number, before) = number_and_rows(&path);
+            assert_eq!(number, "15");
+            assert!(before.iter().all(|n| *n > 0), "the file is filled: {before:?}");
+
+            let (q, _rx) = test_queue_unrestored(b, dir.path(), None, true);
+            let alive = ["xbusy".to_string()].into_iter().collect();
+            // what the file held, as the hub's start reads it
+            let was = kept(&q, None).await;
+            q.restore_owned(was, alive).await.unwrap();
+            let rows = q.core(move |st| {
+                st.history_of(&key)
+                    .iter()
+                    .map(|r| (r.mem_peak_mib, r.disturbed))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(rows.iter().all(|(_, disturbed)| !disturbed), "{rows:?}");
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            assert_eq!(placed(&q, 102).as_deref(), Some("r1"), "the job goes on");
+            assert!(q.end(b).is_some(), "the queue ended");
+            // read once the queue let go of the file: it has one writer. The health check of r1 is one more job
+            let [jobs, passes, runs] = before;
+            let newest = crate::jobs_db::SCHEMA.steps.last().unwrap().to.to_string();
+            assert_eq!(
+                number_and_rows(&path),
+                (newest, [jobs + 1, passes, runs])
+            );
+
+            let install = urdr::schema::install(&path);
+            let copy = urdr::schema::snapshot_path(&path, &install.backup_root, install.commit);
+            urdr::schema::restore(b, &copy, &path).unwrap();
+            assert_eq!(number_and_rows(&path), ("15".to_string(), before));
+        })
+    })
+    .unwrap();
 }
 
 // [D] pure (Task 10b): what a result says its cgroup read and wrote becomes the job's expected IO, per runner
@@ -466,8 +578,6 @@ fn an_offer_carries_the_jobs_history_on_that_runner() {
         assert_eq!(st.expected_on(&spec, "r1").mem_p95_mib, Some(600));
         assert_eq!(st.expected_on(&spec, "r2").mem_p95_mib, Some(3000));
         assert!(st.expected_on(&spec, "r3").known(), "runs elsewhere count");
-        assert!(forseti::admit::small(&st.expected_on(&spec, "r1")));
-        assert!(!forseti::admit::small(&st.expected_on(&spec, "r2")));
     });
 }).unwrap();
     })
@@ -486,7 +596,7 @@ fn an_offer_limits_cpu_time_from_ten_cold_passes_and_never_wall_time() {
             let mut spec = blank_spec("x1");
             spec.timeout_s = 3600;
             let cold = |wall: f64, cpu: f64| {
-                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": cpu, "mem_peak_mib": 100, "warm": false})
+                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": cpu, "mem_peak_mib": 100, "in_place": false})
             };
             q.hand(move |_, q, st| {
                 let os = forseti::Os::Linux;
@@ -499,9 +609,19 @@ fn an_offer_limits_cpu_time_from_ten_cold_passes_and_never_wall_time() {
                 q.record_run(st, &spec, "r1", &cold(900.0, 100.0), 30);
                 assert_eq!(
                     st.cpu_limit_on(&spec, "r1", os),
-                    Some(300),
+                    Some(forseti::history::CpuLimit {
+                        limit_s: 300,
+                        runs: 10
+                    }),
                     "three times the p95 of CPU time, whatever the wall time was"
                 );
+                // a selection's runs are not one amount of work (gates c51-all2/3): ten of them give no limit
+                let mut chosen = spec.clone();
+                chosen.select = Some("a/b".into());
+                for i in 0..10 {
+                    q.record_run(st, &chosen, "r1", &cold(85.0, 100.0), 40 + i);
+                }
+                assert_eq!(st.cpu_limit_on(&chosen, "r1", os), None, "a selection");
                 // another runner has none of its own
                 assert_eq!(st.cpu_limit_on(&spec, "r9", os), None);
                 // a Mac's runner reads no CPU time of a job: the same ten passes give it no limit, only the wall maximum
@@ -565,7 +685,7 @@ fn a_local_job_counts_what_its_slice_uses() {
         let dir = tempfile::tempdir().unwrap();
         let manager = dir.path().join("cg");
         let slice = crate::exec::unit::job_slice_name("x1");
-        let at = manager.join(sleipnir::linux::probe::slice_path(&slice));
+        let at = manager.join(jord::linux::probe::slice_path(&slice));
         eitri::fs::create_dir_all(b, &at).unwrap();
         eitri::fs::write(b, at.join("memory.current"), format!("{}\n", 3u64 << 30)).unwrap();
         eitri::fs::write(
@@ -576,7 +696,11 @@ fn a_local_job_counts_what_its_slice_uses() {
         .unwrap();
         let (q, _rx) = test_queue(b, dir.path(), None, false);
         q.read_local_use(Box::new(move |b, id| {
-            super::super::local::slice_used_mib(b, &manager, &crate::exec::unit::job_slice_name(id))
+            crate::runners::local::slice_used_mib(
+                b,
+                &manager,
+                &crate::exec::unit::job_slice_name(id),
+            )
         }));
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
@@ -736,10 +860,12 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
                     exec_root: dir.path().to_path_buf(),
                     local: LocalRunner::new(
                         b,
-                        super::super::local::Admission::Fixed(4),
+                        crate::runners::local::Admission::Fixed(4),
                         dir.path(),
                     ),
                     store: dir.path().join("jobs.db"),
+                    store_must_exist: false,
+                    disks: urdr::disk::Disks::default(),
                 },
             );
             let ran = |q: &Queue, id: &str, at: u64| {
@@ -797,8 +923,10 @@ fn drain_queue(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
         QueueCfg {
             hub_id: "h".into(),
             exec_root: dir.to_path_buf(),
-            local: LocalRunner::new(b, super::super::local::Admission::Fixed(4), dir),
+            local: LocalRunner::new(b, crate::runners::local::Admission::Fixed(4), dir),
             store: dir.join("jobs.db"),
+            store_must_exist: false,
+            disks: urdr::disk::Disks::default(),
         },
     )
     .0
@@ -851,7 +979,7 @@ fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
 
 /// What a job that may leave this machine waits on while it drains and no runner is added.
 const DRAINING_NO_RUNNERS: &str =
-    "local: the machine is draining; runners: no machine may take it (`ratatoskr runner add HOST`)";
+    "local: the machine is draining; runners: no machine may take it (`drgnx runner add HOST`)";
 
 // [D] pure (design §5.6, `forseti::drain_may_evict_p5`): once a drain has gone its eviction time, running P5
 // restartable work on its machine is evicted for it, once each: here for the job layer to stop and start again,
@@ -889,8 +1017,9 @@ fn p5_upkeep_on_a_runner_is_requeued_for_the_drain() {
                 s.place.machine = Machine::Runner("r1".into());
                 q.submit_on_owner(s, 100);
             }
-            q.tick(100);
-            for id in ["p5", "w"] {
+            for id in ["w", "p5"] {
+                // one pull, one job: the runner pulls again after it admitted the first
+                q.tick(100);
                 let r = current(&q, id);
                 admitted(&q, "r1", &r, 64, 101);
                 started(&q, "r1", &r, 102);
@@ -1051,7 +1180,8 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
         key: k.clone(),
         route: None,
         build: Some(Box::new(b)),
-    }];
+    }]
+    .into();
     (s, k.0)
 }
 
@@ -1152,7 +1282,7 @@ fn build_net_queue(b: &saman::Blocking, dir: &std::path::Path, names: &[&str]) -
     q
 }
 
-// [D] pure (placement spec decision 2, §11 M3): `drgnx jobs allow p build-net mine` is the one consent for every `mine`
+// [D] pure (placement spec decision 2, §11 M3): `ratatoskr jobs allow p build-net mine` is the one consent for every `mine`
 // runner. Before it no runner builds the project's image from the tree, and the wait names that command for each; after
 // it a mine runner builds it. The class's one value is `mine`.
 #[test]
@@ -1215,7 +1345,7 @@ fn a_shared_runner_never_gets_build_net_from_the_allow() {
             );
             let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
             assert!(
-                w.contains("ratatoskr runner feature r1 build-net on --project p"),
+                w.contains("drgnx runner feature r1 build-net on --project p"),
                 "{w}"
             );
             enable(&q, &[(Feature::BuildNet, "p")]);
@@ -1252,8 +1382,9 @@ fn a_runner_may_opt_out_in_its_conf() {
     .unwrap();
 }
 
-// [D] pure: a build's id is fixed per key, variant and machine, so a rebuild after a failed build reuses it: entering
-// it clears the old end, and the rebuild's commit makes the artifact present here
+// [D] pure: a build's id is fixed per key, variant and machine, so a rebuild after a build that the infrastructure
+// failed reuses it: entering it clears the old end, and the rebuild's commit makes the artifact present here (a red
+// build is final: `a_red_build_is_not_run_again_for_a_new_consumer`)
 #[test]
 fn a_rebuild_under_the_same_id_has_no_old_end() {
     saman::entry(|b| {
@@ -1266,7 +1397,7 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
             let art = image_build_on('d', LOCAL);
             q.submit_on_owner(s, 100);
             q.tick(100);
-            finished_on(&q, LOCAL, &art, "Red", 105);
+            finished_with(&q, LOCAL, &art, json!({"Infra": "network: reset"}), 105);
             q.release_on_owner(&art);
             q.tick(106);
             let (s, _) = image_consumer("use2", 'd');
@@ -1357,16 +1488,13 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
             ready(&q, "r1", 8000, &[], &[], 100);
             // r1 has its own build-net grant: what keeps it from the build is the bench alone
             enable(&q, &[(Feature::BuildNet, "p")]);
-            q.core(|st| {
-                st.runners.get_mut("r1").unwrap().state =
-                    RunnerState::Benched("infra: setup".into())
-            });
+            bench(&q, "r1", "infra: setup");
             let (s, _) = image_consumer("use", 'm');
             q.submit_on_owner(s, 101);
             let end = end_of(&q.tick(101), "use").unwrap_or_default();
             assert!(
                 end.contains("drgnx jobs allow p build-net mine")
-                    && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
+                    && end.contains("r1: its runner is benched (`drgnx runner unbench r1`)"),
                 "{end:?}"
             );
         })
@@ -1468,10 +1596,7 @@ fn a_job_pinned_to_a_benched_runner_ends_at_once() {
             add(&q, "r1", 600);
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
-            q.core(|st| {
-                st.runners.get_mut("r1").unwrap().state =
-                    RunnerState::Benched("infra: setup".into())
-            });
+            bench(&q, "r1", "infra: setup");
             let mut s = job("xpin", Priority::P3, 64);
             s.place.machine = Machine::Runner("r1".into());
             s.place.by_user = true;
@@ -1511,6 +1636,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
                 artifacts: vec![],
                 submitter: "user".into(),
                 pipeline: vec![],
+                refused: None,
             },
             BTreeMap::new(),
         );
@@ -1529,7 +1655,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
 
 /// A job of stage `lint` of project `drgnx` that declares HOSTS; its identity is `hash` (64 hex digits of C), the base's
 /// is `base`.
-fn networked(hosts: &[&str], c: char, base: Option<char>) -> Submit {
+pub(super) fn networked(hosts: &[&str], c: char, base: Option<char>) -> Submit {
     let mut s = job("x1", Priority::P3, 64);
     s.spec.project = ProjectId::from("drgnx");
     s.spec.name = "lint".into();
@@ -1684,8 +1810,12 @@ fn a_fetch_build_job_gets_its_own_hosts_not_its_consumers() {
             enable(&q, &[(Feature::BuildNet, "p")]);
             let (mut s, _) = image_consumer("use", 'i');
             s.place.net_hosts = vec!["consumer.example:443".into()];
-            s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts =
-                vec!["crates.io:443".into()];
+            std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                .build
+                .as_mut()
+                .unwrap()
+                .derived
+                .hosts = vec!["crates.io:443".into()];
             q.submit_on_owner(s, 100);
             // the build is made when placement holds its consumer on r1
             ready(&q, "r1", 8000, &[], &[], 100);

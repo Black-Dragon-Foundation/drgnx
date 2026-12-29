@@ -8,5 +8,5 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$sock", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "graph", "args": {"op": "overlap", "start": "branch:task/a", "end": "branch:task/b", "path": "$ROOT/work"}}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "graph_overlap", "args": {"start": "branch:task/a", "end": "branch:task/b", "path": "$ROOT/work"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"shared": [{"path": "Cargo.lock", "verdict": "trivial", "a": {"use": "now", "branch": "task/a"}, "b": {"use": "now", "branch": "task/b"}}, {"path": "src/a.rs", "verdict": "conflict"}]}}}}

@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
-mod support;
+use crate::support;
 
 const KEY: &str = env!("CARGO_BIN_EXE_drgnx-key");
 

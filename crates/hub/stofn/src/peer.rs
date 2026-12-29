@@ -298,6 +298,14 @@ pub fn zombie(pid: i32) -> bool {
     pid > 0 && os::zombie(pid).unwrap_or(false)
 }
 
+/// PID's start time while it runs (a zombie has ended), else `None`.
+pub fn owner_start(b: &saman::Blocking, pid: i32) -> Option<u64> {
+    if pid <= 0 || !draugr::alive(pid) || zombie(pid) {
+        return None;
+    }
+    draugr::start_time(b, pid).ok()
+}
+
 /// The working directory of PID as the kernel holds it (an outside bridge's real folder, `outside::attach`):
 /// `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS; `Unsupported` elsewhere.
 pub fn cwd_of(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
@@ -407,7 +415,7 @@ mod os {
         Ok(unsafe { info.assume_init() })
     }
 
-    pub(super) fn ppid(_b: &saman::Blocking, pid: i32) -> io::Result<i32> {
+    pub(super) fn ppid(pid: i32) -> io::Result<i32> {
         Ok(info(pid)?.pbi_ppid as i32)
     }
 
@@ -453,11 +461,11 @@ mod os {
         Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&raw)))
     }
 
-    pub(super) fn zombie(_b: &saman::Blocking, pid: i32) -> io::Result<bool> {
+    pub(super) fn zombie(pid: i32) -> io::Result<bool> {
         Ok(info(pid)?.pbi_status == libc::SZOMB)
     }
 
-    pub(super) fn start_secs(_b: &saman::Blocking, pid: i32) -> io::Result<f64> {
+    pub(super) fn start_secs(pid: i32) -> io::Result<f64> {
         let i = info(pid)?;
         Ok(i.pbi_start_tvsec as f64 + i.pbi_start_tvusec as f64 / 1e6)
     }
@@ -467,7 +475,7 @@ mod os {
 mod os {
     use std::io;
 
-    pub(super) fn ppid(_b: &saman::Blocking, _pid: i32) -> io::Result<i32> {
+    pub(super) fn ppid(_pid: i32) -> io::Result<i32> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
@@ -475,11 +483,11 @@ mod os {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn zombie(_b: &saman::Blocking, _pid: i32) -> io::Result<bool> {
+    pub(super) fn zombie(_pid: i32) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn start_secs(_b: &saman::Blocking, _pid: i32) -> io::Result<f64> {
+    pub(super) fn start_secs(_pid: i32) -> io::Result<f64> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

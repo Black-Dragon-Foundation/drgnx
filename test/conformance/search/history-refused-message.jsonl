@@ -1,0 +1,14 @@
+{"scenario": "search/history-refused-message", "requires": ["v1"], "doc": "A commit message that the embedding server refuses is counted as refused and is not asked for again: the other two messages get their vectors, and `index now` ends."}
+{"do": "root"}
+{"do": "spawn", "capture": "tei", "argv": ["$MOCK", "embed", "--refuse", "REFUSEME", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-EMBED-PORT (\\d+)", "name": "port"}}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "search.builtin = false\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q -b main && c() { printf '%s\\n' \"$1\" > \"$1.txt\" && git add -A && git -c user.name=t -c user.email=t@t commit -q -m \"$2\"; } && c one 'add one' && c two 'add REFUSEME' && c three 'add three'"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "ai.providers", "source": "row", "value": {"tei": {"kind": "tei", "url": "http://127.0.0.1:$port", "caps": ["embed"]}}}, {"name": "ai.roles", "source": "row", "value": [{"role": "embed", "chain": [{"provider": "tei"}]}]}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 2}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/commits", "params": {"root": "$ROOT/p", "path": "one.txt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"history": {"commits": 3}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "search/index", "params": {"root": "$ROOT/p", "now": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": "$any"}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "search/status", "params": {"root": "$ROOT/p"}}, "expect": {"id": 4, "result": {"state": {"kind": "idle"}, "history": {"on": true, "done": 2, "needed": 3, "refused": 1}}}, "within_ms": 30000}

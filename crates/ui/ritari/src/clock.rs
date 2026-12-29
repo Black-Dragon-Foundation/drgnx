@@ -36,6 +36,9 @@ struct Waiting {
 pub struct Pacing {
     pub damage_only: bool,
     pub discard: bool,
+    /// `present` answers every waiting feedback `discarded`, never `presented` (`mode`'s `feedback`): a compositor
+    /// that answers the frame callback of a picture it never put on a screen.
+    pub unpresented: bool,
     pub hold: usize,
     /// The profile allows `occlude`.
     pub occlusion: bool,
@@ -283,6 +286,28 @@ impl State {
         self.present_at(now);
     }
 
+    /// One frame of the manual clock that answers only the N oldest frame callbacks of each surface, and no feedback:
+    /// the compositor showed it before it read the commits that asked for the others.
+    fn present_oldest(&mut self, advance_ns: u64, n: usize) {
+        self.manual_ns += advance_ns;
+        if self.pacing.occluded {
+            return;
+        }
+        let now = self.mono_base + Duration::from_nanos(self.manual_ns);
+        self.surfaces.retain(|s| s.is_alive());
+        for surface in &self.surfaces {
+            let oldest: Vec<_> = with_states(surface, |states| {
+                let mut cached = states.cached_state.get::<SurfaceAttributes>();
+                let waiting = &mut cached.current().frame_callbacks;
+                let n = n.min(waiting.len());
+                waiting.drain(..n).collect()
+            });
+            for cb in oldest {
+                cb.done(now.as_millis() as u32);
+            }
+        }
+    }
+
     /// [`Self::present`] with the time the callbacks and feedback report.
     fn present_at(&mut self, now: Duration) {
         if self.pacing.occluded {
@@ -330,6 +355,10 @@ impl State {
                     .partition(|w| w.damaged || !damage_only);
                 *list = kept;
                 for w in shown {
+                    if self.pacing.unpresented {
+                        w.cb.discarded();
+                        continue;
+                    }
                     w.cb.presented(
                         &self.output,
                         now,
@@ -354,18 +383,23 @@ impl State {
     }
 }
 
-/// `{"cmd":"present","advance_ns":N}`
+/// `{"cmd":"present","advance_ns":N}`; with `"callbacks":C`, only the C oldest frame callbacks of each surface are
+/// answered (`State::present_oldest`).
 pub fn present(state: &mut State, req: &Value) -> Value {
     if state.clock != Clock::Manual {
         return err("present needs --clock manual");
     }
     let advance = req.get("advance_ns").and_then(Value::as_u64).unwrap_or(0);
-    state.present(advance);
+    match req.get("callbacks").and_then(Value::as_u64) {
+        Some(n) => state.present_oldest(advance, n as usize),
+        None => state.present(advance),
+    }
     json!({"ok": true})
 }
 
-/// `{"cmd":"mode","frames":"all"|"damage-only","discard":bool,"hold_buffers":N}`: change the pacing modes
-/// (each field optional).  Lowering `hold_buffers` releases at once.
+/// `{"cmd":"mode","frames":"all"|"damage-only","discard":bool,"feedback":"presented"|"discarded","hold_buffers":N,
+/// "forget_frames":bool}`: change the pacing modes (each field optional).  Lowering `hold_buffers` releases at once.
+/// `forget_frames` is no mode: every frame callback that waits now is never answered.
 pub fn mode(state: &mut State, req: &Value) -> Value {
     if let Some(f) = req.get("frames").and_then(Value::as_str) {
         match f {
@@ -376,10 +410,28 @@ pub fn mode(state: &mut State, req: &Value) -> Value {
     if let Some(d) = req.get("discard").and_then(Value::as_bool) {
         state.pacing.discard = d;
     }
+    if let Some(f) = req.get("feedback").and_then(Value::as_str) {
+        match f {
+            "presented" | "discarded" => state.pacing.unpresented = f == "discarded",
+            _ => return err("feedback is \"presented\" or \"discarded\""),
+        }
+    }
     if let Some(n) = req.get("hold_buffers").and_then(Value::as_u64) {
         state.pacing.hold = n as usize;
         let popped = state.pacing.trim();
         state.buffers_released(popped);
+    }
+    if req.get("forget_frames").and_then(Value::as_bool) == Some(true) {
+        state.surfaces.retain(|s| s.is_alive());
+        for surface in &state.surfaces {
+            with_states(surface, |st| {
+                st.cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .frame_callbacks
+                    .clear();
+            });
+        }
     }
     json!({"ok": true})
 }

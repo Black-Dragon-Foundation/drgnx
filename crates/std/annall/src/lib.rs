@@ -104,6 +104,68 @@ pub fn redact<T: hulda::Redact + ?Sized>(v: &T) -> tracing::field::DisplayValue<
     tracing::field::display(v.redacted())
 }
 
+/// Points this process's stderr and stdout at `/dev/null`, for a program that lets its terminal go: what it and the
+/// programs it then starts write goes nowhere, and none of them meets a closed pipe.
+#[cfg(unix)]
+pub fn detach_output() -> villa::Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: open(2) of a NUL-terminated literal.
+    let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: open just made the descriptor; nothing else owns it.
+    let null = unsafe { OwnedFd::from_raw_fd(fd) };
+    // stderr first: whoever reads stdout takes its end as the sign that both are gone
+    for target in [libc::STDERR_FILENO, libc::STDOUT_FILENO] {
+        // SAFETY: dup2 of an open descriptor onto a standard one.
+        if unsafe { libc::dup2(null.as_raw_fd(), target) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
+}
+
+/// How the standard library's formatted panic messages start: fixed words, so they say what kind of panic it was
+/// without quoting a value.
+const PANIC_KINDS: [&str; 9] = [
+    "attempt to ",
+    "begin <= end",
+    "byte index",
+    "start byte index",
+    "end byte index",
+    "index out of bounds",
+    "range start index",
+    "range end index",
+    "called `Result::unwrap()`",
+];
+
+/// From now on a panic is also one error event in the log, with its place and what kind it was; then what ran at a
+/// panic before runs. For a program that lets its terminal go ([`detach_output`]): its log is where a panic stays.
+///
+/// The message of a `panic!` with no value in it is logged whole. Any other is formatted, that of `expect` too, and
+/// can quote a value, a file's text too (a slice out of a string's bounds quotes the string): only its kind is logged
+/// ([`PANIC_KINDS`]).
+pub fn log_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let payload = panic.payload();
+        let text = match payload.downcast_ref::<&str>() {
+            Some(written) => *written,
+            None => payload
+                .downcast_ref::<String>()
+                .and_then(|s| PANIC_KINDS.into_iter().find(|k| s.starts_with(k)))
+                .unwrap_or("a formatted message"),
+        };
+        let at = panic
+            .location()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        tracing::error!(at, "a panic: {text}");
+        before(panic);
+    }));
+}
+
 /// LINE and a newline on stdout: a command's output.
 pub fn cli_out(line: &str) -> villa::Result<()> {
     writeln!(std::io::stdout().lock(), "{line}").map_err(villa::Error::from)
@@ -142,8 +204,15 @@ static ROUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 
 /// [`cli_err`] for a line that has nobody to tell when it cannot be written (the pipe is closed): the failure is logged
 /// at debug and the caller goes on. Once [`daily::route_lines`] is called, the line is a warning in the process's log
-/// instead (whose worker also writes it to stderr), so a stderr that does not drain holds no thread.
+/// instead (whose worker also writes it to stderr), so a stderr that does not drain holds no thread. On a thread in a
+/// test's log scope (`saman::log_scope`, which `test-support` turns on), the line goes to that scope: it is the stderr of
+/// the work the scope stands for (the in-process runner's `serve.err`), never the process's own.
 pub fn err_line(line: &str) {
+    #[cfg(feature = "test-support")]
+    if saman::in_log_scope() {
+        tracing::warn!("{line}");
+        return;
+    }
     if ROUTED.load(std::sync::atomic::Ordering::SeqCst) {
         tracing::warn!("{line}");
         return;
@@ -176,4 +245,35 @@ macro_rules! eline {
 #[macro_export]
 macro_rules! oline {
     ($($arg:tt)*) => { $crate::out_line(&format!($($arg)*)) };
+}
+
+/// test-pattern: a panic is caught while the process's log is captured ([`daily::capture`]).
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_panic_goes_to_the_log_with_its_text_and_place() {
+        let log = super::daily::capture();
+        super::log_panics();
+        assert!(std::panic::catch_unwind(|| panic!("the raster is gone")).is_err());
+        let text = String::from_utf8_lossy(&saman::lock(&log)).into_owned();
+        assert!(
+            text.contains("the raster is gone") && text.contains("annall/src/lib.rs:"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_formatted_panic_keeps_its_kind_and_place_and_not_the_text() {
+        let log = super::daily::capture();
+        super::log_panics();
+        let line = String::from("a é secret");
+        // byte 3 is inside the é: the message quotes the whole line
+        assert!(std::panic::catch_unwind(|| line.split_at(3).0.len()).is_err());
+        let text = String::from_utf8_lossy(&saman::lock(&log)).into_owned();
+        // the place is the one in the standard library: `split_at` hands on no caller
+        assert!(
+            !text.contains("secret") && text.contains("byte index") && text.contains("str/mod.rs:"),
+            "{text}"
+        );
+    }
 }

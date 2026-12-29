@@ -1,0 +1,45 @@
+jobs = 1
+project = "fixture-zig"
+default-pipeline = "all"
+
+# the toolchain is the image .drgnx/Containerfile builds (FROM the pinned public image, plus zig)
+[toolchains.zig]
+image = { artifact = "zig-image" }
+
+[[artifact]]
+name = "zig-image"
+kind = "image"
+dir = ".drgnx"
+path = ".drgnx/Containerfile"
+inputs = [".drgnx/Containerfile"]
+
+[[stage]]
+name = "build"
+preset = "zig"
+toolchain = "zig"
+run = ["zig", "build"]
+inputs = ["build.zig", "src/**"]
+caches = ["zig-global"]
+
+[[stage]]
+name = "test"
+preset = "zig"
+toolchain = "zig"
+run = ["zig", "build", "test"]
+inputs = ["build.zig", "src/**"]
+caches = ["zig-global"]
+needs = ["build"]
+
+[[stage]]
+name = "lint"
+preset = "zig"
+toolchain = "zig"
+run = ["zig", "fmt", "--check", "build.zig", "src"]
+inputs = ["build.zig", "src/**"]
+class = "light"
+
+[pipelines]
+all = ["build", "test", "lint"]
+
+[gate]
+stages = ["build", "test", "lint"]

@@ -10,12 +10,16 @@
 //! `ratatoskr browser-host` ([`host`], Linux only) is the other end: the process inside a session's sandbox that runs
 //! Chromium over its pipe for the hub ([`host_main`]). [`broker`] is the hub's side: the agent's websocket on the
 //! session's `cdp.sock`, brokered to that host.
+//!
+//! [`recipe`] is the installer of every other pinned program (the debugger's adapters; the language packs), on the same
+//! download.
 
 pub mod broker;
 #[cfg(target_os = "linux")]
 pub mod host;
 pub mod install;
 pub mod nevers;
+pub mod recipe;
 pub mod resolve;
 
 // the hub's modules these files were written against, from the crates they moved to
@@ -199,8 +203,8 @@ pub fn host_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _only_when_used_elsewhere = &args;
-        annall::err_line("ratatoskr browser-host: the browser host is Linux only");
+        let _only_when_used_elsewhere = (b, &args);
+        annall::err_line("drgnx browser-host: the browser host is Linux only");
         1
     }
 }

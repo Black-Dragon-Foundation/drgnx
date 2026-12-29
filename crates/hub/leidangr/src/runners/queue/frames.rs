@@ -1,4 +1,6 @@
+use super::super::attempts::AttemptState;
 use super::*;
+use sleipnir::sync::slot::SlotFamily;
 
 impl Queue {
     /// Runner NAME's health check at NOW: started when due (its probe asked, its canary offered, offered again after a
@@ -7,23 +9,25 @@ impl Queue {
     /// which may bench it, and of an unproven one its [`Health::Failed`] (no strike: it was in no rotation).
     pub(super) fn health(&self, b: &saman::Blocking, st: &mut Core, name: &str, now: u64) {
         Self::drain_for_upgrade(st, name, now);
-        // this machine's own runner with its jobs off takes no job and refuses every canary: no check, and the one that
-        // is due waits for the switch (`Queue::switches_in` makes it due again)
-        let jobs_off = name == LOCAL && !self.local.jobs_on();
+        // a paused runner takes no job and refuses every canary: no check, and the one that is due waits for the resume
+        // (`Queue::set_paused_in` makes it due again)
+        let jobs_off = self.paused_in(st, name);
         // the runner's own limits as the settings say now (`unknown-checks`, `strikes-to-bench`)
-        let limits = st.settings_of(name, None);
+        let up = matches!(
+            st.state_of(name),
+            Some(
+                RunnerState::Ready
+                    | RunnerState::Benched(_)
+                    | RunnerState::Unproven { .. }
+                    | RunnerState::Unanswered { .. }
+            )
+        );
         let Some(r) = st.runners.get_mut(name) else {
             return;
         };
-        let up = matches!(
-            r.state,
-            RunnerState::Ready
-                | RunnerState::Benched(_)
-                | RunnerState::Unproven { .. }
-                | RunnerState::Unanswered { .. }
-        );
         if r.check.is_none() && up && !jobs_off && r.next_check != 0 && now >= r.next_check {
             r.session.send(Frame::Probe);
+            r.check_when_calm = false;
             r.check = Some(Check {
                 started: now,
                 canary: None,
@@ -33,22 +37,24 @@ impl Queue {
             });
         }
         let on_battery = r.ready.as_ref().map(|n| n.on_battery);
+        let state_version = r.version;
         let Some(c) = r.check.as_mut() else {
             return;
         };
         c.facts.skew = r.skew;
-        let offer = !jobs_off && c.may_offer(on_battery, now);
+        let offer = !jobs_off && c.may_offer(on_battery, state_version, now);
         // a check parked for the runner's own state has no time limit: its event ends it ([`Facts::parked`])
         let done =
             c.facts.complete() || (!c.facts.parked() && now >= c.started + health::CHECK_WAIT_S);
         if offer && !done {
-            let id = canary_id(name, now);
+            let nonce = nonce(b);
+            let id = canary_id(name, now, &nonce);
             c.canary = Some(id.clone());
             c.last_offer = now;
             let r = JobRef {
                 job: id.clone(),
                 attempt: 1,
-                nonce: nonce(b),
+                nonce,
             };
             let mut spec = blank_spec("health check");
             spec.kind = forseti::Kind::Canary;
@@ -69,7 +75,7 @@ impl Queue {
                     own: Priority::P1,
                     spec: spec.clone(),
                     place: Placement::default(),
-                    pending: Value::Null,
+                    pending: None,
                     inputs: None,
                 },
                 now,
@@ -92,14 +98,13 @@ impl Queue {
             );
             st.refresh_routes(&id);
             if let Some(rr) = st.runners.get(name) {
-                rr.session.send(Frame::Offer {
+                rr.session.send(Frame::Job {
                     r,
                     spec: Box::new(spec),
                     priority: Priority::P1,
                     input_key: String::new(),
-                    grant_hint: None,
                     expected: None,
-                    sizing: None,
+                    est: Default::default(),
                 });
             }
             Self::started_ack(st, &canary_job, &jb::Site::Runner(name.into()));
@@ -111,87 +116,47 @@ impl Queue {
         let Some(c) = r.check.take() else {
             return;
         };
-        let proven = matches!(st.store.health(name), Health::Healthy { .. });
+        let proven = matches!(st.store.fitness(name).health(), Health::Healthy { .. });
         let judged = health::judge(&c.facts);
-        // a pass leaves no check due; anything else is tried again after `RETRY_S` (see there for why a timer)
+        // a command that waits for this runner's check (`ratatoskr update`) waits on this event, never on a clock
+        let (verdict, reason) = match &judged {
+            Judged::Pass => ("pass", String::new()),
+            Judged::Unknown(why) => ("unknown", why.clone()),
+            Judged::Fail(why) => ("fail", why.clone()),
+        };
+        self.keys.tell_event(
+            "runners/health-ended",
+            serde_json::json!({"name": name, "verdict": verdict, "reason": reason}),
+        );
+        // a pass leaves no check due; anything else is tried again after `RETRY_S` (see there for why a timer), or, when a
+        // pressure over the runner's target hid the answer, once the runner says it is under it (it may have said so
+        // already)
+        let hidden = matches!(judged, Judged::Unknown(_)) && c.facts.pressed;
+        let over = r.ready.as_ref().is_some_and(|n| n.state.over_target());
+        r.check_when_calm = hidden && over;
         r.next_check = match judged {
             Judged::Pass => 0,
+            _ if hidden && !over => now,
             _ => now + health::RETRY_S,
         };
-        // a proven runner's failure is a strike, never a new health: its bundle passed once; a check that could not
-        // tell (a part gave no answer) changes no health at all
-        let now_health = match &judged {
-            Judged::Pass => Some(Health::Healthy { at: now }),
-            Judged::Unknown(_) => None,
-            Judged::Fail(_) if proven => None,
-            Judged::Fail(why) => Some(Health::Failed(why.clone())),
-        };
-        if let Some(h) = now_health
-            && let Err(e) = st.store.set_health(name, Some(&h))
-        {
-            tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
-        }
-        let Some(r) = st.runners.get_mut(name) else {
-            return;
-        };
-        match judged {
+        match &judged {
             Judged::Pass => {
-                r.strikes.clear();
-                if matches!(
-                    r.state,
-                    RunnerState::Benched(_)
-                        | RunnerState::Unproven { .. }
-                        | RunnerState::Unanswered { .. }
-                ) {
-                    r.state = RunnerState::Ready;
-                }
                 tracing::info!("runners: {name}: the health check passed");
                 if let Some(note) = health::clock_note(&c.facts) {
                     tracing::info!("runners: {name}: {note}");
                 }
             }
-            // no answer is no fact: no strike, no new health, never a bench. A runner that stays so for
-            // `jobs.sizing.unknown-checks` checks in a row is held with that reason until a check answers.
             Judged::Unknown(why) => {
-                tracing::info!("runners: {name}: its health check could not tell: {why}");
-                if !proven {
-                    if matches!(r.state, RunnerState::Unproven { .. }) {
-                        r.state = RunnerState::Unproven {
-                            failed: Some(format!("not known yet: {why}")),
-                        };
-                    }
-                } else {
-                    r.strikes.unknown(now, &why, limits.unknown_checks);
-                    if matches!(r.state, RunnerState::Ready | RunnerState::Unanswered { .. })
-                        && let Some((since, last)) = r.strikes.unanswered(limits.unknown_checks)
-                    {
-                        r.state = RunnerState::Unanswered {
-                            since,
-                            why: last.to_string(),
-                        };
-                    }
-                }
+                tracing::info!("runners: {name}: its health check could not tell: {why}")
             }
             Judged::Fail(why) if !proven => {
-                tracing::info!("runners: {name}: its first health check failed: {why}");
-                r.strikes.answered();
-                if matches!(r.state, RunnerState::Unproven { .. }) {
-                    r.state = RunnerState::Unproven { failed: Some(why) };
-                }
+                tracing::info!("runners: {name}: its first health check failed: {why}")
             }
-            Judged::Fail(why) => {
-                tracing::info!("runners: {name}: the health check failed: {why}");
-                // it answered: the runner's health is known again, and it failed
-                r.strikes.answered();
-                if matches!(r.state, RunnerState::Unanswered { .. }) {
-                    r.state = RunnerState::Ready;
-                }
-                let reason = format!("{}: {why}", health::CHECK);
-                if r.strikes.strike(now, &reason, limits.strikes_to_bench) {
-                    Self::bench(r, name, reason);
-                }
-            }
+            Judged::Fail(why) => tracing::info!("runners: {name}: the health check failed: {why}"),
         }
+        // the one writer of its health, strikes and bench ([`fitness::step`]): a pass clears them; no answer is no fact
+        // (no strike, never a bench; `unknown-checks` of them in a row hold it); a proven bundle's failure is a strike
+        st.fitness_event(name, &FitEvent::Check(&judged), now);
         if let Some(job) = c.canary {
             // a canary the check gave up waiting for ends cancelled (a no-op when it ended with its verdict)
             self.canary_event(
@@ -210,10 +175,16 @@ impl Queue {
     /// aside) have ended, or, past [`forseti::drain::DRAIN_ABANDON_S`] from the drain's first tick, which still run (the
     /// drain then ends). An upgrade that stopped waiting ends the drain.
     fn drain_for_upgrade(st: &mut Core, name: &str, now: u64) {
+        // a runner whose user lingers keeps its attempts in their units through the swap, and the new `serve` takes them
+        // back at its `hello` (one owner: the serve's lock): there is nothing to wait for. Without linger the attempts
+        // end with the link, so the swap waits for them.
+        let lingers = st.runners.get(name).is_some_and(|r| r.linger);
         let open: Vec<String> = st
             .attempts
             .attempts()
-            .filter(|((job, _), a)| a.runner == name && a.state.open() && !is_canary(job))
+            .filter(|((job, _), a)| {
+                !lingers && a.runner == name && a.state.open() && !is_canary(job)
+            })
             .map(|((job, n), _)| format!("{job}.{n}"))
             .collect();
         let Some(r) = st.runners.get_mut(name) else {
@@ -248,34 +219,55 @@ impl Queue {
         self.carry(b, st, fx, Some(job), now, &mut vec![]);
     }
 
-    /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused for WHY: offered again when the
-    /// runner's battery changed, by [`Check::may_offer`], and at no other time).
+    /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused for WHY: offered again on the
+    /// event the reason waits for, by [`Check::may_offer`], and at no other time).
     fn canary_ended(
         st: &mut Core,
         job: &str,
         verdict: Option<forseti::Verdict>,
         why: Option<WaitReason>,
+        text: &str,
     ) {
         for r in st.runners.values_mut() {
             let on_battery = r.ready.as_ref().map(|n| n.on_battery);
+            let version = r.version;
+            let over = r.ready.as_ref().is_some_and(|n| n.state.over_target());
             if let Some(c) = r.check.as_mut()
                 && c.canary.as_deref() == Some(job)
             {
                 match verdict {
                     Some(v) => {
+                        c.facts.pressed = over && v == forseti::Verdict::Timeout;
                         c.facts.canary = Some(v);
                         c.facts.turned_down = None;
+                        c.facts.refused = None;
                     }
                     None => {
                         c.canary = None;
+                        let battery = matches!(why, Some(WaitReason::OnBattery));
                         if let Some(why) = &why {
                             let words = turned_down_words(why);
+                            let next = if battery {
+                                "the next waits for the battery to change"
+                            } else {
+                                "the next is offered at the runner's next state"
+                            };
                             tracing::info!(
-                                "runners: a health check's canary was turned down: {words}; the next waits for the battery to change"
+                                "runners: a health check's canary was turned down: {words}; {next}"
                             );
                             c.facts.turned_down = Some(words);
+                        } else {
+                            // no typed reason: the runner's own words are the failure (a bundle that lacks a helper, a
+                            // register it cannot read), and the hub log has them
+                            tracing::warn!("runners: a health check's canary was refused: {text}");
+                            c.facts.refused = Some(text.to_string());
                         }
-                        c.refused = Some(Refused { on_battery });
+                        c.refused = Some(Refused {
+                            on_battery,
+                            // a refusal in text (a failure of the runner) is offered again as before: no
+                            // state of the runner's load changes it
+                            state_version: (why.is_some() && !battery).then_some(version),
+                        });
                     }
                 }
                 return;
@@ -284,25 +276,13 @@ impl Queue {
     }
 
     /// The strike a verdict of RUNNER's is, if any: counted, and the runner benched at its second.
+    /// A strike is an event of the runner's health: a check is due, which proves it still works or confirms the bench.
     pub(super) fn strike_of(st: &mut Core, runner: &str, v: &forseti::Verdict, now: u64) {
-        let to_bench = st.settings_of(runner, None).strikes_to_bench;
-        let Some(r) = st.runners.get_mut(runner) else {
+        let Some(r) = st.runners.get(runner) else {
             return;
         };
-        let ctx = StrikeCtx {
-            link_lost_today: 0,
-            link_stayed_up: !matches!(r.state, RunnerState::Unreachable { .. }),
-        };
-        // a strike is an event of the runner's health: a check is due, which proves it still works or confirms the bench
-        if health::is_strike(v, &ctx) {
-            Self::check_due(st, runner, now);
-        }
-        let Some(r) = st.runners.get_mut(runner) else {
-            return;
-        };
-        if r.strikes.record(now, v, &ctx, to_bench) {
-            Self::bench(r, runner, v.to_string());
-        }
+        let link_up = !matches!(r.link.link(), fitness::Link::Down { .. });
+        st.fitness_event(runner, &FitEvent::Verdict { v, link_up }, now);
     }
 
     /// RUNNER's health check is due at NOW unless one is: an event of the runner's health, never a wait on a clock.
@@ -312,14 +292,6 @@ impl Queue {
         {
             r.next_check = now.max(1);
         }
-    }
-
-    /// Runner NAME benched for REASON: the one writer of a new bench (a job's strike and a failed health check both
-    /// come here), so every bench has its typed reason in the state and one WARN line in the log. Its exits are a passing
-    /// health check and the user's `runner unbench`.
-    fn bench(r: &mut Remote, name: &str, reason: String) {
-        tracing::warn!("runners: {name} is benched: {reason}");
-        r.state = RunnerState::Benched(reason);
     }
 
     /// The link event EV of [`Msg::Link`] over ST at NOW: what it ended is the outcomes.
@@ -338,7 +310,7 @@ impl Queue {
             | LinkEvent::LogGap { runner, .. }
             | LinkEvent::Clock { runner, .. }
             | LinkEvent::Lost { runner, .. }
-            | LinkEvent::Bye { runner } => runner,
+            | LinkEvent::Bye { runner, .. } => runner,
         };
         if let Some(r) = st.runners.get_mut(heard) {
             r.heard_at = Some(now);
@@ -398,7 +370,21 @@ impl Queue {
                 tracing::info!("runners: {runner}: the link is lost ({why})");
                 self.link_lost(b, st, &runner, now, &mut out);
             }
-            LinkEvent::Bye { runner } => self.link_lost(b, st, &runner, now, &mut out),
+            LinkEvent::Bye { runner, account } => {
+                if let Some(who) = account {
+                    tracing::warn!(
+                        "runners: {runner}: it does not start: {}",
+                        sleipnir::serve::account::taken_text(&runner, &who)
+                    );
+                    if runner == LOCAL {
+                        self.local.set_account_taken(Some(who.clone()));
+                    }
+                    if let Some(r) = st.runners.get_mut(&runner) {
+                        r.link.account_taken(who);
+                    }
+                }
+                self.link_lost(b, st, &runner, now, &mut out);
+            }
             LinkEvent::Frame {
                 runner,
                 link,
@@ -432,8 +418,7 @@ impl Queue {
                 let waiting = self
                     .setup_ask(move |_, _, st| {
                         st.runners.get(&name).is_some_and(|r| {
-                            matches!(r.state, RunnerState::Unreachable { since: 0 })
-                                && !r.session.ended()
+                            r.link.link() == fitness::Link::Down { since: 0 } && !r.session.ended()
                         })
                     })
                     .await;
@@ -448,7 +433,69 @@ impl Queue {
             Ok(()) => {}
             // the runner's state is the owner's; we only stopped waiting for it to settle
             Err(stund::Elapsed) => {
-                tracing::info!("runners: {name}: no hello-ok within {within:?}; stopped waiting");
+                let who = name.to_string();
+                let step = self
+                    .setup_ask(move |_, _, st| {
+                        let r = st.runners.get(&who)?;
+                        r.link.start_step().map(String::from)
+                    })
+                    .await;
+                let step = step
+                    .ok()
+                    .flatten()
+                    .map_or(String::new(), |s| format!(" (its serve starts: {s})"));
+                tracing::info!(
+                    "runners: {name}: no hello-ok within {within:?}{step}; stopped waiting"
+                );
+            }
+        }
+    }
+
+    /// Returns once every Mac runner whose link lives has answered its first probe, or after WITHIN. A check's plan
+    /// reads the Macs' one identity: read before those answers (a hub that just started) it would be none, the stage
+    /// would be another job than the one the same tree made before, and no check would join it or reuse its pass.
+    pub async fn macs_answered(&self, within: Duration) {
+        let answered = async {
+            loop {
+                let heard = self.heard.notified();
+                let mut heard = std::pin::pin!(heard);
+                // registered before the look, so an event between the two is not missed
+                heard.as_mut().enable();
+                let waiting = self
+                    .setup_ask(move |_, _, st| {
+                        st.runners.values().any(|r| {
+                            let coming = matches!(
+                                r.link.link(),
+                                fitness::Link::Up | fitness::Link::Down { since: 0 }
+                            );
+                            r.r.os == Os::Macos && !r.probed && coming
+                        })
+                    })
+                    .await;
+                if !waiting.unwrap_or(false) {
+                    return;
+                }
+                heard.await;
+            }
+        };
+        match crate::clock::timeout(within, answered).await {
+            Ok(()) => {}
+            // the check goes on without the Macs' identity: at worst it does work again, it never takes a wrong pass
+            Err(stund::Elapsed) => {
+                let silent = self
+                    .setup_ask(|_, _, st| {
+                        let silent = st
+                            .runners
+                            .iter()
+                            .filter(|(_, r)| r.r.os == Os::Macos && !r.probed);
+                        silent.map(|(n, _)| n.clone()).collect::<Vec<_>>()
+                    })
+                    .await
+                    .unwrap_or_default();
+                tracing::info!(
+                    "runners: no probe answer within {within:?} from {}; stopped waiting",
+                    silent.join(", ")
+                );
             }
         }
     }
@@ -473,118 +520,157 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's probe count can change now (an attempt finished there, or its link is new): the jobs it refused
-    /// for full probe slots are offered to it again.
-    fn probe_may_end(st: &mut Core, name: &str) {
-        if let Some(r) = st.runners.get_mut(name) {
-            r.probe_held.clear();
-        }
-    }
-
-    /// What runner NAME holds that its refusals named may have changed (an attempt finished there, its link is new, or it
-    /// said a newer room): the jobs it refused for its busy threads, slot family, island, output folders or admission are
-    /// offered to it again.
-    fn busy_may_end(st: &mut Core, name: &str) {
+    /// Runner NAME's link is new or lost: every job it refused is given to it again.
+    fn holds_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.busy_held.clear();
+            r.slot_ended.clear();
         }
     }
 
-    /// Runner NAME said a room that lets more in (more free memory or disk, the stop over, less held): only the refusals
-    /// that depend on the room end: no room for the memory, the ladder's stop, the disk need and the disk's stop floor.
-    /// Every other refusal ends with its own event (a finish there, a core more free, a new link, and a disk report for
-    /// the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
-    fn room_may_end(st: &mut Core, name: &str) {
+    /// What runner NAME holds that its refusals named may have changed (an attempt finished there, or it fills again): the
+    /// jobs it refused for its busy threads, island or admission are given to it again. The checkout slots are not among
+    /// it: they change with an end in their own family only ([`Queue::slot_may_end`]).
+    fn busy_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
-            r.busy_held.retain(|_, why| {
-                !matches!(
-                    why,
-                    WaitReason::NoRoom { .. }
-                        | WaitReason::LadderStop
-                        | WaitReason::DiskNeed { .. }
-                        | WaitReason::DiskFloorStop { .. }
-                )
+            r.busy_held
+                .retain(|_, why| matches!(why, WaitReason::State { .. }));
+        }
+    }
+
+    /// An attempt of job ENDED is over on runner NAME: it finished, was given back, or the hub ended it. It may have read a
+    /// checkout slot, so the jobs that the runner refused for the slots of its family are given to it again, and a refusal
+    /// of this family that the runner has not sent yet, or that is on its way, holds nothing: it was judged with this
+    /// attempt. Each end gives one more offer, so no job is offered and refused in a loop. When the hub does not have the
+    /// job any more, its family is not known and every such refusal ends: one offer too many does no harm, and a job that
+    /// waits for ever does. A health canary has no checkout.
+    pub(super) fn slot_may_end(st: &mut Core, name: &str, ended: &str) {
+        if is_canary(ended) {
+            return;
+        }
+        let family_of = |st: &Core, id: &str| st.job(id).map(|j| SlotFamily::of(&j.spec).id());
+        let family = family_of(st, ended);
+        let offers: Vec<JobRef> = st
+            .attempts
+            .attempts()
+            .filter(|(_, a)| a.runner == name && a.state == AttemptState::Offered)
+            .map(|((job, attempt), a)| JobRef {
+                job: job.clone(),
+                attempt: *attempt,
+                nonce: a.nonce,
+            })
+            .collect();
+        let old = st
+            .runners
+            .get_mut(name)
+            .map(|r| std::mem::take(&mut r.slot_ended))
+            .unwrap_or_default();
+        let slot_ended = offers
+            .into_iter()
+            .filter(|r| old.contains(r) || family.is_none() || family_of(st, &r.job) == family)
+            .collect();
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held.retain(|_, why| match (why, &family) {
+                (WaitReason::State { dir, .. }, Some(f)) => {
+                    dir.file_name() != Some(std::ffi::OsStr::new(f))
+                }
+                (WaitReason::State { .. }, None) => false,
+                _ => true,
             });
+            r.slot_ended = slot_ended;
         }
     }
 
-    /// Runner NAME's disk report REP: the refusals for its disk's state end when the report says it is over: a read-only
-    /// filesystem that is writable now, a btrfs with 4 GiB or more unallocated (or no btrfs).
-    fn disk_may_end(st: &mut Core, name: &str, rep: &forseti::disk::DiskReport) {
-        let writable = !rep.fs.iter().any(|f| f.read_only);
-        let allocated = rep
-            .btrfs_unallocated
-            .is_none_or(|u| u >= 4 * forseti::disk::GIB);
+    /// Runner NAME answered offer R: whether an attempt of its slot family ended while the offer was out.
+    fn slot_ended_meanwhile(st: &mut Core, name: &str, r: &JobRef) -> bool {
+        st.runners.get_mut(name).is_some_and(|rr| {
+            let at = rr.slot_ended.iter().position(|o| o == r);
+            at.is_some_and(|i| {
+                rr.slot_ended.swap_remove(i);
+                true
+            })
+        })
+    }
+
+    /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
+    /// and its DISK: only the refusals that depend on the room may end, and each only when the new state covers it: no
+    /// room for the memory when FREE_MIB covers its need, the machine's ceiling when what it leaves covers the need, the
+    /// disk need when the disk covers it with its reserve above the stop floor, the stop floor when the disk is back at it
+    /// (the floor that the refusal names: a job over a result has half of the disk's). A rise that stays below a held job's
+    /// need keeps it held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each
+    /// refused again about once a second). The need is the one that counts there now ([`StateFrame::need_here`]): a job
+    /// refused beside another may start once it is alone. Every other refusal ends with its own event (a finish there, a core more free, a
+    /// new link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
+    fn room_may_end(
+        st: &mut Core,
+        name: &str,
+        free_mib: i64,
+        disk: Option<forseti::attempt::DiskRoom>,
+    ) {
         if let Some(r) = st.runners.get_mut(name) {
+            let left = r.ready.as_ref().map(|x| x.state.ceiling_left_mib());
+            let state = r.ready.as_ref().map(|x| &x.state);
             r.busy_held.retain(|_, why| match why {
-                WaitReason::DiskReadOnly => !writable,
-                WaitReason::DiskAlloc => !allocated,
+                WaitReason::NoRoom { need_mib, .. } => {
+                    let need = state.map_or(*need_mib, |s| s.need_here(*need_mib));
+                    free_mib < i64::try_from(need).unwrap_or(i64::MAX)
+                }
+                // a runner that said no state covers nothing yet; one with no ceiling holds nothing for it
+                WaitReason::OverCeiling { need_mib, .. } => {
+                    left.is_none_or(|l| l.is_some_and(|l| l < *need_mib))
+                }
+                WaitReason::DiskNeed {
+                    need_mib,
+                    reserved_mib,
+                    stop_mib,
+                    ..
+                } => disk.is_none_or(|d| {
+                    let stop = d.stop_mib.min(*stop_mib);
+                    forseti::disk::hold::disk_hold(d.free_mib, *need_mib, *reserved_mib, stop)
+                        .is_some()
+                }),
+                WaitReason::DiskFloorStop { stop_mib, .. } => {
+                    disk.is_none_or(|d| d.free_mib < d.stop_mib.min(*stop_mib))
+                }
                 _ => true,
             });
         }
     }
 
-    /// Runner NAME's `ready` read FREE_CPU cores free: a core more than at its last busy refusal may be the one that the
-    /// refused jobs wait for (a program that is not ours ended; no job of ours finished). A runner admits whole cores.
-    fn busy_cpu_rose(st: &mut Core, name: &str, free_cpu: f64) {
-        if let Some(r) = st.runners.get_mut(name)
-            && free_cpu >= r.busy_cpu + 1.0
-        {
-            r.busy_held.clear();
+    /// Runner NAME's disk report REP: the refusals for a read-only filesystem end when the report says it is writable.
+    fn disk_may_end(st: &mut Core, name: &str, rep: &forseti::disk::DiskReport) {
+        if rep.fs.iter().any(|f| f.read_only) {
+            return;
+        }
+        if let Some(r) = st.runners.get_mut(name) {
+            r.busy_held
+                .retain(|_, why| *why != WaitReason::DiskReadOnly);
         }
     }
 
-    /// Runner NAME answered another offer (it admitted one, or refused one): the jobs it refused because its admission had
-    /// no place for the offer ([`WaitReason::Busy`]) are offered to it again; the other busy refusals stay.
+    /// Runner NAME answered another job (it admitted one, or refused one): the jobs it refused because its admission had
+    /// no place for the job ([`WaitReason::Busy`]) are given to it again; the other busy refusals stay.
     fn busy_answered(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.busy_held.retain(|_, why| *why != WaitReason::Busy);
         }
     }
 
-    /// The `room` VIEW of runner NAME: taken when it is newer than the last, which it then replaces whole (the memory the
-    /// hub plans with is that room's free memory). Says whether it was taken.
-    fn take_room(st: &mut Core, name: &str, view: forseti::attempt::RoomView) -> bool {
-        let Some(r) = st.runners.get_mut(name) else {
-            return false;
-        };
-        let taken = match &mut r.room {
-            Some(cur) => cur.take(view),
-            none @ None => {
-                *none = Some(view);
-                true
-            }
-        };
-        if taken && let (Some(rd), Some(v)) = (r.ready.as_mut(), r.room.as_ref()) {
-            rd.budget.mem_mib = v.free_mib;
-        }
-        taken
-    }
-
-    /// An attempt finished on runner NAME, or its link is new: the jobs it refused for a pressure are offered to it again.
-    fn mem_may_end(st: &mut Core, name: &str) {
+    /// Runner NAME's link is new or lost: its pull and what it was told (a waiting job, the head) belonged to that link. A
+    /// new link's `serve` pulls again at its first state, and hears `job-waiting` and the head again at the next pass.
+    fn link_ended(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
-            r.pressure_held.clear();
+            r.pull = None;
+            r.waiting_told = None;
+            r.prio_told.clear();
+            // what it has is known again from its next `held`
+            r.held.clear();
+            r.needed_told = None;
         }
-    }
-
-    /// Runner NAME's `ready` read PSI: the jobs it refused for a pressure over its limit stay held while that figure is
-    /// still over the limit; one that fell under it is offered again. An event of the runner's own sample, never a timer.
-    fn pressure_may_end(st: &mut Core, name: &str, psi: &forseti::Psi) {
-        let Some(r) = st.runners.get_mut(name) else {
-            return;
-        };
-        r.pressure_held.retain(|_, why| {
-            let WaitReason::Pressure { what, limit, .. } = why else {
-                return true;
-            };
-            // a figure that is not read ends the hold, as it does on the runner ([`forseti::Psi::holds`])
-            psi.holds(what, *limit)
-        });
     }
 
     /// Runner NAME's state changed (a new link, its battery, its switches): what it refused for a reason that does not end
-    /// by itself ([`Class::Never`]) is offered to it again.
+    /// by itself ([`Class::Never`]) is given to it again.
     pub(super) fn never_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.never_held.clear();
@@ -614,11 +700,9 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) {
         st.telemetry.lost(runner);
-        Self::probe_may_end(st, runner);
-        Self::busy_may_end(st, runner);
-        Self::mem_may_end(st, runner);
+        Self::holds_end(st, runner);
         Self::never_may_end(st, runner);
-        let to_bench = st.settings_of(runner, None).strikes_to_bench;
+        Self::link_ended(st, runner);
         // a copy from it ends; one to it waits for its next link
         self.relays_lost(b, st, runner, now);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
@@ -642,23 +726,28 @@ impl Queue {
             }
             // a Mac on battery that goes quiet is asleep (its lid closed): no strike, its attempts keep their grace
             let asleep = r.r.os == Os::Macos && r.ready.as_ref().is_some_and(|n| n.on_battery);
-            if ran && !asleep {
-                let ctx = StrikeCtx {
-                    link_lost_today: r.strikes.lost_link(now),
-                    link_stayed_up: false,
-                };
-                let lost = forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
-                if r.strikes.record(now, &lost, &ctx, to_bench) {
-                    tracing::warn!("runners: {runner} is benched: its link was lost twice today");
-                }
+            // a loss in the hub's own restart of its `serve` (an upgrade, the update's bundle copy, a changed flag) is
+            // planned: no strike, and no loss of the day
+            let planned = r.restarting;
+            if ran && planned {
+                tracing::info!(
+                    "runners: {runner}: the link was lost in a planned restart; no strike"
+                );
             }
-            r.state = match (r.strikes.benched(), &r.state) {
-                (Some(why), _) => RunnerState::Benched(why.to_string()),
-                // a login the user must do stays the reason until the runner's next hello
-                (None, RunnerState::NeedsLogin(cmd)) => RunnerState::NeedsLogin(cmd.clone()),
-                (None, _) if asleep => RunnerState::Sleeping { since: now },
-                (None, _) => RunnerState::Unreachable { since: now },
-            };
+            // a link that ended before its `hello-ok` was no link the jobs ran on: the outage was counted when the last
+            // one was lost, and a dial that fails in it is no second loss
+            let ran = ran && r.link.up();
+            // a login the user must do stays the reason until the runner's next hello
+            r.link.lost(asleep, now);
+            st.fitness_event(
+                runner,
+                &FitEvent::LinkLost {
+                    ran,
+                    planned,
+                    asleep,
+                },
+                now,
+            );
         }
         let effects = st.attempts.step(
             now,
@@ -671,7 +760,7 @@ impl Queue {
         if let Some(job) = canary {
             self.dropped_canary(b, st, &job, now);
         }
-        self.sync_runner(b, st, runner, now, out);
+        self.sync_runner(b, st, runner, &BTreeMap::new(), now, out);
         let on: BTreeSet<String> = st
             .attempts
             .attempts()
@@ -694,37 +783,36 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) {
         self.watch.frame(runner, &f, now);
+        // the attempts a hello's list says the runner holds frozen: the one source of that fact after a loss
+        let mut reported: BTreeMap<String, jb::Reported> = BTreeMap::new();
         let ev = match f {
             Frame::HelloOk {
                 version,
                 attempts,
                 linger,
+                ceiling_mib,
                 ..
             } => {
-                let health = st.store.health(runner);
-                let unknown_checks = st.settings_of(runner, None).unknown_checks;
-                Self::probe_may_end(st, runner);
-                Self::busy_may_end(st, runner);
-                Self::mem_may_end(st, runner);
+                Self::holds_end(st, runner);
                 Self::never_may_end(st, runner);
+                // a new link: the runner's state, its pull and what it was told are the old link's
+                Self::link_ended(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
-                    // a benched runner stays out of rotation until a check passes or the user unbenches it; an
-                    // unproven one until its check passes. A new link is an event of the runner's health: its check is
-                    // due at once, on every link
-                    r.state = linked_state(&r.strikes, &health, unknown_checks);
+                    // up: a benched runner stays out of rotation until a check passes or the user unbenches it, an
+                    // unproven one until its check passes (its fitness, read at each look). A new link is an event of
+                    // the runner's health: its check is due at once, on every link
+                    r.link.hello(version, PROTO_VERSION);
                     r.next_check = 1;
                     // another runner protocol: no job, no health check (its frames are not ours to read), until
                     // `runner upgrade` gives it a bundle of ours and the next link says hello again
                     if version != PROTO_VERSION {
-                        r.state = RunnerState::OldProtocol {
-                            theirs: version,
-                            ours: PROTO_VERSION,
-                        };
                         r.next_check = u64::MAX;
                     }
                     // linger is read again at every hello: without it the jobs there end with the login, so their
                     // attempts have no grace, from now on and for those placed before
                     r.linger = linger;
+                    // the machine's ceiling is the runner's word, read again at every hello
+                    r.ceiling_mib = (ceiling_mib > 0).then_some(ceiling_mib);
                     // what it holds is known from this link's inventory on: its copies are sources again
                     r.hello_link = r.session.id();
                     let grace = r.grace();
@@ -732,10 +820,6 @@ impl Queue {
                 }
                 // a copy to it asks again what it has
                 self.relays_relinked(b, st, runner, now);
-                // a new link's serve holds no head: the next tick tells it again
-                if st.head_told.as_ref().is_some_and(|(m, ..)| m == runner) {
-                    st.head_told = None;
-                }
                 // and hears what to keep on its disk
                 Self::send_pins(st, runner);
                 // and what the hub holds there: a running attempt it does not name is the runner's to hold and end, never
@@ -744,9 +828,19 @@ impl Queue {
                 if let Some(r) = st.runners.get(runner) {
                     r.session.send(Frame::Named { attempts: held });
                 }
-                // this machine's own runner follows the user's live switches (battery, heavy hold, job ceiling)
-                if runner == LOCAL {
-                    self.send_rules(st);
+                // it follows the user's live switches (its battery pause; this machine's laptop-only mode)
+                self.send_rules(st, runner);
+                reported = attempts
+                    .iter()
+                    .filter_map(|a| Some((a.r.job.clone(), reported_of(a.frozen.as_ref()?))))
+                    .collect();
+                // a `started` that was lost with the link before makes no gap in the disk's recording
+                for a in &attempts {
+                    if a.state == hofr::AttemptState::Running
+                        && st.attempts.frame_ok(runner, &a.r) == Some(false)
+                    {
+                        Self::disk_run_started(st, runner, &a.r, now, true);
+                    }
                 }
                 AEvent::Hello {
                     runner: runner.into(),
@@ -755,6 +849,7 @@ impl Queue {
             }
             Frame::Admit { r, grant } => {
                 Self::busy_answered(st, runner);
+                Self::slot_ended_meanwhile(st, runner, &r);
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
                     // backfill counts what the runner holds for it (its room), read when it is needed
                     if let Some(o) = st.on.get_mut(&r.job) {
@@ -775,55 +870,29 @@ impl Queue {
             Frame::Refuse { r, why, reason } => {
                 let current = st.attempts.frame_ok(runner, &r) == Some(false);
                 let job = r.job.clone();
-                // the gap between starts is a wait on that machine: nothing is offered to it before the gap is over
-                if let Some(WaitReason::Gap { secs }) = reason
-                    && current
-                    && let Some(rr) = st.runners.get_mut(runner)
-                {
-                    rr.gap_until = now.saturating_add(secs);
+                // an admitted job that is given back let go of its slot, and no `finished` says so. Another refusal frees
+                // nothing: that job had no slot, and two refused jobs would free each other without end
+                if reason.as_ref().is_some_and(results::of_the_start) {
+                    Self::slot_may_end(st, runner, &job);
                 }
-                // its probe slots are full: this job waits for a probe to end there, or for a new link, never for a tick
-                if let Some(held @ WaitReason::Probe { .. }) = &reason
-                    && current
-                    && let Some(rr) = st.runners.get_mut(runner)
-                {
-                    rr.probe_held.insert(job.clone(), held.clone());
-                }
-                // it has no room for this job now, or its memory ladder stops admissions: nothing is kept here. The
-                // runner's `room` frame that follows the refusal says what it has, and the job is offered again only where
-                // a newer room covers its need ([`forseti::attempt::RoomView::offerable`]), never for a tick or a loop of
-                // offers (proof run 10i: 90 offers in a minute, up to 10 a second)
-                // (its pressure over a limit: held until a `ready` reads the figure under it, or a job ends there)
-                if let Some(held @ WaitReason::Pressure { .. }) = &reason
-                    && current
-                    && !is_canary(&job)
-                    && let Some(rr) = st.runners.get_mut(runner)
-                {
-                    rr.pressure_held.insert(job.clone(), held.clone());
-                }
-                // its threads, slot family, island or an output folder are in use, or its admission had no place for the
-                // offer: nothing is offered to it for this job until an attempt finishes there, a newer room, a core more
-                // free, or (a full admission) another answer: no room frame follows these refusals, and an offer again at
-                // once is a loop at the speed of the link (the concurrency audit, C3). So is every other reason a runner
-                // names (a drain, a disk that is read-only or has no space to allocate, a head's protection, and the
-                // refusals for room, which a room frame ends but only after this pass: the proof run ipf12 offered one job
-                // many times a second, each offer refused, "waited 0 s"): the only refusals with a hold of their own are
-                // the gap, a full probe slot, a pressure, and the ones that never end by themselves or end with the
-                // machine's own state
+                let slot_ended = Self::slot_ended_meanwhile(st, runner, &r);
+                // the runner started this job and found a check that no pull can know (its threads, slot family, island or
+                // an output folder are in use, its lock or its disk say no, or its admission had no place for the job):
+                // nothing is given to it for this job until an attempt finishes there (for a slot: one of its family), a newer
+                // state that has more room, a core more free, or (a full admission) another answer: no state frame follows
+                // these refusals, and a job again at once is a loop at the speed of the link (the concurrency audit, C3;
+                // proof run ipf12: one job many times a second, each refused, "waited 0 s"). The refusals that never end by themselves or end with
+                // the machine's own state have a hold of their own, below
                 if let Some(held) = &reason
-                    && !matches!(
-                        held,
-                        WaitReason::Gap { .. }
-                            | WaitReason::Probe { .. }
-                            | WaitReason::Pressure { .. }
-                    )
                     && !state_refusal(held)
+                    && !results::of_the_start(held)
+                    && !(slot_ended && matches!(held, WaitReason::State { .. }))
                     && current
                     && !is_canary(&job)
+                    && let Some(state) = st.state_of(runner)
+                    && !matches!(class_of(held, runner, Some(&state)), Class::Never)
                     && let Some(rr) = st.runners.get_mut(runner)
-                    && !matches!(class_of(held, runner, Some(&rr.state)), Class::Never)
                 {
-                    rr.busy_cpu = rr.ready.as_ref().map_or(0.0, |rd| rd.budget.cpu);
                     rr.busy_held.insert(job.clone(), held.clone());
                 }
                 // a refusal that does not end by itself (its light-only mode, a mode, an OS) or ends with the machine's own
@@ -832,14 +901,14 @@ impl Queue {
                 if let Some(why) = &reason
                     && current
                     && !is_canary(&job)
-                    && let Some(rr) = st.runners.get(runner)
-                    && (matches!(class_of(why, runner, Some(&rr.state)), Class::Never)
+                    && let Some(state) = st.state_of(runner)
+                    && (matches!(class_of(why, runner, Some(&state)), Class::Never)
                         || state_refusal(why))
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
                     rr.never_held.insert(job.clone(), why.clone());
                 }
-                // a refusal that names a wait (room, a probe slot, a disk pass, a gap) came before any admission: the offer
+                // a refusal that names a wait (room, a disk pass, a settle) came before any admission: the offer
                 // was no start, and takes no attempt number
                 let waited = reason.as_ref().map(wait_name);
                 let effects = st.attempts.step(
@@ -859,60 +928,114 @@ impl Queue {
                 }
                 self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, &job);
+                if current && let Some(why) = &reason {
+                    self.start_refused(b, st, &job, why, now, out);
+                }
                 if is_canary(&job) {
                     // a check's canary refused (the runner busy): offered again
                     st.attempts.forget(&job);
                     st.refresh_routes(&job);
-                    Self::canary_ended(st, &job, None, reason);
+                    Self::canary_ended(st, &job, None, reason, &why);
                 }
                 return;
             }
             // how far the current attempt's tests are, and that it used CPU: live facts, never a job's state
-            // what a job may take there and what it holds, as the runner counts it: taken when its version is newer than the
-            // last (an older one, from before a hello or a restart, changes nothing). A room that lets more in, or ends its
-            // stop, may make a waiting job offerable: the queue places again. One that lets less in does not.
-            Frame::Room {
+            // the runner's controller told its state (the allocator design, 5.3.9): a hint, sent on change only, taken when
+            // its version is newer than the last (an older one, from before a hello or a restart, changes nothing). The hub
+            // gives no job from it, and takes no permanent decision from it: a job goes only to a runner that pulls. A state
+            // that is not `fill` ends the standing pull (the runner pulls again when it fills); a state that lets more in
+            // may make a refused job givable again.
+            Frame::State {
                 version,
-                free_mib,
-                stopped,
-                held,
-                waits,
+                mut frame,
+                slots,
+                images,
+                on_battery,
                 disk,
-                disk_waits,
-                wanted,
+                ..
             } => {
-                let view = forseti::attempt::RoomView {
-                    version,
-                    free_mib,
-                    stopped,
-                    held,
-                    waits,
-                    disk,
-                    disk_waits,
-                    wanted,
+                let Some(rr) = st.runners.get(runner) else {
+                    return;
                 };
-                // only a room that lets more in can end a busy hold: one that lets less in (a refusal's own room says
-                // the memory it counted; a read that fell) changes nothing the refused jobs wait for
-                let holds = |v: &forseti::attempt::RoomView| {
-                    v.held.iter().map(|h| h.reserve_mib).sum::<u64>()
+                if rr.ready.is_some() && rr.version >= version {
+                    return;
+                }
+                // a runner in `fill`, one with a paused job that lets a more urgent one in and one whose hold lets light
+                // jobs in keep their pull (one rule, `takes_pulls`)
+                let filling = frame.takes_pulls();
+                let fills = |s: &forseti::control::StateFrame| {
+                    matches!(s.state, forseti::control::State::Fill)
                 };
-                let more = match st.runners.get(runner).and_then(|r| r.room.as_ref()) {
-                    None => true,
+                let (more, opens, battery_moved) = match rr.ready.as_ref() {
+                    None => (true, filling, false),
                     Some(was) => {
-                        view.free_mib > was.free_mib
-                            || (was.stopped && !view.stopped)
-                            || holds(&view) < holds(was)
-                            || view.disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib)
+                        // it takes jobs again, or it takes all jobs again after it took some only
+                        let opens = (filling && !was.state.takes_pulls())
+                            || (fills(&frame) && !fills(&was.state));
+                        (
+                            frame.free_for_jobs_mib > was.state.free_for_jobs_mib
+                                || opens
+                                || frame.ceiling_left_mib() > was.state.ceiling_left_mib()
+                                || disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib),
+                            opens,
+                            was.on_battery != on_battery,
+                        )
                     }
                 };
-                if Self::take_room(st, runner, view) {
-                    if more {
-                        Self::room_may_end(st, runner);
+                if battery_moved {
+                    Self::never_may_end(st, runner);
+                }
+                let free_now = frame.free_for_jobs_mib;
+                if let Some(r) = st.runners.get_mut(runner) {
+                    r.version = version;
+                    if r.check_when_calm && !frame.over_target() {
+                        r.check_when_calm = false;
+                        r.next_check = now;
                     }
-                    // the memory this runner says it has may let a job frozen on it go on, and another runner that has
-                    // room takes a job another froze for other programs' load
-                    self.thaw_frozen(b, st, runner, now, out);
-                    self.move_frozen(b, st, now, out);
+                    if !filling {
+                        r.pull = None;
+                    } else if opens {
+                        // a runner that fills again may take what it refused for threads or other busy reasons; the
+                        // checkout slots that jobs read are the same as before
+                        r.busy_held
+                            .retain(|_, why| matches!(why, WaitReason::State { .. }));
+                    }
+                    // one ceiling (audit D8): the floor test's and the room test's read the same value. A state with no
+                    // figure (0) says nothing of the ceiling: the hello's or the last `ceiling` frame's word stays, and
+                    // the state's copy takes it
+                    match frame.ceiling_mib {
+                        0 => frame.ceiling_mib = r.ceiling_mib.unwrap_or(0),
+                        c => r.ceiling_mib = Some(c),
+                    }
+                    r.ready = Some(ReadyNow {
+                        // a state frame has no read time: the hub's arrival time stands for it
+                        sampled_ms: Some(now.saturating_mul(1000)),
+                        available_mib: frame.terms.avail_mib,
+                        slots,
+                        images,
+                        on_battery,
+                        ours_mib: frame.need_mib,
+                        others_mib: 0,
+                        state: frame,
+                        disk,
+                    });
+                }
+                if more {
+                    Self::room_may_end(st, runner, free_now, disk);
+                }
+                return;
+            }
+            // the runner's controller is in `fill` and asks for a job: it stands until a job answers it (a pull of an older
+            // state than the last one taken is not taken). The queue places again: the first job of its order that fits
+            // goes to this runner.
+            Frame::Pull {
+                version,
+                free_for_jobs_mib,
+            } => {
+                if let Some(r) = st.runners.get_mut(runner)
+                    && r.version <= version
+                {
+                    r.pull = Some(free_for_jobs_mib);
                 }
                 return;
             }
@@ -964,9 +1087,23 @@ impl Queue {
                 // the runner's readies carry it too, every 2 s
                 mem_available_mib: _,
             } => {
+                Self::take_probe_in(st, runner, facts.as_ref(), features, now);
                 if let Some(r) = st.runners.get_mut(runner) {
-                    r.features = features;
-                    r.probed = true;
+                    // the key facts are replaced whole; none: no facts, or none read (no lookup is made on a guess)
+                    r.key_facts = facts
+                        .as_ref()
+                        .map(|f| {
+                            let mut k = f.key_facts.clone();
+                            // the runner's view program: it is in the scheme of every output key (none: no views here)
+                            if f.view && !f.view_digest.is_empty() {
+                                k.insert(
+                                    forseti::unitkey::VIEW_DIGEST_FACT.to_string(),
+                                    f.view_digest.clone(),
+                                );
+                            }
+                            k
+                        })
+                        .filter(|k| !k.is_empty());
                     // an answer without facts (the contract failed) says nothing of the network: the last facts stay
                     if let Some(f) = &facts {
                         r.net = f.net.clone();
@@ -986,20 +1123,14 @@ impl Queue {
                         .map(|m| m.what.clone())
                         .collect();
                     c.facts.limits = limits;
-                    // the probe's facts carry the free space only: the floor is its 20 GB part; an answer without
-                    // facts has no reading of it (never 0 GB)
-                    c.facts.disk_free_gb = facts.map(|f| f.disk_free_gb);
+                    c.facts.facts = facts.is_some();
                 }
                 return;
             }
-            Frame::Started { r, .. } => {
-                // a keyed job's keys go now, after `started` only, one frame each
+            Frame::Started { r, at, .. } => {
+                // a keyed job's keys go below, after `started` only, one frame each
                 let keyed = st.job(&r.job).is_some_and(|j| !j.place.keys.is_empty());
                 let current = st.attempts.frame_ok(runner, &r) == Some(false);
-                if keyed && current {
-                    st.keyed.entry((r.job.clone(), r.attempt)).or_default();
-                    self.send_keys(st, &r.job, r.attempt, now);
-                }
                 // its expected end counts from its start
                 if current && let Some(o) = st.on.get_mut(&r.job) {
                     o.since = now;
@@ -1009,92 +1140,74 @@ impl Queue {
                     now,
                     AEvent::Started {
                         runner: runner.into(),
-                        r,
+                        r: r.clone(),
                     },
                 );
                 self.apply(b, st, effects, now, out);
+                if current {
+                    Self::disk_run_started(st, runner, &r, at, false);
+                }
                 // the attempt runs: the store says so, so a restart reads `running`, never `offered`
-                self.sync_phase(b, st, &job, now, out);
+                self.sync_phase(b, st, &job, &BTreeMap::new(), now, out);
                 Self::put_attempts(st, &job);
+                if keyed && current {
+                    self.started_keyed(b, st, &r, now, out);
+                }
                 return;
             }
-            // the runner's ladder froze the attempt at once (a safety step, no round trip) and says so: a fact the job store's
-            // one writer records as the phase `Frozen`; an attempt the hub does not hold as running there changes nothing
+            // the runner's controller froze the attempt (allocator design, 5.3.5), or a user's pause took, and the runner says
+            // so: a fact the job store's one writer records as the phase `Frozen`; an attempt the hub does not hold as running
+            // there changes nothing. A controller's freeze has a backstop deadline of the box and `freeze-max`: the runner
+            // ends a freeze past `freeze-max` itself, and the deadline ends the job only when the runner never says more.
             Frame::Froze {
                 r,
-                available_mib,
-                floor_mib,
-                ours_mib,
-                others_mib,
+                need_mib,
+                signal,
+                pct,
                 box_left_s,
+                by,
+                disk_mbs,
+                ..
             } => {
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
-                    let why = crate::runners::job::phase::FrozenWhy::ExternalLoad {
-                        available_mib,
-                        floor_mib,
-                        ours_mib,
-                        others_mib,
+                    let (why, deadline) = match by {
+                        Some(by) => (
+                            crate::runners::job::phase::FrozenWhy::User { by },
+                            now.saturating_add(box_left_s),
+                        ),
+                        None => {
+                            // a freeze by the controller is one log line and one notice, with its signal and value
+                            let why = match signal {
+                                Some(s) => format!("{} pressure {pct} %", s.pressure_name()),
+                                None => "for memory".to_string(),
+                            };
+                            self.tell_controller_act(&r.job, runner, "was frozen", &why);
+                            (
+                                frozen_why(need_mib, signal, pct, disk_mbs),
+                                now.saturating_add(box_left_s)
+                                    .saturating_add(st.settings_of(runner, None).freeze_max_s),
+                            )
+                        }
                     };
-                    let fx = st.apply(
-                        &r.job,
-                        jb::Event::Froze {
-                            why,
-                            deadline: now.saturating_add(box_left_s),
-                        },
-                        now,
-                    );
+                    let fx = st.apply(&r.job, jb::Event::Froze { why, deadline }, now);
                     self.carry(b, st, fx, None, now, out);
                 }
                 return;
             }
-            Frame::Ready {
-                mem_available_mib,
-                free_cpu,
-                psi,
-                slots,
-                images,
-                on_battery,
-                sampled_ms,
-                ours_mib,
-                others_mib,
-                ..
-            } => {
-                Self::pressure_may_end(st, runner, &psi);
-                Self::busy_cpu_rose(st, runner, free_cpu);
-                if st
-                    .runners
-                    .get(runner)
-                    .and_then(|r| r.ready.as_ref())
-                    .is_some_and(|was| was.on_battery != on_battery)
-                {
-                    Self::never_may_end(st, runner);
+            // the runner's controller let the frozen attempt go on: the job runs, and its time box grows by the frozen time
+            // (frozen time is not run time)
+            Frame::Thawed { r, frozen_ms } => {
+                if st.attempts.frame_ok(runner, &r) == Some(false) {
+                    let box_s = st
+                        .attempts
+                        .attempt(&r.job, r.attempt)
+                        .map_or(0, |a| a.box_s);
+                    if box_s > 0 {
+                        st.attempts.boxed(&r, box_s + frozen_ms / 1000);
+                    }
+                    let fx = st.apply(&r.job, jb::Event::Thawed, now);
+                    self.carry(b, st, fx, None, now, out);
                 }
-                if let Some(r) = st.runners.get_mut(runner) {
-                    // the runner's time to the hub's, by its last clock reading
-                    let skew = r.skew.map_or(0, |s| s.ms);
-                    let sampled_ms =
-                        (sampled_ms > 0).then(|| sampled_ms.saturating_add_signed(-skew));
-                    r.ready = Some(ReadyNow {
-                        sampled_ms,
-                        budget: forseti::Budget {
-                            mem_mib: r.room.as_ref().map_or(0, |v| v.free_mib),
-                            cpu: free_cpu,
-                        },
-                        available_mib: mem_available_mib,
-                        slots,
-                        images,
-                        on_battery,
-                        ours_mib,
-                        others_mib,
-                    });
-                }
-                // the memory this runner reports may let a job frozen on it go on (the thaw is the store's decision), and
-                // another runner that has room takes a job another froze for other programs' load
-                self.thaw_frozen(b, st, runner, now, out);
-                self.move_frozen(b, st, now, out);
-                // the machine's sample only: an attempt ends by an event of its own (`finished`, `refuse`, the link's end, a
-                // `hello-ok` that does not name it), never by what this frame lacks. Its `running` list is not read: a
-                // runner that could not read its machine sends it empty (the fault of 2026-12-13: held attempts ended lost)
                 return;
             }
             Frame::KeyUse { r, name, at } => {
@@ -1117,19 +1230,24 @@ impl Queue {
             }
             Frame::Finished { r, result } => {
                 let job = r.job.clone();
-                // a probe may have ended there: what it refused for full probe slots is offered again; so is what it
-                // refused while its disk guard freed space (the job's end is an event that guard passes run on)
-                Self::probe_may_end(st, runner);
-                // and so may its threads, slot family, island and output folders
+                let mut steps = super::kinds::Steps::begin("finished");
+                // a job ended there: what it refused for its threads, island, output folders or while its disk guard
+                // freed space (the job's end is an event that guard passes run on) is given again, and what it refused
+                // for the checkout slots of this job's family
                 Self::busy_may_end(st, runner);
-                // and its memory is free: what it refused for room is offered again
-                Self::mem_may_end(st, runner);
+                Self::slot_may_end(st, runner, &job);
+                steps.step("held jobs ended");
                 self.end_redaction(st, runner, &r);
+                steps.step("redaction ended");
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
                     || st
                         .attempts
                         .attempt(&r.job, r.attempt)
                         .is_some_and(|a| !a.state.open());
+                steps.step("late looked up");
+                if st.attempts.frame_ok(runner, &r).is_some() {
+                    Self::disk_run_facts(st, runner, &r, &result, now);
+                }
                 let effects = st.attempts.step(
                     now,
                     AEvent::Finished {
@@ -1138,6 +1256,7 @@ impl Queue {
                         result: result.clone(),
                     },
                 );
+                steps.step("attempt stepped");
                 if late && effects.iter().any(|e| matches!(e, Effect::KeepLate { .. })) {
                     let path = self
                         .exec_root
@@ -1167,8 +1286,12 @@ impl Queue {
                 if recorded && let Some(rr) = st.runners.get(runner) {
                     rr.session.send(Frame::Done { r });
                 }
+                steps.step("late result kept");
                 Self::put_attempts(st, &job);
+                steps.step("attempts kept");
                 self.apply(b, st, effects, now, out);
+                steps.step("effects applied");
+                steps.end(&job);
                 return;
             }
             Frame::Returned {
@@ -1192,9 +1315,17 @@ impl Queue {
                         kept,
                         bytes: &bytes,
                     };
-                    if let Err(e) = self.returned_piece(b, &r, piece) {
+                    if let Err(e) = self.returned_piece(b, &mut st.returned_hashes, &r, piece) {
                         tracing::warn!("runners: {runner}: {} returned {what}: {e}", r.job);
                     }
+                }
+                // whatever became of the piece, it is off the queue: its bytes go back to the runner's credit
+                if !bytes.is_empty()
+                    && let Some(rr) = st.runners.get(runner)
+                {
+                    rr.session.send(Frame::ReturnedTaken {
+                        bytes: bytes.len() as u64,
+                    });
                 }
                 AEvent::FrameFrom {
                     runner: runner.into(),
@@ -1205,28 +1336,71 @@ impl Queue {
                 // a row counts for an attempt the hub placed there with that nonce, its job's current one or a late
                 // one, until the job's verdict is recorded
                 if st.attempts.frame_ok(runner, &r).is_some() && st.job(&r.job).is_some() {
-                    self.record_row(st, &r, &name, &verdict, runner);
+                    self.record_row(st, (&r.job, r.attempt), &name, &verdict, runner);
                 }
                 AEvent::FrameFrom {
                     runner: runner.into(),
                     r,
                 }
             }
-            Frame::Units { r, text, err } => {
-                self.units_listed(st, runner, &r, &text, err.as_deref(), now);
+            Frame::Units {
+                r,
+                text,
+                err,
+                phase,
+                programs,
+                no_key,
+            } => {
+                let said = units::UnitsSaid {
+                    text: &text,
+                    err: err.as_deref(),
+                    phase,
+                    programs: &programs,
+                    no_key: &no_key,
+                };
+                self.units_listed(st, runner, &r, &said, now);
+                return;
+            }
+            // the start of its `serve`, before its `hello-ok`: the first step is said (it waits for the old one, most
+            // often), the last one is kept for the line of a link that does not settle
+            Frame::Starting { step } => {
+                if let Some(r) = st.runners.get_mut(runner) {
+                    if r.link.start_step().is_none() && !r.link.up() {
+                        tracing::info!("runners: {runner}: its serve starts: {step}");
+                    }
+                    r.link.starting(step);
+                }
                 return;
             }
             Frame::Preempting { .. } => {
                 if let Some(r) = st.runners.get_mut(runner) {
-                    r.state = RunnerState::Preempting;
+                    r.link.preempting();
                 }
                 AEvent::Preempting {
                     runner: runner.into(),
                 }
             }
-            Frame::Draining => {
+            // the machine's ceiling changed there (a new `machine` frame): the runner's word, as at its hello
+            Frame::Ceiling { mib } => {
+                let mut room = None;
                 if let Some(r) = st.runners.get_mut(runner) {
-                    r.state = RunnerState::Draining;
+                    r.ceiling_mib = (mib > 0).then_some(mib);
+                    // the last state's copy follows in the same write (audit D8): one ceiling for every test
+                    if let Some(ready) = r.ready.as_mut() {
+                        ready.state.ceiling_mib = mib;
+                        room = Some((ready.state.free_for_jobs_mib, ready.disk));
+                    }
+                }
+                // a higher ceiling may let in what the old one refused, and no state after it says that the room grew
+                if let Some((free, disk)) = room {
+                    Self::room_may_end(st, runner, free, disk);
+                }
+                return;
+            }
+            // the results that jobs may start from there, whole
+            Frame::Held { results } => {
+                if let Some(r) = st.runners.get_mut(runner) {
+                    r.held = results;
                 }
                 return;
             }
@@ -1263,6 +1437,13 @@ impl Queue {
                     .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
                     .collect();
                 self.evicted_copies(b, st, runner, &each, now);
+                // what the runner removed may hold an input the hub thinks synced there: the list ends, and the next
+                // job's sync asks the runner what it has (audit D11)
+                if !done.is_empty()
+                    && let Some(r) = st.runners.get_mut(runner)
+                {
+                    r.synced.clear();
+                }
                 st.disk.evicted(runner, order, &done);
                 return;
             }
@@ -1289,256 +1470,14 @@ impl Queue {
         self.apply(b, st, effects, now, out);
         // a hello reattaches the runner's attempts, a frame of one may be its admission
         if whole {
-            self.sync_runner(b, st, runner, now, out);
+            self.sync_runner(b, st, runner, &reported, now, out);
         }
         for j in &jobs {
-            self.sync_phase(b, st, j, now, out);
+            self.sync_phase(b, st, j, &BTreeMap::new(), now, out);
         }
         for j in jobs {
             Self::put_attempts(st, &j);
         }
-    }
-
-    /// What RUNNER's disk must keep: active, what its open attempts use (their folders, slots and build dirs); pinned,
-    /// the slots the queued jobs will check out (§4.8), and the user's pins ([`super::disk::DiskRegister::pins_for`]).
-    pub(super) fn disk_pins(st: &mut Core, runner: &str) -> forseti::disk::Pins {
-        let mut running = BTreeSet::new();
-        let mut needed = BTreeSet::new();
-        for j in st.store.live_arcs() {
-            let id = &j.id;
-            let sid = j
-                .input
-                .is_some()
-                .then(|| sleipnir::sync::slot::SlotFamily::of(&j.spec).id());
-            // the artifacts a job names are kept while it is queued (pinned) or running (active), in the role's partition
-            let arts: Vec<String> = j
-                .spec
-                .artifacts
-                .iter()
-                .flat_map(|u| {
-                    forseti::artifact::item_ids(
-                        j.spec.project.as_str(),
-                        &u.kind,
-                        j.spec.role,
-                        &u.key,
-                    )
-                })
-                .collect();
-            // the toolchain its pool folders are keyed by (an image artifact's key or a pulled image's platform digest):
-            // the runner keeps the warm folders of a toolchain a live job names, and takes those of any other first
-            let toolchain = j
-                .spec
-                .derived
-                .toolchain
-                .as_ref()
-                .map(|t| format!("{}{t}", sleipnir::sync::outputs::TOOLCHAIN_PIN));
-            match st.attempts.current(id) {
-                Some((n, a)) if a.runner == runner && a.state.open() => {
-                    running.extend(arts);
-                    running.extend(toolchain);
-                    // the caches it mounts are kept while it runs, whatever their budget says
-                    running.extend(sleipnir::sync::cache::mounted_item_ids(
-                        &j.spec,
-                        &format!("{id}.{n}"),
-                    ));
-                    running.insert(format!("jobs/{id}.{n}"));
-                    if let Some(sid) = sid {
-                        running.insert(format!("slot:{sid}"));
-                        running.insert(format!("build:{sid}"));
-                    }
-                }
-                _ if j.phase.queued() => {
-                    needed.extend(arts);
-                    needed.extend(toolchain);
-                    needed.extend(sid.map(|s| format!("slot:{s}")))
-                }
-                _ => {}
-            }
-        }
-        st.disk.pins_for(runner, &needed, &running)
-    }
-
-    /// RUNNER hears its pins, once it said hello on its current link (before, it can't read them).
-    pub(super) fn send_pins(st: &mut Core, runner: &str) {
-        if st
-            .runners
-            .get(runner)
-            .is_none_or(|r| r.hello_link != r.session.id())
-        {
-            return;
-        }
-        let pins = Self::disk_pins(st, runner);
-        if let Some(r) = st.runners.get(runner) {
-            r.session.send(Frame::Pins { pins });
-        }
-    }
-
-    /// RUNNER hears the policy it is owed after its report REP: the hub's for its disk, when the runner keeps another.
-    fn send_policy(st: &mut Core, runner: &str, rep: &forseti::disk::DiskReport) {
-        let Some(policy) = st.disk.policy_owed(runner, rep) else {
-            return;
-        };
-        if let Some(r) = st.runners.get(runner) {
-            r.session.send(Frame::DiskPolicy {
-                hash: policy.hash.clone(),
-                policy: Box::new(policy),
-            });
-        }
-    }
-
-    /// Every runner hears its pins: a job entered the queue or ended, so what each must keep changed (placement spec
-    /// §7.2).
-    pub(super) fn send_pins_all(st: &mut Core) {
-        let runners: Vec<String> = st.runners.keys().cloned().collect();
-        for runner in runners {
-            Self::send_pins(st, &runner);
-        }
-    }
-
-    /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK, which says
-    /// false once the viewer is gone. The watch's id.
-    pub(super) fn telemetry_watch_in(
-        &self,
-        st: &mut Core,
-        runner: &str,
-        level: sleipnir::proto::telemetry::Level,
-        ids: Vec<String>,
-        every_ms: u64,
-        sink: super::telemetry::Sink,
-    ) -> villa::Result<u64> {
-        let Some(r) = st.runners.get(runner) else {
-            return Err(villa::Error::not_found(format!("no runner {runner}")));
-        };
-        let session = r.session.clone();
-        let id = st.telemetry.watch(runner, sink);
-        if !session.send(Frame::TelemetryWatch {
-            id,
-            level,
-            ids,
-            every_ms,
-        }) {
-            st.telemetry.unwatch(id);
-            return Err(villa::Error::unavailable(format!(
-                "{runner} is not connected"
-            )));
-        }
-        Ok(id)
-    }
-
-    /// The viewer under ID is done: its runner stops sending.
-    pub fn telemetry_unwatch(&self, id: u64) {
-        self.tell_owner(move |_, _, st| {
-            if let Some(runner) = st.telemetry.unwatch(id)
-                && let Some(r) = st.runners.get(&runner)
-            {
-                r.session.send(Frame::TelemetryUnwatch { id });
-            }
-        });
-    }
-
-    /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
-    pub(super) fn telemetry_range_in(
-        &self,
-        st: &mut Core,
-        runner: &str,
-        range: sleipnir::proto::telemetry::Range,
-    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
-    {
-        let Some(r) = st.runners.get(runner) else {
-            return Err(villa::Error::not_found(format!("no runner {runner}")));
-        };
-        let session = r.session.clone();
-        let (id, rx) = st.telemetry.range(runner);
-        if !session.send(Frame::TelemetryRange { id, range }) {
-            st.telemetry.forget(id);
-            return Err(villa::Error::unavailable(format!(
-                "{runner} is not connected"
-            )));
-        }
-        Ok(rx)
-    }
-
-    /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
-    pub(super) fn disk_view_in(
-        &self,
-        st: &mut Core,
-        machine: Option<&str>,
-        now: u64,
-    ) -> Vec<super::disk::DiskView> {
-        st.disk.view(machine, now)
-    }
-
-    /// Every runner's network facts, or RUNNER's (`runners/net`), sorted by name; `not_found` for a runner the queue does
-    /// not hold.
-    pub(super) fn net_view_in(
-        &self,
-        st: &mut Core,
-        runner: Option<&str>,
-    ) -> villa::Result<Vec<runstav::methods::runners::RunnerNet>> {
-        if let Some(n) = runner
-            && !st.runners.contains_key(n)
-        {
-            return Err(villa::Error::not_found(format!("no runner {n}")));
-        }
-        let mut out: Vec<_> = st
-            .runners
-            .iter()
-            .filter(|(n, _)| runner.is_none_or(|w| w == n.as_str()))
-            .map(|(n, r)| crate::runners::netfacts::runner_net(n, r.probed, &r.net))
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(out)
-    }
-
-    /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
-    pub(super) fn disk_pin_in(
-        &self,
-        st: &mut Core,
-        machine: &str,
-        id: &str,
-        on: bool,
-    ) -> villa::Result<()> {
-        st.disk.user_pin(machine, id, on)?;
-        Self::send_pins(st, machine);
-        Ok(())
-    }
-
-    /// The user's `runner reclaim`: MACHINE's runner plans it from its own register and policy (DRY_RUN: only the plan,
-    /// nothing removed). The receiver of the plan, in the order its items go.
-    pub(super) fn disk_reclaim_in(
-        &self,
-        st: &mut Core,
-        machine: &str,
-        dry_run: bool,
-    ) -> villa::Result<tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>> {
-        if st.disk.machine(machine).is_none() {
-            return Err(villa::Error::not_found(format!(
-                "no disk report from {machine}"
-            )));
-        }
-        Self::send_pins(st, machine);
-        let (order, rx) = st.disk.ask_reclaim(machine, dry_run);
-        let sent = st
-            .runners
-            .get(machine)
-            .is_some_and(|r| r.session.send(Frame::Reclaim { order, dry_run }));
-        if !sent {
-            st.disk.reclaimed(order, Vec::new());
-            return Err(villa::Error::unavailable(format!(
-                "{machine} is not connected"
-            )));
-        }
-        Ok(rx)
-    }
-
-    /// The hub's policy source joins the disk register.
-    pub(super) fn set_disk_policy_in(&self, st: &mut Core, f: super::disk::PolicyFn) {
-        st.disk.set_policy_source(f);
-    }
-
-    /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
-    pub(super) fn add_disk_source_in(&self, st: &mut Core, s: Arc<dyn super::disk::DiskSource>) {
-        st.disk.add_source(s);
     }
 
     /// What JOB's ATTEMPT on RUNNER returned to put back, when it declared `writes` or `outputs`.
@@ -1569,8 +1508,16 @@ impl Queue {
 
     /// A piece of what attempt R returned, written at its offset into the job's [`returned_file`]: the first piece
     /// starts it afresh (and writes what was left out, or that it was kept on the runner), the last is checked against
-    /// its size and sha256 before it becomes the whole. A piece that doesn't follow on is refused.
-    fn returned_piece(&self, b: &saman::Blocking, r: &JobRef, p: Piece<'_>) -> std::io::Result<()> {
+    /// its size and sha256 before it becomes the whole. A piece that doesn't follow on is refused. The hash is kept in
+    /// HASHES and grows with each piece; a part whose start this hub did not see has none and is refused (the runner sends
+    /// a file from its start, never from the middle).
+    fn returned_piece(
+        &self,
+        b: &saman::Blocking,
+        hashes: &mut BTreeMap<(String, String), sha2::Sha256>,
+        r: &JobRef,
+        p: Piece<'_>,
+    ) -> std::io::Result<()> {
         use sha2::Digest;
         use std::io::{Error, ErrorKind};
         if !matches!(p.what, "patch" | "outputs") {
@@ -1581,12 +1528,12 @@ impl Queue {
         }
         let dir = self.exec_root.join(&r.job);
         let file = |ext: &str| returned_file(&dir, p.what, ext);
+        let key = (r.job.clone(), p.what.to_string());
         if p.offset == 0 {
+            hashes.remove(&key);
             // the job's folder holds its log once a line came; a job that printed nothing has none yet
             eitri::fs::create_dir_all(b, &dir)?;
-            for ext in ["", ".part", ".left", ".kept"] {
-                annall::done(eitri::fs::remove_file(b, file(ext)), "std::fs::remove_file");
-            }
+            forget_returned(b, &dir, p.what);
             if !p.left.is_empty() {
                 let lines: String = p
                     .left
@@ -1610,12 +1557,23 @@ impl Queue {
                 ),
             ));
         }
+        if p.offset == 0 {
+            hashes.insert(key.clone(), sha2::Sha256::new());
+        }
+        let Some(hash) = hashes.get_mut(&key) else {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "a piece of a file whose start this hub did not see",
+            ));
+        };
         append_end(b, &part, p.bytes)?;
-        if p.offset + (p.bytes.len() as u64) < p.total {
+        hash.update(p.bytes);
+        let end = p.offset + p.bytes.len() as u64;
+        if end < p.total {
             return Ok(());
         }
-        let whole = eitri::fs::read(b, &part)?;
-        if whole.len() as u64 != p.total || sha2::Sha256::digest(&whole)[..] != p.sha256.0[..] {
+        let found = hashes.remove(&key).map(|h| h.finalize());
+        if end != p.total || found.is_none_or(|h| h[..] != p.sha256.0[..]) {
             annall::done(eitri::fs::remove_file(b, &part), "std::fs::remove_file");
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -1625,21 +1583,23 @@ impl Queue {
         eitri::fs::rename(b, &part, file(""))
     }
 
-    /// The second transition of a requeue of JOB's attempt N whose job's suite reads rows (the first kept and read the
-    /// attempt's LOG on the queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest;
-    /// with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue for WHY.
-    /// A job that moved on meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this
+    /// The second transition of a requeue of JOB whose suite reads rows (READ, the first, read the attempt's LOG on the
+    /// queue's file thread: [`Queue::requeue_after_read`]): the rows it shows are recorded, so the next attempt runs only the
+    /// rest; with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue.
+    /// A job that was stopped meanwhile ends cancelled here: its attempt is over already, so its runner sends no end of it.
+    /// A job that moved on meanwhile (ended, another attempt) changes nothing. The outcomes are this
     /// transition's own: they go out with its batch, after the ack of the rows' write and the transition, never at a
     /// later tick.
-    fn requeued_with_rows(
+    pub(super) fn requeued_with_rows(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        r: RowsRequeue<'_>,
+        job: &str,
+        read: &super::row_reads::RowRead,
         log: &[u8],
+        now: u64,
     ) -> Vec<Outcome> {
-        let RowsRequeue { job, n, suite, why } = r;
-        let now = crate::clock::wall_secs() as u64;
+        let (n, suite) = (read.attempt, &read.suite);
         let Some(j) = st
             .job(job)
             .filter(|j| j.attempt == n && j.phase.ended().is_none() && !j.phase.queued())
@@ -1647,25 +1607,36 @@ impl Queue {
             return vec![];
         };
         let mut out = vec![];
-        self.rows_from_log(st, job, n, &suite.parser, log);
+        if matches!(j.phase, Phase::Stopping { .. }) {
+            let effects = vec![Effect::Lost { job: job.into() }];
+            self.apply(b, st, effects, now, &mut out);
+            return out;
+        }
+        // the store names the runner of the attempt, also when the hub stopped before the attempt's own row was written
+        if let Some(runner) = j.phase.runner() {
+            self.rows_from_log(st, (job, n), runner, &suite.parser, log);
+        }
         if selects_rows(&j.spec, Some(suite)) {
-            // this attempt stops once its runner is heard from again
-            st.cancel_late.insert((job.to_string(), n));
             let done = st.rows.get(job).map(Rows::done).unwrap_or_default();
             if forseti::split::remaining_rows(&suite.listed, &done).is_empty() {
                 let rows = st.rows.remove(job).unwrap_or_default();
                 let ran = json!({"verdict": "Pass"});
-                let result = merged(&ran, &rows, &j.spec, Some(suite));
-                let runner = st.attempts.attempt(job, n).map(|a| a.runner.clone());
-                let shared = runner.clone().filter(|r| {
-                    st.runners
-                        .get(r)
-                        .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
-                });
-                let evidence = Self::evidence_of(st, job, &result, runner.as_deref());
+                let mut result = merged(&ran, &rows, &j.spec, Some(suite));
+                // the attempt that ran is the latest one that gave a row: attempt N may be an offer that was refused
+                let (n, runner) = match rows.latest() {
+                    Some((ran, machine)) => (ran, Some(machine)),
+                    None => (n, st.attempts.attempt(job, n).map(|a| a.runner.clone())),
+                };
+                let shared = Self::shared_of(st, runner.as_deref(), &result);
+                let mut evidence = Self::evidence_of(st, job, &mut result, runner.as_deref());
+                evidence.ran_on = runner.clone();
+                if let (true, Some(r)) = (evidence.facts_changed(), runner.as_deref()) {
+                    Self::reprobe(st, r);
+                }
                 let ran = Ran {
                     attempt: n,
-                    verdict: verdict_of(&result).unwrap_or(forseti::Verdict::Pass),
+                    // no attempt is left to judge apart: the rows' verdict is both
+                    verdicts: verdict_of(&result).unwrap_or_else(no_verdict).into(),
                     result,
                     shared,
                     machine: runner,
@@ -1679,26 +1650,48 @@ impl Queue {
                 return out;
             }
         }
-        let fx = st.apply(job, jb::Event::Requeued(why), now);
+        let fx = st.apply(job, jb::Event::Requeued(read.why.clone()), now);
         self.carry(b, st, fx, None, now, &mut out);
         // the requeued job is placed again at the next tick
         self.tick_soon();
         out
     }
 
+    /// The shared runner that a job's result is labelled with (the label keeps the result out of a gate): RUNNER, the last
+    /// one, or the machine of any row of RESULT that counts. A runner that was removed counts as shared, because its trust
+    /// cannot be told.
+    fn shared_of(st: &Core, runner: Option<&str>, result: &Value) -> Option<String> {
+        let shared = |name: &str, gone: bool| {
+            st.runners
+                .get(name)
+                .map_or(gone, |x| x.r.trust == RunnerTrust::Shared)
+        };
+        let of_rows = result["rows"].as_array().into_iter().flatten();
+        runner
+            .filter(|r| shared(r, false))
+            .or_else(|| {
+                of_rows
+                    .filter_map(|r| r["machine"].as_str())
+                    .find(|m| *m != LOCAL && shared(m, true))
+            })
+            .map(str::to_string)
+    }
+
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices
     /// (never a change to the log) go to the user, read off the queue's lock.
-    fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
+    pub(super) fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
         st.keyed.remove(&(r.job.clone(), r.attempt));
-        let Some(late) = st.attempts.frame_ok(runner, r) else {
+        if st.attempts.frame_ok(runner, r).is_none() {
             return;
-        };
+        }
+        let late = st.attempts.late_log(&r.job, r.attempt);
         let path = log_file(&self.exec_root, r, late);
         let tail = self
             .redactors()
             .remove(&(r.job.clone(), r.attempt))
             .map(|mut rd| rd.r.finish())
             .unwrap_or_default();
+        let origin = (!late).then(|| self.origin_line(st, &r.job)).flatten();
         // the log's held tail, then the heuristic's notices read off the whole log: file work, on the queue's file thread
         let notices = (!is_canary(&r.job)).then(|| {
             (
@@ -1716,6 +1709,9 @@ impl Queue {
                     && let Err(e) = append_end(b, &path, &tail)
                 {
                     tracing::warn!("runners: {}: {e}", path.display());
+                }
+                if let Some(line) = origin {
+                    keyed::say_in_log(b, &path, &line);
                 }
                 let Some((keys, job, attempt, runner)) = notices else {
                     return;
@@ -1747,8 +1743,8 @@ impl Queue {
     /// Starts admitted attempt R on RUNNER ([`Queue::start_frame`]). A keyed job's log is redacted from its first byte.
     fn start(&self, b: &saman::Blocking, st: &Core, runner: &str, r: &JobRef) {
         let j = st.job(&r.job);
-        if j.as_ref().is_some_and(|j| !j.place.keys.is_empty()) {
-            self.new_redactor(b, st, r, false);
+        if let Some(names) = j.as_ref().map(|j| &j.place.keys).filter(|n| !n.is_empty()) {
+            self.new_redactor(b, st, r, &self.keys.values(&r.job, names), false);
         }
         if let Some(rr) = st.runners.get(runner) {
             // a unit-keyed stage: the runner lists the units in its container first and waits for `units-plan`
@@ -1756,111 +1752,61 @@ impl Queue {
                 .as_ref()
                 .and_then(|j| j.place.pack.as_ref())
                 .and_then(|p| p.units.as_ref())
-                .filter(|u| !u.filtered)
-                .map(|u| u.list.clone());
-            if let Some(argv) = list {
-                rr.session.send(Frame::UnitsAsk { r: r.clone(), argv });
+                // a filtered run looks nothing up, but an output-keyed stage builds on the runner's word for each run
+                .filter(|u| !u.filtered || u.output.is_some())
+                .map(|u| (u.list.clone(), u.output.clone()));
+            if let Some((argv, output)) = list {
+                rr.session.send(Frame::UnitsAsk {
+                    r: r.clone(),
+                    argv,
+                    output,
+                });
             }
             rr.session.send(Self::start_frame(st, runner, r));
-        }
-    }
-
-    /// Runner RUNNER's listing of attempt R's units (`units`): the answer is the plan for the job's command
-    /// (`units-plan`), from the pass records at the units' keys. A listing that fails, or that cannot be keyed, answers
-    /// none: the job runs whole and records nothing.
-    fn units_listed(
-        &self,
-        st: &mut Core,
-        runner: &str,
-        r: &JobRef,
-        text: &str,
-        err: Option<&str>,
-        now: u64,
-    ) {
-        if st.attempts.frame_ok(runner, r) != Some(false) {
-            return;
-        }
-        let off = super::unitcache::Answer {
-            argv: None,
-            skip: false,
-            run: None,
-        };
-        let job = &r.job;
-        let Some(j) = st.job(job) else {
-            return self.units_planned(st, runner, r, off);
-        };
-        let Some(mut uc) = j.place.pack.as_ref().and_then(|p| p.units.clone()) else {
-            return self.units_planned(st, runner, r, off);
-        };
-        let id = j.place.pack.map(|p| p.stage_id).unwrap_or_default();
-        if let Some(e) = err {
-            tracing::warn!("runners: {job}: the units could not be listed ({e}): no passes for it");
-            return self.units_planned(st, runner, r, off);
-        }
-        // the files the keys are of are kept beside the job, not in its row
-        uc.files = st.store.unit_files(job);
-        // the passes are read by the writer, after every batch sent before: the owner reads no file. The plan comes back
-        // as a message of the owner's own.
-        let (fresh, text, mail) = (j.spec.fresh, text.to_string(), self.mail.clone());
-        let (runner, r) = (runner.to_string(), r.clone());
-        st.store.on_writer(move |c| {
-            let digest = id.digest();
-            let have = |u: &str, k: &str| jb::passes::pass_in(c, &digest, u, k).map(|(_, at)| at);
-            let ans = super::unitcache::answer(&uc, &id, &text, fresh, now, &have);
-            mail.tell(Msg::Setup(Box::new(
-                move |_b: &saman::Blocking, q: &Queue, st: &mut Core| {
-                    q.units_planned(st, &runner, &r, ans)
-                },
-            )));
-        });
-    }
-
-    /// The answer to a listing of job R's stage's units (`units-plan`): the command to run, from the passes the job store
-    /// holds at the units' keys. What the listing and the plan are is kept beside the job, for its end.
-    fn units_planned(
-        &self,
-        st: &mut Core,
-        runner: &str,
-        r: &JobRef,
-        ans: super::unitcache::Answer,
-    ) {
-        if let Some(run) = &ans.run {
-            let plan = jb::passes::Listed {
-                units: run.units.clone(),
-                record: run.record.clone(),
-                whole: run.whole.clone(),
-            };
-            if let Err(e) = st.store.put_plan(&r.job, &plan) {
-                tracing::warn!(
-                    "runners: {}: its units are not kept: {}",
-                    r.job,
-                    e.message()
-                );
-            }
-        }
-        if let Some(rr) = st.runners.get(runner) {
-            rr.session.send(Frame::UnitsPlan {
-                r: r.clone(),
-                argv: ans.argv,
-                skip: ans.skip,
-            });
         }
     }
 
     /// What a finished stage job gives the pass index with its end: each unit it ran that passed, from the plan kept
     /// beside the job and the rows of its RESULT. Nothing for a run that did not go to its end (a timeout, a kill, a
     /// crash, an eviction or an infra stop left rows half written), for a machine that is not the user's (a shared
-    /// runner's word is no pass: MACHINE is where it ran, none for here), and for a job that kept no plan.
+    /// runner's word is no pass: MACHINE is where it ran, none for here), and for a job that kept no plan. The recording
+    /// leaves RESULT here, unread: the job store's thread reads it (the owner reads only its facts).
     pub(super) fn evidence_of(
         st: &Core,
         job: &str,
-        result: &Value,
+        result: &mut Value,
         machine: Option<&str>,
     ) -> jb::Evidence {
+        // moved, not copied: a recording is tree-sized, and the owner answers in 100 ms
+        let raw = result
+            .as_object_mut()
+            .and_then(|o| o.remove("recorded"))
+            .filter(|v| !v.is_null());
+        let result = &*result;
         let none = jb::Evidence::default();
+        let Some(j) = st.job(job) else {
+            return none;
+        };
+        let Some(pack) = j.place.pack.as_ref() else {
+            return none;
+        };
+        // a traced stage's end that makes no evidence says why in its stage row (`jobs reads`, the warning of `jobs check`)
+        let traced = pack.stage_id.recorded.is_some();
+        let unrecorded = |why: jb::recorded::NotRecorded| {
+            if !traced {
+                return jb::Evidence::default();
+            }
+            jb::Evidence {
+                recorded: jb::recorded::RecordedEvidence {
+                    stage: Some(why.stats(&pack.stage_id.stage)),
+                    ..jb::recorded::RecordedEvidence::default()
+                },
+                ..jb::Evidence::default()
+            }
+        };
         let Some(verdict @ (forseti::Verdict::Pass | forseti::Verdict::Red)) = verdict_of(result)
         else {
-            return none;
+            return unrecorded(jb::recorded::NotRecorded::DidNotEnd);
         };
         let mine = Self::mine_names(st);
         let is_mine = |m: &str| m == LOCAL || mine.iter().any(|n| n == m);
@@ -1873,55 +1819,227 @@ impl Queue {
             .filter_map(|r| r.get("machine").and_then(Value::as_str))
             .any(|m| !is_mine(m));
         if foreign || machine.is_some_and(|m| !is_mine(m)) {
-            return none;
+            return unrecorded(jb::recorded::NotRecorded::ForeignMachine);
         }
-        let Some(j) = st.job(job) else {
-            return none;
+        // an output-keyed stage's run that the hub never planned says so
+        let output_keyed = pack.stage_id.output.is_some();
+        let unplanned = (
+            forseti::passkey::PROJECT.to_string(),
+            forseti::unitkey::Unkeyed::PlanTimeout,
+        );
+        // the stage row `jobs check` reads its warning from: an output-keyed stage that passed and keyed no unit says so
+        let keyed_none = || jb::recorded::RecordedEvidence {
+            stage: Some(jb::recorded::NotRecorded::NoOutputKey.stats(&pack.stage_id.stage)),
+            ..jb::recorded::RecordedEvidence::default()
         };
-        let Some(pack) = j.place.pack.as_ref() else {
-            return none;
+        let passed = verdict == forseti::Verdict::Pass;
+        let kept = st.store.plan_of(job);
+        // no plan, or one that says why this run records nothing (the hub said it in its log at the plan)
+        let off = kept.as_ref().is_none_or(|l| l.off.is_some());
+        if output_keyed && off {
+            use forseti::unitkey::Unkeyed;
+            let why = kept.and_then(|l| l.off);
+            return jb::Evidence {
+                no_key: if why.is_none() {
+                    vec![unplanned]
+                } else {
+                    vec![]
+                },
+                recorded: if passed && why != Some(Unkeyed::Filtered) {
+                    keyed_none()
+                } else {
+                    jb::recorded::RecordedEvidence::default()
+                },
+                ..jb::Evidence::default()
+            };
+        }
+        let Some(listed) = kept.filter(|l| l.off.is_none()) else {
+            return unrecorded(jb::recorded::NotRecorded::NoPlan);
         };
-        let (Some(listed), Some(files)) = (st.store.plan_of(job), st.store.unit_files(job)) else {
-            return none;
+        // a traced stage has one key for every unit (its fixed part), and its pass record is the manifest, not a declared
+        // pass; any other has the keys its listing made (on the job store's thread): the owner walks no tree here
+        let lookup = listed.fixed.clone();
+        let (tree_keys, mut tree_only) = (listed.tree_keys.clone(), listed.tree_only.clone());
+        let keys = if traced {
+            let k = lookup.clone().unwrap_or_default();
+            listed
+                .units
+                .iter()
+                .map(|u| (u.name.clone(), k.clone()))
+                .collect()
+        } else {
+            listed.keys
         };
-        let ok_exits = pack
-            .units
-            .as_ref()
-            .map(|u| u.ok_exits.clone())
-            .unwrap_or_default();
         let run = super::unitcache::Run {
-            keys: pack.stage_id.unit_keys(&listed.units, &files),
+            keys,
             units: listed.units,
             record: listed.record,
             cached: vec![],
             whole: listed.whole,
+            fixed: lookup.clone(),
+            keep_going: pack.units.as_ref().is_some_and(|u| u.keep_going),
+            ..Default::default()
         };
         let rows = super::unitcache::rows_of(result);
-        let passed = verdict == forseti::Verdict::Pass;
-        jb::Evidence {
-            units: super::unitcache::recordable(&run, &rows, passed, &ok_exits)
-                .into_iter()
-                .map(|(unit, key, tests)| jb::UnitResult {
+        let mut ran = super::unitcache::recordable(&run, &rows, passed);
+        // a unit whose view the runner's wrapper could not make ran with no view: it records nothing, of either key
+        let failed = super::unitcache::view_failures(result);
+        ran.retain(|(u, _, _)| !failed.contains_key(u));
+        // the plan came after the runner's deadline: the job ran whole, with no view, so no output key is true of it
+        // (the runner says that the attempt had a view table)
+        let viewed = result["views"].as_bool() == Some(true);
+        let late = output_keyed
+            && !run.record.is_empty()
+            && if listed.parts.is_empty() {
+                run.keys.is_empty()
+            } else {
+                !viewed
+            };
+        if late {
+            ran.clear();
+        }
+        let mut no_key: Vec<(String, forseti::unitkey::Unkeyed)> = failed.into_iter().collect();
+        // a report with a suite that no listed unit owns: the listing is short, so the run records nothing and says so
+        // (`recordable` gave none); the job's verdict stays its own
+        let unlisted = super::unitcache::unlisted(&run, &rows);
+        let short = (!unlisted.is_empty()).then(|| {
+            tree_only.clear();
+            let why = forseti::unitkey::Unkeyed::NotListed(unlisted);
+            tracing::warn!("runners: job {job}: no pass record for this run: {why}");
+            let stage = jb::recorded::StageStats {
+                stage: pack.stage_id.stage.clone(),
+                outcome: format!("not recorded ({why})"),
+                ..Default::default()
+            };
+            no_key.push((forseti::passkey::PROJECT.to_string(), why));
+            jb::recorded::RecordedEvidence {
+                stage: Some(stage),
+                ..Default::default()
+            }
+        });
+        if late {
+            no_key.push(unplanned);
+        }
+        // an output-keyed stage that passed and keyed no unit says why, once: its units ran and recorded nothing
+        let no_output_key =
+            passed && output_keyed && ran.is_empty() && tree_only.is_empty() && !no_key.is_empty();
+        if no_output_key {
+            let why: Vec<String> = no_key.iter().map(|(u, w)| format!("{u}: {w}")).collect();
+            tracing::warn!(
+                "runners: job {job}: the output keys of `{}` made no record ({})",
+                pack.stage_id.stage,
+                why.join(", ")
+            );
+        }
+        let passed_tests: Vec<(String, u32)> =
+            ran.iter().map(|(u, _, n)| (u.clone(), *n)).collect();
+        let units: Vec<jb::UnitResult> = if traced {
+            vec![]
+        } else {
+            let mut out: Vec<jb::UnitResult> = vec![];
+            for (unit, key, tests) in ran {
+                // a run whose tests were counted and that has none of this unit; a stage with no report counts none
+                let empty = tests == 0 && !rows.is_empty();
+                // an output-keyed unit that passed also records its tree key (level 1: the next run skips the build)
+                if let Some(tk) = tree_keys.get(&unit).filter(|tk| **tk != key) {
+                    out.push(jb::UnitResult {
+                        unit: unit.clone(),
+                        key: tk.clone(),
+                        passed: true,
+                        tests,
+                        empty,
+                    });
+                }
+                out.push(jb::UnitResult {
                     unit,
                     key,
                     passed: true,
                     tests,
-                })
-                .collect(),
+                    empty,
+                });
+            }
+            // a unit with a pass at its output key did not run: only its tree row is new, and only a job that passed
+            // says its tree is green
+            if passed {
+                for unit in &tree_only {
+                    if let Some(tk) = tree_keys.get(unit) {
+                        out.push(jb::UnitResult {
+                            unit: unit.clone(),
+                            key: tk.clone(),
+                            passed: true,
+                            tests: 0,
+                            empty: false,
+                        });
+                    }
+                }
+            }
+            out
+        };
+        // the recording the runner put in its result (recorded keys): its manifests and what each unit read or lost
+        // it is made into evidence on the job store's thread, in the transaction that ends the job: the owner thread
+        // does no tree-sized work here (the control plane answers in 100 ms)
+        let tree = st.store.stage_ref(job).map(|s| s.tree).unwrap_or_default();
+        let pending = if traced {
+            let Some(files) = st.store.unit_files(job) else {
+                return unrecorded(jb::recorded::NotRecorded::NoPlan);
+            };
+            let Some(raw) = raw else {
+                return unrecorded(jb::recorded::NotRecorded::NoRecording);
+            };
+            // the facts are the one part read here (a few words); the store's thread reads the rest
+            let read: Option<Result<std::collections::BTreeMap<String, String>, _>> =
+                raw.get("facts").map(serde::Deserialize::deserialize);
+            let facts = match read {
+                Some(Ok(facts)) => facts,
+                Some(Err(e)) => {
+                    tracing::warn!("runners: job {job}: its recording's facts do not read: {e}");
+                    return unrecorded(jb::recorded::NotRecorded::BadRecording);
+                }
+                None => {
+                    tracing::warn!("runners: job {job}: its recording has no facts");
+                    return unrecorded(jb::recorded::NotRecorded::BadRecording);
+                }
+            };
+            Some(std::sync::Arc::new(jb::recorded::RecordedInput {
+                raw,
+                facts,
+                id: pack.stage_id.clone(),
+                files,
+                passed: passed_tests,
+                lookup,
+                keep: st.manifests_per_key(),
+                tree,
+            }))
+        } else {
+            None
+        };
+        jb::Evidence {
+            units,
+            no_key,
+            rows: jb::RowCounts::default(),
+            ran_on: None,
             failure: None,
             cache: None,
+            phases: vec![],
             evict: None,
+            recorded: match short {
+                Some(said) => said,
+                None if no_output_key => keyed_none(),
+                None => jb::recorded::RecordedEvidence::default(),
+            },
+            pending,
         }
     }
 
-    /// The `start` of attempt R on RUNNER: the job's image (a health check's canary's: the runner's own), the hosts its
+    /// The `start` of attempt R on RUNNER: the job's image ([`Placement::image_of`]; a canary's: the runner's own), the hosts its
     /// network grant reaches (its proxy there allows those), and the row parser of its suite.
     pub(super) fn start_frame(st: &Core, runner: &str, r: &JobRef) -> Frame {
         let j = st.job(&r.job);
         let image = if is_canary(&r.job) {
             st.runners.get(runner).and_then(|rr| rr.r.image.clone())
         } else {
-            j.as_ref().and_then(|j| j.place.image.clone())
+            j.as_ref()
+                .and_then(|j| j.place.image_of(&j.spec).map(String::from))
         };
         // a test job's rows come back as `row` frames when its suite names their parser
         let parser = j
@@ -2017,13 +2135,7 @@ impl Queue {
             .job(&r.job)
             .and_then(|j| j.place.origin_key)
             .filter(|_| commit && trust != RunnerTrust::Shared);
-        let origin_cred = origin_key.as_ref().and_then(|n| {
-            let v = self.keys.value(n);
-            if v.is_none() {
-                self.keys.ask(std::slice::from_ref(n));
-            }
-            v.map(|v| (n.clone(), v))
-        });
+        let origin_cred = origin_key.and_then(|n| self.origin_value(&r.job, runner, n));
         let key = (r.job.clone(), r.attempt);
         let s = st.syncs.entry(key.clone()).or_default();
         s.rounds += 1;
@@ -2059,10 +2171,10 @@ impl Queue {
                     // the deploy key goes first, in a `key` frame like any key, and the fetch names it
                     let cred = match (cred, origin_cred) {
                         (Some(name), Some((_, value))) => {
-                            let sent = send(Frame::Key(sleipnir::proto::Key {
+                            let sent = send(Frame::Key(hofr::Key {
                                 r: r.clone(),
                                 name: name.clone(),
-                                value: sleipnir::proto::KeyValue::new(value),
+                                value: hofr::KeyValue::new(value),
                             }));
                             if sent
                                 && let Some(row) = keys::row(
@@ -2160,6 +2272,23 @@ impl Queue {
         self.start(b2, st, runner, r);
     }
 
+    /// One log line and one notice of a controller's act on JOB on RUNNER (a shed, a freeze): WHAT was done, and WHY
+    /// (the signal and its value) (the allocator design, 5.6).
+    fn tell_controller_act(&self, job: &str, runner: &str, what: &str, why: &str) {
+        let text = format!("job {job} on {runner} {what}: {why}");
+        tracing::warn!("runners: {text}");
+        self.keys.tell_event(
+            "notice",
+            json!({
+                "source": "hub",
+                "level": "warning",
+                "key": format!("runners-control-{job}"),
+                "life": "event",
+                "text": text,
+            }),
+        );
+    }
+
     /// What the eviction rule needs for job ID's attempt that ended VERDICT on RUNNER: `evict-max` for its key and
     /// machine, and what the runner last said of its memory (its last `ready`: the machine's ladder state as the hub has
     /// it). None for any other verdict, and for a job the store no longer holds.
@@ -2169,7 +2298,10 @@ impl Queue {
         verdict: &forseti::Verdict,
         runner: Option<&str>,
     ) -> Option<jb::EvictRun> {
-        if !matches!(verdict, forseti::Verdict::Evicted) {
+        if !matches!(
+            verdict,
+            forseti::Verdict::Shed | forseti::Verdict::ContentionOom
+        ) {
             return None;
         }
         let j = st.job(id)?;
@@ -2182,19 +2314,32 @@ impl Queue {
             .and_then(|r| st.runners.get(r))
             .and_then(|r| r.ready.as_ref())
         {
-            Some(now) => format!(
-                "at its last report the machine had {} MiB of memory available and {} MiB free for jobs",
-                now.available_mib, now.budget.mem_mib
-            ),
+            Some(now) => {
+                // the signal and its value that the controller shed it for (the allocator design, 5.6)
+                let why = match &now.state.state {
+                    forseti::control::State::Shed { reason, .. }
+                    | forseti::control::State::Slow { reason, .. }
+                    | forseti::control::State::Hold(reason) => format!(
+                        "; the controller shed it: {}",
+                        super::wait_text(&reason.wait_reason(now.state.mode))
+                    ),
+                    _ => String::new(),
+                };
+                format!(
+                    "at its last report the machine had {} MiB of memory available and {} MiB free for jobs{why}",
+                    now.available_mib, now.state.free_for_jobs_mib
+                )
+            }
             None => "the machine had reported no memory yet".to_string(),
         };
         Some(jb::EvictRun { max, state })
     }
 
-    /// What the `oom` re-run rule needs for job ID's attempt that ended VERDICT with RESULT on RUNNER (design §5.6): the
-    /// attempt's cap and `{jobs}`, what the estimate wants now (the attempt's censored row is in the history already),
-    /// and the job's own ceiling. None for any other verdict, and for a job the store no longer holds.
+    /// What the `oom` re-run rule needs for job ID's attempt that ended VERDICT with RESULT on RUNNER (the allocator
+    /// design, 5.3.7: a count only): the attempt's cap and `{jobs}`, and the job's own ceiling. None for any other
+    /// verdict, and for a job the store no longer holds.
     fn oom_run(
+        &self,
         st: &Core,
         id: &str,
         verdict: &forseti::Verdict,
@@ -2209,13 +2354,22 @@ impl Queue {
         let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine, j.evictions);
         let jobs = result["jobs"].as_u64().unwrap_or(1).max(1) as u32;
         let cap_mib = result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0);
-        let want = forseti::grant::need(&basis.estimate, jobs, basis.settings.unit_mib);
+        let peak_mib = result["mem_peak_mib"].as_u64().unwrap_or(0);
+        let most_mib = forseti::rerun::reached(peak_mib, cap_mib)
+            .then(|| self.most_cap(st, id, basis.settings.runaway_margin_mib))
+            .flatten();
         Some(jb::OomRun {
+            peak_mib,
+            most_mib,
             grant: forseti::OomGrant { cap_mib, jobs },
-            want_mib: (want as f64 * basis.settings.cap_margin).ceil() as u64,
-            ceiling_mib: ceiling_mib(j.spec.mem_mib.max, st.machine_mib(machine)),
+            ceiling_mib: forseti::ceiling::hard(
+                j.spec.mem_mib.max,
+                st.runners.get(machine).and_then(|r| r.ceiling_mib),
+            ),
             mode: basis.settings.oom_rerun,
             max: basis.settings.oom_rerun_max,
+            // shed `evict-max` times: the runner never sheds it again, so its `oom` is the machine's limit
+            protected: basis.settings.evict_max > 0 && j.evictions >= basis.settings.evict_max,
         })
     }
 
@@ -2225,7 +2379,8 @@ impl Queue {
     /// What the runner returned (a patch, outputs) is put back first, by the job layer's hook on the file thread
     /// ([`Queue::on_returned`]); the end is decided on the owner after it. So a reader that sees the job ended (a check's
     /// stage, `check-state`, `ended`) sees its patch applied or kept with its card, and its outputs unpacked. A job with
-    /// nothing returned ends at once.
+    /// nothing returned ends at once. An attempt that goes back to the queue (shed, `oom`, stalled) puts nothing back: its
+    /// result is half of one, and the next attempt's patch is made from the files as they were.
     fn ended_there(
         &self,
         b: &saman::Blocking,
@@ -2235,8 +2390,17 @@ impl Queue {
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
+        if ran.back.is_some() {
+            let (v, ctx) = (ran.verdicts.clone(), st.ctx_for(now, id));
+            if st.store.goes_back(id, v, &ran.evidence, ran.oom, &ctx) {
+                ran.back = None;
+            }
+        }
         let returner = saman::lock(&self.returner).clone();
-        if let (Some(back), Some(put_back), Some(job)) = (ran.back.take(), returner, st.job(id)) {
+        // with no hook, what came back stays in the told end
+        if let (Some(put_back), Some(job)) = (returner, st.job(id))
+            && let Some(back) = ran.back.take()
+        {
             let id = id.to_string();
             Self::file_effect(
                 st,
@@ -2261,50 +2425,25 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         id: &str,
-        ran: Ran,
+        mut ran: Ran,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
-        st.keep_counts(id, &ran.result);
-        let fx = st.apply_ended(id, ran.verdict, &ran.evidence, ran.oom, now);
+        ran.evidence.rows = st.keep_counts(id, &ran.result);
+        let fx = st.apply_ended(id, ran.verdicts, &ran.evidence, ran.oom, now);
         // a job that ended before (its stop wait ran out) was told then
         let ended = fx
             .iter()
             .any(|(j, e)| j == id && matches!(e, jb::Effect::Ended(_)));
         self.carry(b, st, fx, Some(id), now, out);
         if !ended {
-            // an `oom` that goes back larger, or a build that stalled and runs once more: the next attempt's log starts
-            // afresh, this one's is kept as its own
-            if let Some(j) = st.job(id)
-                && matches!(
-                    j.phase,
-                    Phase::Ready {
-                        why: jb::Why::New(Some(jb::Requeue::Oom | jb::Requeue::Stalled)),
-                        ..
-                    }
-                )
-            {
-                let dir = self.exec_root.join(id);
-                let kept = dir.join(format!("log.{}", ran.attempt));
-                Self::file_effect(
-                    st,
-                    "the oom attempt's log kept",
-                    move |b| {
-                        annall::done(
-                            eitri::fs::rename(b, dir.join("log"), &kept),
-                            "eitri::fs::rename",
-                        )
-                    },
-                    None,
-                );
-            }
             return;
         }
         let mut result = ran.result;
-        if let Some(e) = st.store.get(id).and_then(|j| j.phase.ended().cloned())
+        if let Some(verdict) = st.store.verdict(id)
             && let Some(o) = result.as_object_mut()
         {
-            o.insert("verdict".into(), json!(e.verdict));
+            o.insert("verdict".into(), json!(verdict));
         }
         out.push(Outcome::Done {
             id: id.to_string(),
@@ -2324,6 +2463,7 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         id: &str,
+        reported: &BTreeMap<String, jb::Reported>,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
@@ -2342,16 +2482,23 @@ impl Queue {
                 jb::Event::Accepted
             }
             (
-                Phase::Offered { .. } | Phase::Starting { .. } | Phase::Running { .. },
-                attempts::AttemptState::Detached { grace_until, .. },
-            ) => jb::Event::LinkLost {
-                grace_until: Some(grace_until),
+                Phase::Offered { .. }
+                | Phase::Starting { .. }
+                | Phase::Running { .. }
+                | Phase::Frozen {
+                    site: Site::Runner(_),
+                    ..
+                },
+                attempts::AttemptState::Detached { .. },
+            ) => jb::Event::LinkLost { runs_on: true },
+            // the runner's own list says whether it holds the attempt frozen (a hello is the only time it says it)
+            (Phase::Detached { .. }, attempts::AttemptState::Running) => jb::Event::Reattached {
+                frozen: reported.get(id).cloned(),
             },
-            (Phase::Detached { .. }, attempts::AttemptState::Running) => jb::Event::Reattached,
             _ => return,
         };
         // the attempt starts, or comes back: its quiet clock begins at the hub's own time
-        if matches!(ev, jb::Event::Accepted | jb::Event::Reattached) {
+        if matches!(ev, jb::Event::Accepted | jb::Event::Reattached { .. }) {
             st.live.begin(id, now);
         }
         let fx = st.apply(id, ev, now);
@@ -2364,6 +2511,7 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         runner: &str,
+        reported: &BTreeMap<String, jb::Reported>,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
@@ -2375,7 +2523,7 @@ impl Queue {
             .map(|j| j.id.clone())
             .collect();
         for id in on {
-            self.sync_phase(b, st, &id, now, out);
+            self.sync_phase(b, st, &id, reported, now, out);
         }
     }
 
@@ -2389,7 +2537,7 @@ impl Queue {
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
-        for e in effects {
+        'effects: for e in effects {
             let mut was_on = None;
             // an attempt that ended, or went back to the queue, syncs no more (its bundle file goes), and holds nothing
             // on its runner as backfill counts it
@@ -2397,6 +2545,7 @@ impl Queue {
             | Effect::Requeue { job, .. }
             | Effect::Lost { job } = &e
             {
+                Self::disk_run_ended(st, job, now);
                 was_on = st.on.remove(job);
                 // and keeps no live fact of it: its tests and its quiet clock end with this attempt
                 st.live.end(job);
@@ -2411,17 +2560,23 @@ impl Queue {
                     attempt,
                     result,
                 } => {
+                    let mut steps = super::kinds::Steps::begin("verdict");
                     let runner = st.attempts.attempt(&job, attempt).map(|a| a.runner.clone());
-                    let shared = runner.clone().filter(|r| {
-                        st.runners
-                            .get(r)
-                            .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
-                    });
-                    let verdict = verdict_of(&result)
-                        .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
+                    // the verdict of this attempt alone: what its runner, its retry and its canary are judged by. The job's
+                    // is made once, below, from every attempt's rows
+                    let of_attempt = verdict_of(&result).unwrap_or_else(no_verdict);
+                    // a fetch that the network failed is infra, not red (a red fetch is final for its key): its preset's
+                    // network lines judge its failed step's tail
+                    let of_attempt = match st.job(&job) {
+                        Some(j) if !j.spec.derived.net_errors.is_empty() => {
+                            super::failure::fetch_verdict(&j.spec, of_attempt, &result)
+                        }
+                        _ => of_attempt,
+                    };
                     if is_canary(&job) {
-                        self.canary_event(b2, st, &job, jb::Event::verdict(verdict.clone()), now);
-                        Self::canary_ended(st, &job, Some(verdict), None);
+                        let ev = jb::Event::verdict(of_attempt.clone());
+                        self.canary_event(b2, st, &job, ev, now);
+                        Self::canary_ended(st, &job, Some(of_attempt), None, "");
                         continue;
                     }
                     if let Some(r) = &runner {
@@ -2431,13 +2586,18 @@ impl Queue {
                         let max = st.ctx_for(now, &job).infra_setup_max;
                         if st
                             .job(&job)
-                            .is_some_and(|j| jb::infra_retry(&j, &verdict, max))
+                            .is_some_and(|j| jb::infra_retry(&j, &of_attempt, max))
                         {
                             Self::check_due(st, r, now);
-                        } else {
-                            Self::strike_of(st, r, &verdict, now);
+                        } else if !st
+                            .job(&job)
+                            .is_some_and(|j| jb::freeze_rerun(&j, &of_attempt))
+                        {
+                            // (a fail after the runner froze the attempt counts as no fail: allocator design, 5.3.5)
+                            Self::strike_of(st, r, &of_attempt, now);
                         }
                     }
+                    steps.step("strike or check due");
                     // the result counts every attempt's rows, a row's latest attempt winning, and says how they split
                     let mut result = result;
                     if let Some(j) = st.job(&job) {
@@ -2450,37 +2610,79 @@ impl Queue {
                             let mut ran = result.clone();
                             if let Some(o) = ran.as_object_mut() {
                                 o.insert(
-                                    "warm".into(),
-                                    was_on.as_ref().is_some_and(|w| w.warm).into(),
+                                    "in_place".into(),
+                                    was_on.as_ref().is_some_and(|w| w.in_place).into(),
                                 );
                             }
                             self.record_run(st, &spec, r, &ran, now);
+                            steps.step("run recorded");
                         }
                         result = merged(&result, &rows, &spec, suite.as_ref());
+                        steps.step("rows merged");
                     }
+                    // from here the result says the job's verdict, and whatever judges this attempt alone reads
+                    // `verdicts.attempt`
+                    let verdicts = verdicts_of(of_attempt, &mut result);
+                    let shared = Self::shared_of(st, runner.as_deref(), &result);
                     // the units it ran that passed go with its end, in the store's one transaction
-                    let mut evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
+                    let mut evidence = Self::evidence_of(st, &job, &mut result, runner.as_deref());
+                    if let (true, Some(r)) = (evidence.facts_changed(), runner.as_deref()) {
+                        Self::reprobe(st, r);
+                    }
                     // what its compiler cache did for it, as the runner read it after the job
+                    steps.step("evidence read");
                     evidence.cache = cache_of(&result);
+                    // the phases its runner measured for the attempt
+                    evidence.phases = jb::phase_rows::of_result(&result);
                     // an eviction by its runner's ladder: the store counts it, and ends the job at `evict-max`
-                    evidence.evict = Self::evict_run(st, &job, &verdict, runner.as_deref());
+                    evidence.evict =
+                        Self::evict_run(st, &job, &verdicts.attempt, runner.as_deref());
+                    // a shed is one log line and one notice, with what the controller shed it for
+                    if let Some(ev) = &evidence.evict {
+                        self.tell_controller_act(
+                            &job,
+                            runner.as_deref().unwrap_or(LOCAL),
+                            "was shed",
+                            &ev.state,
+                        );
+                    }
                     // what it failed with, from the runner's result (a verdict it says nothing of is filled by the
                     // store's transition)
                     if let Some(j) = st.job(&job) {
                         let boxed = st.attempts.attempt(&job, attempt).map_or(0, |a| a.box_s);
-                        evidence.failure =
-                            super::failure::failure_of(&j.spec, &verdict, &result, boxed);
+                        let words = j.place.pack.as_ref().map(|p| &p.compile_errors[..]);
+                        evidence.failure = super::failure::or_no_compile(
+                            super::failure::failure_of(&j.spec, &verdicts.job, &result, boxed),
+                            &verdicts.job,
+                            words.unwrap_or_default(),
+                        );
                     }
                     // what its runner did for its outputs is the job's, kept before the attempt's own record is forgotten
                     // (the attempt ends, or goes back to the queue, and `jobs why` still names the folders it got)
-                    if let Some(fact) = result.get("lend").cloned() {
-                        drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
+                    if let Some(fact) = result.get("lend") {
+                        match sleipnir::sync::outputs::Lend::deserialize(fact) {
+                            Ok(fact) => {
+                                drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
+                            }
+                            Err(e) => tracing::warn!(
+                                "runners: job {job}: the runner's word of its outputs does not read: {e}"
+                            ),
+                        }
                     }
+                    // what the disk was when its runner stopped it is the job's, before the verdict sends it back or ends it
+                    if let Some(full) = result.get("disk_full")
+                        && let Ok(full) = serde_json::from_value(full.clone())
+                    {
+                        drop(st.apply(&job, jb::Event::DiskFull(full), now));
+                    }
+                    steps.step("failure, lend and disk");
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
-                    let oom = Self::oom_run(st, &job, &verdict, &result, runner.as_deref());
+                    steps.step("back of");
+                    let oom = self.oom_run(st, &job, &verdicts.attempt, &result, runner.as_deref());
+                    steps.step("oom run");
                     let ran = Ran {
                         attempt,
-                        verdict,
+                        verdicts,
                         result,
                         shared,
                         machine: runner,
@@ -2489,6 +2691,8 @@ impl Queue {
                         oom,
                     };
                     self.ended_there(b2, st, &job, ran, now, out);
+                    steps.step("ended there");
+                    steps.end(&job);
                 }
                 // a refused canary never ran: it ends cancelled (the check offers a new one), never back in the queue
                 Effect::Requeue { job, .. } if is_canary(&job) => {
@@ -2504,62 +2708,31 @@ impl Queue {
                     let Some(j) = st.job(&job) else {
                         continue;
                     };
-                    // the next attempt's log starts afresh; this one's is kept as its own (file work, after the ack)
-                    let (dir, n) = (self.exec_root.join(&job), j.attempt);
-                    let kept = dir.join(format!("log.{n}"));
+                    let n = j.attempt;
                     let why = requeue_of(&reason);
-                    let rename = move |b: &saman::Blocking| {
-                        annall::done(
-                            eitri::fs::rename(b, dir.join("log"), &kept),
-                            "eitri::fs::rename",
-                        );
-                        kept
-                    };
                     let Some(suite) = j.place.suite.clone() else {
-                        Self::file_effect(st, "a requeued attempt's log kept", rename, None);
                         let fx = st.apply(&job, jb::Event::Requeued(why), now);
                         self.carry(b2, st, fx, None, now, out);
                         continue;
                     };
                     // the rows its log shows have their results, so the next attempt runs only the rest: two
-                    // transitions, the log kept and read on the file thread, the rows and the requeue decided on the owner
-                    Self::file_effect(
-                        st,
-                        "a requeued attempt's rows",
-                        move |b| {
-                            let mut log = eitri::fs::read(b, rename(b)).unwrap_or_default();
-                            log.truncate(
-                                log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
-                            );
-                            log
-                        },
-                        Some(Box::new(
-                            move |b: &saman::Blocking, q: &Queue, st: &mut Core, log: Vec<u8>| {
-                                let r = RowsRequeue {
-                                    job: &job,
-                                    n,
-                                    suite: &suite,
-                                    why,
-                                };
-                                q.requeued_with_rows(b, st, r, &log)
-                            },
-                        )),
-                    );
+                    // transitions, the log read on the file thread, the rows and the requeue decided on the owner
+                    self.requeue_after_read(st, job, n, suite, why, now);
                 }
                 Effect::Lost { job } if is_canary(&job) => {
                     let lost =
                         forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
-                    self.canary_event(b2, st, &job, jb::Event::LinkLost { grace_until: None }, now);
-                    Self::canary_ended(st, &job, Some(lost), None);
+                    self.canary_event(b2, st, &job, jb::Event::LinkLost { runs_on: false }, now);
+                    Self::canary_ended(st, &job, Some(lost), None, "");
                 }
                 Effect::Lost { job } => {
                     let ev = match st.job(&job).map(|j| j.phase) {
                         Some(Phase::Detached { .. }) => jb::Event::GraceEnded,
-                        _ => jb::Event::LinkLost { grace_until: None },
+                        _ => jb::Event::LinkLost { runs_on: false },
                     };
                     let fx = st.apply(&job, ev, now);
                     self.carry(b2, st, fx, Some(&job), now, out);
-                    match st.store.get(&job).map(|j| j.phase) {
+                    match st.store.phase(&job) {
                         Some(Phase::Ended(End {
                             how: How::Lost(_), ..
                         })) => out.push(Outcome::Lost { id: job }),
@@ -2589,33 +2762,73 @@ impl Queue {
                         nonce: a.nonce,
                     };
                     let runner = a.runner.clone();
+                    // a late attempt whose job has not ended is stopped, its log and result kept: the job runs again, and
+                    // never beside it on one machine. After the job's end only one whose rows another attempt ran is
+                    // stopped. The attempt's own record says it is late: its number alone does not, as the offer after a
+                    // refused one has the same number. The job may have ended by now, so its late facts are read, not the
+                    // live job; with the job pruned nothing can use the attempt, and it is stopped too
+                    let facts = st.store.late_facts(&job);
+                    let stop = a.state == super::super::attempts::AttemptState::Requeued
+                        && (a.stop.is_some()
+                            || facts.as_ref().is_none_or(|j| !j.ended || j.selects_rows));
+                    if stop && st.runners.contains_key(&runner) {
+                        st.attempts.stop_sent(&r, now);
+                    }
+                    let Some(facts) = facts else {
+                        // nobody knows which keys its log holds, so none of it is taken in. With no attach its runner
+                        // sends no end of it: the hub forgets it here, and its next list lets the folder there go
+                        self.redactors().remove(&(job.clone(), attempt));
+                        st.attempts.drop_late(&job, attempt);
+                        st.refresh_routes(&job);
+                        if stop && let Some(rr) = st.runners.get(&runner) {
+                            rr.session.send(Frame::Cancel { r });
+                        }
+                        continue;
+                    };
+                    let live = !facts.ended;
                     // a keyed job's log is taken in again only through a redactor of all its keys, from where the
                     // hub's copy ends; with a key not back yet it waits for `runners/keys`
-                    let keys = st.job(&job).map(|j| j.place.keys).unwrap_or_default();
+                    let keys = facts.keys;
                     let copied = self
                         .redactors()
                         .get(&(job.clone(), attempt))
                         .map(|rd| rd.consumed);
-                    let offset = if keys.is_empty() {
-                        offset
-                    } else if let Some(c) = copied {
-                        c
-                    } else if self.keys.missing(&keys).is_empty() {
-                        self.new_redactor(b2, st, &r, true)
-                    } else {
-                        // its log and result wait for the keys (a hub restart): the user is asked for them, a card
-                        // that is never answered from the event
-                        self.keys.ask(&self.keys.missing(&keys));
-                        continue;
-                    };
-                    // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row
-                    // runs to its end twice
-                    let stop = st.cancel_late.remove(&(job.clone(), attempt));
-                    if let Some(rr) = st.runners.get(&runner) {
-                        rr.session.send(Frame::Attach {
-                            r: r.clone(),
-                            log_offset: offset,
+                    let offset = 'from: {
+                        if keys.is_empty() {
+                            break 'from Some(offset);
+                        }
+                        if copied.is_some() {
+                            break 'from copied;
+                        }
+                        // its log and result wait for the keys that are not here (a restart): they are asked for (of
+                        // the user by a card that is never answered from the event); not for a job that has ended
+                        let from = self.masked_from(b2, st, &r, &keys).and_then(|from| {
+                            if from.is_none() && live {
+                                self.want_for_log(st, &runner, &r, &keys)?;
+                            }
+                            Ok(from)
                         });
+                        // and in the jobs service nothing is leased for an ended job, so its log can never be masked
+                        let never = !live && self.keys.is_leased();
+                        let why = match from {
+                            Ok(None) if never => "the job has ended".to_string(),
+                            Ok(from) => break 'from from,
+                            Err(why) => why,
+                        };
+                        let no = keyed::Refused { runner, r, why };
+                        self.keyless(b2, st, &no, now, out);
+                        if stop && let Some(rr) = st.runners.get(&no.runner) {
+                            rr.session.send(Frame::Cancel { r: no.r });
+                        }
+                        continue 'effects;
+                    };
+                    if let Some(rr) = st.runners.get(&runner) {
+                        if let Some(log_offset) = offset {
+                            rr.session.send(Frame::Attach {
+                                r: r.clone(),
+                                log_offset,
+                            });
+                        }
                         if stop {
                             rr.session.send(Frame::Cancel { r });
                         }
@@ -2645,19 +2858,11 @@ struct SyncAsk<'a> {
     refs: &'a [String],
 }
 
-/// A requeue of JOB's attempt N, whose SUITE reads rows, for WHY: what [`Queue::requeued_with_rows`] records.
-struct RowsRequeue<'a> {
-    job: &'a str,
-    n: u32,
-    suite: &'a Suite,
-    why: jb::Requeue,
-}
-
-/// How an attempt on a runner ended: its number, verdict and result, the runner when it is a `shared` one, the runner
-/// it ran on, and what it returned to put back.
+/// How an attempt on a runner ended: its number, its verdict and the job's ([`verdicts_of`]), the result, the runner when
+/// it is a `shared` one, the runner it ran on, and what it returned to put back.
 struct Ran {
     attempt: u32,
-    verdict: forseti::Verdict,
+    verdicts: jb::Verdicts,
     result: Value,
     shared: Option<String>,
     machine: Option<String>,
@@ -2668,8 +2873,29 @@ struct Ran {
     oom: Option<jb::OomRun>,
 }
 
-/// The most memory an `oom` re-run may ask (design §5.6): the job's own `mem.max`, and no more than the machine gives
-/// jobs when the hub knows that figure (MACHINE_MIB, [`Core::machine_mib`]).
-pub(super) fn ceiling_mib(job_max_mib: u64, machine_mib: Option<u64>) -> u64 {
-    forseti::ceiling::hard(job_max_mib, machine_mib)
+/// What a runner's list says of a frozen attempt, as the job store's event takes it ([`jb::Event::Reattached`]).
+fn reported_of(z: &hofr::FrozenInfo) -> jb::Reported {
+    jb::Reported {
+        why: match &z.by {
+            Some(by) => jb::phase::FrozenWhy::User { by: by.clone() },
+            None => frozen_why(z.need_mib, z.signal, z.pct, z.disk_mbs),
+        },
+        box_left_s: z.box_left_s,
+    }
+}
+
+/// Why the runner's controller froze an attempt: for SIGNAL at PCT percent, with the job's own work on a full disk
+/// (DISK_MBS); NEED_MIB is the job's need.
+fn frozen_why(
+    need_mib: u64,
+    signal: Option<forseti::control::Signal>,
+    pct: u32,
+    disk_mbs: Option<u64>,
+) -> jb::phase::FrozenWhy {
+    jb::phase::FrozenWhy::Control {
+        need_mib,
+        signal,
+        pct,
+        disk_mbs,
+    }
 }

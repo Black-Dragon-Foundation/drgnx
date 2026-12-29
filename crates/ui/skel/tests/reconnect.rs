@@ -4,9 +4,7 @@
 //! The descriptor and thread counts of the twenty-cycle tests are the process's, so every test here holds `SERIAL`:
 //! those two exclusively, the others shared.
 
-mod common;
-
-use common::*;
+use crate::common::{self, *};
 use skel::api::*;
 use skel::caps::NhShellCaps;
 use skel::event::*;
@@ -22,9 +20,8 @@ const BTN_LEFT: u32 = 272;
 /// The evdev code of "a".
 const KEY_A: u32 = 30;
 
-mod reconnect {
+mod reconnect_cases {
     use super::*;
-    use kvardi::Px;
 
     fn shared() -> std::sync::RwLockReadGuard<'static, ()> {
         SERIAL.read().unwrap_or_else(|e| e.into_inner())
@@ -128,11 +125,7 @@ mod reconnect {
 
     /// Draw window `w` whole at `width` x `height` device px, commit it and flush.
     fn draw(shell: &mut WaylandShell, w: u64, width: i32, height: i32) {
-        let b = shell.present_begin(w, width, height).unwrap();
-        // SAFETY: the buffer is `stride * h` writable bytes.
-        unsafe { std::ptr::write_bytes(b.pixels, 0x80, (b.stride * b.h) as usize) };
-        shell.present_commit(w, &[]).unwrap();
-        shell.flush().unwrap();
+        fill(shell, w, (width, height), GREY, &[]);
     }
 
     /// The string after `"data":` in a recorder reply (plain text without escapes).
@@ -270,33 +263,14 @@ mod reconnect {
             let rec = Recorder::start(b, "sway");
             let mut shell = open(b, &rec);
             mapped_window(&mut shell, 64, 48);
-            restart(
-                b,
-                &rec,
-                r#"{"cmd":"restart","mode":"keep-socket","down_ms":300}"#,
-            );
-            let lost_at = Instant::now();
+            restart(b, &rec, r#"{"cmd":"restart","mode":"hold-socket"}"#);
             until_reconnecting(&mut shell);
             // the connect succeeds and waits in the backlog: the bounded steps say not yet until it is served
-            let mut timeouts = 0;
-            loop {
-                match shell.reconnect(50) {
-                    Ok(()) => break,
-                    Err(ShellError::Timeout) => timeouts += 1,
-                    Err(e) => panic!("reconnect: {e:?}"),
-                }
-                assert!(lost_at.elapsed() < Duration::from_secs(3), "never served");
+            for _ in 0..2 {
+                assert_eq!(shell.reconnect(50), Err(ShellError::Timeout));
             }
-            assert!(
-                timeouts >= 2,
-                "only {timeouts} steps waited for the backlog"
-            );
-            assert!(
-                lost_at.elapsed() >= Duration::from_millis(250),
-                "{:?}",
-                lost_at.elapsed()
-            );
-            wait_event(&mut shell, Kind::Reconnected);
+            restart(b, &rec, r#"{"cmd":"restart_up"}"#);
+            reconnect_within(&mut shell, 3);
             // one connection for the shell, one for its reconnect
             let c = rec.control(b, r#"{"cmd":"connections"}"#);
             assert_eq!(number(&c, "accepted"), Some(2), "{c}");
@@ -315,15 +289,13 @@ mod reconnect {
             let rec = Recorder::start(b, "sway");
             let mut shell = open(b, &rec);
             mapped_window(&mut shell, 64, 48);
-            restart(
-                b,
-                &rec,
-                r#"{"cmd":"restart","mode":"rebind","down_ms":300}"#,
-            );
+            restart(b, &rec, r#"{"cmd":"restart","mode":"gone"}"#);
             until_reconnecting(&mut shell);
-            // no socket for a while (ENOENT): the step ends in a timeout (no wall time is asserted: a loaded machine
-            // may delay it by any amount)
+            // no socket (ENOENT): the step ends in a timeout (no wall time is asserted: a loaded machine may delay it by
+            // any amount)
             assert_eq!(shell.reconnect(50), Err(ShellError::Timeout));
+            // the name is bound again
+            restart(b, &rec, r#"{"cmd":"restart_up"}"#);
             reconnect_within(&mut shell, 3);
             let c = rec.control(b, r#"{"cmd":"connections"}"#);
             assert_eq!(number(&c, "live"), Some(1), "{c}");
@@ -338,26 +310,15 @@ mod reconnect {
             let rec = Recorder::start(b, "sway");
             let mut shell = open(b, &rec);
             mapped_window(&mut shell, 64, 48);
-            restart(
-                b,
-                &rec,
-                r#"{"cmd":"restart","mode":"keep-socket","down_ms":1500}"#,
-            );
+            restart(b, &rec, r#"{"cmd":"restart","mode":"hold-socket"}"#);
             until_reconnecting(&mut shell);
-            let mut steps = 0;
-            loop {
-                // a step that returns is the check: the loop ends or the step bound fails it; no wall time is
-                // asserted, since a loaded machine may delay one step by any amount
-                let r = shell.reconnect(50);
-                if r.is_ok() {
-                    break;
-                }
-                assert_eq!(r, Err(ShellError::Timeout));
-                steps += 1;
-                assert!(steps < 200, "never reconnected");
+            // a step that returns is the check: nobody serves the socket, so one that waited for an answer would hang;
+            // no wall time is asserted, since a loaded machine may delay one step by any amount
+            for _ in 0..10 {
+                assert_eq!(shell.reconnect(50), Err(ShellError::Timeout));
             }
-            assert!(steps >= 10, "only {steps} steps across 1.5 s down");
-            wait_event(&mut shell, Kind::Reconnected);
+            restart(b, &rec, r#"{"cmd":"restart_up"}"#);
+            reconnect_within(&mut shell, 3);
         })
         .unwrap();
     }
@@ -416,14 +377,13 @@ mod reconnect {
             let ev = wait_event(&mut shell, Kind::Configure);
             let serial = common::configure_of(&ev).serial;
             shell.ack_configure(w, serial, NHSHELL_ACK_CONTENT).unwrap();
-            // every slot counts as released: the buffer drawn before the loss comes back with its pixels, nothing drawn
-            let b = shell.present_begin(w, 64, 48).unwrap();
-            assert_eq!(b.age, 1, "the buffer of the last frame, released");
-            // SAFETY: the begun buffer is `stride * h` readable bytes until the commit.
-            assert_eq!(unsafe { *b.pixels }, 0x80);
-            shell
-                .present_commit(w, &[glitnir::geom::Rect::new(Px(0), Px(0), Px(64), Px(48))])
-                .unwrap();
+            // every slot counts as released, and nothing of it is on the new compositor's screen: the buffer drawn before
+            // the loss comes back with its memory, as one of unknown pixels, and the picture is a whole one
+            let leases = shell.present_begin(w, 64, 48).unwrap();
+            assert_eq!(leases.age(), 0);
+            assert!(leases.source_memory().is_none(), "no picture is shown yet");
+            assert_eq!(leases.pixels()[0], GREY, "the same memory");
+            shell.present_commit(w, leases, &[]).unwrap();
             shell.flush().unwrap();
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
@@ -434,6 +394,55 @@ mod reconnect {
                 assert!(Instant::now() < deadline, "the old bytes never showed");
                 stund::sleep_blocking(Duration::from_millis(20));
             }
+        })
+        .unwrap();
+    }
+
+    /// The compositor goes while a picture is painted, and comes back before the paint ends: the paint still writes into
+    /// memory that is there, what it answers is shown on no surface of the new connection, and the next picture is a whole
+    /// one in another buffer.
+    #[test]
+    fn an_answer_of_an_old_connection_is_dropped() {
+        saman::entry(|b| {
+            let _g = shared();
+            let rec = Recorder::start(b, "sway");
+            let mut shell = open(b, &rec);
+            let w = mapped_window(&mut shell, 64, 48);
+            let mut old = shell.present_begin(w, 64, 48).unwrap();
+            assert!(old.source_memory().is_some(), "painted from the first one");
+            assert!(shell.present_open(w, &old));
+            restart(b, &rec, r#"{"cmd":"restart","mode":"keep-socket"}"#);
+            until_reconnecting(&mut shell);
+            assert!(!shell.present_open(w, &old), "nothing can be shown now");
+            let seq = next_seq(b, &rec);
+            reconnect_within(&mut shell, 3);
+            // the paint goes on all this time
+            old.canvas().target.px.fill(0xff00_ff00);
+            assert_eq!(mapped_buffers(b), 2);
+            assert!(!shell.present_open(w, &old), "it is for the old connection");
+            let c = configure_of(&mut shell, w);
+            shell
+                .ack_configure(w, c.serial, NHSHELL_ACK_CONTENT)
+                .unwrap();
+            assert_eq!(
+                shell.present_commit(w, old, &[]),
+                Err(ShellError::State),
+                "the old answer was shown"
+            );
+            assert_eq!(mapped_buffers(b), 0, "its memory went with it");
+            let next = shell.present_begin(w, 64, 48).unwrap();
+            assert_eq!(next.age(), 0);
+            assert!(next.source_memory().is_none(), "a whole picture");
+            shell.present_drop(w, next);
+            fill(&mut shell, w, (64, 48), 0xffff_0000, &[]);
+            sync(b, &shell);
+            let pid = shell.surface_protocol_id(w).unwrap();
+            let shown: Vec<String> = commits(b, &rec, seq, pid)
+                .into_iter()
+                .filter(|c| c.contains("\"buffer\":{"))
+                .collect();
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            assert!(shown[0].contains("\"rect\":[0,0,64,48]}]"), "{shown:?}");
         })
         .unwrap();
     }
@@ -589,7 +598,7 @@ mod reconnect {
     }
 
     /// A popup closed at the reconnect is the host's until it destroys the popup in turn (the glue's `DELETE` of a
-    /// tip waits for Emacs to read it): no new window takes its id, though the new connection hands out the low ids
+    /// tip waits for the host to read it): no new window takes its id, though the new connection hands out the low ids
     /// again.  Windows made before the popups and gone before the restart put the popups' ids above what the new
     /// connection starts with.  Bare surfaces then take the new connection's ids one at a time up to just below a
     /// closed popup's, so the next window's surface is the one with that protocol id; the test sees that it is.
@@ -657,7 +666,7 @@ mod reconnect {
             draw(&mut shell, top, 200, 100);
             // the ids the new connection's objects gave back are free again before the bare surfaces count up: the
             // recorder's `delete_id`s are read
-            shell.roundtrip().unwrap();
+            shell.reader_roundtrip(b2, Duration::from_secs(10)).unwrap();
             let mut closed = [a, b];
             closed.sort_unstable();
             let mut hit = None;

@@ -3,7 +3,7 @@
 use crate::store::{CoordError, Tx};
 
 /// `Ok(None)` for "no such row", every other SQLite error as it is.
-pub(crate) fn opt<T>(r: Result<T, urdr::SqliteError>) -> Result<Option<T>, CoordError> {
+pub fn opt<T>(r: Result<T, urdr::SqliteError>) -> Result<Option<T>, CoordError> {
     match r {
         Ok(v) => Ok(Some(v)),
         Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),

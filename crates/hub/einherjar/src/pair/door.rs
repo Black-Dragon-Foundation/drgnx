@@ -121,7 +121,7 @@ pub fn refused_text(reason: &str, lines: Option<[u64; 2]>) -> String {
             format!("the file changed on disk under the user's unsaved edits: {REREAD}")
         }
         "read-only" => "the buffer is read-only in the editor".to_string(),
-        "locked" => "another Emacs has this file locked".to_string(),
+        "locked" => "another editor has this file locked".to_string(),
         "not-open" => "not open in the editor; ask the user to open it".to_string(),
         "pair-off" => OFF_BY_USER.to_string(),
         "held" => HELD.to_string(),
@@ -492,9 +492,8 @@ impl Door {
             .await
     }
 
-    /// [`Door::write`] of SESSION's STEP (the editor's change carries it into the edit history), with RECORD told a
-    /// write to a file open nowhere before it lands on disk (the session's history, so the watcher does not count it
-    /// as an outside edit).
+    /// [`Door::write`] of SESSION's STEP (the editor's change carries it into the edit history), with RECORD given a
+    /// write to a file open nowhere and its rename (the session's history, which makes the two one step).
     #[allow(clippy::too_many_arguments)]
     pub async fn write_with(
         self: &Arc<Self>,
@@ -639,7 +638,7 @@ impl Door {
             st.served.get(&(session.to_string(), real.clone())).cloned()
         };
         let (root, file) = (root.to_path_buf(), real.clone());
-        let text = crate::clock::blocking(move |b| {
+        let (text, kept) = crate::clock::blocking(move |b| {
             super::disk::write(b, &root, &file, served.as_ref(), &kind, record)
         })
         .await
@@ -651,7 +650,14 @@ impl Door {
                 version: None,
             },
         );
-        Ok("written to the file on disk (no editor has it open)".to_string())
+        let mut told = "written to the file on disk (no editor has it open)".to_string();
+        for path in kept {
+            told.push_str(&format!(
+                "; a text that was not in the file is kept in {}",
+                path.display()
+            ));
+        }
+        Ok(told)
     }
 
     /// Write ID of SESSION to FILE ended: its pending entry goes; APPLIED, the session is in FILE on RANGE, editing.
@@ -1395,12 +1401,14 @@ mod tests {
                 .unwrap();
             let link = root.join("in.txt").to_string_lossy().into_owned();
             door.read("s1", &root, &eff, &link).await.unwrap();
+            use crate::history::Landing;
             let seen = Arc::new(Mutex::new(Vec::new()));
             let s2 = seen.clone();
-            let record: super::super::disk::Record =
-                Box::new(move |bk: &saman::Blocking, p: &Path, b: &[u8]| {
+            let record: super::super::disk::Record = Box::new(
+                move |bk: &saman::Blocking, p: &Path, b: &[u8], _: &Arc<Landing>| {
                     lock(&s2).push((p.to_path_buf(), b.to_vec(), eitri::fs::read(bk, p).unwrap()));
-                });
+                },
+            );
             let whole = |c: &str| WriteKind::Whole { content: c.into() };
             door.write_with("s1", 0, &root, &eff, &link, whole("A\n"), Some(record))
                 .await

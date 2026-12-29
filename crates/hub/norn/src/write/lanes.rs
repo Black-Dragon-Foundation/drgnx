@@ -11,7 +11,7 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, Ent};
+use urdr::graph::entity::{self, Changes, Ent, Home};
 use urdr::graph::{Tx, WriteError};
 
 use crate::lifecycle::Reason;
@@ -284,7 +284,7 @@ pub fn put(tx: &mut Tx<'_>, p: LanePut) -> Result<String, WriteError> {
             lane::create(
                 tx,
                 id.clone(),
-                plan.project,
+                Home::like(&plan),
                 format!(
                     "lane {} of {}",
                     p.name,

@@ -58,8 +58,8 @@ Your words never meet a gate.
 
 | Gate | What meets it |
 |---|---|
-| `spec_approved` | The user approves the spec (`ratatoskr task approve ID spec`). |
-| `plan_approved` | The user approves the plan (`ratatoskr task approve ID plan`). |
+| `spec_approved` | The user approves the spec (`drgnx task approve ID spec`). |
+| `plan_approved` | The user approves the plan (`drgnx task approve ID plan`). |
 | red | One run in which each red row (a test that the plan names) ran and failed on an assertion. |
 | green | A later run, at a later tree, in which the same rows pass and the rest of the check is green. |
 | mutations | For each mutation of the plan, a run in which its row failed. |
@@ -84,7 +84,7 @@ A waiting task did not fail. Do not start a new approach to make it move.
 ## When `work op=next` gives no task
 
 Stop. Tell the user that no task is under way. Do not choose a task yourself. If the user asks you to choose, call
-`work op=task` for the ready tasks and propose one.
+`work op=task_ready` for the ready tasks and propose one.
 
 ## When the hub refuses a call
 

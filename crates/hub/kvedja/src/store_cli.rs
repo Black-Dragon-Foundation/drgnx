@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use runstav::paths::{self, Env};
+use runstav::stores::Kind;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreCommand {
@@ -22,12 +23,33 @@ pub enum StoreCommand {
     Plan { json: bool },
     /// `apply [--accept-loss] [--json]`: open every store file as the update does (the update's step; no hub may run).
     /// HELD_LOCK_FD (`--held-lock-fd N`, the update's own): the update holds the hub's lock and passed it as descriptor
-    /// N, so this command takes none and lets none go.
+    /// N, so this command takes none and lets none go. COPIES (`--copies work=3,…`, the update's own): the kept stores
+    /// that the update copied into new folders, each with its folder number; only these kept stores are opened.
     Apply {
         accept_loss: bool,
         json: bool,
         held_lock_fd: Option<i32>,
+        copies: Option<Vec<(Kind, u32)>>,
     },
+}
+
+/// The `--copies` list: `name=number` words with commas, none for an empty text.
+fn parse_copies(said: &str) -> villa::Result<Vec<(Kind, u32)>> {
+    said.split(',')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            word.split_once('=')
+                .and_then(|(name, n)| {
+                    let kind = Kind::ALL.into_iter().find(|k| k.name() == name)?;
+                    Some((kind, n.parse().ok()?))
+                })
+                .ok_or_else(|| {
+                    villa::Error::invalid(format!(
+                        "store: --copies takes name=number, not {word:?}"
+                    ))
+                })
+        })
+        .collect()
 }
 
 /// `reset NAME [--yes]`, `restore NAME FILE [--yes]`, `plan [--json]` or `apply [--accept-loss] [--json]`.
@@ -37,6 +59,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
     let mut json = false;
     let mut accept_loss = false;
     let mut held_lock_fd = None;
+    let mut copies = None;
     let mut args = args;
     while let Some(a) = args.next() {
         let a = a
@@ -57,6 +80,15 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
                         })?,
                 );
             }
+            "--copies" => {
+                let said = args
+                    .next()
+                    .and_then(|n| n.into_string().ok())
+                    .ok_or_else(|| {
+                        villa::Error::invalid("store: --copies takes a list of stores")
+                    })?;
+                copies = Some(parse_copies(&said)?);
+            }
             w if w.starts_with("--") => {
                 return Err(villa::Error::invalid(format!("store: unknown option {w}")));
             }
@@ -75,6 +107,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
             accept_loss,
             json,
             held_lock_fd,
+            copies,
         }),
         (Some("reset"), Some(name), None, None) => Ok(StoreCommand::Reset { name, yes }),
         (Some("restore"), Some(name), Some(file), None) => Ok(StoreCommand::Restore {
@@ -89,7 +122,11 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
 }
 
 /// The file kind NAME names, and where its one file is under ENV.
-fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), String> {
+fn locate(
+    b: &saman::Blocking,
+    env: &Env,
+    name: &str,
+) -> Result<(&'static urdr::Schema, PathBuf), String> {
     let Some(s) = urdr::schema::all().find(|s| s.file == name) else {
         let known: Vec<&str> = urdr::schema::all().map(|s| s.file).collect();
         return Err(format!(
@@ -97,23 +134,20 @@ fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), Str
             known.join(", ")
         ));
     };
-    match s.place {
-        urdr::schema::Place::One(root, rel) => {
-            let base = match root {
-                urdr::schema::Root::Data => paths::data_dir(env),
-                urdr::schema::Root::State => paths::state_dir(env),
-            };
-            Ok((s, base.join(rel)))
-        }
-        urdr::schema::Place::Pattern(..) => Err(format!(
-            "store {name}: one file for each project; this command takes a store with one file"
-        )),
-    }
+    let stores = runstav::stores::Stores::of(b, env).map_err(|e| e.to_string())?;
+    crate::update::plan::one_file(env, &stores, s)
+        .map_err(|e| e.to_string())?
+        .map(|file| (s, file))
+        .ok_or_else(|| {
+            format!(
+                "store {name}: one file for each project; this command takes a store with one file"
+            )
+        })
 }
 
 /// An error line on stderr and exit 1.
 fn failed(text: &str) -> i32 {
-    annall::err_line(&format!("ratatoskr: {text}"));
+    annall::err_line(&format!("drgnx: {text}"));
     1
 }
 
@@ -123,7 +157,7 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
     match confirm(yes, terminal) {
         Confirm::Go => true,
         Confirm::Refuse => {
-            annall::err_line("ratatoskr: not a terminal to ask; run it with --yes");
+            annall::err_line("drgnx: not a terminal to ask; run it with --yes");
             false
         }
         Confirm::Ask => ask(
@@ -138,15 +172,10 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
 /// refuses the change (`ratatoskr stop` first), and no hub starts while the change runs. The lock lets go when the
 /// returned value drops.
 fn hold_hub_lock(b: &saman::Blocking, env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
-    let lock = paths::lock_path(&paths::socket_path(b, env));
-    if let Some(dir) = lock.parent() {
-        paths::private_dir(b, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    match crate::lock::acquire(b, &lock, &crate::lock::System) {
-        Ok(held) => Ok(held),
-        Err(crate::lock::LockError::Io(e)) => Err(format!("cannot tell whether a hub runs: {e}")),
-        Err(_) => Err(format!("a hub runs: `ratatoskr stop` first, then {what}")),
-    }
+    crate::lock::hold(b, env).map_err(|e| match e {
+        crate::lock::HoldError::Held => format!("a hub runs: `drgnx stop` first, then {what}"),
+        e => format!("cannot tell whether a hub runs: {e}"),
+    })
 }
 
 /// Run COMMAND for ENV. TERMINAL is whether the user can be asked. Exit codes: 0 done, 1 refused or failed.
@@ -158,8 +187,9 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
             accept_loss,
             json,
             held_lock_fd,
+            copies,
         } => {
-            // the update's own: its lock, held across stop, backup, apply and swap, is passed in; ours is a copy of the
+            // the update's own: its lock, held across stop, copy, apply and swap, is passed in; ours is a copy of the
             // descriptor, dropped without an unlock
             let (_taken, _passed) = match held_lock_fd {
                 Some(fd) => {
@@ -174,10 +204,10 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
                     Err(why) => return failed(&why),
                 },
             };
-            return crate::update::plan::run_apply(b, env, *accept_loss, *json);
+            return crate::update::plan::run_apply(b, env, *accept_loss, *json, copies.as_deref());
         }
     };
-    let (schema, path) = match locate(env, name) {
+    let (schema, path) = match locate(b, env, name) {
         Ok(found) => found,
         Err(why) => return failed(&why),
     };
@@ -186,7 +216,7 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
         Err(why) => return failed(&why),
     };
     let install = urdr::schema::Install {
-        commit: crate::version::COMMIT,
+        commit: crate::version::commit(),
         backup_root: paths::data_dir(env).join("backup"),
         by: urdr::schema::By::StoreReset,
         log: urdr::schema::Log::default(),
@@ -219,11 +249,19 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
                 return 1;
             }
             if eitri::fs::present(b, &path) {
-                let copied = urdr::open_readonly(&path)
-                    .and_then(|c| urdr::schema::backup(b, &c, &path, &install));
-                if let Err(e) = copied {
-                    return failed(&format!("{name}: the backup failed, nothing changed: {e}"));
-                }
+                let kept = match urdr::schema::keep(b, &path, &install) {
+                    Ok(kept) => kept,
+                    Err(e) => {
+                        return failed(&format!("{name}: the backup failed, nothing changed: {e}"));
+                    }
+                };
+                let not_checked = kept.unchecked.map_or_else(String::new, |why| {
+                    format!(" (not checked: it cannot be read whole: {why})")
+                });
+                annall::out_line(&format!(
+                    "{name}: the file that was there is backed up as it was: {}{not_checked}",
+                    kept.backup.path.display()
+                ));
             }
             match urdr::schema::restore(b, file, &path) {
                 Ok(()) => {
@@ -321,17 +359,31 @@ mod tests {
             StoreCommand::Apply {
                 accept_loss: true,
                 json: false,
-                held_lock_fd: None
+                held_lock_fd: None,
+                copies: None,
             }
         );
         assert_eq!(
-            words(&["apply", "--held-lock-fd", "7"]).unwrap(),
+            words(&[
+                "apply",
+                "--held-lock-fd",
+                "7",
+                "--copies",
+                "work=3,streams=1"
+            ])
+            .unwrap(),
             StoreCommand::Apply {
                 accept_loss: false,
                 json: false,
-                held_lock_fd: Some(7)
+                held_lock_fd: Some(7),
+                copies: Some(vec![(Kind::Work, 3), (Kind::Streams, 1)]),
             }
         );
+        assert!(matches!(
+            words(&["apply", "--copies", ""]).unwrap(),
+            StoreCommand::Apply { copies: Some(c), .. } if c.is_empty()
+        ));
+        assert!(words(&["apply", "--copies", "cache=1"]).is_err());
         for bad in [
             &["apply", "--held-lock-fd"][..],
             &["apply", "--held-lock-fd", "x"],
@@ -381,13 +433,8 @@ mod tests {
                 false,
             );
             assert_eq!(code, 0);
-            let backups: Vec<_> =
-                eitri::fs::read_dir(b, runstav::paths::data_dir(&env).join("backup"))
-                    .unwrap()
-                    .flatten()
-                    .collect();
-            assert_eq!(backups.len(), 1, "one snapshot folder");
-            let copy = backups[0].path().join("work.db");
+            let copy = runstav::paths::data_dir(&env).join("backup/replaced/work.db.1");
+            assert!(eitri::fs::present(b, &copy), "the old file is kept");
             let old = urdr::open_readonly(&copy).unwrap();
             let n: i64 = old
                 .query_row("select count(*) from event", [], |r| r.get(0))
@@ -451,9 +498,8 @@ mod tests {
                 std::os::unix::fs::PermissionsExt::from_mode(0o700),
             )
             .unwrap();
-            let _hub =
-                crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
-                    .expect("the lock of a running hub");
+            let _hub = crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
+                .expect("the lock of a running hub");
             let before = eitri::fs::read(b, &file).unwrap();
             let code = run_with(
                 b,
@@ -493,9 +539,8 @@ mod tests {
                 std::os::unix::fs::PermissionsExt::from_mode(0o700),
             )
             .unwrap();
-            let hub =
-                crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
-                    .expect("the lock of a running hub");
+            let hub = crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
+                .expect("the lock of a running hub");
             let before = eitri::fs::read(b, &file).unwrap();
             let code = run_with(
                 b,
@@ -504,6 +549,7 @@ mod tests {
                     accept_loss: true,
                     json: false,
                     held_lock_fd: None,
+                    copies: None,
                 },
                 false,
             );
@@ -522,13 +568,14 @@ mod tests {
                     &StoreCommand::Apply {
                         accept_loss: true,
                         json: false,
-                        held_lock_fd: None
+                        held_lock_fd: None,
+                        copies: None,
                     },
                     false
                 ),
                 0
             );
-            crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
+            crate::lock::acquire(b, &runstav::paths::lock_path(&socket))
                 .expect("the lock is free after the command");
         })
         .unwrap();
@@ -554,6 +601,7 @@ mod tests {
                 accept_loss: true,
                 json: false,
                 held_lock_fd: Some(fd),
+                copies: None,
             },
             false,
         )
@@ -568,8 +616,7 @@ mod tests {
             let file = work_db_at_19(b, &env);
             let path = lock_dir(b, &env);
             // the update's lock, held by the parent; the child gets a copy of the descriptor
-            let update =
-                crate::lock::acquire(b, &path, &crate::lock::System).expect("the update's lock");
+            let update = crate::lock::acquire(b, &path).expect("the update's lock");
             let fd = update.share().unwrap().into_raw_fd();
             assert_eq!(
                 apply_with_fd(b, &env, fd),
@@ -585,14 +632,14 @@ mod tests {
             assert_ne!(schema, "19", "the file went forward");
             assert!(
                 matches!(
-                    crate::lock::holder(b, &path, &crate::lock::System).unwrap(),
+                    crate::lock::holder(b, &path).unwrap(),
                     crate::lock::Holder::Ratatoskr { .. }
                 ),
                 "the command let the update's lock stay"
             );
             drop(update);
             assert_eq!(
-                crate::lock::holder(b, &path, &crate::lock::System).unwrap(),
+                crate::lock::holder(b, &path).unwrap(),
                 crate::lock::Holder::Nobody
             );
         })
@@ -609,7 +656,7 @@ mod tests {
             let path = lock_dir(b, &env);
             let before = eitri::fs::read(b, &file).unwrap();
             // a hub holds the lock; the descriptor is another file (nobody holds that one's lock: only the file check refuses)
-            let hub = crate::lock::acquire(b, &path, &crate::lock::System).unwrap();
+            let hub = crate::lock::acquire(b, &path).unwrap();
             let other = eitri::fs::open(b, &file).unwrap().into_raw_fd();
             assert_eq!(apply_with_fd(b, &env, other), 1, "not the lock file");
             // the lock file, open, while a hub holds it through another open file
@@ -663,6 +710,162 @@ mod tests {
                 b,
                 runstav::paths::data_dir(&env).join("backup")
             ));
+        })
+        .unwrap();
+    }
+
+    /// The way back for a lost jobs.db: no file at the path, and the `-wal` of the lost one beside it. A hub that started
+    /// again before the command refuses it, with the command that helps, and nothing changes.
+    #[test]
+    fn a_lost_jobs_db_is_restored_and_its_old_wal_does_not_reach_the_copy() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let (_, live) = locate(b, &env, "jobs.db").unwrap();
+            eitri::fs::create_dir_all(b, live.parent().unwrap()).unwrap();
+            let make = |name: &str, value: &str| {
+                let file = d.path().join(name);
+                let c = urdr::open_fixture(&file).unwrap();
+                c.execute_batch(&format!(
+                    "pragma journal_mode = wal; create table t (v text); insert into t values ('{value}');"
+                ))
+                .unwrap();
+                (file, c)
+            };
+            let (copy, closed) = make("copy.db", "copy");
+            drop(closed);
+            // the lost file's connection stays open, so its log is whole
+            let (lost, _open) = make("lost.db", "lost");
+            let beside = |p: &std::path::Path| PathBuf::from(format!("{}-wal", p.display()));
+            eitri::fs::copy(b, beside(&lost), beside(&live)).unwrap();
+            let restore = StoreCommand::Restore {
+                name: "jobs.db".into(),
+                file: copy,
+                yes: true,
+            };
+
+            let hub = crate::lock::acquire(b, &lock_dir(b, &env)).expect("the lock of a hub");
+            let why = hold_hub_lock(b, &env, "change jobs.db").map(|_| ()).unwrap_err();
+            assert!(why.contains("`drgnx stop` first"), "{why}");
+            assert_eq!(run_with(b, &env, &restore, false), 1, "a hub runs");
+            assert!(!eitri::fs::present(b, &live), "nothing is written");
+            assert!(eitri::fs::present(b, beside(&live)), "nothing is removed");
+            drop(hub);
+
+            assert_eq!(run_with(b, &env, &restore, false), 0);
+            let v: String = urdr::open_readonly(&live)
+                .unwrap()
+                .query_row("select v from t", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v, "copy");
+        })
+        .unwrap();
+    }
+
+    /// A restore or a reset of the store file NAME, agreed to.
+    fn change(b: &saman::Blocking, env: &Env, name: &str, from: Option<&std::path::Path>) -> i32 {
+        let (name, yes) = (name.to_string(), true);
+        let command = match from {
+            Some(file) => StoreCommand::Restore {
+                name,
+                file: file.into(),
+                yes,
+            },
+            None => StoreCommand::Reset { name, yes },
+        };
+        run_with(b, env, &command, false)
+    }
+
+    /// Every restore and every reset keeps the file it replaces, also the second one of a version: each in a file of its
+    /// own, and none in the place of the update's snapshot, which `update --back` puts back.
+    #[test]
+    fn each_restore_and_reset_keeps_the_file_it_replaces() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(b, &env);
+            let copy = d.path().join("copy.db");
+            eitri::fs::copy(b, &file, &copy).unwrap();
+            let root = runstav::paths::data_dir(&env).join("backup");
+            let update = urdr::schema::snapshot_path(&file, &root, crate::version::commit());
+            eitri::fs::create_dir_all(b, update.parent().unwrap()).unwrap();
+            eitri::fs::copy(b, &copy, &update).unwrap();
+            let snapshot = eitri::fs::read(b, &update).unwrap();
+            for (kind, from) in [("one", Some(&copy)), ("two", Some(&copy)), ("three", None)] {
+                let c = urdr::open_fixture(&file).unwrap();
+                c.execute("insert into event (at, kind) values (2.0, ?1)", [kind])
+                    .unwrap();
+                drop(c);
+                assert_eq!(change(b, &env, "work.db", from.map(|f| &**f)), 0, "{kind}");
+            }
+            for (n, kind) in [(1, "one"), (2, "two"), (3, "three")] {
+                let kept = root.join(format!("replaced/work.db.{n}"));
+                assert!(eitri::fs::present(b, &kept), "the backup of {kind:?}");
+                let last: String = urdr::open_readonly(&kept)
+                    .unwrap()
+                    .query_row("select kind from event where at = 2.0", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(last, kind);
+            }
+            assert!(
+                eitri::fs::read(b, &update).unwrap() == snapshot,
+                "the update's snapshot is untouched"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A file that cannot be read is what a user wants to replace: a restore keeps it as it was, with its `-wal`, and goes
+    /// on. So does one over another file that stands beside the `-wal` of a lost one. The copy that comes in is checked.
+    #[test]
+    fn a_restore_keeps_a_file_that_fails_its_check_and_goes_on() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let (_, live) = locate(b, &env, "jobs.db").unwrap();
+            eitri::fs::create_dir_all(b, live.parent().unwrap()).unwrap();
+            let beside = |p: &std::path::Path| PathBuf::from(format!("{}-wal", p.display()));
+            let make = |name: &str| {
+                let file = d.path().join(name);
+                let c = urdr::open_fixture(&file).unwrap();
+                // the log holds the row's page and not the first one
+                c.execute_batch(&format!(
+                    "pragma journal_mode = wal; create table {name} (v text); pragma wal_checkpoint(truncate); \
+                     insert into {name} values ('{name}');"
+                ))
+                .unwrap();
+                (file, c)
+            };
+            let (copy, closed) = make("copy");
+            drop(closed);
+            let (lost, _open) = make("lost");
+            let (other, closed) = make("other");
+            drop(closed);
+            let bad = d.path().join("bad");
+            eitri::fs::write(b, &bad, "this is no database, and it is longer than a header is").unwrap();
+            let holds = || {
+                urdr::open_readonly(&live)
+                    .unwrap()
+                    .query_row("select v from copy", [], |r| r.get::<_, String>(0))
+                    .unwrap()
+            };
+            let same = |a: &std::path::Path, z: &std::path::Path| {
+                eitri::fs::read(b, a).unwrap() == eitri::fs::read(b, z).unwrap()
+            };
+            for (n, at_path) in [(1, &bad), (2, &other)] {
+                eitri::fs::copy(b, at_path, &live).unwrap();
+                eitri::fs::copy(b, beside(&lost), beside(&live)).unwrap();
+                assert_eq!(change(b, &env, "jobs.db", Some(&copy)), 0, "{at_path:?}");
+                assert_eq!(holds(), "copy", "{at_path:?}");
+                let kept = runstav::paths::data_dir(&env)
+                    .join(format!("backup/replaced/drgnx/hub/jobs.db.{n}"));
+                assert!(eitri::fs::present(b, &kept), "{at_path:?} is kept");
+                assert!(same(&kept, at_path), "{at_path:?} as it was");
+                assert!(same(&beside(&kept), &beside(&lost)), "with the log");
+            }
+
+            assert_eq!(change(b, &env, "jobs.db", Some(&bad)), 1, "a bad copy");
+            assert_eq!(holds(), "copy", "a bad copy replaces nothing");
         })
         .unwrap();
     }

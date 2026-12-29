@@ -4,9 +4,9 @@
 
 use std::collections::BTreeMap;
 
+use hofr::TestProgress;
 use runstav::methods::runners as wire;
 use runstav::methods::runners::TestCounts;
-use sleipnir::proto::TestProgress;
 
 /// When a running job last showed life, by the hub's clock at receipt (seconds since the epoch). A runner's own clock
 /// is never read here: a runner whose clock is minutes off does not make a job quiet, or never quiet.

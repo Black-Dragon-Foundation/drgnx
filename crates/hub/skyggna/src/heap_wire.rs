@@ -1,18 +1,50 @@
-//! The open heap graphs behind `debug/heap` and `debug/heap/close` (runstav `methods::debug_heap`; the handler is
-//! `ratatoskr::debug::heap_wire::serve`): a graph read at the current stop and laid out, kept by id so its next read
-//! keeps the cards' cells and says what changed; at each new stop of its session an open graph is read again and sent
-//! as `debug-heap` to the editor that opened it.
+//! `debug/heap` and `debug/heap/close` (runstav `methods::debug_heap`): the handler ([`serve`]) and the open graphs
+//! behind it: a graph read at the current stop and laid out, kept by id so its next read keeps the cards' cells and
+//! says what changed; at each new stop of its session an open graph is read again and sent as `debug-heap` to the editor
+//! that opened it.
 
 use super::Debug;
 use super::heap::{self, Graph, Limits, Node};
 use super::heap_layout::{self, Layout};
+use crate::host::Host;
+use runstav::methods::Params;
 use runstav::methods::debug_heap::{
-    DebugHeap, DebugHeapGraph, HeapCard, HeapCut, HeapEdge, HeapField, HeapNode,
+    DebugHeap, DebugHeapClosed, DebugHeapGraph, HeapCard, HeapCut, HeapEdge, HeapField, HeapNode,
 };
-use serde_json::json;
+use runstav::wire::{Error, ErrorCode};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use stofn::caller::Caller;
+
+fn err(message: impl ToString) -> Error {
+    Error::new(ErrorCode::Internal, message.to_string())
+}
+
+/// P served by the heap graph's methods, or handed back.
+pub async fn serve(
+    front: &dyn Host,
+    caller: &Caller,
+    p: Params,
+) -> Result<Result<Value, Error>, Box<Params>> {
+    let d = match front.debug().debug() {
+        Ok(d) => d,
+        Err(e) => return Ok(Err(err(e))),
+    };
+    Ok(match p {
+        Params::DebugHeap(p) => d
+            .heaps()
+            .read(d, caller.conn_id, p)
+            .await
+            .map(|v| json!(v))
+            .map_err(err),
+        Params::DebugHeapClose(p) => Ok(json!(DebugHeapClosed {
+            closed: d.heaps().close(&p.graph)
+        })),
+        other => return Err(Box::new(other)),
+    })
+}
 
 /// An open graph: what it reads and its last read.
 struct Kept {

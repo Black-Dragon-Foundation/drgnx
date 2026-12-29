@@ -6,19 +6,22 @@
 use std::sync::Arc;
 
 use glitnir::atlas::Atlases;
-use glitnir::frames::{HAIRLINE, premultiplied};
+use glitnir::frames::HAIRLINE;
 use glitnir::geom::Rect;
 use glitnir::path::Path;
-use glitnir::prim::Prim;
+use glitnir::prim::{Axis, Prim};
 use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, Kind, Tree};
+use crate::block::{BlockId, Cut, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
+use crate::layout::text::{ellipsize, ellipsize_folder, ellipsize_middle};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
+
+mod control;
 
 /// One placing walk: it fills the layout's places and gives the items.
 pub(crate) struct Emit<'a> {
@@ -34,14 +37,32 @@ pub(crate) struct Emit<'a> {
     /// Each floating layer's items, in drawing order (`crate::layers`): an overlay card's, or a `place`d child's. Each
     /// with its origin (device px): its items are in its own coordinates, so a move is the layer's position only.
     pub floats: Vec<Float>,
+    /// Where the text of each view that the walk drew stands: what a scroll is known by (`crate::layers`).
+    pub stands: Vec<crate::layers::Stand>,
     /// The float the walk is inside, else `None` (the content layer).
     pub into: Option<usize>,
     /// The documents' text, which the view blocks draw (and record what they drew in).
     pub text: &'a mut crate::view::Texts,
+    /// What the input method still composes, by field: shown, never in the field's value.
+    pub preedit: &'a std::collections::HashMap<BlockId, (String, Option<usize>)>,
     /// What the frame read for each view block: its focus, its blink, its decorations.
     pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
     /// The canvas shape being dragged, drawn again on a layer of its own.
     pub drag: Option<crate::drag::ShapeDrag>,
+    /// The blocks of the hover link (`Documents::link`): each is drawn with an accent ring.
+    pub linked: &'a [BlockId],
+    /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
+    /// focus ring and the selection surface are drawn from these, for every list and every block that takes the focus.
+    pub focus: Option<BlockId>,
+    /// The caret this walk drew for the focused field.
+    pub caret: Option<(BlockId, Rect)>,
+    pub selected: &'a std::collections::HashMap<BlockId, bool>,
+    /// The block under the pointer that a click runs something on.
+    pub hover: Option<BlockId>,
+    /// Whether the block being emitted is dimmed.
+    pub dim: bool,
+    /// Whether what the block being emitted shows may be out of date.
+    pub stale: bool,
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -80,8 +101,8 @@ impl Emit<'_> {
         let Some(en) = self.lay.cache.get(&b) else {
             return Ok(());
         };
-        let (size, kids, baseline, content) =
-            (en.size, en.kids.clone(), en.baseline, en.content.clone());
+        let (size, kids, baseline) = (en.size, en.kids.clone(), en.baseline);
+        let (content, lines) = (en.content.clone(), en.lines.clone());
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
@@ -97,7 +118,7 @@ impl Emit<'_> {
         // it stays in it)
         let outer = self.into;
         match kind {
-            Some(Kind::Card(Level::Overlay)) if outer.is_none() => {
+            Some(Kind::Card(Level::Overlay | Level::Modal)) if outer.is_none() => {
                 self.floats.push((b, Vec::new(), (0, 0)));
                 self.into = Some(self.floats.len() - 1);
             }
@@ -108,7 +129,8 @@ impl Emit<'_> {
             _ => {}
         }
         if !px.intersect(&clip).is_empty() {
-            self.items(b2, b, px, clip, content.as_deref().unwrap_or(""))?;
+            let shown = (content.as_deref().unwrap_or(""), lines.as_slice());
+            self.items(b2, b, px, clip, shown)?;
         }
         let inner = match kind {
             Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),
@@ -137,50 +159,304 @@ impl Emit<'_> {
                 }
                 None => self.place(b2, k, x + dx, y + dy, inner)?,
             }
+            self.cover(b, k);
         }
         self.into = outer;
         Ok(())
     }
 
-    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows.
+    /// The holders between K and B (a `when`, an `each`, an item whose blocks B laid out as its own) cover K's place:
+    /// each has the box around what it holds, so a point on K is a point in them.
+    fn cover(&mut self, b: BlockId, k: BlockId) {
+        let Some(LayoutPlaced { rect: r, .. }) = self.lay.placed.get(&k).copied() else {
+            return;
+        };
+        let mut at = self.tree.get(k).and_then(|n| n.parent);
+        while let Some(p) = at.filter(|p| *p != b) {
+            let rect = self.lay.placed.get(&p).map_or(r, |old| {
+                let o = old.rect;
+                let (x, y) = (o.x.0.min(r.x.0), o.y.0.min(r.y.0));
+                let right = (o.x.0 + o.w.0).max(r.x.0 + r.w.0);
+                let bottom = (o.y.0 + o.h.0).max(r.y.0 + r.h.0);
+                LpRect::new(Lp(x), Lp(y), Lp(right - x), Lp(bottom - y))
+            });
+            self.lay.placed.insert(
+                p,
+                LayoutPlaced {
+                    rect,
+                    baseline: None,
+                },
+            );
+            at = self.tree.get(p).and_then(|n| n.parent);
+        }
+    }
+
+    /// Whether B, or a block above it, is disabled.
+    fn disabled(&self, b: BlockId) -> bool {
+        self.above(b, |n, _| n.mods.disabled)
+    }
+
+    /// Whether B, or a block above it, is dimmed.
+    fn dimmed(&self, b: BlockId) -> bool {
+        self.above(b, |n, _| n.mods.dim)
+    }
+
+    /// Whether B, or a block above it, is stale.
+    fn staled(&self, b: BlockId) -> bool {
+        self.above(b, |n, _| n.mods.stale)
+    }
+
+    /// Whether B, or a block above it, is drawn on a selection's surface.
+    fn selected_under(&self, b: BlockId) -> bool {
+        use crate::kit::State;
+        self.above(b, |n, id| {
+            self.selected.contains_key(&id)
+                || matches!(n.mods.shows, Some(State::Selected | State::SelectedQuiet))
+                || (self.focus == Some(id) && n.mods.press.is_some())
+        })
+    }
+
+    /// Whether F holds for B or a block above it.
+    fn above(&self, b: BlockId, f: impl Fn(&crate::block::Node, BlockId) -> bool) -> bool {
+        std::iter::successors(Some(b), |x| self.tree.get(*x).and_then(|n| n.parent))
+            .any(|x| self.tree.get(x).is_some_and(|n| f(n, x)))
+    }
+
+    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows, and LINES that text as the layout broke it,
+    /// when it wraps.
     fn items(
         &mut self,
         b2: &saman::Blocking,
         b: BlockId,
         r: Rect,
         clip: Rect,
-        text: &str,
+        (text, lines): (&str, &[String]),
     ) -> villa::Result<()> {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
             return Ok(());
         };
+        if tree.unseen(b) {
+            return Ok(());
+        }
         let (t, s) = (self.theme, self.scale);
         let name = n.key;
         // a block's own surface and ring (a chip, a tab, a search box)
         let radius = n.mods.round.map_or(0.0, |r| t.metric(r).to_px_f32(s));
         // a card draws its own surface (the `fill` option replaces the level's colour)
         let own = !matches!(n.kind, Kind::Card(_));
-        if let Some(fill) = n.mods.fill.filter(|_| own) {
+        // a surface with a square lower edge is the round one, taller than the block and cut at its edge
+        let top = n.mods.round_top.map(|v| Lp(v).to_px_f32(s));
+        let shape = top.map_or((r, radius), |round| {
+            let below = round.ceil() as i32 + hairline(s) as i32;
+            (Rect::new(Px(r.x), Px(r.y), Px(r.w), Px(r.h + below)), round)
+        });
+        if top.is_some() {
+            self.push(Prim::Clip {
+                id: name.item(13),
+                rect: r.intersect(&clip),
+            });
+        }
+        let strong = n.mods.fill_current.filter(|_| t.current_rings());
+        if let Some(fill) = strong.or(n.mods.fill).filter(|_| own) {
+            let (rect, radius) = shape;
+            let fill = t.colour(fill).to_argb();
+            self.push(match n.mods.gradient {
+                Some(to) => Prim::GradQuad {
+                    id: name.item(3),
+                    rect,
+                    radius,
+                    axis: Axis::H,
+                    stops: [(0.0, fill), (1.0, t.colour(to).to_argb())],
+                },
+                None => Prim::Quad {
+                    id: name.item(3),
+                    rect,
+                    radius,
+                    fill,
+                },
+            });
+        }
+        if top.is_some() {
+            if let Some(ring) = n.mods.ring.filter(|_| own) {
+                let (rect, radius) = shape;
+                self.push(Prim::Ring {
+                    id: name.item(4),
+                    rect,
+                    radius,
+                    width: hairline(s),
+                    argb: t.colour(ring).to_argb(),
+                });
+            }
+            self.push(Prim::Unclip { id: name.item(14) });
+        }
+        if let Some(mark) = n.mods.mark_top {
+            let inset = Lp(10.0).to_px(s).0;
             self.push(Prim::Quad {
-                id: name.item(3),
+                // past the sub ids of a wrapped text's lines
+                id: name.item(220),
+                rect: Rect::new(
+                    Px(r.x + inset),
+                    Px(r.y),
+                    Px((r.w - 2 * inset).max(0)),
+                    Px(Lp(2.0).to_px(s).0.max(1)),
+                ),
+                radius: Lp(1.0).to_px_f32(s),
+                fill: t.colour(mark).to_argb(),
+            });
+        }
+        if let Some(rule) = n.mods.rule_below {
+            let line = hairline(s) as i32;
+            self.push(Prim::Quad {
+                id: name.item(15),
+                rect: Rect::new(Px(r.x), Px(r.y + r.h - line), Px(r.w), Px(line)),
+                radius: 0.0,
+                fill: t.colour(rule).to_argb(),
+            });
+        }
+        // the focus state, one for every list and every block that takes the focus: the selected row of a list has a surface
+        // (the quiet one; the selection's own while its list has the focus, with the focus ring), and a focused block that
+        // is no list or view (a row with a `press`, a button, a field) has the ring (and the selection's surface when it is
+        // a row that runs something)
+        let shown = n.mods.shows.map(|state| match state {
+            crate::kit::State::Hover => (Some(Token::Hover), false),
+            crate::kit::State::Selected => (Some(Token::Sel), true),
+            crate::kit::State::SelectedQuiet => (Some(Token::SelQuiet), false),
+            crate::kit::State::Focus => (None, true),
+        });
+        // a button draws its own states (its surface would cover these)
+        let button = matches!(n.kind, Kind::Button { .. });
+        let (surface, ring) = shown.unwrap_or_else(|| match self.selected.get(&b) {
+            Some(true) => (Some(Token::Sel), true),
+            Some(false) => (Some(Token::SelQuiet), false),
+            None if self.focus == Some(b)
+                && !matches!(
+                    n.kind,
+                    Kind::Each { .. } | Kind::View(_) | Kind::Input { .. }
+                ) =>
+            {
+                (n.mods.press.is_some().then_some(Token::Sel), true)
+            }
+            // a selection's surface is stronger than hover, so a selected block has no hover surface
+            None => ((self.hover == Some(b)).then_some(Token::Hover), false),
+        });
+        let (surface, ring) = if button || n.mods.control.is_some() {
+            (None, false)
+        } else {
+            (surface, ring)
+        };
+        let off = self.disabled(b);
+        if let Some(what) = n.mods.control {
+            self.control(b, name, what, r, off);
+        }
+        let selected = self.selected_under(b);
+        let hc = t.current_rings();
+        // on a selection, high contrast has one ink (the selection's own), for a dimmed text too
+        self.dim = self.dimmed(b) && !(hc && selected);
+        self.stale = self.staled(b);
+        // a key hint on a selection is muted, not subtle
+        let ink = |colour: Token| match colour {
+            _ if off => Token::Disabled,
+            _ if selected && (hc || n.mods.strong_selected) => Token::Fg,
+            Token::Subtle if selected && matches!(n.kind, Kind::Text { .. }) => Token::Muted,
+            c => c,
+        };
+        if let Some(fill) = surface {
+            self.push(Prim::Quad {
+                id: name.item(7),
                 rect: r,
-                radius,
+                radius: t.metric(Token::RBtn).to_px_f32(s),
                 fill: t.colour(fill).to_argb(),
             });
         }
-        if let Some(ring) = n.mods.ring.filter(|_| own) {
+        // a quiet selection has the theme's ring too, where the theme's is not clear (high contrast)
+        let edge = t.colour(Token::SelQuietRing).to_argb();
+        if surface == Some(Token::SelQuiet) && edge >> 24 != 0 {
             self.push(Prim::Ring {
-                id: name.item(4),
+                id: name.item(12),
+                rect: r,
+                radius: t.metric(Token::RBtn).to_px_f32(s),
+                width: hairline(s),
+                argb: edge,
+            });
+        }
+        // a block's ring lies over its state surface: a surface drawn later would cover it (a button draws its own ring)
+        if let Some(ring) = n.mods.ring.filter(|_| own && top.is_none()) {
+            // a field's box shows the focus of the field in it
+            let within =
+                n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
+            let width = n.mods.ring_width.map_or(hairline(s), |w| {
+                u32::try_from(Lp(w).to_px(s).0.max(1)).unwrap_or(1)
+            });
+            let argb = t.colour(if within { Token::Focus } else { ring }).to_argb();
+            self.push(if n.mods.lifted {
+                control::cap_line(name.item(4), r, radius, width, argb)
+            } else {
+                Prim::Ring {
+                    id: name.item(4),
+                    rect: r,
+                    radius,
+                    width,
+                    argb,
+                }
+            });
+            // the look's soft line outside a field that has the keys; high contrast has the ring alone
+            if within && !hc {
+                let wide = Lp(2.0).to_px(s).0;
+                self.push(Prim::Ring {
+                    id: name.item(10),
+                    rect: Rect::new(
+                        Px(r.x - wide),
+                        Px(r.y - wide),
+                        Px(r.w + 2 * wide),
+                        Px(r.h + 2 * wide),
+                    ),
+                    radius: radius + wide as f32,
+                    width: u32::try_from(wide).unwrap_or(1),
+                    argb: t.colour(Token::AccentTint).to_argb(),
+                });
+            }
+        }
+        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
+        if n.mods.ring_current && own && t.current_rings() {
+            let (_, text) = text_style(n.mods.style, false);
+            self.push(Prim::Ring {
+                id: name.item(6),
                 rect: r,
                 radius,
                 width: hairline(s),
-                argb: t.colour(ring).to_argb(),
+                argb: t.colour(n.mods.colour.unwrap_or(text)).to_argb(),
+            });
+        }
+        if ring {
+            self.push(Prim::Ring {
+                id: name.item(8),
+                rect: r,
+                radius: t.metric(Token::RBtn).to_px_f32(s),
+                width: hairline(s),
+                argb: t.colour(Token::Focus).to_argb(),
+            });
+        }
+        // the hover link's blocks lie under their content
+        if self.linked.contains(&b) {
+            self.push(Prim::Ring {
+                id: name.item(5),
+                rect: r,
+                radius,
+                width: hairline(s) * 2,
+                argb: t.colour(Token::Accent).to_argb(),
             });
         }
         match &n.kind {
             Kind::Card(level) => {
                 let (radius, shadow, blur, fall, ring) = match level {
+                    Level::Modal => (
+                        Token::RModal,
+                        Token::ShModal,
+                        Token::ShModalBlur,
+                        Token::ShModalY,
+                        Token::ShModalRing,
+                    ),
                     Level::Overlay => (
                         Token::RPop,
                         Token::ShPop,
@@ -196,7 +472,22 @@ impl Emit<'_> {
                         Token::ShCardRing,
                     ),
                 };
-                let radius = t.metric(radius).to_px_f32(s);
+                let radius = t.metric(n.mods.round.unwrap_or(radius)).to_px_f32(s);
+                // a card's hairline lies outside it (the look's `box-shadow: 0 0 0 1px`): what it holds goes to its edge.
+                // A modal's ring is as wide as the theme says (two in high contrast)
+                let wide = if *level == Level::Modal {
+                    u32::try_from(t.metric(Token::ShModalRingW).to_px(s).0.max(1)).unwrap_or(1)
+                } else {
+                    hairline(s)
+                };
+                let line = wide as i32;
+                let out = Rect::new(
+                    Px(r.x - line),
+                    Px(r.y - line),
+                    Px(r.w + 2 * line),
+                    Px(r.h + 2 * line),
+                );
+                let round = radius + wide as f32;
                 let raised = *level != Level::InBuffer;
                 if raised {
                     self.push(Prim::Shadow {
@@ -206,7 +497,7 @@ impl Emit<'_> {
                         blur: t.metric(blur).to_px_f32(s),
                         offset: (0.0, t.metric(fall).to_px_f32(s)),
                         spread: 0.0,
-                        argb: premultiplied(t.colour(shadow)),
+                        argb: t.colour(shadow).to_argb(),
                     });
                 }
                 self.push(Prim::Quad {
@@ -218,80 +509,288 @@ impl Emit<'_> {
                 if raised {
                     self.push(Prim::Ring {
                         id: name.item(2),
-                        rect: r,
-                        radius,
-                        width: hairline(s),
-                        argb: premultiplied(t.colour(ring)),
+                        rect: out,
+                        radius: round,
+                        width: wide,
+                        argb: t.colour(ring).to_argb(),
                     });
                 }
                 // a card's own `ring` (a focus ring) lies over its surface
                 if let Some(own_ring) = n.mods.ring {
                     self.push(Prim::Ring {
                         id: name.item(4),
-                        rect: r,
-                        radius,
-                        width: hairline(s) * 2,
+                        rect: out,
+                        radius: round,
+                        width: hairline(s),
                         argb: t.colour(own_ring).to_argb(),
                     });
                 }
             }
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
-                let style = (role, n.mods.colour.unwrap_or(colour));
-                self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
+                let style = (role, ink(n.mods.colour.unwrap_or(colour)));
+                if n.mods.wrap {
+                    let line = self.fonts.metrics(b2, role, s).line_height.0;
+                    // the sub ids 16.. are the lines'; a text of more lines than the ids hold shows the first
+                    for (i, words) in (0u8..200).zip(lines) {
+                        let y = r.y + i32::from(i) * line;
+                        let at = Placed {
+                            r: Rect { y, h: line, ..r },
+                            clip,
+                        };
+                        self.text(b2, name.item(16 + i), style, words, at, 0)?;
+                    }
+                } else if n.mods.cut
+                    && self.cache.get(b2, self.fonts, role, text, None, s).width() > r.w + 1
+                {
+                    // a text its row made narrower than its words ends in an ellipsis; "narrower" is by the width the
+                    // cached shaped line has, not by the sum of the rounded glyph advances
+                    let cut = match n.mods.cut_at {
+                        Cut::End => ellipsize,
+                        Cut::Middle => ellipsize_middle,
+                        Cut::Folder => ellipsize_folder,
+                    };
+                    let words = cut(b2, self.fonts, role, text, r.w, s);
+                    self.marks(b2, b, role, &words, r);
+                    self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
+                } else {
+                    self.marks(b2, b, role, text, r);
+                    self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
+                }
+                if n.mods.struck {
+                    let wide = self
+                        .cache
+                        .get(b2, self.fonts, role, text, None, s)
+                        .width()
+                        .min(r.w);
+                    let line = hairline(s) as i32;
+                    self.push(Prim::Quad {
+                        id: name.item(9),
+                        rect: Rect::new(Px(r.x), Px(r.y + r.h / 2), Px(wide), Px(line))
+                            .intersect(&clip),
+                        radius: 0.0,
+                        fill: self.ink(style.1),
+                    });
+                }
             }
-            Kind::Icon(_) => self.icon(
-                name.item(0),
-                text,
-                r,
-                n.mods.colour.unwrap_or(Token::Subtle),
-            ),
+            Kind::Icon(_) => {
+                let size = match n.mods.width {
+                    Some(Size::Fixed(w)) => w.0,
+                    _ => ICON,
+                };
+                let colour = n.mods.colour.unwrap_or(Token::Subtle);
+                self.icon(name.item(0), text, size, r, ink(colour));
+            }
             Kind::Button { icon, .. } => {
-                if !n.mods.flat {
+                // the look's button: a quiet surface with a hairline ring; the primary one the accent; an icon button
+                // and a flat one no surface; hover is the hover surface; focus two px inside, one px of editor in it
+                let hovered = !off
+                    && (self.hover == Some(b) || n.mods.shows == Some(crate::kit::State::Hover));
+                let focused =
+                    self.focus == Some(b) || n.mods.shows == Some(crate::kit::State::Focus);
+                let primary = n.mods.primary && !off;
+                // the main button that is off has no surface: a quiet ring and words that can still be read
+                let main_off = n.mods.primary && off;
+                let quiet = n.mods.quiet;
+                let bare = icon.is_some() || n.mods.flat || quiet;
+                let (surface, fg) = if primary {
+                    (Some(Token::AccentFill), Token::OnAccent)
+                } else if main_off && hc {
+                    // the subtle words of high contrast are near its full ones, and its disabled ones can be read
+                    (None, Token::Disabled)
+                } else if main_off {
+                    (None, Token::Subtle)
+                } else if hovered {
+                    (Some(Token::Hover), Token::Fg)
+                } else if bare {
+                    let fg = if icon.is_some() {
+                        Token::Subtle
+                    } else {
+                        Token::Muted
+                    };
+                    (None, fg)
+                } else {
+                    (Some(Token::Control), Token::Fg)
+                };
+                let fg = if main_off {
+                    fg
+                } else {
+                    ink(n.mods.colour.unwrap_or(fg))
+                };
+                let radius = t.metric(Token::RBtn).to_px_f32(s);
+                if let Some(surface) = surface {
                     self.push(Prim::Quad {
                         id: name.item(0),
                         rect: r,
-                        radius: t.metric(Token::RBtn).to_px_f32(s),
-                        fill: t.colour(Token::Raised).to_argb(),
+                        radius,
+                        fill: t.colour(surface).to_argb(),
                     });
                 }
-                match icon {
-                    Some(i) => self.icon(name.item(1), i.0, r, n.mods.colour.unwrap_or(Token::Fg)),
-                    None => {
-                        let pad = Lp(PAD).to_px(s).0;
-                        self.text(
-                            b2,
-                            name.item(1),
-                            (TextRole::Ui, Token::Fg),
-                            text,
-                            Placed { r, clip },
-                            pad,
-                        )?;
+                // the hover's surface is near the button's own in a dark theme: a strong ring says where the pointer is
+                if (hovered && !quiet) || (!primary && !bare) {
+                    let ring = if hovered {
+                        Token::BorderStrong
+                    } else if main_off && hc {
+                        Token::BorderSubtle
+                    } else {
+                        Token::Border
+                    };
+                    self.push(Prim::Ring {
+                        id: name.item(2),
+                        rect: r,
+                        radius,
+                        width: hairline(s),
+                        argb: t.colour(ring).to_argb(),
+                    });
+                }
+                if focused {
+                    for (id, width, colour) in [(9, 3, Token::Editor), (10, 2, Token::Focus)] {
+                        self.push(Prim::Ring {
+                            id: name.item(id),
+                            rect: r,
+                            radius,
+                            width: hairline(s) * width,
+                            argb: t.colour(colour).to_argb(),
+                        });
                     }
+                }
+                match icon {
+                    // a dot in the button's place until the pointer is on what the button is in, or the keys are on it
+                    Some(_)
+                        if n.mods.rest_dot
+                            && !hovered
+                            && !focused
+                            && !self.above(b, |_, id| self.hover == Some(id)) =>
+                    {
+                        let side = Lp(crate::kit::size::DOT).to_px(s).0;
+                        self.push(Prim::Quad {
+                            id: name.item(1),
+                            rect: Rect::new(
+                                Px(r.x + (r.w - side) / 2),
+                                Px(r.y + (r.h - side) / 2),
+                                Px(side),
+                                Px(side),
+                            ),
+                            radius: side as f32 / 2.0,
+                            fill: self.ink(ink(Token::Muted)),
+                        });
+                    }
+                    Some(i) => {
+                        let side = n.mods.glyph.unwrap_or(ICON);
+                        self.icon(name.item(1), i.0, side, r, fg);
+                    }
+                    None => self.button_words(b2, n, fg, text, Placed { r, clip })?,
                 }
             }
             Kind::Input { .. } => {
-                self.push(Prim::Ring {
-                    id: name.item(0),
-                    rect: r,
-                    radius: t.metric(Token::RBtn).to_px_f32(s),
-                    width: hairline(s),
-                    argb: t.colour(Token::Border).to_argb(),
-                });
-                let pad = Lp(PAD / 2.0).to_px(s).0;
-                match n.mods.hint.as_deref() {
-                    Some(hint) if text.is_empty() => {
-                        let muted = (TextRole::Ui, Token::Muted);
-                        self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
+                let focused = self.focus == Some(b);
+                // a box around a plain field may show its focus already
+                let boxed = self.above(b, |m, _| m.mods.focus_within && m.mods.ring.is_some());
+                // the field that is the head of its card has none, in any theme: the caret and the line under it are
+                // the sign
+                let ringed = !n.mods.head && (!n.mods.plain || (focused && !boxed));
+                if ringed {
+                    self.push(Prim::Ring {
+                        id: name.item(0),
+                        rect: r,
+                        radius: t.metric(Token::RBtn).to_px_f32(s),
+                        width: hairline(s),
+                        // the field that has the focus has the focus ring
+                        argb: t
+                            .colour(if focused { Token::Focus } else { Token::Border })
+                            .to_argb(),
+                    });
+                }
+                // the box around a plain field has the room
+                let pad = if boxed && n.mods.plain {
+                    0.0
+                } else {
+                    PAD / 2.0
+                };
+                let pad = Lp(pad).to_px(s).0;
+                // the value, and after it the text that the input method still composes
+                let composed = self.preedit;
+                let preedit = composed.get(&b).map(|(text, _)| text);
+                // where the input method's caret stands in it; none when it hides the caret
+                let at_caret = composed.get(&b).map(|(_, caret)| *caret);
+                let shown = preedit.map_or_else(
+                    || std::borrow::Cow::Borrowed(text),
+                    |p| std::borrow::Cow::Owned(format!("{text}{p}")),
+                );
+                let wide = |me: &mut Self, words: &str| {
+                    if words.is_empty() {
+                        return 0;
                     }
-                    _ => self.text(
-                        b2,
-                        name.item(1),
-                        (TextRole::Ui, Token::Fg),
-                        text,
-                        Placed { r, clip },
-                        pad,
-                    )?,
+                    me.cache
+                        .get(b2, me.fonts, TextRole::Ui, words, None, me.scale)
+                        .width()
+                };
+                let end = wide(self, &shown);
+                let caret_at = match at_caret {
+                    None => Some(end),
+                    Some(at) => at.map(|at| wide(self, &shown[..text.len() + at])),
+                };
+                // a composed text longer than the field moves to the left, so that the caret shows (its end, when the
+                // caret is there or hidden)
+                let moved = if preedit.is_some() {
+                    (pad + caret_at.unwrap_or(end) + hairline(s) as i32 - r.w).max(0)
+                } else {
+                    0
+                };
+                let at = Placed {
+                    r: Rect::new(Px(r.x - moved), Px(r.y), Px(r.w + moved), Px(r.h)),
+                    clip: clip.intersect(&r),
+                };
+                match n.mods.hint.as_deref() {
+                    Some(hint) if shown.is_empty() => {
+                        let hinted = (TextRole::Ui, Token::Subtle);
+                        self.text(b2, name.item(1), hinted, hint, Placed { r, clip }, pad)?;
+                    }
+                    _ => self.text(b2, name.item(1), (TextRole::Ui, Token::Fg), &shown, at, pad)?,
+                }
+                let line = self
+                    .fonts
+                    .metrics(b2, TextRole::Ui, self.scale)
+                    .line_height
+                    .0;
+                // the look's `.pre`: a thin underline in the text's colour, 3 px under the baseline
+                if preedit.is_some() {
+                    let m = self.fonts.metrics(b2, TextRole::Ui, self.scale);
+                    let baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
+                    let from = wide(self, text);
+                    self.push(Prim::Quad {
+                        id: name.item(2),
+                        rect: Rect::new(
+                            Px(r.x + pad + from - moved),
+                            Px(baseline + Lp(3.0).to_px(s).0),
+                            Px(end - from),
+                            Px(hairline(s) as i32),
+                        )
+                        .intersect(&r.intersect(&clip)),
+                        radius: 0.0,
+                        fill: t.colour(Token::Fg).to_argb(),
+                    });
+                }
+                // the caret, after the text: a field's cursor is at its end
+                if focused {
+                    let x = (r.x + pad + caret_at.unwrap_or(end) - moved)
+                        .min(r.x + r.w - hairline(s) as i32);
+                    let caret = Rect::new(
+                        Px(x),
+                        Px(r.y + (r.h - line) / 2),
+                        Px(hairline(s) as i32),
+                        Px(line),
+                    );
+                    // the input method's window stands at it, also when it hides the caret
+                    self.caret = Some((b, caret));
+                    if caret_at.is_some() {
+                        self.push(Prim::Quad {
+                            id: name.item(13),
+                            rect: caret,
+                            radius: 0.0,
+                            fill: t.colour(Token::Fg).to_argb(),
+                        });
+                    }
                 }
             }
             Kind::Canvas { .. } => self.canvas(b2, b, r, clip)?,
@@ -429,6 +928,62 @@ impl Emit<'_> {
         Ok(())
     }
 
+    /// The marked parts of B's text ([`crate::BlockRef::marks`]) under it, where WORDS, what is drawn of the text, has
+    /// them. High contrast has no tint: there a mark is a line under the letters.
+    fn marks(&mut self, b2: &saman::Blocking, b: BlockId, role: TextRole, words: &str, r: Rect) {
+        let tree = self.tree;
+        let Some(n) = tree.get(b).filter(|n| !n.mods.marks.is_empty()) else {
+            return;
+        };
+        let (t, s) = (self.theme, self.scale);
+        let line = hairline(s) as i32;
+        let run = self.cache.get(b2, self.fonts, role, words, None, s);
+        let m = self.fonts.metrics(b2, role, s);
+        let high = m.ascent.0 + m.descent.0 + 2 * line;
+        let y = r.y + (r.h - high) / 2;
+        // the sub ids 16.. are the lines' of a wrapped text, which has no marks
+        for (i, &(from, to)) in (0u8..100).zip(&n.mods.marks) {
+            let on = |g: &&glitnir::text::PlacedGlyph| (from..to).contains(&(g.cluster as usize));
+            let ends = run.glyphs.iter().filter(on).map(|g| (g.x, g.x + g.adv));
+            let Some((x0, x1)) = ends.reduce(|a, g| (a.0.min(g.0), a.1.max(g.1))) else {
+                continue;
+            };
+            if t.current_rings() {
+                self.push(Prim::Quad {
+                    id: n.key.item(16 + 2 * i),
+                    rect: Rect::new(
+                        Px(r.x + x0),
+                        Px(y + high - 2 * line),
+                        Px(x1 - x0),
+                        Px(2 * line),
+                    ),
+                    radius: 0.0,
+                    fill: t.colour(Token::Fg).to_argb(),
+                });
+                continue;
+            }
+            let radius = Lp(2.0).to_px_f32(s);
+            self.push(Prim::Quad {
+                id: n.key.item(16 + 2 * i),
+                rect: Rect::new(Px(r.x + x0), Px(y), Px(x1 - x0), Px(high)),
+                radius,
+                fill: t.colour(Token::AccentTint).to_argb(),
+            });
+            self.push(Prim::Ring {
+                id: n.key.item(17 + 2 * i),
+                rect: Rect::new(
+                    Px(r.x + x0 - line),
+                    Px(y - line),
+                    Px(x1 - x0 + 2 * line),
+                    Px(high + 2 * line),
+                ),
+                radius: radius + line as f32,
+                width: hairline(s),
+                argb: t.colour(Token::Accent).to_argb(),
+            });
+        }
+    }
+
     /// The item [`Emit::text`] pushes, none for no text.
     fn text_prim(
         &mut self,
@@ -443,24 +998,19 @@ impl Emit<'_> {
             return Ok(None);
         }
         let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
-        for g in &run.glyphs {
-            stafr::rasterise(self.fonts, g.key, self.atlases)?;
-        }
-        if let Some(e) = run.ellipsis {
-            stafr::rasterise(self.fonts, e.key, self.atlases)?;
-        }
         let m = self.fonts.metrics(b, role, self.scale);
         let mut run = (*run).clone();
+        stafr::place_masks(self.fonts, &mut run, self.atlases)?;
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
-        run.color = premultiplied(self.theme.colour(colour));
+        run.color = self.ink(colour);
         run.clip = r.intersect(&clip);
         Ok(Some(Prim::Text { id, run }))
     }
 
-    /// Icon NAME as item ID, centred in R, tinted with COLOUR.
-    fn icon(&mut self, id: u64, name: &str, r: Rect, colour: Token) {
-        let size = Lp(ICON).to_px(self.scale).0.max(1);
+    /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.
+    pub(crate) fn icon(&mut self, id: u64, name: &str, size: f32, r: Rect, colour: Token) {
+        let size = Lp(size).to_px(self.scale).0.max(1);
         let key = glitnir::icon::key(
             name,
             u32::try_from(size).unwrap_or(1),
@@ -469,13 +1019,34 @@ impl Emit<'_> {
         if !glitnir::icon::ensure(self.atlases, &key) {
             return;
         }
+        let tint = self.ink(colour);
         self.push(Prim::Sprite {
             id,
             at: (r.x + (r.w - size) / 2, r.y + (r.h - size) / 2),
             key,
-            tint: premultiplied(self.theme.colour(colour)),
+            tint,
         });
     }
+
+    /// COLOUR as the block being emitted draws it: a dimmed block's ink is the theme's faded colour (the look's
+    /// `.dim`); on a selection high contrast keeps the selection's ink, so no block is dimmed there. A stale block's
+    /// ink is as strong as the alpha of the `stale` token says.
+    fn ink(&self, colour: Token) -> u32 {
+        let colour = if self.dim { Token::Faded } else { colour };
+        let ink = self.theme.colour(colour).to_argb();
+        if !self.stale {
+            return ink;
+        }
+        let part = self.theme.colour(Token::Stale).to_argb() >> 24;
+        weaker(ink, part)
+    }
+}
+
+/// The part PART of 255 of the premultiplied colour ARGB: each channel takes it, the alpha too.
+fn weaker(argb: u32, part: u32) -> u32 {
+    [24u32, 16, 8, 0].into_iter().fold(0, |out, shift| {
+        out | ((((argb >> shift) & 0xff) * part + 127) / 255) << shift
+    })
 }
 
 /// A hairline at S: one logical px, at least one device px.

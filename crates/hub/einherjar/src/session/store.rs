@@ -10,7 +10,7 @@
 
 use super::super::queue::Queue;
 use super::life::{EndReason, Holds, Life, Row, Stamp, TurnMark};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// V as the JSON a column keeps.
@@ -29,6 +29,31 @@ type Cols = (
     Option<i64>,
 );
 
+/// The `queue` column: the queue, and beside its own fields that no prompt of the session ever reached an agent. The
+/// version before this one reads the queue and ignores the word. A column without it is of a session that was told, or
+/// of a version that did not say, and what is not known must not end a session.
+#[derive(Serialize)]
+struct Kept<'a> {
+    #[serde(flatten)]
+    queue: &'a Queue,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    never_told: bool,
+}
+
+#[derive(Default, Deserialize)]
+struct KeptWord {
+    #[serde(default)]
+    never_told: bool,
+}
+
+/// Whether MARK alone says that a prompt reached the agent.
+fn says_told(mark: TurnMark) -> bool {
+    matches!(
+        mark,
+        TurnMark::Sent | TurnMark::Cancelling | TurnMark::Interrupted
+    )
+}
+
 /// A row from its columns: one that does not parse is `Ended(Unreadable)`, with the version it had.
 fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
     let rev = rev.map_or(0, |r| r.max(0) as u64);
@@ -37,13 +62,20 @@ fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
         return Row { rev, ..Row::new() };
     };
     let parsed = (|| -> Result<Row, serde_json::Error> {
+        let turn = match turn {
+            Some(t) => serde_json::from_str::<TurnMark>(&t)?,
+            None => TurnMark::Idle,
+        };
+        let never_told = match &queue {
+            Some(q) => serde_json::from_str::<KeptWord>(q)?,
+            None => KeptWord::default(),
+        }
+        .never_told;
         Ok(Row {
             life: serde_json::from_str::<Life>(&life)?,
             since,
-            turn: match turn {
-                Some(t) => serde_json::from_str::<TurnMark>(&t)?,
-                None => TurnMark::Idle,
-            },
+            turn,
+            told: !never_told || says_told(turn),
             holds: match holds {
                 Some(h) => serde_json::from_str::<Holds>(&h)?,
                 None => Holds::new(),
@@ -113,7 +145,10 @@ pub async fn write(
         row.since as i64,
         json(&row.turn)?,
         json(&row.holds)?,
-        json(&row.queue)?,
+        json(&Kept {
+            queue: &row.queue,
+            never_told: !row.told,
+        })?,
         json(&row.relaunches)?,
         row.rev as i64,
         ended_at,
@@ -179,6 +214,49 @@ pub async fn record(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
             ),
         )?;
         Ok(())
+    })
+    .await
+}
+
+/// REC kept before its launch opens the session's socket: the row the socket's role is read from at its first bind
+/// (F6). A row that is there (a start again on a kept id) keeps all but who the session is (its role, folder and
+/// profile); [`record`] writes the rest once the launch is done.
+pub async fn record_first(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
+    db.write(move |c| {
+        c.execute(
+            "insert into asession(sid, name, profile, role, cwd, task, job, acp, enforced, parent, at) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) on conflict(sid) do update set \
+             profile = excluded.profile, role = excluded.role, cwd = excluded.cwd",
+            (
+                rec.sid,
+                rec.name,
+                rec.profile,
+                rec.role,
+                rec.cwd,
+                rec.task,
+                rec.job,
+                rec.acp,
+                i64::from(rec.enforced),
+                rec.parent,
+                rec.at,
+            ),
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// Who session SID is as its row says: its role (`chat`, `worker`, `manager`; none when not set) and its profile. None
+/// when there is no row. The one source of a session's role for its sockets and its tools' checks (F6).
+pub async fn recorded_who(
+    db: &urdr::Handle,
+    sid: &str,
+) -> Result<Option<(Option<String>, String)>, urdr::Error> {
+    let s = sid.to_owned();
+    db.read(move |c| {
+        let mut q = c.prepare("select role, profile from asession where sid = ?1")?;
+        let mut rows = q.query_map([&s], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.next().transpose()?)
     })
     .await
 }

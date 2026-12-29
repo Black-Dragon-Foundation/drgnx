@@ -11,11 +11,11 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "job/propose", "params": {"plan": "$ROOT/plan.md"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "status": "proposed"}}, "within_ms": 10000}
-{"do": "write_file", "path": "$ROOT/w.txt", "text": "tool:edit note.txt\\ncommit work\\ncall:work op=complete args={\"task\": \"$job#1\", \"seen_version\": 0}\n"}
+{"do": "write_file", "path": "$ROOT/w.txt", "text": "tool:edit note.txt\\ncommit work\\ncall:work op=job_complete args={\"task\": \"$job#1\", \"seen_version\": 0}\n"}
 {"do": "write_file", "path": "$ROOT/r.txt", "text": "say Not yet.\\nsay > `VERDICT: fail: add a test`\n"}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "job/approve", "params": {"id": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}
-{"do": "file", "path": "$ROOT/w.log", "contains": "The reviewer asked for changes:", "within_ms": 120000}
+{"do": "file", "path": "$ROOT/w.log", "contains": "The reviewer asked for changes:", "within_ms": 100000}
 {"do": "file", "path": "$ROOT/w.log", "contains": "add a test", "within_ms": 5000}
 {"do": "sql_expect", "sql": "select kind, summary from event where kind = 'review' order by id limit 1", "rows": [["review", "fail: add a test"]]}
 {"do": "poll", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 3, "result": {"id": "$job", "status": "running"}}, "within_ms": 10000, "every_ms": 200}

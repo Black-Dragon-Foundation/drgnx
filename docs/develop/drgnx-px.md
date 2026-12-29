@@ -208,9 +208,9 @@ The job's watch has a third arm beside the child and the time box: the channel's
 the channel, whose task holds the sidecar's stdin, so the sidecar exits on its own, and then stops the sidecar
 (podman records the job's dependency on it), then the reason (`net::end_reason`: how the channel ended, the sidecar's exit code and its meaning, its last
 stderr line) goes to the log and `why`, and the job's process group is killed. The status is `ExecStatus::Infra`
-(`infra` on the wire and in the graph's `exec` end). A restarted hub doesn't adopt a job with `relay` and no end: it
-`podman rm -f -t 0`s the container, ends it `infra: proxy` ("the hub restarted, and a networked job can't keep its relay")
-and leaves it out of the sweep's running set, so the sweep removes the sidecar. On a Mac, `net::rootless_connection`
+(`infra` on the wire and in the graph's `exec` end). A restarted jobs service doesn't adopt a job with `relay` and no
+end: it `podman rm -f -t 0`s the container, ends it `infra: proxy` ("the jobs service restarted, and a networked job can't
+keep its relay", and what the user does next) and leaves it out of the sweep's running set, so the sweep removes the sidecar. On a Mac, `net::rootless_connection`
 picks the machine's rootless connection from `podman system connection list --format json`.
 
 ## Tests
@@ -256,8 +256,8 @@ outlives its limit. `image::binary_for(dir, podman_arch)` picks `drgnx-px-x86_64
 
 The binary is static musl. `drgnx runtime build` builds it for the host's architecture (on a Mac, the Linux target of
 the same architecture, cross-built with Rust's self-contained musl and `rust-lld`: no C toolchain for Linux) into its
-own target folder, and `drgnx runtime install` puts it beside `ratatoskr` as `drgnx-px-<arch>-linux-musl`. `drgnx build
-runner-bundle --arch <arch>` puts it into the runner bundle under the same name. `drgnx-key` is built and installed
+own target folder, and `drgnx runtime install` puts it beside `ratatoskr` as `drgnx-px-<arch>-linux-musl`. `bash
+xtask/runner-bundle.sh --arch <arch>` puts it into the runner bundle under the same name. `drgnx-key` is built and installed
 the same way beside it, as `drgnx-key-<arch>-linux-musl` (and natively as `drgnx-key`, next to the hub). `drgnx-px --version` prints
 `drgnx-px <version>` and starts no relay.
 

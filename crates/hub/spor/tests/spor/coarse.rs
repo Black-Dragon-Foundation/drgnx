@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::common::{Author, bus, open, take, text_of, writer};
+use super::common::{Author, bus, on, open, take, text_of, writer};
 use skipan::{Kind, Level, Settings};
 use skra::{DocId, StreamId, TaskId};
 use spor::{
@@ -93,7 +93,7 @@ struct Big {
 fn big(b2: &saman::Blocking, bytes: usize) -> Big {
     let dir = tempfile::tempdir().expect("a folder");
     let mut st = open(b2, dir.path(), &bus());
-    let trunk = st.trunk("main").expect("a trunk");
+    let trunk = st.trunk(&on("main")).expect("a trunk");
     let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
     let mut a = Author::new(wa);
     let text = "0123456789abcde\n".repeat(bytes / 16);
@@ -200,7 +200,7 @@ fn coarse_merge_conflicts_only_overlapping_lines() {
         for (trunk_line, fork_line, conflicts) in [(2usize, 4usize, 0usize), (5, 5, 1)] {
             let dir = tempfile::tempdir().expect("a folder");
             let mut st = open(b2, dir.path(), &bus());
-            let trunk = st.trunk("main").expect("a trunk");
+            let trunk = st.trunk(&on("main")).expect("a trunk");
             st.set_settings(settings(b2, Some(16), trunk)); // everything over 16 bytes is merged by lines
             let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
             let mut a = Author::new(wa);

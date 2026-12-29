@@ -10,8 +10,10 @@
 //! - callers for every exported function, for both hosts (`exports::<interface>::luau_<fn>` and `wasm_<fn>`).
 //!
 //! The supported set, checked in every position before anything is emitted (the error names the WIT item):
-//! - parameters: bool, the integers, floats, string, enum;
-//! - results: nothing, one of those, or `result<T, enum>` / `result<_, enum>`.
+//! - parameters: bool, the integers, floats, string, enum, records, lists and variants;
+//! - results: nothing, one of those, or `result<T, enum>` / `result<_, enum>`;
+//! - a variant's cases hold nothing, or one value that has no list in it. In Luau a variant is a table
+//!   `{ kind = "case", value = payload }` (no `value` for a case with no payload).
 //!
 //! The host's own names (where bindgen's module, the store's state and the Luau global are) are [`Options`], never
 //! assumed. Luau numbers are f64: a 64-bit integer crosses only up to 2^53, and a fraction is refused for any integer.
@@ -180,6 +182,8 @@ enum Ty {
     Record(TypeId),
     /// a list (its type definition) of scalars, strings or enums
     List(TypeId),
+    /// a variant whose cases hold nothing, or one scalar, enum or record with no list in it
+    Variant(TypeId),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -411,6 +415,19 @@ impl Gen<'_> {
                     }
                     Ty::Record(*id)
                 }
+                TypeDefKind::Variant(v) => {
+                    let name = self.r.types[*id].name.clone().unwrap_or_default();
+                    for c in &v.cases {
+                        let Some(t) = &c.ty else { continue };
+                        let at = format!("{at}: variant `{name}`, case `{}`", c.name);
+                        if self.has_list(self.scalar(t, &at)?) {
+                            return Err(fail(format!(
+                                "{at}: a list inside a variant is not supported"
+                            )));
+                        }
+                    }
+                    Ty::Variant(*id)
+                }
                 TypeDefKind::Result(_) => {
                     return Err(fail(format!(
                         "{at}: a `result` is supported only as a function's result"
@@ -444,9 +461,36 @@ impl Gen<'_> {
                 }
             }
             Ty::List(id) => out.extend(self.owners(self.elem(id)?)?),
+            Ty::Variant(id) => {
+                out.push(self.enum_owner(id)?.0);
+                for (_, payload) in self.variant_cases(id)? {
+                    if let Some(p) = payload {
+                        out.extend(self.owners(p)?);
+                    }
+                }
+            }
             _ => {}
         }
         Ok(out)
+    }
+
+    /// The cases of a variant: each WIT name with its payload, when it has one.
+    fn variant_cases(&self, id: TypeId) -> Result<Vec<(String, Option<Ty>)>> {
+        let TypeDefKind::Variant(v) = &self.r.types[id].kind else {
+            return Err(fail("a variant was expected"));
+        };
+        let name = self.r.types[id].name.clone().unwrap_or_default();
+        v.cases
+            .iter()
+            .map(|c| {
+                let at = format!("variant `{name}`, case `{}`", c.name);
+                let t = match &c.ty {
+                    Some(t) => Some(self.scalar(t, &at)?),
+                    None => None,
+                };
+                Ok((c.name.clone(), t))
+            })
+            .collect()
     }
 
     /// The element of a list.
@@ -621,14 +665,14 @@ impl Gen<'_> {
             Ty::F32 => "f32".into(),
             Ty::F64 => "f64".into(),
             Ty::Str => "String".into(),
-            Ty::Enum(id) | Ty::Record(id) => self.enum_path(id)?,
+            Ty::Enum(id) | Ty::Record(id) | Ty::Variant(id) => self.enum_path(id)?,
             Ty::List(id) => format!("Vec<{}>", self.rust_ty(self.elem(id)?)?),
         })
     }
 
     fn wasm_ty(&self, t: Ty) -> Result<String> {
         match t {
-            Ty::Enum(id) | Ty::Record(id) => self.wasm_enum_path(id),
+            Ty::Enum(id) | Ty::Record(id) | Ty::Variant(id) => self.wasm_enum_path(id),
             Ty::List(id) => Ok(format!("Vec<{}>", self.wasm_ty(self.elem(id)?)?)),
             other => self.rust_ty(other),
         }
@@ -708,6 +752,31 @@ impl Gen<'_> {
                 s.push_str("} }");
                 s
             }
+            Ty::Variant(id) => {
+                let path = self.enum_path(id)?;
+                let cases = self.variant_cases(id)?;
+                let names = cases
+                    .iter()
+                    .map(|(n, _)| n.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut arms = String::new();
+                for (n, payload) in &cases {
+                    let case = camel(n, ctx)?;
+                    match payload {
+                        Some(p) => {
+                            let inner = self.dec(*p, "&__f", &format!("{ctx}.{n}"))?;
+                            arms.push_str(&format!(
+                                "\"{n}\" => {path}::{case}({{ let __f: mlua::Value = __tb.get(\"value\")?; {inner} }}), "
+                            ));
+                        }
+                        None => arms.push_str(&format!("\"{n}\" => {path}::{case}, ")),
+                    }
+                }
+                format!(
+                    "{{ let __tb = rt::dec_table({val}, \"{ctx}\")?; let __kv: mlua::Value = __tb.get(\"kind\")?; let __k = rt::dec_str(&__kv, \"{ctx}.kind\")?; match __k.as_str() {{ {arms}_ => return Err(rt::bad(\"{ctx}\", \"`kind` is not one of: {names}\")), }} }}"
+                )
+            }
         })
     }
 
@@ -751,6 +820,25 @@ impl Gen<'_> {
                 s.push_str("mlua::Value::Table(__rt) }");
                 s
             }
+            Ty::Variant(id) => {
+                let path = self.enum_path(id)?;
+                let mut arms = String::new();
+                for (n, payload) in self.variant_cases(id)? {
+                    let case = camel(&n, ctx)?;
+                    match payload {
+                        Some(p) => arms.push_str(&format!(
+                            "{path}::{case}(__p) => {{ __vt.set(\"kind\", rt::enc_str(__lua, \"{n}\")?)?; __vt.set(\"value\", {})?; }} ",
+                            self.enc(p, "__p", ctx)?
+                        )),
+                        None => arms.push_str(&format!(
+                            "{path}::{case} => {{ __vt.set(\"kind\", rt::enc_str(__lua, \"{n}\")?)?; }} "
+                        )),
+                    }
+                }
+                format!(
+                    "{{ let __vt = __lua.create_table()?; match {e}.clone() {{ {arms}}} mlua::Value::Table(__vt) }}"
+                )
+            }
         })
     }
 
@@ -759,9 +847,9 @@ impl Gen<'_> {
     /// The value E of T, converted to the other side's type (our own to bindgen's, or back).
     fn conv(&self, t: Ty, e: &str) -> String {
         match t {
-            Ty::Enum(_) | Ty::Record(_) => format!("{e}.into()"),
+            Ty::Enum(_) | Ty::Record(_) | Ty::Variant(_) => format!("{e}.into()"),
             Ty::List(id) => match self.elem(id) {
-                Ok(Ty::Enum(_) | Ty::Record(_)) => {
+                Ok(Ty::Enum(_) | Ty::Record(_) | Ty::Variant(_)) => {
                     format!("{e}.into_iter().map(Into::into).collect()")
                 }
                 // a list of lists: each inner list is converted the same way (a no-op for scalars)
@@ -976,6 +1064,10 @@ fn generate_world(r: &Resolve, wid: WorldId, o: &Options) -> Result<Output> {
             if let TypeDefKind::Record(_) = &d.kind {
                 let name = camel(d.name.as_deref().unwrap_or_default(), &label)?;
                 body.enums.push_str(&record_code(&g, *tid, &name)?);
+            }
+            if let TypeDefKind::Variant(_) = &d.kind {
+                let name = camel(d.name.as_deref().unwrap_or_default(), &label)?;
+                body.enums.push_str(&variant_code(&g, *tid, &name, &label)?);
             }
             if let TypeDefKind::Enum(e) = &d.kind {
                 let name = camel(d.name.as_deref().unwrap_or_default(), &label)?;
@@ -1408,7 +1500,7 @@ fn handle_fns(g: &Gen, imports: &[Iface]) -> Result<String> {
     let mut s = String::new();
     putln!(
         s,
-        r#"#[allow(dead_code, unused_variables, clippy::match_single_binding)]
+        r#"#[allow(dead_code, unused_variables, clippy::match_single_binding, clippy::single_match)]
 fn dropped_kind<A: Api>(__a: &mut A, __c: &{caller}, __kind: u32, __rep: u64) {{
     match __kind {{
 {arms}        _ => {{}}
@@ -1611,7 +1703,7 @@ fn export_fn(g: &Gen, f: &Func, acc: &str, ext_ty: &str) -> Result<String> {
         });
         // bindgen's exports take what they only read by reference: a list as a slice, a record as a reference
         wargs.push(match t {
-            Ty::List(_) | Ty::Record(_) => format!("&{}", g.conv(*t, &id)),
+            Ty::List(_) | Ty::Record(_) | Ty::Variant(_) => format!("&{}", g.conv(*t, &id)),
             _ => g.conv(*t, &id),
         });
     }
@@ -1672,6 +1764,49 @@ fn export_fn(g: &Gen, f: &Func, acc: &str, ext_ty: &str) -> Result<String> {
         s,
         "pub fn wasm_{name}(__store: impl wasmtime::AsContextMut, __ext: &{}::{ext_ty}{max}{sig}) -> wasmtime::Result<{wret}> {{\n    {body}\n}}",
         g.o.bindings
+    )?;
+    Ok(s)
+}
+
+/// A variant as a Rust enum, and its conversions to and from bindgen's.
+fn variant_code(g: &Gen, tid: TypeId, name: &str, label: &str) -> Result<String> {
+    let wasm = g.wasm_enum_path(tid)?;
+    let mut decl = String::new();
+    let mut to_wasm = String::new();
+    let mut from_wasm = String::new();
+    for (n, payload) in g.variant_cases(tid)? {
+        let case = camel(&n, label)?;
+        match payload {
+            Some(p) => {
+                decl.push_str(&format!("{case}({}), ", g.rust_ty(p)?));
+                to_wasm.push_str(&format!(
+                    "{name}::{case}(__p) => Self::{case}({}), ",
+                    g.conv(p, "__p")
+                ));
+                from_wasm.push_str(&format!(
+                    "{wasm}::{case}(__p) => Self::{case}({}), ",
+                    g.conv(p, "__p")
+                ));
+            }
+            None => {
+                decl.push_str(&format!("{case}, "));
+                to_wasm.push_str(&format!("{name}::{case} => Self::{case}, "));
+                from_wasm.push_str(&format!("{wasm}::{case} => Self::{case}, "));
+            }
+        }
+    }
+    let mut s = String::new();
+    putln!(
+        s,
+        "#[derive(Clone, Debug, PartialEq)]\npub enum {name} {{ {decl}}}"
+    )?;
+    putln!(
+        s,
+        "impl From<{name}> for {wasm} {{ fn from(e: {name}) -> Self {{ match e {{ {to_wasm}}} }} }}"
+    )?;
+    putln!(
+        s,
+        "impl From<{wasm}> for {name} {{ fn from(e: {wasm}) -> Self {{ match e {{ {from_wasm}}} }} }}"
     )?;
     Ok(s)
 }

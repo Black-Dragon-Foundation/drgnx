@@ -7,6 +7,7 @@
 
 pub mod adopt;
 pub mod disk;
+mod door;
 mod gitlog;
 mod ignore;
 pub mod memories;
@@ -24,11 +25,14 @@ pub mod write;
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
+pub(crate) use door::if_moved;
+use door::{file_door, ledger_text};
 pub(crate) use gitlog::git_out;
 use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
+use urdr::graph::entity::Home;
 // the graph-side helpers live with the seam; `write` reaches them as `super::…`
-use norn::deny::{DenyList, RootVerdict, Verdict};
+use norn::deny::{DenyList, FileDoor, RootVerdict, SharedDeny, Verdict};
 use norn::recorded::{self, Record};
 use norn::store::CoordDb;
 use runstav::methods::records::{
@@ -41,7 +45,7 @@ use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, AnyDoc, GraphOp};
 use saga::{status, view};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -84,7 +88,13 @@ pub struct Mirrors {
     read_queue: Arc<Reads>,
     /// The mirrors' queue and a test's hooks: every mirror move takes it ([`mirror`]).
     lane: Arc<mirror::MirrorLane>,
+    /// The last hooked write of each file, for one that is sent again ([`Mirrors::hooked`]).
+    hooked: Arc<std::sync::Mutex<BTreeMap<PathBuf, Hooked>>>,
 }
+
+/// A hooked write as it ended: the digest of what was sent, the digest of the file it left, and the outcome told. The
+/// second digest is what keeps it true: a file that changed since makes the entry count for nothing.
+pub(crate) type Hooked = (u64, u64, String);
 
 impl Default for Mirrors {
     fn default() -> Mirrors {
@@ -93,7 +103,18 @@ impl Default for Mirrors {
             settings: Arc::default(),
             read_queue: Arc::new(Reads(saman::ordered::Ordered::new("records-reads"))),
             lane: Arc::default(),
+            hooked: Arc::default(),
         }
+    }
+}
+
+impl Mirrors {
+    pub(crate) fn hooked(&self, path: &Path) -> Option<Hooked> {
+        saman::lock(&self.hooked).get(path).cloned()
+    }
+
+    pub(crate) fn set_hooked(&self, path: PathBuf, write: Hooked) {
+        saman::lock(&self.hooked).insert(path, write);
     }
 }
 
@@ -115,10 +136,10 @@ impl Drop for Reads {
 
 impl Mirrors {
     /// The owners of the reads and of the mirror moves started in TREE, on the runtime the caller runs in, before the
-    /// first read or move.
-    pub fn start(&self, tree: &saman::tree::Tree) {
+    /// first read or move.  DENY is the hub's one deny list, which every move asks.
+    pub fn start(&self, tree: &saman::tree::Tree, deny: SharedDeny) {
         self.read_queue.start(tree);
-        self.lane.start(tree);
+        self.lane.start(tree, deny);
     }
 }
 
@@ -690,6 +711,11 @@ impl Piece {
     fn seq(&self) -> Option<u64> {
         self.data["records"]["seq"].as_u64()
     }
+
+    /// A plan task's number ([`number_of`](crate::runner::effects::number_of)).
+    fn number(&self) -> Option<&str> {
+        crate::runner::effects::number_of(&self.data, Some(&self.body))
+    }
 }
 
 /// The live pieces of the file at PATH from the graph, in order.
@@ -868,9 +894,13 @@ async fn forget_gone(
     root: &Path,
     found: &[Found],
     skips: &[Skipped],
+    deny: &Arc<DenyList>,
 ) -> Result<(), Error> {
     for path in record_files(db).await? {
-        if !path.starts_with(root) || found.iter().any(|f| f.path == path) {
+        if !path.starts_with(root)
+            || found.iter().any(|f| f.path == path)
+            || file_door(deny, &path).await? == FileDoor::Waits
+        {
             continue;
         }
         let p = path.to_string_lossy();
@@ -943,17 +973,19 @@ impl Mirrors {
     /// file is the truth, its text parsed and the graph made to hold it; the hub never writes it.  A mirror is not
     /// read here (its moves are [`mirror`]'s), nor a file past [`MAX_RECORD_BYTES`] or git-ignored now (the next full
     /// import forgets it).  A plan and its ledger (`<plan>.ledger.md`) are two files that say one thing: whichever was
-    /// read, the plan's tasks' `ledger` data is read from the ledger again.  How many graph changes it made.
-    pub async fn sync(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
+    /// read, the plan's tasks' `ledger` data is read from the ledger again.  How many graph changes it made.  A file
+    /// that DENY keeps out is not read, and changes nothing here: only [`norn::privacy::apply`] removes its records.
+    pub async fn sync(&self, db: &CoordDb, path: &Path, deny: &SharedDeny) -> Result<u64, Error> {
+        let looked = deny.look().await;
+        let (was, list) = (looked.now(), looked.door());
+        if file_door(&list, path).await? != FileDoor::Open {
+            return Ok(0);
+        }
         let acts = self.read_one(db, path).await?;
-        // the branches a ledger's branch counts as merged into (`work.integration-branches`; unbound: main or master)
-        let branches = self.settings.get().map_or_else(
-            || vec!["main".to_owned(), "master".to_owned()],
-            |s| s.values_for(None).work_integration_branches,
-        );
-        ledger_marks(db, path, &branches).await?;
+        ledger_marks(db, path, self.settings.get(), &list).await?;
         board_plan_links(db, path).await?;
         plan_spec_links(db, path).await?;
+        if_moved(Some(self.lane()), db, deny, &was).await?;
         // the comment threads on the file's records find their paragraphs again; a failure leaves them where they were
         if let Some(reanchor) = self.reanchor.get()
             && let Err(e) = reanchor(db, path).await
@@ -1006,10 +1038,15 @@ async fn read_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
 }
 
 impl Mirrors {
-    /// Every imported file the graph knows, read now.
-    pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
+    /// Every imported file the graph knows, read now. Background work: before each file it waits while work.db's disk is
+    /// saturated (`urdr::pressure::calm`), so an import never adds to a disk that is behind.
+    pub async fn sync_all(&self, db: &CoordDb, deny: &SharedDeny) -> Result<(), Error> {
+        let mut pressure = db.graph_writer().map(|w| w.pressure_watch());
         for path in record_files(db).await? {
-            self.sync(db, &path).await?;
+            if let Some(watch) = pressure.as_mut() {
+                urdr::pressure::calm(watch).await;
+            }
+            self.sync(db, &path, deny).await?;
         }
         Ok(())
     }
@@ -1124,16 +1161,21 @@ fn plan_and_ledger(b: &saman::Blocking, path: &Path) -> Option<(PathBuf, PathBuf
 /// `ahead`: the ledger says done while the plan's steps are not all checked, and the file of the ledger).  A task the
 /// ledger does not mark has none.  It is data beside the task, never its status: the status is the plan's steps, which
 /// the sync writes back into the plan's text, and a ledger must not tick a plan's boxes.  The map reads both.
-async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<(), Error> {
+async fn ledger_marks(
+    db: &CoordDb,
+    path: &Path,
+    settings: Option<&Arc<hattr::Settings>>,
+    deny: &Arc<DenyList>,
+) -> Result<(), Error> {
     let at = path.to_path_buf();
     let Some((plan, ledger)) = on_fs(move |b| plan_and_ledger(b, &at)).await? else {
         // a plan with no ledger now: what a ledger that went said of its tasks goes with it
         return clear_ledger_marks(db, path).await;
     };
-    let marks = eitri::fs::read_to_string_async(&ledger)
-        .await
-        .map(|t| saga::ledger::done_marks(&t))
-        .unwrap_or_default();
+    let Some(text) = ledger_text(deny, &ledger).await? else {
+        return Ok(());
+    };
+    let marks = saga::ledger::done_marks(&text);
     let file = ledger.to_string_lossy().into_owned();
     let tasks: Vec<Piece> = pieces(db, &plan)
         .await?
@@ -1142,7 +1184,7 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
         .collect();
     let mut changes: Vec<(i64, Value)> = Vec::new();
     for t in &tasks {
-        let Some(number) = t.data["number"].as_str() else {
+        let Some(number) = t.number() else {
             continue;
         };
         let want = marks
@@ -1173,13 +1215,10 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     }
     // a ledger in a linked git worktree gives its plan that branch, and whether it is merged (git changes on its own:
     // this is asked every time)
-    ledger_branch(db, &plan, &ledger, &marks, &tasks, branches).await?;
-    ledger_rulings(db, &plan, &ledger, &tasks).await?;
+    ledger_branch(db, &plan, &ledger, &marks, &tasks, settings).await?;
+    ledger_rulings(db, &plan, &ledger, &text, &tasks).await?;
     // git is asked again only when the ledger or the plan's task numbers changed since the last time
     let stamp = {
-        let text = eitri::fs::read_to_string_async(&ledger)
-            .await
-            .unwrap_or_default();
         let ids: Vec<String> = tasks
             .iter()
             .map(|t| format!("{}:{}", t.n, t.data["number"].as_str().unwrap_or("")))
@@ -1190,7 +1229,9 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     let k = key.clone();
     let seen = db.read(move |c| Ok(kv_get(c, &k))).await.map_err(fail)?;
     if seen.as_deref() != Some(stamp.as_str()) {
-        ledger_commit_links(db, &plan, &ledger, &marks, &tasks, key, stamp).await?;
+        ledger_commit_links(db, &plan, &ledger, &marks, &tasks, deny).await?;
+        // the stamp is kept once git was asked
+        kv_put(db, vec![(key, Some(stamp))]).await?;
     }
     // the commits no branch reaches any more are gone and their tasks stale, whatever changed (git changes on its own)
     let tasks: Vec<Piece> = pieces(db, &plan)
@@ -1201,27 +1242,25 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     commits_reachable(db, &tasks).await
 }
 
-/// The ledger's commits as links, and the other ledgers' again; the stamp is kept once git was asked.
+/// The ledger's commits as links, and those of the plan's other ledgers again, when DENY lets them be read.
 async fn ledger_commit_links(
     db: &CoordDb,
     plan: &Path,
     ledger: &Path,
     marks: &[saga::ledger::DoneMark],
     tasks: &[Piece],
-    key: String,
-    stamp: String,
+    deny: &Arc<DenyList>,
 ) -> Result<(), Error> {
     ledger_commits(db, plan, ledger, marks, tasks).await?;
     // a link has one source: when this ledger stopped naming a commit another ledger of the plan still names, that
     // ledger's link is made again (a commit two ledgers name stays when either goes)
     let (p, l) = (plan.to_path_buf(), ledger.to_path_buf());
     for other in on_fs(move |b| other_ledgers(b, &p, &l)).await? {
-        let text = eitri::fs::read_to_string_async(&other)
-            .await
-            .unwrap_or_default();
-        ledger_commits(db, plan, &other, &saga::ledger::done_marks(&text), tasks).await?;
+        if let Some(text) = ledger_text(deny, &other).await? {
+            ledger_commits(db, plan, &other, &saga::ledger::done_marks(&text), tasks).await?;
+        }
     }
-    kv_put(db, vec![(key, Some(stamp))]).await
+    Ok(())
 }
 
 /// The ledgers of PLAN other than LEDGER: the one beside it and the sdd one that names it.
@@ -1575,17 +1614,15 @@ fn git_batch_missing(b: &saman::Blocking, repo: &Path, shas: &[&str]) -> Vec<Str
 
 /// A ledger's `Ruling:` lines (bare, or after `Task N...: `) as `ruling` entities, one for each line (id
 /// `ruling:LEDGER#LINE`), each `parent_of` the task it names when the plan has it, else of the plan's head; a ruling
-/// whose line went (or changed) is retired (`drgnx-work--parse-ledger`).  Read from the ledger every time: cheap.
+/// whose line went (or changed) is retired (`drgnx-work--parse-ledger`).  TEXT is the ledger's ([`ledger_text`]).
 async fn ledger_rulings(
     db: &CoordDb,
     plan: &Path,
     ledger: &Path,
+    text: &str,
     tasks: &[Piece],
 ) -> Result<(), Error> {
     let file = ledger.to_string_lossy().into_owned();
-    let text = eitri::fs::read_to_string_async(ledger)
-        .await
-        .unwrap_or_default();
     let re =
         regex::Regex::new(r"^(?:Task ([0-9]+)[^:]*: )?Ruling: (.*)$").expect("a fixed pattern");
     let wanted: Vec<(usize, Option<String>, String)> = text
@@ -1607,7 +1644,7 @@ async fn ledger_rulings(
         .map(|p| p.n);
     let by_number: Vec<(String, i64)> = tasks
         .iter()
-        .filter_map(|t| Some((t.data["number"].as_str()?.to_owned(), t.n)))
+        .filter_map(|t| Some((t.number()?.to_owned(), t.n)))
         .collect();
     // what each wanted line comes to: its id, its title, its data (the parent's entity number is in it)
     let comes: Vec<(String, String, Value)> = wanted
@@ -1675,12 +1712,14 @@ async fn ledger_rulings(
                     r.n
                 }
                 None => {
+                    let home = entity::by_n(tx.sql(), parent)?
+                        .map_or_else(|| norn::project::home_of_writer(tx), |p| Home::like(&p));
                     recorded::create(
                         tx,
                         Record {
                             id,
                             kind: "ruling".into(),
-                            project: None,
+                            home,
                             title: Some(title.clone()),
                             status: None,
                             body: None,
@@ -1720,25 +1759,26 @@ async fn ledger_rulings(
 
 /// A ledger that lies in a linked git worktree gives its plan the worktree's branch: a `branch:COMMON:NAME` entity the plan
 /// is `on_branch` of, and on the plan `data.git` (`branch`, `worktree` while its folder exists, `repo` the main checkout,
-/// `merged`).  Merged: every task is done (its steps or its ledger) and the branch is in one of BRANCHES (the
-/// integration branches), or no longer exists.
+/// `merged`).  Merged: every task is done (its steps or its ledger) and the branch is in one of the integration branches
+/// (`work.integration-branches` of the repository's project in SETTINGS; none bound: main and master), or no longer
+/// exists.  A project whose settings cannot be read leaves what the plan says of its branch as it was: it is judged at the
+/// next read, never by the branches of another project.
 async fn ledger_branch(
     db: &CoordDb,
     plan: &Path,
     ledger: &Path,
     marks: &[saga::ledger::DoneMark],
     tasks: &[Piece],
-    branches: &[String],
+    settings: Option<&Arc<hattr::Settings>>,
 ) -> Result<(), Error> {
     let dir = ledger.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let branches = branches.to_vec();
     let all_done = !tasks.is_empty()
         && tasks.iter().all(|t| {
-            let number = t.data["number"].as_str().unwrap_or("");
+            let number = t.number().unwrap_or("");
             t.status.as_deref() == Some("done")
                 || marks.iter().any(|m| m.tasks.iter().any(|n| n == number))
         });
-    let facts = crate::clock::blocking(move |b| {
+    let linked = crate::clock::blocking(move |b| {
         let git_dir = git_out(b, &dir, &["rev-parse", "--absolute-git-dir"])?;
         let common = git_out(
             b,
@@ -1754,6 +1794,26 @@ async fn ledger_branch(
         let top = git_out(b, &dir, &["rev-parse", "--show-toplevel"])?;
         let name = git_out(b, &dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
         let repo = main_repo(b, &dir)?;
+        Some((common, top, name, repo))
+    })
+    .await
+    .map_err(|e| err(format!("git: {e}")))?;
+    let Some((common, top, name, repo)) = linked else {
+        return Ok(());
+    };
+    let branches = match settings {
+        None => vec!["main".to_owned(), "master".to_owned()],
+        Some(s) => match s.integration_branches_in(&repo).await {
+            Ok(branches) => branches,
+            Err(e) => {
+                tracing::warn!(plan = %plan.display(), "whether the plan's branch is merged is not known: {e}");
+                return Ok(());
+            }
+        },
+    };
+    let (at, of) = (repo.clone(), name.clone());
+    let merged = crate::clock::blocking(move |b| {
+        let (repo, name) = (at, of);
         let targets: Vec<&String> = branches
             .iter()
             .filter(|m| {
@@ -1771,19 +1831,15 @@ async fn ledger_branch(
             &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")],
         )
         .is_some();
-        let merged = all_done
+        all_done
             && !targets.is_empty()
             && (!exists
                 || targets.iter().any(|m| {
                     git_out(b, &repo, &["merge-base", "--is-ancestor", &name, m]).is_some()
-                }));
-        Some((common, top, name, repo, merged))
+                }))
     })
     .await
     .map_err(|e| err(format!("git: {e}")))?;
-    let Some((common, top, name, repo, merged)) = facts else {
-        return Ok(());
-    };
     let Some(head) = pieces(db, plan)
         .await?
         .into_iter()
@@ -1827,7 +1883,7 @@ async fn ledger_branch(
             Record {
                 id: bid,
                 kind: "branch".into(),
-                project: cur.and_then(|c| c.project),
+                home: cur.map_or_else(|| norn::project::home_of_writer(tx), |c| Home::like(&c)),
                 title: Some(name.clone()),
                 status: None,
                 body: None,
@@ -1859,9 +1915,7 @@ async fn ledger_commits(
         .iter()
         .filter_map(|m| {
             let first = m.tasks.first()?;
-            let t = tasks
-                .iter()
-                .find(|t| t.data["number"].as_str() == Some(first.as_str()))?;
+            let t = tasks.iter().find(|t| t.number() == Some(first.as_str()))?;
             Some((t.n, m.commits.clone()))
         })
         .collect();
@@ -1895,7 +1949,8 @@ async fn ledger_commits(
             let Some((repo, commits)) = found else {
                 continue;
             };
-            let project = entity::by_n(tx.sql(), task)?.and_then(|t| t.project);
+            let home = entity::by_n(tx.sql(), task)?
+                .map_or_else(|| norn::project::home_of_writer(tx), |t| Home::like(&t));
             let repo_s = format!("{}/", repo.to_string_lossy().trim_end_matches('/'));
             for c in commits {
                 let id = format!("commit:{}", c.sha);
@@ -1905,7 +1960,7 @@ async fn ledger_commits(
                     Record {
                         id,
                         kind: "commit".into(),
-                        project,
+                        home,
                         title: Some(c.subject.clone()),
                         status: None,
                         body: None,
@@ -2025,13 +2080,12 @@ pub async fn pass(front: &dyn Host) {
     }
 }
 
-/// A copy of the graph store (`work.db`) beside the backed-up files: urdr's one backup, checked.
+/// urdr's one checked copy of the graph store (`work.db`, by the name of the file in use) beside the backed-up files.
 async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
-    let r = db.backup(dir.join(urdr::graph::WORK_DB)).await;
-    match r.error {
-        None => Ok(()),
-        Some(e) => Err(err(format!("backup: {e}"))),
-    }
+    let file = db.graph_writer().and_then(|w| w.path().file_name());
+    let file = file.ok_or_else(|| err("backup: the graph store has no name".to_string()))?;
+    let done = db.backup(dir.join(file)).await.error;
+    done.map_or(Ok(()), |e| Err(err(format!("backup: {e}"))))
 }
 
 /// The import of ROOT's record files: when a file is new to the graph the files and the graph store are backed up and
@@ -2041,7 +2095,7 @@ async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
 #[derive(Clone, Copy)]
 pub struct Ears<'a> {
     pub emit: &'a (dyn Fn(ViewEvent) + Send + Sync),
-    pub deny: &'a Arc<DenyList>,
+    pub deny: &'a SharedDeny,
 }
 
 /// Why a root inside `~/org` is refused.
@@ -2066,7 +2120,12 @@ pub async fn import_core(
     pick: Pick<'_>,
     ears: Ears<'_>,
 ) -> Result<ImportReport, Error> {
-    let Ears { emit, deny } = ears;
+    let Ears { emit, deny: shared } = ears;
+    let looked = shared.look().await;
+    let (was, deny) = (looked.now(), looked.door());
+    if let Some(why) = deny.closed() {
+        return Err(refuse(why));
+    }
     let Pick {
         only,
         one,
@@ -2177,8 +2236,7 @@ pub async fn import_core(
         let dir = on_fs(move |b| backup(b, &hub_dir, &root_dir, &files, now())).await??;
         // the older backups go by urdr's one policy (the newest days and Sundays stay), never by the disk engine
         let base = hub.join("records-backup");
-        let rotation =
-            rotation.unwrap_or_else(leidangr::runners::disk_policy::builtin_backup_policy);
+        let rotation = rotation.unwrap_or_else(hattr::disk::builtin_backup_policy);
         let rotated = on_fs(move |b| urdr::graph::backup::rotate_dated(b, &base, rotation)).await?;
         if let Err(e) = rotated {
             tracing::warn!("backup: the older backups were not rotated: {e}");
@@ -2246,14 +2304,15 @@ pub async fn import_core(
         if adopted.contains(&f.path) {
             continue;
         }
-        let acts = mirrors.sync(db, &f.path).await?;
+        let acts = mirrors.sync(db, &f.path, shared).await?;
         row.entities += acts;
         row.ops += acts;
     }
+    if_moved(Some(mirrors.lane()), db, shared, &was).await?;
     if only.is_none() && one.is_none() {
         let list = (!skips.is_empty()).then(|| json!(skips).to_string());
         kv_set(db, skipped_key(&lexical(root)), list).await?;
-        forget_gone(mirrors.lane(), db, root, &found, &skips).await?;
+        forget_gone(mirrors.lane(), db, root, &found, &skips, &deny).await?;
     }
     Ok(ImportReport {
         dry_run: false,
@@ -2371,16 +2430,21 @@ fn hub_dir(f: &dyn Host) -> Result<PathBuf, Error> {
         .ok_or_else(|| err("the graph store is not open"))
 }
 
+/// The hub's one deny list, which every door asks.
+fn deny_of(f: &dyn Host) -> Result<SharedDeny, Error> {
+    f.tools()
+        .graph()
+        .map(|g| g.deny.clone())
+        .ok_or_else(|| err("the graph store is not open"))
+}
+
 pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportReport, Error> {
     let hub = hub_dir(f)?;
-    let dirs = f
-        .dirs()
-        .get()
-        .ok_or_else(|| err("the graph store is not open"))?;
-    let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move |b| Arc::new(DenyList::load(b, &home, &config)))
-        .await
-        .map_err(|e| err(format!("deny-list: {e}")))?;
+    let deny = deny_of(f)?;
+    // before the root's `records.adopt` is set, which [`import_core`]'s own refusal would come after
+    if let Some(why) = deny.look().await.door().closed() {
+        return Err(refuse(why));
+    }
     let emit = |e: ViewEvent| {
         let (name, body) = e.parts();
         f.broadcast(name, body);
@@ -2414,12 +2478,13 @@ pub async fn adopt_files(
     _: &Caller,
     p: runstav::methods::records::AdoptParams,
 ) -> Result<runstav::methods::records::AdoptReport, Error> {
-    use runstav::methods::records::{AdoptProblem, AdoptReport as Report, AdoptedFile};
-    let dirs = f
-        .dirs()
-        .get()
-        .ok_or_else(|| err("the graph store is not open"))?;
-    let (home, config) = (dirs.home.clone(), dirs.config.clone());
+    use runstav::methods::records::{AdoptProblem, AdoptReport as Report};
+    let shared = deny_of(f)?;
+    let looked = shared.look().await;
+    let (was, deny) = (looked.now(), looked.door());
+    let why = deny
+        .closed()
+        .unwrap_or_else(|| PERSONAL_NOTES_REFUSAL.into());
     let root = lexical(Path::new(p.root.as_str()));
     let asked: Vec<PathBuf> = p
         .paths
@@ -2427,7 +2492,6 @@ pub async fn adopt_files(
         .map(|a| lexical(Path::new(a.as_str())))
         .collect();
     let verdicts = crate::clock::blocking(move |b| {
-        let deny = DenyList::load(b, &home, &config);
         asked
             .into_iter()
             .map(|path| {
@@ -2448,7 +2512,7 @@ pub async fn adopt_files(
                 file: path.to_string_lossy().into_owned(),
                 task: None,
                 line: 1,
-                message: PERSONAL_NOTES_REFUSAL.into(),
+                message: why.clone(),
             });
         }
     }
@@ -2461,8 +2525,10 @@ pub async fn adopt_files(
         dry,
         p.ledgers.unwrap_or(false),
     )
-    .await
-    .map_err(structure::wire_of)?;
+    .await;
+    // also after an adoption that failed: it may have stored the records of a file before the list was another one
+    if_moved(Some(f.records().lane()), &f.writer().db, &shared, &was).await?;
+    let r = r.map_err(structure::wire_of)?;
     if !dry && !r.adopted.is_empty() {
         // new mirrors: the mirrors' task watches their folders from its next pass
         f.writer().signals.records.notify_one();
@@ -2475,15 +2541,7 @@ pub async fn adopt_files(
     }));
     Ok(Report {
         dry_run: dry,
-        adopted: r
-            .adopted
-            .into_iter()
-            .map(|a| AdoptedFile {
-                path: a.path.to_string_lossy().into_owned(),
-                entity: a.entity,
-                pieces: a.pieces,
-            })
-            .collect(),
+        adopted: r.adopted.into_iter().map(Into::into).collect(),
         problems,
     })
 }
@@ -2715,7 +2773,7 @@ pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, 
     )?;
     let mut pager = Multi::new(&page, 2)?;
     // an imported file's edit is read when somebody looks
-    f.records().sync_all(&f.writer().db).await?;
+    f.records().sync_all(&f.writer().db, &deny_of(f)?).await?;
     let mut whole = status_core(
         &f.writer().db,
         f.records(),
@@ -2860,6 +2918,7 @@ async fn tool_call(
     scope
         .allows_path(Path::new(&c.path))
         .map_err(|e| refuse(e.to_string()))?;
+    read::refuse_kept(deny_of(f)?, Path::new(&c.path)).await?;
     let Some(keep_file) = keep_file else {
         return Ok(json!(c).to_string());
     };

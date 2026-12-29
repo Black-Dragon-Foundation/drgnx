@@ -184,7 +184,7 @@ impl ProcessWhy {
                 "{count} review finding(s) are still open: a fix round closes them, or a ruling does"
             ),
             ProcessWhy::NeedsRuling { round } => format!(
-                "round {round} needs the controller's ruling first: record it with ruling_add (the task, what, why, cost if wrong)"
+                "round {round} needs the controller's ruling first: record it with work op=ruling (the task, what, why, cost if wrong)"
             ),
         }
     }
@@ -229,18 +229,6 @@ fn ent(conn: &urdr::Connection, id: &str) -> Result<Ent, Refused> {
         })
 }
 
-/// The task's kind of work, read from its row.
-pub fn kind_of(conn: &urdr::Connection, id: &str) -> Result<WorkKind, Refused> {
-    let e = ent(conn, id)?;
-    e.data["kind"]
-        .as_str()
-        .and_then(WorkKind::parse)
-        .ok_or_else(|| Refused::Missing {
-            kind: "stage",
-            id: id.to_owned(),
-        })
-}
-
 /// The task's stage, read from its row.
 pub fn read(conn: &urdr::Connection, id: &str) -> Result<Stage, Refused> {
     let e = ent(conn, id)?;
@@ -248,6 +236,24 @@ pub fn read(conn: &urdr::Connection, id: &str) -> Result<Stage, Refused> {
         kind: "stage",
         id: id.to_owned(),
     })
+}
+
+/// The kind that a task is when nothing has set it: the one it says (`data.kind`), else the one its text says
+/// (`**Kind:**`), else a feature.
+fn kind_said(e: &Ent) -> WorkKind {
+    e.data["kind"]
+        .as_str()
+        .and_then(WorkKind::parse)
+        .or_else(|| saga::record::kind_of_text(e.body.as_deref().unwrap_or("")))
+        .unwrap_or(WorkKind::Feature)
+}
+
+/// Where the task stands, and its kind. A task with no stage (one made by hand) is at the first stage of its kind:
+/// the stage that [`ensure`] starts. Nothing is written.
+pub fn current(conn: &urdr::Connection, id: &str) -> Result<(Stage, WorkKind), Refused> {
+    let e = ent(conn, id)?;
+    let kind = kind_said(&e);
+    Ok((of(&e.data["stage"]).unwrap_or_else(|| initial(kind)), kind))
 }
 
 /// The gates the task has met, with their evidence.
@@ -380,19 +386,13 @@ pub fn start(
     Ok(first)
 }
 
-/// The task's stage, started now when it has none: its kind is the one it says (`data.kind`), else the one its text says
-/// (`**Kind:**`), else a feature.
+/// The task's stage, started now when it has none, of the kind that [`current`] reads.
 pub fn ensure(tx: &mut Tx<'_>, id: &str, caller: &Caller) -> Result<Stage, Refused> {
     let e = ent(tx.sql(), id)?;
     if let Some(s) = of(&e.data["stage"]) {
         return Ok(s);
     }
-    let kind = e.data["kind"]
-        .as_str()
-        .and_then(WorkKind::parse)
-        .or_else(|| saga::record::kind_of_text(e.body.as_deref().unwrap_or("")))
-        .unwrap_or(WorkKind::Feature);
-    start(tx, id, kind, caller)
+    start(tx, id, kind_said(&e), caller)
 }
 
 fn rank(k: WorkKind) -> u8 {

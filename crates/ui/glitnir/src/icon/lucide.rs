@@ -1,7 +1,8 @@
 // Adapted-from: https://lucide.dev lucide-static@1.69.0 icons
 //! Lucide's icons (lucide-static 1.69.0, ISC; see the third-party register) as shapes in the 24-unit box:
 //! each SVG element of an icon, as the files have it.  Generated from the look's icon set; drawn by
-//! [`super::mask`] with stroke 1.6, round caps and joins.
+//! [`super::mask`] with stroke 1.6, round caps and joins.  `file-plus`, `filter` and `list` are the approved look's
+//! drawings of the same Lucide icons (ISC), added by hand in the same shapes; the others are as the files have them.
 
 use super::Shape as S;
 
@@ -120,6 +121,13 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
         ],
     ),
     (
+        "clipboard",
+        &[
+            S::Rect(8.0, 2.0, 8.0, 4.0, 1.0, 1.0),
+            S::Path("M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"),
+        ],
+    ),
+    (
         "clock",
         &[S::Circle(12.0, 12.0, 10.0), S::Path("M12 6v6l4 2")],
     ),
@@ -137,6 +145,23 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
     (
         "corner-down-left",
         &[S::Path("M20 4v7a4 4 0 0 1-4 4H4"), S::Path("m9 10-5 5 5 5")],
+    ),
+    (
+        "cpu",
+        &[
+            S::Rect(4.0, 4.0, 16.0, 16.0, 2.0, 2.0),
+            S::Rect(9.0, 9.0, 6.0, 6.0, 1.0, 1.0),
+            S::Path("M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"),
+        ],
+    ),
+    (
+        "delete",
+        &[
+            S::Path(
+                "M10 5a2 2 0 0 0-1.34.52l-6.33 5.74a1 1 0 0 0 0 1.48l6.33 5.74A2 2 0 0 0 10 19h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z",
+            ),
+            S::Path("m12 9 6 6M18 9l-6 6"),
+        ],
     ),
     (
         "diamond",
@@ -222,6 +247,15 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
             S::Path("M14 2v5a1 1 0 0 0 1 1h5"),
             S::Circle(10.0, 12.0, 2.0),
             S::Path("m20 17-1.296-1.296a2.41 2.41 0 0 0-3.408 0L9 22"),
+        ],
+    ),
+    (
+        "file-plus",
+        &[
+            S::Path("M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"),
+            S::Path("M14 2v4a2 2 0 0 0 2 2h4"),
+            S::Path("M12 12v6"),
+            S::Path("M9 15h6"),
         ],
     ),
     (
@@ -400,6 +434,17 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
         ],
     ),
     (
+        "list",
+        &[
+            S::Path("M3 12h.01"),
+            S::Path("M3 18h.01"),
+            S::Path("M3 6h.01"),
+            S::Path("M8 12h13"),
+            S::Path("M8 18h13"),
+            S::Path("M8 6h13"),
+        ],
+    ),
+    (
         "list-checks",
         &[
             S::Path("M13 5h8"),
@@ -408,6 +453,11 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
             S::Path("m3 17 2 2 4-4"),
             S::Path("m3 7 2 2 4-4"),
         ],
+    ),
+    // the look's drawing
+    (
+        "list-filter",
+        &[S::Path("M3 6h18"), S::Path("M7 12h10"), S::Path("M10 18h4")],
     ),
     ("loader-circle", &[S::Path("M21 12a9 9 0 1 1-6.219-8.56")]),
     (
@@ -559,6 +609,15 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
         &[
             S::Path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"),
             S::Path("M3 3v5h5"),
+        ],
+    ),
+    (
+        "scissors",
+        &[
+            S::Circle(6.0, 6.0, 3.0),
+            S::Path("M8.12 8.12 12 12M20 4 8.12 15.88"),
+            S::Circle(6.0, 18.0, 3.0),
+            S::Path("M14.8 14.8 20 20"),
         ],
     ),
     (

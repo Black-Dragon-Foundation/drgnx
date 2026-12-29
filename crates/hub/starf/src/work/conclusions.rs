@@ -15,14 +15,14 @@ use crate::dispatch::Caller;
 use crate::host::Host;
 use norn::matrix::Role;
 use norn::store::{CoordError, Tx};
-use norn::tools::ToolSets;
-use norn::tools::surface::{Caller as Served, Surface};
 use norn::write::work::{Source, StepDetail};
 use runstav::methods::work as wire;
 use runstav::page::{Page, page_vec};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
+use verk::ToolSets;
+use verk::surface::{Caller as Served, Surface};
 
 /// The drgnx MCP tools that record a conclusion.
 pub const TOOLS: &[&str] = &["record_decision", "note_add"];

@@ -22,20 +22,19 @@ mod copies;
 pub mod follow_ups;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::coord::{self, Writer};
 use crate::dispatch::Caller;
 use crate::records::worker::Emit;
-use norn::deny::{DenyList, may_export, may_import};
+use norn::deny::{Looked, may_export, may_import};
 use norn::grants::{self, Access, What, Who};
 use norn::lifecycle::card::FollowUpResult;
 use norn::parsed;
 use norn::project::ProjectCache;
 use norn::scope::{self, Caller as StoreCaller};
 use norn::store::{CoordError, WTx};
-use norn::tools::{Coord, GraphStore, ToolSets};
 use norn::tracker::{self, TaskAnswer, TaskOp};
 use norn::write::options as write_options;
 use norn::write::{cards, messages, notices};
@@ -59,6 +58,7 @@ use urdr::graph::{
     Class as TxClass, Tx, TxMeta, WriteError, WriterHandle, Written, backup, compact, excise,
     export, hist, link, search, sqlro,
 };
+use verk::{Coord, GraphStore, ToolSets};
 
 /// Where the store's other files are (set by the server once the store is open).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +69,8 @@ pub struct StoreDirs {
     pub config: PathBuf,
     /// `<state>/hub` (the session transcripts in `sessions/`).
     pub hub: PathBuf,
+    /// The trees of the agents' steps, `<state>/hub/checkpoints`, with the rule of what they must not hold.
+    pub checkpoints: eykt::snapshot::Checkpoints,
 }
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
@@ -94,7 +96,9 @@ fn refused(text: impl Into<String>) -> CoordError {
 /// A graph writer's error as the method answers it.
 fn fail(e: WriteError) -> Error {
     let (code, message) = match &e {
-        WriteError::Refused(text) => (ErrorCode::InvalidParams, text.clone()),
+        WriteError::Refused(text) | WriteError::Missing(text) => {
+            (ErrorCode::InvalidParams, text.clone())
+        }
         WriteError::Conflict(_) => (ErrorCode::InvalidParams, e.to_string()),
         WriteError::Retryable(_) => (ErrorCode::Internal, "work.db is busy; retry".into()),
         WriteError::NotReady(text) => (ErrorCode::Internal, text.clone()),
@@ -132,24 +136,17 @@ fn opt<T>(r: Result<T, urdr::SqliteError>) -> Result<Option<T>, urdr::SqliteErro
     }
 }
 
-/// The hub's graph store and the deny-list in force now.
-fn store(tools: &Coord) -> Result<(GraphStore, Arc<DenyList>), Error> {
-    let g = tools
-        .graph()
-        .cloned()
-        .ok_or_else(|| internal("the graph store is not open"))?;
-    let deny = tools
-        .deny()
-        .ok_or_else(|| internal("the graph store is not open"))?;
-    Ok((g, deny))
+/// The hub's graph store, for a call that no file of the user goes in or out by.
+fn store(tools: &Coord) -> Result<GraphStore, Error> {
+    let g = tools.graph().cloned();
+    g.ok_or_else(|| internal("the graph store is not open"))
 }
 
-/// `<data>`: work.db's folder.
-fn data_dir(g: &GraphStore) -> PathBuf {
-    g.writer
-        .path()
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+/// The hub's graph store and the look at the deny-list for one call of its doors ([`Looked::door`]).
+async fn door(tools: &Coord) -> Result<(GraphStore, Looked), Error> {
+    let g = store(tools)?;
+    let looked = g.deny.look().await;
+    Ok((g, looked))
 }
 
 /// DIRS resolved to projects (git), on a blocking thread; an error naming git when it cannot answer for one.
@@ -169,37 +166,35 @@ async fn resolve(dirs: Vec<PathBuf>) -> Result<ProjectCache, Error> {
     .map_err(internal)
 }
 
-/// The project of DIR through norn's door (`eykt::project::project_of`), its error as the sentence the callers carry.
+/// The project of DIR through norn's door (`norn::project::folder::project_of`), its error as the sentence the callers
+/// carry.
 pub(crate) async fn project_of(
     db: &norn::store::CoordDb,
     dir: &Path,
-) -> Result<Option<eykt::project::Found>, String> {
-    eykt::project::project_of(db, dir)
+) -> Result<Option<norn::project::folder::Found>, String> {
+    norn::project::folder::project_of(db, dir)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// [`project_of`] for a caller that has no use for a folder that is no repository (`eykt::project::repo_of`): such a
-/// folder is never written to the table.
+/// [`project_of`] for a caller that has no use for a folder that is no repository (`norn::project::folder::repo_of`):
+/// such a folder is never written to the table.
 pub(crate) async fn repo_of(
     db: &norn::store::CoordDb,
     dir: &Path,
-) -> Result<Option<eykt::project::Found>, String> {
-    eykt::project::repo_of(db, dir)
+) -> Result<Option<norn::project::folder::Found>, String> {
+    norn::project::folder::repo_of(db, dir)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// F in one request of WRITER after its `tx` row from META; a writer that is not open runs its tick (the opening
-/// rule again) first, as the coordination store does.
+/// F in one request of WRITER after its `tx` row from META; a store that is not open runs its opening rule again at the
+/// start of the write's group.
 async fn write<R, F>(writer: &WriterHandle, meta: TxMeta, f: F) -> Result<Written<R>, Error>
 where
     R: Serialize + DeserializeOwned + Send + 'static,
     F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R, WriteError> + Send + 'static,
 {
-    if !writer.status().open {
-        writer.tick().await;
-    }
     writer.write(meta, f).await.map_err(fail)
 }
 
@@ -264,12 +259,12 @@ pub async fn serve(
         Params::GraphProposed(p) => proposed(w, caller, p).await,
         Params::GraphSql(p) => sql(tools, p).await,
         Params::GraphExport(p) => export_of(w, tools, p).await,
-        Params::GraphImport(p) => import(w, tools, p).await,
+        Params::GraphImport(p) => import(w, tools, moves.lane, p).await,
         Params::GraphBackup(_) => backup_now(tools, hub).await,
         Params::GraphCompact(p) => compact_of(w, tools, caller, p).await,
         Params::GraphScrub(_) => scrub_of(w).await,
         Params::GraphSettings(p) => settings(hub, caller, p).await,
-        Params::GraphPrivacy(p) => privacy(w, tools, dirs, p).await,
+        Params::GraphPrivacy(p) => privacy(w, tools, moves.lane, p).await,
         Params::SettingsRecord(p) => settings_record(w, tools, caller, p).await,
         // here rather than in crate::coord: a settings card's allowed change is proposed through the tools
         Params::CardsSettle(p) => {
@@ -292,9 +287,9 @@ pub async fn put_parsed(
     tools: &Coord,
     p: api::PutParsedParams,
 ) -> Result<Value, Error> {
-    let (g, deny) = store(tools)?;
+    let (g, looked) = door(tools).await?;
     let req = Arc::new(p);
-    let (d, r) = (deny, req.clone());
+    let (d, r) = (looked.door(), req.clone());
     let dirs = g
         .pool
         .with(move |b, conn| parsed::dirs(b, conn, &d, &r))
@@ -312,9 +307,9 @@ pub async fn put_parsed(
     let meta = TxMeta::new(actor, TxClass::System, "scan");
     // The list in force when the write runs, not the one read before the resolve: the one writer orders this write
     // after a revoke's excise, which a list read earlier would undo (call 8).
-    let now = g.deny.clone();
+    let after = looked.after();
     let written = write(&g.writer, meta, move |tx| {
-        let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let deny = after.door();
         // the writer's thread is no runtime's: it takes its own token
         saman::entry(|b| parsed::put_with(b, tx, &deny, &mut projects, req))
             .map_err(|e| WriteError::Sql(e.to_string()))?
@@ -331,8 +326,8 @@ pub async fn record(
     caller: &Caller,
     p: api::RecordParams,
 ) -> Result<Value, Error> {
-    let (g, deny) = store(tools)?;
-    let (d, repo) = (deny.clone(), p.clone());
+    let (g, looked) = door(tools).await?;
+    let (d, repo) = (looked.door(), p.clone());
     let dir = crate::clock::blocking(move |b| parsed::record_dir(b, &d, &repo))
         .await
         .map_err(|e| internal(e.to_string()))?;
@@ -342,9 +337,9 @@ pub async fn record(
     let mut meta = coord::tx_meta(caller, "graph/record");
     meta.req = p.collected.as_ref().map(|k| k.to_string());
     // As in `put_parsed`: the list in force when the write runs.
-    let now = g.deny.clone();
+    let after = looked.after();
     let written = write(&g.writer, meta, move |tx| {
-        let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let deny = after.door();
         // the writer's thread is no runtime's: it takes its own token
         saman::entry(|b| parsed::record(b, tx, &deny, &mut projects, p))
             .map_err(|e| WriteError::Sql(e.to_string()))?
@@ -373,7 +368,7 @@ async fn settings_record(
             ));
         }
     }
-    let (g, _) = store(tools)?;
+    let g = store(tools)?;
     let changes = p.changes.clone();
     let project = g
         .pool
@@ -419,7 +414,7 @@ pub async fn settings_confirm(
         let Some((actor, tool, state)) = row else {
             return Err(refused(format!("no tx {t}")));
         };
-        if tool.as_deref() != Some(norn::tools::settings::PROPOSED_TOOL) || state != "proposed" {
+        if tool.as_deref() != Some(verk::settings::PROPOSED_TOOL) || state != "proposed" {
             return Err(refused(format!(
                 "tx {t} is not an agent's proposed settings change"
             )));
@@ -686,7 +681,7 @@ fn walk_answer(out: walk::WalkOut) -> Value {
 
 /// `graph/neighbors`.
 async fn neighbors(w: &Writer, tools: &Coord, p: api::NeighborsParams) -> Result<Value, Error> {
-    let (g, _) = store(tools)?;
+    let g = store(tools)?;
     let from = n_of(w, &p.id, "id").await?;
     let q = walk::Walk {
         from,
@@ -703,7 +698,7 @@ async fn neighbors(w: &Writer, tools: &Coord, p: api::NeighborsParams) -> Result
 
 /// `graph/path`.
 async fn path(w: &Writer, tools: &Coord, p: api::PathParams) -> Result<Value, Error> {
-    let (g, _) = store(tools)?;
+    let g = store(tools)?;
     let from = n_of(w, &p.from, "from").await?;
     let to = n_of(w, &p.to, "to").await?;
     let q = walk::PathQ {
@@ -762,7 +757,7 @@ async fn sql(tools: &Coord, p: api::SqlParams) -> Result<Value, Error> {
         api::SQL_MAX_LIMIT,
         &scope,
     )?;
-    let (g, _) = store(tools)?;
+    let g = store(tools)?;
     let params: Vec<Value> = p
         .params
         .map(|v| {
@@ -932,7 +927,7 @@ async fn compact_of(
     caller: &Caller,
     p: api::CompactParams,
 ) -> Result<Value, Error> {
-    let (g, _) = store(tools)?;
+    let g = store(tools)?;
     let dry = p.dry_run == Some(true);
     let r = if dry {
         compact::dry_run(&g.pool).await
@@ -950,8 +945,23 @@ async fn compact_of(
     }))
 }
 
-/// `graph/excise`: the excise, the scrub after it, then the copies outside work.db that hold the text (removed or
-/// redacted on request).
+/// What an answer says of the older store files that it names: when they go, and NOTE, what the deletion of one costs.
+fn older_goes(
+    data: &Path,
+    older: &[PathBuf],
+    copies: &[String],
+    note: Option<&str>,
+) -> Option<String> {
+    let copies: Vec<PathBuf> = copies.iter().map(PathBuf::from).collect();
+    let goes = (norn::privacy::in_older_folders(data, older, &copies) > 0)
+        .then_some(norn::privacy::OLDER_GOES);
+    let said: Vec<&str> = goes.into_iter().chain(note).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// `graph/excise`: the excise, the scrub after it, then the copies outside work.db that hold the text, listed and kept
+/// (`held_copy`): none is removed here (the user is asked for each by name, `graph/privacy {delete_copies}`). The
+/// transcripts are redacted on request.
 async fn excise_of(
     w: &Writer,
     dirs: Option<&StoreDirs>,
@@ -998,26 +1008,52 @@ async fn excise_of(
         }
         Err(e) => tracing::warn!("the scrub after an excise failed: {e}"),
     }
-    let (work_db, kept_needles) = (writer.path().to_path_buf(), rep.needles.clone());
-    let holding = crate::clock::blocking(move |b| {
-        excise::holding(b, &excise::kept_copies(b, &work_db), &kept_needles)
+    let (data, live) = (writer.data().to_path_buf(), writer.path().to_path_buf());
+    let kept_needles = rep.needles.clone();
+    let (holding, listed, exports, only, note) = crate::clock::blocking(move |b| {
+        let found = excise::holding(
+            b,
+            &norn::privacy::kept_copies(b, &data, &live),
+            &kept_needles,
+        );
+        // the exports are the user's own files; a copy that can be the only one of newer days is never removed on request
+        let deletable = norn::privacy::deletable_copies_in(b, &data, &live);
+        let export = data.join("export");
+        let (exports, found): (Vec<PathBuf>, Vec<PathBuf>) =
+            found.into_iter().partition(|f| f.starts_with(&export));
+        let (holding, only): (Vec<PathBuf>, Vec<PathBuf>) =
+            found.into_iter().partition(|f| deletable.contains(f));
+        // what a deletion costs, said before the user is asked for it
+        let note = norn::privacy::way_back_note(b, &data, &holding);
+        let listed = as_listed(b, &holding);
+        (holding, listed, exports, only, note)
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
-    for f in holding {
-        if p.rotate_backups == Some(true) {
-            let gone = f.clone();
-            match crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await {
-                Ok(Ok(())) => {
-                    a.backups_removed.push(show(&f));
-                    continue;
-                }
-                Ok(Err(e)) => tracing::warn!("cannot remove {}: {e}", f.display()),
-                Err(e) => tracing::warn!("cannot remove {}: {e}", f.display()),
-            }
-        }
-        a.backups_holding.push(show(&f));
+    // the older folders of the hub's stores hold the text too (the streams' segments hold file texts)
+    let mut older = only;
+    if let Some(d) = dirs {
+        let (data, hub, needles) = (
+            writer.data().to_path_buf(),
+            d.hub.clone(),
+            rep.needles.clone(),
+        );
+        older.extend(
+            crate::clock::blocking(move |b| norn::privacy::older_holding(b, &data, &hub, &needles))
+                .await
+                .map_err(|e| internal(e.to_string()))?,
+        );
     }
+    // kept, so that `graph/privacy` names them again until they are gone: once the values are blanked, nothing could
+    // find them again
+    norn::privacy::hold(&writer, &[&holding[..], &older[..]].concat())
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    a.backups_holding = holding.iter().map(|f| show(f)).collect();
+    a.backups_listed = listed;
+    a.exports_holding = exports.iter().map(|f| show(f)).collect();
+    a.older_holding = older.iter().map(|f| show(f)).collect();
+    a.older_goes = older_goes(writer.data(), &older, &a.backups_holding, note);
     if let Some(d) = dirs {
         // the transcripts are searched and rewritten on a blocking thread of the runtime: each with whether it was redacted
         let marker = excise::marker(rep.tx);
@@ -1472,7 +1508,7 @@ fn check_setting_access(choice: &str) -> Result<(), Error> {
 /// What a settings card allowed: the agent's change, proposed once the settle committed, and the grant made for it.
 pub struct Allowed {
     caller: StoreCaller,
-    change: norn::tools::settings::Change,
+    change: verk::settings::Change,
     grant: String,
     once: bool,
     card: i64,
@@ -1493,7 +1529,7 @@ fn settle_setting(
 ) -> Result<(bool, Option<Allowed>), CoordError> {
     let allows = matches!(choice, "once" | "session");
     let request = if allows {
-        match norn::tools::settings::card_request(d) {
+        match verk::settings::card_request(d) {
             Some(Ok(r)) => Some(r),
             Some(Err(e)) => {
                 return Err(refused(format!(
@@ -1597,7 +1633,7 @@ async fn allow(w: &Writer, tools: Option<&Coord>, caller: &Caller, a: Allowed, n
     // a `once` grant covers only this proposal (its request key), never the agent's own next change
     let req = a.once.then(|| norn::options::card_req(a.card));
     let proposed = match tools {
-        Some(t) => norn::tools::settings::propose(t, &a.caller, &a.change, req, Duration::ZERO)
+        Some(t) => verk::settings::propose(t, &a.caller, &a.change, req, Duration::ZERO)
             .await
             .map(drop)
             .map_err(|e| e.to_string()),
@@ -2013,7 +2049,8 @@ pub async fn settle_with(
 
 // ----------------------------------------------------------------------------------------------------- copies
 
-fn port(r: export::Report) -> Value {
+/// R's answer; CLOSED is why the records with a path were left out, when they were ([`norn::deny::DenyList::closed`]).
+fn port(r: export::Report, closed: Option<String>) -> Value {
     json!(api::PortAnswer {
         dir: show(&r.dir),
         entities: r.entities,
@@ -2021,16 +2058,19 @@ fn port(r: export::Report) -> Value {
         txs: r.txs,
         skipped: r.skipped,
         refused: r.refused,
-        error: r.error,
+        error: r.error.or(closed),
     })
 }
 
-/// `graph/export`.
+/// `graph/export`. The folder stays only while the list that it was written under is in force: a copy of what the user keeps
+/// out now would be one that no later change of the list takes away.
 async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Value, Error> {
-    let (g, deny) = store(tools)?;
+    let (g, looked) = door(tools).await?;
+    let deny = looked.door();
+    let judged = looked.search();
     let dir = match &p.out {
         Some(o) => PathBuf::from(o.as_str()),
-        None => data_dir(&g).join("export"),
+        None => g.writer.data().join("export"),
     };
     let project = match p.project {
         Some(name) => {
@@ -2047,41 +2087,82 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
         with_activity: p.with_activity == Some(true),
     };
     // door 5: the personal-notes deny-list (`norn::deny::may_export`)
+    let closed = deny.closed();
     let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
         may_export(b, &deny, e.source.as_deref(), &e.id, &e.data)
             && project.is_none_or(|n| e.project == Some(n))
     });
-    Ok(port(export::export(&g.pool, dir, opts, allow).await))
+    let r = export::export(&g.pool, dir, opts, allow).await;
+    // with no list at the begin no record with a path left, so no other list can have to say something to it
+    if r.error.is_none()
+        && let Ok(judged) = judged
+        && let Err(why) = g.deny.stands(&judged).await
+    {
+        let dir = r.dir.clone();
+        crate::clock::blocking(move |b| eitri::fs::remove_dir_all(b, &dir))
+            .await
+            .map_err(|e| internal(e.to_string()))?
+            .map_err(|e| {
+                internal(format!(
+                    "graph/export: {why}, and the folder {} could not be removed ({e}): delete it, it can hold a record that \
+                     you keep out",
+                    show(&r.dir)
+                ))
+            })?;
+        return Err(internal(format!(
+            "graph/export: {why}, so nothing is exported: export again"
+        )));
+    }
+    Ok(port(r, closed))
 }
 
-/// `graph/import`: never a grant.
-async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value, Error> {
-    let (g, deny) = store(tools)?;
+/// `graph/import`: never a grant. What the list denies that is in force after the last write goes again.
+async fn import(
+    w: &Writer,
+    tools: &Coord,
+    lane: Option<&crate::records::mirror::MirrorLane>,
+    p: api::ImportParams,
+) -> Result<Value, Error> {
+    let (g, looked) = door(tools).await?;
+    let was = looked.now();
     // door 2: the personal-notes deny-list (`norn::deny::may_import`)
+    let deny = looked.door();
+    let closed = deny.closed();
     let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
         e.kind != "grant" && may_import(b, &deny, e.source.as_deref(), &e.id, &e.data)
     });
     let r = export::import(&g.writer, PathBuf::from(p.dir.as_str()), allow).await;
     w.signals.wrote();
-    Ok(port(r))
+    if looked.failed().is_none() {
+        // also after an error: it can come after a part of the records
+        let kept = crate::records::if_moved(lane, &w.db, &g.deny, &was).await;
+        kept.map_err(|e| {
+            internal(format!(
+                "graph/import: the records are written, and it is not known yet whether you keep one of them out ({}). It \
+                 goes as soon as that is known",
+                e.message
+            ))
+        })?;
+    }
+    Ok(port(r, closed))
 }
 
 /// `graph/backup`: `<data>/backup/work-YYYYMMDD.db`, then the rotation.
 async fn backup_now(tools: &Coord, hub: &Arc<hattr::Settings>) -> Result<Value, Error> {
-    let (g, _) = store(tools)?;
+    let g = store(tools)?;
     Ok(json!(run_backup(&g, hub).await))
 }
 
 /// The rotation of the backups under the hub's settings now (`disk.kinds.store-backup`, spec §12).
 pub fn backup_policy(hub: &hattr::Settings) -> backup::Policy {
-    leidangr::runners::disk_policy::backup_policy(&hub.stack().snapshot())
+    hattr::disk::backup_policy(&hub.stack().snapshot())
 }
 
 /// A checked copy in `<data>/backup/` and the rotation the hub's settings give after it ([`backup_policy`]), logged and
 /// recorded for `status.store` and the doctor (the nightly timer's body, and `graph/backup`'s).
 pub async fn run_backup(g: &GraphStore, hub: &hattr::Settings) -> api::BackupAnswer {
     let policy = backup_policy(hub);
-    let dir = data_dir(g).join("backup");
+    let dir = g.writer.data().join("backup");
     let day: String = stund::rfc3339(now() as u64)
         .chars()
         .take(10)
@@ -2148,39 +2229,41 @@ async fn settings(
 
 /// `graph/privacy {reload}`: the opt-ins read again, in force at once (so no door lets back in what goes), then
 /// applied (`norn::privacy`, Task 9b): its notice is an `event` row, and a delivery may be due. With `delete_copies`
-/// (the user's revoke command, after asking), those of the named copies that are backups or set-aside copies are
-/// deleted; exports never are.
+/// (the user's own command, after asking), those of the named copies that are backups or set-aside copies and are
+/// still the files that were listed are deleted; exports never are.
 async fn privacy(
     w: &Writer,
     tools: &Coord,
-    dirs: Option<&StoreDirs>,
+    lane: Option<&crate::records::mirror::MirrorLane>,
     p: api::PrivacyParams,
 ) -> Result<Value, Error> {
-    let (g, _) = store(tools)?;
-    let d = dirs.ok_or_else(|| internal("the store's folders are not known yet"))?;
-    let (home, config) = (d.home.clone(), d.config.clone());
-    let new = Arc::new(
-        crate::clock::blocking(move |b| DenyList::load(b, &home, &config))
-            .await
-            .map_err(|e| internal(e.to_string()))?,
-    );
-    *g.deny.write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&new);
-    let r = norn::privacy::apply(&g.writer, new)
-        .await
-        .map_err(|t| internal(format!("graph/privacy: {t}")))?;
+    let g = store(tools)?;
+    // read again whatever the stamps say: a file that an opt-in names can have come or gone
+    let looked = g.deny.look_again().await;
+    if let Some(why) = looked.failed() {
+        return Err(internal(format!("graph/privacy: {why}")));
+    }
+    let r = match lane {
+        Some(l) => crate::records::mirror::apply_privacy(l, &w.db, &g.writer, looked.now()).await,
+        None => norn::privacy::apply_in(&g.writer, looked.now(), w.db.hub_folder()).await,
+    }
+    .map_err(|t| internal(format!("graph/privacy: {t}")))?;
     if r.notice.is_some() {
         w.signals.wrote();
         w.signals.notify_soon();
     }
-    let wanted: Vec<PathBuf> = p
+    let wanted: Vec<(PathBuf, String)> = p
         .delete_copies
-        .map(|v| v.into_inner().into_iter().map(PathBuf::from).collect())
+        .map(|v| {
+            let listed = v.into_inner().into_iter();
+            listed.map(|c| (PathBuf::from(c.path), c.mark)).collect()
+        })
         .unwrap_or_default();
     let removed = if wanted.is_empty() {
         Vec::new()
     } else {
-        let db = g.writer.path().to_path_buf();
-        crate::clock::blocking(move |b| norn::privacy::delete_copies(b, &db, &wanted))
+        let (data, live) = (g.writer.data().to_path_buf(), g.writer.path().to_path_buf());
+        crate::clock::blocking(move |b| norn::privacy::delete_copies_in(b, &data, &live, &wanted))
             .await
             .map_err(|e| internal(e.to_string()))?
     };
@@ -2190,18 +2273,52 @@ async fn privacy(
     copies::forget(&w.db, &removed)
         .await
         .map_err(|e| internal(e.to_string()))?;
-    let holding = copies::held(&w.db)
+    let held = copies::held(&w.db)
         .await
         .map_err(|e| internal(e.to_string()))?;
+    // the hub's older store files, and a `work.db` that can be the only one of newer days, are never offered for
+    // deletion
+    let (data, hub) = (
+        g.writer.data().to_path_buf(),
+        w.db.hub_folder().map(Path::to_path_buf),
+    );
+    let (older, holding, listed, note) = crate::clock::blocking(move |b| {
+        let (older, holding) = norn::privacy::split_held(b, &data, hub.as_deref(), held);
+        let note = norn::privacy::way_back_note(b, &data, &holding);
+        let listed = as_listed(b, &holding);
+        (older, holding, listed, note)
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?;
+    let mut older: std::collections::BTreeSet<PathBuf> = older.into_iter().collect();
+    older.extend(r.older_holding);
+    let older: Vec<PathBuf> = older.into_iter().collect();
+    let backups_holding = paths(&holding);
     Ok(json!(api::PrivacyAnswer {
         added: paths(&r.added),
         removed: paths(&r.removed),
         ignored: r.ignored,
         excised: r.excised,
-        backups_holding: paths(&holding),
+        older_goes: older_goes(g.writer.data(), &older, &backups_holding, note),
+        older_holding: paths(&older),
+        backups_holding,
+        backups_listed: listed,
         exports_holding: paths(&r.exports_holding),
         backups_removed: paths(&removed),
+        notice: r.notice,
     }))
+}
+
+/// FILES as an answer lists them for a deletion; a file that cannot be read has no mark and cannot be asked for.
+fn as_listed(b: &saman::Blocking, files: &[PathBuf]) -> Vec<api::ListedCopy> {
+    let listed = files.iter().filter_map(|f| {
+        let mark = norn::privacy::mark(b, f)?;
+        Some(api::ListedCopy {
+            path: show(f),
+            mark,
+        })
+    });
+    listed.collect()
 }
 
 // ------------------------------------------------------------------------------------------- tools of a session

@@ -125,6 +125,19 @@ fn a_test_child_that_quits_gives_its_status() {
 }
 
 #[test]
+fn a_test_child_keeps_the_end_of_its_stderr() {
+    use std::ffi::OsStr;
+    let mut child = raun::proc::TestChild::start(
+        std::path::Path::new("/bin/sh"),
+        &[OsStr::new("-c"), OsStr::new("echo what went wrong >&2")],
+        &[],
+    )
+    .expect("starts");
+    assert!(child.wait().unwrap().success());
+    assert_eq!(child.stderr_tail(), "what went wrong\n");
+}
+
+#[test]
 fn a_test_child_gives_its_stdout_to_a_reader_of_the_tests_own() {
     use std::ffi::OsStr;
     use std::io::BufRead;

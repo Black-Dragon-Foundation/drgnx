@@ -13,16 +13,23 @@ use spor::Store;
 use crate::{io_err, plain};
 
 enum Node {
-    Blob(gix::ObjectId),
+    File(EntryKind, gix::ObjectId),
     Dir(BTreeMap<String, Node>),
 }
 
-fn put(dir: &mut BTreeMap<String, Node>, parts: &[&str], blob: gix::ObjectId) -> villa::Result<()> {
+fn put(
+    dir: &mut BTreeMap<String, Node>,
+    parts: &[&str],
+    file: (EntryKind, gix::ObjectId),
+) -> villa::Result<()> {
     let [name, rest @ ..] = parts else {
         return Err(villa::Error::invalid("an empty path"));
     };
     if rest.is_empty() {
-        if dir.insert((*name).into(), Node::Blob(blob)).is_some() {
+        if dir
+            .insert((*name).into(), Node::File(file.0, file.1))
+            .is_some()
+        {
             return Err(villa::Error::conflict(format!("{name} is two entries")));
         }
         return Ok(());
@@ -31,8 +38,8 @@ fn put(dir: &mut BTreeMap<String, Node>, parts: &[&str], blob: gix::ObjectId) ->
         .entry((*name).into())
         .or_insert_with(|| Node::Dir(BTreeMap::new()))
     {
-        Node::Dir(sub) => put(sub, rest, blob),
-        Node::Blob(_) => Err(villa::Error::conflict(format!(
+        Node::Dir(sub) => put(sub, rest, file),
+        Node::File(..) => Err(villa::Error::conflict(format!(
             "{name} is a file and a folder"
         ))),
     }
@@ -54,7 +61,7 @@ fn write_tree(
     let mut entries = Vec::with_capacity(dir.len());
     for (name, node) in dir {
         let (kind, oid) = match node {
-            Node::Blob(id) => (EntryKind::Blob, *id),
+            Node::File(kind, id) => (*kind, *id),
             Node::Dir(sub) => (EntryKind::Tree, write_tree(repo, sub)?),
         };
         entries.push(Entry {
@@ -71,25 +78,48 @@ fn write_tree(
         .detach())
 }
 
-/// The tree of the files of stream `s`.
+/// The tree of the files of stream `s`. A file that the walk leaves out keeps the entry that `parent` has for it.
 pub(crate) fn tree_of(
     b: &saman::Blocking,
     repo: &gix::Repository,
     st: &mut Store,
     s: StreamId,
+    parent: Option<gix::ObjectId>,
 ) -> villa::Result<gix::ObjectId> {
     let mut root = BTreeMap::new();
-    for path in st.paths(b, s)?.into_keys() {
-        plain(&path)?;
+    let walk = st.walk(b, s)?;
+    for path in walk.files.keys() {
+        plain(path)?;
         let bytes = st
-            .text(b, s, &path)?
+            .text(b, s, path)?
             .ok_or_else(|| villa::Error::internal("a listed path has no document"))?;
         let blob = repo
             .write_blob(&bytes)
             .map_err(io_err("writing a git blob failed"))?
             .detach();
-        let parts = parts_of(&path)?;
-        put(&mut root, &parts, blob)?;
+        let parts = parts_of(path)?;
+        put(&mut root, &parts, (EntryKind::Blob, blob))?;
+    }
+    if let Some(parent) = parent
+        && !walk.left_out.is_empty()
+    {
+        let tree = repo
+            .find_commit(parent)
+            .map_err(io_err("reading a git commit failed"))?
+            .tree()
+            .map_err(io_err("reading a git tree failed"))?;
+        for path in walk.left_out.keys() {
+            let entry = tree
+                .lookup_entry_by_path(path)
+                .map_err(io_err("reading a git tree failed"))?;
+            if let Some(entry) = entry {
+                let file = (entry.mode().kind(), entry.object_id());
+                put(&mut root, &parts_of(path)?, file)?;
+            }
+        }
+    }
+    for (path, why) in &walk.left_out {
+        tracing::info!(path = %path.display(), "bru: a snapshot leaves a file out: {why}");
     }
     write_tree(repo, &root)
 }
@@ -126,6 +156,10 @@ pub(crate) fn commit_of(
 }
 
 /// A commit whose tree is the files of stream `s`, byte for byte, with `parent` as its parent. No ref is touched.
+///
+/// Only tests can call it (feature `test-hooks`): a private file that becomes normal again, or has no entry in
+/// `parent`, is not handled in all cases.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn snapshot(
     b: &saman::Blocking,
     repo: &gix::Repository,
@@ -134,6 +168,6 @@ pub fn snapshot(
     parent: Option<gix::ObjectId>,
     msg: &str,
 ) -> villa::Result<gix::ObjectId> {
-    let tree = tree_of(b, repo, st, s)?;
+    let tree = tree_of(b, repo, st, s, parent)?;
     commit_of(repo, tree, parent, msg)
 }

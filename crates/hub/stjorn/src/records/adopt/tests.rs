@@ -47,9 +47,10 @@ pub(crate) async fn one(f: &Fix, sql: &str, args: Vec<String>) -> String {
     let sql = sql.to_owned();
     f.db.read(move |c| {
         let v: Option<String> = match args.as_slice() {
+            [] => c.query_row(&sql, [], |r| r.get::<_, Option<String>>(0)),
             [a] => c.query_row(&sql, [a], |r| r.get::<_, Option<String>>(0)),
             [a, b] => c.query_row(&sql, [a, b], |r| r.get::<_, Option<String>>(0)),
-            _ => panic!("one or two arguments"),
+            _ => panic!("at most two arguments"),
         }
         .ok()
         .flatten();
@@ -299,7 +300,7 @@ fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
         let why = mirror_refusal(&f.db, &p).await.unwrap();
         let why = why.expect("a mirror is refused");
         assert!(
-            why.contains("task_write") && why.contains("records_write") && why.contains("mirror"),
+            why.contains("task_update") && why.contains("records_write") && why.contains("mirror"),
             "{why}"
         );
         let other = put(&f, "docs/plans/drgnx/free.md", SMALL).await;
@@ -451,4 +452,352 @@ fn a_moved_file_map_becomes_move_records() {
                 .all(|m| m.plan.as_deref() == Some(head.as_str()))
         );
     })
+}
+
+#[test]
+fn a_plan_whose_records_are_deleted_is_left_out_of_both_runs() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = put(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let meta = TxMeta::new("user", Class::User, "test");
+        crate::records::structure::apply_text(&f.db, &p, SMALL, meta)
+            .await
+            .unwrap();
+        let ids: Vec<String> = crate::records::structure::pieces(&f.db, &p)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        f.db.write(TxMeta::new("user", Class::User, "test"), move |tx| {
+            for id in &ids {
+                let n = entity::by_id(tx.sql(), id)?
+                    .ok_or_else(|| norn::store::CoordError::Refused("no piece".into()))?
+                    .n;
+                norn::recorded::retire(tx, n)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        for dry in [true, false] {
+            let r = adopt(
+                f.mirrors.lane(),
+                &f.db,
+                &f.root,
+                std::slice::from_ref(&p),
+                dry,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(r.adopted.is_empty(), "dry {dry}: {:?}", r.adopted);
+            assert_eq!(r.problems.len(), 1, "dry {dry}: {:?}", r.problems);
+            assert!(
+                r.problems[0].message.contains("deleted"),
+                "{:?}",
+                r.problems
+            );
+        }
+    })
+}
+
+/// The mtime of the file at PATH set to an hour before now: the file is older than any record made in this test.
+pub(crate) async fn backdate(path: &Path) {
+    let hour = std::time::Duration::from_secs(3600);
+    let before = eitri::fs::metadata_async(path)
+        .await
+        .unwrap()
+        .modified()
+        .unwrap()
+        - hour;
+    eitri::open_existing_async(path)
+        .await
+        .map_err(std::io::Error::from)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+}
+
+/// PATH, adopted or rehearsed: nothing is adopted, one problem names PIECE and says WHY, and the file keeps TEXT.
+async fn left_alone(f: &Fix, p: &Path, text: &str, piece: &str, why: &str) {
+    for dry in [true, false] {
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            &[p.to_path_buf()],
+            dry,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(r.adopted.is_empty(), "dry {dry}: {:?}", r.adopted);
+        assert_eq!(r.problems.len(), 1, "dry {dry}: {:?}", r.problems);
+        let said = &r.problems[0].message;
+        assert!(said.contains(why) && said.contains(piece), "{said}");
+        assert_eq!(eitri::fs::read_to_string_async(p).await.unwrap(), text);
+    }
+}
+
+/// SMALL at `w.md` with its records made and no mirror, as the import of the docs leaves a plan.
+async fn imported(f: &Fix) -> PathBuf {
+    let p = put(f, "docs/plans/drgnx/w.md", SMALL).await;
+    let meta = TxMeta::new("user", Class::User, "test");
+    crate::records::structure::apply_text(&f.db, &p, SMALL, meta)
+        .await
+        .unwrap();
+    p
+}
+
+#[test]
+fn a_plan_with_a_deleted_task_keeps_its_file_and_both_runs_name_the_task() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = imported(&f).await;
+        let id = task_id(&f, &p, "2").await;
+        let gone = id.clone();
+        f.db.write(TxMeta::new("user", Class::User, "test"), move |tx| {
+            let n = entity::by_id(tx.sql(), &gone)?
+                .ok_or_else(|| norn::store::CoordError::Refused("no piece".into()))?
+                .n;
+            norn::recorded::retire(tx, n)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        left_alone(&f, &p, SMALL, &id, "deleted").await;
+    })
+}
+
+#[test]
+fn a_record_newer_than_the_plan_file_is_not_overwritten() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = imported(&f).await;
+        backdate(&p).await;
+        // a title, which the run writes; a task's status is its writer's and no run writes it
+        set_field(
+            &f,
+            &p,
+            "2",
+            Changes {
+                title: Some(Some("renamed".to_owned())),
+                ..Default::default()
+            },
+        )
+        .await;
+        let id = task_id(&f, &p, "2").await;
+        left_alone(&f, &p, SMALL, &id, "newer").await;
+        let title = one(&f, "select title from entity where id = ?1", vec![id]).await;
+        assert_eq!(title, "renamed");
+    })
+}
+
+/// The guard of the rule: a file that was edited after its records were made is taken.  It only adds a line: a file
+/// with no mirror takes no text away from a record.
+#[test]
+fn a_file_newer_than_its_records_is_adopted() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = imported(&f).await;
+        let edited = SMALL.replace("- [ ] y\n", "- [ ] y\n- [ ] z\n");
+        adopted(&f, "docs/plans/drgnx/w.md", &edited).await;
+        let id = task_id(&f, &p, "2").await;
+        let body = one(&f, "select body from entity where id = ?1", vec![id]).await;
+        assert!(body.contains("- [ ] z"), "{body}");
+    })
+}
+
+/// PATH adopted, or rehearsed when DRY.
+async fn report(f: &Fix, p: &Path, dry: bool) -> AdoptReport {
+    adopt(
+        f.mirrors.lane(),
+        &f.db,
+        &f.root,
+        &[p.to_path_buf()],
+        dry,
+        false,
+    )
+    .await
+    .unwrap()
+}
+
+/// The plan SMALL adopted, task 1 then done in the records and the mirror rendered: its path and the text the file had.
+async fn moved_on(f: &Fix) -> (PathBuf, String) {
+    let p = adopted(f, "docs/plans/drgnx/w.md", SMALL).await;
+    let first = eitri::fs::read_to_string_async(&p).await.unwrap();
+    set_status(f, &p, "1", "done").await;
+    crate::records::mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+        .await
+        .unwrap();
+    assert_ne!(eitri::fs::read_to_string_async(&p).await.unwrap(), first);
+    (p, first)
+}
+
+/// The mirror's own path holds an earlier render; adopt does not go around it.
+#[test]
+fn an_old_text_of_a_live_mirror_is_not_taken_back() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (p, first) = moved_on(&f).await;
+        eitri::fs::write_async(&p, first.clone()).await.unwrap();
+        left_alone(&f, &p, &first, "", "a mirror already").await;
+        assert_eq!(status(&f, &p, "1").await, "done");
+    })
+}
+
+#[test]
+fn an_ended_mirrors_own_text_does_not_take_the_records_back() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (p, first) = moved_on(&f).await;
+        let why = crate::records::mirror::DetachWhy::Forgot;
+        crate::records::mirror::forget(f.mirrors.lane(), &f.db, &p, why)
+            .await
+            .unwrap();
+        eitri::fs::write_async(&p, first.clone()).await.unwrap();
+        let r = report(&f, &p, false).await;
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert!(r.adopted[0].updated.is_empty(), "{:?}", r.adopted);
+        assert_eq!(status(&f, &p, "1").await, "done");
+        assert_ne!(eitri::fs::read_to_string_async(&p).await.unwrap(), first);
+    })
+}
+
+/// With no mirror, only the file's time says that it is newer: it takes no state from a record.
+#[test]
+fn a_file_that_was_never_a_mirror_takes_no_state_from_a_record() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = imported(&f).await;
+        set_status(&f, &p, "1", "done").await;
+        let edited = SMALL.replace("- [ ] x\n", "- [ ] x\n- [ ] w\n");
+        eitri::fs::write_async(&p, edited.clone()).await.unwrap();
+        let later = eitri::fs::metadata_async(&p)
+            .await
+            .unwrap()
+            .modified()
+            .unwrap()
+            + std::time::Duration::from_secs(3600);
+        eitri::open_existing_async(&p)
+            .await
+            .map_err(std::io::Error::from)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let id = task_id(&f, &p, "1").await;
+        left_alone(
+            &f,
+            &p,
+            &edited,
+            &id,
+            "would change their state or lose text",
+        )
+        .await;
+        assert_eq!(status(&f, &p, "1").await, "done");
+    })
+}
+
+/// A dry run does all that the real run does and then takes it back: it names the same records and the same effects,
+/// and leaves the file, the records and the mirrors as they were.
+#[test]
+fn a_dry_run_reports_what_the_real_run_does_and_writes_nothing() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let text = "# B\n\n### Task 1: a\n\n**Status:** blocked — needs the key\n\n- [ ] x\n";
+        let p = put(&f, "docs/plans/drgnx/b.md", text).await;
+        let dry = report(&f, &p, true).await;
+        assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), text);
+        let records = "select cast(count(*) as text) from entity where kind = 'task'";
+        assert_eq!(one(&f, records, Vec::new()).await, "0");
+        assert!(
+            crate::records::mirror::state(&f.db, &p)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let real = report(&f, &p, false).await;
+        assert!(real.problems.is_empty(), "{:?}", real.problems);
+        assert_eq!(dry.adopted[0].created, real.adopted[0].created);
+        assert_eq!(dry.adopted[0].effects, real.adopted[0].effects);
+        assert!(!real.adopted[0].effects.is_empty(), "{:?}", real.adopted);
+    })
+}
+
+/// A plan that an adopt writes again, so its run passes every step of a render.
+const BLOCKED: &str = "# B\n\n### Task 1: a\n\n**Status:** blocked — needs the key\n\n- [ ] x\n";
+
+/// The user saves P at STEP of the next work on it, with SAVED.
+fn save_at(f: &Fix, p: &Path, step: crate::records::mirror::Step, saved: &str) {
+    let (at, saved) = (p.to_path_buf(), saved.to_owned());
+    crate::records::mirror::on_step(f.mirrors.lane(), p, step, move || {
+        let (at, saved) = (at.clone(), saved.clone());
+        async move {
+            eitri::fs::write_async(&at, saved).await.unwrap();
+            crate::records::mirror::Hook::Go
+        }
+    });
+}
+
+/// Whether the file at P, or a save file beside it, holds LINE.
+async fn kept_somewhere(p: &Path, line: &str) -> bool {
+    let dir = p.parent().unwrap().to_path_buf();
+    let name = p.file_name().unwrap().to_string_lossy().into_owned();
+    let found = crate::clock::blocking(move |b| {
+        eitri::fs::read_dir(b, &dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|f| f.to_string_lossy().contains(name.as_str()))
+            .filter_map(|f| eitri::fs::read_to_string(b, f).ok())
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+    found.iter().any(|t| t.contains(line))
+}
+
+/// A save between the read of the file and the transaction: nothing is taken and the file is left alone.
+#[test]
+fn a_save_after_the_read_refuses_the_adopt() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = put(&f, "docs/plans/drgnx/b.md", BLOCKED).await;
+        let saved = format!("{BLOCKED}- [ ] saved\n");
+        save_at(&f, &p, crate::records::mirror::Step::AdoptRead, &saved);
+        let r = report(&f, &p, false).await;
+        assert!(r.adopted.is_empty(), "{:?}", r.adopted);
+        assert!(
+            format!("{:?}", r.problems).contains("the file changed: run again"),
+            "{:?}",
+            r.problems
+        );
+        assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), saved);
+        let records = "select cast(count(*) as text) from entity where kind in ('task', 'plan')";
+        assert_eq!(one(&f, records, Vec::new()).await, "0");
+    })
+}
+
+/// A save between the transaction and the swap is never written over and lost.
+#[test]
+fn a_save_between_the_transaction_and_the_swap_is_kept() {
+    use crate::records::mirror::Step;
+    for step in [Step::RenderingCommitted, Step::BeforeSwap] {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = put(&f, "docs/plans/drgnx/b.md", BLOCKED).await;
+            save_at(&f, &p, step, &format!("{BLOCKED}- [ ] saved\n"));
+            let r = report(&f, &p, false).await;
+            // in the file or a save file, or held by the mirror for the user: never gone
+            let sql = "select cast(count(*) as text) from mirror_edit where instr(text, '- [ ] saved') > 0";
+            let held = one(&f, sql, Vec::new()).await;
+            let file = eitri::fs::read_to_string_async(&p).await.unwrap();
+            let state = crate::records::mirror::state(&f.db, &p).await.unwrap();
+            assert!(
+                held != "0" || kept_somewhere(&p, "- [ ] saved").await,
+                "{step:?}: {held} {state:?} {:?}\n{file}",
+                r.problems
+            );
+        })
+    }
 }

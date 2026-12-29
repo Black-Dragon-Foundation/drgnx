@@ -55,7 +55,7 @@ Use Hrafn's code tools (search, symbols, outline, find usages) to follow the cod
 ## Phase 4: the red run, then the fix
 
 1. **Write a test that shows the bug.** Make it the smallest case that fails. Add its name to the task's `**Tests:**`
-   step with `work op=task_write`, so that the hub knows the red row.
+   step with `work op=task_update`, so that the hub knows the red row.
 2. **Run the check** in the task's worktree. The test must fail on an assertion, with the symptom of the bug. The hub
    records the gate red from this run.
 3. **Fix the root cause.** Make one change. Do not add "while I am here" changes or a refactor. Use `drgnx-build`.

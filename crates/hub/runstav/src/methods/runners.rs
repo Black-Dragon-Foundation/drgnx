@@ -10,6 +10,13 @@ use crate::wire::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod audit;
+pub use audit::*;
+mod disk;
+pub use disk::*;
+mod end;
+pub use end::{CacheHits, EndReason, JobEnd};
+
 /// What a runner may see of the user's work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -22,12 +29,22 @@ pub enum Trust {
     Shared,
 }
 
-/// Whether somebody sits at the machine.
+/// What the machine is for: a `dedicated` machine only runs jobs; a `shared` one also has a person at it, whose session
+/// the jobs give way to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
-pub enum Profile {
+pub enum Role {
     Dedicated,
-    Workstation,
+    Shared,
+}
+
+/// Whether a person works at a machine now: a session of a person's (a seat or a terminal) that is active, not locked
+/// and not idle. The runner says it in its `ready`; the hub never decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Presence {
+    Present,
+    Away,
 }
 
 /// Which jobs a runner takes.
@@ -48,9 +65,9 @@ pub struct AddParams {
     /// The runner's name (default: the host's first label).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Id>,
-    /// Default `dedicated`.
+    /// Default `shared` for an SSH machine (a person may work at it); `dedicated` for a machine drgnx starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<Profile>,
+    pub role: Option<Role>,
     /// Default `all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept: Option<Accept>,
@@ -68,17 +85,28 @@ pub struct AddParams {
     /// sudo with its password, and on a Mac through admin authorisation prompts; the sandbox still applies to every job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_admin: bool,
-    /// The reserve for the user, MiB (`--reserve-mib`, at least 1024, or 0; default the profile's: a workstation's 4096,
-    /// a dedicated machine's none, any profile may be given one). The hub writes it into the machine's `jobs.sizing` key
-    /// `reserve-mib`, the one place the value lives.
+    /// What a shared machine keeps for its user while the user is present, MiB (`--reserve-mib`, at least 1024, or 0;
+    /// default 4096). The hub writes it into the machine's `jobs.sizing` key `reserve-mib`, the one place the value lives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
-    /// The reserve for the user, threads (`--reserve-threads`; default the profile's: a workstation's 4, a dedicated
-    /// machine's none). Written into the machine's `jobs.sizing` key `reserve-threads`.
+    /// What a shared machine keeps for its user, threads (`--reserve-threads`; default 4). Written into the machine's
+    /// `jobs.sizing` key `reserve-threads`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_threads: Option<u32>,
+    /// What a shared machine keeps for its user's working set while the user is away, MiB (`--away-reserve-mib`).
+    /// Written into the key `away-reserve-mib`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps for its operating system beyond its floor, MiB (`--dedicated-reserve-mib`).
+    /// Written into the key `dedicated-reserve-mib`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps free of jobs, threads (`--dedicated-reserve-threads`). Written into the key
+    /// `dedicated-reserve-threads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_threads: Option<u32>,
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100): no job starts while the runner's IO `full avg10` is above it
-    /// (default the profile's).
+    /// (default the role's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_pct: Option<u64>,
     /// The host key fingerprints the user confirmed (`--pin SHA256:...`, from `runners/probe-host`'s `host_keys`): the
@@ -113,18 +141,27 @@ pub struct SetParams {
     pub name: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<Trust>,
+    /// A new role goes to the linked runner in a `machine` frame: it applies at once, with no restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<Profile>,
+    pub role: Option<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept: Option<Accept>,
-    /// The reserve for the user, MiB (at least 1024, or 0): written into the machine's `jobs.sizing` key `reserve-mib`. A
-    /// new profile without a reserve takes the profile's (both keys are taken out); a profile or reserve change
-    /// reconnects the runner, so it applies at once.
+    /// The reserve of a shared machine for its user, MiB (at least 1024, or 0): written into the machine's `jobs.sizing`
+    /// key `reserve-mib`. A reserve change goes to the linked runner in a `machine` frame, so it applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
-    /// The reserve for the user, threads: written into the machine's `jobs.sizing` key `reserve-threads`.
+    /// The reserve of a shared machine for its user, threads: written into the key `reserve-threads`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_threads: Option<u32>,
+    /// What a shared machine keeps while its user is away, MiB: written into the key `away-reserve-mib`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps for its operating system, MiB: written into the key `dedicated-reserve-mib`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps free of jobs, threads: written into the key `dedicated-reserve-threads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_threads: Option<u32>,
     /// The timing island (`--island`): a CPU list of whole L3 groups (`0-5,12-17`) timing jobs run on; empty removes
     /// it. A change reconnects the runner, whose `serve` checks it against the machine's caches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +169,10 @@ pub struct SetParams {
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100); a change reconnects the runner, so it applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_pct: Option<u64>,
+    /// Jobs may start there on battery (`--battery-ok on|off`; true is the default); false pauses them until mains power.
+    /// It goes to the linked runner in a `rules` frame, so it applies at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_ok: Option<bool>,
 }
 
 /// `runners/feature`'s params: an opt-in container feature (`sandbox`, `udmabuf`, `render`, `kvm`) switched on or off
@@ -337,7 +378,7 @@ pub struct Runner {
     pub name: String,
     pub host: String,
     pub trust: Trust,
-    pub profile: Profile,
+    pub role: Role,
     pub accept: Accept,
     pub root: String,
     pub prefix: String,
@@ -372,14 +413,34 @@ pub struct Runner {
     /// The reserve for the user, threads, when the machine's `jobs.sizing` key `reserve-threads` sets one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_threads: Option<u32>,
+    /// What a shared machine keeps while its user is away, MiB, when the key `away-reserve-mib` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps for its operating system, MiB, when the key `dedicated-reserve-mib` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_mib: Option<u64>,
+    /// What a dedicated machine keeps free of jobs, threads, when the key `dedicated-reserve-threads` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_reserve_threads: Option<u32>,
     /// Why the runner gets no job: its floor and reserve leave no room in the memory it has, with the numbers and the
     /// ways out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_room: Option<String>,
+    /// Its disk is under its stop floor, so new builds wait: the numbers, what is largest there and whether any of it may go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_disk: Option<String>,
     /// Why the runner still runs an older bundle than the hub's (the copy at its last link failed, and why); absent:
     /// it runs the hub's own. `runners/upgrade` tries again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_bundle: Option<String>,
+    /// Why the hub does not dial the runner: another runner of drgnx has its account. The words name that one and what to
+    /// do; `runners/resume` dials it again. Absent: it is not so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_taken: Option<String>,
+    /// Who paused the runner (`runners/pause`): it gets no new job, its running jobs end as they would, and its health
+    /// checks wait until `runners/resume`. Absent: not paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_by: Option<String>,
     /// How its link is now: always written, `null` until the hub heard the runner and read its clock.
     #[serde(default)]
     pub link: Option<LinkHealth>,
@@ -387,6 +448,9 @@ pub struct Runner {
     /// uses, and the jobs it froze for other programs' load. Absent until the runner has reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<MemLoad>,
+    /// Whether a person works at the machine, from its last `ready`. Absent until the runner has reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<Presence>,
 }
 
 /// A runner's memory load as its ladder reads it (MiB), and the jobs it froze because other programs use the memory.
@@ -451,6 +515,10 @@ pub struct Runners {
     /// here misses nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<straumr::Cursor>,
+    /// Why this machine's own runner is off though the user did not pause it, and what to do: another runner of drgnx
+    /// has its account. Absent: it is not so. (`local` is no row of the list.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_off: Option<String>,
 }
 
 /// `runners/remove`'s answer.
@@ -477,66 +545,27 @@ pub struct KeyNames {
     pub names: Vec<KeyName>,
 }
 
-/// `runners/audit`'s params: the rows of one job, one key, or every row.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AuditParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<KeyName>,
-    /// How many rows at most: 1 to [`AUDIT_MAX_LIMIT`]; [`AUDIT_DEFAULT_LIMIT`] when not given.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    /// The `next` of the page before; the same `job` and `key` must come with it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<Cursor>,
-}
-
-/// How many rows `runners/audit` answers when `limit` is not given.
-pub const AUDIT_DEFAULT_LIMIT: u32 = 200;
-/// The most rows `limit` of `runners/audit` may ask for.
-pub const AUDIT_MAX_LIMIT: u32 = 1000;
-
-/// What an audit row records.
+/// What a runner's health check found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
-pub enum AuditKind {
-    /// The hub sent the key to the attempt (what the hub knows for sure).
-    Sent,
-    /// The job read the key, as its runner reports it.
-    Use,
+pub enum HealthVerdict {
+    /// Every part passed: the runner is proven.
+    Pass,
+    /// A part gave no answer: no pass and no failure.
+    Unknown,
+    /// A part answered and failed.
+    Fail,
 }
 
-/// One `key_sent` or `key_use` record: the key's name, never its value.
+/// The data of the event `runners/health-ended`: runner NAME's health check ended with VERDICT, and REASON says in words
+/// what did not pass (empty on a pass). A command that waits for a runner's canary (`ratatoskr update`) waits on it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AuditRow {
-    pub kind: AuditKind,
-    pub job: String,
-    pub attempt: u32,
-    pub key: KeyName,
-    pub runner: String,
-    /// Seconds since the epoch.
-    pub at: u64,
-    /// The runner said so; the hub can't check it (every `use` row).
+pub struct HealthEnded {
+    pub name: String,
+    pub verdict: HealthVerdict,
     #[serde(default)]
-    pub runner_reported: bool,
-}
-
-/// `runners/audit`'s answer, oldest first.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Audit {
-    #[serde(default, deserialize_with = "null_as_empty")]
-    #[schemars(length(max = 1000))]
-    pub rows: Vec<AuditRow>,
-    /// The `cursor` of the next page; missing at the end.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<Cursor>,
-    /// How many rows follow this page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remaining: Option<u64>,
+    pub reason: String,
 }
 
 /// `runners/disk`'s params: one machine's disk, or every machine's.
@@ -545,208 +574,6 @@ pub struct Audit {
 pub struct DiskParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Id>,
-}
-
-/// One kind's use of a machine's disk.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DiskClass {
-    /// `job-folder`, `output`, `artifact`, `build-dir`, `slot`, `cache`, `image`, … (`forseti::disk::ItemKind`).
-    pub kind: String,
-    pub items: u32,
-    pub bytes: u64,
-    /// What may go now (past its age, not pinned or in use).
-    pub evictable_bytes: u64,
-    /// The kind's soft budget there (its share of `budget`; none: the hub has no policy for the machine).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<u64>,
-}
-
-/// One item on a machine's disk.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DiskEntry {
-    pub id: String,
-    pub kind: String,
-    pub owner: String,
-    pub bytes: u64,
-    /// Seconds since the epoch.
-    pub last_used: u64,
-    /// `active`, `idle`, `evictable` or `pinned`; `refused: REASON` for an item the runner refused to remove.
-    pub state: String,
-    /// What the runner says of the state (`in budget`, `held by a job`, `planned: past max-age`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// CPU-seconds saved per gigabyte it holds (none: the runner has not said).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<f64>,
-    /// The value rests on the kind's prior cost: nothing was measured.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub prior: bool,
-    /// What it costs to make the item again, seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_s: Option<f64>,
-    /// Its decayed use count.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uses: Option<f64>,
-    /// The style of its kind there: `value`, `lru` or `never`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style: Option<String>,
-}
-
-/// One machine's disk, as its runner last reported it (bytes; GB is 10⁹).
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::cap::lists_256)]
-pub struct MachineDisk {
-    pub name: String,
-    pub free: u64,
-    pub total: u64,
-    /// What drgnx keeps there.
-    pub ours: u64,
-    /// The owner's cap there, when one is set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quota: Option<u64>,
-    /// btrfs's unallocated bytes, on a btrfs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub btrfs_unallocated: Option<u64>,
-    /// The quota the runner's last disk pass could not meet: it removed nothing for it, and this names the biggest item
-    /// that stays (held by a running job, a pin or its `min-age`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quota_short: Option<QuotaShort>,
-    /// Each filesystem the runner's folders live on, as its adapters read them (the runner folder's first).
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub fs: Vec<DiskFs>,
-    /// The storage may vanish (an instance store, a hosted runner's work disk): nothing is pinned there.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ephemeral: bool,
-    /// The policy's stop floor `S`: below it running jobs stop (none: the hub has no policy for the machine).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop_floor: Option<u64>,
-    /// `F_low`: below it cleanup starts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clean_below: Option<u64>,
-    /// `F_high`: cleanup goes on until this much is free.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clean_to: Option<u64>,
-    /// What drgnx may keep there, all kinds (`disk.total`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<u64>,
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub classes: Vec<DiskClass>,
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub items: Vec<DiskEntry>,
-}
-
-/// A quota that no removal can meet (bytes): OVER stay above it although everything that may go would go.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct QuotaShort {
-    pub over: u64,
-    /// The biggest item that stays (its disk register id), and its size.
-    pub holder: String,
-    pub holder_bytes: u64,
-    /// What holds it.
-    pub held_by: HeldBy,
-}
-
-/// What holds the biggest item that stays over an unmet quota.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum HeldBy {
-    /// A running job uses it.
-    Running,
-    /// A queued job needs it.
-    QueuedJob,
-    /// It is the newest pool folder of its stage.
-    NewestOfStage,
-    /// The user pinned it.
-    UserPin,
-    /// It was used within its kind's `min-age`.
-    Young,
-    /// It is the blob store, which goes by its sweep only.
-    BlobStore,
-}
-
-/// One filesystem of a machine (bytes). `level` is `ok`, `warn` or `alarm`.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::cap::lists_256)]
-pub struct DiskFs {
-    pub mount: String,
-    pub fstype: String,
-    pub free: u64,
-    pub total: u64,
-    /// The smaller of the free space and a quota's.
-    pub effective_free: u64,
-    pub level: String,
-    /// An adapter read this type; false: only the common readings.
-    pub adapter: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub read_only: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub network: bool,
-    /// A tmpfs: its use is memory.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub memory: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inodes_free: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inodes_total: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quota_free: Option<u64>,
-    /// The device's mean time per IO since boot, ms.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latency_ms: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temp_c: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub btrfs: Option<DiskBtrfs>,
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub notes: Vec<DiskNote>,
-}
-
-/// btrfs's allocation (bytes) and where its levels put it.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DiskBtrfs {
-    pub unallocated: u64,
-    pub data_total: u64,
-    pub data_used: u64,
-    pub meta_total: u64,
-    pub meta_used: u64,
-    /// Allocated less used, in data chunks.
-    pub slack: u64,
-    /// `ok`, `warn` (under 32 GiB unallocated), `floor` (under 16) or `hold` (under 4).
-    pub level: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reclaim_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reclaim_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dynamic_reclaim: Option<bool>,
-    /// How long the reclaim counters have stood still, seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub still_s: Option<u64>,
-}
-
-/// What an adapter found on a filesystem; `command` is for the user to run, never the runner.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DiskNote {
-    pub level: String,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-}
-
-/// `runners/disk`'s answer.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::cap::lists_256)]
-pub struct Disks {
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub machines: Vec<MachineDisk>,
 }
 
 /// `runners/net`'s params: one runner's network facts, or every runner's.
@@ -816,9 +643,18 @@ pub struct ReclaimParams {
     /// List what would go; remove nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+    /// A dry run's page: the plan's items from this place on (the answer holds at most 256). A real order is sent once,
+    /// so an offset with no `dry_run` is refused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: u64,
 }
 
-/// `runners/reclaim`'s answer: the items ordered removed (or, dry, that would be), in order.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// `runners/reclaim`'s answer: the items ordered removed (or, dry, that would be), in order, from the params' `offset`
+/// on, and TOTAL, how many the whole plan holds (more than `ids` when the list is cut to its cap: page with `offset`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
@@ -827,6 +663,8 @@ pub struct Reclaimed {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+    #[serde(default)]
+    pub total: u64,
 }
 
 /// `runners/disk/why`'s params: item ID on runner NAME.
@@ -1007,6 +845,49 @@ pub struct CheckEnded {
     /// The artifact keys its stages used.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub artifacts: Vec<String>,
+    /// Why the hub refused the check before it made a job (the check then has no stages and its verdict is fail);
+    /// none for a check that ran. Boxed: a check that ran has none, and an inline reason would make every end large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Box<Refusal>>,
+}
+
+/// Why the hub refused a check before it made a job. The check's record keeps it ([`CheckEnded::refused`]), and the
+/// `jobs/check` error (`invalid-params`) carries it in its `data` ([`CheckRefusedData`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Refusal {
+    /// Stage `reader` reads `path`, which stage `writer` of the same check writes. A check freezes its tree once, and
+    /// the writer's changes come back to the worktree at its end, never to that tree: the reader would read the file as
+    /// it was before (a `needs` edge does not change that). Run the writer first, then the reader.
+    ReadsAWrite {
+        reader: String,
+        writer: String,
+        path: String,
+    },
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::ReadsAWrite {
+                reader,
+                writer,
+                path,
+            } => write!(
+                f,
+                "stage `{reader}` reads `{path}`, which stage `{writer}` of this check writes: run `{writer}` first \
+                 (its patch is applied to your tree), then `{reader}`"
+            ),
+        }
+    }
+}
+
+/// The `data` of the `jobs/check` error for a refused check: the check's id (its record keeps the reason) and the reason.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRefusedData {
+    pub check: String,
+    pub refused: Refusal,
 }
 
 /// `jobs/check`'s params: the worktree, the stage words (a stage, `STAGE=SELECTOR`, or a pipeline of the project file)
@@ -1041,7 +922,8 @@ pub struct CheckParams {
 pub struct StageStarted {
     pub stage: String,
     pub job: String,
-    /// `joined job J (started by WHO at T)` or `reused pass from T`.
+    /// `joined job J (started by WHO at T)`, or `reused pass from job J at T`, with the number of the other jobs whose
+    /// passes answer the stage's other units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -1064,6 +946,11 @@ pub struct CheckRef {
     pub check: Bounded<String, 64>,
 }
 
+/// The start of [`StageState::state`] for a stage that the hub did not run, or stopped, because its tree does not compile:
+/// after it come the reason and the stage that found it (`jobs/why` names its job too). It is no red and no pass, and no
+/// machine failed.
+pub const NOT_RUN: &str = "stopped: not run";
+
 /// One stage's state: what `jobs check --wait` prints and writes (`summary.txt`'s `STAGE rc=N`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1071,7 +958,7 @@ pub struct CheckRef {
 pub struct StageState {
     pub stage: String,
     pub job: String,
-    /// `queued: WHY`, `running on M`, or how it ended (`pass`, `fail`, `infra: WHY`, `stopped`).
+    /// `queued: WHY`, `running on M`, or how it ended (`pass`, `fail`, `infra: WHY`, `stopped`, or [`NOT_RUN`] and why).
     pub state: String,
     /// The exit code once it ended; `no-result` for a stage that never reported (infra).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1086,13 +973,21 @@ pub struct StageState {
     /// no one, or it ended. `jobs check --wait` ends when every unfinished stage has one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs_user: Vec<NeedsUser>,
+    /// What the hub says of the stage beside its verdict, one line each, as `jobs check` prints it: its listing failed, no
+    /// test matched its filter, its run made no pass record and why, how many tests ran. Empty: nothing to say.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub warnings: Vec<String>,
+    /// The phase times of its job, one line for each: `NAME start=EPOCH secs=S.S` (the hub's phases, then its runner's). The
+    /// name is any word: a client shows the line and does not match on the name. Empty for a stage that never ran a job.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<String>,
 }
 
 /// One thing a waiting stage needs from the user.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum NeedsUser {
-    /// An entry its project's CLASS allow-list lacks: `drgnx jobs allow` COMMAND adds it. ENTRY is `CLASS VALUE`.
+    /// An entry its project's CLASS allow-list lacks: `ratatoskr jobs allow` COMMAND adds it. ENTRY is `CLASS VALUE`.
     Allow { entry: String, command: String },
     /// A machine that refuses it until the user acts: COMMAND ends the refusal, TEXT says why.
     Refused {
@@ -1203,16 +1098,25 @@ fn check_checks(p: &ChecksParams) -> Result<(), Error> {
     }
 }
 
-/// One machine's line in `jobs/status`: what `slot-status.sh` showed.
+/// One machine's line in `jobs/status`, from its last `state` frame (the allocator design, 5.6).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct MachineLine {
     pub name: String,
-    pub free_mib: u64,
-    /// Memory the running jobs hold reserved.
-    pub reserved_mib: u64,
+    /// Free for jobs, MiB: the figure of the machine's last `state` frame, exactly (the controller's one formula; below 0
+    /// while the growth owed to young jobs is more than what is left). 0 before its first state.
+    pub free_mib: i64,
+    /// The memory its running jobs need, MiB.
+    pub need_mib: u64,
     pub running: u32,
+    /// The machine's role (`dedicated`, `shared`), its mode (`present`, `away`) and its controller's state in words
+    /// (`filling`, `holding: …`); none before its first state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<MachineControl>,
+    /// The terms of free for jobs (`jobs --wide`); none before its first state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<FreeTermsLine>,
     /// Pressure stall, percent (`avg10`): memory, CPU, IO; none for a machine that does not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psi: Option<(f64, f64, f64)>,
@@ -1225,12 +1129,28 @@ pub struct MachineLine {
     /// Extra lines under the machine: the filesystem's allocation and its alarm, the guard's and the ladder's state.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub notes: Vec<String>,
-    /// Set while the machine admits jobs by count because its probe is down or missing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub degraded: Option<super::hub::Degraded>,
-    /// The user switched this machine's jobs off (`runner switch --jobs off`): it takes none.
+    /// The user paused this machine (`runner switch --jobs off`, `runner pause local`): it takes none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jobs_off: bool,
+}
+
+/// A machine's role, mode and controller state, in words (`shared`, `away`, `filling`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MachineControl {
+    pub role: String,
+    pub mode: String,
+    pub state: String,
+}
+
+/// The terms of a machine's free for jobs, MiB: `available − floor − reserve − owed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FreeTermsLine {
+    pub avail_mib: u64,
+    pub floor_mib: u64,
+    pub reserve_mib: u64,
+    pub owed_mib: u64,
 }
 
 /// A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.
@@ -1389,15 +1309,12 @@ pub struct RunnerUses {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SwitchParams {
-    /// Jobs may start on battery (their runs are flagged); false is the product default, pause.
+    /// Jobs may start on battery (their runs are flagged); true is the product default, false pauses them until mains power.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery_ok: Option<bool>,
     /// The laptop-only mode: heavy jobs may run here for this many minutes (at most 1440); 0 ends it now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_for_min: Option<u32>,
-    /// The most memory one job may be given here, MiB; 0 removes the ceiling.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_job_mib: Option<u64>,
     /// This machine takes jobs (true, the default) or none: with false every job waits for a runner, and a job fixed to
     /// this machine waits with the word that names the switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1409,13 +1326,15 @@ pub struct SwitchParams {
 #[serde(deny_unknown_fields)]
 pub struct Switches {
     pub battery_ok: bool,
-    /// This machine takes jobs; false: the user switched it off (`runner switch --jobs off`).
+    /// This machine takes jobs; false: the user paused it (`runner switch --jobs off`, `runner pause local`).
     pub jobs: bool,
     /// The laptop-only mode's end (epoch seconds), when it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_until: Option<u64>,
+    /// This machine's role, its current mode and its controller's state (its own runner's last state frame); none
+    /// before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_job_mib: Option<u64>,
+    pub control: Option<MachineControl>,
 }
 
 /// One step of a wait chain.
@@ -1428,92 +1347,6 @@ pub struct WhyStep {
     /// Seconds to its expected end, from history; none: unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eta_s: Option<u64>,
-}
-
-/// Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job
-/// store's end is `leidangr::runners::job::end_reason`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-#[schemars(transform = crate::cap::lists_256)]
-pub enum EndReason {
-    /// It ran to its end and passed.
-    Passed,
-    /// Step STEP of STEPS ended with EXIT (or SIGNAL).
-    StepFailed {
-        step: u32,
-        steps: u32,
-        exit: Option<i32>,
-        signal: Option<i32>,
-    },
-    /// The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.
-    FetchFailed {
-        hosts: Vec<String>,
-        step: u32,
-        steps: u32,
-        exit: Option<i32>,
-    },
-    /// Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.
-    TestsFailed {
-        ran: u32,
-        failed: u32,
-        first: Vec<String>,
-    },
-    /// The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.
-    Infra { class: String, detail: String },
-    /// It ran past its time box of LIMIT_S seconds.
-    TimedOut { limit_s: u64 },
-    /// BY stopped it.
-    Stopped { by: String },
-    /// A job it needs ended VERDICT, not passed.
-    NeedFailed { job: String, verdict: String },
-    /// No machine can take it.
-    NoMachine,
-    /// An artifact it uses (INPUT) could not be made: its download or build, job JOB, failed. LAST is the last line of
-    /// that job's output, when it left one.
-    InputFailed {
-        input: String,
-        job: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        last: Option<String>,
-    },
-    /// It waited past its limit of LIMIT_S seconds.
-    WaitedPast { limit_s: u64 },
-    /// The user denied its card.
-    Denied,
-    /// Its runner went, and it could not run again.
-    RunnerLost { runner: String },
-    /// The hub restarted while it ran here, and its unit was gone.
-    HubRestarted,
-    /// It ran out of memory, and no larger attempt was left.
-    Oom,
-}
-
-/// How an ended job ended: the typed reason, when, and the last lines of its log.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::cap::lists_256)]
-pub struct JobEnd {
-    pub reason: EndReason,
-    /// Seconds since the epoch.
-    pub at: u64,
-    /// The last lines of its log (at most 20, at most 4 KiB).
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub log_tail: Vec<String>,
-    /// What the job's compiler cache did for it; none: the job has no cache with stats, or the cache did nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache: Option<CacheHits>,
-}
-
-/// What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CacheHits {
-    /// The compile steps the cache answered.
-    pub hits: u64,
-    /// The compile steps it did not have.
-    pub misses: u64,
-    /// `hits` of both, in whole percent (0 to 100, rounded).
-    pub rate_pct: u8,
 }
 
 /// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain; for a job that ended, its end.
@@ -1530,6 +1363,10 @@ pub struct Why {
     /// (seconds since the epoch); none: it is not quiet, or it does not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_since: Option<u64>,
+    /// The job's own lines, shown after the chain: its waits, its sizing, what its output folders started from and its
+    /// phase times. A job the hub does not hold has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
 }
 
 /// How far a test run is (`jobs/tests`, and the `jobs/tests` event): what the job's runner read from the tool's output.
@@ -1588,6 +1425,54 @@ pub struct TestCounts {
 pub struct TestsSubscribe {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub ids: Vec<Bounded<String, 64>>,
+}
+
+/// `jobs/reads`' params: the job, and one unit of it (none: every unit).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadsParams {
+    pub id: Bounded<String, 64>,
+    #[serde(default)]
+    pub unit: Option<Bounded<String, 256>>,
+}
+
+/// What one passed unit's recording gave: a record, or why it has none.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct UnitReadsRow {
+    pub unit: String,
+    /// Whether the unit has a record (a manifest): it is then left out of the next job whose tree holds it.
+    pub recorded: bool,
+    /// How many entries its manifest holds (0 without a record).
+    pub entries: u64,
+    /// What the recorder lost for it, as `REASON` or `REASON PATH`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub losses: Vec<String>,
+    /// The calls the recorder could not answer in time.
+    pub aborted: u64,
+    /// The rule that makes the unit green: `manifest` (its manifest holds at a tree) or `tree-pass` (the unit can never
+    /// be recorded, and it passed at exactly this tree). None: the unit is not green by a record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub green_by: Option<String>,
+}
+
+/// `jobs/reads`' answer.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct Reads {
+    /// How the stage's recording ended, in words; none: the job made no recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub units: Vec<UnitReadsRow>,
+    /// The calls the recorder answered, by kind, as `(kind, count)`, sorted by kind.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub counts: Vec<(String, u64)>,
+    /// The histogram of its answer times: `(upper bound in ns, count)`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub answer_ns: Vec<(u64, u64)>,
 }
 
 /// `jobs/tests`' params: the job to read.
@@ -1662,6 +1547,25 @@ pub struct History {
     #[serde(default, deserialize_with = "null_as_empty")]
     #[schemars(length(max = 256))]
     pub lines: Vec<HistoryLine>,
+}
+
+/// `jobs/disk`'s params: how many days back.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskLearnedParams {
+    /// 1 to 30; 30 when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 30))]
+    pub days: Option<u32>,
+}
+
+/// `jobs/disk`'s answer: the report, a line of plain words each, machine after machine.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DiskLearned {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub lines: Vec<String>,
 }
 
 /// `jobs/peaks`'s params: one job's memory peaks, or every job's, biggest first, a page at a time; only those over
@@ -1819,6 +1723,13 @@ pub struct GreenAnswer {
     pub missing: Vec<GreenMissing>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub ran: Vec<String>,
+    /// The traced stages whose units are missing because no runner has told its key facts yet.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub no_facts: Vec<String>,
+    /// The units that are green by the whole-tree pass, not by a manifest: they can never be recorded, and each passed
+    /// at exactly this tree.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub by_tree: Vec<GreenMissing>,
 }
 
 /// `jobs/output`'s params: the worktree, the stage, and whose pass answers (the author's own by default, as the check of
@@ -1848,7 +1759,39 @@ pub struct RecordsPruned {
     pub pruned: u32,
 }
 
-/// The levels a series is about, from the whole machine down to one job (`sleipnir::proto::telemetry::Level`).
+/// `jobs/records-forget`'s params: the stage's name as the project file spells it, and the project (a project id) to
+/// limit it to (none: every project that has a stage of this name).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordsForgetParams {
+    pub stage: Bounded<String, 64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Bounded<String, 64>>,
+}
+
+/// What `jobs/records-forget` removed for one project: the pass rows, and the recorded manifests that are the passes of
+/// a traced stage.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForgottenProject {
+    pub project: String,
+    pub passes: u32,
+    pub manifests: u32,
+}
+
+/// `jobs/records-forget`'s answer: one row for each project that has the stage. A hub holds at most
+/// [`FORGOTTEN_PROJECTS_MAX`] projects with jobs, the same bound that `jobs/audit` uses for its rows.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordsForgotten {
+    #[schemars(length(max = 1000))]
+    pub projects: Vec<ForgottenProject>,
+}
+
+/// The most rows `jobs/records-forget` answers (the schema's `maxItems` of `projects`).
+pub const FORGOTTEN_PROJECTS_MAX: usize = 1000;
+
+/// The levels a series is about, from the whole machine down to one job (`hofr::telemetry::Level`).
 pub const TELEMETRY_LEVELS: [&str; 4] = ["runner", "slot", "reservation", "job"];
 /// The widest span `runners/telemetry/range` answers.
 pub const TELEMETRY_SPAN_MS: u64 = 366 * 86_400_000;
@@ -1911,7 +1854,7 @@ pub const TELEMETRY_LIMIT_MAX: u32 = TELEMETRY_POINTS_MAX as u32;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TelemetryValue {
-    /// `cpu`, `mem_mib`, `psi_mem`, `headroom_mib`, …
+    /// `cpu`, `mem_mib`, `psi_mem`, `free_for_jobs_mib`, …
     pub metric: String,
     pub value: f64,
 }
@@ -1974,6 +1917,14 @@ pub struct TelemetryHistory {
     /// holds all that is left up to TO.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,
+    /// The runner's day files of the window that could not be read to their end: their samples are not all here.
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[schemars(length(max = 400))]
+    pub missing: Vec<String>,
 }
 
 /// The most points one series of a [`TelemetryHistory`] holds (the `maxItems` of `points`).
@@ -2156,108 +2107,120 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "runners/list", RunnersList(Empty) -> Runners,
             size: Small,
-            classes: [User], writes: false,
-            doc: "the runners: each with its trust, profile, load, jobs and, when it is out of rotation, why",
+            classes: [User], writes: false, served_by: Runners,
+            doc: "the runners: each with its trust, role, load, jobs and, when it is out of rotation, why",
         ),
         method!(
             "runners/probe-host", RunnersProbeHost(ProbeParams) -> Probed,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "what applies to a host's connection (ssh -G under the generated config) and what the host is, or everything the runner contract finds missing, each with its fix; the host is not recorded. A host that the user's known_hosts does not know answers its host keys (host_keys, host_key unconfirmed) and nothing more until the user confirms a fingerprint with pin; a key that differs from the user's known_hosts is refused with both fingerprints",
             check: check_probe_host,
         ),
         method!(
             "runners/add", RunnersAdd(AddParams) -> Runner,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, served_by: Runners,
             doc: "a host made a runner: probe and the contract, the bundle for its architecture copied, images pulled, benched, recorded; the hub's own machine is refused. A host key that the user's known_hosts does not know is refused until the user confirms its fingerprint with pin; the confirmed keys are recorded and pinned (the hub never asks)",
             check: check_add,
         ),
         method!(
             "runners/check", RunnersCheck(ByName) -> Runner,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, served_by: Runners,
             doc: "a runner's health check now: its probe and contract, a canary job, the clock",
         ),
         method!(
             "runners/bench", RunnersBench(ByName) -> Runner,
             size: Small,
-            classes: [User, Agent], writes: true,
+            classes: [User, Agent], writes: true, served_by: Runners,
             doc: "a runner benched again: the reference workload under the runner's caps; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
         ),
         method!(
             "runners/upgrade", RunnersUpgrade(ByName) -> Runner,
             size: Small,
-            classes: [User], writes: true,
-            doc: "a runner given the hub's own bundle now (every link does this when the bundle differs): copied, recorded, and serve started again from it, its features and profile kept; a failed copy leaves the old one running and says why",
+            classes: [User], writes: true, served_by: Runners,
+            doc: "a runner given the hub's own bundle now (every link does this when the bundle differs): copied, recorded, and serve started again from it, its features and role kept; a failed copy leaves the old one running and says why",
         ),
         method!(
             "runners/set", RunnersSet(SetParams) -> Runner,
             size: Small,
-            classes: [User], writes: true,
-            doc: "a runner's trust, profile or accept changed",
+            classes: [User], writes: true, served_by: Runners,
+            doc: "a runner's trust, role, accept or reserve changed; the linked runner gets a machine frame, with no restart",
             check: check_set,
         ),
         method!(
             "runners/disk", RunnersDisk(DiskParams) -> Disks,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "each runner's disk as it last reported it: free, total, what drgnx keeps, the owner's quota, btrfs's unallocated, the use per kind and every item with its state",
         ),
         method!(
             "runners/disk/why", RunnersDiskWhy(DiskWhyParams) -> DiskWhy,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "why one item on a runner's disk is in its state: the state with its reason, the step and the setting that planned it, a refusal, and the settings that name it",
         ),
         method!(
             "runners/net", RunnersNet(NetParams) -> Nets,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "each runner's network facts as its last probe read them: its interfaces with kind, MTU, state, addresses (each with its class) and the overlay tool the name suggests, and notes on what the facts say; facts only, nothing is changed",
         ),
         method!(
             "runners/reclaim", RunnersReclaim(ReclaimParams) -> Reclaimed,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "a runner's items past their age and not pinned or in use ordered removed (dry_run: only listed); each is re-checked on the runner first",
         ),
         method!(
             "runners/pin", RunnersPin(PinParams) -> bool,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "an item on a runner's disk kept (on) or let go: a pinned item goes only to the owner's quota",
         ),
         method!(
             "runners/telemetry/subscribe", RunnersTelemetrySubscribe(TelemetrySubscribe) -> TelemetryWatching,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "this connection hears a runner's resource samples (runner, slot, reservation or job level) as `runners-telemetry` events, every every_ms at most and never faster than the runner's live_min_ms, while it stays connected",
             check: check_telemetry_subscribe,
         ),
         method!(
             "runners/telemetry/range", RunnersTelemetryRange(TelemetryRange) -> TelemetryHistory,
             size: Paged { default: TELEMETRY_LIMIT_DEFAULT, max: TELEMETRY_LIMIT_MAX },
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "a runner's stored resource history of one level between two times, in points that keep each window's min, max, mean and last, with the markers (admitted, waited, paused, killed, evicted) on the same timeline; paged by time window (limit points a series, cursor, next): a window that would pass its bounds is cut and next says where the next one starts",
             check: check_telemetry_range,
         ),
         method!(
             "runners/feature", RunnersFeature(FeatureParams) -> Runner,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, served_by: Runners,
             doc: "a container feature (sandbox, udmabuf, render, kvm) allowed or not on a runner, for one project's jobs; offered only while the runner is mine",
         ),
         method!(
             "runners/unbench", RunnersUnbench(ByName) -> Runner,
             size: Small,
-            classes: [User, Agent], writes: true,
+            classes: [User, Agent], writes: true, served_by: Runners,
             doc: "a runner back in rotation, with no strikes; the user's connection, or an agent's session that the matrix row runner.bench lets through (never by default)",
+        ),
+        method!(
+            "runners/pause", RunnersPause(ByName) -> Runner,
+            size: Small,
+            classes: [User, Agent], writes: true, served_by: Runners,
+            doc: "a runner paused (local: this machine): no new job is placed there, its running jobs end as they would, and its health checks wait; kept in its runner record, so a hub restart keeps it; the user's connection, or an agent's session that the matrix row runner.switch lets through (never by default)",
+        ),
+        method!(
+            "runners/resume", RunnersResume(ByName) -> Runner,
+            size: Small,
+            classes: [User, Agent], writes: true, served_by: Runners,
+            doc: "a paused runner takes jobs again and its health check is due at once; the user's connection, or an agent's session that the matrix row runner.switch lets through (never by default)",
         ),
         method!(
             "runners/remove", RunnersRemove(RemoveParams) -> Removed,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, served_by: Runners,
             doc: "a runner removed: our units and containers there stopped, its folder deleted (confirm: true)",
             check: check_remove,
         ),
@@ -2276,128 +2239,146 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "jobs/check", JobsCheck(CheckParams) -> CheckStarted,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "a check of a worktree started: the stages of the project file (or its pipelines) as jobs, the tree frozen once; a job another check already runs on the same tree is joined, a pass of the author's own reused. role gate: the user's connections only",
         ),
         method!(
             "jobs/check-state", JobsCheckState(CheckRef) -> CheckState,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "where a check stands: each stage's state and, once every stage ended, the check's end",
         ),
         method!(
             "jobs/checks", JobsChecks(ChecksParams) -> Checks,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "the open checks and the last ended ones (limit 1 to 200, default the jobs.checks-shown setting), newest first: each with its stages in order, how each stands (pass, red, red-infra, running with its percent, waiting, cached, not asked), the seconds, and the critical path",
             check: check_checks,
         ),
         method!(
             "jobs/status", JobsStatus(JobsStatusParams) -> JobsStatus,
             size: Paged { default: JOBS_STATUS_DEFAULT_LIMIT, max: JOBS_STATUS_MAX_LIMIT },
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "the live jobs with what each waits for (a page of jobs and of waiters at a time: limit, cursor; next and remaining in the answer), and each machine's free memory, pressure, reservations, island holder and disk classes (whole on each page, at most 256 machines)",
+        ),
+        method!(
+            "jobs/reads", JobsReads(ReadsParams) -> Reads,
+            size: Small,
+            classes: [User, Agent], writes: false, served_by: Runners,
+            doc: "what a job's recording gave for each passed unit of a traced stage: a record (a manifest, with its entry count) or why it has none (what the recorder lost, with the paths), and the calls it could not answer in time; then the recorder's calls by kind and its answer-time histogram; invalid-params for a job the hub does not know",
         ),
         method!(
             "jobs/why", JobsWhy(super::exec::ById) -> Why,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "what a job waits for, followed through the jobs it needs to the end of the chain, with the expected time of each",
         ),
         method!(
             "jobs/tests", JobsTests(TestsParams) -> TestsAnswer,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "how far a running job's tests are, as its runner last told it: the counts, the total when the tool says it, and the running tests that the tool names (slow ones, retries); none for a job that does not run or whose stage names no test-output reader",
         ),
         method!(
             "jobs/tests/subscribe", JobsTestsSubscribe(TestsSubscribe) -> TestsSubscribed,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "the connection hears the test progress of the named jobs (none named: every running job) as `jobs/tests` events, each change once, at most one a second for a job; a slow connection gets the latest state of each job, never an old one",
         ),
         method!(
             "jobs/tests/unsubscribe", JobsTestsUnsubscribe(TestsSubscribe) -> TestsUnsubscribed,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "the connection no longer hears the test progress of the named jobs (none named: of any); the answer says whether it had a subscription",
         ),
         method!(
             "jobs/history", JobsHistory(HistoryParams) -> History,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "a job name's expected minutes and p95 memory on each machine, from its recent runs",
+        ),
+        method!(
+            "jobs/disk", JobsDisk(DiskLearnedParams) -> DiskLearned,
+            size: Small,
+            classes: [User, Agent], writes: false, served_by: Runners,
+            doc: "what the recorded runs of the last days say of each machine's disk: how many disk-heavy jobs help each other at one time, how often such a limit would have let a job wait, and the same jobs again with other limits. It only records: no job waits for it",
         ),
         method!(
             "jobs/peaks", JobsPeaks(PeaksParams) -> Peaks,
             size: Paged { default: PEAKS_DEFAULT_LIMIT, max: PEAKS_MAX_LIMIT },
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "the biggest processes by memory peak, by command and the unit they work on (a crate, a source file), of one job or of every job a runner ran, a page at a time (limit, cursor; next and remaining in the answer); only those over over_mib",
         ),
         method!(
             "jobs/pin", JobsPin(JobsPinParams) -> Pins,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "a register item or an artifact key kept through the disk guard (or let go); without an id the pins are listed. The user's connection only",
         ),
         method!(
             "jobs/artifacts", JobsArtifacts(ArtifactsParams) -> Artifacts,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "the artifacts the hub knows: key, kind, size, holder and last use",
         ),
         method!(
             "jobs/retire", JobsRetire(RetireParams) -> Retired,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "the register's slots of retired worktrees released; the user's connection only",
         ),
         method!(
             "jobs/green", JobsGreen(GreenParams) -> GreenAnswer,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "whether every unit of the project file's gate stages has a pass record at a tree (a worktree, or a commit frozen from the repository): the missing units, and with run the stages submitted for them",
         ),
         method!(
             "jobs/output", JobsOutput(OutputParams) -> OutputAnswer,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "the files a stage returned (its `outputs`) in the job whose pass answers the stage at a tree's key: the folder that holds them, or an error that says which command makes a pass",
         ),
         method!(
             "jobs/records-prune", JobsRecordsPrune(Empty) -> RecordsPruned,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "the pass records unused for 14 days dropped now (the hub also does it daily); the user's connection only",
+        ),
+        method!(
+            "jobs/records-forget", JobsRecordsForget(RecordsForgetParams) -> RecordsForgotten,
+            size: Small,
+            classes: [User], writes: false, served_by: Runners,
+            doc: "the pass records and recorded manifests of every stage of this name dropped, for one project or all that the hub knows (by the jobs it kept), with the count for each project; an error when no job of such a stage is known; the user's connection only",
         ),
         method!(
             "runners/graph", RunnersGraph(GraphParams) -> GraphAnswer,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "the runners' resource graph: runner, slot, job, stage, reservation, lease, cache, image, artifact and disk nodes with their runs_in, holds, uses, waits_for, stored_on and evicts edges, now or at a past time (rebuilt from the kept events), or the subgraph around a node",
         ),
         method!(
             "runners/why", RunnersWhy(RunnerWhyParams) -> RunnerWhy,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "a job's wait chain to its root through the graph's waits_for edges: what it waits for, who holds that and until when",
         ),
         method!(
             "runners/uses", RunnersUses(RunnerUsesParams) -> RunnerUses,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "who holds or uses a path, an image, a cache or an artifact now, from the resource graph",
         ),
         method!(
             "runners/switch", RunnersSwitch(SwitchParams) -> Switches,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, served_by: Runners,
             doc: "this machine's switches: battery_ok (jobs may start on battery, flagged), the laptop-only mode for a while (heavy jobs may run here, ends by itself) a ceiling on one job's memory and jobs (false: this machine takes no job, every one goes to a runner); a set is the user's, or an agent's session that the matrix row runner.switch lets through (never by default), and with no field it only reads them",
         ),
         method!(
             "runners/audit", RunnersAudit(AuditParams) -> Audit,
             size: Paged { default: AUDIT_DEFAULT_LIMIT, max: AUDIT_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, served_by: Runners,
             doc: "the keys sent to jobs (key_sent) and their reads as runners report them (key_use): names, jobs, attempts, runners, times",
         ),
     ]
@@ -2474,6 +2455,7 @@ mod telemetry_tests {
                 })
                 .collect(),
             next: None,
+            missing: vec![],
         }
     }
 
@@ -2502,6 +2484,7 @@ mod telemetry_tests {
                     .cloned()
                     .collect(),
                 next: None,
+                missing: vec![],
             };
             let (w, next) = rest.cut_window(max_points, budget);
             assert!(w.series.iter().all(|s| s.points.len() <= max_points));

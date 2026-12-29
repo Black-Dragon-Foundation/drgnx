@@ -18,13 +18,13 @@ use forseti::{
     Expect, Job, JobId, JobSpec, JobState, JobTrust, Kind, Lane, Priority, Range, RunnerTrust,
     WaitReason, Weight,
 };
+use holl::proc::Io;
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{Placement, Queue, QueueCfg, Submit};
+use holl::runners::registry::{Cfg, MemStore, RegError, Registry};
+use holl::runners::transport::{Channel, Channels, LinkError, OpensshTransport, Transport};
+use holl::runners::{Remote, RunnerCfg, ssh_config};
 use mimir::BoxFuture;
-use ratatoskr::proc::Io;
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{Placement, Queue, QueueCfg, Submit};
-use ratatoskr::runners::registry::{Cfg, MemStore, RegError, Registry};
-use ratatoskr::runners::transport::{Channel, Channels, LinkError, OpensshTransport, Transport};
-use ratatoskr::runners::{Remote, RunnerCfg, ssh_config};
 use runstav::methods::runners::AddParams;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -52,7 +52,6 @@ fn spec(trust: JobTrust, keys: &[&str]) -> JobSpec {
         timeout_s: 60,
         restartable: false,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),
@@ -69,7 +68,7 @@ fn spec(trust: JobTrust, keys: &[&str]) -> JobSpec {
         local_only: false,
         writes: vec![],
         derived: Default::default(),
-        artifacts: vec![],
+        artifacts: Default::default(),
     }
 }
 
@@ -104,6 +103,7 @@ fn cand(name: &str, local: bool, trust: RunnerTrust) -> Candidate {
         speed: 1.0,
         history: vec![],
         cloud: None,
+        counts: Default::default(),
     }
 }
 
@@ -121,7 +121,7 @@ fn ctx() -> PlaceCtx {
 
 /// The user's git in DIR: no system or global config, a fixed identity.
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
-    let out = ratatoskr::proc::Command::new("git")
+    let out = holl::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -208,7 +208,7 @@ mod rows {
     #[test]
     fn returned_files_never_go_through_a_link() {
         saman::entry(|b| {
-            use ratatoskr::runners::returned::write;
+            use holl::runners::returned::write;
             use std::os::fd::{AsFd, OwnedFd};
             let d = tempfile::tempdir().unwrap();
             let job: OwnedFd = eitri::fs::open(b, d.path()).unwrap().into();
@@ -288,6 +288,8 @@ mod rows {
                     exec_root: dir.path().join("exec"),
                     local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                     store: dir.path().join("runtime.db"),
+                    store_must_exist: false,
+                    disks: urdr::disk::Disks::default(),
                 },
             );
             q.submit_on_owner(
@@ -297,7 +299,7 @@ mod rows {
                     own: Priority::P3,
                     spec: spec(JobTrust::Private, &[]),
                     place: Placement::default(),
-                    pending: serde_json::Value::Null,
+                    pending: None,
                     inputs: None,
                 },
                 1_000_000,
@@ -315,7 +317,7 @@ mod rows {
     #[test]
     fn sync_into_a_local_mirror() {
         saman::entry(|b2| {
-            use ratatoskr::runners::sync::{SyncPlan, Visibility, freeze, missing_bytes, plan};
+            use holl::runners::sync::{SyncPlan, Visibility, freeze, missing_bytes, plan};
             let t = tempfile::tempdir().unwrap();
             let origin = t.path().join("origin.git");
             git(
@@ -384,12 +386,12 @@ mod rows {
                 let path = format!(
                     "{}:{}",
                     self.bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
+                    stig::var("PATH").unwrap_or_default()
                 );
                 let (control, home) = (r.remote.control.clone(), self.home.clone());
                 let mut child = saman::blocking::FS
                     .run("macos-spawn", move |b| {
-                        ratatoskr::proc::Command::new(&control[0])
+                        holl::proc::Command::new(&control[0])
                             .args(&control[1..])
                             .env("PATH", path)
                             .env(stig::HOME_VAR, &home)
@@ -484,6 +486,8 @@ mod rows {
                         exec_root: dir.path().join("exec"),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        store_must_exist: false,
+                        disks: urdr::disk::Disks::default(),
                     },
                 );
                 // the registry asks the queue's owner for the machine's settings, which answers after its restore
@@ -536,7 +540,7 @@ mod rows {
                 assert_eq!(mode, 0o700);
                 let tm = eitri::fs::read_to_string_async(&tm).await.unwrap();
                 assert_eq!(tm.trim(), format!("addexclusion {}", root.display()));
-                use ratatoskr::runners::registry::Store;
+                use holl::runners::registry::Store;
                 assert!(store.list().await.unwrap().is_empty());
             })
         })
@@ -571,6 +575,8 @@ mod rows {
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
+                store_must_exist: false,
+                disks: urdr::disk::Disks::default(),
             });
             queue
                 .restore_owned(Default::default(), Default::default())
@@ -633,6 +639,8 @@ mod rows {
                             exec_root: dir.path().join("exec"),
                             local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                             store: dir.path().join("runtime.db"),
+                            store_must_exist: false,
+                            disks: urdr::disk::Disks::default(),
                         },
                     );
                     let owners = saman::tree::Tree::strict("mac-test", saman::tree::Mode::InOrder);
@@ -690,6 +698,8 @@ mod rows {
                         exec_root: dir.path().join("exec"),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        store_must_exist: false,
+                        disks: urdr::disk::Disks::default(),
                     },
                 );
                 let store = Arc::new(MemStore::default());
@@ -720,7 +730,7 @@ mod rows {
                 for want in ["a-bsd", "FreeBSD", "Linux", "macOS"] {
                     assert!(why.contains(want), "{want}: {why}");
                 }
-                use ratatoskr::runners::registry::Store;
+                use holl::runners::registry::Store;
                 assert!(store.list().await.unwrap().is_empty());
             })
         })
@@ -736,7 +746,7 @@ mod rows {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 use tokio::io::AsyncReadExt;
-                let host = std::env::var("DRGNX_TEST_SSHD_HOST")
+                let host = stig::var("DRGNX_TEST_SSHD_HOST")
                     .expect("DRGNX_TEST_SSHD_HOST: the lane sets it");
                 let dir = tempfile::tempdir().unwrap();
                 let run = dir.path().join("run");
@@ -761,7 +771,7 @@ mod rows {
                     &ssh_config::render(&cfg, &ssh_config::dir(&run, &cfg.name)),
                 )
                 .unwrap();
-                let effective = ratatoskr::runners::transport::effective(&config, &host)
+                let effective = holl::runners::transport::effective(&config, &host)
                     .await
                     .unwrap();
                 assert!(!effective.forward_agent, "{effective:?}");

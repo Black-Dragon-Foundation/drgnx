@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true # planned: Apache-2.0 after the audit
 publish = false
 build = "build.rs"
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [dependencies]
 villa.workspace = true
@@ -21,9 +22,11 @@ lykill = { path = "../../std/lykill", version = "0.1.0" }
 tidindi = { path = "../../std/tidindi", version = "0.1.0" }
 spurn = { path = "../../std/spurn", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
-skjal = { path = "../../ui/skjal", version = "0.1.0" }
+mal.workspace = true    # the rights' names; the WIT, for the tests
+eitri = { path = "../../hub/eitri", version = "0.1.0" }  # real paths, for the files a right names
 
 [build-dependencies]
+stig.workspace = true
 villa.workspace = true
 annall.workspace = true
 mal-gen.workspace = true
@@ -31,14 +34,37 @@ eitri = { path = "../../hub/eitri", version = "0.1.0" }
 saman.workspace = true  # the build's thread takes the blocking token for its writes
 
 [dev-dependencies]
-eitri = { path = "../../hub/eitri", version = "0.1.0" }
-mal.workspace = true
 vefr = { path = "../../core/vefr", version = "0.1.0" }
+skjal = { path = "../../ui/skjal", version = "0.1.0" }
+annall.workspace = true
 wat.workspace = true
 raun.workspace = true
 tokio.workspace = true
 wit-parser.workspace = true
 wit-component.workspace = true
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p sattr --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
+
+# the generated bindings of tests/wit-nested name their module by a path from the crate root (`crate::g`, `crate::b`):
+# they work only in a program whose root holds them
+[[test]]
+name = "nested"
+path = "tests/nested.rs"
+
+# the generated bindings of tests/wit-res name their module by a path from the crate root (`crate::g`, `crate::b`):
+# they work only in a program whose root holds them
+[[test]]
+name = "resources"
+path = "tests/resources.rs"
+
+# the generated bindings of tests/wit-variants name their module by a path from the crate root (`crate::g`): they work
+# only in a program whose root holds them
+[[test]]
+name = "variants"
+path = "tests/variants.rs"
 
 [lints]
 workspace = true

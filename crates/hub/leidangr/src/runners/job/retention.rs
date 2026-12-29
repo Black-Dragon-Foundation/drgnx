@@ -1,5 +1,6 @@
 //! Retention of `jobs.db` (hub supervisor design, "S4"): the tables that grow beside the jobs. The queue's owner runs
-//! [`Store::retain`] at its first tick and once a day; the bounds are settings, read at each run ([`Bounds`]).
+//! [`Store::retain`] once a day ([`next_run`]), and at its first tick when the last whole run, whose time the file keeps,
+//! is a day old; the bounds are settings, read at each run ([`Bounds`]).
 //!
 //! One run is one row operation on the job store's writer, so it is one transaction: [`run`] over the writer's
 //! connection. It removes, by table:
@@ -8,9 +9,11 @@
 //! - `job_check`: an ended check older than its days, unless its end is still to be told (a pending `check-ended`); an
 //!   open check never;
 //! - `disk_evictions`: older than its days, then the oldest past its rows;
-//! - `graph_event`: older than its days, with the state before the cut written back ([`crate::runners::graph::prune`]).
+//! - `rq_disk`, the other history of the disks: by the same days and rows.
 //!
-//! The ended jobs go by [`Store::prune`] in the same call (`jobs.ended-days`).
+//! The ended jobs go by [`Store::prune`] in the same call (`jobs.ended-days`). `graph_event` grows by up to millions of
+//! rows a day, so its prune is many short transactions, which the queue's owner sends one after the other at the same time
+//! ([`crate::runners::graph::Prune`], `Queue::graph_prune_in`). The last of them writes the time of the run.
 
 use super::store::Store;
 
@@ -48,10 +51,32 @@ pub struct Pruned {
     pub req: usize,
     pub job_checks: usize,
     pub disk_evictions: usize,
-    pub graph_events: usize,
+    pub disk_runs: usize,
 }
 
 const DAY: u64 = 24 * 3600;
+
+/// The `meta` key of `jobs.db` that holds when the last whole run began.
+const RAN_AT: &str = "retained_at";
+
+/// When the run after the one at LAST is due (seconds since the epoch; 0: none yet), as the clock says NOW: a day later,
+/// and at once when LAST is later than NOW (the clock went back).
+pub fn next_run(last: u64, now: u64) -> u64 {
+    if last > now { now } else { last + DAY }
+}
+
+/// When the last whole run of the file on C began: 0 for none, or for a value that is no time.
+pub(super) fn ran_at(c: &urdr::Connection) -> Result<u64, urdr::Error> {
+    Ok(urdr::meta(c, RAN_AT)?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0))
+}
+
+/// The run that began at AT is whole: written with its last step, in one transaction, so a run that the hub's end or a
+/// failure cut off leaves the time of the one before, and the next start runs it again.
+pub(in crate::runners) fn set_ran_at(c: &urdr::Connection, at: u64) -> Result<(), urdr::Error> {
+    urdr::set_meta(c, RAN_AT, &at.to_string())
+}
 
 /// The prune of `jobs.db` over C at NOW (seconds since the epoch) by B, except the ended jobs. The caller commits it.
 pub fn run(c: &urdr::Connection, b: &Bounds, now: u64) -> Result<Pruned, urdr::Error> {
@@ -72,12 +97,21 @@ pub fn run(c: &urdr::Connection, b: &Bounds, now: u64) -> Result<Pruned, urdr::E
          (select rowid from disk_evictions order by at desc, rowid desc limit -1 offset ?1)",
         [i64::try_from(b.disk_evictions_rows).unwrap_or(i64::MAX)],
     )?;
+    let mut disk_runs = c.execute(
+        "delete from rq_disk where started < ?1",
+        [before(b.disk_evictions_days) as i64],
+    )?;
+    disk_runs += c.execute(
+        "delete from rq_disk where rowid in \
+         (select rowid from rq_disk order by started desc, rowid desc limit -1 offset ?1)",
+        [i64::try_from(b.disk_evictions_rows).unwrap_or(i64::MAX)],
+    )?;
     Ok(Pruned {
         outbox: urdr::outbox::prune_all(c, before(b.outbox_days))?,
         req: urdr::req::prune_all(c, before(b.req_days))?,
         job_checks,
         disk_evictions,
-        graph_events: crate::runners::graph::prune(c, now, b.graph_event_days)?,
+        disk_runs,
     })
 }
 
@@ -94,7 +128,7 @@ impl Store {
                 req = p.req,
                 job_checks = p.job_checks,
                 disk_evictions = p.disk_evictions,
-                graph_events = p.graph_events,
+                disk_runs = p.disk_runs,
                 "runners: the job store's retention ran"
             );
             Ok(())
@@ -119,6 +153,17 @@ mod tests {
     fn n(c: &urdr::Connection, table: &str) -> i64 {
         c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
             .unwrap()
+    }
+
+    // [D] pure: a day after the last one, and at once when the last one is later than the clock (the clock went back: a
+    // wait for that time plus a day could be a wait of years)
+    #[test]
+    fn the_next_run_is_a_day_later_and_at_once_when_the_clock_went_back() {
+        assert_eq!(next_run(NOW, NOW), NOW + DAY);
+        assert_eq!(next_run(NOW, NOW + 3 * DAY), NOW + DAY, "due since then");
+        assert_eq!(next_run(0, NOW), DAY, "a store that was never pruned");
+        assert_eq!(next_run(NOW + 1, NOW), NOW, "the clock went back");
+        assert_eq!(next_run(u64::MAX, NOW), NOW);
     }
 
     #[test]
@@ -152,6 +197,37 @@ mod tests {
                 .map(Result::unwrap)
                 .collect();
             assert_eq!(ids, ["r2", "r3", "r4"], "the oldest go first");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn disk_runs_retention_by_age_and_by_rows() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let c = db(b, d.path());
+            for (job, at) in [
+                ("ancient", NOW - 40 * DAY),
+                ("r0", NOW - 2),
+                ("r1", NOW - 1),
+            ] {
+                c.execute(
+                    "insert into rq_disk(job, attempt, machine, priority, started, disk_job) \
+                     values (?1, 1, 'm', 3, ?2, 1)",
+                    (job, at as i64),
+                )
+                .unwrap();
+            }
+            let bounds = Bounds {
+                disk_evictions_rows: 1,
+                ..Bounds::default()
+            };
+            let p = run(&c, &bounds, NOW).unwrap();
+            assert_eq!(p.disk_runs, 2, "one by age, one by the row bound");
+            let left: String = c
+                .query_row("select job from rq_disk", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(left, "r1");
         })
         .unwrap();
     }
@@ -233,8 +309,8 @@ mod tests {
                 &[both(NOW - 19 * DAY, true), both(NOW - 18 * DAY, false)],
             )
             .unwrap();
-            let p = run(&c, &Bounds::default(), NOW).unwrap();
-            assert_eq!(p.graph_events, 3);
+            let days = Bounds::default().graph_event_days;
+            assert_eq!(crate::runners::graph::prune(&c, NOW, days).unwrap(), 3);
             let g = crate::runners::graph::at_db(&c, NOW, None).unwrap();
             assert_eq!(g.edges.len(), 1, "the state before the cut stays");
             assert!(g.edges.iter().any(|e| e.from == "job:a"));

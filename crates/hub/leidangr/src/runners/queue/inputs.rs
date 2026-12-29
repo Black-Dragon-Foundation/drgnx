@@ -53,6 +53,16 @@ pub fn build_id(project: &str, key: &str, variant: Variant, machine: &str) -> St
     )
 }
 
+/// The copy of consumer Q's input I on machine M.
+fn copy_id(q: &QJob, i: &Input, m: &str) -> CopyId {
+    CopyId {
+        project: q.spec.project.0.clone(),
+        key: i.u.key.0.clone(),
+        variant: i.variant,
+        machine: m.into(),
+    }
+}
+
 impl Queue {
     /// Whether runner M said hello on its current link and is heard ([`Remote::up`]).
     pub(super) fn is_up(st: &Core, m: &str) -> bool {
@@ -159,7 +169,7 @@ impl Queue {
     fn build_s(st: &Core, u: &ArtifactUse, m: &str) -> f64 {
         u.build
             .as_ref()
-            .map_or(forseti::history::DEFAULT_MINUTES, |b| {
+            .map_or(st.settings_of(m, None).history.default_minutes, |b| {
                 st.expected_on(b, m).minutes
             })
             * 60.0
@@ -172,51 +182,65 @@ impl Queue {
     /// `build-net-off`) wins over both.
     pub(super) fn build_net_refusal(st: &Core, m: &str, project: &ProjectId) -> Option<Unreach> {
         let r = st.runners.get(m);
-        let refuse = |command: String| {
+        let refuse = |command: String, lost: Option<String>| {
             Some(Unreach::NoGrant {
                 feature: "build-net".into(),
                 machines: vec![m.into()],
                 command,
+                lost,
             })
         };
         if r.is_some_and(|r| r.features.iter().any(|f| f == "build-net-off")) {
-            return refuse(format!(
-                "remove `build-net = \"off\"` from the [features] of {m}'s runner.conf"
-            ));
+            return refuse(
+                format!("remove `build-net = \"off\"` from the [features] of {m}'s runner.conf"),
+                None,
+            );
         }
         let entry = (Feature::BuildNet, project.clone());
         let own = if m == LOCAL {
             st.local_enabled.contains(&entry)
         } else {
-            r.is_some_and(|r| r.enabled.contains(&entry))
+            r.is_some_and(|r| r.r.enabled.contains(&entry))
         };
         let mine = m == LOCAL || r.is_some_and(|r| r.r.trust == RunnerTrust::Mine);
         if own || (mine && st.allow.allowed(project, "build-net", "mine")) {
             return None;
         }
-        refuse(if mine {
-            format!("drgnx jobs allow {project} build-net mine")
+        if mine {
+            refuse(
+                format!("drgnx jobs allow {project} build-net mine"),
+                st.allow.lost(project, "build-net"),
+            )
         } else {
-            format!("ratatoskr runner feature {m} build-net on --project {project}")
-        })
+            refuse(
+                format!("drgnx runner feature {m} build-net on --project {project}"),
+                None,
+            )
+        }
     }
 
     /// Why a build of input I may not run on M at AT (none: it may): it serves another variant, nothing says how to build
     /// it, it pulls a digest the project's `image` list lacks, M has no runner, M lacks a feature the build needs for its
     /// project (an image needs podman; one built from the tree needs build-net there, [`Self::build_net_refusal`]), or
-    /// M can't start it now ([`Self::start_refusal`]).
+    /// M can't start it now ([`Self::start_refusal`]). Q: the consumer.
     fn may_build(
         &self,
         st: &Core,
         i: &Input,
-        spec: &JobSpec,
+        q: &QJob,
         m: &str,
         at: Option<u64>,
     ) -> Option<Unreach> {
         let Some(b) = i.u.build.as_ref().filter(|_| i.own) else {
             return Some(Unreach::NoSource);
         };
-        let project = &spec.project;
+        let project = &q.spec.project;
+        // a build that ended `Red` (not infra) there on this tree fails the same again, so it is not entered again for it
+        // (c53: a Red build ran 5 times in 2 minutes, once for each new consumer)
+        let job = build_id(&project.0, &i.u.key.0, i.variant, m);
+        if let Some(error) = Self::red_for(st, q, &i.u, &job) {
+            return Some(Unreach::BuildFails { job, error });
+        }
         // a pull (a base image, or a registry's image for the key): only a digest the project allows. A tree in no
         // registered project (its id empty) has no allow-lists to key on: as `not_allowed` does for its jobs, the hub
         // leaves its pull to the runner's check against the list the build carries
@@ -229,13 +253,14 @@ impl Queue {
                 class: "image".into(),
                 value: d.into(),
                 command: format!("drgnx jobs allow {project} image {d}"),
+                lost: st.allow.lost(project, "image"),
             });
         }
         // a build runs on a runner (this machine's own included): no runner, no build there
         let Some(r) = st.runners.get(m) else {
             return Some(Unreach::NoSource);
         };
-        let have = place::advertised(&r.features, &r.enabled, project, r.r.trust);
+        let have = place::advertised(&r.features, &r.r.enabled, project, r.r.trust);
         let image = b.derived.build.as_ref().filter(|ab| ab.kind == "image");
         let mut need = b.features.clone();
         // an image build needs podman there, as its probe says (a probe not in yet says nothing)
@@ -246,12 +271,13 @@ impl Queue {
             let command = if f == "podman" {
                 "drgnx doctor".to_string()
             } else {
-                format!("ratatoskr runner feature {m} {f} on --project {project}")
+                format!("drgnx runner feature {m} {f} on --project {project}")
             };
             return Some(Unreach::NoGrant {
                 feature: f.clone(),
                 machines: vec![m.into()],
                 command,
+                lost: None,
             });
         }
         let from_tree =
@@ -277,18 +303,20 @@ impl Queue {
             return cant(WaitReason::LightOnly);
         }
         let rd = st.runners.get(m).and_then(|r| r.ready.as_ref())?;
-        let (battery_ok, _, _) = self.local.switches();
+        let (battery_ok, _) = self.local.switches();
         if m == LOCAL && rd.on_battery && !battery_ok {
             return cant(WaitReason::OnBattery);
         }
-        // its memory is the runner's word (its last room), the one admitter's; its CPU is its last `ready`'s
-        let room = st.runners.get(m).and_then(|r| r.room.as_ref());
-        if let Some(why) = Self::room_refusal(room, "", b.mem_mib.min, u64::from(b.disk_gib) * 1024)
-        {
+        // its memory and disk are the runner's word (its last state), as a hint
+        if let Some(why) = Self::hint_refusal(Some(rd), None, u64::from(b.disk_gib) * 1024) {
             return cant(why);
         }
-        if rd.budget.cpu < f64::from(b.cores.min) {
-            return cant(WaitReason::Threads);
+        let free = rd.state.free_for_jobs_mib;
+        if free < b.mem_mib.min as i64 {
+            return cant(WaitReason::NoRoom {
+                need_mib: b.mem_mib.min,
+                free_mib: free,
+            });
         }
         None
     }
@@ -315,13 +343,38 @@ impl Queue {
         (room, reserved)
     }
 
-    /// INPUTS of a job of SPEC costed on M at AT: each input's cost, or the first reason one can't be made; then all of
+    /// The last error line of build JOB of U when it ended red on the inputs that consumer Q gives it (none: it did not). An
+    /// artifact's key does not hold every file its build may read, so a red end on another tree says nothing of Q's.
+    fn red_for(st: &Core, q: &QJob, u: &ArtifactUse, job: &str) -> Option<String> {
+        let reds = st.store.red_ends(job);
+        if reds.is_empty() {
+            return None;
+        }
+        // the inputs that `build_submit` gives it: a fetch's are the files it names
+        let fetch = (u.build.as_ref())
+            .and_then(|b| b.derived.build.as_ref())
+            .filter(|ab| ab.kind == "fetch");
+        let input = match (st.frozen(q), fetch) {
+            (Some(f), Some(ab)) => Some(f.fetch_input_key(&ab.key.0).to_owned()),
+            (Some(f), None) => Some(f.input_key.clone()),
+            (None, _) => None,
+        };
+        let red = reds.into_iter().find(|r| r.input == input)?;
+        Some(red.error)
+    }
+
+    /// Whether build JOB is at a red end now, on any tree.
+    fn ended_red(st: &Core, job: &str) -> bool {
+        st.store.verdict(job) == Some(forseti::Verdict::Red)
+    }
+
+    /// INPUTS of job Q costed on M at AT: each input's cost, or the first reason one can't be made; then all of
     /// them together (a group of copies shares M's link; they must fit together). A build elsewhere, then a copy, may
     /// run on any of the user's own runners that is up and ready (a benched or draining one takes no build).
     fn cost_on(
         &self,
         st: &Core,
-        spec: &JobSpec,
+        q: &QJob,
         inputs: &[Input],
         m: &str,
         at: Option<u64>,
@@ -332,7 +385,7 @@ impl Queue {
         let may_build = |v: &InputView, m: &str| {
             by_name
                 .get(v.name.as_str())
-                .and_then(|i| self.may_build(st, i, spec, m, at))
+                .and_then(|i| self.may_build(st, i, q, m, at))
         };
         let machines: Vec<String> = st
             .runners
@@ -340,18 +393,17 @@ impl Queue {
             .filter(|(n, r)| {
                 r.r.trust == RunnerTrust::Mine
                     && Self::is_up(st, n)
-                    && matches!(r.state, RunnerState::Ready)
-                    // no build or copy is made on a machine whose jobs the user switched off
-                    && (n.as_str() != LOCAL || self.jobs_off_here().is_none())
+                    && st.state_of(n) == Some(RunnerState::Ready)
+                    // no build or copy is made on a machine the user paused
+                    && !self.paused_in(st, n)
             })
             .map(|(n, _)| n.clone())
             .collect();
         let build_s = |v: &InputView, m: &str| {
-            by_name
-                .get(v.name.as_str())
-                .map_or(forseti::history::DEFAULT_MINUTES * 60.0, |i| {
-                    Self::build_s(st, &i.u, m)
-                })
+            by_name.get(v.name.as_str()).map_or(
+                st.settings_of(m, None).history.default_minutes * 60.0,
+                |i| Self::build_s(st, &i.u, m),
+            )
         };
         let ctx = InputCtx {
             learned: &st.learned,
@@ -383,17 +435,17 @@ impl Queue {
         (each, all)
     }
 
-    /// The inputs of JOB costed on each candidate at AT (placement spec §5.3 step 2): a machine where one can't be made
+    /// The inputs of job Q costed on each candidate at AT (placement spec §5.3 step 2): a machine where one can't be made
     /// is refused with the reason (OFF), the rest wait their cost before the start.
     pub(super) fn cost_inputs(
         &self,
         st: &Core,
-        job: &Job,
+        q: &QJob,
         at: Option<u64>,
         cands: &mut Vec<Candidate>,
         off: &mut Vec<Refusal>,
     ) {
-        if job.spec.artifacts.is_empty() {
+        if q.spec.artifacts.is_empty() {
             return;
         }
         cands.retain_mut(|c| {
@@ -401,8 +453,8 @@ impl Queue {
             if !c.local && !Self::is_up(st, &c.name) {
                 return true;
             }
-            let inputs = Self::inputs_on(st, &job.spec, &c.name);
-            match self.cost_on(st, &job.spec, &inputs, &c.name, at).1 {
+            let inputs = Self::inputs_on(st, &q.spec, &c.name);
+            match self.cost_on(st, q, &inputs, &c.name, at).1 {
                 Ok(s) => {
                     c.wait_s += s;
                     true
@@ -432,6 +484,105 @@ impl Queue {
                 .iter()
                 .any(|(at, c)| at == m && *c == CopyView::Present)
         })
+    }
+
+    /// The one look-ahead (F13, and the speed step 1): every queued job that waits (a stage ready but not placed, or held
+    /// for the jobs it needs) asks for the artifacts it uses on the machine it is going to, now, and so does each artifact's
+    /// build for its own inputs: all the builds of a check are queued at once, each held only for what it uses itself,
+    /// instead of one level after the other as each build is placed. The machine is the job's own pin, else that of the
+    /// job it waits for ([`Self::machine_ahead`]). A build that the machine can't start now ([`Unreach::CantStart`]: its
+    /// memory or CPU is in use, as it is while a heavy `build` runs) is queued there too and waits for its room; any other
+    /// refusal is the pick's to name. Each job wants its copies (so a copy is let go when the last job that wants it ends:
+    /// a stopped check leaves a build another check wants).
+    pub(super) fn look_ahead(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
+        let waiting: Vec<QJob> = st
+            .store
+            .live_arcs()
+            .into_iter()
+            .filter(|j| {
+                matches!(&j.phase, Phase::Ready { .. } | Phase::Held(Held::Needs(_)))
+                    && !j.spec.artifacts.is_empty()
+            })
+            .filter_map(|j| st.job(&j.id))
+            .collect();
+        for q in waiting {
+            // no build or copy is made on a machine while the user paused it
+            if let Some(m) = Self::machine_ahead(st, &q, 0)
+                && Self::is_up(st, &m)
+                && !self.paused_in(st, &m)
+            {
+                self.ask_inputs(b, st, &q, &m, now, 0);
+            }
+        }
+    }
+
+    /// The machine a waiting job Q is going to: its pin, else the machine of the first job it needs that has one (a placed
+    /// job's, or, for a job that waits itself, the one it is going to). DEPTH bounds the walk of a chain of needs.
+    fn machine_ahead(st: &Core, q: &QJob, depth: u8) -> Option<String> {
+        match &q.place.machine {
+            Machine::Runner(n) => return Some(n.clone()),
+            Machine::Local => return Some(LOCAL.to_string()),
+            Machine::Auto => {}
+        }
+        if depth >= 8 {
+            return None;
+        }
+        q.spec.needs.iter().find_map(|n| {
+            let p = st.job(&n.0)?;
+            match &p.phase {
+                Phase::Held(Held::Inputs { machine, .. }) => Some(machine.clone()),
+                Phase::Starting { site, .. } | Phase::Running { site, .. } => {
+                    Some(site.name().to_string())
+                }
+                Phase::Offered { runner, .. } => Some(runner.clone()),
+                Phase::Ready { .. } | Phase::Held(Held::Needs(_)) => {
+                    Self::machine_ahead(st, &p, depth + 1)
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Job Q (or the build of one of its inputs) asks for each input not on M: its way starts, and the inputs of each
+    /// build that starts are asked the same way (DEPTH bounds the chain).
+    fn ask_inputs(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        q: &QJob,
+        m: &str,
+        now: u64,
+        depth: u8,
+    ) {
+        let inputs = Self::inputs_on(st, &q.spec, m);
+        let (each, _) = self.cost_on(st, q, &inputs, m, Some(now));
+        for (i, c) in inputs.iter().zip(each) {
+            let w = match c {
+                Cost::Way(w, _) => w,
+                Cost::Never(Unreach::CantStart { .. }) => Way::Building {
+                    job: String::new(),
+                    eta_s: Self::build_s(st, &i.u, m),
+                },
+                _ => continue,
+            };
+            let at = match &w {
+                Way::Waiting { on, .. } => on.clone(),
+                _ => m.to_string(),
+            };
+            let k = CopyId {
+                project: q.spec.project.0.clone(),
+                key: i.u.key.0.clone(),
+                variant: i.variant,
+                machine: m.into(),
+            };
+            self.start_way(b, st, q, i, Making { k: &k, w }, now);
+            if depth < 8
+                && let Some(made) = st.job(&build_id(&k.project, &k.key, k.variant, &at))
+                && !made.spec.artifacts.is_empty()
+            {
+                self.ask_inputs(b, st, &made, &at, now, depth + 1);
+            }
+        }
     }
 
     /// Job ID, which the pick chose M for, is held there while its inputs not there are made (each gets its way), and
@@ -485,13 +636,50 @@ impl Queue {
             .iter()
             .filter(|i| waits.contains(&i.view.name))
             .filter_map(|i| {
-                let k = CopyId {
-                    project: q.spec.project.0.clone(),
-                    key: i.u.key.0.clone(),
-                    variant: i.variant,
-                    machine: machine.clone(),
-                };
-                astore::copy(&st.store, &k).and_then(|c| c.job().and_then(|j| st.job(j)))
+                astore::copy(&st.store, &copy_id(q, i, machine))
+                    .and_then(|c| c.job().and_then(|j| st.job(j)))
+            })
+            .collect()
+    }
+
+    /// The inputs that consumer Q, held on MACHINE, WAITS for, each with its way there as the artifact store has it now
+    /// (none: no way is under way at this moment).
+    fn ways_of(st: &Core, q: &QJob, machine: &str, waits: &[String]) -> Vec<(String, Option<Way>)> {
+        let inputs = Self::inputs_on(st, &q.spec, machine);
+        let way = |i: &Input| match astore::copy(&st.store, &copy_id(q, i, machine))? {
+            CopyState::Present { .. } => Some(Way::Present),
+            CopyState::Building { job, .. } => Some(Way::Building {
+                job,
+                eta_s: Self::build_s(st, &i.u, machine),
+            }),
+            CopyState::Copying {
+                from,
+                offset,
+                total,
+                ..
+            } => Some(Way::Copying {
+                eta_s: total.saturating_sub(offset) as f64
+                    / cost::relay_bps(&st.learned, &from, machine),
+                from,
+                done: offset,
+                total,
+            }),
+            // it is copied when its build on another machine has ended
+            CopyState::Wanted { .. } => {
+                astore::copies(&st.store, &q.spec.project.0, &i.u.key.0, i.variant)
+                    .into_iter()
+                    .find_map(|(on, c)| match c {
+                        CopyState::Building { job, .. } => Some(Way::Waiting { job, on }),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        };
+        waits
+            .iter()
+            .map(|name| {
+                let input = inputs.iter().find(|i| i.view.name == *name);
+                (name.clone(), input.and_then(way))
             })
             .collect()
     }
@@ -525,10 +713,17 @@ impl Queue {
         forseti::effective_priorities(jobs, &locks, &waits, &Self::input_makes(st))
     }
 
-    /// What job Q waits for, in words: its phase's, and for a job held for inputs, the wait of each maker that waits too,
-    /// from the maker's own phase (so a maker held for a missing `jobs allow` names the command in its consumer's text).
+    /// What job Q waits for, in words: its phase's, and for a job held for inputs, each input's way ([`Self::ways_of`])
+    /// and the wait of each maker that waits too, from the maker's own phase (so a maker held for a missing `jobs allow`
+    /// names the command in its consumer's text).
     pub(super) fn wait_words(st: &Core, q: &QJob) -> String {
-        let mut text = waits(&q.phase);
+        let mut text = match &q.phase {
+            Phase::Held(Held::Inputs { machine, waits }) => {
+                inputs_text(machine, &Self::ways_of(st, q, machine, waits))
+            }
+            phase @ Phase::Held(_) => waits(phase),
+            phase => Self::room_words(st, q, waits(phase)),
+        };
         for m in Self::makers_of(st, q).iter().filter(|m| m.phase.queued()) {
             text.push_str(&format!(
                 "; its build {} waits: {}",
@@ -600,21 +795,18 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) -> Vec<String> {
         let inputs = Self::inputs_on(st, &q.spec, m);
-        let (each, _) = self.cost_on(st, &q.spec, &inputs, m, Some(now));
+        let (each, _) = self.cost_on(st, q, &inputs, m, Some(now));
         let mut waits = vec![];
         for (i, c) in inputs.iter().zip(each) {
-            let k = CopyId {
-                project: q.spec.project.0.clone(),
-                key: i.u.key.0.clone(),
-                variant: i.variant,
-                machine: m.into(),
-            };
-            // a build of it there failed since the consumer was held: it ends, naming the build
+            let k = copy_id(q, i, m);
+            // a build of it there failed since the consumer was held: it ends, naming the build (one that ended red on
+            // another consumer's tree is built again on this one's)
             if let Some(CopyState::Gone {
                 why: GoneWhy::BuildFailed { job, verdict },
                 ..
             }) = astore::copy(&st.store, &k)
                 && matches!(q.phase, Phase::Held(Held::Inputs { .. }))
+                && (!Self::ended_red(st, &job) || Self::red_for(st, q, &i.u, &job).is_some())
             {
                 // the input itself failed: no machine is at fault, so the end names the input and its error, not machines
                 let last = Self::last_error_line(st, &job).or(Some(verdict.to_string()));
@@ -648,15 +840,7 @@ impl Queue {
 
     /// The last non-empty line of the output the ended job JOB kept for its failure (a fetch's or a step's tail).
     fn last_error_line(st: &Core, job: &str) -> Option<String> {
-        let jb::Phase::Ended(end) = st.store.get(job)?.phase else {
-            return None;
-        };
-        let tail = match end.failure? {
-            jb::Failure::Fetch { tail, .. } | jb::Failure::Step { tail, .. } => tail,
-            jb::Failure::Infra { detail, .. } => vec![detail],
-            _ => return None,
-        };
-        tail.into_iter().rev().find(|l| !l.trim().is_empty())
+        st.store.phase(job)?.ended()?.last_line().map(str::to_owned)
     }
 
     /// Held consumer Q's input U can't be made: it is placed again and refused there, which ends it when no other machine
@@ -750,8 +934,12 @@ impl Queue {
             return;
         };
         let job = s.id.clone();
+        // the build goes on and the copy does not say so (its row was lost): the copy waits on that build. One that stops
+        // is not taken: its end is no failure of the input
+        let goes_on =
+            (st.store.live_job(&job)).is_some_and(|j| !matches!(j.phase, Phase::Stopping { .. }));
         // a build that did not enter the store is no build: the copy stays wanted and the next pass tries again (C18)
-        if self.enter_in(b, st, s, now) {
+        if goes_on || self.enter_in(b, st, s, now) {
             self.copy_apply(b, st, k, CEvent::BuildStarted { job }, now);
         }
     }
@@ -787,7 +975,7 @@ impl Queue {
                 by_user: false,
                 ..q.place.clone()
             },
-            pending: Value::Null,
+            pending: None,
             inputs,
         })
     }
@@ -925,10 +1113,7 @@ impl Queue {
                     if let Some(r) = st.relays.get_mut(&job) {
                         let outs = r.stop();
                         self.relay_outs(b, st, &job, outs, now);
-                    } else if st
-                        .store
-                        .get(&job)
-                        .is_some_and(|j| j.phase.ended().is_none())
+                    } else if st.store.live_job(&job).is_some()
                         && let Err(e) = self.stop_in(b, st, &job, "the hub: no job wants it", now)
                     {
                         tracing::warn!("runners: job {job}: {}", e.message());
@@ -944,9 +1129,11 @@ impl Queue {
 
     /// Job ID ended: a build's copies hear its end, and every copy it wanted lets it go.
     pub(super) fn job_ended_copies(&self, b: &saman::Blocking, st: &mut Core, id: &str, now: u64) {
-        let Some(j) = st.store.get(id) else { return };
-        if j.kind == jb::Kind::Build {
-            let passed = j.phase.ended().is_some_and(|e| jb::passed(&e.verdict));
+        let Some(kind) = st.store.kind(id) else {
+            return;
+        };
+        if kind == jb::Kind::Build {
+            let passed = st.store.verdict(id).is_some_and(|v| jb::passed(&v));
             for (k, _) in astore::by_job(&st.store, id) {
                 let ev = CEvent::BuildEnded {
                     job: id.into(),
@@ -1020,9 +1207,9 @@ impl Queue {
                 self.carry(b, st, fx, None, now, out);
                 continue;
             }
-            // a job held here when the user switched this machine's jobs off makes nothing here: its inputs are
-            // ready for the next try, which places it again
-            let waits = if Self::is_up(st, &m) && (m != LOCAL || self.jobs_off_here().is_none()) {
+            // a job held on a machine when the user paused it makes nothing there: its inputs are ready for the next
+            // try, which places it again
+            let waits = if Self::is_up(st, &m) && !self.paused_in(st, &m) {
                 self.make_inputs(b, st, &q, &m, now, out)
             } else {
                 vec![]
@@ -1046,7 +1233,8 @@ impl Queue {
     }
 
     /// Runner RUNNER's artifact frame F read on link LINK at NOW: a copy's event, or a copy's relay; a frame of a link
-    /// the runner's newer one replaced changes nothing. None: F is no artifact frame (it is the caller's).
+    /// the runner's newer one replaced changes nothing, and neither does a piece of a returned file from it. Gives F back
+    /// when it is the caller's to read.
     pub(super) fn artifact_frame(
         &self,
         b: &saman::Blocking,
@@ -1068,13 +1256,20 @@ impl Queue {
                 | Frame::CopyBusy { .. }
                 | Frame::ItemFree { .. }
         );
-        if !is_ours {
+        // a piece of a returned file is the caller's, but one of a replaced link is dropped too: its credit was that link's,
+        // and the runner sends the file from its start on the new one
+        if !is_ours && !matches!(f, Frame::Returned { .. }) {
             return Some(f);
         }
-        self.watch.frame(runner, &f, now);
+        if is_ours {
+            self.watch.frame(runner, &f, now);
+        }
         if current != Some(link) {
             tracing::debug!("runners: {runner}: a frame of a replaced link is dropped");
             return None;
+        }
+        if !is_ours {
+            return Some(f);
         }
         match f {
             Frame::Inventory { artifacts } => self.inventory(b, st, runner, artifacts, now),
@@ -1209,7 +1404,7 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         runner: &str,
-        listed: Vec<sleipnir::proto::Held>,
+        listed: Vec<hofr::Held>,
         now: u64,
     ) {
         let mut seen = BTreeSet::new();
@@ -1296,10 +1491,10 @@ impl Queue {
                 }
                 RestartStep::Keep => continue,
             };
-            match st.store.get(&job) {
-                Some(j) if j.phase.ended().is_none() => {}
-                Some(j) => {
-                    let passed = j.phase.ended().is_some_and(|e| jb::passed(&e.verdict));
+            match st.store.verdict(&job) {
+                None if st.store.holds(&job) => {}
+                Some(verdict) => {
+                    let passed = jb::passed(&verdict);
                     self.copy_apply(b, st, &k, CEvent::BuildEnded { job, passed }, now);
                 }
                 None if !st.relays.contains_key(&job) => {

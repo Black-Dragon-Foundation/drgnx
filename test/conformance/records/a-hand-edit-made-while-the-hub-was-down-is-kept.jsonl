@@ -12,6 +12,5 @@
 {"do": "connect", "conn": "d", "hub": "h2"}
 {"do": "poll", "conn": "d", "json": {"id": 2, "method": "graph/sql", "params": {"sql": "select status from entity where kind = 'task' and json_extract(data, '$.number') = '1' and retired_tx is null", "params": []}}, "expect": {"id": 2, "result": {"rows": [["open"]]}}, "within_ms": 15000, "every_ms": 300}
 {"do": "sql_expect", "sql": "select count(*) from event where kind = 'task' and json_extract(data, '$.op') = 'file'", "rows": [[2]]}
-{"do": "send", "conn": "d", "json": {"id": 3, "method": "records/mirrors", "params": {}}}
-{"do": "expect", "conn": "d", "json": {"id": 3, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "clean"}]}}}
+{"do": "poll", "conn": "d", "json": {"id": 3, "method": "records/mirrors", "params": {}}, "expect": {"id": 3, "result": {"mirrors": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "state": "clean"}]}}, "within_ms": 15000, "every_ms": 300}
 {"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** open — on the desktop\n"}

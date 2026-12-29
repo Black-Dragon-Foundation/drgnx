@@ -29,17 +29,9 @@ pub struct Grammar {
 impl Grammar {
     /// LANG's grammar from the set SET; none for Org, Markdown and text, and while its pack's library is not built.
     pub fn of(set: &crate::chunk::ParserSet, lang: Lang) -> Option<Grammar> {
-        // Emacs Lisp's grammar is the crate's (no pack owns it); every other grammar is its pack's build
+        // every grammar is its pack's build
         let (name, expando): (&str, char) = match lang {
-            Lang::Elisp => {
-                return Some(Grammar {
-                    lang,
-                    ts: tree_sitter_elisp::LANGUAGE.into(),
-                    expando: '$',
-                    label: None,
-                    _keep: None,
-                });
-            }
+            Lang::Elisp => ("elisp", '$'),
             Lang::Rust => ("rust", 'µ'),
             Lang::C => ("c", 'µ'),
             Lang::Cpp => ("cpp", 'µ'),
@@ -137,12 +129,25 @@ pub struct PatternError {
     pub col: Option<usize>,
     no_grammar: bool,
     label: Option<String>,
+    /// The pattern's tree is deeper than [`DEPTH_MAX`].
+    too_deep: bool,
 }
+
+/// The deepest syntax tree that ast-grep is given: a pattern, and a file whose nodes it compares one with another. It
+/// calls itself once per level. On a thread of the hub (2 MiB, debug build, 2026-12-29) a pattern and a comparison
+/// pass 1,000 levels and overflow the stack before 3,000.
+const DEPTH_MAX: usize = 500;
 
 impl std::fmt::Display for PatternError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.no_grammar {
             return write!(f, "no grammar for {} files", self.lang.as_str());
+        }
+        if self.too_deep {
+            return write!(
+                f,
+                "pattern nests too deeply (over {DEPTH_MAX} levels of its syntax tree)"
+            );
         }
         match &self.label {
             Some(l) => write!(f, "pattern is not valid {l}")?,
@@ -186,6 +191,8 @@ pub enum Skip {
     NotUtf8,
     /// The parser gave no tree.
     NoTree,
+    /// The pattern compares two places of a file whose syntax tree is deeper than the comparison can go.
+    TooDeep,
 }
 
 impl Skip {
@@ -193,6 +200,7 @@ impl Skip {
         match self {
             Skip::NotUtf8 => "not UTF-8",
             Skip::NoTree => "the parser gave no tree",
+            Skip::TooDeep => "nested too deeply to compare two places of the pattern",
         }
     }
 }
@@ -216,6 +224,8 @@ pub struct Pattern {
     pattern: ast_grep_core::Pattern,
     rewrite: Option<TemplateFix>,
     literals: Vec<String>,
+    /// A metavariable stands twice, so a match compares two subtrees of the file.
+    compares: bool,
     /// Last: it keeps the grammar's library open, so it drops after the compiled pattern that points into it.
     grammar: Grammar,
 }
@@ -234,6 +244,7 @@ impl Pattern {
                 col: None,
                 no_grammar: true,
                 label: None,
+                too_deep: false,
             });
         };
         Pattern::in_grammar(grammar, pattern, rewrite)
@@ -252,10 +263,17 @@ impl Pattern {
             col,
             no_grammar: false,
             label: label.clone(),
+            too_deep: false,
         };
         let processed = grammar.pre_process_pattern(pattern).into_owned();
         if let Some(col) = first_error(&grammar, &processed) {
             return Err(refused(Some(col)));
+        }
+        if depth_of(&grammar, &processed).is_some_and(|d| d > DEPTH_MAX) {
+            return Err(PatternError {
+                too_deep: true,
+                ..refused(None)
+            });
         }
         let compiled =
             ast_grep_core::Pattern::try_new(pattern, grammar.clone()).map_err(|_| refused(None))?;
@@ -265,11 +283,13 @@ impl Pattern {
         });
         let mut literals = Vec::new();
         names(&grammar, &compiled.node, &mut literals);
+        let compares = compares(&compiled.node);
         Ok(Pattern {
             grammar,
             pattern: compiled,
             rewrite,
             literals,
+            compares,
         })
     }
 
@@ -287,6 +307,9 @@ impl Pattern {
     /// The matches in TEXT, in order, outermost only (a match inside another is not reported).
     pub fn find(&self, text: &[u8]) -> Result<Vec<Match>, Skip> {
         let text = std::str::from_utf8(text).map_err(|_| Skip::NotUtf8)?;
+        if self.compares && depth_of(&self.grammar, text).is_some_and(|d| d > DEPTH_MAX) {
+            return Err(Skip::TooDeep);
+        }
         let doc = StrDoc::try_new(text, self.grammar.clone()).map_err(|_| Skip::NoTree)?;
         let root = AstGrep::doc(doc);
         let lines = LineStarts::new(text);
@@ -372,38 +395,88 @@ fn error_at(parser: &mut tree_sitter::Parser, src: &str) -> Option<usize> {
     error_in(n)
 }
 
-/// Where the first error node in N's tree starts (N's own, else its children's in order).
+/// Where the first error node in N's tree starts (N's own, else its children's in order). A loop: a tree can nest
+/// deeper than a stack holds.
 fn error_in(n: tree_sitter::Node) -> Option<usize> {
-    if n.is_error() {
-        return Some(n.start_byte());
+    let mut todo = vec![n];
+    while let Some(n) = todo.pop() {
+        if n.is_error() {
+            return Some(n.start_byte());
+        }
+        if n.has_error() {
+            let mut cursor = n.walk();
+            let from = todo.len();
+            todo.extend(n.children(&mut cursor));
+            // the first child comes off first
+            todo[from..].reverse();
+        }
     }
-    if !n.has_error() {
-        return None;
+    None
+}
+
+/// The levels of the syntax tree of SRC under its root; none when G gives no tree.
+fn depth_of(g: &Grammar, src: &str) -> Option<usize> {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&g.ts).ok()?;
+    let tree = parser.parse(src, None)?;
+    let mut cursor = tree.walk();
+    let (mut level, mut deepest) = (0, 0);
+    loop {
+        if cursor.goto_first_child() {
+            level += 1;
+            deepest = deepest.max(level);
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return Some(deepest);
+            }
+            level -= 1;
+        }
     }
-    let mut cursor = n.walk();
-    n.children(&mut cursor).find_map(error_in)
 }
 
 /// The names under N (a pattern's tree) that are not metavariables, each once, into OUT.
-fn names(g: &Grammar, n: &PatternNode, out: &mut Vec<String>) {
-    match n {
-        PatternNode::Terminal {
+fn names(g: &Grammar, root: &PatternNode, out: &mut Vec<String>) {
+    for n in pattern_nodes(root) {
+        if let PatternNode::Terminal {
             text,
             is_named,
             kind_id,
-        } => {
+        } = n
+        {
             let kind = g.ts.node_kind_for_id(*kind_id).unwrap_or("");
             if *is_named && is_name_kind(kind) && !text.is_empty() && !out.contains(text) {
                 out.push(text.clone());
             }
         }
-        PatternNode::Internal { children, .. } => {
-            for c in children {
-                names(g, c, out);
-            }
-        }
-        PatternNode::MetaVar { .. } => {}
     }
+}
+
+/// Whether a metavariable stands twice under ROOT.
+fn compares(root: &PatternNode) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    pattern_nodes(root).into_iter().any(|n| {
+        matches!(
+            n,
+            PatternNode::MetaVar {
+                meta_var: MetaVariable::Capture(name, _) | MetaVariable::MultiCapture(name),
+            } if !seen.insert(name.clone())
+        )
+    })
+}
+
+/// Every node of the pattern's tree under ROOT, parent first, children in order.
+fn pattern_nodes(root: &PatternNode) -> Vec<&PatternNode> {
+    let mut todo = vec![root];
+    let mut out = Vec::new();
+    while let Some(n) = todo.pop() {
+        out.push(n);
+        if let PatternNode::Internal { children, .. } = n {
+            todo.extend(children.iter().rev());
+        }
+    }
+    out
 }
 
 /// Whether a leaf of KIND is a name whose source text is the text a match holds (an identifier, a field or type name,

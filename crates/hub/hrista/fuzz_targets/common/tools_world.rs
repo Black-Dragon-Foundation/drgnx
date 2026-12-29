@@ -2,16 +2,17 @@
 //! writer, the tools over it, a caller whose folder is a project, and one task made at the start (the text `@T` in an
 //! input stands for its id).  Each input gets a fresh store, so a crash reproduces from its input alone.
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
 
 use mimir::{BoxFuture, Tool};
-use norn::deny::DenyList;
+use norn::deny::{DenyList, SharedDeny};
+use norn::identity::Identity;
 use norn::project::ProjectRef;
 use norn::store::CoordDb;
-use norn::tools::{Coord, Ctx, GraphStore, Hub, Identity, SessionRow, core_tools, tools};
 use serde_json::{Value, json};
 use urdr::graph::{Class, ReadPool, TxMeta};
+use verk::{Coord, Ctx, GraphStore, Hub, SessionRow, core_tools, tools};
 
 /// A hub that answers no `agents/list`, as when none runs.
 struct NoHub;
@@ -32,13 +33,16 @@ struct World {
 
 fn make(dir: &Path) -> World {
     let home = dir.join("work/alpha");
-    saman::entry(|b| eitri::fs::create_dir_all(b, &home))
-        .unwrap()
-        .unwrap();
     let file = dir.join("work.db");
+    // the blocking part, before the runtime owns this thread
+    let (db, deny) = saman::entry(|b| {
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        let deny = DenyList::load(b, &dir.join("home"), &dir.join("config"));
+        (CoordDb::spawn(b, &file), deny)
+    })
+    .unwrap();
     let rt = saman::Executor::new(1).unwrap();
     let coord = rt.block_on(async {
-        let db = CoordDb::spawn(&file);
         // the writer makes the file at its first request
         db.write(TxMeta::new("hub", Class::System, "fuzz"), |_| Ok(()))
             .await
@@ -46,10 +50,7 @@ fn make(dir: &Path) -> World {
         let graph = GraphStore {
             writer: db.graph_writer().unwrap().clone(),
             pool: ReadPool::open(&file, 2),
-            deny: Arc::new(RwLock::new(Arc::new(DenyList::load(
-                &dir.join("home"),
-                &dir.join("config"),
-            )))),
+            deny: SharedDeny::new(deny),
         };
         Arc::new(Coord::new(db, Arc::new(NoHub)).with_graph(graph))
     });

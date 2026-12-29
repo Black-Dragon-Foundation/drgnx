@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::Finding;
 use super::table::{Member, rel};
@@ -27,7 +28,29 @@ struct Package {
     deps: Vec<(String, Option<PathBuf>, bool)>,
 }
 
+/// The manifests of one run of the rule: each path is read and parsed once.
+#[derive(Default)]
+struct Manifests(BTreeMap<PathBuf, Option<Rc<toml::Table>>>);
+
+impl Manifests {
+    fn of(&mut self, b: &saman::Blocking, dir: &Path) -> Option<Rc<toml::Table>> {
+        self.0
+            .entry(dir.join("Cargo.toml"))
+            .or_insert_with_key(|path| read_toml(b, path).map(Rc::new))
+            .clone()
+    }
+}
+
 pub fn check(b: &saman::Blocking, root: &Path, separate: &[Member]) -> Vec<Finding> {
+    check_with(b, root, separate, &mut Manifests::default())
+}
+
+fn check_with(
+    b: &saman::Blocking,
+    root: &Path,
+    separate: &[Member],
+    manifests: &mut Manifests,
+) -> Vec<Finding> {
     let mut out = Vec::new();
     for m in separate {
         let lock_file = m.dir.join("Cargo.lock");
@@ -52,7 +75,7 @@ pub fn check(b: &saman::Blocking, root: &Path, separate: &[Member]) -> Vec<Findi
             if !seen.insert(dir.clone()) {
                 continue;
             }
-            let Some(pkg) = package(b, &dir, is_root) else {
+            let Some(pkg) = package(b, manifests, &dir, is_root) else {
                 continue;
             };
             let Some(entry) = lock.get(&pkg.name) else {
@@ -150,11 +173,16 @@ fn locked(lock: &toml::Table) -> BTreeMap<String, Locked> {
 /// The package of the manifest in DIR: its name and version, and its normal and build dependencies (the dev ones too
 /// for the workspace's own package, DEV). Names in `[workspace.dependencies]` and `version.workspace` are read from the
 /// nearest workspace above.
-fn package(b: &saman::Blocking, dir: &Path, dev: bool) -> Option<Package> {
-    let manifest = read_toml(b, &dir.join("Cargo.toml"))?;
+fn package(
+    b: &saman::Blocking,
+    manifests: &mut Manifests,
+    dir: &Path,
+    dev: bool,
+) -> Option<Package> {
+    let manifest = manifests.of(b, dir)?;
     let pkg = manifest.get("package")?;
     let name = pkg.get("name")?.as_str()?.to_string();
-    let home = workspace_of(b, dir);
+    let home = workspace_of(b, manifests, dir);
     let version = match pkg.get("version") {
         Some(v) if v.is_str() => v.as_str().map(str::to_string),
         _ => home.as_ref().and_then(|(_, w)| {
@@ -200,7 +228,8 @@ fn package(b: &saman::Blocking, dir: &Path, dev: bool) -> Option<Package> {
             .and_then(|s| s.get("path"))
             .and_then(|p| p.as_str())
             .zip(from)
-            .map(|(p, from)| from.join(p));
+            // by name, so that two routes to one crate give one path: the walk visits it once
+            .map(|(p, from)| stofn::gitdirs::tidy(&from.join(p)));
         let optional = spec.get("optional").and_then(|o| o.as_bool()) == Some(true);
         deps.push((package, path, optional));
     }
@@ -212,10 +241,15 @@ fn package(b: &saman::Blocking, dir: &Path, dev: bool) -> Option<Package> {
 }
 
 /// The `[workspace]` table of the nearest manifest at DIR or above that has one, with its folder.
-fn workspace_of(b: &saman::Blocking, dir: &Path) -> Option<(PathBuf, toml::Table)> {
+fn workspace_of(
+    b: &saman::Blocking,
+    manifests: &mut Manifests,
+    dir: &Path,
+) -> Option<(PathBuf, toml::Table)> {
     let mut at = Some(dir);
     while let Some(d) = at {
-        if let Some(w) = read_toml(b, &d.join("Cargo.toml"))
+        if let Some(w) = manifests
+            .of(b, d)
             .and_then(|m| m.get("workspace")?.as_table().cloned())
         {
             return Some((d.to_path_buf(), w));
@@ -228,3 +262,6 @@ fn workspace_of(b: &saman::Blocking, dir: &Path) -> Option<(PathBuf, toml::Table
 fn read_toml(b: &saman::Blocking, path: &Path) -> Option<toml::Table> {
     eitri::fs::read_to_string(b, path).ok()?.parse().ok()
 }
+
+#[cfg(test)]
+mod tests;

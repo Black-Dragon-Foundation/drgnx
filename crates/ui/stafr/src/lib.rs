@@ -28,7 +28,9 @@ pub use settings::{FontSettings, Role, RoleFont};
 
 use glitnir::atlas::{Atlases, GlyphId};
 use glitnir::geom::Rect;
+use glitnir::masks::{Masks, Place};
 use glitnir::text::{PlacedGlyph, TextRun};
+use harfrust::{Feature, Tag};
 use kvardi::{Px, Scale};
 use shape::Inner;
 use std::cell::RefCell;
@@ -91,7 +93,7 @@ impl Fonts {
         let chain = inner.disc.chain(&key);
         let (mut ascent, mut descent) = (0, 0);
         if let Some(c) = chain.first()
-            && let Some(i) = inner.faces.open(b, &c.file, c.index, rf.weight)
+            && let Some(i) = inner.faces.open(b, c, (rf.weight, rf.italic && c.upright))
         {
             let face = inner.faces.get(i);
             let k = size / face.upem;
@@ -133,7 +135,10 @@ pub fn shape(
 ) -> TextRun {
     let rf = f.settings.get(r);
     let size = rf.size.to_px_f32(scale);
-    let (gs, _) = f.inner.borrow_mut().line(b, rf, text, lang, size);
+    let (gs, _) = f
+        .inner
+        .borrow_mut()
+        .line(b, rf, text, lang, size, &features(r));
     let scale120 = (scale.effective() * 120.0).round() as u32;
     let size_px = (size * 64.0).round() as u32;
     let glyphs = gs
@@ -151,6 +156,7 @@ pub fn shape(
                 x: at as i32,
                 adv: g.adv.round() as i32,
                 kind: g.kind,
+                cluster: g.cluster,
             }
         })
         .collect();
@@ -161,6 +167,7 @@ pub fn shape(
         color: 0,
         clip: Rect::default(),
         ellipsis: None,
+        masks: Masks::default(),
     }
 }
 
@@ -175,7 +182,25 @@ pub fn advance(
 ) -> f32 {
     let rf = f.settings.get(r);
     let size = rf.size.to_px_f32(scale);
-    f.inner.borrow_mut().line(b, rf, text, lang, size).1
+    f.inner
+        .borrow_mut()
+        .line(b, rf, text, lang, size, &features(r))
+        .1
+}
+
+/// The features of a font that text of role R turns off or on. Code joins no letters into ligatures, in a file and in the
+/// row of a list (the look's `.code`); the digits of a column have one width (its `tabular-nums`).
+fn features(r: Role) -> Vec<Feature> {
+    let set: &[(&[u8; 4], u32)] = match r {
+        Role::Code | Role::CodeItalic | Role::ListCode | Role::ListCodeItalic | Role::Compare => {
+            &[(b"liga", 0), (b"calt", 0)]
+        }
+        Role::Digits => &[(b"tnum", 1)],
+        _ => &[],
+    };
+    let set = set.iter();
+    set.map(|(tag, on)| Feature::new(Tag::new(tag), *on, ..))
+        .collect()
 }
 
 /// The font's glyph id inside glyph key G (the key also carries the subpixel bin).
@@ -183,17 +208,28 @@ pub fn glyph_of(g: &GlyphId) -> u32 {
     raster::split(g.glyph).0
 }
 
-/// Put glyph G's mask into the atlases AT (once: a glyph that is there stays). A glyph of a closed generation, or one
-/// with no picture (a space), is no error and adds nothing.
-pub fn rasterise(f: &Fonts, g: GlyphId, at: &mut Atlases) -> villa::Result<()> {
+/// Put glyph G's mask into the atlases AT (once: a glyph that is there stays), and say where it is. A glyph of a closed
+/// generation is [`Place::Missing`], one with no picture (a space) [`Place::Blank`]: both are no error and add nothing.
+pub fn rasterise(f: &Fonts, g: GlyphId, at: &mut Atlases) -> villa::Result<Place> {
     let inner = f.inner.borrow();
     let Some(face) = inner.faces.by_id(g.font) else {
-        return Ok(());
+        return Ok(Place::Missing);
     };
     let kind = match face.kind(raster::split(g.glyph).0) {
         glitnir::atlas::AtlasKind::A8 if g.glyph & lcd::LCD != 0 => glitnir::atlas::AtlasKind::Lcd,
         k => k,
     };
-    at.get_or_insert(kind, g, || raster::mask(&inner.faces, &g));
+    let slot = at.get_or_insert(kind, g, || raster::mask(&inner.faces, &g));
+    Ok(slot.map_or(Place::Blank, Place::At))
+}
+
+/// The masks of all glyphs of RUN, and of its ellipsis, into the atlases AT ([`rasterise`]). The run knows their places
+/// then, so its paint looks for none of them.
+pub fn place_masks(f: &Fonts, run: &mut TextRun, at: &mut Atlases) -> villa::Result<()> {
+    let mut masks = Masks::new(at);
+    for (_, key) in run.keys() {
+        masks.push(rasterise(f, key, at)?);
+    }
+    run.masks = masks;
     Ok(())
 }

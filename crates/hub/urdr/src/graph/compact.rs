@@ -186,6 +186,7 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    use crate::graph::entity::Home;
     use std::path::PathBuf;
 
     use super::*;
@@ -204,7 +205,7 @@ mod tests {
         dir: &tempfile::TempDir,
     ) -> (Writer, WriterHandle, ReadPool, PathBuf) {
         let path = dir.path().join("work.db");
-        let (w, h) = Writer::spawn(b, &path, opts(16, 1), rule()).unwrap();
+        let (w, h) = Writer::spawn(b, &path, opts(16), rule()).unwrap();
         let pool = ReadPool::open(&path, 2);
         (w, h, pool, path)
     }
@@ -213,7 +214,7 @@ mod tests {
         EntityNew {
             id: id.into(),
             kind: kind.into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some("v0".into()),
             status: None,
             body: None,

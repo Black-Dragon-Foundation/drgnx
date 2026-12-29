@@ -16,18 +16,18 @@ bytes = "1"
 tokio-util = { version = "0.7", features = ["codec"] }
 serde_json = { version = "1", features = ["raw_value"] }
 runstav = { path = "../runstav" }
-ratatoskr = { path = "../ratatoskr", features = ["fuzzing"] }
+holl = { path = "../holl", features = ["fuzzing"] }
 saga = { path = "../saga" }
 heimdall = { path = "../heimdall" }
 gleipnir = { path = "../gleipnir", features = ["fuzzing"] }
-huginn = { path = "../../core/huginn" }
 mimir = { path = "../mimir", features = ["fuzzing"] }
 # no platform verifier: the targets make no TLS connection, and it is the one optional piece with a system dependency
 bifrost = { path = "../bifrost", default-features = false }
 http = "1"
 norn = { path = "../norn", features = ["test-hooks"] }  # `schema::make_file`: the world a target builds has a work.db
+verk = { path = "../verk" }  # the coordination tools the targets serve
 brokkr = { path = "../brokkr" }
-urdr = { path = "../urdr", features = ["test-hooks"] }
+urdr = { path = "../urdr", features = ["test-hooks", "test-support"] }  # the fuzz targets' files (`open_fixture`, `open_memory`)
 ferja = { path = "../ferja" }
 tokio = { version = "1.54", features = ["rt", "io-util", "time", "sync"] }
 # the owners the targets reach their runtime, clock, files and output through
@@ -114,13 +114,6 @@ bench = false
 [[bin]]
 name = "inner_spec"
 path = "fuzz_targets/inner_spec.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "huginn_read"
-path = "fuzz_targets/huginn_read.rs"
 test = false
 doc = false
 bench = false

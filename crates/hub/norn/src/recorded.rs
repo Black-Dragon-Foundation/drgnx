@@ -7,7 +7,7 @@
 //! the state: change its text and data, mark it, link it, and retire or bring it back with its file.
 
 use serde_json::Value;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
 use urdr::graph::{Tx, WriteError, link};
 
 /// The kinds that have a lifecycle writer of their own.
@@ -32,7 +32,7 @@ fn refused(t: impl Into<String>) -> WriteError {
 pub struct Record {
     pub id: String,
     pub kind: String,
-    pub project: Option<i64>,
+    pub home: Home,
     pub title: Option<String>,
     pub status: Option<String>,
     pub body: Option<String>,
@@ -54,7 +54,7 @@ pub fn create(tx: &mut Tx<'_>, r: Record) -> Result<Ent, WriteError> {
         EntityNew {
             id: r.id,
             kind: r.kind,
-            project: r.project,
+            home: r.home,
             title: r.title,
             status: r.status,
             body: r.body,

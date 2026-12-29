@@ -5,8 +5,8 @@
 #![cfg(feature = "test-hooks")]
 
 use crate::support::{BIN, Client, FAILED_AFTER, Hub, Root};
-use ratatoskr::control::client::{ask, ctl_of};
-use ratatoskr::proc::{Command, Io};
+use holl::proc::{Command, Io};
+use kvedja::control::client::{ask, ctl_of};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ fn status_answers_while_every_worker_is_blocked() {
         let (hub, socket, ctl) = started(b, &root);
         block_workers(b, &socket, 4000);
         let (status, took) = stale_status(b, &ctl);
-        assert!(took < ANSWER_WITHIN, "status took {took:?}");
+        assert!(took < ANSWER_WITHIN, "status took {took:?}: {status}");
         assert_eq!(status["stalled"], json!(true), "{status}");
         assert_eq!(status["ready"], json!(true));
         let ping_began = stund::real::instant();
@@ -83,6 +83,7 @@ fn status_answers_while_every_worker_is_blocked() {
 }
 
 /// Whether the process PID is gone: no such process, or a zombie its parent never waited for.
+#[cfg(target_os = "linux")]
 fn gone(b: &saman::Blocking, pid: u32) -> bool {
     match eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")) {
         Err(_) => true,
@@ -182,20 +183,35 @@ fn a_control_thread_panic_ends_the_process_with_70() {
     .unwrap();
 }
 
-/// An outside agent's bridge on the hub, its stdio as lines.
-struct Bridge {
-    child: std::process::Child,
+/// An outside agent's bridge on the hub, its stdio as lines (the fault drill uses it too, `drill_fsync`).
+pub(crate) struct Bridge {
+    child: draugr::StdChild,
     stdin: std::process::ChildStdin,
     lines: Receiver<Value>,
 }
 
 impl Bridge {
-    fn start(b2: &saman::Blocking, root: &Root) -> Bridge {
+    pub(crate) fn start(b2: &saman::Blocking, root: &Root) -> Bridge {
+        Bridge::start_in(b2, root, root.dir.path())
+    }
+
+    /// The bridge of an outside agent that works in the folder DIR.
+    pub(crate) fn start_in(b2: &saman::Blocking, root: &Root, dir: &std::path::Path) -> Bridge {
+        Bridge::start_as(b2, root, dir, "test")
+    }
+
+    /// The bridge of an agent of KIND.
+    pub(crate) fn start_as(
+        b2: &saman::Blocking,
+        root: &Root,
+        dir: &std::path::Path,
+        kind: &str,
+    ) -> Bridge {
         let mut child = Command::new(BIN)
-            .args(["mcp-bridge", "--outside", "--kind", "test"])
+            .args(["mcp-bridge", "--outside", "--kind", kind])
             .env_clear()
             .envs(root.vars())
-            .current_dir(root.dir.path())
+            .current_dir(dir)
             .spawn(b2, Io::Pipe, Io::Pipe, Io::Inherit)
             .unwrap();
         let stdin = child.stdin.take().unwrap();
@@ -218,13 +234,13 @@ impl Bridge {
         }
     }
 
-    fn send(&mut self, v: Value) {
+    pub(crate) fn send(&mut self, v: Value) {
         writeln!(self.stdin, "{v}").unwrap();
         self.stdin.flush().unwrap();
     }
 
     /// The answer with ID, within WITHIN; the lines before it are dropped.
-    fn answer(
+    pub(crate) fn answer(
         &mut self,
         b: &saman::Blocking,
         id: u64,
@@ -240,7 +256,28 @@ impl Bridge {
         }
     }
 
-    fn handshake(&mut self, b: &saman::Blocking) -> Vec<String> {
+    /// [`Bridge::answer`] that must come within WITHIN from HUB, of ROOT. A late one fails the test with what names the
+    /// cause: the hub's evidence as it was at the bound, and how long the answer then took.
+    pub(crate) fn answer_in_time(
+        &mut self,
+        b: &saman::Blocking,
+        (hub, root): (&Hub, &Root),
+        id: u64,
+        within: Duration,
+    ) -> Value {
+        let asked = stund::real::instant();
+        if let Ok(answer) = self.answer(b, id, within) {
+            return answer;
+        }
+        hub.say_evidence(b, root);
+        let late = self.answer(b, id, FAILED_AFTER);
+        panic!(
+            "no answer {id} within {within:?}; after {:?}: {late:?}",
+            asked.elapsed()
+        );
+    }
+
+    pub(crate) fn handshake(&mut self, b: &saman::Blocking) -> Vec<String> {
         self.send(
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
@@ -269,7 +306,7 @@ impl Drop for Bridge {
     }
 }
 
-fn tool_text(answer: &Value) -> String {
+pub(crate) fn tool_text(answer: &Value) -> String {
     answer["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_default()
@@ -288,9 +325,8 @@ fn hub_status_answers_while_every_worker_is_blocked() {
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "hub", "arguments": {"op": "status"}}}));
-        let answer = bridge
-            .answer(b, 3, Duration::from_secs(1))
-            .expect("hub op=status answers within a second of real time");
+        // within a second of real time
+        let answer = bridge.answer_in_time(b, (&hub, &root), 3, Duration::from_secs(1));
         let text = tool_text(&answer);
         let status: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert_eq!(status["stalled"], json!(true), "{text}");
@@ -311,9 +347,7 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "hub", "arguments": {"op": "stacks"}}}));
-        let answer = bridge
-            .answer(b, 4, Duration::from_secs(15))
-            .expect("hub op=stacks answers");
+        let answer = bridge.answer_in_time(b, (&hub, &root), 4, Duration::from_secs(15));
         let text = tool_text(&answer);
         let path = text.lines().next().unwrap_or_default();
         assert!(
@@ -327,6 +361,118 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
             assert!(text.contains("ratatoskr stacks dump"), "{text}");
         }
         hub.end(b);
+    })
+    .unwrap();
+}
+
+/// The queue of the jobs is in the jobs service's process: the hub's own `status` has none, the service's has it, and the
+/// two places where a person reads the hub's state have both: `hub op=status` of an outside agent, and the dump that the
+/// user asks for, which names the dump of the service too.
+#[test]
+fn status_and_the_dump_say_how_the_queue_of_the_jobs_service_is() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        c.send(json!({"id": 1, "method": "services/list"}));
+        let (listed, _) = c.answer(1);
+        let all = listed["result"]["services"].as_array().cloned();
+        let jobs = all
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s["service"] == "runners")
+            .unwrap_or_else(|| panic!("the hub has no jobs service: {listed}"));
+        let queue_of = |status: &Value| {
+            assert!(status["runners_queue"].is_u64(), "{status}");
+            assert!(status["jobs_writer"].is_object(), "{status}");
+            assert_eq!(status["pid"], jobs["pid"], "{status}");
+        };
+
+        let own = ask(b, &ctl_of(&socket), "status", FAILED_AFTER).unwrap();
+        assert_eq!(own["runners_queue"], Value::Null, "{own}");
+        assert_eq!(own["jobs_writer"], Value::Null, "{own}");
+        let service = ctl_of(&runstav::paths::service_socket(&socket, "runners"));
+        queue_of(&ask(b, &service, "status", FAILED_AFTER).unwrap());
+
+        let mut bridge = Bridge::start(b, &root);
+        bridge.handshake(b);
+        bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "hub", "arguments": {"op": "status"}}}));
+        let text = tool_text(&bridge.answer_in_time(b, (&hub, &root), 3, FAILED_AFTER));
+        let both: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_eq!(both["runners_queue"], Value::Null, "{text}");
+        queue_of(&both["jobs_service"]);
+
+        let made = ask(b, &ctl_of(&socket), "stacks", FAILED_AFTER).unwrap();
+        let path = made["path"].as_str().expect("a path").to_owned();
+        let said = skuld::wait_until("the dump names the service's own", 30, || {
+            let text = dump_text(b, &path);
+            text.contains("its own dump: ").then_some(text)
+        });
+        assert!(said.contains(&format!("pid {}", jobs["pid"])), "{said}");
+        assert!(
+            said.contains("messages waiting for its runners queue: "),
+            "{said}"
+        );
+        let theirs = said
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("its own dump: "))
+            .expect("the line of the service's dump");
+        assert!(theirs.contains("/service/runners/"), "{theirs}");
+        assert!(dump_text(b, theirs).contains("ratatoskr stacks dump"));
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// `debug memory --json` run in ROOT: its exit and what it printed.
+fn debug_memory(b: &saman::Blocking, root: &Root) -> (bool, Value) {
+    let out = Command::new(BIN)
+        .args(["debug", "memory", "--json"])
+        .env_clear()
+        .envs(root.vars())
+        .output(b)
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let all = serde_json::from_str(&said)
+        .unwrap_or_else(|e| panic!("{e}: {said}{}", String::from_utf8_lossy(&out.stderr)));
+    (out.status.success(), all)
+}
+
+/// The hub, the search and the runners' service each say their memory on their control sockets; a process that is down
+/// has its reason in its place.
+#[test]
+fn debug_memory_shows_the_three_processes() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        for name in ["index", "runners"] {
+            let ctl = ctl_of(&runstav::paths::service_socket(&socket, name));
+            skuld::wait_until("the service answers on its control socket", 30, || {
+                ask(b, &ctl, "ping", FAILED_AFTER).ok()
+            });
+        }
+        let (ok, all) = debug_memory(b, &root);
+        assert!(ok, "{all}");
+        for name in ["hub", "index", "runners"] {
+            assert!(all[name]["private"].as_u64() > Some(0), "{name}: {all}");
+            assert!(all[name]["owners"].is_array(), "{name}: {all}");
+        }
+        let sqlite = all["hub"]["owners"]
+            .as_array()
+            .and_then(|owners| owners.iter().find(|o| o["name"] == "sqlite"));
+        assert!(sqlite.and_then(|o| o["bytes"].as_u64()) > Some(0), "{all}");
+        hub.end(b);
+        let (ok, all) = debug_memory(b, &root);
+        assert!(!ok, "{all}");
+        for name in ["hub", "index", "runners"] {
+            assert!(all[name]["error"].is_string(), "{name}: {all}");
+        }
     })
     .unwrap();
 }
@@ -394,6 +540,55 @@ fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
         }
         assert_eq!(status["stalled"], json!(true), "{status}");
         assert_eq!(status["own_work"]["holds"], json!({}), "{status}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// A bound outside agent claims a task that it made with no card, and its `complete` puts the task into review, which
+/// the user ends. `claim` of `work` is for a job's task: for a task of the tracker it is an error that says what to call.
+#[test]
+fn an_outside_agent_claims_the_task_it_made_without_a_card() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let proj = root.dir.path().join("h/proj");
+        eitri::fs::create_dir_all(b, &proj).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "one"],
+        ] {
+            let st = holl::proc::Command::new("git").arg("-C").arg(&proj).args(args).status(b).unwrap();
+            assert!(st.success());
+        }
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &root.socket(b));
+        let socket = root.socket(b);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        c.send(json!({"id": 1, "method": "outside/bind", "params": {"kind": "test", "root": proj, "role": "worker"}}));
+        assert!(c.answer(1).0["error"].is_null());
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        let mut id = 10u64;
+        let mut work = |b: &saman::Blocking, op: &str, args: Value| {
+            id += 1;
+            bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                               "params": {"name": "work", "arguments": {"op": op, "args": args}}}));
+            let answer = bridge.answer(b, id, FAILED_AFTER).unwrap();
+            let said = answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+            (answer["result"]["isError"] == true, said)
+        };
+        let (failed, said) = work(b, "task_create", json!({"title": "mine", "body": "b", "acceptance": "a"}));
+        assert!(!failed, "{said}");
+        let task = said.split_whitespace().find(|w| w.starts_with("task:")).unwrap().to_owned();
+        let (failed, said) = work(b, "job_claim", json!({"task": task, "seen_version": 0}));
+        assert!(failed && said.contains("task_claim"), "{said}");
+        let (failed, said) = work(b, "task_claim", json!({"id": task}));
+        assert!(!failed && !said.contains("card"), "{said}");
+        let (failed, said) = work(b, "task_complete", json!({"id": task, "lease": 1}));
+        assert!(!failed, "{said}");
+        let (failed, said) = work(b, "task_get", json!({"id": task}));
+        assert!(!failed && said.contains("in-review"), "{said}");
         hub.end(b);
     })
     .unwrap();

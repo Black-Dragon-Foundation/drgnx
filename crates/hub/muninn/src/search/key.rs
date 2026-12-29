@@ -1,11 +1,24 @@
 //! A worktree's key: what the project's watcher tags the tree's events with and what the index's overlays are keyed by.
 
+use std::io;
 use std::path::Path;
 
+/// The checkout at ROOT whose git folder is GIT, by its true names and with its key. The one way to name a checkout: the
+/// index and the feed get the same key for it however a caller wrote the path (a `/.` at its end, a link on the way), so it
+/// is one tree for the watcher, which gives an event to one tree.
+pub fn checkout(b: &saman::Blocking, root: &Path, git: &Path) -> io::Result<hrafn::TreeSpec> {
+    let root = eitri::fs::canonicalize(b, root)?;
+    let gitdir = eitri::fs::canonicalize(b, git)?;
+    Ok(hrafn::TreeSpec {
+        key: worktree_key(&root, &gitdir),
+        root,
+        gitdir,
+    })
+}
+
 /// The key of the worktree at ROOT whose git folder is GIT: the first 16 bytes of the SHA-256 of the root's bytes, a zero
-/// byte and the git folder's bytes, in hex. The paths are as given (not resolved): the watcher and the feed name a tree by
-/// the same key. It is the id the edit history gave a worktree before the streams replaced it.
-pub fn worktree_key(root: &Path, git: &Path) -> String {
+/// byte and the git folder's bytes, in hex. It is the id the edit history gave a worktree before the streams replaced it.
+fn worktree_key(root: &Path, git: &Path) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(root.as_os_str().as_encoded_bytes());

@@ -15,6 +15,7 @@ use crate::view::ViewIn;
 
 use crate::block::{BlockId, InstanceId, Kind};
 use crate::host::Documents;
+use crate::input::Wanted;
 use crate::items::Emit;
 use crate::layout::pass::{MAX_PASSES, Pass, Root};
 use crate::layout::{Anchor, Hit, Placed};
@@ -29,6 +30,19 @@ pub struct WindowFrame<'a> {
     pub cache: &'a mut stafr::LineCache,
     pub atlases: &'a mut glitnir::atlas::Atlases,
     pub theme: &'a mot::Theme,
+}
+
+/// One placed block as [`Documents::boxes`] gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxFact {
+    pub id: BlockId,
+    pub parent: Option<BlockId>,
+    /// The block's kind: `text`, `icon`, `row`, `column`, `branch`, `show`, ...
+    pub kind: &'static str,
+    /// A text block's words, an icon's name; empty for a track.
+    pub text: String,
+    /// Where it was placed, logical px of its window.
+    pub rect: crate::layout::LpRect,
 }
 
 /// The frame's counters since the documents were made.
@@ -84,8 +98,12 @@ impl Documents {
             let mut p = Pass::new(&self.tree, &mut self.lay, e, fonts, cache, &scale);
             p.run(b2, &mine);
             let windows = std::mem::take(&mut p.windows);
-            if windows.is_empty() || pass + 1 == MAX_PASSES {
+            let rooms = std::mem::take(&mut p.rooms);
+            if (windows.is_empty() && rooms.is_empty()) || pass + 1 == MAX_PASSES {
                 break;
+            }
+            for (b, now) in rooms {
+                self.set_room(e, b, now);
             }
             for (b, first, count) in windows {
                 self.set_window(e, b, first, count);
@@ -93,7 +111,89 @@ impl Documents {
         }
         // the placed children's positions, the canvases' shapes, and each view's focus, blink and decorations (a
         // formula whose reads did not change is not run)
+        // a window with no focus, or with a given one, has it where the topmost document's first `autofocus` block puts it
+        // (a given one stays while an `autofocus` block still puts it there). A chosen focus whose block is gone keeps its
+        // entry: it is nowhere until a click or a key moves it
+        let over = self.inp.overlay.contains_key(&window);
+        // the view a command sent the keys to ([`Documents::focus_view`]), once its block is there; not under an overlay
+        if !over && let Some(wanted) = self.inp.wanted.get(&window) {
+            let is = |b: BlockId| {
+                let Some(n) = self.tree.get(b) else {
+                    return false;
+                };
+                match wanted {
+                    Wanted::View(view) => view.get().is_some_and(|view| {
+                        matches!(&n.kind, Kind::View(v)
+                            if matches!(v.src, crate::view::Source::View(o) if o.key() == view.key()))
+                    }),
+                    Wanted::Field(group) => {
+                        matches!(n.kind, Kind::Input { .. })
+                            && n.mods.group.as_deref() == Some(group.as_str())
+                    }
+                    Wanted::List(group) => {
+                        matches!(n.kind, Kind::Each { windowed: true, .. })
+                            && n.mods.group.as_deref() == Some(group.as_str())
+                    }
+                }
+            };
+            let built = mine
+                .iter()
+                .flat_map(|r| self.tree.subtree(r.block))
+                .find(|b| is(*b) && self.focusable(*b));
+            if let Some(b) = built {
+                self.choose_block(window, b);
+            }
+        }
+        let held = self.inp.focus.get(&window).copied();
+        let follows = held.is_none_or(|f| f.given);
+        if follows
+            && (over || !self.inp.wanted.contains_key(&window))
+            && !held.is_some_and(|f| self.asks_for(f.block))
+            && let Some(block) =
+                self.asking(mine.iter().rev().flat_map(|r| self.tree.subtree(r.block)))
+        {
+            let given = true;
+            self.inp
+                .focus
+                .insert(window, crate::input::Focus { block, given });
+        }
+        match self.inp.focus.get(&window) {
+            Some(f) if f.given => self.inp.drawn.insert(window, f.block),
+            _ => self.inp.drawn.remove(&window),
+        };
         let focus = self.focused(window);
+        // the selected row of each list: its block, and whether the list has the focus (the list itself, or a field of its
+        // group: the palette's field keeps the focus while Up and Down move the list's selection)
+        let focus_group = focus
+            .and_then(|f| self.tree.get(f))
+            .and_then(|n| n.mods.group.clone());
+        let mut selected: HashMap<BlockId, bool> = HashMap::new();
+        for r in &mine {
+            for b in self.tree.subtree(r.block) {
+                let Some(Kind::Each {
+                    windowed: true,
+                    items,
+                    list,
+                    ..
+                }) = self.tree.get(b).map(|n| &n.kind)
+                else {
+                    continue;
+                };
+                let group = self.tree.get(b).and_then(|n| n.mods.group.clone());
+                let has = focus == Some(b) || (group.is_some() && group == focus_group);
+                // a list that has the focus and no selection shows its first row as the selected one: Enter runs that row
+                // ([`Documents::activate`])
+                let Some(k) = self
+                    .selection(e, b)
+                    .or_else(|| if has { list.key_now(e, 0) } else { None })
+                else {
+                    continue;
+                };
+                if let Some((_, item)) = items.iter().find(|(key, _)| *key == k) {
+                    selected.insert(self.row_of_item(*item), has);
+                }
+            }
+        }
         let mut views: HashMap<BlockId, ViewIn> = HashMap::new();
         for r in &mine {
             for b in self.tree.subtree(r.block) {
@@ -124,8 +224,12 @@ impl Documents {
                 }
             }
         }
-        // the places and the items, from each root
-        let insts: HashSet<InstanceId> = roots.iter().copied().collect();
+        // the places and the items, from each root. Only this window's instances are placed anew: the places of another
+        // window's blocks stand, also when ROOTS names its instances
+        let insts: HashSet<InstanceId> = mine
+            .iter()
+            .filter_map(|r| self.tree.get(r.block).map(|n| n.key.instance))
+            .collect();
         let tree = &self.tree;
         self.lay.placed.retain(|b, _| {
             tree.get(*b)
@@ -141,10 +245,19 @@ impl Documents {
             scale: &scale,
             out: Vec::new(),
             floats: Vec::new(),
+            stands: Vec::new(),
             into: None,
             text: &mut self.text,
             views: &views,
             drag: self.inp.drag.as_ref().and_then(|d| d.shape),
+            linked: &self.inp.linked,
+            preedit: &self.inp.preedit,
+            focus,
+            caret: None,
+            selected: &selected,
+            hover: self.inp.hover.get(&window).copied(),
+            dim: false,
+            stale: false,
         };
         let mut full = Rect::default();
         for r in &mine {
@@ -156,8 +269,12 @@ impl Documents {
             };
             emit.place(b2, r.block, r.rect.x.0, r.rect.y.0, px)?;
         }
-        let (base, floats) = (emit.out, emit.floats);
-        let commits = self.lay.layers.commits(window, base, floats, full);
+        let (base, floats, stands, caret) = (emit.out, emit.floats, emit.stands, emit.caret);
+        match caret {
+            Some(c) => self.lay.carets.insert(window, c),
+            None => self.lay.carets.remove(&window),
+        };
+        let commits = self.lay.layers.commits(window, base, floats, stands, full);
         if commits.iter().any(|c| !c.damage.is_empty()) {
             self.lay.counters.frames += 1;
         }
@@ -192,12 +309,46 @@ impl Documents {
         self.lay.placed.get(&b).copied()
     }
 
+    /// What the document said block B is to its host ([`crate::BlockRef::tag`]).
+    pub fn tag(&self, b: BlockId) -> Option<&str> {
+        self.tree.get(b)?.mods.tag.as_deref()
+    }
+
+    /// Every block under ROOT that the last frame placed, in document order, with its parent and its text: for a test of
+    /// the geometry and for a scene's facts.
+    pub fn boxes(&self, root: BlockId) -> Vec<BoxFact> {
+        self.tree
+            .subtree(root)
+            .into_iter()
+            .filter_map(|b| {
+                let rect = self.lay.placed.get(&b)?.rect;
+                let n = self.tree.get(b)?;
+                Some(BoxFact {
+                    id: b,
+                    parent: n.parent,
+                    kind: n.kind.name(),
+                    text: self
+                        .lay
+                        .cache
+                        .get(&b)
+                        .and_then(|e| e.content.as_deref())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    rect,
+                })
+            })
+            .collect()
+    }
+
     /// What window WINDOW's point AT hits in the last frame's layout: from the last instance opened down, the last
     /// child that holds the point at each level (a child drawn later lies over an earlier one).
     pub fn hit(&self, window: u64, at: (Lp, Lp)) -> Option<Hit> {
         let holds = |b: BlockId| self.placed(b).is_some_and(|p| p.rect.contains(at));
-        for x in self.instances.iter().rev().flatten() {
-            if x.at.window != window || !holds(x.root) {
+        for (i, x) in self.instances.iter().enumerate().rev() {
+            let Some(x) = x else {
+                continue;
+            };
+            if !self.reaches(window, i) || x.at.window != window || !holds(x.root) {
                 continue;
             }
             let mut blocks = vec![x.root];
@@ -241,6 +392,19 @@ impl Documents {
             Kind::Each { items, .. } => items.iter().find(|(x, _)| *x == k).map(|(_, id)| *id),
             _ => None,
         }
+    }
+
+    /// The row of a list's item ITEM: the block that says so ([`crate::Ui::item_row`]), else the whole item.
+    pub(crate) fn row_of_item(&self, item: BlockId) -> BlockId {
+        let marked = |b: &BlockId| {
+            let n = self.tree.get(*b);
+            n.is_some_and(|n| n.mods.item_row.is_some())
+        };
+        self.tree
+            .subtree(item)
+            .into_iter()
+            .find(marked)
+            .unwrap_or(item)
     }
 
     /// How many times block B was laid out.

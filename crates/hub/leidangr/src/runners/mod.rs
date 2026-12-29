@@ -22,12 +22,16 @@ use std::time::Duration;
 pub mod allow;
 pub mod artifact;
 pub mod attempts;
+#[cfg(all(unix, not(target_os = "android")))]
+mod bundle;
 pub mod check;
 pub mod check_priority;
 pub mod checks;
 pub mod cloud;
+pub mod controls;
 pub mod disk;
 pub mod disk_policy;
+pub mod fitness;
 pub mod frozen;
 pub mod graph;
 pub mod green;
@@ -37,10 +41,14 @@ pub mod hostkey;
 pub mod images;
 pub mod job;
 pub mod jobpack;
+pub mod jobs;
 pub mod keys;
+pub mod leases;
 pub mod link;
 pub mod local;
+pub mod methods;
 pub mod netfacts;
+pub mod netid;
 #[cfg(all(unix, not(target_os = "android"), feature = "test-hooks"))]
 pub mod played;
 pub mod projects;
@@ -49,6 +57,8 @@ pub mod redact;
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod registry;
 pub mod returned;
+mod returned_write;
+pub mod scope;
 pub mod sizing_table;
 pub mod ssh_config;
 pub mod sync;
@@ -102,9 +112,16 @@ pub struct Remote {
 }
 
 impl RunnerCfg {
-    /// An attempt's grace on this runner: 600 s when its user lingers (its jobs outlive the link), 0 without.
+    /// The grace of an attempt on a runner whose user lingers (its jobs outlive the link).
+    pub const LINGER_GRACE: Duration = Duration::from_secs(600);
+
+    /// An attempt's grace on this runner: [`Self::LINGER_GRACE`] when its user lingers, 0 without.
     pub fn grace(&self) -> Duration {
-        Duration::from_secs(if self.linger { 600 } else { 0 })
+        if self.linger {
+            Self::LINGER_GRACE
+        } else {
+            Duration::ZERO
+        }
     }
 
     /// Refuses a config that could reach ssh as anything but a value: a host or name that reads as an option or
@@ -171,6 +188,9 @@ fn config_path(p: &Path) -> Result<&str, String> {
         format!("the path {p:?} must be absolute UTF-8 without `\"`, `%` or control characters")
     })
 }
+
+#[cfg(test)]
+mod shape_tests;
 
 #[cfg(test)]
 mod tests {

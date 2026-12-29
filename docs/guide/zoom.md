@@ -30,6 +30,6 @@ the window back to a display, it has the zoom you left there.
 ## The setting
 
 The app zoom is the setting `ui.zoom`, a number from 1.0 (100 %) to 2.0 (200 %). The zoom commands change it for the running
-editor. A change of the setting shows at once, with one new layout.
+editor. A change of the setting shows at once, with one new layout. A saved zoom counts from the first frame of each window.
 
 The key bindings for the zoom commands are in the key profiles (`keys/vscode.toml`, `keys/emacs.toml`).

@@ -7,5 +7,5 @@
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do":"send","conn":"c","json":{"id":1,"method":"exec/start","params":{"argv":["sh","-c","p=$(sed \"s/^gitdir: //\" /work/.git); test -n \"$p\" && test ! -e \"$p\" && echo common-dir-absent"],"cwd":"$ROOT/work","kind":"container","image":"busybox"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 120000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 100000}
 {"do":"expect","conn":"e","json":{"event":"exec-done","data":{"id":"$job","status":"done","summary":{"exit":0,"lines":{"$contains":["common-dir-absent"]}}}},"within_ms":60000}

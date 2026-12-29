@@ -2,7 +2,7 @@
 //! rows in view and one screen of overscan, however long its collection.
 //! test-pattern: a 1M-item list in a pane 60 rows high, scrolled to the middle; count what one frame built and placed.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

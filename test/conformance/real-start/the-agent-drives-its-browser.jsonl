@@ -21,7 +21,7 @@
 {"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "seq": "$number", "entries": {"$contains": [["$any", {"type": "stop"}]]}}}, "within_ms": 60000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "tool:exec cd $ROOT/tmp/drgnx-scratch-$(id -u)/$sid && ratatoskr-mock cdp-drive http://host.drgnx.internal:$port/ 2>&1 | tee drive2.out"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
-{"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$capture:card", "kind": "matrix"}}, "within_ms": 120000}
+{"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$capture:card", "kind": "matrix"}}, "within_ms": 100000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cat $ROOT/tmp/drgnx-scratch-*/$sid/drive2.out"], "expect_stdout": "HTTP status: 403 Forbidden", "retry_ms": 180000}
 {"do": "sql_expect", "sql": "select json_extract(card.data, '$.action'), count(*) from card, json_each(card.data, '$.choices') where card.id = $card and json_extract(json_each.value, '$.id') = 'session'", "rows": [["browser.private", 1]]}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "cards/settle", "params": {"card": "$card", "choice": "session"}}}

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The runner bundle (sleipnir, drgnx-key, drgnx-px): static musl binaries, into target/bundle/<arch>/
+# The runner bundle (sleipnir, drgnx-key, drgnx-njosn, drgnx-view, drgnx-px): static musl binaries, into target/bundle/<arch>/
 # (docs/develop/sleipnir.md). Run from the repository root:  bash xtask/runner-bundle.sh [--arch x86_64|aarch64[,…]]
-# [--arch=ARCH …] [--install [DIR]]  (DIR: the whole build for `ratatoskr update --from DIR`; target/install without one;
-# every --arch listed is in it, and the hub is built once). --arch may repeat; none: this machine's own architecture.
+# [--arch=ARCH …] [--install [DIR]]  (DIR: the whole build for `drgnx update --from DIR`; target/install without one;
+# every --arch listed is in it, and the hub and the editor are built once, for this machine; --no-editor leaves the editor
+# out: a hub-only build). --arch may repeat; none: this machine's own architecture.
 # [--check]  (clippy -D warnings on the same packages and targets, no build: the check script's `ship` stage)
 # Needs the Rust target <arch>-unknown-linux-musl (rustup target add …); another architecture links with rust-lld.
 set -euo pipefail
@@ -11,9 +12,11 @@ target=target
 arches=
 install=
 check=
+editor=1
 while (($#)); do
   case $1 in
     --check) check=1 ;;
+    --no-editor) editor= ;;
     --arch) arches+=,${2:?--arch needs x86_64 or aarch64 (a comma list is allowed)}; shift ;;
     --arch=*) arches+=,${1#--arch=} ;;
     --install)
@@ -55,7 +58,8 @@ bundle_one() {
     CARGO_TARGET_DIR=$target/bundle-build cargo clippy --locked --keep-going --target "$triple" --manifest-path "$manifest" \
       -p sleipnir -p ferja --bins -- -D warnings
     if [ "$arch" = "$(uname -m)" ]; then
-      cargo clippy --locked --keep-going --manifest-path "$manifest" -p ratatoskr --bin ratatoskr -- -D warnings
+      cargo clippy --locked --keep-going --manifest-path "$manifest" -p ratatoskr --bin drgnx -- -D warnings
+      cargo clippy --locked --keep-going --manifest-path "$manifest" -p drgnx --bin drgnx-editor -- -D warnings
     fi
     echo "runner-bundle: $arch checked"
     return
@@ -64,7 +68,7 @@ bundle_one() {
     -p sleipnir -p ferja --bins
   dir=$target/bundle/$arch
   mkdir -p "$dir"
-  for b in sleipnir drgnx-key drgnx-px; do
+  for b in sleipnir drgnx-key drgnx-njosn drgnx-view drgnx-px; do
     n=$b; [ "$b" != drgnx-px ] || n=drgnx-px-$arch-linux-musl   # the name the hub looks for (image::binary_for)
     cp "$target/bundle-build/$triple/release/$b" "$dir/$n.new" && chmod 755 "$dir/$n.new" && mv -f "$dir/$n.new" "$dir/$n"
     # static: an ELF file with no program interpreter (PT_INTERP); readelf is in binutils, which gcc brings in
@@ -84,15 +88,43 @@ for a in ${arches//,/ }; do
 done
 [ -z "$check" ] || exit 0
 
-# --install: the build `ratatoskr update --from target/install` takes: bin/ratatoskr, bundle/<arch>/ and manifest.json,
-# the manifest written by the binary itself (`ratatoskr version --manifest`: its commit, build id, protocols, schemas
+# --install: the build `drgnx update --from target/install` takes: bin/drgnx, the editor (bin/drgnx-editor and its icons in
+# share/, unless --no-editor), bundle/<arch>/ and manifest.json,
+# the manifest written by the binary itself (`drgnx version --manifest`: its commit, build id, protocols, schemas
 # and the sha256 of every file)
 if [ -n "$install" ]; then
-  cargo build --release --locked --manifest-path "$manifest" -p ratatoskr --bin ratatoskr
+  cargo build --release --locked --manifest-path "$manifest" -p ratatoskr --bin drgnx
+  if [ -n "$editor" ]; then
+    # a call of its own, so that the hub keeps its own feature set. The editor reads its commit from the manifest beside its
+    # bin/ (app's `install::own_commit`), so a new commit recompiles nothing here either.
+    SECONDS=0
+    cargo build --release --locked --manifest-path "$manifest" -p drgnx --bin drgnx-editor
+    editor_s=$SECONDS
+  fi
   rm -rf "${install:?}"
   mkdir -p "$install/bin" "$install/bundle"
-  cp "$target/release/ratatoskr" "$install/bin/ratatoskr" && chmod 755 "$install/bin/ratatoskr"
+  # the commit and the build id are written into the copy, never compiled in (`drgnx version --stamp`): a new commit
+  # then recompiles nothing, and a release folder from an older commit stays valid. The file in $target is not changed. The
+  # stamp comes before the manifest's sha256s (and before any signing step), so a signature covers it. The command refuses
+  # unless the file holds its marker exactly once; that fails this script.
+  commit=${DRGNX_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
+  # absolute paths: the command takes no other
+  here=$PWD
+  case $install in /*) out_dir=$install ;; *) out_dir=$here/$install ;; esac
+  "$here/$target/release/drgnx" version --stamp "$here/$target/release/drgnx" --out "$out_dir/bin/drgnx" \
+    --commit "$commit" --build-id "$(date +%s)" --checkout "${DRGNX_CHECKOUT:-}"
   for a in "${built[@]}"; do cp -R "$target/bundle/$a" "$install/bundle/$a"; done
-  "$install/bin/ratatoskr" version --manifest "$install"
+  if [ -n "$editor" ]; then
+    cp "$target/release/drgnx-editor" "$install/bin/drgnx-editor"
+    chmod 755 "$install/bin/drgnx-editor"
+    mkdir -p "$install/share/icons"
+    cp -R etc/images/icon/hicolor "$install/share/icons/hicolor"
+    # what the update asks of it (headless): a build whose editor fails here would be rolled back there
+    "$out_dir/bin/drgnx-editor" --self-check
+    # the libraries of the system that it needs, for the log: a new one here is a new need of every machine
+    readelf -dW "$install/bin/drgnx-editor" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/runner-bundle: the editor needs \1/p'
+    echo "runner-bundle: the editor added $editor_s s and $(du -skc "$install/bin/drgnx-editor" "$install/share" | tail -n 1 | cut -f 1) KiB (the whole build: $(du -sk "$install" | cut -f 1) KiB)"
+  fi
+  "$install/bin/drgnx" version --manifest "$install"
   echo "runner-bundle: the build to install is in $install"
 fi

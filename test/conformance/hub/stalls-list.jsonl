@@ -1,0 +1,7 @@
+{"scenario": "hub/stalls-list", "requires": ["v1"], "doc": "stalls/list is the front's own method: a user gets the hub's stall ring (each row with its id, owner, kind and state; a quiet hub has none, a loaded machine may add a told lateness), and the bus has the store `stalls`, whose head a subscriber can follow."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "stalls/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"stalls": {"$each": {"id": "$number", "at_ms": "$number", "late_ms": "$number", "owner": "$string", "kind": "$string", "summary": "$string", "state": {"state": "$string"}}}}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "bus/heads", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"heads": {"$contains": [{"store": "stalls", "instance_id": "$string", "version": "$number"}]}}}}

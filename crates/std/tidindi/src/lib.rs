@@ -149,6 +149,8 @@ impl List {
 #[derive(Default)]
 pub struct Notices {
     list: Mutex<List>,
+    /// Runs after each change of the list ([`Notices::waking`]).
+    wake: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Notices {
@@ -156,10 +158,50 @@ impl Notices {
         Notices::default()
     }
 
+    /// A list that runs WAKE after each change, on the thread that made it and with no lock held: who shows the list has no
+    /// other event for a notice of another thread. WAKE only wakes; the reader looks at [`Notices::version`].
+    pub fn waking(wake: impl Fn() + Send + Sync + 'static) -> Notices {
+        Notices {
+            wake: Some(Box::new(wake)),
+            ..Notices::default()
+        }
+    }
+
+    fn changed(&self) {
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+
     /// Post N. A notice whose key is on the list already replaces that one in place: the same id, the new text, the
     /// count up by one. The list keeps [`RING`] notices, and [`PER_SOURCE`] of each source.
+    ///
+    /// A [`Notice::clear`] adds nothing: it takes the notice of its key off the list, and the id is that notice's. With
+    /// no such notice the list does not change, and the id is one that no notice has.
     pub fn post(&self, n: Notice) -> NoticeId {
+        let (id, changed) = self.put(n);
+        if changed {
+            self.changed();
+        }
+        id
+    }
+
+    /// [`Notices::post`] on the list: the id, and whether the list changed.
+    fn put(&self, n: Notice) -> (NoticeId, bool) {
         let mut l = saman::lock(&self.list);
+        if n.clear {
+            let held = n.key.as_ref().and_then(|key| {
+                l.items
+                    .iter()
+                    .position(|h| h.notice.key.as_ref() == Some(key))
+            });
+            if let Some(i) = held {
+                l.version += 1;
+                return (l.items.remove(i).id, true);
+            }
+            l.next += 1;
+            return (NoticeId(l.next), false);
+        }
         l.version += 1;
         if let Some(key) = &n.key
             && let Some(h) = l
@@ -169,7 +211,7 @@ impl Notices {
         {
             h.notice = n;
             h.count += 1;
-            return h.id;
+            return (h.id, true);
         }
         l.next += 1;
         let id = NoticeId(l.next);
@@ -180,7 +222,7 @@ impl Notices {
             count: 1,
         });
         l.trim(&source);
-        id
+        (id, true)
     }
 
     pub fn dismiss(&self, id: NoticeId) -> villa::Result<()> {
@@ -191,10 +233,12 @@ impl Notices {
             return Err(villa::Error::not_found("That notice is gone already."));
         }
         l.version += 1;
+        drop(l);
+        self.changed();
         Ok(())
     }
 
-    /// The list's version: it goes up with every [`Notices::post`] and every [`Notices::dismiss`] that changed the list.
+    /// The list's version: it goes up with every [`Notices::post`] and [`Notices::dismiss`] that changed the list.
     /// A reader that keeps a view of the list keeps the version too: an older version is a miss, never a stale list.
     pub fn version(&self) -> u64 {
         saman::lock(&self.list).version

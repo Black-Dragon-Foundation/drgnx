@@ -11,8 +11,9 @@ use crate::rules::Allow;
 use crate::snapshot::{Change, Outcome, Stat};
 use crate::state::Cause;
 use crate::store::{CodeStore, StoreError};
-use crate::tree::View;
-use std::collections::HashSet;
+use crate::tree::{TreeId, View};
+use crate::unread::{Unread, read_or_why};
+use std::collections::{HashMap, HashSet};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -60,13 +61,11 @@ pub struct Saved {
     pub full_pass: bool,
 }
 
-/// Whether a change of PATH moves what the rules or git say of every path.
-fn moves_every_answer(path: &str) -> bool {
+/// Whether a change of PATH, a file of a checkout, moves what the rules or git say of every path. Git's own files are not
+/// the checkout's: the watcher names them apart ([`crate::WatchEvent::Rules`]).
+pub fn moves_every_answer(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    matches!(name, ".gitattributes" | ".gitignore")
-        || path == ".drgnx/search.toml"
-        || path == ".git/config"
-        || path.starts_with(".git/info/")
+    matches!(name, ".gitattributes" | ".gitignore") || path == crate::files::REPO_FILE
 }
 
 /// What the saver made of one save.
@@ -75,15 +74,18 @@ enum Read {
     File(Vec<u8>, eitri::Meta),
     /// The file is not there (or no longer a regular file).
     Gone,
+    /// The file is there and cannot be read.
+    Unread(Unread),
     /// Not a fast save.
     Pass,
 }
 
 fn read_save(b: &saman::Blocking, root_fd: &eitri::Pinned, path: &str) -> Read {
-    match eitri::read_regular_meta(b, root_fd.fd.as_fd(), Path::new(path), MAX_FAST_BYTES) {
+    let read = || eitri::read_regular_meta(b, root_fd.fd.as_fd(), Path::new(path), MAX_FAST_BYTES);
+    match read_or_why(b, root_fd, path, read) {
         Ok((bytes, before, after)) if before == after => Read::File(bytes, before),
-        Ok(_) | Err(eitri::FsError::TooLarge { .. }) => Read::Pass,
-        Err(_) => Read::Gone,
+        Ok(_) | Err((eitri::FsError::TooLarge { .. }, _)) => Read::Pass,
+        Err((_, why)) => why.map_or(Read::Gone, Read::Unread),
     }
 }
 
@@ -182,12 +184,28 @@ pub async fn saved(
                 .collect::<Vec<_>>()
         })
         .await?;
+    let was_unread: HashMap<String, Unread> = store.unread(View::Base).await?.into_iter().collect();
+    // each save as the change it is, with the path it names
+    let mut changes: Vec<(String, Change)> = Vec::new();
     for (s, read) in todo.into_iter().zip(reads) {
+        let known = snap.get(&s.path).is_some() || was_unread.contains_key(&s.path);
         match read {
             Read::File(bytes, before) => files.push((s, bytes, before)),
-            Read::Gone if snap.get(&s.path).is_some() => gone.push(s),
+            Read::Gone if known => gone.push(s),
             Read::Gone => {}
-            Read::Pass => out.to_pass.push(s.path.clone()),
+            // its row keeps the last text that was read, and the answers say so
+            Read::Unread(why) if known => changes.push((
+                s.path.clone(),
+                Change::Unreads {
+                    view: View::Base,
+                    scope: Some(vec![s.path.clone()]),
+                    found: vec![(s.path.clone(), why)],
+                    at: ctx.now_ms,
+                    mark: s.seq,
+                },
+            )),
+            // whether a new file is one of the project is the listing's to say
+            Read::Unread(_) | Read::Pass => out.to_pass.push(s.path.clone()),
         }
     }
     // git's answers and the judgement block: they run on the GIT class, with the doors, the rules and the bytes owned
@@ -226,8 +244,6 @@ pub async fn saved(
     let at_ns = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
-    // each save as the change it is, with the path it names
-    let mut changes: Vec<(String, Change)> = Vec::new();
     for ((s, bytes, meta), listed) in plain.into_iter().zip(judged) {
         let Some(l) = listed else {
             out.to_pass.push(s.path.clone());
@@ -242,8 +258,13 @@ pub async fn saved(
             .get(&s.path)
             .is_some_and(|e| e.blob == l.blob && !e.owed)
         {
-            // the same bytes the row holds: nothing to write
-            out.fast.push(s.path.clone());
+            // the same bytes the row holds: nothing to write, but that they could be read
+            if was_unread.contains_key(&s.path) {
+                let read = crate::unread::readable(View::Base, &s.path, ctx.now_ms, s.seq);
+                changes.push((s.path.clone(), read));
+            } else {
+                out.fast.push(s.path.clone());
+            }
             continue;
         }
         let stat = trusted(Stat::of(&meta), at_ns).map(|st| (st, at_ns));
@@ -367,6 +388,29 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
         crate::state::mark_dirty(store, &dirty, Cause::Edit, ms).await?;
     }
     Ok(stamped)
+}
+
+/// The paths that the rows name under the folder DIR: the base's, and with TREE that worktree's own too. A folder that
+/// went away takes them with it, and no event names them ([`crate::WatchEvent::FolderGone`]).
+pub async fn below(
+    store: &CodeStore,
+    tree: Option<TreeId>,
+    dir: &str,
+) -> Result<Vec<String>, StoreError> {
+    // `0` is the character after `/`: the range holds DIR's own paths and no other's, and it is a range of the index
+    let (from, to) = (format!("{dir}/"), format!("{dir}0"));
+    let tree = tree.map_or(0, |t| t.0);
+    Ok(store
+        .handle()
+        .read(move |c| {
+            Ok(c.prepare(
+                "select distinct path from file where tree in (0, ?1) and path > ?2 and path < ?3
+                 order by path",
+            )?
+            .query_map(rusqlite::params![tree, from, to], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
+        })
+        .await?)
 }
 
 /// The highest save sequence the store holds (a row's, or a deleted path's): the owner's counter starts above it, so a

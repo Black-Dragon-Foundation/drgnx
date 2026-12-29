@@ -16,10 +16,10 @@
 //!   and [`REANCHOR_BUDGET`] in all, in one hop on saman's `FS` class, which gives `now` its token); a chunk that is no longer at its lines is looked for by its first line, else by
 //!   its symbol, and the hit moves with it.
 
-use crate::index::{Lag, lag};
-use crate::memo::{self, Memo, Signs};
+use crate::index::{Lag, lag, rows_lag};
+use crate::memo::{self, Now, Signs};
 use crate::schema::encode_symbol;
-use crate::store::{CodeStore, KeyKind, StoreError, path_key};
+use crate::store::{CodeStore, StoreError, path_key};
 use crate::tree::View;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -55,6 +55,22 @@ pub enum Scope {
     Tests,
     Docs,
     All,
+    /// The hits of [`Scope::Code`], then a few of [`Scope::Docs`] ([`mix`]).
+    Auto,
+}
+
+/// How many docs hits an answer of [`Scope::Auto`] has at least, when its limit allows as many.
+pub const DOCS_SHOWN: usize = 3;
+
+/// The answer of [`Scope::Auto`] out of its two groups, the hits for which IS_DOCS holds and the others, each in its
+/// order: the first K others, then [`DOCS_SHOWN`] docs, or as many as fill K when the others do not (never more than K
+/// docs). A list with no docs hit is cut to K.
+pub fn mix<T>(hits: Vec<T>, k: usize, is_docs: impl Fn(&T) -> bool) -> Vec<T> {
+    let (docs, mut out): (Vec<T>, Vec<T>) = hits.into_iter().partition(is_docs);
+    out.truncate(k);
+    let shown = DOCS_SHOWN.min(k).max(k - out.len());
+    out.extend(docs.into_iter().take(shown));
+    out
 }
 
 impl Scope {
@@ -64,6 +80,7 @@ impl Scope {
             "tests" => Some(Scope::Tests),
             "docs" => Some(Scope::Docs),
             "all" => Some(Scope::All),
+            "auto" => Some(Scope::Auto),
             _ => None,
         }
     }
@@ -74,12 +91,13 @@ impl Scope {
             Scope::Tests => "tests",
             Scope::Docs => "docs",
             Scope::All => "all",
+            Scope::Auto => "auto",
         }
     }
 
     pub(crate) fn admits(self, class: &str) -> bool {
         match self {
-            Scope::Code => class == "code" || class == "test",
+            Scope::Code | Scope::Auto => class == "code" || class == "test",
             Scope::Tests => class == "test",
             Scope::Docs => class == "docs",
             Scope::All => true,
@@ -89,7 +107,7 @@ impl Scope {
     /// The task words of the query instruction a server's model is given for this scope (Qwen's code-task wording).
     pub fn instruction(self) -> &'static str {
         match self {
-            Scope::Code | Scope::All => {
+            Scope::Code | Scope::All | Scope::Auto => {
                 "Given a question about a codebase, retrieve the code that answers it"
             }
             Scope::Tests => "Given a question about a codebase, retrieve the tests that cover it",
@@ -129,6 +147,8 @@ pub struct Hit {
     pub routes: Vec<&'static str>,
     /// Its lines were found again in the file as it is now.
     pub reanchored: bool,
+    /// One of the docs hits of an answer of [`Scope::Auto`].
+    pub docs: bool,
 }
 
 /// What a part that took no part in an answer, or took part in a lesser form, is: a typed kind, never free text alone.
@@ -230,7 +250,7 @@ impl VectorsWhy {
                 Part::Builtin => format!("the built-in model did not answer: {error}"),
                 Part::NewerChunks => format!("newer chunks have no vectors: {error}"),
             },
-            VectorsWhy::Rerank(RerankWhy::NotInstalled) => "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)".to_owned(),
+            VectorsWhy::Rerank(RerankWhy::NotInstalled) => "search.rerank is on, but the reranker is not installed or has no GPU engine (drgnx search download)".to_owned(),
             VectorsWhy::Rerank(RerankWhy::Failed(error)) => error.clone(),
             VectorsWhy::CpuFallback { reason } => {
                 format!("the built-in model lost its GPU and runs on the CPU: {reason}")
@@ -537,9 +557,10 @@ fn paths(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 /// key)` made SQLite probe a list once per vector: 37 s for 16,000 chunks.)
 pub const NEAREST_SQL: &str = "select key, vec, last_used from vc.chunk_vec";
 
-/// The cache's chunk vectors written (or held again) since `last_used` ?1, by the `last_used` index: what a query
-/// appends to the sign bits it holds (Task 37).
-pub const NEWER_SQL: &str = "select key, vec, last_used from vc.chunk_vec where last_used > ?1";
+/// The cache's chunk vectors written (or held again) from `last_used` ?1 on, by the `last_used` index: what a query
+/// appends to the sign bits it holds. The vectors of the time ?1 itself are read again, because a later commit can have
+/// the same time.
+pub const NEWER_SQL: &str = "select key, vec, last_used from vc.chunk_vec where last_used >= ?1";
 
 /// The store's own embeddable chunk keys, one pass over the key index.
 pub const REPO_KEYS_SQL: &str = "select distinct key from chunk where embed = 1";
@@ -565,6 +586,37 @@ pub fn sign_loads(store: &crate::CodeStore) -> u64 {
     crate::memo::lock(&store.memo()).sign_loads
 }
 
+/// Read the sign bits of CACHE's vectors of DIMS dimensions before a question needs them: the first question by meaning
+/// after a start then follows what changed since, and does not read every vector. The read is one of the index's own work
+/// ([`crate::CodeStore::attach_cache`]), so it holds no reader that a question waits for.
+pub async fn read_signs(
+    store: &crate::CodeStore,
+    cache: &crate::cache::VectorCache,
+    dims: usize,
+) -> Result<(), StoreError> {
+    let (memo, model) = (store.memo(), cache.fp_hex().to_string());
+    // before the read begins: what it sees is never older than this
+    let at = store.now(Some(cache));
+    store
+        .attach_cache(cache.path(), move |c| {
+            let tag = centre_of(c)?.as_deref().map_or(0, centre_tag);
+            signs_at(c, &memo, at, (&model, dims, dims.div_ceil(8), tag))?;
+            Ok(())
+        })
+        .await
+}
+
+/// The centre of the attached cache (made once per fingerprint), when it has one.
+fn centre_of(c: &Connection) -> rusqlite::Result<Option<Vec<f32>>> {
+    Ok(
+        c.query_row("select value from vc.meta where key = 'centre'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|t| serde_json::from_str(&t).ok()),
+    )
+}
+
 /// The int8 dot product of the query's values QINTS with the stored vector BLOB (sign bits first, BYTES of them),
 /// dequantised by the vector's own scale.
 fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
@@ -582,22 +634,18 @@ fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
 /// keys, each key resolved to every place the view sees its text, then each place scored by
 /// `dot8(q, chunk) + PATH_WEIGHT · dot8(q, its path) + DIR_WEIGHT · the best dot8(q, a directory of it)` (the weights
 /// are the query's; a path without a vector adds nothing) and the best RERANKED kept. The sign bits are read whole once
-/// and then follow each change ([`follow`], `memo.rs`); a path's and its directories' terms are read once per query.
+/// and then follow each change ([`signs_at`], `memo.rs`); a path's and its directories' terms are read once per query.
 fn nearest(
     c: &Connection,
-    memo: &mut Memo,
+    (memo, now): (&memo::Shared, Now),
     model: &str,
     v: &[f32],
     view: View,
-    (path_weight, dir_weight): (f32, f32),
-) -> rusqlite::Result<Vec<i64>> {
-    // the sign bits are around the cache's centre (made once per fingerprint), the query's too
-    let centre: Option<Vec<f32>> = c
-        .query_row("select value from vc.meta where key = 'centre'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()?
-        .and_then(|t| serde_json::from_str(&t).ok());
+    weights: (f32, f32),
+    hidden: &HashSet<String>,
+) -> rusqlite::Result<Vec<(i64, f64)>> {
+    // the sign bits are around the cache's centre, the query's too
+    let centre = centre_of(c)?;
     let tag = centre.as_deref().map_or(0, centre_tag);
     let (qbits, qints, _) = crate::cache::quantize_around(v, centre.as_deref());
     let bytes = qbits.len();
@@ -606,20 +654,7 @@ fn nearest(
     let mut places: HashMap<usize, Vec<(i64, String)>> = HashMap::new();
     let candidates: Vec<(usize, [u8; 32])>;
     {
-        let memo = memo.at(c)?;
-        let behind = std::mem::take(&mut memo.behind);
-        match memo.signs.as_mut() {
-            Some(s)
-                if s.model == model && s.dims == v.len() && s.bytes == bytes && s.centre == tag =>
-            {
-                follow(c, s, behind)?;
-            }
-            _ => {
-                memo.signs = Some(signs(c, model, v.len(), bytes, tag)?);
-                memo.sign_loads += 1;
-            }
-        }
-        let signs = memo.signs.as_ref().expect("filled above");
+        let signs = signs_at(c, memo, now, (model, v.len(), bytes, tag))?;
         let mut located = c.prepare(KEY_CHUNKS_SQL)?;
         for (i, key) in signs.keys.iter().enumerate() {
             let d: u32 = signs
@@ -656,61 +691,185 @@ fn nearest(
             .map(|(_, _, i)| (i, signs.keys[i]))
             .collect();
     }
-    let (mut chunk_vec, mut path_vec) = (c.prepare(VEC_SQL)?, c.prepare(PATH_VEC_SQL)?);
-    let mut dot_of = |kind: KeyKind, key: &[u8; 32]| -> rusqlite::Result<Option<f64>> {
-        let st = match kind {
-            KeyKind::Chunk => &mut chunk_vec,
-            KeyKind::Path => &mut path_vec,
-        };
-        let row: Option<(Vec<u8>, f64)> = st
-            .query_row([&key[..]], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        Ok(row.map(|(blob, scale)| dot8(&blob, bytes, &qints, scale)))
-    };
-    let mut path_terms: HashMap<String, f64> = HashMap::new();
-    let mut dir_terms: HashMap<String, f64> = HashMap::new();
+    let mut chunk_vec = c.prepare(VEC_SQL)?;
+    let mut terms = PathTerms::new(c, &qints, bytes, weights)?;
     let mut scored: Vec<(i64, f64)> = Vec::new();
     for (i, key) in candidates {
-        let Some(chunk) = dot_of(KeyKind::Chunk, &key)? else {
+        let row: Option<(Vec<u8>, f64)> = chunk_vec
+            .query_row([&key[..]], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some(chunk) = row.map(|(blob, scale)| dot8(&blob, bytes, &qints, scale)) else {
             continue;
         };
         for (id, path) in places.remove(&i).unwrap_or_default() {
-            let mut score = chunk;
-            if path_weight != 0.0 {
-                let p = match path_terms.get(&path) {
-                    Some(p) => *p,
-                    None => {
-                        let p = dot_of(KeyKind::Path, &path_key(&path))?.unwrap_or(0.0);
-                        path_terms.insert(path.clone(), p);
-                        p
-                    }
-                };
-                score += f64::from(path_weight) * p;
+            if !hidden.contains(&path) {
+                scored.push((id, chunk + terms.of(&path)?));
             }
-            if dir_weight != 0.0 {
-                let mut best: Option<f64> = None;
-                for (j, _) in path.match_indices('/') {
-                    let dir = &path[..=j];
-                    let d = match dir_terms.get(dir) {
-                        Some(d) => *d,
-                        None => {
-                            let d = dot_of(KeyKind::Path, &path_key(dir))?.unwrap_or(f64::MIN);
-                            dir_terms.insert(dir.to_string(), d);
-                            d
-                        }
-                    };
-                    if d > f64::MIN {
-                        best = Some(best.map_or(d, |b| b.max(d)));
-                    }
-                }
-                score += f64::from(dir_weight) * best.unwrap_or(0.0);
-            }
-            scored.push((id, score));
         }
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     scored.truncate(RERANKED);
-    Ok(scored.into_iter().map(|s| s.0).collect())
+    Ok(scored)
+}
+
+/// What a chunk's score gets from its path and its directories: `PATH_WEIGHT · dot8(q, the path) + DIR_WEIGHT · the best
+/// dot8(q, a directory of it)`, each vector read once per query.
+struct PathTerms<'c> {
+    st: rusqlite::Statement<'c>,
+    qints: Vec<i8>,
+    bytes: usize,
+    weights: (f32, f32),
+    paths: HashMap<String, f64>,
+    dirs: HashMap<String, f64>,
+}
+
+impl<'c> PathTerms<'c> {
+    fn new(
+        c: &'c Connection,
+        qints: &[i8],
+        bytes: usize,
+        weights: (f32, f32),
+    ) -> rusqlite::Result<PathTerms<'c>> {
+        Ok(PathTerms {
+            st: c.prepare(PATH_VEC_SQL)?,
+            qints: qints.to_vec(),
+            bytes,
+            weights,
+            paths: HashMap::new(),
+            dirs: HashMap::new(),
+        })
+    }
+
+    fn dot(&mut self, path: &str) -> rusqlite::Result<Option<f64>> {
+        let row: Option<(Vec<u8>, f64)> = self
+            .st
+            .query_row([&path_key(path)[..]], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row.map(|(blob, scale)| dot8(&blob, self.bytes, &self.qints, scale)))
+    }
+
+    fn of(&mut self, path: &str) -> rusqlite::Result<f64> {
+        let (path_weight, dir_weight) = self.weights;
+        let mut score = 0.0;
+        if path_weight != 0.0 {
+            let p = match self.paths.get(path) {
+                Some(p) => *p,
+                None => {
+                    let p = self.dot(path)?.unwrap_or(0.0);
+                    self.paths.insert(path.to_string(), p);
+                    p
+                }
+            };
+            score += f64::from(path_weight) * p;
+        }
+        if dir_weight != 0.0 {
+            let mut best: Option<f64> = None;
+            for (j, _) in path.match_indices('/') {
+                let dir = &path[..=j];
+                let d = match self.dirs.get(dir) {
+                    Some(d) => *d,
+                    None => {
+                        let d = self.dot(dir)?.unwrap_or(f64::MIN);
+                        self.dirs.insert(dir.to_string(), d);
+                        d
+                    }
+                };
+                if d > f64::MIN {
+                    best = Some(best.map_or(d, |b| b.max(d)));
+                }
+            }
+            score += f64::from(dir_weight) * best.unwrap_or(0.0);
+        }
+        Ok(score)
+    }
+}
+
+impl Extra {
+    /// The memory chunks' places in the lists: ids below zero, so that no stored chunk has one.
+    fn id(i: usize) -> i64 {
+        -1 - i as i64
+    }
+
+    fn metas(&self) -> HashMap<i64, Meta> {
+        self.chunks
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let meta = Meta {
+                    path: m.path.clone(),
+                    line_start: m.line_start,
+                    line_end: m.line_end,
+                    symbol: m.symbol.clone(),
+                    embed_text: m.embed_text.clone(),
+                    class: m.class.clone(),
+                    generated: m.generated,
+                };
+                (Extra::id(i), meta)
+            })
+            .collect()
+    }
+
+    /// Each memory chunk's score against the query vector V, as [`nearest`] scores a stored one; a vector of other
+    /// dimensions is another model's and is left out.
+    fn near(
+        &self,
+        c: &Connection,
+        v: &[f32],
+        weights: (f32, f32),
+    ) -> rusqlite::Result<Vec<(i64, f64)>> {
+        if self.chunks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (bits, qints, _) = crate::cache::quantize_around(v, None);
+        let mut terms = PathTerms::new(c, &qints, bits.len(), weights)?;
+        let mut out = Vec::new();
+        for (i, m) in self.chunks.iter().enumerate() {
+            if m.row.vec.len() == bits.len() + qints.len() {
+                let chunk = dot8(&m.row.vec, bits.len(), &qints, m.row.scale);
+                out.push((Extra::id(i), chunk + terms.of(&m.path)?));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The sign bits of (MODEL, DIMS, BYTES, CENTRE) that hold all that NOW asks for: the kept ones, the kept ones brought up
+/// to this read, or all of them read. The kept ones are taken and put under the lock, and no SQL runs under it.
+fn signs_at(
+    c: &Connection,
+    memo: &memo::Shared,
+    now: Now,
+    (model, dims, bytes, centre): (&str, usize, usize, u64),
+) -> rusqlite::Result<Arc<Signs>> {
+    let kept = memo::lock(memo).signs().filter(|k| {
+        let s = &k.value;
+        s.model == model && s.dims == dims && s.bytes == bytes && s.centre == centre
+    });
+    let Some(kept) = kept else {
+        let read = Arc::new(signs(c, model, dims, bytes, centre)?);
+        let mut memo = memo::lock(memo);
+        memo.sign_loads += 1;
+        memo.put_signs(now, read.clone());
+        return Ok(read);
+    };
+    if let Some(signs) = kept.for_read(now) {
+        return Ok(signs);
+    }
+    let memo::Kept { at, value } = kept;
+    let mut next = Signs::clone(&value);
+    follow(
+        c,
+        &mut next,
+        !at.store.reaches(now.store),
+        !at.reaches_cache(now),
+    )?;
+    let next = Arc::new(next);
+    // a read that began before a part of what is kept can lack a vector that the kept mark has passed: it serves this
+    // question and is not kept
+    if now.reaches(at) {
+        memo::lock(memo).put_signs(now, next.clone());
+    }
+    Ok(next)
 }
 
 /// The attached cache's (MODEL's) vectors of DIMS dimensions whose keys are this store's, in the cache's order: each
@@ -730,7 +889,7 @@ fn signs(
         centre,
         keys: Vec::new(),
         bits: Vec::new(),
-        ours: repo_keys(c)?,
+        ours: Arc::new(repo_keys(c)?),
         have: HashSet::new(),
         mark: 0,
     };
@@ -781,17 +940,16 @@ fn append(s: &mut Signs, mut rows: rusqlite::Rows<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// S brought up to what moved (BEHIND) without reading every vector again (Task 37): after a store write its keys are
-/// read again (one pass over the key index), those that went are dropped and those that came are looked up in the cache
-/// (one probe each); after the
-/// cache's writer committed, the vectors past S's mark are appended. A vector the cache dropped (unheld, collected)
-/// stays until the next whole read; the re-rank's probe finds none and skips it.
-fn follow(c: &Connection, s: &mut Signs, behind: crate::memo::Behind) -> rusqlite::Result<()> {
-    if behind.store {
+/// S brought up to what moved without reading every vector again: after a write of the STORE its keys are read again (one
+/// pass over the key index), those that went are dropped and those that came are looked up in the cache (one probe
+/// each); after the writer of the CACHE committed, the vectors from S's mark on are appended. A vector the cache dropped
+/// (unheld, collected) stays until the next whole read; the re-rank's probe finds none and skips it.
+fn follow(c: &Connection, s: &mut Signs, store: bool, cache: bool) -> rusqlite::Result<()> {
+    if store {
         let ours = repo_keys(c)?;
-        // a key of ours with no vector yet is not looked up again: its vector, when written, is past the mark
+        // a key of ours with no vector yet is not looked up again: its vector, when written, is not before the mark
         let came: Vec<[u8; 32]> = ours.difference(&s.ours).copied().collect();
-        s.ours = ours;
+        s.ours = Arc::new(ours);
         s.keep_ours();
         let mut probe = c.prepare(VEC_SQL)?;
         for key in came {
@@ -801,7 +959,7 @@ fn follow(c: &Connection, s: &mut Signs, behind: crate::memo::Behind) -> rusqlit
             }
         }
     }
-    if behind.cache {
+    if cache {
         let mut st = c.prepare(NEWER_SQL)?;
         let mark = s.mark;
         append(s, st.query([mark])?)?;
@@ -850,11 +1008,12 @@ fn keywords(c: &Connection, m: &str, view: View) -> rusqlite::Result<Vec<i64>> {
 
 fn lists(
     c: &Connection,
-    memo: &mut Memo,
+    memo: (&memo::Shared, Now),
     text: &str,
     qvec: Option<(&str, &[f32])>,
     view: View,
     weights: (f32, f32),
+    extra: &Extra,
 ) -> rusqlite::Result<Lists> {
     let tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
     let mut out = Lists::default();
@@ -912,8 +1071,12 @@ fn lists(
         }
     }
     if let Some((model, v)) = qvec {
+        let mut near = nearest(c, memo, model, v, view, weights, &extra.hidden)?;
+        near.extend(extra.near(c, v, weights)?);
+        near.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        near.truncate(RERANKED);
         out.ranked
-            .push(("vector", nearest(c, memo, model, v, view, weights)?));
+            .push(("vector", near.into_iter().map(|s| s.0).collect()));
     }
     Ok(out)
 }
@@ -1019,6 +1182,28 @@ pub fn now_with(
     Arc::new(f)
 }
 
+/// A chunk of a text that no store holds (an agent's overlay), with its vector: ranked beside the stored chunks.
+#[derive(Clone, Debug)]
+pub struct MemChunk {
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub symbol: Option<String>,
+    pub class: String,
+    pub generated: bool,
+    pub embed_text: String,
+    pub row: crate::cache::QuantRow,
+}
+
+/// What a search ranks that is not in the store.
+#[derive(Clone, Debug, Default)]
+pub struct Extra {
+    /// The paths whose stored chunks are not of the text that the caller sees: they leave every list.
+    pub hidden: HashSet<String>,
+    /// The chunks of those texts that have a vector.
+    pub chunks: Vec<MemChunk>,
+}
+
 /// The answer to Q: hits from the store's lists, the vectors of QVEC's model when given, and HITS' lines found again
 /// by NOW (the file as it is now, by path; [`NowText`]).
 pub async fn search(
@@ -1028,26 +1213,64 @@ pub async fn search(
     qvec: Option<(&crate::cache::VectorCache, &[f32])>,
     now: &NowText,
 ) -> Result<Answer, StoreError> {
+    let mut a = search_with(store, q, view, qvec, now, Arc::default()).await?;
+    a.hits = mix(a.hits, q.k.max(1) as usize, |h| h.docs);
+    Ok(a)
+}
+
+/// [`search`], with the two groups of [`Scope::Auto`] not yet cut together ([`mix`]: the caller narrows them first),
+/// over the store and EXTRA: the hidden paths' stored chunks are in no list, and the memory chunks rank by
+/// their vectors. A memory chunk's lines are of the text it was made from, so they are not looked for again.
+pub async fn search_with(
+    store: &CodeStore,
+    q: &Query,
+    view: View,
+    qvec: Option<(&crate::cache::VectorCache, &[f32])>,
+    now: &NowText,
+    extra: Arc<Extra>,
+) -> Result<Answer, StoreError> {
     let (text, scope, k) = (q.text.clone(), q.scope, q.k.max(1) as usize);
     let weights = (q.path_weight, q.dir_weight);
     let owned = qvec.map(|(m, v)| (m.fp_hex().to_string(), v.to_vec()));
     let memo = store.memo();
-    let (attached, cache) = (store.attached(), qvec.map(|(c, _)| c.path().to_path_buf()));
+    // before the read begins: what it sees is never older than this
+    let at = store.now(qvec.map(|(c, _)| c));
+    let cache = qvec.map(|(c, _)| c.path().to_path_buf());
+    let kept = extra.clone();
     let (mut hits, texts) = store
         .handle()
-        .read(move |c| {
-            // the vectors are the cache's, attached on this connection
-            if let Some(p) = &cache {
-                crate::store::ensure_vc(c, &attached, p)?;
-            }
-            let l = lists(
+        .read_with(cache, move |c| {
+            let mut l = lists(
                 c,
-                &mut memo::lock(&memo),
+                (&memo, at),
                 &text,
                 owned.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
                 view,
                 weights,
+                &extra,
             )?;
+            // the hidden paths leave each list before its ranks are counted
+            let mut metas: HashMap<i64, Meta> = extra.metas();
+            if !extra.hidden.is_empty() {
+                let mut gone = HashSet::new();
+                let exact = l.exact.iter().flat_map(|e| e.2.iter());
+                let ranked = l.ranked.iter().flat_map(|r| r.1.iter());
+                for id in l.pinned.iter().chain(exact).chain(ranked) {
+                    if *id >= 0
+                        && meta(c, *id, view)?.is_some_and(|m| extra.hidden.contains(&m.path))
+                    {
+                        gone.insert(*id);
+                    }
+                }
+                let keep = |id: &i64| !gone.contains(id);
+                l.pinned.retain(keep);
+                if let Some(e) = &mut l.exact {
+                    e.2.retain(keep);
+                }
+                for (_, list) in &mut l.ranked {
+                    list.retain(keep);
+                }
+            }
             let mut score: HashMap<i64, f64> = HashMap::new();
             let mut routes: HashMap<i64, Vec<&'static str>> = HashMap::new();
             for (route, list) in &l.ranked {
@@ -1072,14 +1295,13 @@ pub async fn search(
                 .filter(|(id, _)| !l.pinned.contains(id))
                 .map(|(id, s)| (*id, *s, false))
                 .collect();
-            let mut metas: HashMap<i64, Meta> = HashMap::new();
             for (id, ..) in order.iter().chain(&rest) {
-                if let Some(m) = meta(c, *id, view)? {
+                if *id >= 0
+                    && let Some(m) = meta(c, *id, view)?
+                {
                     metas.insert(*id, m);
                 }
             }
-            order.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
-            rest.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
             for (id, s, _) in &mut rest {
                 if metas
                     .get(id)
@@ -1088,62 +1310,74 @@ pub async fn search(
                     *s *= DEMOTE;
                 }
             }
-            // the chunks that hold the identifier as written: after the definitions, code before tests and generated
-            // files, each in the keyword ranking's order
-            if let Some((literal, fold, ids)) = &l.exact {
-                let mut exact: Vec<i64> = Vec::new();
-                for id in ids {
-                    if l.pinned.contains(id) || exact.contains(id) {
-                        continue;
-                    }
-                    if !metas.contains_key(id)
-                        && let Some(m) = meta(c, *id, view)?
-                    {
-                        metas.insert(*id, m);
-                    }
-                    if metas.get(id).is_some_and(|m| {
-                        let b = body(&m.embed_text);
-                        scope.admits(&m.class)
-                            && if *fold {
-                                b.to_lowercase().contains(literal.as_str())
-                            } else {
-                                b.contains(literal.as_str())
-                            }
-                    }) {
-                        exact.push(*id);
-                    }
-                }
-                exact.sort_by_key(|id| {
-                    let m = &metas[id];
-                    m.class == "test" || m.generated
-                });
-                rest.retain(|(id, ..)| !exact.contains(id));
-                for id in exact {
-                    routes.entry(id).or_default().insert(0, "exact");
-                    order.push((id, score.get(&id).copied().unwrap_or(0.0) + 0.5, true));
-                }
-            }
-            rest.sort_by(|a, b| {
-                b.1.total_cmp(&a.1).then_with(|| {
-                    let (ma, mb) = (&metas[&a.0], &metas[&b.0]);
-                    (&ma.path, ma.line_start).cmp(&(&mb.path, mb.line_start))
-                })
-            });
+            // the lists are read once; `Auto` cuts two groups out of them, so the docs take no place of a code hit
+            let groups = match scope {
+                Scope::Auto => vec![(Scope::Code, false), (Scope::Docs, true)],
+                one => vec![(one, false)],
+            };
             let mut hits = Vec::new();
             let mut texts = Vec::new();
-            for (id, s, _) in order.into_iter().chain(rest).take(k) {
-                let m = &metas[&id];
-                hits.push(Hit {
-                    path: m.path.clone(),
-                    line_start: m.line_start,
-                    line_end: m.line_end,
-                    symbol: m.symbol.clone(),
-                    score: s,
-                    preview: preview(&m.embed_text),
-                    routes: routes.remove(&id).unwrap_or_default(),
-                    reanchored: false,
+            for (scope, docs) in groups {
+                let (mut order, mut rest) = (order.clone(), rest.clone());
+                let mut routes = routes.clone();
+                order.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
+                rest.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
+                // the chunks that hold the identifier as written: after the definitions, code before tests and generated
+                // files, each in the keyword ranking's order
+                if let Some((literal, fold, ids)) = &l.exact {
+                    let mut exact: Vec<i64> = Vec::new();
+                    for id in ids {
+                        if l.pinned.contains(id) || exact.contains(id) {
+                            continue;
+                        }
+                        if !metas.contains_key(id)
+                            && let Some(m) = meta(c, *id, view)?
+                        {
+                            metas.insert(*id, m);
+                        }
+                        if metas.get(id).is_some_and(|m| {
+                            let b = body(&m.embed_text);
+                            scope.admits(&m.class)
+                                && if *fold {
+                                    b.to_lowercase().contains(literal.as_str())
+                                } else {
+                                    b.contains(literal.as_str())
+                                }
+                        }) {
+                            exact.push(*id);
+                        }
+                    }
+                    exact.sort_by_key(|id| {
+                        let m = &metas[id];
+                        m.class == "test" || m.generated
+                    });
+                    rest.retain(|(id, ..)| !exact.contains(id));
+                    for id in exact {
+                        routes.entry(id).or_default().insert(0, "exact");
+                        order.push((id, score.get(&id).copied().unwrap_or(0.0) + 0.5, true));
+                    }
+                }
+                rest.sort_by(|a, b| {
+                    b.1.total_cmp(&a.1).then_with(|| {
+                        let (ma, mb) = (&metas[&a.0], &metas[&b.0]);
+                        (&ma.path, ma.line_start).cmp(&(&mb.path, mb.line_start))
+                    })
                 });
-                texts.push(m.embed_text.clone());
+                for (id, s, _) in order.into_iter().chain(rest).take(k) {
+                    let m = &metas[&id];
+                    hits.push(Hit {
+                        path: m.path.clone(),
+                        line_start: m.line_start,
+                        line_end: m.line_end,
+                        symbol: m.symbol.clone(),
+                        score: s,
+                        preview: preview(&m.embed_text),
+                        routes: routes.remove(&id).unwrap_or_default(),
+                        reanchored: false,
+                        docs,
+                    });
+                    texts.push(m.embed_text.clone());
+                }
             }
             Ok((hits, texts))
         })
@@ -1156,7 +1390,7 @@ pub async fn search(
         if files.len() >= REANCHOR_FILES {
             break;
         }
-        if !files.contains(&h.path) {
+        if !files.contains(&h.path) && !kept.hidden.contains(&h.path) {
             files.push(h.path.clone());
         }
     }
@@ -1189,7 +1423,10 @@ pub async fn search(
         }
     }
     let model = qvec.map(|(c, _)| c.fp_hex().to_string());
-    let lag = lag(store, qvec.map(|(c, _)| c), view).await?;
+    let lag = match qvec {
+        Some((c, _)) => lag(store, Some(c), view).await?,
+        None => rows_lag(store, view).await?,
+    };
     // this search was given a query vector or none: why none is the caller's to say (it asked, or it did not), so no
     // notice is made up here
     Ok(Answer {

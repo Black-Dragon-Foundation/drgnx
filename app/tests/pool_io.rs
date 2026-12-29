@@ -8,8 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use drgnx::frame::{App, Changed};
+use crate::common::calls_here;
+use crate::common::settle;
+use drgnx::frame::App;
+use drgnx::link::Msg;
+use drgnx::project::Recent;
 use drgnx::settings::Files;
+use serde_json::json;
 use tidindi::Level;
 
 /// An app that reads and writes its files in D, and the pool its jobs run on. The hub link runs on EX, a pool the test
@@ -82,7 +87,7 @@ fn opening_a_project_does_not_wait_for_the_disk() {
         let repo = folder(b, &d.path().join("repo"));
         let release = hold(&work);
         // the worker is held: the open returns, and the recent list has not been written yet
-        assert_eq!(app.open_path(b, &repo).unwrap(), Changed::Redraw);
+        assert!(app.open_now(b, &repo).unwrap().redraws());
         assert_eq!(app.title(), "repo");
         assert!(
             app.recent(b).unwrap().is_empty(),
@@ -126,7 +131,7 @@ fn a_run_start_does_not_wait_for_its_file_read() {
     saman::entry(|b| {
     let d = tempfile::tempdir().unwrap();
     let ex = link_pool();
-    let (app, work) = app_in(b, d.path(), &ex);
+    let (mut app, work) = app_in(b, d.path(), &ex);
     let data = folder(b, &d.path().join("data"));
     eitri::fs::write(b,
         data.join("last-update.toml"),
@@ -150,4 +155,161 @@ fn a_run_start_does_not_wait_for_its_file_read() {
         "the rolled-back update was not said: {said:?}"
     );
 }).unwrap();
+}
+
+/// The answers that the jobs sent so far have posted are taken as the frame thread takes them, with PATH held; whether
+/// that read PATH. Then whatever those answers started ends.
+fn taking_reads(b: &saman::Blocking, app: &mut App, path: &Path) -> bool {
+    app.flush_io();
+    let read = calls_here(b, path, || {
+        app.poll_hub(b).unwrap();
+    });
+    settle(app, b);
+    read
+}
+
+/// Proves: an open (by the command, by the start page and by the file chooser) and a forget read no file on the thread
+/// that draws. Each door runs with its file held: the folder that opens, then the recent list.
+#[test]
+fn an_open_and_a_forget_read_no_file_on_the_frame_thread() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = link_pool();
+        let [one, two, three] = ["one", "two", "three"].map(|n| folder(b, &d.path().join(n)));
+        let file = Files::in_dir(d.path()).recent;
+        let list = Recent::at(file.clone());
+        list.remember(b, &one).unwrap();
+        list.remember(b, &two).unwrap();
+        let (mut app, _work) = app_in(b, d.path(), &ex);
+        app.add_window(1, (1024, 768), 120);
+
+        let here = calls_here(b, &three, || {
+            app.open_command(1, "project.open", json!({ "path": three }))
+                .unwrap();
+        });
+        let here = here | taking_reads(b, &mut app, &three);
+        assert!(!here, "project.open read the folder on the frame thread");
+        assert_eq!(app.project().expect("a project").root(), three);
+
+        let row = app
+            .start_rows()
+            .into_iter()
+            .find(|(_, r)| r.name == "one")
+            .expect("the row")
+            .0;
+        let here = calls_here(b, &one, || {
+            app.press(1, "welcome.open-recent", Some(row.erase()));
+            app.run_start().unwrap();
+        });
+        let here = here | taking_reads(b, &mut app, &one);
+        assert!(!here, "a recent row read the folder on the frame thread");
+        assert_eq!(app.project().expect("a project").root(), one);
+
+        app.press(1, "file.open-folder", None);
+        let request = app.take_chooser().expect("the chooser was asked for");
+        request.answer(skel::dialog::Answer::Chosen(two.clone()));
+        let here = calls_here(b, &two, || {
+            app.poll_hub(b).unwrap();
+        });
+        let here = here | taking_reads(b, &mut app, &two);
+        assert!(!here, "a chosen folder was read on the frame thread");
+        assert_eq!(app.project().expect("a project").root(), two);
+
+        let here = calls_here(b, &file, || {
+            app.open_command(1, "project.forget-recent", json!({ "path": three }))
+                .unwrap();
+        });
+        let here = here | taking_reads(b, &mut app, &file);
+        assert!(!here, "a forget read the recent list on the frame thread");
+        assert_eq!(app.recent(b).unwrap(), vec![two, one]);
+    })
+    .unwrap();
+}
+
+/// Takes what the app was told, as the run loop does on each wake, until DONE holds; fails the test with WHAT after
+/// [`BOUND`].
+fn until(
+    b: &saman::Blocking,
+    ex: &saman::Executor,
+    app: &mut App,
+    what: &str,
+    done: impl Fn(&App, &[Msg]) -> bool,
+) {
+    ex.drive(async {
+        stund::timeout(BOUND, async {
+            loop {
+                let (_, told) = app.poll_hub_told(b).unwrap();
+                if done(app, &told) {
+                    return;
+                }
+                crate::explorer::woken(app).await;
+            }
+        })
+        .await
+        .expect(what);
+    });
+}
+
+/// Lets the held calls of a gate go when it drops.
+struct Release(Arc<eitri::fs::disk::Slow>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// Proves: while the look at a recent folder never returns (a hung mount), "New file" makes its file and the recent list
+/// is still written. The look is held in the file call itself; the test fails after [`BOUND`] if the jobs wait for it.
+#[test]
+fn a_recent_folder_whose_look_never_returns_holds_no_other_file_job() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = link_pool();
+        let stuck = folder(b, &d.path().join("stuck"));
+        let other = folder(b, &d.path().join("other"));
+        Recent::at(Files::in_dir(d.path()).recent)
+            .remember(b, &stuck)
+            .unwrap();
+        // from here on no file call on `stuck` returns until the gate is released
+        let gate = Arc::new(eitri::fs::disk::slow(&stuck));
+        let looking = Arc::new(Latch::default());
+        let (at, reached) = (gate.clone(), looking.clone());
+        saman::spawn_thread("test:watch", move |_| {
+            at.reached();
+            reached.open();
+        })
+        .expect("the watcher");
+        let (mut app, _work) = app_in(b, d.path(), &ex);
+        // declared after the app: dropped before it, on a failure too, so the app's pool can end
+        let _release = Release(gate);
+        app.add_window(1, (1024, 768), 120);
+        // the look at the recent folders is in the held call
+        looking.wait();
+
+        app.press(1, "file.new", None);
+        let request = app.take_chooser().expect("the chooser was asked for");
+        let new = d.path().join("new.txt");
+        request.answer(skel::dialog::Answer::Chosen(new.clone()));
+        until(
+            b,
+            &ex,
+            &mut app,
+            "\"New file\" waited for the look",
+            |_, told| told.iter().any(|m| matches!(m, Msg::Created { .. })),
+        );
+        assert!(eitri::fs::present(b, &new));
+
+        app.open_command(1, "project.open", json!({ "path": other }))
+            .unwrap();
+        until(b, &ex, &mut app, "the project never opened", |app, _| {
+            app.project().is_some()
+        });
+        app.flush_io();
+        assert_eq!(app.recent(b).unwrap(), vec![other, stuck]);
+
+        // a turn ends while the look is still held
+        crate::common::turn(&mut app, b, 1);
+    })
+    .unwrap();
 }

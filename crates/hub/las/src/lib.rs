@@ -46,8 +46,9 @@ pub const NEVER_RESTORED: [&str; 6] = PROTECTED_RO;
 
 /// Whether the hub may write REL into an agent's tree: never a path of [`NEVER_RESTORED`] (the list a runner's
 /// returned patch is refused by too) at any depth, never anything with a `.git` component (`config` and
-/// `config.worktree` are pinned by the sandbox but are not in the lock's list), never a secret file the snapshots
-/// leave out (`eykt::snapshot::excludes`, with EXTRA, the settings' secret paths).  Compared component by component;
+/// `config.worktree` are pinned by the sandbox but are not in the lock's list), never a secret file
+/// ([`stig::secret`]) or a path of EXTRA, the settings' secret paths: the snapshots leave both out
+/// (`eykt::snapshot::excludes`).  Compared component by component;
 /// on macOS case-folded too, as its default volume is.  Every restore into a tree passes it to
 /// `eykt::snapshot::restore_into` (the hub's history and the debugger's forks and bisects).
 pub fn restorable(rel: &Path, extra: &[String]) -> bool {
@@ -75,10 +76,11 @@ pub fn restorable(rel: &Path, extra: &[String]) -> bool {
         }
     }
     let path = parts.join("/");
-    !eykt::snapshot::excludes(extra)
-        .iter()
-        .filter_map(|x| x.strip_prefix(":(exclude,glob)"))
-        .any(|g| sleipnir::sync::returned::glob_ok(&fold(g), &path))
+    !stig::secret::named(&path)
+        && !eykt::snapshot::excludes(extra)
+            .iter()
+            .filter_map(|x| x.strip_prefix(":(exclude,glob)"))
+            .any(|g| forseti::artifact::glob_ok(&fold(g), &path))
 }
 
 /// The entries of [`PROTECTED_RO`] that are files (the others are folders): a missing one is created empty to be pinned.
@@ -520,7 +522,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
             Provider::Kimi => return hub_home(kimi_home_name(p)),
             Provider::DeepSeek => return hub_home(DSH_HOME),
         };
-        std::env::var_os(stig::HOME_VAR)
+        stig::var_os(stig::HOME_VAR)
             .filter(|h| !h.is_empty())
             .map(|h| PathBuf::from(h).join(name))
     });
@@ -675,7 +677,7 @@ const KIMI_RECORD_EVENTS: [&str; 12] = [
 /// The command of a record hook: it writes the payload into DIR (a recording hub's `hooks` folder) and judges nothing.
 fn record_command(kind: &str, dir: &Path) -> String {
     format!(
-        "ratatoskr agents hook record-only --kind {kind} --record {}",
+        "drgnx agents hook record-only --kind {kind} --record {}",
         dir.display()
     )
 }
@@ -767,7 +769,7 @@ impl LaunchPlan {
                 if let Some(home) = self.login_dir.clone() {
                     let mut config = kimi_config(&kinds, at.record.as_deref());
                     if kimi_user_login(p)
-                        && let Some(h) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
+                        && let Some(h) = stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
                         && let Ok(user) = eitri::fs::read_to_string(
                             b,
                             kimi_user_home(Path::new(&h)).join("config.toml"),
@@ -1003,16 +1005,14 @@ impl LaunchPlan {
                     None => first_prompt(),
                 }
             }
-            Some(Provider::Agy) => {
-                match std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty()) {
-                    Some(home) => {
-                        let rule = format!("---\ntrigger: always_on\n---\n\n{text}\n");
-                        self.put_file(PathBuf::from(home).join(AGY_STYLE_RULE), rule.into_bytes());
-                        done(StyleVia::File, None, false)
-                    }
-                    None => first_prompt(),
+            Some(Provider::Agy) => match stig::var_os(stig::HOME_VAR).filter(|h| !h.is_empty()) {
+                Some(home) => {
+                    let rule = format!("---\ntrigger: always_on\n---\n\n{text}\n");
+                    self.put_file(PathBuf::from(home).join(AGY_STYLE_RULE), rule.into_bytes());
+                    done(StyleVia::File, None, false)
                 }
-            }
+                None => first_prompt(),
+            },
             None => first_prompt(),
         };
         (self, applied)

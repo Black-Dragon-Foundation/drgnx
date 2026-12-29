@@ -20,6 +20,28 @@ pub enum Point {
     Mount,
 }
 
+/// What a stage leaves of its declared outputs (`outputs-mode`, an old key that is read for one more install): the result of
+/// its build (`keep`, the default), or nothing (`scratch`): it starts from the newest result of its `outputs-share`, and
+/// what it wrote goes at the job's end, whatever the verdict.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputsMode {
+    #[default]
+    Keep,
+    Scratch,
+}
+
+impl OutputsMode {
+    /// The word of the pack key, or none for a word that names no mode.
+    pub fn from_word(word: &str) -> Option<OutputsMode> {
+        match word {
+            "keep" => Some(OutputsMode::Keep),
+            "scratch" => Some(OutputsMode::Scratch),
+            _ => None,
+        }
+    }
+}
+
 /// When a folder may be reused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -29,12 +51,11 @@ pub enum Reuse {
     Lock(Vec<String>),
 }
 
-/// How a folder is trimmed: over the cap, the `drop_order` entries go in order (a rule with none empties the folder), and
-/// the units a passing job did not use go by `prune`. No age of a file decides: an access time says nothing the
-/// build's own record of what it used does not say better.
+/// How a folder's units are removed: the units a passing job did not use go by `prune`. No size cap and no age of a file
+/// decides (a folder is removed whole by the disk plan, or not at all): an access time says nothing the build's own
+/// record of what it used does not say better.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrimDecl {
-    pub drop_order: Vec<String>,
     /// What the job's tool used, for the removal of what it did not ([`PruneDecl`]); none: nothing is removed at its end.
     #[serde(default)]
     pub prune: Option<PruneDecl>,
@@ -68,6 +89,58 @@ pub struct OutputDecl {
     pub mtime: bool,
     pub reuse: Reuse,
     pub trim: TrimDecl,
+}
+
+/// How the job sees one pooled output folder: the one decider of the mount (docs/develop/forseti.md, "Outputs"). A
+/// stage never gets the folder at another place by another rule (a stage that writes its tree, or not).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contract {
+    /// Where the folder is mounted: the tool's default path, `/work/<cwd>/<path>`, so a script that ignores the preset's
+    /// variable still writes into the folder.
+    pub inside: String,
+    /// The variables that name the same path for a tool that reads one (an `Env` point), set for every job.
+    pub env: Vec<(String, String)>,
+}
+
+/// The [`Contract`] of output O for a stage run in CWD (a folder under the source; empty: its root).
+pub fn contract(cwd: &std::path::Path, o: &OutputDecl) -> Contract {
+    let mut at = std::path::PathBuf::from("/work");
+    for p in [cwd, std::path::Path::new(&o.path)] {
+        for c in p.components() {
+            if let std::path::Component::Normal(n) = c {
+                at.push(n);
+            }
+        }
+    }
+    let inside = at.display().to_string();
+    let env = match &o.point {
+        Point::Env(v) => vec![(v.clone(), inside.clone())],
+        Point::Flag(_) | Point::Mount => vec![],
+    };
+    Contract { inside, env }
+}
+
+/// `(path, git blob id)` of the lock files that OUTPUTS reuse by ([`Reuse::Lock`]), read from LISTING (the frozen tree's
+/// `(path, git blob id)` of every file), sorted by path and without repeats. A lock file the tree lacks is left out, as
+/// the key's hash counts it absent. The hub puts them into the job's `derived.lock_blobs`.
+pub fn lock_blobs(outputs: &[OutputDecl], listing: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = outputs
+        .iter()
+        .filter_map(|o| match &o.reuse {
+            Reuse::Lock(files) => Some(files),
+            Reuse::Always => None,
+        })
+        .flatten()
+        .filter_map(|f| {
+            listing
+                .iter()
+                .find(|(p, _)| p == f)
+                .map(|(p, b)| (p.clone(), b.clone()))
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Where the output appears inside the container: its `path` under `/work` for a mount, else `/outputs/NAME`. The same

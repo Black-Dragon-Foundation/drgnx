@@ -305,22 +305,22 @@ impl Supervisor {
     }
 }
 
+/// Whether job ID, which a session waits for, is gone, so that no end of it comes. One that ended since the session was
+/// looked at is not: its end is on its way to the session. No answer is never "gone": the job stays waited on.
+pub async fn job_gone(jobs: &dyn crate::host::Jobs, id: &str) -> bool {
+    match jobs.get(id).await {
+        Ok(Some(_)) => matches!(jobs.process_gone(id).await, Ok(true)),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
 /// Read what [`judge`] needs beyond the observation.
 async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
     let mut facts = Facts::default();
     if o.status == SessionStatus::Waiting {
         for j in &o.jobs {
-            let gone = match f.exec().get(j).await {
-                Some(r) => {
-                    !matches!(
-                        r.status,
-                        runstav::methods::exec::ExecStatus::Running
-                            | runstav::methods::exec::ExecStatus::Queued
-                    ) || f.exec().process_gone(j).await
-                }
-                None => true,
-            };
-            if gone {
+            if job_gone(f.jobs(), j).await {
                 facts.dead_jobs.push(j.clone());
             }
         }
@@ -329,7 +329,7 @@ async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
         facts.lines = changed_lines(&o.cwd).await;
     }
     if let Some(task) = o.task.clone() {
-        let done = crate::orch::gates::ended_ids(f).await;
+        let (done, _) = crate::orch::gates::ended_ids(f).await;
         facts.gate_wait = f.orch().waiting(&task, |id| done.contains(id));
         let (sid, task_id) = (o.sid.clone(), task.clone());
         let read = f

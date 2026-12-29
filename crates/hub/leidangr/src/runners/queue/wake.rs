@@ -76,15 +76,14 @@ impl LinkWake {
                 | Frame::Active { .. }
                 | Frame::Log { .. }
                 | Frame::Logged { .. }
-                | Frame::StreamData { .. }
-                | Frame::StreamCredit { .. }
                 | Frame::Telemetry { .. }
                 | Frame::TelemetryRange { .. }
                 | Frame::TelemetryRanged { .. }
                 | Frame::Ping { .. }
                 | Frame::Pong { .. }
+                | Frame::Starting { .. }
                 | Frame::Unknown => LinkWake::Never,
-                Frame::Ready { .. } | Frame::Room { .. } => LinkWake::ByKey,
+                Frame::State { .. } | Frame::Pull { .. } => LinkWake::ByKey,
                 _ => LinkWake::Always,
             },
             LinkEvent::LogGap { .. } | LinkEvent::Lost { .. } | LinkEvent::Bye { .. } => {
@@ -117,6 +116,12 @@ pub(super) enum Deadline {
     WallMax,
     /// An attempt asked for its log gets no word.
     Ask,
+    /// An offer gets no answer.
+    Offer,
+    /// A runner does not say that the attempt it was told to stop has ended.
+    LastAttempt,
+    /// The log of a lost attempt is not read in its time.
+    RowRead,
     /// A job of the store has a time (a deadline, a stop's wait).
     StoreDue,
     /// A runner's health check is due.
@@ -125,8 +130,6 @@ pub(super) enum Deadline {
     CheckWait,
     /// The gap between two canaries is over.
     CanaryGap,
-    /// A runner's gap between starts is over.
-    RunnerGap,
     /// A drain of a machine passes a bound.
     Drain,
     /// The store's retention runs (daily).
@@ -157,45 +160,37 @@ impl Core {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.store.version().hash(&mut h);
         self.on.len().hash(&mut h);
-        self.local_enabled.len().hash(&mut h);
+        self.local_enabled.hash(&mut h);
+        self.paused.hash(&mut h);
         self.prefs.len().hash(&mut h);
         for (name, r) in &self.runners {
             name.hash(&mut h);
-            format!("{:?}", r.state).hash(&mut h);
+            format!("{:?}", self.state_of(name)).hash(&mut h);
             r.session.id().hash(&mut h);
             r.hello_link.hash(&mut h);
             r.next_check.hash(&mut h);
             r.check.is_some().hash(&mut h);
-            r.gap_until.hash(&mut h);
             r.upgrade.is_some().hash(&mut h);
-            r.enabled.len().hash(&mut h);
+            r.r.enabled.len().hash(&mut h);
             r.features.len().hash(&mut h);
             r.linger.hash(&mut h);
-            match &r.room {
-                Some(room) => format!(
-                    "{:?}",
-                    (
-                        room.free_mib,
-                        room.stopped,
-                        &room.held,
-                        &room.waits,
-                        &room.disk,
-                        &room.disk_waits,
-                        &room.wanted
-                    )
-                )
-                .hash(&mut h),
-                None => 0u8.hash(&mut h),
-            }
+            // the pull that stands is what a placement gives a job to
+            r.pull.hash(&mut h);
             match &r.ready {
                 Some(rd) => {
+                    // what a waiting job's words say of the runner (its state with its reason, its free memory) and what
+                    // a hold of the runner's is lifted by (its disk)
+                    let state = &rd.state;
+                    let waits = (&state.state, state.free_for_jobs_mib, &rd.disk);
+                    // what a job that is passed there waits for, both parts: the figure and whether it is settled
+                    format!("{:?}", (waits, state.when_empty)).hash(&mut h);
                     rd.slots.hash(&mut h);
                     rd.images.hash(&mut h);
                     rd.on_battery.hash(&mut h);
                 }
                 None => 0u8.hash(&mut h),
             }
-            for held in [&r.probe_held, &r.pressure_held, &r.busy_held, &r.never_held] {
+            for held in [&r.busy_held, &r.never_held] {
                 held.keys().for_each(|k| k.hash(&mut h));
                 held.len().hash(&mut h);
             }
@@ -234,6 +229,8 @@ impl Queue {
                 attempts::Due::Grace => Deadline::Grace,
                 attempts::Due::WallMax => Deadline::WallMax,
                 attempts::Due::Ask => Deadline::Ask,
+                attempts::Due::Offer => Deadline::Offer,
+                attempts::Due::LastAttempt => Deadline::LastAttempt,
             };
             // the wall maximum moves with each frame of its attempt: on a grid, so the published value moves rarely
             let at = if d == Deadline::WallMax {
@@ -244,14 +241,17 @@ impl Queue {
             out.push((d, at));
         }
         out.extend(st.store.next_due().map(|t| (Deadline::StoreDue, t)));
+        out.extend(st.row_reads.deadlines().map(|t| (Deadline::RowRead, t)));
         for (name, r) in &st.runners {
-            let jobs_off = name == LOCAL && !self.local.jobs_on();
+            let jobs_off = self.paused_in(st, name);
             let up = matches!(
-                r.state,
-                RunnerState::Ready
-                    | RunnerState::Benched(_)
-                    | RunnerState::Unproven { .. }
-                    | RunnerState::Unanswered { .. }
+                st.state_of(name),
+                Some(
+                    RunnerState::Ready
+                        | RunnerState::Benched(_)
+                        | RunnerState::Unproven { .. }
+                        | RunnerState::Unanswered { .. }
+                )
             );
             match &r.check {
                 None if up && !jobs_off && r.next_check != 0 && r.next_check != u64::MAX => {
@@ -263,14 +263,11 @@ impl Queue {
                         out.push((Deadline::CheckWait, c.started + health::CHECK_WAIT_S));
                     }
                     let on_battery = r.ready.as_ref().map(|n| n.on_battery);
-                    if !jobs_off && c.may_offer(on_battery, u64::MAX) {
+                    if !jobs_off && c.may_offer(on_battery, r.version, u64::MAX) {
                         out.push((Deadline::CanaryGap, c.last_offer + 2));
                     }
                 }
                 None => {}
-            }
-            if r.gap_until > now {
-                out.push((Deadline::RunnerGap, r.gap_until));
             }
         }
         for began in st.drain_since.values() {
@@ -283,7 +280,10 @@ impl Queue {
                 .filter(|until| **until > now)
                 .map(|until| (Deadline::Drain, *until)),
         );
-        out.push((Deadline::Retention, st.store_pruned + 24 * 3600));
+        out.push((
+            Deadline::Retention,
+            jb::retention::next_run(st.store_pruned, now),
+        ));
         out
     }
 

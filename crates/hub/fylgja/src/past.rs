@@ -370,9 +370,11 @@ fn open_db(b: &saman::Blocking, path: &Path, disks: &urdr::disk::Disks) -> villa
         urdr::StoreSpec {
             path: path.to_path_buf(),
             mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&SCHEMA_CHAIN),
         },
         disks,
+        saman::beat::Health::Shown,
     )
     .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     Ok(Db {
@@ -473,6 +475,16 @@ impl History {
     /// How many past sessions the list holds, as last read from the index.
     pub fn count(&self) -> usize {
         lock(&self.list).len()
+    }
+
+    /// The hub's stop: the index's store thread (if a scan opened it) is asked to end, and joined; the file is free when
+    /// this returns. Blocking. The scans are one step each ([`History::scan`]), so a scan that runs now ends first.
+    pub fn close(&self, b: &saman::Blocking) {
+        let _turn = self.scan_turn.enter(b);
+        let db = lock(&self.state).db.take();
+        if let Some(db) = db {
+            db.end();
+        }
     }
 
     /// Read the CLIs' folders ROOTS into the index at DB_PATH from now on.
@@ -823,7 +835,10 @@ impl History {
         }
         let spec = urdr::StoreSpec {
             path: path.clone(),
-            mode: urdr::Mode::ReadOnly,
+            mode: urdr::Mode::ReadOnly {
+                readers: urdr::READERS,
+            },
+            must_exist: false,
             schema: None,
         };
         urdr::open_store(b, &spec)
@@ -1010,7 +1025,7 @@ fn index_one(
 
 const COLUMNS: &str = "provider, sid, title, cwd, branch, started, updated, turns";
 
-fn session_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<PastSession> {
+fn session_of(r: &urdr::sql::Row<'_>) -> urdr::sql::Result<PastSession> {
     let provider: String = r.get(0)?;
     Ok(PastSession {
         provider: past_of(Provider::from_name(&provider).unwrap_or(Provider::Claude)),

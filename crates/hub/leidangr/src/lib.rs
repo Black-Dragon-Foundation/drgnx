@@ -5,8 +5,9 @@
 //! - [`runners`]: the queue over every machine, the runners' link, sync, keys, returned changes and clouds;
 //! - [`jobs_db`]: the schema of `jobs.db`, the runners' own store, and its opener.
 //!
-//! The `exec/*` and `runners/*` method handlers stay in `ratatoskr` (they read the front); it reaches this crate as
-//! `crate::exec` and `crate::runners`.  What a job reaches above this crate comes in through [`exec::Hooks`]: the
+//! The `exec/*`, `runners/*` and `jobs/*` method handlers are here too ([`exec::methods`], [`runners::methods`],
+//! [`runners::jobs`]); they reach the hub only through [`host::Host`], which `holl` implements.  What a job reaches above
+//! this crate comes in through [`exec::Hooks`]: the
 //! host-port cards ([`exec::Cards`]) and the edit histories a runner's changes are recorded in
 //! ([`exec::ReturnedHistory`]).
 
@@ -27,13 +28,9 @@ mod agents {
 mod browser {
     pub use kanna::nevers;
 }
-mod coord {
-    pub use vitni::coord::Writer;
-}
+#[cfg(test)]
 mod settings {
-    #[cfg(test)]
     pub use hattr::*;
-    pub use kall::editors as agents;
 }
 #[cfg(test)]
 mod idle {
@@ -41,7 +38,11 @@ mod idle {
 }
 
 pub mod exec;
+pub mod host;
 pub mod jobs_db;
+pub mod port;
+pub mod port_serve;
+pub mod rows;
 pub mod runners;
 
 /// F, a blocking step of a test (a store's open, a repository's commits), on a thread of its own, which gives it its

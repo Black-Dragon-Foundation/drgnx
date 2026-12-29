@@ -14,9 +14,10 @@ use crate::chunk::{
 use crate::files::Listed;
 use crate::memo;
 use crate::snapshot::{Applied, Change, Content, content_ids};
-use crate::state::{Cause, IndexState, Pass};
+use crate::state::{Cause, Pass};
 use crate::store::{ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, path_text};
 use crate::tree::View;
+use crate::unread::{Found, Unread};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -217,7 +218,8 @@ pub(crate) async fn build_fitted(
         }
         let mut all = true;
         for c in b.chunks.iter().filter(|c| c.embed) {
-            if !crate::tokens::fits(&c.embed_text, limit, counter).await {
+            let fits = crate::tokens::fits(&c.embed_text, limit, counter).await;
+            if !fits.map_err(|held| StoreError::Held(held.to_string()))? {
                 all = false;
                 break;
             }
@@ -227,6 +229,53 @@ pub(crate) async fn build_fitted(
         }
         budget /= 2;
     }
+}
+
+/// A chunk of a text that no store holds, with the key its vector is stored under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unstored {
+    pub line_start: u32,
+    pub line_end: u32,
+    pub symbol: Option<String>,
+    pub class: &'static str,
+    pub embed_text: String,
+    pub key: [u8; 32],
+}
+
+/// The chunks of BYTES as the file PATH that would be embedded, cut and keyed as tier 1 cuts the file: a chunk that the
+/// text did not change has the key of the stored one, so its vector is in the cache.
+pub async fn unstored_chunks(
+    set: &Arc<ParserSet>,
+    path: &str,
+    bytes: &[u8],
+    counter: Option<&dyn crate::tokens::TokenCount>,
+) -> Result<Vec<Unstored>, StoreError> {
+    let (lang, class) = crate::files::classify(path, bytes);
+    let listed = Listed {
+        path: path.to_owned(),
+        blob: String::new(),
+        class,
+        lang,
+        generated: false,
+        embed: true,
+        size: bytes.len() as u64,
+        digest: None,
+        parsed: true,
+    };
+    let built = build_fitted(set, &listed, bytes, counter).await?;
+    Ok(built
+        .chunks
+        .into_iter()
+        .filter(|c| c.embed)
+        .map(|c| Unstored {
+            line_start: c.line_start,
+            line_end: c.line_end,
+            symbol: c.symbol,
+            class: class.as_str(),
+            embed_text: c.embed_text,
+            key: c.key,
+        })
+        .collect())
 }
 
 fn build_with(
@@ -324,7 +373,8 @@ pub fn built_refs(
 
 /// Tier 1: rows rebuilt only for the files of `listed` whose blob changed (all of them after a chunker change), and
 /// dropped for the files no longer listed; one transaction per batch of files. `read` gives a listed file's bytes
-/// ([`ReadFile`]); a file that cannot be read any more is dropped like a gone one. `caches` are
+/// ([`ReadFile`]); a file that is not there any more is dropped, one that is there and cannot be read keeps its rows and is
+/// named ([`crate::unread`]). `caches` are
 /// those of the fingerprints tier 2 fills, for `keys_missing`. This is [`crate::state::apply`] with a pass of no
 /// cause of its own (a startup's, now, with no commit), which the hub's passes name.
 ///
@@ -348,6 +398,7 @@ pub async fn refresh(
         head: None,
         at: now_secs().saturating_mul(1000),
         mark: u64::MAX,
+        served: crate::state::ticket(store).await?,
     };
     crate::state::apply(store, Ok(listed.to_vec()), read, caches, &pass).await
 }
@@ -357,13 +408,13 @@ pub async fn refresh(
 /// that is the backlog's, not an edit's.
 pub(crate) async fn pass(
     store: &CodeStore,
-    listed: &[Listed],
+    found: &Found,
     read: &ReadFile,
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
     let before = store.pass_cache(TIER1_CACHE_KIB).await?;
-    let out = refresh_files(store, listed, read, caches, pass).await;
+    let out = refresh_files(store, found, read, caches, pass).await;
     store.pass_cache_end(before).await?;
     out
 }
@@ -401,22 +452,24 @@ fn batches_of<'a, 'b>(changed: &'b [&'a Listed]) -> Vec<&'b [&'a Listed]> {
 
 async fn refresh_files(
     store: &CodeStore,
-    listed: &[Listed],
+    found: &Found,
     read: &ReadFile,
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
+    let listed = found.files.as_slice();
+    // the files that are there and cannot be read: those of the listing, and those whose read fails in this pass
+    let mut unread = found.unread.clone();
     // the pass parses with one set, and stamps its rows with that set's stamp
     let set = store.parsers().current();
     let stamp = set.stamp().to_owned();
-    let since = pass.at;
     // the pass is `Building` from its first transaction on: a kill from here on resumes it at the next open
     store
-        .apply(vec![Change::IndexState(IndexState::Building { since })])
+        .apply(vec![Change::BeginPass(pass.clone())])
         .await?
         .outcomes()?;
-    let (known, flags, chunker, parse, langs, (dirty, served)) = store
-        .handle()
+    let (known, flags, chunker, parse, langs, dirty) = store
+        .work()
         .read(move |c| {
             Ok((
                 known_parsed(c)?,
@@ -435,7 +488,12 @@ async fn refresh_files(
     let rebuild = chunker.as_deref() != Some(CHUNKER_VERSION.to_string().as_str())
         || parse.as_deref() != Some(PARSE_VERSION.to_string().as_str())
         || langs.as_deref() != Some(stamp.as_str());
-    let names: HashSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
+    let mut names: HashSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
+    // a file that cannot be read keeps its rows, but not over a rebuild: nothing can make them with the new chunker, and
+    // the store must not hold rows of the old one
+    if !rebuild {
+        names.extend(found.unread.iter().map(|u| u.0.as_str()));
+    }
     let mut gone: Vec<String> = known
         .keys()
         .filter(|p| !names.contains(p.as_str()))
@@ -471,7 +529,7 @@ async fn refresh_files(
             .filter_map(|l| Some((l.path.clone(), row_of(l).parse_key()?)))
             .collect();
         store
-            .handle()
+            .work()
             .read(move |c| {
                 let mut out = HashSet::new();
                 for (p, k) in keys {
@@ -483,6 +541,8 @@ async fn refresh_files(
             })
             .await?
     };
+    // the files that are not cut now ([`StoreError::Held`]), each with why: the pass goes on with the others
+    let mut held: Vec<(String, String)> = Vec::new();
     // the files whose bytes read now are not the ones their listing hashed: written since, so left for the next pass
     let mut moved: Vec<String> = Vec::new();
     // L's bytes, when the listing hashed these (none: written since it listed them)
@@ -518,13 +578,25 @@ async fn refresh_files(
                 .next()
                 .unwrap_or_else(|| Err(io::Error::other("a batch read gave fewer files")));
             match got.map(|b| take(l, b)) {
-                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await?)),
+                Ok(Some(bytes)) => match built(l, &bytes).await {
+                    Ok(b) => pending.push(Pending::Built(b)),
+                    Err(StoreError::Held(why)) => held.push((l.path.clone(), why)),
+                    Err(e) => return Err(e),
+                },
                 Ok(None) => {
                     let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                     marks.push((l.path.clone(), cause));
                 }
-                Err(_) if known.contains_key(&l.path) => gone.push(l.path.clone()),
-                Err(_) => {}
+                Err(e) => match Unread::of_io(&e) {
+                    Some(why) => {
+                        unread.push((l.path.clone(), why));
+                        if rebuild {
+                            gone.push(l.path.clone());
+                        }
+                    }
+                    None if known.contains_key(&l.path) => gone.push(l.path.clone()),
+                    None => {}
+                },
             }
         }
         let stamps: HashMap<String, Option<i64>> = batch
@@ -570,20 +642,45 @@ async fn refresh_files(
             let read_again = read_all(read, again.iter().map(|l| l.path.clone()).collect()).await?;
             for (l, got) in again.into_iter().zip(read_again) {
                 match got.map(|b| take(l, b)) {
-                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await?)),
+                    Ok(Some(bytes)) => match built(l, &bytes).await {
+                        Ok(b) => pending.push(Pending::Built(b)),
+                        Err(StoreError::Held(why)) => held.push((l.path.clone(), why)),
+                        Err(e) => return Err(e),
+                    },
                     Ok(None) => {
                         let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                         marks.push((l.path.clone(), cause));
                     }
-                    Err(_) => gone.push(l.path.clone()),
+                    Err(e) => match Unread::of_io(&e) {
+                        Some(why) => unread.push((l.path.clone(), why)),
+                        None => gone.push(l.path.clone()),
+                    },
                 }
             }
         }
     }
+    // a held file stays dirty, and the pass stays unended (`Building`): the next event runs it again
+    let marks: Vec<Change> = held
+        .iter()
+        .map(|(p, _)| Change::Dirty {
+            path: p.clone(),
+            cause: dirty.get(p).copied().unwrap_or(pass.cause),
+            at: pass.at,
+        })
+        .collect();
+    // on a rebuild the new stamps say that every base row is new: a held file keeps no old one
+    if rebuild {
+        gone.extend(held.iter().map(|(p, _)| p.clone()));
+    }
     let named: Vec<String> = if rebuild {
         Vec::new()
     } else {
-        let skip: HashSet<&str> = gone.iter().chain(&moved).map(String::as_str).collect();
+        let skip: HashSet<&str> = gone
+            .iter()
+            .chain(&moved)
+            .chain(unread.iter().map(|u| &u.0))
+            .map(String::as_str)
+            .collect();
         changed
             .iter()
             .filter(|l| !skip.contains(l.path.as_str()))
@@ -592,7 +689,8 @@ async fn refresh_files(
     };
     out.files_changed += gone.len() as u32;
     let (p, head) = (pass.clone(), pass.head.clone());
-    // the last batch: the gone files, the rebuild's stamps, the commit, and the dirty rows the pass served
+    // the last batch: the gone files, those that cannot be read, the rebuild's stamps, the commit, and the dirty rows the
+    // pass served
     let mut last: Vec<Change> = gone
         .iter()
         .map(|p| Change::Remove {
@@ -601,6 +699,14 @@ async fn refresh_files(
         })
         .collect();
     last.push(Change::PathKeys(Some(gone.clone())));
+    last.push(Change::Unreads {
+        view: View::Base,
+        scope: None,
+        found: unread,
+        at: pass.at,
+        mark: pass.mark,
+    });
+    // a held file stays dirty and is built by a later pass: it does not make every pass build all again
     if rebuild {
         last.push(Change::PathKeys(None));
         for (k, v) in [
@@ -614,14 +720,23 @@ async fn refresh_files(
             });
         }
     }
-    if let Some(h) = head {
+    if let Some(h) = head.filter(|_| held.is_empty()) {
         last.push(Change::Meta {
             key: META_BUILT_FROM.to_string(),
             value: h,
         });
     }
-    last.push(Change::EndPass { served, pass: p });
+    if held.is_empty() {
+        last.push(Change::EndPass(p));
+    }
+    last.extend(marks);
     store.apply(last).await?.outcomes()?;
+    if let Some((path, why)) = held.first() {
+        return Err(StoreError::Held(format!(
+            "{} file(s), the first {path}: {why}",
+            held.len()
+        )));
+    }
     for cache in caches {
         let n: i64 = store
             .attach_cache(cache.path(), |c| {
@@ -681,12 +796,38 @@ pub async fn hold(
     now: i64,
 ) -> Result<(), StoreError> {
     let id = store.holder_id();
-    let held_of = id.clone();
-    let sets = store
+    for (kind, live, held) in key_sets(store, cache).await? {
+        let added: Vec<[u8; 32]> = live.difference(&held).copied().collect();
+        let removed: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        cache.hold(&id, root, kind, &added, &removed, now).await?;
+    }
+    Ok(())
+}
+
+/// The keys CACHE has STORE as a holder of and that no content of STORE has any more, forgotten with their vectors
+/// ([`VectorCache::forget`]): for content that went because it may not be kept. How many vectors went.
+pub async fn forget(store: &CodeStore, cache: &VectorCache) -> Result<u32, StoreError> {
+    let id = store.holder_id();
+    let mut n = 0;
+    for (kind, live, held) in key_sets(store, cache).await? {
+        let gone: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        n += cache.forget(&id, kind, &gone).await?;
+    }
+    Ok(n)
+}
+
+/// A set of vector keys.
+type Keys = HashSet<[u8; 32]>;
+
+/// Of each kind, the keys STORE's content has now and the keys CACHE has it as a holder of.
+async fn key_sets(
+    store: &CodeStore,
+    cache: &VectorCache,
+) -> Result<[(KeyKind, Keys, Keys); 2], StoreError> {
+    let held_of = store.holder_id();
+    store
         .attach_cache(cache.path(), move |c| {
-            let keys = |sql: &'static str,
-                        p: &[&dyn rusqlite::ToSql]|
-             -> urdr::Result<HashSet<[u8; 32]>> {
+            let keys = |sql: &'static str, p: &[&dyn rusqlite::ToSql]| -> urdr::Result<Keys> {
                 let mut st = c.prepare(sql)?;
                 let rows = st.query_map(p, |r| r.get::<_, Vec<u8>>(0))?;
                 let mut out = HashSet::new();
@@ -711,13 +852,7 @@ pub async fn hold(
                 ),
             ])
         })
-        .await?;
-    for (kind, live, held) in sets {
-        let added: Vec<[u8; 32]> = live.difference(&held).copied().collect();
-        let removed: Vec<[u8; 32]> = held.difference(&live).copied().collect();
-        cache.hold(&id, root, kind, &added, &removed, now).await?;
-    }
-    Ok(())
+        .await
 }
 
 /// Up to `limit` keys CACHE lacks, with the text to embed: the chunk keys in chunk order, each file's path key after its
@@ -782,8 +917,14 @@ async fn window_of(
 ) -> Result<Window, StoreError> {
     let limit = limit as usize;
     let order: Vec<String> = order.to_vec();
-    store
-        .attach_cache(cache.path(), move |c| {
+    // the named files alone are what a question asks before it answers: it does not wait behind the index's own reads
+    let reads = if with_rest {
+        store.work()
+    } else {
+        store.handle()
+    };
+    reads
+        .read_with(Some(cache.path().to_path_buf()), move |c| {
             type Row = (Vec<u8>, String, String);
             let mut chunks: Vec<Row> = Vec::new();
             if !order.is_empty() {
@@ -929,6 +1070,7 @@ async fn window_of(
             })
         })
         .await
+        .map_err(StoreError::from)
 }
 
 /// One batch of base writes as the one writer's changes: each file's row with its content (the writer moves every tree
@@ -977,51 +1119,41 @@ pub async fn reset(store: &CodeStore) -> Result<(), StoreError> {
 
 /// The queries `lag` asks on every answer: one pass over the chunks that is a pass over an index (the chunk rows hold
 /// their text, so a scan of the table reads the whole store: 100 ms of every query at 50,000 chunks). They count the
-/// base's content only (a chunk the base's row of its path names), probing `file` by its key per chunk, and the
-/// attached cache's `chunk_vec` by its key.
+/// base's content only (a chunk the base's row of its path names), probing `file` by its key per chunk.
 pub const LAG_TOTAL_SQL: &str =
     "select count(*) from file f cross join chunk c on c.parse = f.parse
      where f.tree = 0 and c.embed = 1";
-pub const LAG_BEHIND_SQL: &str = concat!(
-    "select count(*) from file f cross join chunk c on c.parse = f.parse
-     where f.tree = 0 and c.embed = 1
-     and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
-    not_skipped!("c.key", "0")
-);
-pub const LAG_FILES_SQL: &str = concat!(
-    "select count(distinct f.path) from file f cross join chunk c on c.parse = f.parse
-     where f.tree = 0 and c.embed = 1
-     and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
-    not_skipped!("c.key", "0")
-);
-/// A worktree view's lag as the base's plus a delta over the tree's rows only (?1 the tree; the vectors are the
-/// attached cache's): its rows' chunks are added and the base chunks of the paths it shadows taken away. The columns
-/// are the delta of the total, of the chunks behind and of the files behind; then the tree's row count.
-pub const LAG_TREE_SQL: &str = concat!(
-    "select coalesce(sum(n.sign * n.total), 0), coalesce(sum(n.sign * n.behind), 0),
-       coalesce(sum(n.sign * (n.behind > 0)), 0),
+/// What a worktree view (?1 the tree) adds to the base's total, over the tree's rows only: its rows' chunks are added and
+/// the base chunks of the paths it shadows taken away; then the tree's row count.
+pub const LAG_TREE_SQL: &str = "select coalesce(sum(n.sign * n.total), 0),
        (select count(*) from file where tree = ?1)
      from (
        select 1 as sign,
-         (select count(*) from chunk c where c.parse = t.parse and c.embed = 1) as total,
-         (select count(*) from chunk c where c.parse = t.parse and c.embed = 1
-            and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
-    not_skipped!("c.key", "0"),
-    ") as behind
+         (select count(*) from chunk c where c.parse = t.parse and c.embed = 1) as total
        from file t where t.tree = ?1 and t.blob is not null
        union all
        select -1,
-         (select count(*) from chunk c where c.parse = b.parse and c.embed = 1),
-         (select count(*) from chunk c where c.parse = b.parse and c.embed = 1
-            and not exists (select 1 from vc.chunk_vec v where v.key = c.key)",
-    not_skipped!("c.key", "0"),
-    ")
-       from file t join file b on b.tree = 0 and b.path = t.path where t.tree = ?1) n"
-);
+         (select count(*) from chunk c where c.parse = b.parse and c.embed = 1)
+       from file t join file b on b.tree = 0 and b.path = t.path where t.tree = ?1) n";
+/// The embeddable chunks that a view sees (?1 its tree, 0 the base), each with its file: what has to have a vector.
+pub const LAG_KEYS_SQL: &str =
+    "select f.path, c.key from file f cross join chunk c on c.parse = f.parse
+     where f.tree = 0 and c.embed = 1
+       and not exists (select 1 from file t where t.tree = ?1 and ?1 > 0 and t.path = f.path)
+     union all
+     select f.path, c.key from file f cross join chunk c on c.parse = f.parse
+     where f.tree = ?1 and ?1 > 0 and f.blob is not null and c.embed = 1";
+/// The keys that the attached cache has a vector for, read from its index of the times alone: one look into the table for
+/// each chunk was 0.7 s for 30,000 chunks in a cache of 190,000 vectors, and 5 s with a cold disk; this is 20 ms.
+pub const LAG_HELD_SQL: &str = "select key from vc.chunk_vec";
+/// The chunk keys that a source refused for the attached cache's model ([`not_skipped!`] is the same rule for one key).
+const LAG_SKIPPED_SQL: &str = "select ks.key from key_state ks
+     where ks.fp = (select value from vc.meta where key = 'fingerprint')
+       and ks.kind = 0 and coalesce(ks.next_try, 1) > 0";
 
 /// How far behind VIEW's index is for CACHE's fingerprint (none: no model fills tier 2, so nothing is behind on
-/// vectors). A worktree's view is the base's lag plus the delta of its rows, both read through indexes. The counts are
-/// kept until the store or the cache changes (`memo.rs`): a query between two writes counts nothing again.
+/// vectors). The counts are kept until the store or the cache changes (`memo.rs`): a query between two writes counts
+/// nothing again.
 pub async fn lag(
     store: &CodeStore,
     cache: Option<&VectorCache>,
@@ -1029,21 +1161,19 @@ pub async fn lag(
 ) -> Result<Lag, StoreError> {
     let model = cache.map(|c| c.fp_hex().to_string());
     let memo = store.memo();
-    let (attached, path) = (store.attached(), cache.map(|c| c.path().to_path_buf()));
+    // before the read begins: what it sees is never older than this
+    let now = store.now(cache);
+    let path = cache.map(|c| c.path().to_path_buf());
     Ok(store
         .handle()
-        .read(move |c| {
-            if let Some(p) = &path {
-                crate::store::ensure_vc(c, &attached, p)?;
-            }
-            let mut m = memo::lock(&memo);
-            let m = m.at(c)?;
+        .read_with(path, move |c| {
             let key = (model.clone(), view);
-            let n = match m.lag.get(&key) {
-                Some(n) => *n,
+            let kept = memo::lock(&memo).counts(&key, now);
+            let n = match kept {
+                Some(n) => n,
                 None => {
-                    let n = lag_counts(c, model.as_deref(), view)?;
-                    m.lag.insert(key, n);
+                    let n = lag_counts(c, model.is_some(), view)?;
+                    memo::lock(&memo).put_counts(key, now, n);
                     n
                 }
             };
@@ -1060,54 +1190,106 @@ pub async fn lag(
         .await?)
 }
 
+/// What lags in VIEW's rows, for an answer that asked for no vectors: the changed files that wait and how many files
+/// differ. It counts no chunks (`chunks_total` is 0): that is a pass over an index of the whole store after each write, and
+/// with a cold disk it was seconds of a question that has no use for the number.
+pub async fn rows_lag(store: &CodeStore, view: View) -> Result<Lag, StoreError> {
+    Ok(store
+        .handle()
+        .read(move |c| {
+            let differing = "select count(*) from file where tree = ?1";
+            Ok(Lag {
+                dirty_files: count(c, "select count(*) from dirty")?,
+                built_from: urdr::meta(c, META_BUILT_FROM)?.unwrap_or_default(),
+                differing_files: match view {
+                    View::Base => None,
+                    View::Tree(t) => Some(c.query_row(differing, [t.0], |r| r.get(0))?),
+                },
+                ..Lag::default()
+            })
+        })
+        .await?)
+}
+
 /// The count SQL answers, as a `u32`.
 fn count(c: &Connection, sql: &str) -> urdr::Result<u32> {
     let n: i64 = c.query_row(sql, [], |r| r.get(0))?;
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// With MODEL, its cache is attached as `vc`.
-fn lag_counts(c: &Connection, model: Option<&str>, view: View) -> urdr::Result<memo::Counts> {
-    let (mut chunks_behind, mut files_behind) = match model {
-        None => (0, 0),
-        Some(_) => {
-            let chunks = count(c, LAG_BEHIND_SQL)?;
-            // the files are counted only when something is behind
-            (
-                chunks,
-                if chunks == 0 {
-                    0
-                } else {
-                    count(c, LAG_FILES_SQL)?
-                },
-            )
-        }
+/// The counts of VIEW; WITH_MODEL, a cache is attached as `vc`, and what lacks a vector there is counted too.
+fn lag_counts(c: &Connection, with_model: bool, view: View) -> urdr::Result<memo::Counts> {
+    // what the rows of a worktree add to the base's total, and how many they are
+    let delta: Option<(i64, i64)> = match view {
+        View::Base => None,
+        View::Tree(t) => Some(c.query_row(LAG_TREE_SQL, [t.0], |r| Ok((r.get(0)?, r.get(1)?)))?),
     };
-    let mut chunks_total = count(c, LAG_TOTAL_SQL)?;
-    let mut differing_files = None;
-    if let View::Tree(t) = view {
-        // with no model nothing is behind: the vectors are an empty table (no cache need be attached)
-        let sql = match model {
-            Some(_) => LAG_TREE_SQL.to_string(),
-            None => LAG_TREE_SQL
-                .replace("vc.chunk_vec", "(select x'' as key where 0)")
-                .replace("vc.meta", "(select '' as key, '' as value where 0)"),
-        };
-        let (dt, db, df, rows): (i64, i64, i64, i64) = c.query_row(&sql, [t.0], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
-        let add = |n: u32, d: i64| u32::try_from((i64::from(n) + d).max(0)).unwrap_or(u32::MAX);
-        chunks_total = add(chunks_total, dt);
-        if model.is_some() {
-            chunks_behind = add(chunks_behind, db);
-            files_behind = add(files_behind, df);
-        }
-        differing_files = Some(u32::try_from(rows).unwrap_or(u32::MAX));
-    }
+    let (chunks_total, chunks_behind, files_behind) = if with_model {
+        // the chunks are read one by one here, so nothing counts them a second time
+        behind(c, view)?
+    } else {
+        let more = delta.map_or(0, |(more, _)| more);
+        let total = i64::from(count(c, LAG_TOTAL_SQL)?) + more;
+        // with no model nothing is behind
+        (u32::try_from(total.max(0)).unwrap_or(u32::MAX), 0, 0)
+    };
+    let differing_files = delta.map(|(_, rows)| u32::try_from(rows).unwrap_or(u32::MAX));
     Ok(memo::Counts {
         chunks_total,
         chunks_behind,
         files_behind,
         differing_files,
     })
+}
+
+/// The content key in R's column AT, read in place; none for a value that is no key.
+fn key_of(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<[u8; 32]>> {
+    Ok(<[u8; 32]>::try_from(r.get_ref(at)?.as_blob()?).ok())
+}
+
+/// Takes the chunk keys that ROWS give out of LACKING; ends when none is left.
+fn strike(lacking: &mut memo::Keys, mut rows: rusqlite::Rows<'_>) -> urdr::Result<()> {
+    while !lacking.is_empty()
+        && let Some(r) = rows.next()?
+    {
+        if let Some(key) = key_of(r, 0)? {
+            lacking.remove(&key);
+        }
+    }
+    Ok(())
+}
+
+/// How many chunks VIEW has, how many of them have no vector in the attached cache, those that a source refused aside, and
+/// how many files these are of.
+fn behind(c: &Connection, view: View) -> urdr::Result<(u32, u32, u32)> {
+    // the chunks in the order of the view's files, each with its file's number
+    let mut chunks: Vec<(u32, [u8; 32])> = Vec::new();
+    let mut lacking = memo::Keys::new();
+    {
+        let mut st = c.prepare(LAG_KEYS_SQL)?;
+        let mut rows = st.query([view.tree()])?;
+        let (mut file, mut path) = (0, String::new());
+        while let Some(r) = rows.next()? {
+            let of = r.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            if path != of {
+                file += 1;
+                of.clone_into(&mut path);
+            }
+            if let Some(key) = key_of(r, 1)? {
+                chunks.push((file, key));
+                lacking.insert(key);
+            }
+        }
+    }
+    let total = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
+    strike(&mut lacking, c.prepare(LAG_HELD_SQL)?.query([])?)?;
+    strike(&mut lacking, c.prepare(LAG_SKIPPED_SQL)?.query([])?)?;
+    let (mut count, mut files, mut last) = (0u32, 0u32, 0u32);
+    for (file, _) in chunks.iter().filter(|(_, key)| lacking.contains(key)) {
+        count = count.saturating_add(1);
+        if *file != last {
+            (files, last) = (files.saturating_add(1), *file);
+        }
+    }
+    Ok((total, count, files))
 }

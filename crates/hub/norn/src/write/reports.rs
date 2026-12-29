@@ -5,7 +5,7 @@
 use crate::store::{CoordError, WTx};
 use runstav::methods::plans::ReportSubmit;
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 use urdr::graph::link;
 
 /// A report that is submitted.
@@ -42,7 +42,7 @@ pub fn submit(tx: &mut WTx<'_>, new: ReportNew) -> Result<String, CoordError> {
         EntityNew {
             id: id.clone(),
             kind: "report".into(),
-            project: task.project,
+            home: Home::like(&task),
             title: Some(format!("report on {}", new.task)),
             status: None,
             body: None,
@@ -111,7 +111,7 @@ pub fn file(
                 EntityNew {
                     id,
                     kind: "todo".into(),
-                    project: t.project,
+                    home: Home::like(&t),
                     title,
                     status: Some("open".into()),
                     body: None,
@@ -129,7 +129,7 @@ pub fn file(
                 tx,
                 crate::lifecycle::task::Birth {
                     id,
-                    project: t.project,
+                    home: Home::like(&t),
                     title,
                     body: None,
                     priority: None,
@@ -198,7 +198,7 @@ pub fn file(
         EntityNew {
             id: note,
             kind: "note".into(),
-            project: t.project,
+            home: Home::like(&t),
             title: Some(format!("ledger: {task}")),
             status: None,
             body: Some(text),
@@ -267,7 +267,7 @@ mod tests {
             EntityNew {
                 id: id.into(),
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("t".into()),
                 status: Some("open".into()),
                 body: None,
@@ -398,7 +398,7 @@ mod tests {
             EntityNew {
                 id: "decision:7".into(),
                 kind: "decision".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("d".into()),
                 status: Some("current".into()),
                 body: None,

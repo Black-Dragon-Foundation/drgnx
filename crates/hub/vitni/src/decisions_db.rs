@@ -11,6 +11,8 @@
 //! This module is the one writer of the table: each owner reads and writes its own kind through [`get`], [`put`],
 //! [`del`] and [`all`], and takes over what an older hub kept in `runtime.db` with its own one-time carry-over.
 
+use runstav::stores::{Kind, Stores};
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 
 /// The kind of the editor's settings sets.
@@ -44,23 +46,36 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `decisions.db` in HUB_DIR on its own store thread (0600, WAL, `synchronous=NORMAL`: a commit makes no
 /// flush, the store's sync thread does), made or moved forward by its schema.
+#[cfg(any(test, feature = "test-support"))]
 pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     open_on(b, hub_dir, &urdr::disk::Disks::default())
 }
 
 /// [`open`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_on(
     b: &saman::Blocking,
     hub_dir: &Path,
     disks: &urdr::disk::Disks,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    let path = hub_dir.join("decisions.db");
+    open_at(b, &Stores::under(hub_dir), disks)
+}
+
+/// Open `decisions.db` where STORES has it ([`Stores::to_open`]), on its own store thread, with the store on DISKS
+/// (the hub's: one pressure for each disk of its stores).
+pub fn open_at(
+    b: &saman::Blocking,
+    stores: &Stores,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    let path = stores.to_open(b, Kind::Decisions)?;
     let spec = urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+        must_exist: stores.must_exist(Kind::Decisions),
         schema: Some(&SCHEMA),
     };
-    urdr::Store::spawn_on(b, spec, disks).map_err(|e| match e {
+    urdr::Store::spawn_on(b, spec, disks, saman::beat::Health::Shown).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }
@@ -199,4 +214,57 @@ pub async fn end(store: urdr::Store) {
     saman::spawn_blocking("a store ends", move |_b| store.shutdown())
         .await
         .unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runstav::stores::Numbers;
+
+    /// The two stores of this crate, each with a number of its own: the file is made in that folder, and none beside it.
+    #[test]
+    fn a_store_opens_in_the_folder_of_its_number() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let numbers = Numbers::WITHOUT_STATE_FILE
+                .with(Kind::Decisions, 2)
+                .with(Kind::Runtime, 5);
+            let stores = Stores::at(d.path(), d.path(), numbers);
+            for kind in [Kind::Decisions, Kind::Runtime] {
+                eitri::fs::create_dir_all(b, stores.folder(kind)).unwrap();
+            }
+            let disks = urdr::disk::Disks::default();
+            let missing = open_at(b, &stores, &disks).map(drop).unwrap_err();
+            let file = stores.file(Kind::Decisions);
+            assert!(
+                missing.message().contains(&*file.to_string_lossy()),
+                "{missing}"
+            );
+            assert!(crate::runtime_db::open_at(b, &stores, &disks).is_err());
+            for kind in [Kind::Decisions, Kind::Runtime] {
+                assert!(!eitri::fs::present(b, stores.file(kind)), "none is made");
+            }
+            // each as an update makes it, in its own folder
+            open(b, &stores.folder(Kind::Decisions))
+                .unwrap()
+                .0
+                .shutdown();
+            crate::runtime_db::open(b, &stores.folder(Kind::Runtime))
+                .unwrap()
+                .0
+                .shutdown();
+            let (decisions, _h) = open_at(b, &stores, &disks).unwrap();
+            let (runtime, _r) = crate::runtime_db::open_at(b, &stores, &disks).unwrap();
+            for kind in [Kind::Decisions, Kind::Runtime] {
+                assert!(eitri::fs::present(b, stores.file(kind)), "{kind:?}");
+                assert!(
+                    !eitri::fs::present(b, Stores::under(d.path()).file(kind)),
+                    "{kind:?} at number 0"
+                );
+            }
+            decisions.shutdown();
+            runtime.shutdown();
+        })
+        .unwrap();
+    }
 }

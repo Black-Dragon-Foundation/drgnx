@@ -106,8 +106,8 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     let misses = flag(args, "--misses")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            std::env::var_os("DRGNX_RUN_TMP")
-                .or_else(|| std::env::var_os("TMPDIR"))
+            stig::var_os("DRGNX_RUN_TMP")
+                .or_else(|| stig::var_os("TMPDIR"))
                 .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
                 .join("replay")
                 .join("misses.jsonl")
@@ -620,7 +620,7 @@ impl Replay {
 
     /// The agent's recorded model call, re-sent to its own gateway (which forwards it to the LLM replayer).
     fn resend(&self, b: &saman::Blocking, line: &Line) {
-        let Ok(base) = std::env::var("ANTHROPIC_BASE_URL") else {
+        let Some(base) = stig::var("ANTHROPIC_BASE_URL") else {
             self.miss(
                 b,
                 &json!({}),
@@ -630,7 +630,7 @@ impl Replay {
                 "a recorded model call, and no ANTHROPIC_BASE_URL to re-send it to",
             )
         };
-        let token = std::env::var("ANTHROPIC_AUTH_TOKEN").unwrap_or_default();
+        let token = stig::var("ANTHROPIC_AUTH_TOKEN").unwrap_or_default();
         let url = format!(
             "{}{}",
             base.trim_end_matches('/'),

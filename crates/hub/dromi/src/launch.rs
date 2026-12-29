@@ -1,10 +1,11 @@
-//! Sandboxed launch (Task 10; `docs/develop/gleipnir.md`, "Ratatoskr's side"): `launch::spawn(env, plan, req,
+//! Sandboxed launch (Task 10; `docs/develop/gleipnir.md`, "Ratatoskr's side"): `launch::spawn(sb, env, plan, req,
 //! browser) -> Launch` for every worker and manager (its worktree writable, the lock's protected paths read-only, the
-//! network the matrix's `network` cell grants), `launch::spawn_plain(env, plan, sid, browser)` for a chat with no
-//! project (still in Gleipnir: a scratch cwd, provider network only) and `launch::spawn_chat(env, plan, sid, project,
-//! browser)` for a chat in a project (the project read-only, its scratch dir writable, provider network only); each
-//! with the session's browser when it has one.  [`kind`] picks one.  No code path
-//! starts a session unsandboxed: `Unsandboxed` is never granted here, and a host with no sandbox refuses the launch.
+//! network the matrix's `network` cell grants), `launch::spawn_plain(sb, env, plan, sid, browser)` for a chat with no
+//! project (still in Gleipnir: a scratch cwd, provider network only) and `launch::spawn_chat(sb, env, plan, sid,
+//! project, browser)` for a chat in a project (the project read-only, its scratch dir writable, provider network only);
+//! each with the session's browser when it has one.  [`kind`] picks one.  SB is the sandbox [`detect`] found: the caller
+//! asks once for a launch, since what it tells the agent (its MCP bridge's path) holds in that sandbox only.  No code
+//! path starts a session unsandboxed: `Unsandboxed` is never granted here, and a host with no sandbox refuses the launch.
 
 //!
 //! It lives here, beside the sandbox it launches in, so the jobs (`leidangr`) and the sessions reach it from below;
@@ -47,9 +48,10 @@ pub struct Launch {
 
 /// A worker or manager session's launch: its worktree is the only project path it can write.  A `Role::Chat` is
 /// refused (a chat has no worktree: [`spawn_plain`] or [`spawn_chat`]).
-/// ENV is the hub's environment with the login shell's variables applied (`ShellEnv::paths_env`).  BROWSER is the
-/// session's browser, when it has one.
+/// SB is the sandbox it runs in ([`detect`]).  ENV is the hub's environment with the login shell's variables applied
+/// (`ShellEnv::paths_env`).  BROWSER is the session's browser, when it has one.
 pub async fn spawn(
+    sb: &Sandbox,
     env: &Env,
     plan: &LaunchPlan,
     req: &SandboxReq,
@@ -65,7 +67,7 @@ pub async fn spawn(
     let (plan, mut shape) = on_fs(move |b| Ok(worktree_launch(b, &plan, &req))).await?;
     shape.browser = browser;
     shape.resume = resume;
-    launch(env, &plan, &shape).await.map(with_stdin)
+    launch_with(sb, env, &plan, &shape).await.map(with_stdin)
 }
 
 /// F, the part of a launch that reads and writes files (the git folders, the session dir, the spec), on the blocking
@@ -114,6 +116,7 @@ pub fn worktree_launch(
 /// A chat with no project, still in Gleipnir: its cwd is a scratch dir of its own (`scratch_dir`), nothing of the
 /// project or the home is bound beyond the CLI's own login dir, and only the provider's network is reachable.
 pub async fn spawn_plain(
+    sb: &Sandbox,
     env: &Env,
     plan: &LaunchPlan,
     sid: &str,
@@ -138,11 +141,12 @@ pub async fn spawn_plain(
         browser,
         resume,
     };
-    launch(env, plan, &shape).await.map(with_stdin)
+    launch_with(sb, env, plan, &shape).await.map(with_stdin)
 }
 
 /// A chat in a project (design §4.2: project-scoped, read access per the matrix): [`chat_launch`]'s shape.
 pub async fn spawn_chat(
+    sb: &Sandbox,
     env: &Env,
     plan: &LaunchPlan,
     sid: &str,
@@ -159,7 +163,7 @@ pub async fn spawn_chat(
     let (plan, mut shape) = on_fs(move |b| chat_launch(b, &env2, &plan, &sid, &project)).await?;
     shape.browser = browser;
     shape.resume = resume;
-    launch(env, &plan, &shape).await.map(with_stdin)
+    launch_with(sb, env, &plan, &shape).await.map(with_stdin)
 }
 
 /// The plan and shape of a chat in PROJECT: the project (as its true name: the editor's `default-directory` ends in a
@@ -242,9 +246,18 @@ pub fn kind(role: Role, cwd: &Path, scratch: &Path) -> Kind {
 
 /// Validate and prepare `shape` for `plan` on this host, in the sandbox [`detect`] finds.  Nothing is spawned.
 pub async fn launch(env: &Env, plan: &LaunchPlan, shape: &SessionShape) -> Result<Launch, Refusal> {
-    let sb = detect().await?;
+    launch_with(&detect().await?, env, plan, shape).await
+}
+
+/// [`launch`] in SB, the sandbox [`detect`] found for it.
+async fn launch_with(
+    sb: &Sandbox,
+    env: &Env,
+    plan: &LaunchPlan,
+    shape: &SessionShape,
+) -> Result<Launch, Refusal> {
     let shape = with_replay_dirs(shape, spegill::replay_dirs().as_ref());
-    let (env, plan) = (env.clone(), plan.clone());
+    let (sb, env, plan) = (sb.clone(), env.clone(), plan.clone());
     on_fs(move |b| launch_on(b, &env, &sb, &plan, &shape)).await
 }
 

@@ -257,6 +257,11 @@ impl Log {
                     | Record::Saved { .. }
                     | Record::Applied(_)
                     | Record::Saving { .. }
+                    | Record::Base { .. }
+                    | Record::Disk(_)
+                    | Record::Step(_)
+                    | Record::Text { .. }
+                    | Record::Whole(_)
                     | Record::End,
                 ) => {}
             }
@@ -448,6 +453,11 @@ impl Log {
                         | Record::Saved { .. }
                         | Record::Applied(_)
                         | Record::Saving { .. }
+                        | Record::Base { .. }
+                        | Record::Disk(_)
+                        | Record::Step(_)
+                        | Record::Text { .. }
+                        | Record::Whole(_)
                         | Record::End => {}
                     }
                 }
@@ -458,6 +468,11 @@ impl Log {
                     | Record::Saved { .. }
                     | Record::Applied(_)
                     | Record::Saving { .. }
+                    | Record::Base { .. }
+                    | Record::Disk(_)
+                    | Record::Step(_)
+                    | Record::Text { .. }
+                    | Record::Whole(_)
                     | Record::End => {}
                 }
                 skra::frame(&payload, &mut out);

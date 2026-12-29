@@ -17,6 +17,8 @@ pub struct Written {
     pub removed: u32,
     /// The stream's version the folder holds now.
     pub at: Version,
+    /// The files that were left as they were on disk: the store does not know their text.
+    pub unknown: Vec<PathBuf>,
 }
 
 /// The file at `abs`, or none when there is none.
@@ -30,6 +32,10 @@ fn current(b2: &saman::Blocking, abs: &Path) -> villa::Result<Option<Vec<u8>>> {
 
 /// Writes the files of stream `s` under `root`: only those whose bytes differ, each through a temporary file and a
 /// rename. The files of documents that the stream removed or renamed go. Run again, it writes nothing.
+///
+/// Only tests can call it (feature `test-hooks`): a private file that was renamed or removed is not handled in all
+/// cases.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn materialise(
     b: &saman::Blocking,
     st: &mut Store,
@@ -37,9 +43,12 @@ pub fn materialise(
     root: &Path,
 ) -> villa::Result<Written> {
     let at = st.stream_version(b, s)?;
-    let live = st.paths(b, s)?;
+    let spor::Walk {
+        files: known,
+        left_out,
+    } = st.walk(b, s)?;
     let mut files = 0;
-    for path in live.keys() {
+    for path in known.keys() {
         plain(path)?;
         let bytes = st
             .text(b, s, path)?
@@ -69,7 +78,7 @@ pub fn materialise(
         }
     }
     let mut removed = 0;
-    let live_paths: BTreeSet<PathBuf> = live.into_keys().collect();
+    let live_paths: BTreeSet<PathBuf> = known.keys().chain(left_out.keys()).cloned().collect();
     for path in ever.difference(&live_paths) {
         plain(path)?;
         let abs = root.join(path);
@@ -78,5 +87,10 @@ pub fn materialise(
             removed += 1;
         }
     }
-    Ok(Written { files, removed, at })
+    Ok(Written {
+        files,
+        removed,
+        at,
+        unknown: left_out.into_keys().collect(),
+    })
 }

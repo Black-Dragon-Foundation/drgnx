@@ -15,20 +15,32 @@ pub(crate) const TEXT_CAP: u64 = 4 << 20;
 /// The most bytes of git's `packed-refs` Hrafn reads (a repository with a million refs has about 80 MB).
 pub(crate) const PACKED_REFS_CAP: u64 = 256 << 20;
 
+/// The variables of git that say where the user's own git config is. No other `GIT_*` counts for a search: `GIT_DIR` and the
+/// like of a git hook that started the hub would name another repository, and `GIT_CONFIG_COUNT` with its keys and values
+/// can hold a token.
+pub const GIT_CONFIG_VARS: [&str; 3] = [
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+];
+
+/// The other names that a child may see of the hub's environment.
+fn plain_vars() -> [&'static str; 6] {
+    [
+        "PATH",
+        stig::HOME_VAR,
+        stig::Xdg::Config.var(),
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+    ]
+}
+
 /// What a child may see of the hub's environment.
 fn env() -> Vec<(OsString, OsString)> {
-    draugr::env::build(
-        &[
-            "PATH",
-            stig::HOME_VAR,
-            stig::Xdg::Config.var(),
-            "LANG",
-            "LC_ALL",
-            "TMPDIR",
-        ],
-        &["GIT_"],
-        &[("GIT_OPTIONAL_LOCKS", "0".as_ref())],
-    )
+    let mut allow = plain_vars().to_vec();
+    allow.extend(GIT_CONFIG_VARS);
+    draugr::env::build(&allow, &[], &[("GIT_OPTIONAL_LOCKS", "0".as_ref())])
 }
 
 /// PROGRAM with ARGS, started in CWD; its stdin is a pipe when `piped_stdin`, else `/dev/null`.
@@ -75,17 +87,12 @@ mod tests {
             .into_iter()
             .map(|(k, _)| k.to_string_lossy().into_owned())
             .collect();
-        let allowed = [
-            "PATH",
-            stig::HOME_VAR,
-            stig::Xdg::Config.var(),
-            "LANG",
-            "LC_ALL",
-            "TMPDIR",
-        ];
         for n in &names {
+            let n = n.as_str();
             assert!(
-                allowed.contains(&n.as_str()) || n.starts_with("GIT_"),
+                plain_vars().contains(&n)
+                    || GIT_CONFIG_VARS.contains(&n)
+                    || n == "GIT_OPTIONAL_LOCKS",
                 "{n} reaches a child"
             );
         }

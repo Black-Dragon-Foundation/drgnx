@@ -1,7 +1,7 @@
 //! The affected groups of a merge batch (`docs/develop/orchestration.md`, "Affected groups"): the groups the base's
 //! own tool names for the batch's combined diff (`bin/drgnx test --affected A..B --json`), each run at the combined
 //! tree through the queue; the batch merges when every group is green, a failing row tolerated only when the base's
-//! `test/frozen.eld` lists it.
+//! `test/frozen.toml` lists it.
 
 use serde::Deserialize;
 

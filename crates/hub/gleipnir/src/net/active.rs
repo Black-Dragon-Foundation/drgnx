@@ -13,11 +13,24 @@ pub(super) struct Active<T> {
     inner: T,
     last: Arc<AtomicU64>,
     began: Duration,
+    /// The bytes read by every stream that shares the counter, and the most they may be.
+    cap: Option<(Arc<AtomicU64>, u64)>,
 }
 
 impl<T> Active<T> {
     pub(super) fn new(inner: T, last: Arc<AtomicU64>, began: Duration) -> Self {
-        Active { inner, last, began }
+        Active {
+            inner,
+            last,
+            began,
+            cap: None,
+        }
+    }
+
+    /// Counts what is read in COUNT; a read that takes it over MAX fails, which ends the tunnel.
+    pub(super) fn capped(mut self, count: Arc<AtomicU64>, max: u64) -> Self {
+        self.cap = Some((count, max));
+        self
     }
 
     fn touch(&self) {
@@ -37,6 +50,14 @@ impl<T: AsyncRead + Unpin> AsyncRead for Active<T> {
         let r = Pin::new(&mut self.inner).poll_read(cx, buf);
         if matches!(r, std::task::Poll::Ready(Ok(()))) && buf.filled().len() > before {
             self.touch();
+            let got = (buf.filled().len() - before) as u64;
+            if let Some((count, max)) = &self.cap
+                && count.fetch_add(got, Ordering::SeqCst) + got > *max
+            {
+                return std::task::Poll::Ready(Err(io::Error::other(
+                    "the transfer is over the size limit",
+                )));
+            }
         }
         r
     }

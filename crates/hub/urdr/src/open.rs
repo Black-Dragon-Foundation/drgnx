@@ -6,13 +6,17 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const BUSY: Duration = Duration::from_secs(5);
+/// How long a connection waits for a lock of another one.
+pub(crate) const BUSY: Duration = Duration::from_secs(5);
 
 /// How long [`open_store_within`] sleeps between two looks at a file another connection holds.
 const BUSY_POLL: Duration = Duration::from_millis(50);
 
 pub enum Mode {
-    ReadOnly,
+    /// Never writes. The store has the read lane too: READERS threads, each on a read-only connection of its own.
+    ReadOnly {
+        readers: usize,
+    },
     ReadWrite {
         file_mode: u32,
     },
@@ -24,9 +28,23 @@ pub enum Mode {
     Offline,
 }
 
+impl Mode {
+    /// How many reader threads the store's read lane has: the mode's own for a read-only store, [`READERS`] for the rest.
+    pub fn readers(&self) -> usize {
+        match self {
+            Mode::ReadOnly { readers } => (*readers).max(1),
+            _ => crate::thread::READERS,
+        }
+    }
+}
+
 pub struct StoreSpec {
     pub path: PathBuf,
     pub mode: Mode,
+    /// The file must be there, with its tables: one that is missing or empty is refused ([`schema::RefuseWhy::Missing`]) at
+    /// each open and each open again, and nothing is made in its place. False: such a file is made. Only
+    /// `Mode::ReadWrite` reads it: the other modes never make a file.
+    pub must_exist: bool,
     /// The file's schema chain (`schema::open` makes, keeps or migrates the file by it). `None` only for
     /// `Mode::ReadOnly`, which never writes a schema. [`Mode::Offline`] takes it as the file's kind.
     pub schema: Option<&'static Schema>,
@@ -55,6 +73,14 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// A one-shot look at a file this process holds no store on (a probe: the update's pre-check of a store, a cache's
+/// header, a session's old file): read-only, never creates or checkpoints, closed when the value drops. The one way
+/// for code outside a store to read a file it does not own; a store's own reads go through its read lane
+/// ([`crate::Handle::read`]), never through this.
+pub fn open_probe(path: &Path) -> Result<Connection> {
+    open_readonly(path)
+}
+
 /// A connection to the made file at PATH that only maintains it: the store's sync thread checkpoints the WAL on it, so
 /// the disk's flush is that thread's wait and never the owner thread's. Nothing is created, migrated or written but by
 /// the checkpoint.
@@ -79,8 +105,16 @@ pub fn open_scratch(path: &Path) -> Result<Connection> {
 
 /// A connection to the file at PATH, made when it is missing, with SQLite's own journal: a test fixture's database,
 /// seeded by [`run_script`] and read by a hub or by [`query_json`], or a made store that a test changes the way an
-/// outside writer would (a number set back, a row taken away). Never the open of a store in the hub's own code.
+/// outside writer would (a number set back, a row taken away). Never the open of a store in the hub's own code: only
+/// tests reach it (`test-support`); a harness seeds with [`seed`] and [`seed_into`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_fixture(path: &Path) -> Result<Connection> {
+    plain(path)
+}
+
+/// A read-write connection to the file at PATH (made when missing) with SQLite's own journal: the open of
+/// [`open_fixture`], [`seed`] and [`seed_into`].
+fn plain(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -90,9 +124,56 @@ pub fn open_fixture(path: &Path) -> Result<Connection> {
 }
 
 /// A connection to a database that lives in memory and has no file: a test's scratch schema, or the fixture that a dump
-/// is compared with. Never a store of the hub's.
+/// is compared with. Never a store of the hub's: only tests reach it (`test-support`).
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_memory() -> Result<Connection> {
+    let conn = stand_in()?;
+    keys_on(&conn)?;
+    Ok(conn)
+}
+
+/// The foreign keys that a schema declares are kept on CONN: a row that names a missing key is refused, not kept as an
+/// orphan. The bundled SQLite turns them on by default (`SQLITE_DEFAULT_FOREIGN_KEYS=1`), but this states the rule for
+/// any build (a system SQLite or another build flag has them off).
+pub(crate) fn keys_on(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
+
+/// A connection with no file, which serves nothing: what a store's thread holds while its file is not open.
+pub(crate) fn stand_in() -> Result<Connection> {
     Ok(Connection::open_in_memory()?)
+}
+
+/// A new file at PATH, made with SCRIPT (a test harness's seed of a case's database) and closed before this returns: a
+/// path that exists is refused ([`Error::Exists`]), so the seed never writes into a store. For a write into a file that
+/// exists while no hub runs, [`seed_into`]; for one while a hub runs, the hub's own writer.
+pub fn seed(b: &saman::Blocking, path: &Path, script: &str) -> Result<()> {
+    if eitri::fs::present(b, path) {
+        return Err(Error::Exists(path.display().to_string()));
+    }
+    let conn = plain(path)?;
+    run_script(&conn, script)?;
+    conn.close().map_err(|(_, e)| Error::Sqlite(e))
+}
+
+/// SCRIPT run on the existing file at PATH while no writer holds it (a test harness's outside change between a hub's
+/// stop and its next start): the file's writer lease is taken first, so a live store's file is refused
+/// ([`Error::Leased`]); a missing file is [`Error::Missing`]. The connection closes, then the lease goes, before this
+/// returns.
+pub fn seed_into(b: &saman::Blocking, path: &Path, script: &str) -> Result<()> {
+    if !eitri::fs::present(b, path) {
+        return Err(Error::Missing);
+    }
+    let lease = crate::lease::Lease::take(b, path)?;
+    // no SQLITE_OPEN_CREATE: the file is the one the lease names, never a new one
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(BUSY)?;
+    run_script(&conn, script)?;
+    conn.close().map_err(|(_, e)| Error::Sqlite(e))?;
+    drop(lease);
+    Ok(())
 }
 
 /// The statements of SQL run on CONN, in one batch (a fixture's schema and rows).
@@ -146,7 +227,7 @@ pub fn open_store_within(
     busy: Duration,
 ) -> Result<Connection> {
     let file_mode = match spec.mode {
-        Mode::ReadOnly => return open_readonly(&spec.path),
+        Mode::ReadOnly { .. } => return open_readonly(&spec.path),
         Mode::Offline => {
             let Some(chain) = spec.schema else {
                 return Err(Error::Io(std::io::Error::other(
@@ -168,6 +249,7 @@ pub fn open_store_within(
     let cfg = Cfg {
         file_mode,
         busy: Duration::ZERO,
+        must_exist: spec.must_exist,
     };
     let began = stund::now();
     let opened = loop {
@@ -187,7 +269,24 @@ pub fn open_store_within(
         }
     };
     match opened {
-        (Some(conn), _) => Ok(conn),
+        (Some(conn), _) => {
+            // the open waits by itself (above); from now on a write that meets the sync thread's cut of the log waits for it
+            // (a moment: `sync::CUT_HOLD` and the copy of a small rest) and does not fail as "locked"
+            conn.busy_timeout(BUSY)?;
+            keys_on(&conn)?;
+            Ok(conn)
+        }
+        (
+            None,
+            schema::Opened::Refused {
+                found,
+                why: schema::RefuseWhy::NeedsUpdate,
+            },
+        ) => Err(Error::Refused(format!(
+            "{} at {}",
+            schema::needs_update(chain.file, found, chain.target()),
+            spec.path.display()
+        ))),
         (None, opened) => Err(Error::Refused(format!(
             "{} at {}: {opened:?}",
             chain.file,
@@ -260,6 +359,7 @@ mod tests {
                 let spec = || StoreSpec {
                     path: file.clone(),
                     mode: Mode::ReadWrite { file_mode: 0o600 },
+                    must_exist: false,
                     schema: Some(schema),
                 };
                 let want = if full { 2 } else { 1 };
@@ -287,6 +387,7 @@ mod tests {
             let spec = || StoreSpec {
                 path: file.clone(),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&R),
             };
             for round in 0..200 {
@@ -321,6 +422,7 @@ mod tests {
             let spec = StoreSpec {
                 path: file.clone(),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&R),
             };
             let wait = Duration::from_millis(100);
@@ -352,6 +454,7 @@ mod tests {
             let spec = StoreSpec {
                 path: file,
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&R),
             };
             let clock = stund::Manual::default();

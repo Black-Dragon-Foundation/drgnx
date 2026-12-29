@@ -93,11 +93,13 @@ pub struct Commit {
     pub amend: bool,
 }
 
-/// A commit made: its id.
+/// A commit made: its id, and what the user is told of how git ran.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Committed {
     pub sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// The repository at ROOT: `git/branches`, `git/undo-commit`.

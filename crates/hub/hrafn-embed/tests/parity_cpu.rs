@@ -50,10 +50,8 @@ fn spec(id: &str) -> &'static ModelSpec {
 }
 
 fn dir(id: &str) -> PathBuf {
-    PathBuf::from(
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"),
-    )
-    .join(id)
+    PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"))
+        .join(id)
 }
 
 fn embedder(

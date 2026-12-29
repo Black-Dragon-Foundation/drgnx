@@ -16,6 +16,9 @@ use super::load::{self, FileState, Kv, Loaded, Problem, Stamp};
 use super::overrides::{self, Override};
 use super::{RuntimeValues, defaults, providers, trust};
 
+mod view;
+pub use view::View;
+
 /// A setting as one level's file has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerValue {
@@ -203,6 +206,29 @@ struct Served {
     local: Option<PathBuf>,
 }
 
+/// Which `.git` entry a folder is under: where it is, its file, when it was made, and for a `.git` file when it was last
+/// changed (it can be written over to name another repository; a `.git` folder changes with each commit). A read of the
+/// file system, no process.
+type GitMark = (
+    PathBuf,
+    u64,
+    u64,
+    Option<std::time::SystemTime>,
+    Option<(i64, i64)>,
+);
+
+/// The [`GitMark`] of the folder AT; none outside a repository.
+fn git_mark(b: &saman::Blocking, at: &Path) -> Option<GitMark> {
+    use std::os::unix::fs::MetadataExt as _;
+    at.ancestors().find_map(|a| {
+        let entry = a.join(".git");
+        let meta = eitri::fs::symlink_metadata(b, &entry).ok()?;
+        let changed = meta.is_file().then(|| (meta.ctime(), meta.ctime_nsec()));
+        let made = meta.created().ok();
+        Some((entry, meta.dev(), meta.ino(), made, changed))
+    })
+}
+
 impl Served {
     /// The project file of the worktree.
     fn project_file(&self) -> PathBuf {
@@ -224,6 +250,8 @@ pub struct Settings {
     stamps: Mutex<Vec<Stamp>>,
     /// The projects the hub serves, by project id ([`Settings::serve`]).
     served: Mutex<BTreeMap<String, Served>>,
+    /// The project that identify gave for a folder, with the [`GitMark`] the folder had then.
+    identified: Mutex<BTreeMap<PathBuf, (Option<GitMark>, String)>>,
     /// Told when a project is served ([`Settings::served_moved`]).
     served_moved: tokio::sync::Notify,
     /// The overrides of trust keys waiting for the user ([`Settings::ask_overrides`]); never stored.
@@ -254,6 +282,11 @@ pub struct Settings {
     /// Held across the replace of `current`, the step of `version` and the publish of that version, so that versions
     /// reach the bus in order and an older build of `current` never replaces a newer one.
     order: Mutex<()>,
+    /// The generation of the stack at the last recompute, under `order`.
+    published: AtomicU64,
+    /// The generation of what a [`View`] is made of: every change of the settings goes through `recompute`, which
+    /// moves it.
+    view_moved: tokio::sync::watch::Sender<u64>,
 }
 
 /// The settings' name on the change bus.
@@ -290,11 +323,13 @@ impl Settings {
             editor: editor_values(&stack),
         });
         Settings {
+            published: AtomicU64::new(stack.snapshot().generation()),
             stack,
             current: Mutex::new(initial),
             last_read: Mutex::new(load::LastRead::default()),
             stamps: Mutex::new(Vec::new()),
             served: Mutex::new(BTreeMap::new()),
+            identified: Mutex::new(BTreeMap::new()),
             served_moved: tokio::sync::Notify::new(),
             held: Mutex::new(HeldSet::default()),
             kept: Mutex::new(Kv::default()),
@@ -308,6 +343,7 @@ impl Settings {
             bus: OnceLock::new(),
             version: AtomicU64::new(0),
             order: Mutex::new(()),
+            view_moved: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -466,6 +502,16 @@ impl Settings {
     /// files.
     pub fn serve(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<(String, Vec<Value>)> {
         let who = self.identify(b, root)?;
+        self.serve_as(b, who, root)
+    }
+
+    /// [`Settings::serve`] of ROOT, a checkout of the project WHO.
+    fn serve_as(
+        &self,
+        b: &saman::Blocking,
+        who: norn::project::Identity,
+        root: &Path,
+    ) -> std::io::Result<(String, Vec<Value>)> {
         let (main, id) = (who.root, who.id);
         let served = Served {
             worktree: eitri::fs::canonicalize(b, root)?,
@@ -507,13 +553,10 @@ impl Settings {
     fn project_key(&self, project: Option<&str>) -> Option<String> {
         let p = project?;
         let served = saman::lock(&self.served);
-        if served.contains_key(p) {
-            return Some(p.to_string());
-        }
-        let by_root = served
+        let folders = served
             .iter()
-            .find(|(_, s)| s.worktree == Path::new(p) || s.main == Path::new(p));
-        Some(by_root.map_or(p, |(id, _)| id.as_str()).to_string())
+            .map(|(id, s)| (id.as_str(), s.worktree.as_path(), s.main.as_path()));
+        Some(view::key_of(p, folders))
     }
 
     /// The stamps of every file the stack reads: the user's, the machine's and each served project's two.
@@ -687,16 +730,39 @@ impl Settings {
 
     /// What is in effect now for no project: read again from the stack.
     /// The id of FOLDER's project, served when it was not (so its project files count). Blocking: runs git.
-    fn serve_folder(&self, b: &saman::Blocking, folder: &Path) -> villa::Result<String> {
-        let id = self
+    fn serve_folder(
+        &self,
+        b: &saman::Blocking,
+        folder: &Path,
+    ) -> villa::Result<norn::project::Identity> {
+        let who = self
             .identify(b, folder)
-            .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?
-            .id;
-        if !saman::lock(&self.served).contains_key(&id) {
+            .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
+        if !saman::lock(&self.served).contains_key(&who.id) {
             self.serve(b, folder)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
         }
-        Ok(id)
+        Ok(who)
+    }
+
+    /// [`Settings::serve_folder`], which identifies with git, only for a folder that was not identified before or that
+    /// now holds another repository: a setting is read on each tool call of an agent, inside the hook's limit.
+    fn folder_id(&self, b: &saman::Blocking, folder: &Path) -> villa::Result<String> {
+        let real = eitri::fs::canonicalize(b, folder).unwrap_or_else(|_| folder.to_path_buf());
+        let mark = git_mark(b, &real);
+        let known = saman::lock(&self.identified).get(&real).cloned();
+        if let Some((then, id)) = known
+            && then == mark
+            && saman::lock(&self.served).contains_key(&id)
+        {
+            return Ok(id);
+        }
+        let who = self.serve_folder(b, folder)?;
+        // an answer that git had no part in is a guess: the next read asks again
+        if who.git_error.is_none() {
+            saman::lock(&self.identified).insert(real, (mark, who.id.clone()));
+        }
+        Ok(who.id)
     }
 
     /// Setting KEY's value in effect for FOLDER's project (none: the user's levels only), where it comes from, and
@@ -713,11 +779,16 @@ impl Settings {
                 "There is no setting `{key}`."
             )));
         }
-        let id = folder.map(|f| self.serve_folder(b, f)).transpose()?;
+        let id = folder.map(|f| self.folder_id(b, f)).transpose()?;
         let scope = scope(id.as_deref());
         let snap = self.stack.snapshot();
         let value = snap.value_in(key, &scope)?;
-        let from = snap.provenance_in(key, &scope)?.to_string();
+        let from: Vec<String> = snap
+            .sources_in(key, &scope)?
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let from = from.join(", joined with ");
         let mut layers = Vec::new();
         let mut push = |level: &'static str, path: Option<PathBuf>| {
             let Some(path) = path else { return };
@@ -847,7 +918,7 @@ impl Settings {
                         "{key} may not be set in a repository's file ({why}); set it at the project-local level, which is yours."
                     )));
                 }
-                let id = self.serve_folder(b, folder)?;
+                let id = self.serve_folder(b, folder)?.id;
                 let worktree = saman::lock(&self.served)
                     .get(&id)
                     .map(|s| s.worktree.clone())
@@ -908,10 +979,39 @@ impl Settings {
         self.values_for(None).work_loop_records_need_manager
     }
 
+    /// Whether a bound outside manager starts hub-run workers (`agents.outside-manager`): the user's own value, read from
+    /// the settings in memory at each call.
+    pub fn outside_manager(&self) -> bool {
+        self.values_for(None).agents_outside_manager
+    }
+
+    /// The gateway's rule for the old tool results of a hub-run agent (`agents.clear-*`), read from the settings in memory
+    /// at each call: the trigger in tokens, the newest uses kept, the least a clear must free.
+    pub fn clear_rule(&self) -> (u32, u32, u32) {
+        let v = self.values_for(None);
+        (
+            v.agents_clear_trigger,
+            v.agents_clear_keep,
+            v.agents_clear_at_least,
+        )
+    }
+
     /// The calls after which an agent's seen range is sent in full again (`workbench.seen-max-calls`), read from the
     /// settings in memory at each call.
     pub fn workbench_seen_max_calls(&self) -> u64 {
         u64::from(self.values_for(None).workbench_seen_max_calls)
+    }
+
+    /// The command `tx check` formats the changed files with (`workbench.format-command`): the user's own value, read from
+    /// the settings in memory at each call.
+    pub fn workbench_format_command(&self) -> Option<String> {
+        self.values_for(None).workbench_format_command
+    }
+
+    /// The command `tx check` runs for the project's file rules (`workbench.file-rules-command`): the user's own value, read
+    /// from the settings in memory at each call.
+    pub fn workbench_file_rules_command(&self) -> Option<String> {
+        self.values_for(None).workbench_file_rules_command
     }
 
     /// Set whether only the user closes tasks: at the `user` level, or in the project-local file of FOLDER's project.
@@ -948,6 +1048,8 @@ impl Settings {
     }
 
     fn recompute(&self) {
+        // read before the values: a change that comes while they are read is published by the recompute that follows it
+        let stack = self.stack.snapshot().generation();
         let read = saman::lock(&self.last_read).clone();
         let loaded = load::assemble(&self.stack, &read);
         let editor = editor_values(&self.stack);
@@ -959,12 +1061,16 @@ impl Settings {
             *cur = Arc::new(Current { loaded, editor });
             moved
         };
-        if moved {
+        // a file of one project moves the stack and leaves the values for no project as they were
+        let of_a_project = self.published.swap(stack, Ordering::AcqRel) != stack;
+        if moved || of_a_project {
             self.transition(&order);
         }
+        // a project's set or a served project can change with the values for no project as they were
+        self.view_moved.send_modify(|generation| *generation += 1);
     }
 
-    /// What is in effect for some project moved though the values for no project did not (a project's override): one
+    /// What is in effect may have moved for a reader that [`Settings::recompute`] does not know (a project's override): one
     /// more version, one change on the bus. The caller has put the override in place.
     pub fn moved(&self) {
         let order = saman::lock(&self.order);
@@ -994,6 +1100,97 @@ impl Settings {
         load::values_in(&self.stack.snapshot(), &scope(key.as_deref()))
     }
 
+    /// The branches that a merge of FOLDER's project lands in (`work.integration-branches`), or why they are not known
+    /// ([`Settings::values_in`]).
+    pub async fn integration_branches_in(
+        self: &Arc<Self>,
+        folder: &Path,
+    ) -> villa::Result<Vec<String>> {
+        let v = self.values_in(folder, "work.integration-branches").await?;
+        Ok(v.work_integration_branches)
+    }
+
+    /// The green runs that prove a flake of FOLDER's project fixed (`work.flake-proof-runs`), or why they are not known
+    /// ([`Settings::values_in`]).
+    pub async fn flake_proof_runs_in(self: &Arc<Self>, folder: &Path) -> villa::Result<u32> {
+        let v = self.values_in(folder, "work.flake-proof-runs").await?;
+        Ok(v.work_flake_proof_runs)
+    }
+
+    /// The names that the settings of the project WHO are under, after its settings files are read: its id, then the name of
+    /// its folder, under which a client may have sent values. A project that nobody asked for yet is served here, so that
+    /// its files count for who reads its settings next.
+    pub async fn files_read(
+        self: &Arc<Self>,
+        who: norn::project::Identity,
+    ) -> villa::Result<Vec<String>> {
+        let folder = who
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let names = std::iter::once(who.id.clone()).chain(folder).collect();
+        self.serve_once(who).await?;
+        Ok(names)
+    }
+
+    /// The project WHO is served from now on, its files read, when it was not. An error for a new folder that git cannot say
+    /// anything about: it can be in a project whose settings nobody would see.
+    async fn serve_once(self: &Arc<Self>, who: norn::project::Identity) -> villa::Result<()> {
+        if let (Some(why), norn::project::State::Provisional(_)) = (&who.git_error, &who.state) {
+            return Err(villa::Error::invalid(why.clone()));
+        }
+        let id = who.id.clone();
+        if saman::lock(&self.served).contains_key(&id) {
+            return Ok(());
+        }
+        let me = self.clone();
+        let (_, problems) = saman::blocking::FS
+            .run("settings-serve", move |b| {
+                let root = who.root.clone();
+                me.serve_as(b, who, &root)
+            })
+            .await
+            .map_err(|e| villa::Error::internal(e.to_string()))?
+            .map_err(|e| villa::Error::io(e.to_string()))?;
+        for p in problems {
+            tracing::warn!(project = %id, "settings: {p}");
+        }
+        Ok(())
+    }
+
+    /// The runtime values of the project that FOLDER is in, for a reader of KEY. The project is served when it was not,
+    /// so that its files count. A folder that is no repository and no project of its own has the values of no project.
+    ///
+    /// An error is never answered with the values of no project, because a merge would then be judged by the branches of
+    /// another project: a folder that matches two projects, a new folder that git cannot say anything about, and a
+    /// project's file that is refused or whose entry of KEY is.
+    async fn values_in(self: &Arc<Self>, folder: &Path, key: &str) -> villa::Result<RuntimeValues> {
+        let unknown = |why: &str| {
+            villa::Error::invalid(format!(
+                "`{key}` of the project of {} is not known: {why}",
+                folder.display()
+            ))
+        };
+        let Some(door) = self.door.get() else {
+            return Err(unknown("the hub has no table of projects"));
+        };
+        let Some(who) = door.identify_repo(folder).await? else {
+            return Ok(self.values_for(None));
+        };
+        let id = who.id.clone();
+        self.serve_once(who)
+            .await
+            .map_err(|e| unknown(&e.to_string()))?;
+        // the value and whether a file can say another one are read from one snapshot
+        let snap = self.stack.snapshot();
+        let at = scope(Some(&id));
+        match snap.unread_in(key, &at) {
+            Some((skipan::Level::Project | skipan::Level::ProjectLocal, why)) => Err(unknown(why)),
+            // a file of the user or the machine keeps its last good value, for every project alike
+            _ => Ok(load::values_in(&snap, &at)),
+        }
+    }
+
     /// NAME's value in effect for PROJECT (none: global), as JSON of its runtime type, and whether PROJECT has ever
     /// sent its values (phase 6's card asks).  The project's override, else the global one, else the files, else the
     /// shipped default.  None for a name that is not a runtime setting.
@@ -1001,22 +1198,15 @@ impl Settings {
         let key = self.project_key(project);
         let project = key.as_deref();
         let seen = project.is_none_or(|p| saman::lock(&self.overrides).scope(Some(p)).is_some());
-        let raw = self.stack.snapshot().value_in(name, &scope(project)).ok()?;
-        let mut values = RuntimeValues::default();
-        overrides::from_json(name, &raw, &mut values).ok()?;
-        Some((overrides::to_json(name, &values)?, seen))
+        let value = view::effective_in(&self.stack.snapshot(), name, &scope(project))?;
+        Some((value, seen))
     }
 
     /// NAME's value in PROJECT's own set, or none when PROJECT never sent one for it (unlike [`Self::effective`], which
     /// falls back to the global value): a setting a project's value is added to, not put in place of.
     pub fn project_value(&self, name: &str, project: &str) -> Option<Value> {
         let overrides = saman::lock(&self.overrides);
-        overrides
-            .scope(Some(project))?
-            .iter()
-            .rev()
-            .find(|o| o.name == name)
-            .map(|o| o.value.clone())
+        view::own_value(overrides.scope(Some(project))?, name)
     }
 
     /// NAME's global value in effect and every project's own value for it (a project that never sent one adds
@@ -1030,6 +1220,16 @@ impl Settings {
             .map(|(v, _)| v)
             .into_iter()
             .chain(projects.iter().filter_map(|p| self.project_value(name, p)))
+            .collect()
+    }
+
+    /// NAME's value in effect for each project that is served: what tells a reader of all of them that one changed.
+    pub fn values_served(&self, name: &str) -> std::collections::BTreeMap<String, Value> {
+        let projects: Vec<String> = saman::lock(&self.served).keys().cloned().collect();
+        projects
+            .into_iter()
+            .filter_map(|p| Some((self.effective(name, Some(&p))?.0, p)))
+            .map(|(value, p)| (p, value))
             .collect()
     }
 

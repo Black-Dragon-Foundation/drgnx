@@ -2,10 +2,10 @@
 //! so its tests run on Linux.
 //!
 //! A key becomes the `KeyEv` the Wayland backend makes from xkb: an X keysym, the `NHSHELL_MOD_*` mask and the text,
-//! which the glue classifies (`keys::classify`) and C turns into an Emacs event.  Function keys map through NS's table
+//! which the glue classifies (`keys::classify`) and C turns into a host event.  Function keys map through NS's table
 //! (`nsterm.m`, `convert_ns_to_X_keysym`); the control characters AppKit gives for Return, Tab, Delete and Escape map
 //! to their keysyms.  Option is meta and Command super, NS's defaults (the `ns-*-modifier` variables come later); a key
-//! with Control, Option or Command gives no text, so the keysym (the key's character without them) is what Emacs sees.
+//! with Control, Option or Command gives no text, so the keysym (the key's character without them) is what the host sees.
 
 use std::cell::Cell;
 

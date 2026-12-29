@@ -36,13 +36,14 @@ pub enum State {
     /// In an archive, not installed.
     Available,
     Installed,
-    /// Installed, and the update plan takes a newer version.
+    /// Installed, and the update plan takes a newer version. Kept for the extensions system.
     Update,
-    /// Installed only because another installed package needs it.
+    /// Installed only because another installed package needs it. Kept for the extensions system.
     Dependency,
-    /// A newer version exists that the update plan does not take (a pin or a dependant's bound).
+    /// A newer version exists that the update plan does not take (a pin or a dependant's bound). Kept for the
+    /// extensions system.
     Held,
-    /// Named by a module, `packages.eld`, the wanted file or the lock's `:wanted`, and not in the lock.
+    /// Named by a module and not installed.
     Missing,
     On,
     Off,
@@ -65,13 +66,14 @@ pub enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Signed {
-    /// The lock entry says `:verified t`.
+    /// The package's signature was checked. Kept for the extensions system.
     Signed,
     /// From an archive that signs, with no verified lock entry: the sync checks its signature before it installs.
     SigningArchive,
     UnsignedArchive,
     /// A directory archive.
     Local,
+    /// A package from a repository. Kept for the extensions system.
     GitCommit,
     HashApproved,
     None,
@@ -84,14 +86,15 @@ pub enum Signed {
 pub enum Why {
     /// A module names it.
     Module(String),
-    /// The user asked for it (`:wanted user` in the lock).
+    /// The user asked for it (`wanted = true` in the lock's row of a pack).
     You,
+    /// The user's package list names it. Kept for the extensions system.
     PackagesEld,
-    /// A `use-package :ensure` recorded it in the wanted file.
+    /// A `use-package :ensure` recorded it. Kept for the extensions system.
     Ensure,
-    /// Installed packages that require it.
+    /// Installed packages that require it. Kept for the extensions system.
     NeededBy(Vec<String>),
-    /// Its lock entry has no hash: installed by hand or seeded.
+    /// Installed with no hash: by hand or seeded. Kept for the extensions system.
     ByHand,
 }
 
@@ -230,7 +233,8 @@ pub struct Requirement {
 pub struct DetailsResult {
     pub row: Row,
     pub requires: Vec<Requirement>,
-    /// Installed packages that require it.
+    /// Installed packages that require it. Kept for the extensions system (empty now: no package is installed
+    /// through the lock).
     pub required_by: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintainer: Option<String>,

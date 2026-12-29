@@ -13,12 +13,14 @@
 //! - a merge goes through `RunGit` into the manager's own integration branch `job/<manager>`, never into main.
 
 use crate::agents::session;
+use crate::cleared::{Draft, Id, Out};
 use crate::dispatch::Caller;
 use crate::hook_points;
 use crate::host::AgentSession;
 use crate::host::Host;
 use crate::matrix_gate::{ActionCtx, Delegation, Gate, Manager};
 use crate::runner::{self, TaskTree};
+use norn::kept::KeptOut;
 use norn::matrix::{Action, Cell, Effective, Who, narrow};
 use runstav::methods::agents::{ById, RoleParams, SessionStatus, Slice, SliceParams};
 use runstav::methods::matrix::{Facts, Role, Unit};
@@ -53,10 +55,7 @@ changed; end your turn when you wait.";
 
 fn debounce() -> Duration {
     #[cfg(feature = "test-hooks")]
-    if let Some(ms) = std::env::var("DRGNX_TEST_DIGEST_DEBOUNCE_MS")
-        .ok()
-        .and_then(|n| n.parse().ok())
-    {
+    if let Some(ms) = stig::var("DRGNX_TEST_DIGEST_DEBOUNCE_MS").and_then(|n| n.parse().ok()) {
         return Duration::from_millis(ms);
     }
     DEBOUNCE
@@ -138,8 +137,8 @@ pub async fn role(f: &dyn Host, c: &Caller, p: RoleParams) -> Result<bool, Error
     if s.role() != Role::Chat || s.parent().is_some() {
         return Err(refuse("only a chat session of your own becomes a manager"));
     }
+    // its row says manager from here on: the socket's next bind (the rotation's launch) serves the manager tools
     f.agents().record_role(&sid, "manager").await;
-    f.mark_manager(&sid);
     link_budget(f, &sid, s.job_id(), s.cwd()).await;
     let first = restart_prompt(f, &sid).await;
     if !f.agents().rotate(&sid, first).await {
@@ -228,6 +227,7 @@ async fn slice_of(f: &dyn Host, id: &str, from: u64, n: Option<u64>) -> Result<S
     steps.truncate(n as usize);
     let mids: HashSet<String> = steps.iter().filter_map(|s| s.message_id.clone()).collect();
     let entries = s.entries_for(&mids, SLICE_ENTRIES);
+    let entries = entries.into_iter().map(|e| (e.number, e.entry)).collect();
     let next = if more {
         steps.last().map(|s| s.seq + 1)
     } else {
@@ -251,6 +251,7 @@ pub fn digest(
     since_tx: i64,
     skip: &str,
     ends: &[String],
+    kept: &KeptOut,
 ) -> Result<(String, i64), urdr::SqliteError> {
     let upto: i64 = conn.query_row("select coalesce(max(id), 0) from tx", [], |r| r.get(0))?;
     let mut lines: Vec<String> = Vec::new();
@@ -275,6 +276,9 @@ pub fn digest(
     )?;
     for r in rows {
         let (kind, id, title, status, body) = r?;
+        if kept.keeps(&id) {
+            continue;
+        }
         let what = match kind.as_str() {
             "report" => "report",
             "exec" => "job",
@@ -288,21 +292,28 @@ pub fn digest(
         lines.push(format!("{what} {id}: {title} {status}").trim().to_owned());
     }
     let mut st = conn.prepare(
-        "select c.id, coalesce(c.kind, ''), coalesce(c.title, ''), c.state from card c \
+        "select c.id, coalesce(c.kind, ''), coalesce(c.title, ''), c.state, c.task from card c \
          join tx t on t.id = c.tx where c.tx > ?1 and c.tx <= ?2 \
          and coalesce(t.session, '') not like '%' || ?3 || '%' order by c.tx limit 30",
     )?;
     let rows = st.query_map((since_tx, upto, skip), |r| {
-        Ok(format!(
-            "card {}: {} {} ({})",
+        Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?,
         ))
     })?;
     for r in rows {
-        lines.push(r?);
+        let (id, kind, title, state, task) = r?;
+        // a card's title quotes its task; with no task nothing says what it quotes, so the line goes without it
+        let line = match task {
+            Some(t) if kept.keeps(&crate::brief::record_of_task(&t)) => continue,
+            Some(_) => format!("card {id}: {kind} {title} ({state})"),
+            None => format!("card {id}: {kind} ({state})"),
+        };
+        lines.push(line);
     }
     lines.extend(ends.iter().cloned());
     Ok((fit(lines), upto))
@@ -330,7 +341,49 @@ fn fit(lines: Vec<String>) -> String {
 }
 
 /// The digest for manager SID since its last look; marks it looked at.  (Text, whether there is anything.)
-async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> String {
+async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> (String, Vec<String>) {
+    let (text, records, look) = digest_for(f, sid, sid, back).await;
+    if let Some(look) = look {
+        looked(f, sid, look);
+    }
+    (text, records)
+}
+
+/// What a digest has looked at, to be marked ([`looked`]) when its text goes out.
+struct Look {
+    kids: HashSet<String>,
+    upto: i64,
+}
+
+/// Mark the changes of LOOK as looked at by manager SID: the next digest starts after them.
+fn looked(f: &dyn Host, sid: &str, look: Look) {
+    let mut st = f.manager().st();
+    st.ends
+        .retain(|(s, _)| !(look.kids.contains(s) || s == sid));
+    if let Some(m) = st.seen.get_mut(sid) {
+        m.since_tx = look.upto;
+        m.last = Some(stund::Pace::sent_at(crate::clock::now()));
+    }
+}
+
+/// The text of manager SID's digest, marked as looked at only with MARK: what a test asks to see the two apart.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn digest_seen(f: &dyn Host, sid: &str, mark: bool) -> String {
+    let (text, _, look) = digest_for(f, sid, sid, None).await;
+    if mark && let Some(look) = look {
+        looked(f, sid, look);
+    }
+    text
+}
+
+/// [`digest_now`] for the manager KEY whose own writes carry SKIP in their session (a binding's key is its id, its writes
+/// are its process's `ext:` id).
+async fn digest_for(
+    f: &dyn Host,
+    sid: &str,
+    skip: &str,
+    back: Option<i64>,
+) -> (String, Vec<String>, Option<Look>) {
     let since = {
         let mut st = f.manager().st();
         let m = st.seen.entry(sid.to_owned()).or_insert(Mgr {
@@ -351,11 +404,21 @@ async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> String {
         .filter(|(s, _)| kids.contains(s) || s == sid)
         .map(|(_, l)| l.clone())
         .collect();
-    let skip = sid.to_owned();
-    let read = f
-        .writer()
-        .db
-        .read(move |c| {
+    let skip = skip.to_owned();
+    // the digest goes into a manager agent's context: judged by the deny list, and empty when it cannot be asked
+    let Some(deny) = f.tools().graph().map(|g| g.deny.clone()) else {
+        return (String::new(), Vec::new(), None);
+    };
+    let number = deny.number();
+    let kept = match norn::kept::kept_out(&f.writer().db, &deny).await {
+        Ok(kept) => kept,
+        Err(e) => {
+            tracing::warn!("a manager's digest was not made: {e}");
+            return (String::new(), Vec::new(), None);
+        }
+    };
+    let read = kept
+        .read(&f.writer().db, move |c, kept| {
             let top: i64 = c.query_row("select coalesce(max(id), 0) from tx", [], |r| r.get(0))?;
             // a manager seen for the first time looks back a little (BACK) or nowhere
             let since = if since >= 0 {
@@ -363,22 +426,19 @@ async fn digest_now(f: &dyn Host, sid: &str, back: Option<i64>) -> String {
             } else {
                 back.map_or(top, |b| (top - b).max(0))
             };
-            Ok(digest(c, since, &skip, &ends)?)
+            let (text, upto) = digest(c, since, &skip, &ends, kept)?;
+            Ok((kept.noted(text), upto))
         })
         .await;
+    // not marked as looked at: the next look makes it under the new list
+    if deny.moved_since(number).await {
+        return (String::new(), Vec::new(), None);
+    }
     match read {
-        Ok((text, upto)) => {
-            let mut st = f.manager().st();
-            st.ends.retain(|(s, _)| !(kids.contains(s) || s == sid));
-            if let Some(m) = st.seen.get_mut(sid) {
-                m.since_tx = upto;
-                m.last = Some(stund::Pace::sent_at(crate::clock::now()));
-            }
-            text
-        }
+        Ok((text, upto)) => (text, kept.passed(), Some(Look { kids, upto })),
         Err(e) => {
             tracing::warn!(sid, "no digest: {e}");
-            String::new()
+            (String::new(), Vec::new(), None)
         }
     }
 }
@@ -453,15 +513,21 @@ async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
             wait = Some(wait.map_or(d, |w| w.min(d)));
             continue;
         }
-        let text = digest_now(f, s.id(), None).await;
+        let (text, records, look) = digest_for(f, s.id(), s.id(), None).await;
         if !text.is_empty() {
-            annall::done(
-                s.prompt(
-                    format!("[graph changes since your last turn]\n{text}"),
-                    Origin::Hub,
-                ),
-                "manager",
-            );
+            let facts = crate::cleared::Facts {
+                records,
+                ..Default::default()
+            };
+            let text = format!("[graph changes since your last turn]\n{text}");
+            // held, the changes are not marked as looked at: the next look makes them again
+            let Some(out) = crate::cleared::judged(f, facts, text).await else {
+                continue;
+            };
+            annall::done(s.prompt(out, Origin::Hub), "manager");
+        }
+        if let Some(look) = look {
+            looked(f, s.id(), look);
         }
     }
     wait
@@ -470,9 +536,10 @@ async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
 // --------------------------------------------------------------------------------- restart and rotation (one path)
 
 /// What a fresh manager is told: its brief, its workers, its decisions and the recent digest.
-pub async fn restart_prompt(f: &dyn Host, sid: &str) -> String {
-    let text = digest_now(f, sid, Some(LOOKBACK_TX)).await;
-    let (kids, decisions) = remembered(f, sid).await;
+pub async fn restart_prompt(f: &dyn Host, sid: &str) -> Draft {
+    let (text, mut records) = digest_now(f, sid, Some(LOOKBACK_TX)).await;
+    let (kids, decisions, decided) = remembered(f, sid).await;
+    records.extend(decided);
     let mut out = String::from(BRIEF);
     if !kids.is_empty() {
         out.push_str("\n\nYour workers:\n");
@@ -486,24 +553,39 @@ pub async fn restart_prompt(f: &dyn Host, sid: &str) -> String {
         out.push_str("\n\nRecent changes:\n");
         out.push_str(&text);
     }
-    out
+    let facts = crate::cleared::Facts {
+        records,
+        ..Default::default()
+    };
+    Draft::new(facts, out, Some(Out::fixed(BRIEF, &[])))
 }
 
 /// What a workflow task's agent rotated past its rule pack's context share is told: its task's brief, and that its
 /// earlier work is in the worktree.
-async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> String {
+async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> Draft {
     let brief = crate::brief::for_dispatch(f, task, Some(sid))
         .await
-        .unwrap_or_default();
-    format!(
+        .unwrap_or_else(|why| format!("There is no brief: {why}."));
+    let text = format!(
         "[drgnx task {task}] You were rotated past your rule pack's context share: you are a fresh session in the \
          same worktree, and your earlier work is in its commits and files. Read git log and git status before you go \
-         on.\n\n{brief}\n\nWork only in this directory. Commit your work. Then call complete_task."
-    )
+         on.\n\n{brief}\n\nWork only in this directory. Commit your work. Then call work op=job_complete."
+    );
+    let facts = crate::cleared::Facts {
+        records: vec![crate::brief::record_of_task(task)],
+        ..Default::default()
+    };
+    let instead = Out::fixed(
+        "[drgnx task {}] You were rotated past your rule pack's context share: you are a fresh session in the same \
+         worktree, and your earlier work is in its commits and files. Read git log and git status before you go on. \
+         Work only in this directory. Commit your work. Then call work op=job_complete.",
+        &[Id::record(task)],
+    );
+    Draft::new(facts, text, Some(instead))
 }
 
-/// A manager's workers (from the sessions the hub recorded) and its decisions (from the graph).
-async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>) {
+/// A manager's workers (from the sessions the hub recorded), its decisions (from the graph) and their ids.
+async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut kids = Vec::new();
     if let Some(db) = f.agents().db() {
         let s = sid.to_owned();
@@ -535,18 +617,24 @@ async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>) {
                  and coalesce(json_extract(data, '$.author'), '') like '%' || ?1 order by n desc limit 10",
             )?;
             let rows = q.query_map([s], |r| {
-                Ok(format!(
-                    "{}: {} ({})",
-                    r.get::<_, String>(0)?,
+                let id = r.get::<_, String>(0)?;
+                let line = format!(
+                    "{id}: {} ({})",
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?
-                ))
+                );
+                Ok((id, line))
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await
         .unwrap_or_default();
-    (kids, decisions)
+    let held = crate::brief::held(f, decisions.iter().map(|(id, _)| id.clone()).collect()).await;
+    let (ids, decisions) = decisions
+        .into_iter()
+        .filter(|(id, _)| !held.contains(id))
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    (kids, decisions, ids)
 }
 
 /// What the supervisor's `manager-context` rule got done.
@@ -828,50 +916,82 @@ pub async fn gate_in(
     amount: Option<f64>,
     facts: &Facts,
 ) -> villa::Result<()> {
+    gate_all(f, manager, who, base, &[a], amount, facts).await
+}
+
+/// [`gate_in`] for an act that is several ACTIONS at once: each is decided, and every card that is needed is raised in
+/// this one call. A yes counts for the next call too while another card of the act still waits, so the act goes on
+/// once all are answered and none is asked again.
+pub async fn gate_all(
+    f: &dyn Host,
+    manager: &str,
+    who: &Who,
+    base: ActionCtx,
+    actions: &[Action],
+    amount: Option<f64>,
+    facts: &Facts,
+) -> villa::Result<()> {
     f.matrix().refresh(f);
-    let key = (manager.to_owned(), format!("{} {}", a.id(), json!(facts)));
-    let waiting = f.manager().st().pending.get(&key).copied();
-    let g = match waiting {
-        Some(card) => {
-            let (m, at) = (f.matrix().clone(), now());
-            f.writer()
-                .db
-                .read(move |c| Ok(m.recheck(c, card, at)))
-                .await
-                .map_err(|e| villa::Error::invalid(format!("{e:?}")))?
-        }
-        None => {
-            let ctx = ActionCtx {
-                amount,
-                facts: facts.clone(),
-                ..base
-            };
-            f.matrix()
-                .decide(f.settings(), f.writer(), who.clone(), a, ctx)
-                .await
-        }
-    };
-    match g {
-        Gate::Allow => {
-            f.manager().st().pending.remove(&key);
-            Ok(())
-        }
-        Gate::Ask(card) => {
-            f.manager().st().pending.insert(key, card);
-            Err(villa::Error::invalid(format!(
-                "{} needs the user's yes (card {card}); only their answer to that card counts, then call again",
-                a.id()
-            )))
-        }
-        Gate::Never(why) => {
-            f.manager().st().pending.remove(&key);
-            Err(villa::Error::refused(why))
+    let keys: Vec<(String, String)> = actions
+        .iter()
+        .map(|a| (manager.to_owned(), format!("{} {}", a.id(), json!(facts))))
+        .collect();
+    let mut asks = Vec::new();
+    for (&a, key) in actions.iter().zip(&keys) {
+        let waiting = f.manager().st().pending.get(key).copied();
+        let g = match waiting {
+            Some(card) => {
+                let (m, at) = (f.matrix().clone(), now());
+                f.writer()
+                    .db
+                    .read(move |c| Ok(m.recheck(c, card, at)))
+                    .await
+                    .map_err(|e| villa::Error::invalid(format!("{e:?}")))?
+            }
+            None => {
+                let ctx = ActionCtx {
+                    amount,
+                    facts: facts.clone(),
+                    ..base.clone()
+                };
+                f.matrix()
+                    .decide(f.settings(), f.writer(), who.clone(), a, ctx)
+                    .await
+            }
+        };
+        match g {
+            Gate::Allow => {}
+            Gate::Ask(card) => {
+                f.manager().st().pending.insert(key.clone(), card);
+                asks.push(format!("{} needs the user's yes (card {card})", a.id()));
+            }
+            Gate::Never(why) => {
+                let mut st = f.manager().st();
+                for key in &keys {
+                    st.pending.remove(key);
+                }
+                return Err(villa::Error::refused(why));
+            }
         }
     }
+    if !asks.is_empty() {
+        return Err(villa::Error::invalid(format!(
+            "{}; only their answer to that card counts, then call again",
+            asks.join(", ")
+        )));
+    }
+    let mut st = f.manager().st();
+    for key in &keys {
+        st.pending.remove(key);
+    }
+    Ok(())
 }
 
 /// The hub's side of a manager tool OP called as session SID.
 pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> villa::Result<String> {
+    if crate::outside::is_ext(sid) {
+        return outside_tool(f, sid, op, args).await;
+    }
     let me = f
         .agents()
         .find(sid)
@@ -882,7 +1002,66 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             "{op} is a manager's tool; this session is not a manager"
         )));
     }
-    let who = me.who();
+    let owner = Owner {
+        id: sid.to_owned(),
+        cwd: me.cwd().to_path_buf(),
+        who: me.who(),
+        base: ActionCtx::of_session(&f.runs().scopes(), sid),
+        ext: None,
+    };
+    run_op(f, &owner, op, args).await
+}
+
+/// Who owns the workers a manager tool acts on: a manager session the hub runs, or the binding of an outside manager
+/// (Task 32). `id` is the workers' parent as the store keeps it (a session id, or a binding id); `base` is the caller's
+/// own context for the matrix (its run's plan and project, or its binding's project).
+struct Owner {
+    id: String,
+    cwd: PathBuf,
+    who: Who,
+    base: ActionCtx,
+    /// An outside manager's `ext:` id (none for a session).
+    ext: Option<String>,
+}
+
+impl Owner {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+}
+
+/// The name of an owner in a git ref: its id with the characters a ref refuses (a binding id holds a colon) changed to
+/// `-`. A session id has none, so a session's branches keep their names.
+fn ref_key(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// [`gate`] for OWNER: its own context decides, whether it is a session or an outside binding.
+async fn gate_o(
+    f: &dyn Host,
+    o: &Owner,
+    a: Action,
+    amount: Option<f64>,
+    facts: &Facts,
+) -> villa::Result<()> {
+    gate_in(f, o.id(), &o.who, o.base.clone(), a, amount, facts).await
+}
+
+/// Manager tool OP of OWNER.
+async fn run_op(f: &dyn Host, o: &Owner, op: &'static str, args: Value) -> villa::Result<String> {
+    let (sid, who) = (o.id(), o.who.clone());
     let bad = |e: serde_json::Error| format!("{op}: {e}");
     let facts = call_facts(op, &args);
     match op {
@@ -890,17 +1069,17 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             let a = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            agent_start(f, &me, &who, a, &facts).await
+            agent_start(f, o, &who, a, &facts).await
         }
         "agent_message" => {
-            let a: norn::tools::manager::AgentMessageArgs = serde_json::from_value(args)
+            let a: verk::manager::AgentMessageArgs = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let w =
                 owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            gate(f, sid, &who, Action::AgentsControl, None, &facts).await?;
+            gate_o(f, o, Action::AgentsControl, None, &facts).await?;
             w.prompt(
-                a.text.as_str().to_owned(),
+                crate::cleared::Out::relayed(a.text.as_str().to_owned()),
                 Origin::Peer(format!("manager {sid}")),
             )
             .map_err(|e| e.message)
@@ -908,11 +1087,11 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             Ok(json!({"sent": true}).to_string())
         }
         "agent_pause" => {
-            let a: norn::tools::manager::SessionArg = serde_json::from_value(args)
+            let a: verk::manager::SessionArg = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            gate(f, sid, &who, Action::AgentsControl, None, &facts).await?;
+            gate_o(f, o, Action::AgentsControl, None, &facts).await?;
             f.agents()
                 .cancel_after_tool(a.id.as_str(), HoldSource::Manager)
                 .map_err(|e| e.message)
@@ -920,11 +1099,11 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             Ok(json!({"paused": true}).to_string())
         }
         "agent_stop" => {
-            let a: norn::tools::manager::SessionArg = serde_json::from_value(args)
+            let a: verk::manager::SessionArg = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            gate(f, sid, &who, Action::AgentsControl, None, &facts).await?;
+            gate_o(f, o, Action::AgentsControl, None, &facts).await?;
             f.agents()
                 .stop(&runner::user(), ById { id: a.id })
                 .await
@@ -937,7 +1116,7 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            gate(f, sid, &who, Action::AgentsModel, None, &facts).await?;
+            gate_o(f, o, Action::AgentsModel, None, &facts).await?;
             let r = f
                 .agents()
                 .move_to(&runner::user(), a)
@@ -950,17 +1129,23 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             let a = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            gate(f, sid, &who, Action::CodeRead, None, &facts).await?;
+            gate_o(f, o, Action::CodeRead, None, &facts).await?;
             // the manager's own project's reports only
-            let scope = runner::effects::scope_of_session(f, sid)
+            let scope = match &o.ext {
+                Some(ext) => crate::outside::scope_of(f, ext).await,
+                None => runner::effects::scope_of_session(f, sid).await,
+            }
+            .map_err(|e| e.message)
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let (r, note) = runner::effects::reports_get_in(f, scope, a)
                 .await
                 .map_err(|e| e.message)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let r = runner::effects::reports_get_in(f, scope, a)
-                .await
-                .map_err(|e| e.message)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            Ok(json!(r).to_string())
+            let mut text = json!(r).to_string();
+            if let Some(note) = note {
+                text = format!("{text}\n{note}");
+            }
+            Ok(text)
         }
         "transcript_slice" => {
             let a: SliceParams = serde_json::from_value(args)
@@ -969,7 +1154,7 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             if a.id.as_str() != sid {
                 owned(f, sid, a.id.as_str()).map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
-            gate(f, sid, &who, Action::CodeRead, None, &facts).await?;
+            gate_o(f, o, Action::CodeRead, None, &facts).await?;
             let r = slice_of(f, a.id.as_str(), a.from_step, a.n)
                 .await
                 .map_err(|e| e.message)
@@ -977,24 +1162,180 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
             Ok(json!(r).to_string())
         }
         "trial_merge" => {
-            let a: norn::tools::manager::TrialMergeArgs = serde_json::from_value(args)
+            let a: verk::manager::TrialMergeArgs = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            trial_merge(f, &me, &who, a, &facts).await
+            trial_merge(f, o, a, &facts).await
         }
         "merge" => {
-            let a: norn::tools::manager::MergeArgs = serde_json::from_value(args)
+            let a: verk::manager::MergeArgs = serde_json::from_value(args)
                 .map_err(bad)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            merge(f, &me, &who, a, &facts).await
+            merge(f, o, a, &facts).await
         }
         _ => Err(villa::Error::invalid(format!("{op} is not a manager tool"))),
     }
 }
 
-/// The branch a manager's workers merge into: its own, never main.
+/// The branch a manager's workers merge into: its own, never main (`job/` and the owner's name in a ref, [`ref_key`]).
 fn integration(sid: &str) -> String {
-    format!("job/{sid}")
+    format!("job/{}", ref_key(sid))
+}
+
+/// Why an outside manager's manager tool is refused (Task 32; `docs/guide/outside-agents.md`, "An outside manager"): the
+/// reason is this value, and its `Display` is the one text the agent reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutsideRefusal {
+    /// The user's setting `agents.outside-manager` is off.
+    Off,
+    /// The caller's binding is not a manager's.
+    NotManager,
+}
+
+impl std::fmt::Display for OutsideRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            OutsideRefusal::Off => {
+                "an outside manager may not start or steer workers: the setting agents.outside-manager is off"
+            }
+            OutsideRefusal::NotManager => {
+                "the manager tools are a manager's: this agent is not bound as a manager"
+            }
+        })
+    }
+}
+
+/// An outside manager as the parent of its workers (Task 32): its binding, not its `ext:` id (which names a process and
+/// holds a colon that a git ref refuses).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideParent {
+    /// The binding's id: the workers' parent, and the budget owner's key.
+    pub id: String,
+    /// The binding's project: the budget owner.
+    pub project: Option<String>,
+    /// The project's root: the repository the workers' trees come from.
+    pub root: PathBuf,
+    /// The integration branch of the workers' merges: `job/` and a ref-safe form of the binding id.
+    pub branch: String,
+}
+
+/// The parent that the attached outside agent SID is, its binding read now.
+pub async fn outside_parent(f: &dyn Host, sid: &str) -> villa::Result<OutsideParent> {
+    let refused = |e: Error| villa::Error::refused(e.message);
+    let (a, _) = crate::outside::actor_for(f, sid).await.map_err(refused)?;
+    let own = crate::outside::ownership_of(f, sid)
+        .await
+        .map_err(refused)?;
+    Ok(OutsideParent {
+        branch: integration(&own.binding),
+        id: own.binding,
+        project: a.project,
+        root: own.root,
+    })
+}
+
+/// Whether the outside agent SID may use the manager tools now: its binding's role, then the setting. The parent of its
+/// workers when it may; the typed refusal when not.
+async fn outside_owner(f: &dyn Host, sid: &str) -> villa::Result<Owner> {
+    let refused = |e: Error| villa::Error::refused(e.message);
+    let (_, role) = crate::outside::actor_for(f, sid).await.map_err(refused)?;
+    if role != norn::matrix::Role::Manager {
+        return Err(villa::Error::refused(
+            OutsideRefusal::NotManager.to_string(),
+        ));
+    }
+    if !f.settings().outside_manager() {
+        return Err(villa::Error::refused(OutsideRefusal::Off.to_string()));
+    }
+    let parent = outside_parent(f, sid).await?;
+    let caller = Caller {
+        class: Class::Agent,
+        sid: Some(sid.to_owned()),
+        job: None,
+        conn_id: 0,
+    };
+    let (who, base) = crate::outside::who_for(f, &caller).await.map_err(refused)?;
+    Ok(Owner {
+        id: parent.id,
+        cwd: parent.root,
+        who,
+        base,
+        ext: Some(sid.to_owned()),
+    })
+}
+
+/// The manager tool OP called by the outside agent SID (a bound manager, the setting on): the workers' parent is its
+/// binding, its budget is its project's, its wake is its inbox ([`outside_digest`]).
+async fn outside_tool(
+    f: &dyn Host,
+    sid: &str,
+    op: &'static str,
+    args: Value,
+) -> villa::Result<String> {
+    let owner = outside_owner(f, sid).await?;
+    // the binding's budget scope sits under its project's: what its workers spend comes out of the project's
+    link_budget(f, owner.id(), None, owner.cwd()).await;
+    run_op(f, &owner, op, args).await
+}
+
+/// Why a worker ended without a stop of its manager's (the typed reason that goes to the log).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerEnd {
+    /// The agent process of the outside manager that started it ended (or was gone when the hub started).
+    OutsideManagerGone,
+    /// The manager session that started it ended.
+    ManagerEnded,
+}
+
+/// Which managers are gone: the workers of their kind of parent stop.
+#[derive(Clone, Copy, Debug)]
+pub enum Gone<'a> {
+    /// The manager session with this id ended: the workers whose parent it is.
+    Session(&'a str),
+    /// The hub knows which outside bindings have a live agent process (these ids): the workers whose parent is another
+    /// binding. A parent that is no binding id is not judged here.
+    NoProcessOf(&'a HashSet<String>),
+}
+
+/// The workers of a manager that is gone are stopped: the same stop as `agent_stop` ([`Agents::stop`]), the one path for a
+/// manager session that ended and for an outside manager whose process ended or is gone when the hub starts. Each
+/// stopped worker comes back with its typed reason.
+pub async fn end_orphan_workers(f: &dyn Host, gone: Gone<'_>) -> Vec<(String, WorkerEnd)> {
+    let mut ended = Vec::new();
+    for w in f.agents().live_sessions() {
+        let why = match (gone, w.parent()) {
+            (Gone::Session(id), Some(p)) if p == id => WorkerEnd::ManagerEnded,
+            (Gone::NoProcessOf(live), Some(p))
+                if p.starts_with("binding:") && !live.contains(p) =>
+            {
+                WorkerEnd::OutsideManagerGone
+            }
+            _ => continue,
+        };
+        let Ok(id) = runstav::types::Id::new(w.id()) else {
+            continue;
+        };
+        match f.agents().stop(&runner::user(), ById { id }).await {
+            Ok(_) => ended.push((w.id().to_owned(), why)),
+            Err(e) => tracing::warn!(
+                worker = w.id(),
+                "a worker of a gone manager did not stop: {}",
+                e.message
+            ),
+        }
+    }
+    ended
+}
+
+/// What changed since the last look of the outside manager SID, for its inbox (`read_inbox`): none when it may not use
+/// the manager tools, or when nothing changed. The digest is made now, when it asks: the hub cannot start its turn.
+pub async fn outside_digest(f: &dyn Host, sid: &str) -> Option<String> {
+    let owner = outside_owner(f, sid).await.ok()?;
+    let (text, _, look) = digest_for(f, owner.id(), sid, None).await;
+    if let Some(look) = look {
+        looked(f, owner.id(), look);
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 /// The unit's amount in LIMITS.
@@ -1004,9 +1345,9 @@ fn amount_in(limits: &[(Unit, f64)], unit: Unit) -> Option<f64> {
 
 async fn agent_start(
     f: &dyn Host,
-    me: &Arc<dyn AgentSession>,
+    me: &Owner,
     who: &Who,
-    a: norn::tools::manager::AgentStartArgs,
+    a: verk::manager::AgentStartArgs,
     facts: &Facts,
 ) -> villa::Result<String> {
     let sid = me.id();
@@ -1019,7 +1360,7 @@ async fn agent_start(
     // 1. the grants: never wider than the manager's own (checked before anything starts)
     f.matrix().refresh(f);
     let (g, mwho, now_s) = (f.matrix().clone(), who.clone(), now());
-    let ctx = ActionCtx::of_session(&f.runs().scopes(), sid);
+    let ctx = me.base.clone();
     let wwho = Who {
         role: Some(Role::Worker),
         agent: Some(profile.clone()),
@@ -1085,7 +1426,7 @@ async fn agent_start(
     }
     // 3. the matrix: starting a worker is the manager's `agents.start`, up to its count limit
     let n = children(f, sid).len() as f64 + 1.0;
-    gate(f, sid, who, Action::AgentsStart, Some(n), facts).await?;
+    gate_o(f, me, Action::AgentsStart, Some(n), facts).await?;
     // 4. its tree, from the manager's integration branch
     let repo = me.cwd().to_path_buf();
     let branch = integration(sid);
@@ -1103,14 +1444,19 @@ async fn agent_start(
                 .map_err(|e| villa::Error::invalid(e.to_string()))?
         }
     };
+    let task = a.task.as_ref().map(|t| t.to_string());
+    if let Some(t) = &task
+        && let Some(why) = crate::brief::task_held(f, t).await
+    {
+        return Err(villa::Error::invalid(why));
+    }
     let name = format!("w{}", &runstav::proof::nonce()?[..8]);
     let tree = f
         .runs()
         .git()
-        .task_worktree(&repo, sid, &name, &base)
+        .task_worktree(&repo, &ref_key(sid), &name, &base)
         .await
         .map_err(|e| villa::Error::invalid(format!("no worktree: {}", e.stderr)))?;
-    let task = a.task.as_ref().map(|t| t.to_string());
     // 5. what it may do, recorded before it starts: its launch and first tool call are already under it
     let wsid = session::new_sid()
         .map_err(|e| e.message)
@@ -1181,18 +1527,37 @@ async fn agent_start(
     if let Some(t) = &task {
         let body = crate::brief::for_dispatch(f, t, Some(&wsid))
             .await
-            .unwrap_or_default();
+            .unwrap_or_else(|why| format!("There is no brief: {why}."));
         let prompt = format!(
             "[task {t} from your manager {sid}]\n\n{body}\n\nWork only in this directory (a git worktree of your \
              own). Commit your work and report when done."
         );
-        annall::done(f.agents().prompt(&wsid, prompt, Origin::Hub), "manager");
+        let facts = crate::cleared::Facts {
+            records: vec![crate::brief::record_of_task(t)],
+            ..Default::default()
+        };
+        match crate::cleared::judged(f, facts, prompt).await {
+            Some(out) => {
+                annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager");
+            }
+            // a worker with no prompt would wait for ever, and its manager for it
+            None => {
+                crate::cleared::held_card(f, &wsid).await;
+                annall::done(f.agents().kill(&wsid).await, "manager");
+                f.manager().st().trees.remove(&wsid);
+                forget_delegation(f, &wsid).await;
+                return Err(villa::Error::refused(
+                    "the worker did not start on its task: the user's deny list keeps something of it from agents, or \
+                     it cannot be asked",
+                ));
+            }
+        }
     }
     Ok(json!({"id": wsid, "branch": tree.branch, "cwd": tree.path}).to_string())
 }
 
 /// The tree of worker W: remembered, else rebuilt from its folder (after a restart).
-async fn tree_of(f: &dyn Host, manager: &str, w: &dyn AgentSession) -> villa::Result<TaskTree> {
+async fn tree_of(f: &dyn Host, manager: &Owner, w: &dyn AgentSession) -> villa::Result<TaskTree> {
     if let Some(t) = f.manager().st().trees.get(w.id()) {
         return Ok(t.clone());
     }
@@ -1202,16 +1567,11 @@ async fn tree_of(f: &dyn Host, manager: &str, w: &dyn AgentSession) -> villa::Re
         .and_then(|n| n.to_str())
         .ok_or_else(|| villa::Error::invalid("no worktree name"))?
         .to_owned();
-    let branch = format!("job/{manager}-{name}");
-    let me = f
-        .agents()
-        .find(manager)
-        .map_err(|e| e.message)
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let branch = format!("job/{}-{name}", ref_key(manager.id()));
     let base = f
         .runs()
         .git()
-        .rebuilt_base(me.cwd(), w.cwd(), &branch, &integration(manager))
+        .rebuilt_base(manager.cwd(), w.cwd(), &branch, &integration(manager.id()))
         .await
         .map_err(|e| e.stderr)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -1223,9 +1583,9 @@ async fn tree_of(f: &dyn Host, manager: &str, w: &dyn AgentSession) -> villa::Re
     })
 }
 
-async fn branches_of(f: &dyn Host, manager: &str) -> Vec<(String, TaskTree)> {
+async fn branches_of(f: &dyn Host, manager: &Owner) -> Vec<(String, TaskTree)> {
     let mut out = Vec::new();
-    for w in children(f, manager) {
+    for w in children(f, manager.id()) {
         if let Ok(t) = tree_of(f, manager, &*w).await {
             out.push((w.id().to_owned(), t));
         }
@@ -1235,13 +1595,11 @@ async fn branches_of(f: &dyn Host, manager: &str) -> Vec<(String, TaskTree)> {
 
 async fn trial_merge(
     f: &dyn Host,
-    me: &Arc<dyn AgentSession>,
-    who: &Who,
-    a: norn::tools::manager::TrialMergeArgs,
+    me: &Owner,
+    a: verk::manager::TrialMergeArgs,
     facts: &Facts,
 ) -> villa::Result<String> {
-    let sid = me.id();
-    let mine = branches_of(f, sid).await;
+    let mine = branches_of(f, me).await;
     let want: Vec<String> = a.branches.0.iter().map(|b| b.as_str().to_owned()).collect();
     for b in &want {
         if !mine.iter().any(|(_, t)| &t.branch == b) {
@@ -1250,7 +1608,7 @@ async fn trial_merge(
             )));
         }
     }
-    gate(f, sid, who, Action::MergeIntegration, None, facts).await?;
+    gate_o(f, me, Action::MergeIntegration, None, facts).await?;
     // a snapshot worker's branch lives in its own folder: bring each wanted one into the trusted repository first
     let git = f.runs().git();
     for (_, t) in mine.iter().filter(|(_, t)| want.contains(&t.branch)) {
@@ -1271,13 +1629,12 @@ async fn trial_merge(
 
 async fn merge(
     f: &dyn Host,
-    me: &Arc<dyn AgentSession>,
-    who: &Who,
-    a: norn::tools::manager::MergeArgs,
+    me: &Owner,
+    a: verk::manager::MergeArgs,
     facts: &Facts,
 ) -> villa::Result<String> {
     let sid = me.id();
-    let mine = branches_of(f, sid).await;
+    let mine = branches_of(f, me).await;
     let Some((worker, tree)) = mine
         .into_iter()
         .find(|(_, t)| t.branch == a.branch.as_str())
@@ -1293,7 +1650,7 @@ async fn merge(
             "merges go to integration branches only",
         ));
     }
-    gate(f, sid, who, Action::MergeIntegration, None, facts).await?;
+    gate_o(f, me, Action::MergeIntegration, None, facts).await?;
     let repo = me.cwd().to_path_buf();
     let git = f.runs().git();
     // the integration branch has a tree of its own next to the workers'

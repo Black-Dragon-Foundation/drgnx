@@ -1,0 +1,31 @@
+[package]
+name = "tulkr"
+description = "Tulkr, the hub's client of language servers: JSON-RPC to a server over its stdio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The mock language server (`tulkr::mock`, `ratatoskr debug-lsp-mock`).
+test-hooks = []
+
+[dependencies]
+vor = { path = "../vor", version = "0.1.0" }  # the `Content-Length` frames
+eykt = { path = "../eykt", version = "0.1.0" }  # the hub's clock
+stund.workspace = true  # the mock's silent time
+saman.workspace = true
+villa.workspace = true
+annall.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+saman = { workspace = true, features = ["test-util"] }  # block_on_paused
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

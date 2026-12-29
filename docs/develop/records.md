@@ -3,6 +3,29 @@
 `crates/hub/saga` reads the record formats of a project's planning folder and writes them back unchanged. It is
 pure: strings in, models out, no files and no store.
 
+## The project of a record
+
+An agent reads the records of its own project and of the projects a grant names (`norn::scope`), so a record without a
+project is one that no agent sees. Where it comes from:
+
+- A file's pieces are of the project of the checkout that holds the file (the importer, a tool's write, a mirror's
+  edit). Rulings and moves are of their plan's project; a run is of its worktree's.
+- `outside/bind` of a repository under a registered project folder makes a read grant for that folder
+  (`norn::project::around`, the folder's main checkout). Nothing is read the other way, or across sister
+  repositories.
+- A writer says the home of a new entity (`urdr::graph::entity::Home`): a project (`Home::project`), the hub
+  (`Home::HUB`: `entity.hub`, a record of no one project), or what a fact gives (`like` another record, `named` by a
+  scope). There is no default and no conversion from `Option`. Only a fact gives an unplaced record.
+- Only a search for a project calls `Home::found`, which takes the `Option` and what was searched, and logs a search
+  that found none. The scanner holds the list (`standards.toml`, `[[one_caller]]`): `Home::named` (a scope's name),
+  `norn::project::home_at` (a folder: its own project, else the one around it), `norn::project::home_of_writer` (the
+  writer's project) and `norn::scope::Caller::home`. A row never has a project and `hub` together.
+- work.db schema 25 marked the hub's old records and placed those that were made without a project
+  (`norn::backfill`): by their scope or their research, the file they were read from, their worktree (a removed one:
+  its checkout), else the one project their session wrote in. It never guesses: what stays without is counted by kind
+  at each `status` call (`status.store.unplaced`). Run once by the writer's opening rule. A record made from an unplaced
+  one is unplaced too, and does not follow it later.
+
 ## Plans and ledgers
 
 - `plan::parse(text) -> PlanDoc` and `plan::render(&PlanDoc) -> String` satisfy `render(parse(t)) == t` for any text.
@@ -44,12 +67,14 @@ All four satisfy `render(parse(t)) == t`. A 1600-row register parses in well und
 
 ## Adopting and keeping in step
 
-`ratatoskr graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board]
+`drgnx graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board]
 [--path FILE] [--dry-run]` (method `records/import`; `records/status` lists the files and their conflicted records). The importer
 finds `docs/specs/**/*.md`, `docs/plans/**/*.md` (ledgers end in `.ledger.md`), `docs/decisions/**/*.md`,
 `docs/adr/**/*.md`, `DEFERRED.md` and `BUILD-BOARD.md` under DIR; `board.org` only with `--only board`. A spec a
 plan's `**Spec:**` line names (`.md` or `.org`, anywhere) is read too, by its plain path (`a/../b` as `b`), unless the
 privacy deny-list refuses it: a file under `~/org` is read only when the user opted it in (`personal-notes-allow.json`).
+Each later read of an imported file, and of the ledger beside a plan, asks the same list ([the store](store.md), "The
+doors of the work graph"); while the user's deny file has a problem the import is refused and no file is read again.
 
 - **One file.** `--path FILE` imports only that file: it must lie under DIR (compared as written and as canonical
   paths), be one the importer would find (same kinds) and not be ignored or denied; only it is backed up, imported
@@ -73,7 +98,7 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   import or a `records/write` adopted it; a mirror's render detaches it, "Records and their mirrors"). `--path` on a
   skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`). An import compares a piece's data as the
   merge patch it would write: keys other writers keep on a piece (a ledger's marks) make no change.
-- **Not for this project.** `records/forget-root {root}` (the user only; `ratatoskr graph forget-root ROOT`) retires
+- **Not for this project.** `records/forget-root {root}` (the user only; `drgnx graph forget-root ROOT`) retires
   every record of a file under ROOT, with the links and rulings those files made and their mirror rows
   (detached, `forgot`), and turns ROOT's `records.adopt` off. It answers `{pieces, files}`. No file is read, written or touched:
   their bytes and times stay as they were. While `records.adopt` is off, an import of ROOT or of a folder inside it is
@@ -86,7 +111,7 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   `.drgnx/settings.toml` may set it too (a served project's value counts as well). No `meta` row any more: an earlier
   store's `setting:records-adopt:ROOT` rows move into those files at the hub's first start.
 
-- **Forgetting moved files.** `ratatoskr graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes]` retires
+- **Forgetting moved files.** `drgnx graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes]` retires
   what the scan-era (parsed) sources under DIR still hold when their files are gone: `--missing` takes every source whose
   file no longer exists, `--path` names one (even a present one; a path the store holds nothing of is reported). It lists
   the sources (a dry run stops there), asks unless `--yes` (without a terminal it needs `--yes`), then calls
@@ -134,12 +159,17 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   `parked` is the user's own choice to put work off (the matrix refuses it to every agent, grant or not), `superseded`
   needs a `supersedes` link from the task that replaced it. A plan task says its status in `**Status:** <state> —
   <reason>`, the first non-blank line under its heading; the line wins over the ticks, and with no line the ticks
-  decide (all steps ticked is `done`). A sync writes the graph's status into the line when a tick cannot say it
-  (anything but `open`, and `done` for a task with no steps), keeping the reason; `open` and `done` with steps go back
-  to the ticks and the line goes, unless an `open` line has a reason: it stays as `open — <reason>`. A word that is
+  decide (all steps ticked is `done`). The ticks are those of the task's own text: a task's record also holds the
+  sections after it, and no box there is ticked or counted. A sync writes the graph's status into the line when a
+  tick cannot say it (anything but `open`, and `done` for a task with no steps). `open` and `done` with steps go
+  back to the ticks: a
+  line with no reason goes. **A line with a reason is never removed**: only its word changes (`open — <reason>`,
+  `done — <reason>`), and a reason that wraps onto more lines stays as written. Only a new reason replaces the old
+  one, all its lines; `plans/write` then keeps the old reason as a `progress` note of the task. A word that is
   not a state is rewritten to the state it means: in an adopted mirror `in-progress — on the desktop` (a held word,
   open, since a lease is an agent's: `norn::lifecycle::task::of_file`) becomes `open — on the desktop`; no second
-  copy of the word is kept. A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
+  copy of the word is kept. Words that begin with no state and have no dash after the first (`not started`) all
+  stay, and the state goes before them (`done — not started`). A text nobody changed is rewritten to itself (`render(parse(t)) == t`). The line's
   word is read with `saga::status::adopt_status`: a status as itself, a synonym as its status (`review` is
   `in-review`, `wip` is `running`, `merged` is `done`: `normalize`'s words); any other word is an error, never `open`.
   For the walker a word that is no status stays in the file as text, the ticks decide, and `records/import` lists it
@@ -171,14 +201,24 @@ privacy deny-list refuses it: a file under `~/org` is read only when the user op
   (a reason always needs the line). `parse_spec` and `render_spec` do the same for a spec or decision (`approved`,
   `accepted`, `adopted`, `final` are `done`; `proposed`, `draft` `open`; `superseded`, `rejected` `dropped`). Every
   word they cannot map is a `ParseProblem` (`FILE:LINE: task N: "wibble" is no status …`), and the file is refused.
-  Set it with `ratatoskr plan status PLAN TASK STATUS [--reason TEXT]`, or `work op=plan_write` with `status` and `reason`.
-  `ratatoskr task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
+  Set it with `drgnx plan status PLAN TASK STATUS [--reason TEXT]`, or `work op=plan_write` with `status` and `reason`.
+  `drgnx task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task; for a task of an
+  adopted plan it is refused, and the refusal names `plan status`.
+- **Writing a task's steps (`saga::plan::rewrite_task`).** A tick changes only the box of its step: all other bytes
+  stay (nested lists, wrapped lines, paragraphs and code blocks between steps). Steps are compared by their text
+  (each line trimmed, nested boxes not counted); only a step whose text changed is written again, a new one goes
+  after the step before it, and one that is not in the list is taken out. A box in a code block is text, never a
+  step. A new `body` still replaces the task's prose paragraphs, those between steps also.
+- **Task numbers.** A number is digits and letters, with more after each dot (`Task 0.1` is `0.1`). The record's key
+  and id come from the part before the first dot, as they did before, so no record is made or retired; a record with
+  old data takes its number from its heading. When two tasks of a plan have one number, `plan status` and
+  `plans/write` refuse it and name both ids.
 - **Reading an imported file: `Mirrors::sync(path)`.** One way only: it reads the file, parses it, keeps the graph's
   id for a piece the graph knows by an older id with the same text (`align`: records adopted before the ids were
   keyed) and makes the graph hold the file's text in one transaction (`structure::apply_text`: edited pieces update
   their records, new ones are created, gone ones retired, pieces take the file's order as `seq`). The file is never
   written, and its text wins. A mirror is never read this way (the walker lists it as it is).
-- **When it runs.** The mirrors' task (`ratatoskr::records::watch`) runs a pass (`stjorn::records::pass`) 300 ms after
+- **When it runs.** The mirrors' task (`holl::records::watch`) runs a pass (`stjorn::records::pass`) 300 ms after
   the last write of the front's methods: every imported file is read one way; `records/status` and an import read too.
 - **Resolving.** `records/resolve {id, keep: file|graph}` (the user) or the tool `conflict op=resolve` (a manager
   or worker, under the matrix's `graph.change`, only for files under its own project's root; `conflict op=read` /
@@ -197,7 +237,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   its stored edits in `mirror_edit`, its open claims in `mirror_claim` and the copies a privacy change kept in
   `held_copy` (norn `migrate18`). The state is `stjorn::records::mirror::State`: `rendering {target, stamps, expect,
   cause}` (committed before the file is written), `clean {rendered, stamps, renders}`, `applying {edit, author}` (the
-  bytes stored first), `held {why, edit}` and `detached {why: forgot | ignored | too-big}`. `mirror::put` is its only
+  bytes stored first), `held {why, edit}` and `detached {why: forgot | ignored | too-big | record-only}`. `mirror::put` is its only
   writer and refuses a move not in `mirror::EXITS`. The pieces' `data.records.mirror` mark is a write-through index of
   the row. Moves run one at a time, in order (the mirrors' queue).
 - **A held mirror's file is never written.** It waits only on the user: `agent-wrote` (a change made under an agent's
@@ -215,20 +255,60 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 - **A git-ignored file is no mirror.** Every render but the adoption's asks the git rules of the mirror's root first: a
   file that became ignored is moved to `detached {ignored}` by that move (its pieces' marks cleared), never written.
 
-- **Adopting, once.** `records/adopt {root, paths, dry_run?, ledgers?}` (the user; `ratatoskr records adopt PATH…
+- **Adopting, once.** `records/adopt {root, paths, dry_run?, ledgers?}` (the user; `drgnx records adopt PATH…
   [--root ORG] [--dry-run] [--ledgers]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
   `in-review`, every synonym is mapped), makes each file a `clean` mirror and marks its pieces
   `data.records.mirror`. A file with a word that maps to no status is not adopted: the report names the file, the
   task, the line and the word, and the CLI exits 1. A file the personal-notes rule denies is refused unread.
-  `records/write` and `plans/write` make their new files mirrors from the start. `records/mirrors` (`ratatoskr records
+  A file is left out, unchanged, with that reason when: one of its records is deleted (a deleted record is not made
+  again, and the first render would drop its text); a record that the file would change or retire is newer than the file,
+  or changed since the last move of its mirror; its memory is forgotten or superseded; or an earlier file of the same run
+  writes one of its records. Each reason names the records. `--dry-run` runs the same transaction, the mirror's row and
+  first render included, and rolls it back. Both runs list, for each file, the records created (a research's sources and
+  findings too), updated and retired, and the `effects`: each change of a state, each new card and a file that is
+  written again; for a ledger also its `move` records and that its notes are about the plan beside it (also a plan
+  earlier in the same run). The records, their marks and links, the mirror's row and a repository that the hub learns
+  from the file's folder are one transaction. The transaction takes the text that was read: a file that holds another
+  text then is left out (`the file changed: run again`), and the write after it keeps a save that it displaces. When only the write of
+  the file fails after it, the report says that the records and the mirror are written and the file is not. A failure in
+  one file is its problem line, and the report of the other files stays.
+  "Newer" compares the time of the record's last change with the file's modification time, so a file that a tool such as
+  `git checkout` has just written counts as new. Therefore:
+  - A file that is a mirror already is left out: its changes reach the records through the mirror, with its holds. A
+    file whose text is the mirror's last render is reported as adopted, and nothing is written.
+  - The row of an ended mirror keeps the digests of the texts that the hub wrote. A file that holds one of them says
+    nothing new: no record changes, and the file is a mirror again (rendered from the records).
+  - A file that was never a mirror takes no state from a record and no line of its title or text: a record that it
+    would change so is named, and the file is left out.
+  `records/write` and `plans/write` make their new files mirrors from the start. `records/mirrors` (`drgnx records
   mirrors [--json]`) lists every row: `{mirrors: [{path, entity?, state, reason?, last_render?}]}`.
 - **After adoption** the walker (`records/import`, `import_core`) reads the file no more: it lists a mirror as it is.
 - **Rendering.** After a change to a mirror's records it is rendered (`Rendering` committed first, the text and the
   pieces' stamps read in one snapshot). The text goes to a swap file beside the mirror, which is exchanged with it
   (`eitri::exchange`), so the bytes it displaced are never lost: bytes other than the ones the row expected are a
-  save that raced the render and are seen as an edit. Then `clean`, with the last 32 render digests.
-- **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_write`, `plans/write`, `records/write`).
-  The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`eitri::watch` on the mirrors' folders, not recursive,
+  save that raced the render and are seen as an edit. They stay in the swap file until the store has them. Then `clean`,
+  with the last 32 render digests. The swap file has the permission bits of the file that it replaces, from its making.
+  When there is no file, the swap file is renamed only to a free name (`eitri::rename_new`), so a file that the user makes
+  in that moment is exchanged as any other.
+- **The hidden files of a mirror** are its swap file, `.NAME.mirror-swap`, and its save files, `.NAME.mirror-save-1`, `-2`
+  and so on (`norn::hidden` has the names). `mirror::hidden::Hidden` is the only code that writes, moves and removes them.
+  - A text in the swap file goes only when the hub knows it: a render, what the row expected in the file, or a stored edit.
+    Any other text is a save of the user, and moves to a save file first. Each render does this before it writes the swap
+    file, and so do the restart, a forget and an attach.
+  - The swap file of a mirror that ended (an older hub left some) moves to a save file: at the start of the hub, when the
+    deny-list that keeps its file out is applied, and, after a problem of the list, when another list is in force. It goes
+    without a save file only when it is byte for byte what the records render to now (a render that never got into the
+    file). The row names no older render, so any other text is kept, and the notice says only that it can be a save.
+  - A save file gets a name that is free (an exclusive create), so no file is replaced and the hub never writes to it
+    again. A text that the file or a save file has already makes no new one. The user deletes the save files; the hub never
+    does.
+  - The user gets one notice (`records-save-kept`, or the notice of the deny-list) with the number of files. The log has the
+    names.
+  - The deny-list judges each by its file ([the store](store.md), "Paths are resolved, never trusted as text"), and they
+    are no record files.
+  - git sees them as untracked, unless the project ignores them.
+- **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_update`, `plans/write`, `records/write`).
+  The mirrors' one task (`holl::records::watch`) hears the OS (`eitri::watch` on the mirrors' folders, not recursive,
   no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
   because the OS tells only of changes after that, and an edit saved in place while the pass after an adoption read it
   half written is otherwise never seen again) and sends each change to the worker as `FileSeen` by the agent of
@@ -247,23 +327,48 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 - **The restart story** (from the row alone, the file only compared with what the row names): `rendering`: the file
   equal to the target is written, equal to what was expected is written again, else seen as an edit; `applying`: the
   stored edit is applied again (applied pieces equal their records); `clean`: a file other than the render is an
-  edit by nobody; `held`: kept, the file untouched, unless it changed again; `detached`: nothing. Every open claim
-  ends. A restart twice is a restart once.
+  edit by nobody; `held`: kept, the file untouched, unless it changed again; `detached`: nothing but
+  the move of a swap file that is left. A file that the deny-list keeps out is not touched here: `apply_privacy` does that,
+  before or after the restart, with the same end. The text in the swap
+  file is the edit when the file is the target; else the file has a newer text, and a save in the swap file goes to a save
+  file. Every open claim ends. A restart twice is a restart once.
+- **A file that the deny-list keeps out** (a new deny entry, or an opt-in taken out). Its records go, its text stays:
+  `mirror::apply_privacy` ends the mirror (`detached`, `forgot`) in one turn of the mirrors' queue, and only then does
+  `norn::privacy::apply` retire the records. A save that a render displaced, and that is not back in the file, goes back
+  into it first: from the swap file (`rendering`, after a crash) or from its stored edit (`applying`, `held`). It goes
+  back only when the file holds exactly the last render. When the user saved a newer text, that text stays, and the save goes
+  to a save file beside it. So does each other stored edit that still waits (`held` or `pending`, from before the file was
+  forgotten); an edit that was in the file itself as the mirror ended is `discarded` and waits no more. Then the stored
+  edits of the file (`mirror_edit`) go too, also the discarded ones, and also those of a mirror that ended before. A save
+  that can be written neither into the file nor beside it (a full disk, a folder with no write permission) is not lost: the
+  mirror and its edits stay, the notice says that a save waits, and the next list, or the next start of the hub, tries
+  again. A denied file is not made a mirror again: the pass over the decisions and the research leaves it out, and
+  `records/adopt` names the reason.
+- **A mirror waits while the deny-list has a problem.** Each move asks `Lane::refusal` before it reads or writes the file.
+  While the user's file is broken (and not bypassed), a move does nothing: the row, the edit in the file and the changes of
+  the records stay as they are, and `records/resolve` is refused with the problem in words. When another list comes in
+  force (`SharedDeny::changes`, an event), the mirrors' task looks at every mirror: first its file, then its records. So
+  an edit that waited is taken as any edit, and a record that the user and an agent both changed is a `piece-conflict`.
+  A claim that ends in that time ends with no look at the file, and none begins, so the change is nobody's: a field that
+  only the user may set still asks the user. The mirror of an opted-in file that is not there now waits in the same way,
+  and works again when the file is back and the list is loaded.
+- **A mirror whose records are all gone** (a revert of the transaction that made them) ends at its next render, and the
+  file keeps its text. An empty file with no record is no such case.
 - **Outside agents.** The hub writes the mirrors list `<hub state>/records/mirrors.json` (`{mirrors: [PATH…]}`,
   `stjorn::records::worker::write_list`) whenever the set of mirrors changes: the mirrors' task writes it after each
-  pass and each change it sends (`ratatoskr::records::watch`). The harness hooks read it as it is, with no age check:
+  pass and each change it sends (`holl::records::watch`). The harness hooks read it as it is, with no age check:
   one refuses an agent's file edit of a mirror (naming the tool to use); the other claims the mirrors a shell command
-  names before it runs (`ratatoskr records claim PATH… --agent ID`, `records/claim {paths, agent?}`, a `mirror_claim`
-  row) and releases them after it (`ratatoskr records release PATH… --agent ID`, `records/release`). A change seen
+  names before it runs (`drgnx records claim PATH… --agent ID`, `records/claim {paths, agent?}`, a `mirror_claim`
+  row) and releases them after it (`drgnx records release PATH… --agent ID`, `records/release`). A change seen
   while a claim is open, or at its release, is the agent's and is held with its bytes. A claim ends by its release, by
-  the agent's session end (`records/release` with no paths, `ratatoskr records release --agent ID`: every claim it
+  the agent's session end (`records/release` with no paths, `drgnx records release --agent ID`: every claim it
   holds) or by a hub restart, never by time. Both answer `{mirrors: natnum}`, the mirrors among the paths. An agent
   that is killed runs no session-end hook: the hub ends the claims of its hook ids (`KIND:SESSION`, the key a claim
   keeps) when it sees the agent process end (`workbench::watch`, a `pidfd` event) and when it starts and finds the
   process gone (`workbench::restore`), as `ClaimEnd::ProcessEnded`; a change the agent made under a claim is seen as
   its own, as at a release.
 - **Edit provenance.** The org's edit hook (PostToolUse on Edit, Write and Bash) reports each edit with the tool that
-  made it: `ratatoskr records edited PATH… --tool edit|write|shell|script|formatter|generator [--agent ID] [--note
+  made it: `drgnx records edited PATH… --tool edit|write|shell|script|formatter|generator [--agent ID] [--note
   TEXT]` (`records/edited`, user class). The hub writes an `edit` event with the tool, `touched` links from the lane
   whose worktree holds the files (and from the task it works on), and the hook's note as a `rule` note on that lane:
   the hook adds one when a shell command changed a tracked source file outside `cargo fmt`, a registered generator and
@@ -274,7 +379,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 - **Ledgers.** A plan's `<x>.ledger.md` adopts too: its head and sections are notes (`data.kind = "ledger"`), each
   `about` the head of the plan `<x>.md`, and the mirror renders from them byte for byte. Ledgers are not adopted until
   the user turns that on: `records/adopt` refuses a `*.ledger.md` by its name, the problem naming the option, unless
-  `ledgers: true` (`ratatoskr records adopt --ledgers`) asks for them.
+  `ledgers: true` (`drgnx records adopt --ledgers`) asks for them.
 - **Owned paths.** An adopted task keeps its `**Files:**` paths as `data.files`, and the plan's head keeps the lanes'
   `Owns` table as `data.owns {LANE: [paths]}` (a path ending in `/` owns the folder).
 - **Moved files.** A ledger's `Moved …` bullet (and the bullets nested under it) maps files to new places:
@@ -284,7 +389,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 
 ## Overlap, lanes and flakes
 
-- **Overlap** (`starf::work::overlap`; the tool `work op=graph op=overlap start=A end=B [path=REPO]`). A side is a plan
+- **Overlap** (`starf::work::overlap`; the tool `work op=graph_overlap start=A end=B [path=REPO]`). A side is a plan
   (`plan:…`), a lane (`lane:…`) or a branch (`branch:NAME`, of the repository `path`). Each side touches paths
   **now** (its branch's diff against its base, `git diff --name-only BASE...BRANCH`, a branch side's base being the
   repository's `HEAD`, and a lane's uncommitted files) and in the **future** (the `files` of its plan's tasks not yet
@@ -305,8 +410,8 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   nothing. `lanes/list {plan?}` and `lane op=read {plan}` list them; `lanes/brief {lane}` and
   `lane op=read {lane}` answer the **resume brief** (`starf::work::brief`): the lane, its plan and wave, branch,
   worktree, base and head, the uncommitted count, what it owns, its current task and next step, its last run with
-  the run's verdict, what it waits for, and the last notes about it. CLI: `ratatoskr lane list [--plan P]`,
-  `ratatoskr lane brief LANE`.
+  the run's verdict, what it waits for, and the last notes about it. CLI: `drgnx lane list [--plan P]`,
+  `drgnx lane brief LANE`.
 - **Flakes** (`norn::write::flakes`, `stjorn::flakes`, their lifecycle `norn::lifecycle::flake`): one `flake` entity
   per test row (`flake:<12 hex>`), `data {test, first_run, last_run, count, state}`, status `open | owned | fixed |
   proved | wontfix` (`data.state`: the runs, the owner `who`, the fix `commit` with `since`, `by` and its proving
@@ -317,12 +422,12 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `{op: fixed, test, commit}` and `{op: wontfix, test, reason}` (the user) take it on; after a fix only a passing run
   whose lane worktree has the fix commit counts, and `work.flake-proof-runs` (3) of them prove it. A fix with no
   proving run in 14 days goes back to its owner, as does a failure after the fix; a failure after it was proved opens
-  it again. `flakes/list` and the outside tool `lane op=flake` list them; CLI: `ratatoskr flake list|own TEST OWNER|fixed
+  it again. `flakes/list` and the outside tool `lane op=flake` list them; CLI: `drgnx flake list|own TEST OWNER|fixed
   TEST COMMIT|wontfix TEST REASON`.
 
 ## Wait points and the merge queue
 
-- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `work op=task_write op=link
+- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `work op=task_link
   kind=blocks src=B2 dst=A3 wait=in-review` stores `data {wait: "status", status: "in-review"}`, `wait=landed` stores
   `{wait: "landed"}`. The ready query (`norn::tracker::ready_sql`) clears a status wait when the blocker reaches that
   status or closes, and a landed wait only when a `merge` that carries the blocker is `landed`; a plain `blocks` waits
@@ -337,16 +442,20 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   merge at a time. `ready` needs a `run` with `verdict = "pass"` on the merge's head; a new head sends a merge back to
   queued; a gating or ready merge not landed in 24 h is refused (timeout). Landing or refusing a merge tells the tasks
   that wait on it. Doors: `queue/list`, `queue/write {op: add|order|gating|ready|refuse}` (the user; `add` names its
-  `repo`, `ratatoskr queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue op=read`, `queue op=write` (a
+  `repo`, `drgnx queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue op=read`, `queue op=write` (a
   bound manager; `repo` defaults to the agent's home folder). A merge into a target that is not one of
   `work.integration-branches` is refused at once (target not watched).
-- **The ref watcher** (`stjorn::refs`): a reader of the project's watcher; on a git event it checks each open merge
-  of that repository into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`), lands it
-  at the target's head, moves it to its branch's new head, or refuses it when its branch is gone or its target is no
+- **The ref watcher** (`stjorn::refs`): it follows each [open project](hub.md#open-projects) as a reader of the
+  project's watcher. When the project opens, when its integration branches change and on a git event it checks each
+  open merge of that repository into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`),
+  lands it at the target's head, moves it to its branch's new head, or refuses it when its branch is gone or its target is no
   longer watched. A landed merge whose head left its target stays landed with one `rule` note.
   It watches the integration branches' refs themselves (`refs/heads/<branch>` in the repository's git dir, the
   watcher's `Ref` event), so a merge made in a worktree the hub does not watch lands at once too.
   A ledger's branch counts as merged once it is in one of the same branches.
+  The branches are those of the repository's own project. While its settings file cannot be read, no merge is queued,
+  landed or refused, and what a plan says of its branch stays as it was. When the file is right again, the waiting
+  merges are judged at once.
 - **The notice** (`norn::tracker::notices::wait_cleared`): when a wait clears, "B2 landed in rel/0.1.0 at SHA; A3 is
   ready" (or "B2 is now in-review; …") goes to each attached outside agent the user bound as manager and to the
   waiting task's assignee, and a `wait-cleared` note on the waiting task wakes a hub-run manager through its digest.
@@ -354,7 +463,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 
 ## The seam: text to structure
 
-`ratatoskr::records::structure` is the step from a record file's text to the graph's structure, with no file I/O and
+`holl::records::structure` is the step from a record file's text to the graph's structure, with no file I/O and
 no merge. The importer and the one-way read use it for the graph side; records kept in the stream log call it on
 each take of a document (and `render` to seed one).
 
@@ -379,7 +488,9 @@ a project of 2,000 record files and about 50 MB (900 plans of 20 tasks, 199 ledg
 and a 1,500-row `DEFERRED.md`), then, N times (5 by default) on a fresh store, times the cold import, the second
 (idempotent) import, `sync_all` and `records/status`, and removes the tree. The medians and the process's peak RSS
 are written as a `vag` report to `crates/std/vag/baselines/records_org_scale.json`. They are a baseline, not a bar:
-the bars are set from them. Run it on a quiet machine.
+the bars are set from them. Run it on a quiet machine: `drgnx jobs check WORKTREE measure` runs it on the runner's
+timing island. The stage's log then has the cores, the island and the numbers (the job's tree is read-only, so the
+baseline file stays as it is).
 
 The first baseline (5 reps, medians, in a build container on an x86-64 desktop):
 
@@ -414,24 +525,31 @@ A merge-gate check that ended and a recording that finished each become one `run
   Two deliveries of one check's end make one run: the writer looks again before it creates.
 - **Recordings.** The recordings source reads each manifest it lists: a `complete` one makes a run titled `recording
   <dir>: complete`, with the manifest's provenance, adapters and providers, its spend (`cost_usd`) and `replay`, the
-  command that replays it (`DRGNX_REPLAY=<dir> ratatoskr serve`). An `incomplete` one makes none yet; a manifest of
+  command that replays it (`DRGNX_REPLAY=<dir> drgnx serve`). An `incomplete` one makes none yet; a manifest of
   another format or a newer version is skipped and logged. When the disk register removes a recording, its run stays and
   `replay` becomes `replay_gone: true`.
 - **Links.** `ran_for` goes from the run to the commit (`commit:<sha>`, when the graph has it) and to each live plan
   or task whose ledger names the check's worktree.
 - **Writing twice is writing once.** The id is `run:rec-<hash of source and key>`: a check's id, a recording's
   directory name. A write of the same run with the same fields and links makes no tx; a changed field updates the run.
-- **Finding them.** `work op=task` with `{op: "find", kind: "run"}` lists them (words search their titles);
-  `work op=graph` `neighbors` of a commit shows the runs that ran for it.
+- **Finding them.** `work op=task_find` with `{kind: "run"}` lists them (words search their titles);
+  `work op=graph_neighbors` of a commit shows the runs that ran for it.
 - **Their life.** The nightly timer, after the copy of `work.db`, drops the `stages` of runs that ended more than 90
   days ago (`stages_dropped: true`); the run, its verdict and its links stay. A run that is linked (`ran_for`) to a
   task that is not closed keeps its stages.
 
 ### Evidence and gates
 
-A test stage of a run keeps its rows: each test's `name` and `verdict` (`pass`, `fail`, `skip` or `crash`), the stage's
-`command`, its `filter` (a filtered red run) and a `test_set` (a hash of the sorted names). The run keeps the check's
-`tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none.
+A test stage of a run keeps the rows of its failed tests (`name` and `verdict`: `fail` or `crash`) in its data, the
+stage's `command`, its `filter` (a filtered red run) and a `test_set` (a hash of the sorted names). The run keeps the check's
+`tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none. `RunData` is the typed form of a run's
+data.
+
+The names of the tests that passed or were skipped are kept apart: each name once in `test_name`, and a row of `run_test`
+for each test of a stage (`urdr::graph::passed`). A run keeps them only while a task that it is linked to is open (not
+`done`, `accepted`, `dropped`, `parked` or `superseded`). They go in the transaction that ends the last such task, and in
+the nightly pass for a run with no open task. After that nobody can say that a given test passed in that run; the counts
+and `test_set` stay.
 
 The process gates of a task are the hub's facts, read by `records/process_gates.rs` from the runs linked to the task, with
 the pure rules in `vordr::process`. A report (`work op=report_test`) never meets a gate: with no `run` it is stored as a claim,
@@ -445,12 +563,14 @@ and a `run` that is not a run record is refused (`no such run`).
 
 `stage_gates` on the task keeps each gate met and the run that met it. Only the hub writes a gate (`Refused::NotOwner`
 for an agent). `lifecycle::stage` is the one writer of `data.stage`; `lifecycle::finding` is the one writer of a
-`review_finding`. The loop tools (`work op=next`, `dispatch`, `work op=impl_report`, `work op=finding`, `work op=review_done`,
+`review_finding`. The loop tools (`work op=next`, `dispatch`, `work op=impl_report`, `work op=review_finding`, `work op=review_done`,
 `work op=ruling`) record the loop and move the stage only through them: a dispatch needs a model tier and the right round
 (rounds four and five go to a fresh session, one tier up); a sixth round needs a ruling; two dispatched tasks of one wave
 may not own a path in common (`data.owned`, `data.wave`, set at import); a `Done` report with no green run is refused.
 A `review_package` is built from the hub's runs and the test-file edits made after the red run, never from the
 implementer's words.
+A task with no stage, one made by hand, is at the first stage of its kind (the kind that its text says, else a feature):
+`work op=next` answers it there and `work op=ruling` records on it (`lifecycle::stage::current`, which writes nothing).
 
 ## Writing specs and decisions
 
@@ -520,34 +640,99 @@ imports a decision's mirror.
 
 ## Memories and research
 
-A memory (`kb/memory/<name>.md`) and a research (`docs/research/<repo>/<file>.md`) are records
-(`norn::write::memory`, `norn::write::research`) whose files are mirrors (`stjorn::records::memories`, rendered through
-`saga::memory` and `saga::research`, so a render of an unchanged record is byte-equal to its file).
+A memory and a research (`docs/research/<repo>/<file>.md`) are records (`norn::write::memory`,
+`norn::write::research`). A research file is a mirror (`stjorn::records::memories`, rendered through `saga::research`,
+so a render of an unchanged record is byte-equal to its file). A research's title is its entity's title only. The title
+of a memory's entity is text for the search, `NAME. DESCRIPTION`, so that full text and the vectors find a memory by its
+description; a person sees `name`, and `data` (`MemoryData`) keeps `name` and `description`. **A memory has no file** (the user, 2026-12-16: the
+records replace Claude's auto-memory; they are the one store, and a file in context costs tokens): no mirror, no
+`MEMORY.md`, no hub write into `kb/memory/`. A mirror an older hub made of a memory file ends at the next pass
+(`detached`, `record-only`); the file stays as it is, and the hub deletes none.
 
 - **Kinds.** Entities `memory`, `recap`, `dead_end`, `entity`, `source`, `research`, `finding`; links `anchors`,
   `rests_on`, `cites`, `supports`, `contradicts`, `derived_from`, `mentions`, `found_in`, `recap_of`, `dead_end_of`.
 - **One state.** `norn::lifecycle::validity` is the only writer of a memory's, source's, finding's and entity's state
-  (`candidate`, `active`, `superseded`, `invalid`; each with its typed reason; a restart changes nothing: no state is
-  timed). A memory's identity is (scope, name); its id is the hash of both when it is made, and a rename keeps it.
+  (`candidate`, `active`, `stale`, `superseded`, `invalid`; each with its typed reason; a restart changes nothing: no
+  state is timed). A memory's identity is (scope, name); its id is the hash of both when it is made, and a rename keeps
+  it.
+- **Stale.** The event `anchor_changed` moves an active record to `stale`, which keeps the first changed anchor. A
+  stale record is still recalled, its line says which anchor changed, and a list of `active` records holds it. A
+  confirm or a plain write of the same memory makes it active again. A `file:` or `symbol:` anchor can end in `@HASH`
+  (12 hex digits); the link's entity has no hash.
+- **Who sends `anchor_changed`.** Each open project looks at the files that the `file:` anchors of the current memories
+  name (`muninn`, `methods/anchors.rs`): when it opens, when its index publishes a snapshot and when a memory is
+  written. There is no timer. The first look pins the content id of each file as `@HASH`; a write or a confirm takes the
+  hash away, so that the next look pins the files as they are then. A later look that finds another content, or no file,
+  makes the memory stale. A file that the index has not read yet, or has read as it was before the last change, gives no
+  verdict. A `symbol:` anchor is not looked at. A `code` read does not open a project, and a change between a write and
+  the first look is not seen.
+- **Which file an anchor means.** `muninn::anchored` is the one rule, for the stale check and for the lines that a
+  `code` read adds: the records' folder's own file of the path, else that of the first repository directly below it. A
+  read asks it with no open project: the file in a linked worktree is that of the repository's main checkout, and the
+  checkout's folder names the project that a `project:NAME` memory must have. The read looks at the records' folder only
+  when an anchor's path ends the file's.
+- **A relative path of a record, and the deny list.** `norn::records_folder` is the one owner of what such a path means
+  below the records' folder (the folder above the `kb/` or `docs/` of a mirror that is not detached): its own file, or
+  that of a repository directly below it. `muninn::anchored` takes the first file that is there; the deny list's
+  judgement (`norn::kept`) takes every one, and a denied one keeps the record out. That meaning is for a record of the
+  hub itself. A record of one project lies under that project's checkout, and a record with neither has no place, so it
+  stays out and the answer says so. The judgement is made at the read, from the store and the disk: a record that is in
+  the store already needs no new import. A `file:` or `symbol:` record is a name that many records share, so the record
+  that names it says where its path lies.
+- **The judgement errs on the side of the list.** A path is asked as written and without each `:`, `@` or `#` suffix
+  (`norn::checkout::forms`), for every record. A pattern is asked by its folder, and stays out when the list names
+  anything below it (`checkout::pattern_folder`, `DenyList::names_below`). A locator is a path when it has a `/`, or is
+  one word whose name has a dot (`write::research::names_a_file`). A path of the whole org also stays out when an entry
+  of the list at or below the records' folder, or below a repository of it that is a link out of it, ends as the path
+  or a leading part of it does (`DenyList::names_ending`; a pattern's folder too, `DenyList::names_within`): no walk of the
+  disk finds every nested repository. The linked worktrees of the repositories are read from their `.git/worktrees`
+  (`records_folder::worktrees`), and one that lies outside the records' folder is judged as a checkout of its own. One
+  below the folder is not: there are often hundreds, and the entries below the folder are compared already. Limits: a
+  folder entry that holds a whole worktree below the records' folder does not hide a note that names a file only that
+  worktree has; and a worktree outside the folder that no repository directly below it lists (one of a nested
+  repository, or of a repository elsewhere) is not judged. The mirrors' folder is taken as the records' folder only when it is certain
+  (`records_folder::certain`): a repository lies directly below it, or it is one that lies in no other.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the
   self-contained rule (`write::selfcontained`: no outside-context phrase, no bare pronoun first, 4 words at least).
-  Adoption (`adopt`) skips the last: a file written before the rule stays as it was.
-- **The index.** `kb/memory/MEMORY.md` is rendered from the active memories, rules first, then facts by section and
-  recency, at most 200 lines and 25,600 bytes; the oldest facts are cut first, never a rule, with a footer line.
+  Adoption (`adopt`) skips the last: a file written before the rule stays as it was. One fact is one record: a write
+  under the same name updates it; a write under a new name that is at least 60 % the same words (name and description)
+  as an active memory is refused with that memory's name, unless the writer sets `new=true`
+  (`write::memory::near`).
+- **The import.** `drgnx records adopt FILE…` (the memory files under `kb/memory/`) makes one record for each file
+  (name, type, description, body, `[[links]]`) with no mirror. The record's time is the later of the file's own
+  `modified:` and `updated:` lines, else the time of the file's last git commit, else the file's time on disk: never the time of the import. A file that
+  does not parse is refused by name with its reason. A second run changes nothing (same text, no new row). The report
+  lists the adopted files and the refused ones, so files in equal records out plus refusals. A header line that no
+  record keeps is named by its key, on a dry run too (`not kept: x, y`). `metadata`, `node_type` and `originSessionId`
+  are not named: the agent's harness writes them.
+- **The brief.** A session starts with a pointer (`memory op=recall`, `read`, `write`) and a few memories in short form
+  (one line each): the user's rules, what is known of the user, and the facts for the work, under a byte budget
+  (`stjorn::recall::BRIEF_*_BYTES`; the rest says how many more there are). Everything else is `memory op=recall`.
+- **The export.** `drgnx memory export` prints every active memory as the text of a file; the user redirects it. The
+  hub writes no file of its own.
 - **Research.** `head`, numbered sources (`- S<n> …`), `tail`. A source is a record keyed by its locator, so two
   researches share one. A claim is a numbered item with an `[S1]` citation; adoption makes each cited claim a finding
   (`first-hand`, or `secondhand` when its source was read by snippets).
 - **Hook.** `agents hook pre-edit` asks `records/mirror-kind` and sends a write of a memory or research file to
   `memory/write hook-write`. The hub parses the text the write would have made and writes the record as the agent
-  (`stjorn::memory`); an agent's file write is never a rule.
-- **Recall** (`stjorn::recall`): Hrafn finds files under the memory and research folders, the mirror rows map them back
-  to records, and keywords and the entities' aliases add two routes; the three are fused by rank. Only `active`,
+  (`stjorn::memory`); an agent's file write is never a rule. The header's date and the answer's `not kept: x, y` are
+  as in the import.
+- **Recall** (`stjorn::recall`): keywords over the records and the entities' aliases are two routes, and Hrafn's
+  answer over the research files (a mirror row maps a file back to its record) is a third; the routes are fused by
+  rank. A memory has no file, so the meaning route (vectors) covers research only until the records are indexed. Only `active`,
   in scope, not `do_not_recall`. A hit pulls in the memories that share an entity or an anchor file. A task's dead ends
-  come first. The episodic tier (old sessions) answers only when no record does and carries no authority. Nothing is
+  come first. The episodic tier (old sessions) is for the user only: it answers only when no record does and carries no
+  authority. No list can judge a transcript, so `past::search` and `past::open` refuse every caller but the user, and an
+  agent that asks for the tier is told why. Nothing is
   cached.
 - **Health** (`stjorn::health`): the weekly check (the hub's timer, a stored last-run time) and `why` (`stjorn::why`).
+- **The memory root** (`records::memories::memory_root`, the one owner): the org folder a memory works in. It comes from
+  an adopted mirror, else from the file's own `kb/` or `docs/` ancestor, else the typed `NoMemoryRoot` (a memory is a
+  record with no mirror, so an org may have none). Without a root the weekly check and recall run without the file routes
+  (anchor files, Hrafn's file search) and the weekly check logs the reason; a hooked write of a file under no `kb/` or
+  `docs/` is refused with it.
 
 ## Estimates and actuals
 

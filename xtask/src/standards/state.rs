@@ -15,12 +15,20 @@
 //! - `sync-transition`: an owner's `transition` is a plain `fn`: no `async`, no `.await`, no blocking receive in it.
 //! - `publish-in-transition`: the bus's `Change` (`straumr::Change`, by path or `use`) is built only inside `transition`;
 //!   another type called `Change` is not a published change.
-//! - The next four are the store rules: they belong to the `store` standard (docs/develop/standards/store.md, owner
-//!   urdr). Only `no-sqlite-open` skips the crate that row names (the crate that opens); the others scan it too.
+//! - The rules from here to `no-sqlite-dep` are the store rules: they belong to the `store` standard
+//!   (docs/develop/standards/store.md, owner urdr). `no-sqlite-open`, `no-raw-connection`, `no-pragma` and
+//!   `no-sqlite-dep` skip the crate that row names (the crate that opens, holds and tunes a connection); the others scan
+//!   it too.
 //! - `one-writer`: SQL that writes a table, or a raw graph write of a lifecycle kind, only from the store's writer modules;
 //!   a table no store names is a finding; SQL built at run time lives only in a writer (`stores.rs`).
 //! - `one-door`: a store's database file (or, for a templated `db`, its folder) is named only by its owner.
+//! - `store-path`: the path of a store whose folder has a number is built by one file only, and only a short list of
+//!   files asks it for the stores of an install (`[store_paths]`).
 //! - `raw-graph-write`: `entity::create`, `link::add` and `EntityNew` only from the graph's writers.
+//! - `no-raw-connection`: a struct field, a `static` or a typed `let` outside the owner's crate that holds a SQLite
+//!   `Connection` (rusqlite's or urdr's) by value; a `&Connection` lent for a call is not held.
+//! - `no-pragma`: SQL text that starts with `pragma`, outside the owner's crate: the owner sets a store's pragmas.
+//! - `no-sqlite-dep` (the store's dependency rule, in `deps.rs`): no crate but the owner depends on `rusqlite`.
 //!
 //! Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is not scanned, except for `no-sqlite-open`
 //! (a test opens a store through urdr): a test's scratch tables, sleeps and locks cannot be told from a store's own, and
@@ -34,7 +42,7 @@ use syn::visit::{self, Visit};
 use syn::{Expr, UseTree};
 
 use super::scan::{Aliases, Hit, segments};
-use super::stores::{self, Class, RawGraph, Store};
+use super::stores::{self, Class, RawGraph, Store, StorePaths};
 
 /// The rules this module implements.
 const RULES: &[&str] = &[
@@ -47,9 +55,13 @@ const RULES: &[&str] = &[
     "publish-in-transition",
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
+    "no-raw-connection",
+    "no-pragma",
     "no-content-length-framing",
 ];
 
@@ -67,6 +79,28 @@ const SQLITE_OPENS: &[&str] = &[
     "open_with_flags_and_vfs",
     "open_in_memory_with_flags",
 ];
+
+/// E without its references and parentheses.
+fn bare(e: &Expr) -> &Expr {
+    match e {
+        Expr::Reference(r) => bare(&r.expr),
+        Expr::Paren(p) => bare(&p.expr),
+        e => e,
+    }
+}
+
+/// A constant, or a field of one, as the code writes it: `urdr::graph::WORK_DB`, `jobs_db::SCHEMA.file`.
+fn constant_name(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Path(p) => Some(segments(&p.path).join("::")),
+        Expr::Field(syn::ExprField {
+            base,
+            member: syn::Member::Named(field),
+            ..
+        }) => Some(format!("{}.{field}", constant_name(base)?)),
+        _ => None,
+    }
+}
 
 /// Whether V is a message's header block, ending in the `Content-Length` line and the blank one (not an HTTP request or
 /// answer: those start with a line that has no `Name: value`, or go on after the length).
@@ -233,12 +267,16 @@ pub struct Ctx<'a> {
     pub rel: &'a str,
     /// The file is a test file (`tests/`, `tests.rs`, a bench, a fuzz target).
     pub test_file: bool,
+    /// The file is a test's module by its declaration in the parent's file; looked up only for a file that names a store of
+    /// `[store_paths]`, and read only by `store-path`.
+    pub test_module: bool,
     /// The file talks to SQLite (its text names `rusqlite`, `WTx` or `.sql()`): its `execute` calls are SQL.
     pub uses_sql: bool,
     /// The file's text: a timer's typed reason is a comment, which the syntax tree drops.
     pub source: &'a str,
     pub stores: &'a [Store],
     pub raw: &'a RawGraph,
+    pub store_paths: &'a StorePaths,
     /// The owner of the `store` standard (its row's `owner`), named in the findings of `no-sqlite-open`.
     pub store_owner: &'a str,
     /// The file is in the owner's crate: `no-sqlite-open` skips it (it is the crate that opens); the other store rules do not.
@@ -280,6 +318,13 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         }),
     };
     v.visit_file(file);
+    // the store owner's own tests prove its lease, so they open a file twice on purpose
+    if let Some(id) = ctx.scan.get("reopen-without-end")
+        && !ctx.owns_store
+    {
+        v.hits
+            .extend(super::reopen::scan(file, ctx.source, ctx.test_file, id));
+    }
     v.hits
 }
 
@@ -339,6 +384,53 @@ impl State<'_> {
             rule: rule.to_string(),
             message,
         });
+    }
+
+    /// `no-pragma`: SQL text that starts with `pragma`, outside the store owner's crate (the owner sets a store's pragmas).
+    fn check_pragma(&mut self, s: &syn::LitStr) {
+        if !self.ctx.owns_store
+            && is_pragma(&s.value())
+            && let Some(id) = self.rule("no-pragma")
+        {
+            self.hit(
+                s.span(),
+                &id,
+                "no-pragma",
+                format!(
+                    "a `pragma` outside `{}`: a store's pragmas are set by its owner when it opens the store; ask its API for what the pragma reads",
+                    self.ctx.store_owner
+                ),
+            );
+        }
+    }
+
+    /// `no-raw-connection`: TY, the type of WHAT, holds a SQLite `Connection` by value outside the store owner's crate.
+    fn check_held_connection(&mut self, span: Span, ty: &syn::Type, what: &str) {
+        if self.ctx.owns_store {
+            return;
+        }
+        let Some(id) = self.rule("no-raw-connection") else {
+            return;
+        };
+        let held = held_paths(ty)
+            .iter()
+            .flat_map(|p| self.aliases.resolve(p))
+            .find(|full| {
+                matches!(full.first().map(String::as_str), Some("rusqlite" | "urdr"))
+                    && full.last().is_some_and(|l| l == "Connection")
+            });
+        if let Some(full) = held {
+            self.hit(
+                span,
+                &id,
+                "no-raw-connection",
+                format!(
+                    "{what} holds a `{}`: a store's connection is held only by `{}` (its store thread and read lane); take one for a call",
+                    full.join("::"),
+                    self.ctx.store_owner
+                ),
+            );
+        }
     }
 
     /// `no-content-length-framing`: a string that is a message's header block, written by hand.
@@ -620,6 +712,35 @@ impl State<'_> {
         }
     }
 
+    /// `store-path`: a call that puts a store's file or folder on a path (`.join`, `.with_file_name`, …) outside the one
+    /// file that knows the store's folder number (`[store_paths]`), also in the store's own modules.
+    fn check_store_path(&mut self, m: &syn::ExprMethodCall) {
+        let builds = ["join", "push", "with_file_name", "set_file_name"]
+            .iter()
+            .any(|n| m.method == n);
+        let (true, 1, Some(id)) = (builds, m.args.len(), self.rule("store-path")) else {
+            return;
+        };
+        let (paths, rel) = (self.ctx.store_paths, self.ctx.rel);
+        if paths.owner.is_empty() || paths.owner == rel || self.ctx.test_module {
+            return;
+        }
+        let what = match bare(&m.args[0]) {
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(s),
+                ..
+            }) => paths.literal(rel, &s.value()),
+            arg => constant_name(arg).filter(|n| paths.constant(n)),
+        };
+        if let Some(what) = what {
+            let message = format!(
+                "`.{}(…{what}…)` builds the path of a store whose folder has a number: only {} does (`Stores::file`, `Stores::folder`)",
+                m.method, paths.owner
+            );
+            self.hit(m.method.span(), &id, "store-path", message);
+        }
+    }
+
     /// `one-writer`: a statement that writes TABLE.
     fn check_write(&mut self, span: Span, id: &str, class: Class, table: &str) {
         let ctx = self.ctx;
@@ -783,8 +904,37 @@ fn is_static_str(t: &syn::Type) -> bool {
             && matches!(&*r.elem, syn::Type::Path(p) if p.path.is_ident("str")))
 }
 
-/// Whether ATTRS mark test code: `#[cfg(test)]` or `#[test]`.
-fn is_test(attrs: &[syn::Attribute]) -> bool {
+/// Whether V is SQL text that starts with `pragma` (any case, after blanks); `pragma_table_info(..)` inside a query is not.
+fn is_pragma(v: &str) -> bool {
+    let t = v.trim_start();
+    // the word, white space, then a pragma's name: the bare word (a scanner's own needle) is not SQL
+    t.get(..6).is_some_and(|w| w.eq_ignore_ascii_case("pragma"))
+        && t[6..].chars().next().is_some_and(char::is_whitespace)
+        && t[6..]
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+}
+
+/// The paths of the types that TY holds by value: a `&T` lends T, so the paths under a reference are left out.
+fn held_paths(ty: &syn::Type) -> Vec<Vec<String>> {
+    struct Held(Vec<Vec<String>>);
+    impl<'ast> Visit<'ast> for Held {
+        fn visit_type_reference(&mut self, _lent: &'ast syn::TypeReference) {}
+        fn visit_type_path(&mut self, p: &'ast syn::TypePath) {
+            self.0.push(segments(&p.path));
+            visit::visit_type_path(self, p);
+        }
+    }
+    let mut v = Held(Vec::new());
+    v.visit_type(ty);
+    v.0
+}
+
+/// Whether ATTRS mark test code: `#[test]`, or a `cfg` that holds only in a test build ([`cfg_is_test`]). The one
+/// definition of test code for every rule of the scanner (`state_types` reads it too).
+pub(super) fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
             || (a.path().is_ident("cfg")
@@ -793,15 +943,28 @@ fn is_test(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-/// Whether a `cfg` predicate holds only in a test build: `test`, or `all(…)` with `test` among its terms.
+/// Whether a `cfg` predicate holds only in a test build: `test`, a test feature (`feature = "test-support"` or
+/// `feature = "test-hooks"`: only dev-dependencies turn them on, `no-test-support-in-deps`), `all(…)` with such a term,
+/// or `any(…)` whose terms are all such.
 fn cfg_is_test(m: &syn::Meta) -> bool {
+    let terms = |l: &syn::MetaList| {
+        l.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        )
+    };
     match m {
         syn::Meta::Path(p) => p.is_ident("test"),
-        syn::Meta::List(l) if l.path.is_ident("all") => l
-            .parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            )
-            .is_ok_and(|terms| terms.iter().any(cfg_is_test)),
+        syn::Meta::NameValue(nv) if nv.path.is_ident("feature") => matches!(
+            &nv.value,
+            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. })
+                if super::deps::TEST_FEATURES.contains(&s.value().as_str())
+        ),
+        syn::Meta::List(l) if l.path.is_ident("all") => {
+            terms(l).is_ok_and(|t| t.iter().any(cfg_is_test))
+        }
+        syn::Meta::List(l) if l.path.is_ident("any") => {
+            terms(l).is_ok_and(|t| !t.is_empty() && t.iter().all(cfg_is_test))
+        }
         _ => false,
     }
 }
@@ -1012,6 +1175,7 @@ impl<'ast> Visit<'ast> for State<'_> {
             );
         }
         self.check_ttl(s.ident.span(), &s.ty);
+        self.check_held_connection(s.ident.span(), &s.ty, &format!("`static {}`", s.ident));
         visit::visit_item_static(self, s);
     }
 
@@ -1051,6 +1215,7 @@ impl<'ast> Visit<'ast> for State<'_> {
                     && let syn::Lit::Str(s) = &l.lit
                 {
                     self.check_framing(s);
+                    self.check_pragma(s);
                 }
             }
         }
@@ -1091,8 +1256,16 @@ impl<'ast> Visit<'ast> for State<'_> {
     }
 
     fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+        if is_test(&s.attrs) {
+            return;
+        }
         for f in &s.fields {
             self.check_ttl(f.ty.span(), &f.ty);
+            self.check_held_connection(
+                f.ty.span(),
+                &f.ty,
+                &format!("a field of `struct {}`", s.ident),
+            );
         }
         visit::visit_item_struct(self, s);
     }
@@ -1107,6 +1280,10 @@ impl<'ast> Visit<'ast> for State<'_> {
             } else if is_typed_ticker_init(&init.expr) {
                 self.intervals.push((name.ident.to_string(), true));
             }
+        }
+        // `let c: Connection = ..` holds it; an untyped `let` is not read (the scanner has no types)
+        if let syn::Pat::Type(t) = &l.pat {
+            self.check_held_connection(t.ty.span(), &t.ty, "a `let`");
         }
         visit::visit_local(self, l);
     }
@@ -1187,6 +1364,21 @@ impl<'ast> Visit<'ast> for State<'_> {
                 }
             }
         }
+        if !self.ctx.test_module
+            && let Some(id) = self.rule("store-path")
+        {
+            let written = segments(&e.path);
+            let mut all = self.aliases.resolve(&written);
+            all.push(written);
+            let (paths, rel) = (self.ctx.store_paths, self.ctx.rel);
+            if let Some(maker) = all.iter().find_map(|full| paths.maker(rel, full)) {
+                let message = format!(
+                    "`{maker}` says where the stores are: only the files of `made_in` ([store_paths]) use it, and give the \
+                     stores on. A process that reads or guesses the numbers by itself can open an older store"
+                );
+                self.hit(e.path.span(), &id, "store-path", message);
+            }
+        }
         if !self.ctx.owns_store
             && let Some(id) = self.rule("no-sqlite-open")
         {
@@ -1203,8 +1395,31 @@ impl<'ast> Visit<'ast> for State<'_> {
                         &id,
                         "no-sqlite-open",
                         format!(
-                            "`{}` opens a SQLite file: every store is opened through `{}` (`open_store`, `open_readonly`)",
+                            "`{}` opens a SQLite file: every store is opened through `{}` (`open_store`, `open_probe`)",
                             full.join("::"),
+                            self.ctx.store_owner
+                        ),
+                    );
+                    break;
+                }
+            }
+        }
+        // a one-shot look at a file the process holds no store on is `open_probe`; a test may still use `open_readonly`
+        if !self.ctx.owns_store
+            && self.tests == 0
+            && let Some(id) = self.rule("no-sqlite-open")
+        {
+            for full in self.aliases.resolve(&segments(&e.path)) {
+                if let [first, open] = full.as_slice()
+                    && first == "urdr"
+                    && open == "open_readonly"
+                {
+                    self.hit(
+                        e.path.span(),
+                        &id,
+                        "no-sqlite-open",
+                        format!(
+                            "`urdr::open_readonly` in product code: a store's reads go through its read lane (`Handle::read`, `Reopen`), a one-shot look at a file the process holds no store on is `{}::open_probe`",
                             self.ctx.store_owner
                         ),
                     );
@@ -1361,6 +1576,7 @@ impl<'ast> Visit<'ast> for State<'_> {
         }
         self.check_dynamic_sql(m);
         self.check_store_dir(m);
+        self.check_store_path(m);
         visit::visit_expr_method_call(self, m);
     }
 
@@ -1426,6 +1642,7 @@ impl<'ast> Visit<'ast> for State<'_> {
     fn visit_lit_str(&mut self, s: &'ast syn::LitStr) {
         let v = s.value();
         self.check_framing(s);
+        self.check_pragma(s);
         // `no-checkpoint-outside-sync`: a WAL checkpoint is the store owner's sync thread's, in its one file
         if self.tests == 0
             && v.contains("pragma")
@@ -1465,6 +1682,7 @@ impl<'ast> Visit<'ast> for State<'_> {
                 .iter()
                 .filter(on_file)
                 .any(|st| st.writes_in(rel) || st.migrates_in(rel))
+                || ctx.store_paths.owner == rel
             {
                 None
             } else {

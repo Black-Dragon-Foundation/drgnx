@@ -1,5 +1,5 @@
 //! Font discovery: fontconfig's ordered fallback list for a family, a weight, a slant and a language, and the coverage of
-//! every installed font. The list is Pango's and Emacs's: `FcFontSort` (trimmed to fonts that add coverage), and each
+//! every installed font. The list is Pango's and the host's: `FcFontSort` (trimmed to fonts that add coverage), and each
 //! cluster of text takes the first font in it that has a glyph for it.
 
 use fontconfig_sys as fc;
@@ -13,6 +13,8 @@ use std::rc::Rc;
 pub(crate) struct Cand {
     pub file: String,
     pub index: i32,
+    /// Its letters are upright, as fontconfig says it.
+    pub upright: bool,
     cs: *mut fc::FcCharSet,
 }
 
@@ -79,6 +81,10 @@ unsafe extern "C" {
         s: *const u8,
         complain: fc::FcBool,
     ) -> fc::FcBool;
+
+    /// The file that URL names in CONFIG's search path (NULL: the main configuration file), in a string the caller frees;
+    /// not bound by `fontconfig_sys`, which binds only `FcConfigFilename` (it starts the default configuration).
+    fn FcConfigGetFilename(config: *mut fc::FcConfig, url: *const u8) -> *mut fc::FcChar8;
 }
 
 /// The text of fontconfig's own configuration for the cache folder CACHE: its `<cachedir>` first, so the first folder
@@ -100,29 +106,33 @@ fn config_xml(cache: &Path, system: Option<&str>) -> String {
     )
 }
 
+/// The system's configuration file, as CFG names it. Never `FcConfigFilename`: with no configuration given, it starts
+/// fontconfig's default one, which scans every font folder and, where a system cache looks stale, writes the cache under
+/// `$XDG_CACHE_HOME/fontconfig` before the editor's own configuration is made.
+fn system_file(cfg: *mut fc::FcConfig) -> Option<String> {
+    // SAFETY: the name is in a string that the caller frees; it is read, copied and freed here. CFG is a live configuration.
+    unsafe {
+        let p = FcConfigGetFilename(cfg, std::ptr::null());
+        if p.is_null() {
+            return None;
+        }
+        let s = CStr::from_ptr(p.cast::<c_char>())
+            .to_string_lossy()
+            .into_owned();
+        fc::FcStrFree(p);
+        Some(s)
+    }
+}
+
 /// A fontconfig configuration made from [`config_xml`] for CACHE (the caller owns the one reference it gives).
 fn own_config(cache: &Path) -> villa::Result<*mut fc::FcConfig> {
-    // SAFETY: FcConfigFilename(NULL) names the default configuration file in a string the caller frees; it is read, copied
-    // and freed here.
-    let system = unsafe {
-        let p = fc::FcConfigFilename(std::ptr::null());
-        if p.is_null() {
-            None
-        } else {
-            let s = CStr::from_ptr(p.cast::<c_char>())
-                .to_string_lossy()
-                .into_owned();
-            fc::FcStrFree(p);
-            Some(s)
-        }
-    };
-    let xml = cstr(&config_xml(cache, system.as_deref()));
     // SAFETY: a new configuration, loaded from a NUL-ended text that outlives the call; destroyed here when it fails.
     unsafe {
         let cfg = fc::FcConfigCreate();
         if cfg.is_null() {
             return Err(villa::Error::io("fontconfig made no configuration"));
         }
+        let xml = cstr(&config_xml(cache, system_file(cfg).as_deref()));
         if FcConfigParseAndLoadFromMemory(cfg, xml.as_ptr().cast(), 1) == 0 {
             fc::FcConfigDestroy(cfg);
             return Err(villa::Error::io(
@@ -264,10 +274,14 @@ fn sort(key: &ChainKey) -> Vec<Cand> {
                     continue;
                 }
                 fc::FcPatternGetInteger(p, c"index".as_ptr(), 0, &mut index);
+                // a pattern that names no slant leaves the upright one
+                let mut slant: c_int = 0;
+                fc::FcPatternGetInteger(p, c"slant".as_ptr(), 0, &mut slant);
                 let file = CStr::from_ptr(file.cast()).to_string_lossy().into_owned();
                 out.push(Cand {
                     file,
                     index,
+                    upright: slant == 0,
                     cs: fc::FcCharSetCopy(cs),
                 });
             }
@@ -289,13 +303,13 @@ mod tests {
     fn the_configuration_names_the_editors_cache_folder_before_the_systems() {
         let xml = config_xml(
             Path::new("/c/drgnx/fontconfig"),
-            Some("/etc/fonts/fonts.conf"),
+            Some("/sys-conf/fonts.conf"),
         );
         let ours = xml
             .find("<cachedir>/c/drgnx/fontconfig</cachedir>")
             .unwrap();
         let system = xml
-            .find("<include ignore_missing=\"yes\">/etc/fonts/fonts.conf")
+            .find("<include ignore_missing=\"yes\">/sys-conf/fonts.conf")
             .unwrap();
         assert!(ours < system, "{xml}");
         assert_eq!(xml.matches("<cachedir>").count(), 1, "{xml}");
@@ -307,6 +321,47 @@ mod tests {
         );
     }
 
+    /// [D] (proof runs pf8 and rn5: `FcConfigFilename(NULL)` started fontconfig's default configuration, which scanned the
+    /// font folders and, in a job image whose folders look newer than the system's cache, wrote a cache under
+    /// `$XDG_CACHE_HOME/fontconfig`, before the editor's own configuration existed) The system's file is named through
+    /// the new configuration, and the editor's text includes it.
+    #[test]
+    fn the_system_file_is_named_through_the_new_configuration() {
+        // SAFETY: a new configuration, destroyed at the end; its name string is read, not kept.
+        let (file, xml) = unsafe {
+            let cfg = fc::FcConfigCreate();
+            assert!(!cfg.is_null());
+            let file = system_file(cfg);
+            fc::FcConfigDestroy(cfg);
+            let xml = config_xml(Path::new("/c"), file.as_deref());
+            (file, xml)
+        };
+        let file = file.expect("fontconfig names its main file");
+        assert!(file.ends_with("fonts.conf"), "{file}");
+        assert!(xml.contains(&format!(">{file}</include>")), "{xml}");
+    }
+
+    /// A role's weight chooses the font: the code font at 600 is another file than at 400.
+    #[test]
+    fn a_weight_of_the_code_font_has_a_file_of_its_own() {
+        let first = |weight| {
+            let key = ChainKey {
+                family: "JetBrains Mono".into(),
+                weight,
+                italic: false,
+                lang: None,
+            };
+            let list = sort(&key);
+            list.iter()
+                .take(4)
+                .map(|c| format!("{} {}", c.file, c.index))
+                .collect::<Vec<_>>()
+        };
+        let (regular, strong) = (first(400), first(600));
+        assert!(regular[0].contains("JetBrains"), "{regular:?}");
+        assert!(strong[0].contains("JetBrains"), "{strong:?}");
+        assert_ne!(regular[0], strong[0], "{regular:?} {strong:?}");
+    }
     /// [D] The configuration fontconfig reads from it lists drgnx's cache folder first, whatever the system's file says:
     /// the first folder fontconfig can write a cache in is under stig's cache folder.
     #[test]

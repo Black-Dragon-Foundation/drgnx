@@ -30,12 +30,15 @@ pub const FINAL_STEPS: [&str; 4] = [
     "systemctl poweroff",
 ];
 
-/// The watchdog's limits in seconds.
+/// The watchdog's limits in seconds, and how often it looks and how long its power-off may take (R18 of the
+/// control-loops inventory: its `--poll` and `--poweroff-limit`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub idle: u64,
     pub lifetime: u64,
     pub unattended: u64,
+    pub poll: u64,
+    pub poweroff_limit: u64,
 }
 
 /// Which provider's watchdog rules apply.
@@ -278,8 +281,9 @@ pub fn render(ca_public: Option<&str>, principal: &str, limits: Limits, flavor: 
         out.push_str(&format!("drgnx-ca: {}\n", clean(ca)));
     }
     out.push_str(&format!(
-        "drgnx-watchdog-idle: {}\ndrgnx-watchdog-lifetime: {}\ndrgnx-watchdog-unattended: {}\n",
-        limits.idle, limits.lifetime, limits.unattended
+        "drgnx-watchdog-idle: {}\ndrgnx-watchdog-lifetime: {}\ndrgnx-watchdog-unattended: {}\n\
+         drgnx-watchdog-poll: {}\ndrgnx-watchdog-poweroff-limit: {}\n",
+        limits.idle, limits.lifetime, limits.unattended, limits.poll, limits.poweroff_limit
     ));
     out
 }
@@ -313,6 +317,8 @@ pub(super) mod tests {
         idle: 600,
         lifetime: 28800,
         unattended: 3600,
+        poll: 5,
+        poweroff_limit: 60,
     };
 
     /// Every text a started instance or the build is given, with the files the build writes decoded as they are.
@@ -459,7 +465,9 @@ pub(super) mod tests {
                 "drgnx-ca",
                 "drgnx-watchdog-idle",
                 "drgnx-watchdog-lifetime",
-                "drgnx-watchdog-unattended"
+                "drgnx-watchdog-unattended",
+                "drgnx-watchdog-poll",
+                "drgnx-watchdog-poweroff-limit"
             ]
         );
         assert!(t.starts_with("#cloud-config\n"));

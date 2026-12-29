@@ -1,6 +1,5 @@
 //! T0 tests of the pacing modes: damage-only frames, discard on supersede, occlusion, held buffers, outstanding.
-mod common;
-use common::Env;
+use crate::common::Env;
 use serde_json::json;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;

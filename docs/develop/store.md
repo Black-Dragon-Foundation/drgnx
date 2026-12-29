@@ -10,7 +10,8 @@ caller's); drgnx's policy, the migration and the tracker are in `norn`.
 ## Tables (Task 2)
 
 `urdr::graph::schema::GRAPH_DDL` creates the graph tables in one `execute_batch`: `tx`, `entity`, `entity_hist`,
-`link`, `link_stat`, `entity_fts`, `entity_vec`, `project_alias`, `excise_log`, with their indexes. There are no
+`link`, `link_stat`, `entity_fts`, `entity_vec`, `project_alias`, `excise_log`, `test_name` and `run_test` (the names of
+the passed tests of the runs, `records.md`, "Run records"), with their indexes. There are no
 triggers and no foreign keys; the primitives write versions, FTS rows and stats in the caller's tx, and a test
 (`urdr/tests/one_write_path.rs`) fails when other Rust code writes these tables.
 
@@ -22,7 +23,7 @@ triggers and no foreign keys; the primitives write versions, FTS rows and stats 
   never reused.
 - `entity_fts` is `fts5(title, body, content='', contentless_delete=1)`. The DDL ends with
   `insert into entity_fts(entity_fts, rank) values('secure-delete', 1)` (FTS5 before 3.42.0 cannot read the table
-  afterwards; no Lisp reader opens it), and the writer runs with `secure_delete=ON`, so deleted cells and freed
+  afterwards), and the writer runs with `secure_delete=ON`, so deleted cells and freed
   pages are zeroed. FTS5's `secure-delete` alone does not remove a deleted row's tokens here: a contentless-delete
   table only tombstones the rowid (removing terms in place needs the old values, which such a table refuses). So
   `search::fts_delete` follows the delete with `optimize`, which rewrites the index without tombstoned entries;
@@ -32,31 +33,42 @@ triggers and no foreign keys; the primitives write versions, FTS rows and stats 
 
 ## The writer (Task 1)
 
-`urdr::graph::writer` (design: storage §7). One thread, `urdr-writer`, owns the only write connection to `work.db`;
-nothing else in the process writes it, and no request runs SQLite on its caller's thread.
+`urdr::graph::writer` (design: storage §7; store batch 6, step 6b). `work.db` is a `urdr::Store`: its store thread
+(beat `urdr-store`, the commit loop of every store, see [the store standard](standards/store.md#the-store-thread)) owns
+the only write connection; nothing else in the process writes it, and no request runs SQLite on its caller's thread.
+The graph writer is that store's caller: it gives the store its opening rule, its group limit and its publish hook,
+and runs each request as a body of one group.
 
-- **The connection.** The writer makes a missing file with mode 0600, then opens it with WAL, `synchronous=FULL`
-  (`WriterOpts::synchronous_full`), a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed rather
-  than left in free pages.
+- **The connection.** The store takes the file's lease (`work.db.writer`), makes a missing file with mode 0600 (or refuses
+  it, when `WriterOpts::must_exist` says that it must be there), then opens it with WAL, `synchronous=NORMAL`, a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed
+  rather than left in free pages. Its sync thread copies the log back; `work.db` is a member of the hub's `Disks`
+  (`WriterOpts::disks`), and `pressure_watch()` is its disk's level.
 - **A post is a write nobody waits for.** `WriterHandle::post` (`CoordDb::post`, the front's `Writer::post`) queues a
-  request on the same bounded channel (256) as `write` and returns at once, whatever the disk does: for the hub's own
+  request on the same bounded queue (256) as `write` and returns at once, whatever the disk does: for the hub's own
   records whose caller has a budget of its own (a plugin's `proxy-denied` event), so a commit on a loaded disk is never
   spent from that budget. It never waits for room: a full queue refuses it (`PostError::Full`, `CoordError::Busy`) and
   counts it (`dropped_posts`), and a store that is not open refuses it. Nobody is told that it committed; the caller's
   own later `write` is ordered after it.
 - **Opening is the caller's.** The generic writer knows no schema: the caller's `OpenRule` (norn's
-  `schema::open_rule`) runs on the writer thread with the connection before the first request, and answers
-  `Ready { schema }`, `NotReady(text)` or `Failed(reason)`.
-  - `NotReady` is tried again at each `WriterHandle::tick()` (the hub's schema tick).
-  - `Failed` is never tried again in this process; writes answer its reason until the hub restarts.
-  - A tick also re-opens when the file at the path is another file (its `(dev, inode)` changed).
-  - `status()` shows the rule's last answer (`last_open`), whether the store is open, its schema, and counts of
-    batches, writes and replays, with the last `COMMIT`'s time in milliseconds. `texts` counts the writes that put
+  `schema::open_rule`) runs on the store thread with the connection before the first request (`urdr::Writes.open`),
+  and answers `Ready { schema }`, `NotReady(text)` or `Failed(reason)`.
+  - `NotReady` is the state `NotReady(Refused)`: the rule runs again at the next group, and the writes of a group it
+    still refuses answer `NotReady` with its text. `WriterHandle::open_again()` sends an empty group, so a caller that
+    saw a schema change (the hub's watch of the schema folder, norn's `gate`) opens it without a write. There is no
+    tick.
+  - `Failed` is the state `Ended(Failed)`: it is never tried again in this process; writes answer its reason until
+    the hub restarts.
+  - A group also re-opens when the file at the path is another file (its `(dev, inode)` changed): that group's
+    writes answer `Retryable`, and the next group writes to the new file.
+  - Whether the store is open, and why not, is the store's state (`state()`: the rule's "not ready" text is in
+    `NotReady(Refused)`, a failed open in `Ended(Failed)`); it is the one record, and norn's gate and the hub's status
+    read it. `status()` shows the last opened file's schema and counts of batches, writes and replays, with the
+    last `COMMIT`'s time in milliseconds. `texts` counts the writes that put
     an entity's text (`search::fts_put`: a new entity, a changed title or body, a restored version, an import).
-- **Group commit.** Requests arrive over a channel bounded at 256 (a write waits for room). The thread takes the
-  first one and whatever arrives within `max_wait` (10 ms), up to `max_batch` (256), into one
-  `BEGIN IMMEDIATE … COMMIT`, so `synchronous=FULL` costs one fsync per batch.
-  - Each request runs in its own savepoint, after its `tx` row. A closure that returns an error, or panics, rolls
+- **Group commit.** Requests arrive over a queue bounded at 256 (a write waits for room). The store thread takes the
+  first one and the writes already queued behind it, up to `max_batch` (the setting `store.work-db-group-limit`,
+  default 256), into one `BEGIN IMMEDIATE … COMMIT`. It never waits for company: a lone write commits at once.
+  - The store's `on_fail` is `Isolate`: each request runs in its own savepoint, after its `tx` row. A closure that returns an error, or panics, rolls
     back to its savepoint and gets its error (a panic is `Sql("the write panicked: …")`); the others go on.
   - **No answer leaves the thread before `COMMIT` returns.** If `COMMIT` fails, every request that would have been
     written answers `Retryable` with SQLite's text, and the transaction is rolled back; a request that had failed on
@@ -75,19 +87,23 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
   - The same key twice in one batch writes once: the second finds the first's row in the same transaction.
   - Without a key, `tx.req` and `tx.answer` stay null: a key nobody can repeat would protect nothing.
   - The unique index `tx_req (actor, req)` is the second guard.
-- **Maintenance** (`checkpoint()`) runs on the writer thread between batches, outside any transaction:
+- **The publish hook.** After `COMMIT`, before the answers, the store calls the writer's publish hook with the
+  group's committed writes (`urdr::Done`, by `Seq`). The writer keeps a note of each write by its `Seq` (its tx, its
+  outcome, whether it put text) and publishes the notes of the committed writes on the bus; a write that was rolled
+  back is in no `Done` and is never published.
+- **Maintenance** (`checkpoint()`) is the store's truncate checkpoint, on its sync thread:
   `wal_checkpoint(TRUNCATE)`. The report says whether the WAL was truncated and, if not, that readers kept it. The
   serving writer never runs `VACUUM`: it rewrites the whole file and holds every queued write. Deleted text does not
   need it (`secure_delete=ON` zeroes a cell when it is deleted). A start gives free space back instead: when the file
   holds at least `VACUUM_FREE_MIN` free bytes (256 MiB) and they are a fifth of the file or more, the writer runs
-  `VACUUM` once before it takes its first request (the beat reads `slow` meanwhile). The give-back is a step of the
+  `VACUUM` once, in the first open, before it takes its first request (the beat reads `slow` meanwhile). The give-back is a step of the
   open: `Writer::spawn` returns only after it, so nobody holds a handle, and no reader opens a connection, while the
   `VACUUM` has the file's exclusive lock (it would hold a reader for the whole run). `spawn` therefore blocks its caller
   for the open and the give-back: call it on a blocking thread, never on a runtime worker (the hub's `open_store` does;
   `norn`'s `CoordDb::spawn` takes the blocking token). The step is logged with its free bytes and its time, and
   `WriterStatus::gave_back` (`hub/status` `store.gave_back`: `bytes`, `ms`) shows it, so a slow start says why.
-- **Tests** reach the thread through `Writer::spawn_with_hooks` (`test-hooks`): a clock, and hooks right before and
-  right after `COMMIT`. `writer::crash::kill_between_commit_and_answer` re-runs the test binary as a child that is
+- **Tests** reach the thread through `Writer::spawn_with_hooks` (`test-hooks`): a clock, and hooks right before
+  `COMMIT` (`urdr::Writes.before_commit`) and right after it (in the publish hook). `writer::crash::kill_between_commit_and_answer` re-runs the test binary as a child that is
   `SIGKILL`ed between `COMMIT` and its answer; the parent's repeat of the same key gets the first answer and writes
   nothing.
 
@@ -199,14 +215,13 @@ one `ReadPool::with` call (one connection, given back before the next level), ne
   (`retired_tx is null`). Hits are ranked by `bm25(entity_fts, 5, 1)` (a title match counts five body matches;
   lower is better). A contentless table cannot make snippets, so they come from `entity.body` (about 160 characters
   around the first matching word; the title when there is no body).
-- **Vectors.** `vec::quantize` is the quantizer the Lisp search had, kept to its fixtures: sign bits (bit `i % 8` of byte `i / 8`), int8 values
+- **Vectors.** `vec::quantize` is the quantizer, kept to its fixtures: sign bits (bit `i % 8` of byte `i / 8`), int8 values
   `round(v / scale)` (halves to even) and `scale = max|v| / 127`. `entity_vec(n, model, bits, vec, scale)` holds them,
   keyed `(n, model)` so each embedder keeps its own vector of an entity (a server's and the built-in model's side by
   side; switching between them embeds nothing again); `model` is a departure from the design's §5.2 table, needed by
   `vec_stale`. `hamming_scan` ranks fingerprints by
   Hamming distance (u64 popcount, a bounded heap) and `rerank` orders the candidates by the integer dot product
-  of the int8 vectors times both scales. Fixtures: `test/fixtures/quantize/cases.json`, made once by the Lisp quantizer
-  (deleted with the Lisp search); the Rust test `quantize_matches_the_lisp_fixtures` holds the Rust one to it.
+  of the int8 vectors times both scales. Fixtures: `test/fixtures/quantize/cases.json`, made once by an earlier quantizer; the Rust test `quantize_matches_the_lisp_fixtures` holds the Rust one to it.
 - **Fusion.** `rrf(lists, 60)` sums `1 / (k + rank)` over the lists (rank from 1), best first.
 - **Staleness.** `vec_put` replaces an entity's vector of that model; `vec_stale(conn, model, limit)` lists live entities with
   text and no vector of that model (the indexer's work list; Task 12b supplies the `Embedder`). A vector is always
@@ -243,17 +258,34 @@ Entity vectors are made by the hub (`muninn/src/embed.rs`), through the gateway,
 
 ## Readers (Task 6)
 
-Reads never go through the writer. `urdr::graph::ReadPool` (`graph/pool.rs`) holds a few connections (the hub uses
-2–4) opened with `urdr::open_readonly`: `file:…?mode=ro`, so a reader can neither write nor checkpoint the WAL, even
-when it is the last connection to close. Connections are opened when first needed and reused.
+Reads never go through the writer. Every `urdr::Store` has a **read lane**: reader threads that each own a read-only
+connection (`file:…?mode=ro`, so a reader can neither write nor checkpoint the WAL). A read-only store has the lane
+too (`Mode::ReadOnly { readers }` names its threads). `Handle::read` runs a closure on a lane thread; `Handle::read_tx`
+runs it inside one deferred read transaction (every statement sees the file as at the first read); `Handle::read_with`
+also gives the thread's token and `&mut Connection`.
 
-- `ReadPool::open(path, size)` is lazy and cannot fail; `pool.with(|conn| …).await` waits for a free connection,
-  runs the closure on tokio's blocking pool (SQLite never runs on an async worker) and gives the connection back.
-  It fails only when no connection can be opened.
+- **One lane for a file that another process writes.** `urdr::Reopen` (`reopen.rs`) is a read-only store over a path:
+  opened at the first ask, opened again when `(dev, inode)` of the path changed (a restore), `Error::Missing` while there
+  is no file, `close()` at the stop. The check runs on each ask, with no timer. work.db has one: the hub makes it in
+  `serve` (`norn::store::READ_LANE` threads) and the front's `WorkDb`, `CoordDb` and the tools' pool are its clients.
+- `urdr::graph::ReadPool` (`graph/pool.rs`) is the closure facade over a lane: `ReadPool::on(lane)` for the hub,
+  `ReadPool::open(path, size)` for a test or a tool (a lane of its own, lazy: a missing file is an error at the first
+  `with`). `pool.with(|b, conn| …).await` runs the closure on a lane thread (SQLite never runs on an async worker).
 - The closure is synchronous, so a caller cannot hold a connection across an await. A long reader (a walk) takes
-  one connection per step rather than one for its whole run.
-- A connection the closure leaves inside a transaction is closed instead of given back: an open read transaction
-  pins a WAL snapshot and would block checkpoints.
+  one closure per step rather than one for its whole run.
+- A connection the closure leaves inside a transaction is closed and replaced: an open read transaction pins a WAL
+  snapshot and would block checkpoints.
+- **A caller that writes on its own thread** (spor's `streams.db`: its mailbox thread writes, in an order the segment
+  files and the SQL share) opens with `urdr::open_owned(b, spec, disks)`: it gets an `Owned`, which keeps the writing
+  connection and lends it (`Owned::conn`, `Owned::conn_mut`); no caller holds a `Connection` (`no-raw-connection`), and
+  `Owned::end` closes it before the lease is free. The caller stays the file's only writer; urdr's sync thread only checkpoints (on a connection of its own, `wal_autocheckpoint` is 0,
+  so no commit waits for the flush); the lane (`Owned::lane`) only reads. The one hook: the owner calls
+  `Owned::committed()` after each job it ran (a call after a job that committed nothing does nothing: SQLite's WAL hook
+  is the event). It takes in the checkpoints that ran, gives the commits' frames to the pressure gauge, asks the sync
+  thread for a checkpoint when the log passes the soft limit, and the pressure goes to the disk's one state as a
+  store's does; `Owned::reading()` is the owner's view of it. The upkeep (`keeper.rs`) is the same code the store thread
+  runs: no second copy of the trigger or the gauge. No timer: a report waits in a channel until the owner's next call.
+- A probe of a file the process holds no store on (the update's backup, a cache header) uses `urdr::open_probe`.
 
 ## graph/sql (Task 6)
 
@@ -301,10 +333,12 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
 
 ### The nightly copy and compaction (Task 17)
 
-- **Schedule.** `ratatoskr::backup_timer` (pure `due(now, last_ok, since_attempt)`, the clock injected): a copy
+- **Schedule.** `holl::backup_timer` (pure `due(now, last_ok, since_attempt)`, the clock injected): a copy
   is due when the local time is 03:00 or later, no good copy was made today, and the last try is over an hour old (a
-  failure is retried hourly, not every tick). The hub's 2 s schema tick asks it, so a hub that was off at 03:00 copies
-  at its first tick after it is ready and has run five minutes (`SETTLE`: the copy is a request on the store's writer, which a shutdown waits out, so a hub stopped in its first minutes never waits for one; a `test-hooks` hub with `DRGNX_TEST_BACKUP_SETTLE_SECS=N` counts as settled after N seconds, for the live row). At start the newest `work-*.db` seeds the record, so a restart does not copy
+  failure is retried hourly). The hub's task `server:watch-schema` asks it at each look and then waits once for the time
+  that it says (no tick). A look comes from a change in work.db's folder or from another deny list in force; a folder that is
+  not there yet, or that is made again, is heard of when it is made (`dirwatch::FolderWatch`), and no folder is needed for
+  the copy. So a hub that was off at 03:00 copies at its first look after it is ready and has run five minutes (`SETTLE`: the copy is a request on the store's writer, which a shutdown waits out, so a hub stopped in its first minutes never waits for one; a `test-hooks` hub with `DRGNX_TEST_BACKUP_SETTLE_SECS=N` counts as settled after N seconds, for the live row). At start the newest `work-*.db` seeds the record, so a restart does not copy
   twice a day. No copy starts while an excise runs (`backup_timer::excising`) or the writer is not `Ready`.
 - **Record.** `graph::run_backup` (the body of `graph/backup` and of the timer) logs and records the outcome;
   `status.store.last_backup` (RFC 3339) and `backup_ok` come from it.
@@ -372,7 +406,7 @@ own daily and weekly copies; the register only removes what is old and unneeded 
      entity (an entity target), or wrote a blanked version (a tx target), and for the target tx. So do the txs that
      name the target without versioning it: a tx that wrote a link at an excised entity, the txs of the events,
      notices and cards a blanker blanks as about it (`Blanker::txs_about`), and every tx whose answer or note holds
-     one of the needles (a keyed `work op=task_write` that echoed the target while versioning another). A repeat of a keyed
+     one of the needles (a keyed `work op=task_update` that echoed the target while versioning another). A repeat of a keyed
      request answers `Refused("this answer was excised; read the entity")`, never the old text.
   5. **Blankers.** Each `Blanker` (norn's: events, messages, cards) gets `Excised { entities, txs, marker }` and
      blanks its copies in the same tx; a blanker's error fails the whole excise.
@@ -386,7 +420,7 @@ own daily and weekly copies; the register only removes what is old and unneeded 
   in the free pages, and the space goes back at the next start. A reader's open transaction keeps the WAL
   (`wal_truncated: false`, `blocked_by: "readers"`, after the 5 s busy timeout); `scrub` can be run again once
   the readers are gone.
-- **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (the dated
+- **Outside the file.** `kept_copies_in(data)` lists every regular file under `<data>/backup/` (the dated
   copies) and every file under `<data>/export/`; `holding(files, needles)`
   is the byte search over them (a file that cannot be read is listed). `redact(path, needles, marker)` rewrites a
   file (a session transcript) without the needles, through a `.tmp` and a rename, keeping its mode.
@@ -399,9 +433,32 @@ own daily and weekly copies; the register only removes what is old and unneeded 
 `norn::deny` keeps the user's personal notes out of the store (storage §5.6). The denied root is `HOME/org/`; the
 one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak` is denied).
 
-- **`DenyList::load(home, config_dir)`** is the only constructor; nothing sets a list's contents (a test reads the
-  source to keep it so). The hub keeps the current list in a `SharedDeny` (`Arc<RwLock<Arc<DenyList>>>`): a reload
-  replaces it whole, readers take a snapshot.
+- **`DenyList::read(home, config_dir)`** is the only constructor, and it is private; nothing sets a list's contents (a
+  test reads the source to keep it so). The hub has one owner of the list in force, `SharedDeny`, which also has the stamps
+  of the files that the list was loaded from. A load replaces the list whole, and a list that says something else is an event
+  for its followers (`SharedDeny::changes`).
+- **The look at the files** (`norn/src/deny/look.rs`). `SharedDeny` gives nobody a list. A door calls `SharedDeny::look` for
+  each question and takes its list from the answer (`Looked`); the getters without a look are built only with `test-hooks`, so
+  a door that goes around the look does not compile. (`SharedDeny::refusals` answers for many paths with one look.)
+  - The look compares the stamps of the two files (time, size, inode and its change time) with the ones of the list in force,
+    and loads first when they differ. It takes the stamps before the load, so a save during the load is another stamp for the
+    next look. A file that the disk did not give keeps no stamp, so the next look reads it again.
+  - A question counts for a look that begins after it, so a file that was saved before the question is in force for it. One
+    look runs at a time: the questions that come meanwhile wait together for the next one.
+  - A look that fails or gives no answer in 5 s (`LOOK_WITHIN`) is a refusal, never the list before. A question waits for at
+    most the look that runs and its own, and each of the two has the limit for itself. The list stays the same one, with its
+    generation, so an answer that comes later is no change of it. `SharedDeny::words` tells of both, a change and an answer
+    after a refusal: who was refused follows it and tries again. `SharedDeny::changes` tells of a change only.
+  - The search's process has no files. Its look asks the hub (`index/deny-look`), which makes the look and sends the list only
+    when the process has another one. A link that is down, or that gives no answer in the time of two looks, is a refusal.
+  - Work that goes on after a question's look (a write that waits for the store's thread, a pass of the index) reads the
+    list of the last look (`After`) and waits for nothing.
+  - What a list let through may leave the machine, or stay on a disk, only while that list is still the one of the files.
+    `SharedDeny::stands(&judged)` looks for that. It is asked before each request to a provider (`Sends`, for the lookup of
+    keys too), after a vector pack is written and after an export of the graph: else nothing is sent, or the pack or folder
+    is removed. `records::if_moved` is the same for writes to the store: what the newer list denies goes again.
+  - The hub's task `server:watch-deny-list` makes a look at each word of the config folder, so the followers hear of a change
+    also when nobody asks. It waits for no store.
 - **Two tiers.** The hard tier is `HOME/org/notes.org`; under `HOME/org/` at any depth, a file whose name starts with
   `notes`, `journal`, `diary` or `personal` (any case), or anything under a folder so named (`HARD_PATTERNS`); and
   the user's own entries. The soft tier is the rest of `HOME/org/`. `check` tries the hard tier before the opt-ins,
@@ -418,11 +475,28 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
 - **Failing closed.** A missing file means none. An opt-in file that is unreadable, malformed or writable by group
   or others opens nothing. A deny file that is unreadable or malformed leaves the built-ins; one writable by group
   or others still applies its entries; a bad entry is skipped. Any of those also drops every opt-in, since what the
-  user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor).
+  user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor). A deny file or an
+  entry that cannot be read also makes the list `Broken`, which stops the search: `Looked::search` gives an error
+  then. No fault deletes a record: `DenyList::waits` says so for each fault that drops the opt-ins, and `apply` (below)
+  waits then.
+- **The doors of the work graph** ask one list, `Looked::door`: the list in force (with the user's bypass, what the
+  bypass holds to), and while the list is `Broken` one that denies every path, with the problem as the reason
+  (`DenyList::closed`). So `graph/put-parsed`, `graph/record`, `graph/import`, `records/import`, `records/adopt` and
+  `graph/export` refuse a record with a path then, and one with no path goes on. The reader of a record file asks
+  `DenyList::file` for each read: `Open`, `Denied` (the file counts as one that is not there: a denied ledger beside a
+  plan gives it no marks, rulings or commits) or `Waits` (no decision keeps it out, but a fault, or it is an opted-in file
+  that is not there now: it is not read, and its records stay).
+  `records/write` and a new plan refuse a file that the list in force denies, and go on while it is `Broken`: the text
+  is the caller's own. A list that comes in force during an import, an adopt or a read of a file is applied again after
+  it, so nothing that it denies stays. Each move of a mirror asks the same list before it reads or writes the file, and
+  each list that comes in force makes the mirrors' task look at every mirror again ([records.md](records.md), "A file that
+  the deny-list keeps out").
 - **Paths are resolved, never trusted as text.** `check` resolves `..`, doubled slashes, a trailing `/` and links
   with `std::fs::canonicalize` (no `/proc`); a path that does not exist is resolved from its nearest existing parent,
   and a dangling link is followed to its target. A path is denied when its resolved form is, and also when the name
-  it was given by is (a link in `~/org` to a file elsewhere). A relative path or a link loop is denied. macOS folds
+  it was given by is (a link in `~/org` to a file elsewhere). A hidden file of a mirror (`.NAME.mirror-swap`,
+  `.NAME.mirror-save-1`: `norn::hidden`) has the text of its file, so it is denied when its file is, for the search, the
+  reads of agents, the export and the watch alike. A relative path or a link loop is denied. macOS folds
   case (`cfg(target_os = "macos")`); Linux and Android compare bytes; the hard names fold case everywhere.
 - **Every path a record carries.** `paths_of(source, id, data)` gives the source's path (`Source::File`,
   `Source::Spec`), the path inside a path-form id (`spec:`, `plan:`, `file:` whole; `task:`, `step:`, `ruling:`,
@@ -438,49 +512,81 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   listed file it denies is dropped before anything reads it.
 - **Import and export** (doors 2 and 5): `may_import` and `may_export` are the hub's filters for `graph/import` and
   `graph/export` (`check_record` over the record's source, id and `data`; an unreadable source string is denied).
-  Export asks again at each run, so a path the user denied after it came in does not leave.
+  Export asks again at each run, so a path the user denied after it came in does not leave. When the list changes while the
+  export writes, its folder is removed and the call is an error; what an import wrote under the older list goes again.
 - **The canary** (Task 19): `norn/tests/canary.rs` drives the Rust-only doors (crafted `graph/put-parsed` payloads,
   the 6 → 7 migration of `test/fixtures/work-db-6-canary.sql`, a tampered import, export after a new deny entry) and
-  `test/conformance/privacy/personal-notes-canary.jsonl` the whole path through the Lisp scan and Hrafn; random
+  `test/conformance/privacy/personal-notes-canary.jsonl` the whole path through the scan and Hrafn; random
   bytes planted in fixture notes must reach no store, WAL, export, provider request or log, and no file under
   `HOME/org` may change. The entity embedder's door (Task 12b) joins them there.
 
 ## The opt-in (Task 9b)
 
 `norn::privacy` applies the two files of the deny-list (`personal-notes-allow.json`, `personal-notes-deny.json`) to
-the store; `core/drgnx-store-privacy.el` holds the user's commands that write them (call 8; question 5).
+the store; the user's commands write them (call 8; question 5).
 
 - **`apply(writer, deny: Arc<DenyList>) -> PrivacyReport`** compares DENY (just loaded, and already in force in the
   hub's `SharedDeny`, so no door lets back in what goes) with the **applied state**, `meta` `privacy:applied`
   (`{opt_ins, denied, ignored}`: the opt-ins that open something, the user's entries as `kind:path`, the
   warnings). Only `apply` writes that key (a test reads the sources); the `privacy:` key guard (`privacy::register`,
   called by `grants::register`) refuses every class but the user's.
+- **A file with a fault deletes nothing.** An excise cannot be taken back, so only a decision of the user deletes: a deny
+  entry added to a file that is right, or an opt-in taken out of one. While `DenyList::waits` (a deny file that is `Broken`,
+  gone since the hub started, writable by others, or has an entry of the wrong kind; an opt-in file that cannot be read, is
+  malformed or is writable by others), `apply` retires, excises, scrubs and writes nothing. Its report names the problem,
+  with no path, and says that nothing is removed until the file is right, so the hub sends the notice once for each
+  change of the files, and the doctor lists it. The applied state stays, so the first list with no fault is compared with
+  the last one that had none, with no restart. A new deny entry in a file that others can write waits too. **A deleted
+  opt-in file is a decision, not a fault:** a user who deletes it expects the notes to go, so every opt-in is revoked. An
+  entry of it that opens nothing (a glob, a folder) is no fault either: that opt-in goes.
+- **An opted-in file that is not there keeps its records.** A move or a disk that is away is no decision: the entry opens
+  nothing, but `DenyList` holds its path in `absent` (`DenyList::keeps`): `apply` leaves the records and the opt-in in the
+  applied state, and for a reader and for its mirror the file waits (`FileDoor::Waits`). The entry taken out, or a deny
+  entry for the file, deletes them; a path in the hard tier is never kept. The file that comes back is open again from the
+  next load of the list.
 - **What the list now denies goes.** Every entity one of whose absolute paths (`deny::paths_of`) the list denies is
   retired with its current links (one tx, which reads the applied state and the denied entities itself, inside the
   writer: a write queued before it is seen, so nothing it stored with the old list stays; when nothing is denied
   the tx is rolled back and writes no row), then excised entity by entity (`excise::FIELDS`, reason "personal-file
   opt-in revoked", `write::blankers()`), its source's `parsed_file` row forgotten (so a later opt-in is read
   again), then the applied state and the notice are written (one tx), then `scrub`; the report lists the copies
-  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies`: `backup/`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
-  change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies(work_db, wanted)`
+  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies_in`: `backup/` and the
+  other versions' `work.db`) and `exports_holding`. **The older folders of the hub's other stores** and the older
+  `streams` folders are searched by one function, `norn::privacy::older_holding` (`runstav::stores::other_hub_files`),
+  for an excise and for a revoke (`apply_in`, with the hub folder that `CoordDb::set_hub_folder` holds); a hit is
+  `older_holding`, is kept in `held_copy` so that each later `graph/privacy` names it until the file is gone, and no op
+  removes it. A `work.db` of another version that can be the only copy of newer days (`runstav::stores::work_copy`:
+  the one that `--back` left, one that the record does not list or that was written to since, each one when there is no
+  record) is treated the same way. `older_goes` (`OLDER_GOES`) says when such a folder goes, and a revoke's notice
+  counts the files. When a deletable copy is the `work.db` of the version before, the answer says first that its
+  deletion ends `update --back` (`way_back_note`). **`apply` and `tick` never delete a file:** a
+  change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies_in(data, wanted)`
   deletes those of WANTED that are deletable copies, nothing else and never an export; only `graph/privacy
-  {delete_copies}` (user only) calls it, which the revoke and deny commands send after
-  asking, with the copies the first answer named. It must be the same command run: once excised, the values are
-  gone, so nothing could find those copies again. This covers a revoked opt-in, a new deny entry
+  {delete_copies}` (user only) calls it. Each entry of WANTED is a `ListedCopy` of an answer's `backups_listed`:
+  the path and a mark of the file's size and change time at that time (`norn::privacy::mark`). A file that has
+  another mark now (written again, or made again under the same name) is kept. An answer lists the held copies
+  again, with their marks of that time. This covers a revoked opt-in, a new deny entry
   and a change made while the hub was down alike. An entity already retired and excised since is skipped; relative
   paths are not looked at. Added opt-ins need nothing: the next scan reads them. Link `data` is not excised (as for
   every excise).
 - **The notice** is an `event` row (kind `status`, agent none) in the applied state's tx: "personal-file opt-ins
   changed: +X / −Y", then "; your deny list: +A / −B", "; N ignored", "; N excised" when non-zero: counts, never a
   path. `PrivacyReport.notice` carries the text; nothing is written and it is `None` when nothing changed.
-- **`tick(watch, writer, deny, home, config_dir)`**, from the hub's 2 s schema tick: at the first tick, and when
-  either file's `(mtime, size)` moved, it reloads the list into `deny`, then applies. The hub broadcasts a changed
+- **The mirrors end first.** The hub does not call `apply` itself, it calls `stjorn::records::mirror::apply_privacy`: in
+  one turn of the mirrors' queue each mirror whose file the same list denies ends, its stored edits go, and its file stays
+  as the user left it ([records.md](records.md), "A file that the deny-list keeps out"). Then `apply` retires the records.
+  The report's notice gets the number of mirrors that ended, and the number of files with a save that waits because it could
+  not go back into the file.
+- **`tick(watch, deny, home, config_dir, apply)`**, from the hub's 2 s schema tick: at the first tick, and when
+  either file's `(mtime, size)` moved, it reloads the list into `deny`, then gives it to `apply` (the hub's is
+  `apply_privacy`). The hub broadcasts a changed
   report as a `notice` event (`key` `privacy-opt-ins`, level `warning`) to every editor and wakes `coord/notify`. A
   failure (a store not ready) is said once and tried again at the next tick.
 - **`graph/privacy {reload, delete_copies?}`** does the same at once for the commands: load, swap, apply, then
-  delete the named copies; the answer is the report plus `backups_removed`.
+  delete the named copies; the answer is the report plus `backups_removed`. Its `notice` is the text for the user, and is
+  left out when there is nothing to say (also when the tick applied the same files before and told every editor).
 - **The commands** (`drgnx-store-{allow,revoke}-personal-file`, `drgnx-store-{deny,undeny}-personal-path`) refuse
-  a folder, a path outside `~/org`, the board and the hard tier (the built-in names, mirrored in Lisp, and the
+  a folder, a path outside `~/org`, the board and the hard tier (the built-in names, and the
   user's entries) before asking; confirm with the resolved path; write the file with `drgnx-file-write-text
   :private t` (a temp file renamed, `0600`); refuse to overwrite a file with a mistake; then call `graph/privacy`
   through `drgnx-hub-call-sync` (30 s). A hub that does not answer leaves the file written: the tick applies it.
@@ -555,9 +661,9 @@ stays the truth for a setting; the store records its history as entities of kind
 
 - **Ids** (`options::parse_id(&str) -> Result<OptionId, BadId>`; `OptionId { scope, dir, mode, var }` prints back
   as its id):
-  - `option:global:<var>` and `option:global:mode/<mode>:<var>` (`settings.el`);
+  - `option:global:<var>` and `option:global:mode/<mode>:<var>` (`settings.toml`);
   - `option:private/<project>:[dir/<sub>/:][mode/<mode>:]<var>` (your private workspace file) and the same with
-    `shared/` (the repository's `.drgnx/settings.el`).
+    `shared/` (the repository's `.drgnx/settings.toml`).
   - `<project>` is the Urdr project id without `project:` (`[a-z0-9-]`), or `root-<12 hex of sha256(true root)>` for
     a folder with no Urdr project. `OptionId::project()` gives `project:<project>`, or `None` for a global id and a
     `root-` folder.
@@ -577,7 +683,7 @@ stays the truth for a setting; the store records its history as entities of kind
     project, profile or session, whose `what` is the id's scope (`options:project` covers the agent's own project's
     private and shared ids, never a `root-` folder) and whose `names` match (`NO_GRANT` otherwise);
   - the tracker scan (class `system`, tool `scan`: `graph/put-parsed`; `options::scan_may_write`, unified-settings
-    Task 24): a repository's `.drgnx/settings.el` describes the repository, never your global or private settings,
+    Task 24): a repository's `.drgnx/settings.toml` describes the repository, never your global or private settings,
     so only a shared id ("settings are the user's" otherwise), made `parsed` by a create (a write to a stored one
     keeps its origin: a shared setting's history holds your Settings changes and the repository's alike), in the
     project the id names, live (`NOT_THE_REPOSITORYS`; a `root-` folder: no project). What it records applies
@@ -591,15 +697,15 @@ stays the truth for a setting; the store records its history as entities of kind
     project for private and shared; `NO_READ_GRANT` otherwise). `options::option_id(scope, project, name)` is the
     id of an agent's plain setting (never a dir or mode section; `NO_PROJECT` for a project scope with none).
 - **The deny-list's name half** (`options::deny::is_denied(name)`, call 9): the names, prefixes and suffixes of
-  `test/fixtures/settings-deny.json` (drgnx's and Emacs's security settings, `eval` and `mode`, `drgnx-trust-*`,
-  `safe-local-variable-*`, Emacs's risky endings and design §4.4's program endings, case folded), and every name
+  `test/fixtures/settings-deny.json` (the security settings, `eval` and `mode`, `drgnx-trust-*`,
+  `safe-local-variable-*`, the risky endings (an Emacs-era rule kept as a real one) and design §4.4's program endings, case folded), and every name
   no variable has (`options::deny::is_not_a_name`: a keyword such as `:eval`, `nil`, `t`, whitespace, a control
   character or one of the file's `characters`, which the editor refuses too; `work op=setting_change` and `work op=setting`
   refuse such a name before any grant or card). The test `options::tests::deny_table` keeps the Rust lists equal
   to the file and runs its cases, and the editor's `drgnx-settings-agents/the-shared-deny-table` runs them against
-  its check, which adds what only Lisp knows (`:agents never`, `:workspace code`).
+  its check, which adds what the setting table knows.
 - **`graph/put-parsed`** (Task 24) takes `option` entities from a `file` source whose path ends in
-  `/.drgnx/settings.el` only: each id a well-formed shared id, `data` only `value` (a text), `file` (the source's
+  `/.drgnx/settings.toml` only: each id a well-formed shared id, `data` only `value` (a text), `file` (the source's
   path) and `line` (a number). Anything else refuses the source, which stores nothing (`norn::parsed`). The entity's
   project is the repository's (the source's folder, resolved as for every parsed entity); the guard checks it again.
 - **`settings/record`** (Task 24; `norn::write::options::{project_of, meta, record}`; the method:
@@ -686,7 +792,7 @@ schema manager of `urdr::schema` on the file first, the one decision for every s
 | missing or empty | made at the schema, with a new `instance` in `meta` |
 | the schema | kept: `Ready { schema }` |
 | older, down to the chain's base | migrated forward in one transaction after a checked backup (`VACUUM INTO`, under `<data>/backup/pre-<commit>/`) |
-| below the base, or a failed step | a refusal at hub start: a source store that a rebuild would empty is left as it is; only `ratatoskr update` with the user's answer, or `ratatoskr store reset NAME`, makes it again (backup first) |
+| below the base, or a failed step | a refusal at hub start: a source store that a rebuild would empty is left as it is; only `drgnx update` with the user's answer, or `drgnx store reset NAME`, makes it again (backup first) |
 | newer than the chain | a refusal (a source store is never made again by a start) |
 
 A store that is made again is filled from the docs by an adoption of the org folder (`stjorn::records::adopt::adopt`:
@@ -715,12 +821,12 @@ The rule, by the store's `Class` (`urdr::schema`):
   them, so they are made empty and NOCOW at every open of a derived store (a file that is there is left as it is).
   `eitri` owns the call (`FS_IOC_SETFLAGS`); it sets the flag only on btrfs (`statfs` says so), and on any other file
   system, and on macOS, it sets nothing and says nothing.
-- A store that exists keeps its state: its file stays copy-on-write until the store is made again (`ratatoskr store
+- A store that exists keeps its state: its file stays copy-on-write until the store is made again (`drgnx store
   reset`, or a rebuild by the schema manager). Only its `-wal` and `-shm`, which are transient, get the flag at the
   next open.
 - A refused flag (a read-only mount, a missing right) does not stop the store: the file is made copy-on-write and the
   hub log has the line `NOCOW was refused for a derived store file`.
-- `ratatoskr doctor --json` has `store.nocow`: one entry `{file, path, nocow}` for each derived store file that exists:
+- `drgnx doctor --json` has `store.nocow`: one entry `{file, path, nocow}` for each derived store file that exists:
   `true` (the flag is set), `false` (copy-on-write: made before this rule, or a flag refused) or `null` (the file system
   has no such flag). Source and live stores are not listed.
 
@@ -926,7 +1032,7 @@ after) is never undone by a write that checked the older list.
   flags only (`gone`, `stale`, `range-stale`, `merged`, `branch`, `worktree`, `repo`). An update of an entity sent
   in the same request is folded into it; any other must name a live `parsed` entity. Other fields are refused.
 - **`gone`** retires a source's entities and links and forgets its file time (a gone file also its `spec` source).
-- **Cleanups**, as the Lisp scan did: commits no live link reaches are retired, and so is a spec no live plan
+- **Cleanups**: commits no live link reaches are retired, and so is a spec no live plan
   `derives` from (unless it sits under a `specs` folder). Entities sent in the request are exempt: a plan, its spec
   and its ledger's commits go in one request.
 - **`collected`** keys (`job <id>`) are set to `collected` in `meta`.
@@ -956,11 +1062,14 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   new one. `cascade` only lists. A reverted grant changes scopes at once. **`graph/proposed {accept | reject: [tx]}`**
   settles proposed txs the same way (`hist::settle_proposed`). Both are the user's (as scrub, compact, excise,
   grants and import are).
-- **`graph/excise {target: tx | id, fields?, reason, rotate_backups?, transcripts?}`** → the excise report, the
+- **`graph/excise {target: tx | id, fields?, reason, transcripts?}`** → the excise report, the
   scrub's (`wal_truncated`, `blocked_by`), and the copies outside `work.db` that hold an excised value:
-  `backups_holding` (or `backups_removed` with `rotate_backups`) and `transcripts_holding` (or `transcripts_redacted`:
-  the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). Exports are listed with the backups, not
-  made again.
+  `backups_holding`, `exports_holding`, `older_holding` and `transcripts_holding` (or `transcripts_redacted`:
+  the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). The excise deletes no copy: it keeps
+  `backups_holding` and `older_holding` in `held_copy`, and `graph/privacy {delete_copies}` deletes the backups that
+  the user names, each one with its mark of `backups_listed`. `drgnx graph excise --rotate-backups` prints each one,
+  asks, then sends them. It names the files that stay, also when a later request of the same command fails. Exports
+  are listed, not made again and not deleted.
 - **`graph/grants {list: {who?, active?, effective_for?}} | {grant: {who, what, access, expires?, names?, ops?}} |
   {edit: {id, ops?, expires?, clear_expires?}} | {revoke: id}`**: `who` is
   `project:ID` (or a slug), `profile:NAME`, `session:SID`, or for `task-write` `agent:ID`, `kind:KIND`, `any-outside`;
@@ -978,8 +1087,8 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
 - **Copies:** `graph/export {project?, out?, since?, history?, …}` (default `<data>/export/`), `graph/import {dir,
   …}` (never a `grant`: grants are made only through `graph/grants`), `graph/backup` (a dated
   `backup/work-YYYYMMDD.db`, rotated), `graph/compact {dry_run?}` and `graph/scrub` (Task 17: "The nightly copy and
-  compaction"). `ratatoskr graph …` (`drgnx graph …`) is a client of these methods (`graph_cli.rs`); the doctor's
-  `store` section is `ratatoskr doctor --json`'s: the schema, a failed move, the WAL (a warning above 64 MiB), the last
+  compaction"). `drgnx graph …` (`drgnx graph …`) is a client of these methods (`graph_cli.rs`); the doctor's
+  `store` section is `drgnx doctor --json`'s: the schema, a failed move, the WAL (a warning above 64 MiB), the last
   backup's age (above 48 h) and check, the opt-in file's warnings and count, and the pre-migration copies. It does not
   open the live file: the full-text and integrity checks run on each copy before it is kept.
 - **Tasks for the editor:** `tasks/ready {labels?, limit?, project?}` and `tasks/find {query?, status?, assignee?,
@@ -997,31 +1106,8 @@ open) and `reject` (`resolved` too: nothing changes, the proposing agent gets a 
 `invalid-params`. Other card kinds settle as before.
 
 **Sessions' tool sets:** `mcp/session` takes `profile?` and `tools?: {tracker}` (runtime.db `msession.profile` and
-`msession.tools`, migration 4). The session socket serves `norn::tools::tools_for` of: the task's
+`msession.tools`, migration 4). The session socket serves `verk::tools_for` of: the task's
 `data.tracker_tools` if set, else the profile's `tools.tracker`, else on (21 tools; 16 without the tracker tools).
 The list is fixed when the socket opens, and again when a session comes back after a restart.
 
 `status.store` adds `batches` and `replays` (the writer's counters) and `readers` (read connections in use).
-
-## The one-writer gate (Task 18)
-
-The hub is the one writer of `work.db` (schema 7). Lisp reads it; nothing in Lisp opens it read-write except the
-tests of the read layer that stand in for the hub (`drgnx-work-db-writer-deftest`). The gate proves that.
-
-- **Gate mode:** `DRGNX_WORK_DB_GATE=1`. The unit-test runner (`harness/run-ert.el`) loads
-  `test/support/work-db-gate.el`, which advises `sqlite-open` to signal `drgnx-work-db-gate` when the file is named
-  `work.db` and is not opened read-only. (`drgnx-work-db` already signals `drgnx-work-db-not-the-writer` outside the
-  hub's stand-in; the gate also catches an `sqlite-open` that bypasses it.)
-- **The exemption is narrow.** A test that writes `work.db` as the hub's stand-in is defined with
-  `drgnx-work-db-writer-deftest`: it carries the ERT tag `:work-db-writer`, binds `drgnx-work-db-gate-hub-standin`, and
-  the runner leaves it out in gate mode (it is listed as skipped). Every other test runs in gate mode, so an editor
-  path that still opens `work.db` read-write fails the gate.
-- **The lint** `drgnx-lint/work-db-writer-tags-only-in-local-mode` (`test/unit/lint-work-db-writers-test.el`) keeps
-  the tag to the test files of the read layer (a fixed list in the lint), so the tag cannot hide an editor writer.
-- **CI:** the job `no-lisp-writes` (`.github/workflows/drgnx-tiers.yml`) runs the whole unit suite once in gate mode
-  on Linux (`docs/develop/ci.md`).
-- **Readers' conformance:** `drgnx-work-db/every-reader-reads-schema-7` (`test/unit/work-db-readers-test.el`) loads
-  `test/fixtures/work-db-7.sql` (a database the hub made: `test/fixtures/work-db-7-gen.el` migrates a small synthetic
-  schema-6 database with `ratatoskr store migrate-check` and dumps it) and calls every reader of `drgnx-work-db.el`,
-  through the compatibility views, with Nidhogg's linked SQLite (the
-  oldest reader, 3.51.3 or later). When the container has a `sqlite3` binary, `sqlite3 -readonly` reads the views too.

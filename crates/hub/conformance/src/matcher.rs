@@ -2,7 +2,7 @@
 //!
 //! An object pattern matches an object that has every key of the pattern (extra keys are fine). An array pattern matches
 //! an array element by element and in length, unless the pattern is `{"$contains": [...]}` (every element of the
-//! list matches some element). Special strings: `"$any"`, `"$string"`, `"$number"`, `"$hex64"`, `"$absent"` (the key
+//! list matches some element) or `{"$each": PATTERN}` (every element matches PATTERN; an empty array does). Special strings: `"$any"`, `"$string"`, `"$number"`, `"$hex64"`, `"$absent"` (the key
 //! must be missing), `"$capture:NAME"` (match anything and remember it), `"$NAME"` (equal to a value captured earlier) and `"$not:NAME"` (any
 //! value but the one captured as NAME);
 //! `"$NAME#1"` (a captured string followed by more text, such as a task id `JOB#1`) matches the capture and that text.
@@ -121,6 +121,19 @@ fn at(path: &str, pattern: &Value, actual: &Value, caps: &mut Captures) -> Resul
                             ));
                         }
                     }
+                }
+                return Ok(());
+            }
+            if let (1, Some(each)) = (p.len(), p.get("$each")) {
+                let Value::Array(items) = actual else {
+                    return Err(format!(
+                        "{here}: wanted an array, got {} ({})",
+                        kind(actual),
+                        show(actual)
+                    ));
+                };
+                for (i, item) in items.iter().enumerate() {
+                    at(&format!("{path}[{i}]"), each, item, caps)?;
                 }
                 return Ok(());
             }
@@ -302,6 +315,10 @@ fn by_surface(here: &str, surface: &Value, actual: &Value) -> Result<(), String>
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
+        // every tool with ops also answers `op=help`, which is no op of the surface
+        if !ops.contains(&"help") {
+            ops.push("help");
+        }
         offered.sort_unstable();
         ops.sort_unstable();
         if offered != ops {
@@ -361,7 +378,7 @@ mod tests {
         matches(&json!("$capture:s"), &surface, &mut caps).unwrap();
         let facade = |name: &str, ops: &[&str]| json!({"name": name, "inputSchema": {"properties": {"op": {"enum": ops}}}});
         let list = json!([
-            facade("work", &["plan", "hello"]),
+            facade("work", &["plan", "hello", "help"]),
             facade("tools", &["help"])
         ]);
         assert!(matches(&json!("$surface:s"), &list, &mut caps).is_ok());
@@ -371,7 +388,10 @@ mod tests {
             facade("tools", &["help"])
         ]);
         assert!(matches(&json!("$surface:s"), &extra, &mut caps).is_err());
-        let fewer_ops = json!([facade("work", &["hello"]), facade("tools", &["help"])]);
+        let fewer_ops = json!([
+            facade("work", &["hello", "help"]),
+            facade("tools", &["help"])
+        ]);
         assert!(matches(&json!("$surface:s"), &fewer_ops, &mut caps).is_err());
         assert!(matches(&json!("$surface:none"), &list, &mut caps).is_err());
     }
@@ -418,6 +438,33 @@ mod tests {
             json!([1, {"k": "v", "extra": 1}])
         ));
         assert!(!ok(json!({"$contains": [9]}), json!([1, 2, 3])));
+    }
+
+    #[test]
+    fn each_matches_every_element_and_an_empty_list() {
+        assert!(ok(json!({"$each": {"k": 1}}), json!([])));
+        assert!(ok(
+            json!({"$each": {"k": 1}}),
+            json!([{"k": 1, "x": 2}, {"k": 1}])
+        ));
+        assert!(!ok(json!({"$each": {"k": 1}}), json!([{"k": 1}, {"k": 2}])));
+        assert!(!ok(json!({"$each": {"k": 1}}), json!({"k": 1})));
+    }
+
+    /// The case `runners/disk-user-only` says that every machine of the answer is the hub's own: the hub's disk row may
+    /// come or not (a pass of its own makes it), a runner's row never.
+    #[test]
+    fn every_machine_is_the_hubs_refuses_a_runner_row() {
+        let want = json!({"machines": {"$each": {"name": "hub"}}});
+        assert!(ok(want.clone(), json!({"machines": []})));
+        assert!(ok(
+            want.clone(),
+            json!({"machines": [{"name": "hub", "free": 1}]})
+        ));
+        assert!(!ok(
+            want,
+            json!({"machines": [{"name": "hub"}, {"name": "desktop"}]})
+        ));
     }
 
     #[test]

@@ -27,14 +27,13 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     set_mode(b, &sentinel, 0o555)?;
 
     // cargo and rustup keep finding their own homes: only the tests' HOME changes
-    let home = std::env::var_os(stig::HOME_VAR)
+    let home = stig::var_os(stig::HOME_VAR)
         .map(PathBuf::from)
         .unwrap_or_default();
-    let cargo_home =
-        std::env::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), PathBuf::from);
+    let cargo_home = stig::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), PathBuf::from);
     let rustup_home =
-        std::env::var_os("RUSTUP_HOME").map_or_else(|| home.join(".rustup"), PathBuf::from);
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        stig::var_os("RUSTUP_HOME").map_or_else(|| home.join(".rustup"), PathBuf::from);
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.current_dir(&root)
         .args(["nextest", "run", "--no-fail-fast"])

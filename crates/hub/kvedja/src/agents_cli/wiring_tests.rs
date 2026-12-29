@@ -10,9 +10,25 @@ use super::*;
 struct FakeHub {
     calls: Vec<(String, Value)>,
     answers: BTreeMap<String, Value>,
+    /// The methods (`METHOD`) or keyed calls (`METHOD:KEY`) the hub fails with an error.
+    failing: Vec<String>,
+    /// The methods whose answer misses the caller's deadline.
+    slow: Vec<String>,
 }
 
 impl FakeHub {
+    /// METHOD (or `METHOD:KEY`) answers with an error.
+    fn failing(mut self, method: &str) -> FakeHub {
+        self.failing.push(method.to_owned());
+        self
+    }
+
+    /// METHOD misses its deadline.
+    fn late(mut self, method: &str) -> FakeHub {
+        self.slow.push(method.to_owned());
+        self
+    }
+
     /// METHOD answers V; `METHOD:KEY` answers a call whose `key` (a setting) or `path` (a file) is KEY, before METHOD does.
     fn answering(mut self, method: &str, v: Value) -> FakeHub {
         self.answers.insert(method.to_owned(), v);
@@ -36,6 +52,16 @@ impl Calls for FakeHub {
             .find_map(|k| params[*k].as_str())
             .map(|k| format!("{method}:{k}"));
         self.calls.push((method.to_owned(), params));
+        if self.slow.iter().any(|f| f == method) {
+            return Err(villa::Error::timeout("the hub did not answer in time"));
+        }
+        if self
+            .failing
+            .iter()
+            .any(|f| f == method || keyed.as_deref() == Some(f.as_str()))
+        {
+            return Err(villa::Error::invalid("the hub did not answer"));
+        }
         Ok(keyed
             .and_then(|k| self.answers.get(&k))
             .or_else(|| self.answers.get(method))
@@ -79,6 +105,78 @@ fn transcript(b: &saman::Blocking, s: &Sandbox, name: &str, lines: &[&str]) -> S
     let p = s.dir.path().join(name);
     eitri::fs::write(b, &p, format!("{}\n", lines.join("\n"))).unwrap();
     p.to_str().unwrap().to_owned()
+}
+
+/// The `Edit` of FILE in the sandbox, as the hook gets it.
+fn edit_of(s: &Sandbox, file: &Path) -> Value {
+    json!({"tool_name": "Edit", "session_id": "s1", "cwd": s.dir.path(),
+           "tool_input": {"file_path": file, "old_string": "needle", "new_string": "haystack"}})
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_of_a_rust_file_is_refused_with_change_edit() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code);
+        let held = code.join("src/held.rs");
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        assert_eq!(d.rule, "deny-edit-file", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("op=edit") && out.contains("src/held.rs"),
+            "{out}"
+        );
+        // a file that Hrafn does not hold: the edit is the agent's
+        let local = code.join("src/local.rs");
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &local)).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+        // relaxed: the edit goes on, and the rule that fired is named
+        let mut hub = serving(&s, &code).answering(
+            "settings/get:agents.hook-search",
+            json!({"value": "relaxed"}),
+        );
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        assert_eq!(d.out, None, "{:?}", d.fired);
+        assert!(
+            d.fired.iter().any(|f| f == "relaxed-deny-edit-file"),
+            "{:?}",
+            d.fired
+        );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_of_a_file_in_the_overlay_is_refused_with_commit_or_discard() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        // a memory file that is in the overlay: the overlay's refusal outranks the record write
+        let file = s.dir.path().join("kb/memory/slot-queue.md");
+        let mut hub = serving(&s, &code)
+            .answering("records/mirror-kind", json!({"kind": "memory"}))
+            .answering("tx/holds", json!({"held": true}));
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &file)).unwrap();
+        assert_eq!(d.rule, "deny-overlay", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("tx op=commit") && out.contains("tx op=discard"),
+            "{out}"
+        );
+        assert!(hub.of("memory/write").is_empty(), "{:?}", hub.calls);
+        let asked = hub.of("tx/holds");
+        assert_eq!(asked.len(), 1, "{:?}", hub.calls);
+        assert_eq!(asked[0]["path"], file.to_str().unwrap());
+        assert_eq!(asked[0]["kind"], "claude");
+        assert!(
+            asked[0]["pids"].as_array().is_some_and(|p| !p.is_empty()),
+            "{asked:?}"
+        );
+    })
+    .unwrap();
 }
 
 // [D] a fake hub
@@ -133,6 +231,7 @@ fn serving(_s: &Sandbox, code: &Path) -> FakeHub {
             "search/why:src/local.rs",
             json!({"verdict": "ignored", "layer": "builtin", "list": "default", "rule": "git does not list it"}),
         )
+        .answering("agents/can-answer", json!({"answers": true}))
 }
 
 /// The sandbox's repository with its two files.
@@ -165,6 +264,11 @@ fn the_native_grep_asks_hrafn_before_it_refuses_and_a_glob_asks_nothing() {
         assert_eq!(why.len(), 1, "{:?}", hub.calls);
         assert_eq!(why[0]["path"], "src/held.rs");
         assert_eq!(why[0]["root"], code.to_str().unwrap());
+        // the cheap questions: from the open index, and no count of any store
+        assert_eq!(why[0]["held"], true, "{:?}", hub.calls);
+        let listed = hub.of("search/list");
+        assert_eq!(listed.len(), 1, "{:?}", hub.calls);
+        assert_eq!(listed[0]["counts"], false);
         // a file it does not hold: allowed, with the same one question
         let mut hub = serving(&s, &code);
         let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/local.rs", "content")).unwrap();
@@ -188,6 +292,94 @@ fn the_native_grep_asks_hrafn_before_it_refuses_and_a_glob_asks_nothing() {
         let mut hub = serving(&s, &code).answering("search/why:src/held.rs", json!({"nonsense": 1}));
         let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/held.rs", "content")).unwrap();
         assert_eq!(d.rule, "deny-name");
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_search_rule_allows_when_hrafn_cannot_be_asked() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code).failing("search/why");
+        let grep = json!({"tool_name": "Grep", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"pattern": "needle", "path": code.join("src/held.rs"), "output_mode": "content"}});
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+        let mut hub = serving(&s, &code).failing("search/why");
+        let cmd = format!("grep -n needle {}", code.join("src/held.rs").display());
+        let bash = json!({"tool_name": "Bash", "session_id": "s1", "cwd": s.dir.path(), "tool_input": {"command": cmd}});
+        let d = run(b, &s, &mut hub, HookEvent::PreBash, bash).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_native_read_asks_hrafn_before_it_is_refused_with_the_code_read_call() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let read = |file: &str| {
+            json!({"tool_name": "Read", "session_id": "s1", "cwd": s.dir.path(),
+                   "tool_input": {"file_path": code.join(file), "offset": 10, "limit": 5}})
+        };
+        // a file Hrafn holds: refused with the same lines, after one question about it
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read("src/held.rs")).unwrap();
+        assert_eq!(d.rule, "deny-read-file", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("op=read") && out.contains("10-14") && out.contains("src/held.rs"),
+            "{out}"
+        );
+        assert_eq!(hub.of("search/why").len(), 1, "{:?}", hub.calls);
+        // a file it does not hold: allowed
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read("src/local.rs")).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None));
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn with_no_hub_a_fallback_rule_allows_and_logs_why() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let read = json!({"tool_name": "Read", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"file_path": code.join("src/held.rs")}});
+        // the hub that cannot say which roots it serves: the hook has no verdict, so it fails the call (the hook's
+        // main turns that into `allow-error` with the error in the log line), never a refusal
+        let mut hub = serving(&s, &code).failing("search/list");
+        match run(b, &s, &mut hub, HookEvent::PreGrep, read.clone()) {
+            Ok(d) => panic!("a verdict with no hub: {:?}", d.rule),
+            Err(e) => assert!(!e.to_string().is_empty()),
+        }
+        // the hub that answers but cannot say whether it holds the file: allowed (the existing rule for a search)
+        let mut hub = serving(&s, &code).failing("search/why");
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn every_refusal_names_only_the_one_server_and_its_tool() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code);
+        let grep = json!({"tool_name": "Grep", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"pattern": "needle", "path": code.join("src/held.rs"), "output_mode": "content"}});
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep).unwrap();
+        let out = d.out.unwrap();
+        assert!(out.contains("mcp__drgnx__code"), "{out}");
+        assert!(!out.contains("drgnx-code") && !out.contains("drgnx-search"), "{out}");
     })
     .unwrap();
 }
@@ -227,11 +419,44 @@ fn the_pre_grep_event_has_its_word_and_is_in_the_list() {
     assert!(HookEvent::ALL.contains(&HookEvent::PreGrep));
 }
 
+/// The user's Claude file holds drgnx's MCP server, as the setup writes it.
+fn configure_drgnx(b: &saman::Blocking, s: &Sandbox) {
+    let p = s.dir.path().join("home/.claude.json");
+    eitri::fs::write(
+        b,
+        p,
+        r#"{"mcpServers": {"drgnx": {"command": "drgnx", "args": ["mcp-bridge"]}}}"#,
+    )
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn the_session_start_hook_names_the_work_tool_only_for_an_agent_that_has_the_server() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let input = json!({"session_id": "s1", "cwd": s.dir.path()});
+        let mut hub = FakeHub::default().answering("memory/read", json!({"text": "INDEX"}));
+        let d = run(b, &s, &mut hub, HookEvent::SessionStart, input.clone()).unwrap();
+        let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+        let text = out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(!text.contains("work op=next"), "{text}");
+        // no server and no brief: nothing is injected
+        let mut none = FakeHub::default();
+        let d = run(b, &s, &mut none, HookEvent::SessionStart, input).unwrap();
+        assert_eq!(d.out, None);
+    })
+    .unwrap();
+}
+
 // [D] a fake hub
 #[test]
 fn the_session_start_hook_injects_the_bootstrap_and_the_index() {
     saman::entry(|b| {
         let s = sandbox(b);
+        configure_drgnx(b, &s);
         let mut hub =
             FakeHub::default().answering("memory/read", json!({"text": "INDEX: slot-queue"}));
         let input = json!({"session_id": "s1", "cwd": s.dir.path()});
@@ -365,7 +590,7 @@ fn setup_writes_the_stable_path_and_check_calls_a_versioned_one_out_of_date() {
             1000,
         );
         let stable = crate::update::links::layout_of(&env).stable();
-        let versioned = data.join("versions/abc-1/bin/ratatoskr");
+        let versioned = data.join("versions/abc-1/bin/drgnx");
         let servers = home.join(".claude.json");
         let old = json!({"mcpServers": {"drgnx": {"command": versioned,
             "args": ["mcp-bridge", "--outside", "--kind", "claude"]}}});
@@ -478,6 +703,465 @@ fn the_tier_flag_writes_the_tier_and_a_run_without_it_keeps_it() {
             args(),
             json!([base[0], base[1], base[2], base[3], "--tier", "core"])
         );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_refusal_that_names_a_call_waits_for_the_hubs_word_that_the_call_answers() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let held = code.join("src/held.rs");
+        let grep = json!({"tool_name": "Bash", "session_id": "s1", "cwd": code,
+                          "tool_input": {"command": "grep -rn 'fn needle' src/held.rs"}});
+        let read = json!({"tool_name": "Read", "session_id": "s1", "cwd": code,
+                          "tool_input": {"file_path": held}});
+        let asks = [
+            (HookEvent::PreBash, grep, "symbols"),
+            (HookEvent::PreGrep, read, "read"),
+            (HookEvent::PreEdit, edit_of(&s, &held), "edit"),
+        ];
+        for (event, input, op) in asks {
+            let no = json!({"answers": false, "reason": "no grammar"});
+            for mut hub in [
+                serving(&s, &code).answering("agents/can-answer", no),
+                serving(&s, &code).failing("agents/can-answer"),
+            ] {
+                let d = run(b, &s, &mut hub, event, input.clone()).unwrap();
+                assert_eq!(d.out, None, "{op}: {:?}", d.fired);
+                assert!(d.fired.iter().any(|f| f == "unanswerable"), "{:?}", d.fired);
+                let asked = hub.of("agents/can-answer");
+                assert_eq!(asked.len(), 1, "{:?}", hub.calls);
+                assert_eq!(asked[0]["op"], op);
+                assert_eq!(asked[0]["kind"], "claude");
+                assert_eq!(asked[0]["paths"], json!([held]), "{op}");
+            }
+        }
+        // a command that is not refused asks nothing
+        let mut hub = serving(&s, &code);
+        let ls = json!({"tool_name": "Bash", "session_id": "s1", "cwd": code,
+                        "tool_input": {"command": "ls"}});
+        run(b, &s, &mut hub, HookEvent::PreBash, ls).unwrap();
+        assert!(hub.of("agents/can-answer").is_empty(), "{:?}", hub.calls);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_hub_that_answers_late_is_asked_again_only_when_its_answer_is_ready() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let held = code.join("src/held.rs");
+        let state = runstav::paths::state_dir(&s.env);
+        let mut slow = serving(&s, &code).late("agents/can-answer");
+        let mut hub = serving(&s, &code);
+        let edit =
+            |hub: &mut FakeHub| run(b, &s, hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        let d = edit(&mut slow);
+        assert_eq!(
+            (d.rule.as_str(), &d.out),
+            ("allow-late", &None),
+            "{:?}",
+            d.fired
+        );
+        assert!(d.fired.iter().any(|f| f == "late"), "{:?}", d.fired);
+        // the hub still owes the answer: nothing is asked, and the call is allowed
+        let d = edit(&mut hub);
+        assert_eq!(
+            (d.rule.as_str(), &d.out),
+            ("allow-late", &None),
+            "{:?}",
+            d.fired
+        );
+        assert!(hub.of("agents/can-answer").is_empty(), "{:?}", hub.calls);
+        // the answer is ready: the next call asks, and is refused
+        late::answered(b, &state, "s1").unwrap();
+        assert_eq!(edit(&mut hub).rule, "deny-edit-file");
+        // a fresh start of the session owes nothing
+        edit(&mut slow);
+        let start = json!({"session_id": "s1", "cwd": code, "source": "startup"});
+        run(
+            b,
+            &s,
+            &mut serving(&s, &code),
+            HookEvent::SessionStart,
+            start,
+        )
+        .unwrap();
+        assert_eq!(edit(&mut hub).rule, "deny-edit-file");
+        // an answer that is ready before the hook gives up leaves no mark
+        late::asking(b, &state, "s1").unwrap();
+        late::answered(b, &state, "s1").unwrap();
+        late::missed(b, &state, "s1").unwrap();
+        assert!(!late::is_late(b, &state, "s1"));
+        // the log counts the calls that a late hub let through
+        let line = r#"{"ts_ms":1,"rule":"allow-late","kind":"claude"}"#;
+        let stats = log::stats(line, None);
+        assert_eq!((stats.late, stats.refused), (1, 0));
+        assert!(log::render(&stats).contains("1 allowed because the hub answered late"));
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_record_write_that_the_hub_is_late_with_is_not_written_to_the_file() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let memory = code.join("kb/memory/x.md");
+        let mut hub = serving(&s, &code)
+            .answering("records/mirror-kind", json!({"kind": "memory"}))
+            .late("memory/write");
+        let write = json!({"tool_name": "Write", "session_id": "s1", "cwd": code,
+                           "tool_input": {"file_path": memory, "content": "x"}});
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, write).unwrap();
+        assert_eq!(d.rule, "deny-memory-late", "{:?}", d.fired);
+        assert!(d.out.unwrap().contains("Send the same write again"));
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_while_the_list_of_mirrors_is_late_is_refused_once() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let doc = code.join("docs/plan.md");
+        let mut slow = serving(&s, &code).late("records/mirrors");
+        let edit = |hub: &mut FakeHub, file: &Path| {
+            run(b, &s, hub, HookEvent::PreEdit, edit_of(&s, file)).unwrap()
+        };
+        let d = edit(&mut slow, &doc);
+        assert_eq!(d.rule, "deny-mirror-late", "{:?}", d.fired);
+        assert!(d.out.unwrap().contains("Try again"));
+        let d = edit(&mut slow, &doc);
+        assert_eq!((d.rule.as_str(), d.out), ("allow-late", None));
+        // an answer in time: the next late one is refused again
+        edit(&mut serving(&s, &code), &doc);
+        assert_eq!(edit(&mut slow, &doc).rule, "deny-mirror-late");
+        // no mirror is a source file, or a file outside the served projects
+        edit(&mut serving(&s, &code), &doc);
+        assert_eq!(
+            edit(&mut slow, &code.join("src/local.rs")).rule,
+            "allow-late"
+        );
+        assert_eq!(
+            edit(&mut slow, &s.dir.path().join("note.md")).rule,
+            "allow-late"
+        );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_refusal_names_a_path_from_the_root_of_the_agents_project() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let doc = code.join("src/notes.md");
+        let mut hub = serving(&s, &code);
+        let grep = json!({"tool_name": "Bash", "session_id": "s1", "cwd": code.join("src"),
+                          "tool_input": {"command": format!("grep -n '^#' {}", doc.display())}});
+        let d = run(b, &s, &mut hub, HookEvent::PreBash, grep).unwrap();
+        assert_eq!(d.rule, "deny-headings", "{:?}", d.fired);
+        let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+        let reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(reason.contains(r#"{"path":"src/notes.md""#), "{reason}");
+        // a shell that moved to a subfolder leaves the project where the agent's CLI says it is
+        let sub = code.join("src").display().to_string();
+        let mut env = s.env.clone();
+        assert_eq!(project_of(&env, "claude", &sub), code.join("src"));
+        env.vars
+            .insert("CLAUDE_PROJECT_DIR".into(), code.display().to_string());
+        assert_eq!(project_of(&env, "claude", &sub), code);
+        assert_eq!(project_of(&env, "opencode", &sub), code.join("src"));
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_refusal_names_the_worktree_and_the_path_that_the_hub_gave() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code).answering(
+            "agents/can-answer",
+            json!({"answers": true, "worktree": "/w/tree", "paths": ["sub/held.rs"]}),
+        );
+        let held = code.join("src/held.rs");
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        let out = d.out.unwrap();
+        assert!(
+            out.contains(r#"\"worktree\":\"/w/tree\""#) && out.contains(r#"\"sub/held.rs\""#),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_in_a_worktree_is_refused_with_the_worktree_to_pass() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let held = code.join("src/held.rs");
+        let worktree = code.to_str().unwrap().to_owned();
+        let mut hub = serving(&s, &code).answering(
+            "agents/can-answer",
+            json!({"answers": true, "worktree": worktree, "paths": ["src/held.rs"]}),
+        );
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        assert_eq!(d.rule, "deny-edit-file", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("op=edit") && out.contains(&worktree) && out.contains("src/held.rs"),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// A shell write of a project file is refused with the words of the call that will answer for that file and its state:
+/// `change`; the agent's own tools when the edit hook lets them write; `tx` for a file of the overlay.
+// [D] a fake hub
+#[test]
+fn a_shell_write_is_refused_with_the_call_that_the_edit_hook_allows() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let held = code.join("src/held.rs");
+        let held = held.display();
+        let writes = [
+            (
+                "deny-heredoc",
+                format!("cat >> {held} <<EOF\nfn x() {{}}\nEOF"),
+            ),
+            ("deny-edit", format!("sed -i s/needle/x/ {held}")),
+        ];
+        let refused = |hub: &mut FakeHub, cmd: &str| {
+            let input = json!({"tool_name": "Bash", "session_id": "s1", "cwd": s.dir.path(),
+                               "tool_input": {"command": cmd}});
+            let d = run(b, &s, hub, HookEvent::PreBash, input).unwrap();
+            (d.rule, d.out.unwrap_or_default())
+        };
+        for (rule, cmd) in &writes {
+            let (got, out) = refused(&mut serving(&s, &code), cmd);
+            assert_eq!(&got, rule);
+            assert!(
+                out.contains("op=edit") && !out.contains("Write for a new"),
+                "{rule}: {out}"
+            );
+            // `change` does not answer: the edit hook lets the agent's own tools write, and the words say so
+            let mut hub =
+                serving(&s, &code).answering("agents/can-answer", json!({"answers": false}));
+            let (got, out) = refused(&mut hub, cmd);
+            assert_eq!(&got, rule);
+            assert!(
+                out.contains("Write for a new") && !out.contains("op=edit"),
+                "{rule}: {out}"
+            );
+            let mut hub = serving(&s, &code).answering("tx/holds", json!({"held": true}));
+            let (got, out) = refused(&mut hub, cmd);
+            assert_eq!(got, "deny-overlay", "{out}");
+            assert!(out.contains("tx op=commit"), "{out}");
+        }
+        // the edit hook is relaxed: the agent's own tools write
+        let mut hub = serving(&s, &code).answering(
+            "settings/get:agents.hook-search",
+            json!({"value": "relaxed"}),
+        );
+        let (_, out) = refused(&mut hub, &writes[0].1);
+        assert!(out.contains("Write for a new"), "{out}");
+    })
+    .unwrap();
+}
+
+/// The refusal of the shell command CMD of the agent in the sandbox: its rule and its words.
+fn refused_write(
+    b: &saman::Blocking,
+    s: &Sandbox,
+    hub: &mut FakeHub,
+    cmd: &str,
+) -> (String, String) {
+    let input = json!({"tool_name": "Bash", "session_id": "s1", "cwd": s.dir.path(),
+                       "tool_input": {"command": cmd}});
+    let d = run(b, s, hub, HookEvent::PreBash, input).unwrap();
+    (d.rule, d.out.unwrap_or_default())
+}
+
+/// A redirect is a word of the shell. An arrow in a heredoc's body or a `>` in a quoted text or a comment is none, so
+/// a write outside the served roots is not refused for it.
+// [D] a fake hub
+#[test]
+fn an_arrow_in_a_heredoc_body_or_a_quoted_text_is_no_redirect() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        for cmd in [
+            "cat > /tmp/notes.rs <<'EOF'\nfn n(x: u8) -> u32 {\n    match x { 1 => y, }\n}\nEOF",
+            "cat <<EOF\nit's a -> b\nEOF",
+            "echo \"a > src/held.rs\" <<EOF\nEOF",
+            "cat <<EOF # > src/held.rs\nEOF",
+            "git commit -m \"$(cat <<'EOF'\nsay \"no\" -> b\nEOF\n)\"",
+        ] {
+            let (rule, out) = refused_write(b, &s, &mut serving(&s, &code), cmd);
+            assert!(!rule.starts_with("deny"), "{cmd}: {rule}: {out}");
+        }
+        // a quoted target is a redirect, and so is one of a command inside a quoted text
+        let held = code.join("src/held.rs");
+        let held = held.display();
+        for cmd in [
+            format!("cat > \"{held}\" <<EOF\nfn x() {{}}\nEOF"),
+            format!("echo \"$(cat <<EOF > {held}\nit's\nEOF\n)\""),
+        ] {
+            let (rule, out) = refused_write(b, &s, &mut serving(&s, &code), &cmd);
+            assert_eq!(rule, "deny-heredoc", "{cmd}: {out}");
+        }
+    })
+    .unwrap();
+}
+
+/// The targets of one heredoc can lie in two checkouts: each is asked about by itself, so the refusal stays.
+// [D] a fake hub
+#[test]
+fn each_target_of_a_shell_write_is_judged_on_its_own_checkout() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let other = s.dir.path().join("other");
+        let mut hub = serving(&s, &code).answering(
+            "search/list",
+            json!({"roots": [{"root": code}, {"root": other}]}),
+        );
+        let cmd = format!(
+            "cat > {} <<EOF > {}\nfn x() {{}}\nEOF",
+            code.join("src/held.rs").display(),
+            other.join("src/held.rs").display()
+        );
+        let (rule, out) = refused_write(b, &s, &mut hub, &cmd);
+        assert_eq!(rule, "deny-heredoc", "{out}");
+        let asked = hub.of("agents/can-answer");
+        assert!(
+            !asked.is_empty()
+                && asked
+                    .iter()
+                    .all(|p| p["paths"].as_array().unwrap().len() == 1),
+            "{asked:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// The two forms of a shell write of FILE, each with the rule that refuses it.
+fn shell_writes(file: &Path) -> [(&'static str, String); 2] {
+    let file = file.display();
+    [
+        (
+            "deny-heredoc",
+            format!("cat >> {file} <<EOF\nfn x() {{}}\nEOF"),
+        ),
+        ("deny-edit", format!("sed -i s/needle/x/ {file}")),
+    ]
+}
+
+/// The edit hook lets the agent's own tools write a file that Hrafn does not hold: a refused shell write of it names
+/// them.
+// [D] a fake hub
+#[test]
+fn a_shell_write_of_a_file_that_hrafn_does_not_hold_names_the_agents_tools() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        for (rule, cmd) in shell_writes(&code.join("src/local.rs")) {
+            let (got, out) = refused_write(b, &s, &mut serving(&s, &code), &cmd);
+            assert_eq!(got, rule);
+            assert!(
+                out.contains("Write for a new") && !out.contains("op=edit"),
+                "{rule}: {out}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// A record's mirror is refused by the edit hook for every agent: so is a shell write of it, with the same words.
+// [D] a fake hub
+#[test]
+fn a_shell_write_of_a_record_mirror_is_refused_as_an_edit_of_it() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let file = code.join("src/held.rs");
+        for (_, cmd) in shell_writes(&file) {
+            let mut hub = serving(&s, &code).answering(
+                "records/mirrors",
+                json!({"mirrors": [{"path": file, "state": "clean"}]}),
+            );
+            let (got, out) = refused_write(b, &s, &mut hub, &cmd);
+            assert_eq!(got, "deny-mirror", "{out}");
+            assert!(out.contains("mirror of the hub's records"), "{out}");
+        }
+    })
+    .unwrap();
+}
+
+/// The edit hook makes a record write of an Edit of a memory file: a refused shell write of one names the agent's tools.
+// [D] a fake hub
+#[test]
+fn a_shell_write_of_a_memory_file_names_the_agents_tools() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        for (rule, cmd) in shell_writes(&code.join("src/held.rs")) {
+            let mut hub =
+                serving(&s, &code).answering("records/mirror-kind", json!({"kind": "memory"}));
+            let (got, out) = refused_write(b, &s, &mut hub, &cmd);
+            assert_eq!(got, rule);
+            assert!(out.contains("Write for a new"), "{rule}: {out}");
+        }
+    })
+    .unwrap();
+}
+
+/// With several files the words are about those that the rule guards: the one that the edit hook refuses names the
+/// call, and one in the overlay refuses the command.
+// [D] a fake hub
+#[test]
+fn a_shell_write_of_several_files_is_judged_by_each_guarded_one() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let (local, held) = (code.join("src/local.rs"), code.join("src/held.rs"));
+        // above the project's folder, which is served: no rule guards it
+        let outside = s.dir.path().with_extension("scratch.txt");
+        for first in [&local, &outside] {
+            let cmd = format!("sed -i s/needle/x/ {} {}", first.display(), held.display());
+            let (got, out) = refused_write(b, &s, &mut serving(&s, &code), &cmd);
+            assert_eq!(got, "deny-edit");
+            assert!(
+                out.contains("src/held.rs")
+                    && !out.contains("src/local.rs")
+                    && !out.contains("scratch.txt"),
+                "{out}"
+            );
+            let mut hub = serving(&s, &code).answering(
+                &format!("tx/holds:{}", held.display()),
+                json!({"held": true}),
+            );
+            let (got, out) = refused_write(b, &s, &mut hub, &cmd);
+            assert_eq!(got, "deny-overlay", "{out}");
+        }
     })
     .unwrap();
 }

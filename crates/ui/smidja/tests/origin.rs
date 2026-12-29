@@ -1,6 +1,5 @@
 //! Task 4: the origin rule (W6), tab fields, attention, buffer death.
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 /// What a program must never change: visibility, the right's tab, focus, the tree, the windows.

@@ -1,4 +1,4 @@
-//! The agents' runtime settings (agents.eld folded into settings.el): profiles, routes, the MCP servers and
+//! The agents' runtime settings (`agents.*` in settings.toml): profiles, routes, the MCP servers and
 //! OpenRouter's restrictions, decoded as the Lisp schema `drgnx-agents-config-schema` (core/drgnx-agents.el) has
 //! them.  The Lisp schema is the oracle (call 6): a key it does not name is ignored there and here.
 

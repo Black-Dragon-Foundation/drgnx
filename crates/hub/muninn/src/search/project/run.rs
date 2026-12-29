@@ -2,6 +2,7 @@
 //! and the clocks are in `tier2.rs`).
 
 use super::*;
+use hrafn::work::{self, After, End, Files, Needs};
 
 impl Inner {
     /// What tier 2's loop did: its pass, from which [`tier2_state`](Self::tier2_state) derives the state.
@@ -46,6 +47,9 @@ impl Inner {
         self.status.send_if_modified(|s| {
             let tier2 = self.tier2_state();
             let changed = s.tier2 != tier2;
+            if changed {
+                tracing::info!("search: tier 2 is now {tier2:?}");
+            }
             s.tier2 = tier2;
             changed
         });
@@ -64,6 +68,7 @@ impl Inner {
             Tier2::Waiting(Wait::Battery) => RootState::Paused(PauseWhy::Battery),
             Tier2::Waiting(Wait::Load) => RootState::Paused(PauseWhy::Load),
             Tier2::Waiting(Wait::DiskFloor) => RootState::Paused(PauseWhy::DiskFloor),
+            Tier2::Waiting(Wait::DenyList) => RootState::Paused(PauseWhy::DenyList),
             Tier2::Waiting(Wait::StoreSlow(why)) => RootState::Paused(PauseWhy::StoreSlow(why)),
             // no source at all, or none answered its probe (a built-in model not downloaded, a server not there)
             Tier2::Waiting(Wait::NoSource(Some(why))) => RootState::Paused(PauseWhy::Engine(why)),
@@ -115,16 +120,17 @@ impl Inner {
             })
             .await
             .unwrap_or_default();
-            let stores = self.stores().await;
+            let disks = pressure::by_disk(self.stores().await);
             let facts = tier2::Facts {
                 user,
+                deny_bypassed: self.deny_bypassed(),
                 typing_until,
                 fresh,
                 host,
                 battery_engine: self
                     .battery_engine
                     .load(std::sync::atomic::Ordering::Relaxed),
-                readings: stores.iter().map(|s| s.1).collect(),
+                disks: disks.iter().map(|s| s.disk.clone()).collect(),
             };
             // one reading of the clock for the whole decision: what holds, and for how long
             let now = clock::now();
@@ -141,7 +147,7 @@ impl Inner {
                 self.host_watched.load(std::sync::atomic::Ordering::Relaxed),
             );
             let mut watches: Vec<_> = match wait {
-                Wait::StoreSlow(_) => stores.into_iter().map(|s| s.2).collect(),
+                Wait::StoreSlow(_) => disks.into_iter().map(|s| s.watch).collect(),
                 _ => Vec::new(),
             };
             tokio::select! {
@@ -250,6 +256,17 @@ impl Inner {
         }
     }
 
+    /// The sign bits of CACHE's vectors read now, in the background, so that the first question by meaning does not read
+    /// them all. A read that fails is said in the log only: the question reads them itself.
+    fn read_signs(self: &Arc<Self>, cache: &Arc<VectorCache>, dims: usize) {
+        let (me, cache) = (self.clone(), cache.clone());
+        self.job(clock::spawn("search:signs", async move {
+            if let Err(err) = hrafn::query::read_signs(&me.store, &cache, dims).await {
+                tracing::warn!("search: {}: the vectors were not read ahead: {err}", me.id);
+            }
+        }));
+    }
+
     /// One chain per fingerprint the sources state now (a source that does not answer its probe is no failure: it is
     /// asked again at the next change). A swapped server states another fingerprint and gets another chain; the rows
     /// under the old one stay. A fingerprint's chain keeps its backoff from pass to pass.
@@ -298,7 +315,11 @@ impl Inner {
                     s.cache = cache;
                     s
                 }
-                None => Slot::new(SourceChain::new(id.fp, sources), cache),
+                None => {
+                    self.read_signs(&cache, id.record.dims as usize);
+                    let chain = SourceChain::new(id.fp, sources, self.sends.clone());
+                    Slot::new(chain, cache)
+                }
             };
             slot.chain.set_gates(battery, overriding);
             slots.push(slot);
@@ -312,6 +333,13 @@ impl Inner {
             self.publish(Tier2::Waiting(Wait::NoSource(None)));
             self.wake.notified().await;
         }
+        // a history that an earlier question made has its messages filled from here on, with no new question
+        let history = crate::search::history::history_path(&self.state_dir, &self.id);
+        if eitri::fs::present_async(&history).await
+            && let Err(e) = self.history().await
+        {
+            tracing::warn!("search: the history did not open: {e}");
+        }
         let mut slots: Vec<Slot> = Vec::new();
         loop {
             #[cfg(feature = "test-hooks")]
@@ -322,7 +350,7 @@ impl Inner {
                 }
             }
             let mut sent = false;
-            loop {
+            let looked = loop {
                 let (overriding, decision) = self.gates().await;
                 let hold = decision.hold.clone().map(Tier2::Waiting);
                 slots = self.slots(slots, hold.is_some(), overriding).await;
@@ -352,6 +380,8 @@ impl Inner {
                         .collect();
                 }
                 let order = self.order().await;
+                // a refused key whose time came before this is taken by the steps below
+                let at = wall_ms();
                 let mut reads = 0;
                 let running = || self.publish(Tier2::Running);
                 match run_pass_with(
@@ -370,6 +400,12 @@ impl Inner {
                         self.status.send_modify(|s| s.embedded += out.chunks as u64);
                         sent = true;
                     }
+                    Ok(out) if out.list_moved => {
+                        self.wait_list().await;
+                        continue;
+                    }
+                    // a disk that saturated since the gates: they wait for it, and say so
+                    Ok(out) if out.slow => continue,
                     Ok(out) if out.held => {
                         // only the battery or the load keeps a local source from the work: wait for it to clear,
                         // `index now` or a change
@@ -385,12 +421,17 @@ impl Inner {
                             self.history_pass(&mut slots),
                         );
                         match history.await {
-                            Ok(b) if b.embedded > 0 => {
+                            Ok(b) if b.filled => {
                                 self.publish(Tier2::Running);
                                 // the commits' vectors are vectors written too
                                 self.status.send_modify(|s| s.embedded += b.embedded as u64);
                                 sent = true;
                             }
+                            Ok(b) if b.list_moved => {
+                                self.wait_list().await;
+                                continue;
+                            }
+                            Ok(b) if b.slow => continue,
                             Ok(b) if b.held => {
                                 self.publish(hold.unwrap_or(Tier2::Waiting(Wait::Battery)));
                                 self.wait_hold(&decision, &slots).await;
@@ -406,10 +447,10 @@ impl Inner {
                     }
                     Err(err) => self.publish(Tier2::failed(Fault::Store(err.to_string()))),
                 }
-                break;
-            }
+                break at;
+            };
             if !sent {
-                self.end_now().await;
+                let ask_again = self.settle_now().await;
                 // (unreferenced vectors are the caches' to collect: their hourly sweep)
                 let now = clock::now();
                 let pass = saman::lock(&self.pass).clone();
@@ -424,8 +465,19 @@ impl Inner {
                         probe_due: saman::lock(&self.probes).due(now),
                     },
                 );
+                // the instant, worked out before the state is said: a time left that is read before the clock moves and
+                // turned into a deadline after it ends that much too late
+                let due = settled.due.map(|d| now + d);
+                let refused = self.refused_due(&slots, looked).await;
+                let due = [due, ask_again, refused].into_iter().flatten().min();
                 self.publish(settled.state);
-                let due = settled.due;
+                #[cfg(feature = "test-hooks")]
+                {
+                    let hold = saman::lock(&self.round_hold).clone();
+                    if let Some(hold) = hold {
+                        hold.pass().await;
+                    }
+                }
                 self.until_missing(due).await;
                 // the retry: running again until the pass says otherwise
                 if matches!(*saman::lock(&self.pass), Tier2::Failed { .. }) {
@@ -435,105 +487,232 @@ impl Inner {
         }
     }
 
-    /// One round of the history's backfill over SLOTS (nothing when the history was never opened).
+    /// Nothing may leave the project now ([`Sends`]): waits until the project has followed the list, or a look has an answer
+    /// again. Both wake tier 2 ([`Project::follow_list`], [`Project::list_answers`]); a project that the list touches ends.
+    async fn wait_list(&self) {
+        self.publish(Tier2::Waiting(Wait::DenyList));
+        self.wake.notified().await;
+    }
+
+    /// One round of the history's fill over SLOTS, a window for each slot's chain (the built-in model's chain only when
+    /// the others filled nothing); nothing when the history is not open.
     pub(super) async fn history_pass(
         &self,
         slots: &mut [Slot],
     ) -> Result<crate::search::history::Backfill, ProjectError> {
-        let Some(h) = self.history_opened() else {
-            return Ok(Default::default());
+        let mut out = crate::search::history::Backfill::default();
+        let Some(h) = self.history_opened().filter(|_| self.history_vectors()) else {
+            return Ok(out);
         };
         for s in slots.iter() {
             self.history_hold(&h, &s.cache).await?;
         }
-        Ok(h.backfill(slots, clock::now(), HISTORY_BATCH).await?)
+        // a sync read new commits: they are the newest, before every cursor's place
+        if self
+            .history_new
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            slots.iter_mut().for_each(|s| s.history.restart());
+        }
+        let now = clock::now();
+        for builtin in [false, true] {
+            if builtin && out.embedded > 0 {
+                break;
+            }
+            for slot in slots.iter_mut().filter(|s| s.chain.is_builtin() == builtin) {
+                // a chain that can take nothing now says why only when there is something to take
+                if (!slot.chain.ready(now) || slot.saturated())
+                    && h.window(&slot.cache, &After::Start, 1)
+                        .await?
+                        .items
+                        .is_empty()
+                {
+                    continue;
+                }
+                if slot.saturated() {
+                    out.slow = true;
+                    continue;
+                }
+                let mut reads = 0;
+                let quiet = || {};
+                // the setting is asked with the list, before each request that carries a commit's text
+                slot.chain.set_setting(Some(self.history_vectors.clone()));
+                let step = slot.chain.step_with(
+                    h.as_ref(),
+                    &mut slot.history,
+                    &slot.cache,
+                    now,
+                    &mut reads,
+                    &quiet,
+                );
+                let step = step.await;
+                slot.chain.set_setting(None);
+                match step? {
+                    FillOutcome::Filled { n, .. } => {
+                        out.embedded += n;
+                        out.filled = true;
+                    }
+                    FillOutcome::AllDown => {
+                        if slot.chain.blocked_by_hold(now) {
+                            out.held = true;
+                        } else if out.waiting.is_none() {
+                            out.waiting =
+                                Some(slot.chain.why().unwrap_or("no source answers").to_owned());
+                        }
+                    }
+                    // the round ends here: the project follows the list first
+                    FillOutcome::ListMoved => {
+                        // the setting went off under the fill: no list to follow
+                        out.list_moved = self.history_vectors();
+                        return Ok(out);
+                    }
+                    FillOutcome::Nothing => {}
+                }
+            }
+        }
+        if out.embedded > 0 {
+            out.waiting = None;
+            out.held = false;
+        }
+        Ok(out)
     }
 
     /// Waits until a wake finds a key missing for a source that answers, or until DUE (a source that is down is
     /// asked again when its backoff is over). A wake is only a hint: `Notify` keeps one sent while tier 2 was not
     /// waiting (a refresh, `index now` read before its wake), so one that finds nothing to do leaves tier 2 where it
-    /// is, idle, and ends an `index now`, rather than taking it back to its gates.
+    /// is, idle, and ends an `index now` when the index is complete, rather than taking it back to its gates.
     ///
-    /// A watched project's saves are its own to settle here (Hrafn Task 35): the watcher's events are taken as they
-    /// arrive, and a save that has settled (its quiet period run, [`Inner::quiet_in`]) is refreshed at once (its keys
-    /// are the dirty set), with no tick from outside.
-    pub(super) async fn until_missing(self: &Arc<Self>, due: Option<Duration>) {
-        let end = due.map(|d| clock::now() + d);
-        let mut arrivals = self.arrived.subscribe();
+    /// The watcher's events are tier 1's alone, whose driver takes them: its pass wakes this when it left keys missing.
+    pub(super) async fn until_missing(self: &Arc<Self>, due: Option<stund::Instant>) {
         loop {
-            // read twice: here only to choose how long to wait, after the wait for whether to take events (a watcher
-            // set while this waited has events a wake's round must take)
-            let watching = saman::lock(&self.events).is_some();
-            let left = end.map(|e| e.saturating_duration_since(clock::now()));
-            if left.is_some_and(|l| l.is_zero()) {
-                return;
-            }
-            // the watcher's event wakes it; by time alone only the quiet period a taken event still has to run, and DUE
-            let quiet = if watching {
-                self.quiet_in().await.ok().flatten()
-            } else {
-                None
-            };
-            let timer = [left, quiet].into_iter().flatten().min();
-            let woken = tokio::select! {
-                () = self.wake.notified() => true,
+            tokio::select! {
+                () = self.wake.notified() => {}
                 () = async {
-                    match timer {
-                        // timer: deadline — the due time of the next pass and the quiet period of a taken event; no event says a burst is over
-                        Some(d) => clock::sleep(d).await,
+                    match due {
+                        // timer: deadline — a source in its backoff is asked again; it sends no event when it is back
+                        Some(at) => clock::sleep_until(at).await,
                         None => std::future::pending().await,
                     }
-                } => false,
-                () = async {
-                    if !watching || arrivals.changed().await.is_err() {
-                        std::future::pending::<()>().await;
-                    }
-                } => false,
-            };
-            let watched = saman::lock(&self.events).is_some();
-            if watched {
-                match self.take_events(&SETTLE).await {
-                    Ok(Some(due)) => match self.refresh_locked(Some(due_cause(&due)), None).await {
-                        Ok(_) if self.has_fresh().await => return,
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            "search: tier 1 after a save in {}: {e}",
-                            self.root.display()
-                        ),
-                    },
-                    Ok(None) => {}
-                    Err(e) => tracing::warn!(
-                        "search: the watcher's events of {}: {e}",
-                        self.root.display()
-                    ),
-                }
+                } => return,
             }
-            if !woken {
-                continue;
+            let asked = self.now_asked();
+            match self.look().await {
+                Look::Work => return,
+                Look::Complete => self.end_now(asked).await,
+                // the pass asks the source that did not answer, and gives it its deadline
+                Look::Unknown(_) if self.user_set().now => return,
+                Look::Unknown(_) => {}
             }
-            for e in self.sources() {
-                // a store error is the pass's to report
-                if let Ok(id) = e.probe().await
-                    && let Ok(cache) = self.cache_held(&id).await
-                    && !matches!(hrafn::missing(&self.store, &cache, 1).await, Ok(k) if k.is_empty())
-                {
-                    return;
-                }
-                // the history's keys wake it too
-                if let (Ok(id), Some(h)) = (e.probe().await, self.history_opened())
-                    && let Ok(cache) = self.cache_held(&id).await
-                    && !matches!(h.missing(&cache, 1).await, Ok(k) if k.is_empty())
-                {
-                    return;
-                }
-            }
-            self.end_now().await;
         }
     }
 
-    /// `index now` ends: nothing is missing.
-    pub(super) async fn end_now(&self) {
-        if let Err(e) = self.set_now(false).await {
+    /// Looks at the whole index: every source, its cache, tier 1, and the keys of the files and of the history. It asks no
+    /// source that is in its backoff.
+    async fn look(&self) -> Look {
+        let sources = self.sources();
+        let mut unknown = sources.is_empty().then(|| "there is no source".to_owned());
+        for s in sources {
+            if saman::lock(&self.probes).waiting(s.id(), clock::now()) {
+                unknown = Some(format!("{} did not answer", s.id()));
+                continue;
+            }
+            let id = match s.probe().await {
+                Ok(id) => id,
+                Err(e) => {
+                    unknown = Some(format!("{} does not answer: {}", s.id(), e.0));
+                    continue;
+                }
+            };
+            let cache = match self.cache_held(&id).await {
+                Ok(c) => c,
+                Err(e) => {
+                    unknown = Some(format!("the cache of {}: {e}", s.id()));
+                    continue;
+                }
+            };
+            let files = Files {
+                store: &self.store,
+                order: &[],
+            };
+            if !complete(&files, &cache).await {
+                return Look::Work;
+            }
+            // the history's keys wake it too
+            if let Some(h) = self.history_opened()
+                && self.history_vectors()
+                && !complete(h.as_ref(), &cache).await
+            {
+                return Look::Work;
+            }
+        }
+        if let Some(why) = unknown {
+            return Look::Unknown(why);
+        }
+        match hrafn::state::tier1_waits(&self.store).await {
+            Ok(false) => Look::Complete,
+            Ok(true) => Look::Unknown("files wait for tier 1".into()),
+            Err(e) => Look::Unknown(format!("the store: {e}")),
+        }
+    }
+
+    /// When a key that a source refused alone is asked again, the first of each slot's files and history, when that is
+    /// after LOOKED (milliseconds): its time comes with no event.
+    async fn refused_due(&self, slots: &[Slot], looked: i64) -> Option<stund::Instant> {
+        let history = self.history_opened().filter(|_| self.history_vectors());
+        let files = Files {
+            store: &self.store,
+            order: &[],
+        };
+        let mut next: Option<i64> = None;
+        for slot in slots {
+            let of_history = history.as_deref().map(|h| h as &dyn Needs);
+            for of in [Some(&files as &dyn Needs), of_history]
+                .into_iter()
+                .flatten()
+            {
+                match of.count(&slot.cache).await {
+                    Ok(count) => {
+                        let due = count.next_try.filter(|at| *at > looked);
+                        next = next.into_iter().chain(due).min();
+                    }
+                    Err(e) => tracing::warn!("search: when refused keys are asked again: {e}"),
+                }
+            }
+        }
+        let left = u64::try_from(next? - wall_ms()).unwrap_or(0);
+        // timer: deadline — the retry time of a refused text ([`hrafn::state::POISON_RETRY`]) sends no event
+        Some(clock::now() + Duration::from_millis(left))
+    }
+
+    /// The end of a pass that sent nothing: `index now` ends when a look finds the index complete. What it could not see
+    /// or do keeps it on; then the answer is when a source that did not answer is asked again (none: an event says so).
+    ///
+    /// `probes` names each source this round did not reach, with its deadline. One that passed during the round is now:
+    /// the look may have found that source's work, which no pass has tried. The next round asks the source, and so ends
+    /// its entry or gives it a new deadline. Work with no such source has no clock here: the pass's failure has its own.
+    async fn settle_now(self: &Arc<Self>) -> Option<stund::Instant> {
+        if !self.user_set().now {
+            return None;
+        }
+        let asked = self.now_asked();
+        match self.look().await {
+            Look::Complete => {
+                self.end_now(asked).await;
+                return None;
+            }
+            Look::Work => {}
+            Look::Unknown(why) => tracing::info!(
+                "search: `index now` of {} goes on: {why}",
+                self.root.display()
+            ),
+        }
+        let now = clock::now();
+        saman::lock(&self.probes).due(now).map(|d| now + d)
+    }
+
+    /// `index now` ends: a look that began at the ask ASKED found the index complete.
+    async fn end_now(self: &Arc<Self>, asked: u64) {
+        if let Err(e) = self.now_done(asked).await {
             tracing::warn!(
                 "search: the end of `index now` in {} is not kept: {e}",
                 self.root.display()
@@ -542,12 +721,40 @@ impl Inner {
     }
 }
 
+/// What a look at the whole index found ([`Inner::look`]).
+enum Look {
+    /// Each source answered, each cache opened, tier 1 has no work and no key is missing: the one proof that ends an
+    /// `index now`.
+    Complete,
+    /// A key is missing, or a store could not say: the next pass's.
+    Work,
+    /// No key was seen missing, and not all of it was seen: why.
+    Unknown(String),
+}
+
+/// Whether no key of OF is missing in CACHE. A look that a write crossed proves nothing, so it is made again; a store
+/// error is the pass's to report, so it is not complete.
+async fn complete(of: &dyn Needs, cache: &VectorCache) -> bool {
+    loop {
+        match work::end(of, cache).await {
+            Ok(End::Complete) => return true,
+            Ok(End::Written) => {}
+            Ok(End::Work) | Err(_) => return false,
+        }
+    }
+}
+
+/// The wall time now, in milliseconds.
+fn wall_ms() -> i64 {
+    (clock::wall_secs() * 1000.0) as i64
+}
+
 /// Sleeps until AT on the hub's clock; never, with none.
 async fn sleep_to(at: Option<stund::Instant>) {
     match at {
         // timer: deadline — the one clock tier2.rs arms for a wait: a deadline a fact carries (typing's end, a reading's
         // going stale) or a hold that no event ends
-        Some(t) => clock::sleep(t.saturating_duration_since(clock::now())).await,
+        Some(t) => clock::sleep_until(t).await,
         None => std::future::pending().await,
     }
 }

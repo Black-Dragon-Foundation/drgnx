@@ -10,20 +10,28 @@
 //! message and hunk of the history: the long part), and a later run embeds only the commits added since.
 
 use hrafn::eval::history::{HISTORY_FLOOR, HISTORY_K, passes, read_history, score};
-use ratatoskr::search::EMBED_TEXT_VERSION;
-use ratatoskr::search::engine::{EngineSpec, LocalEngine, SelfCheck};
-use ratatoskr::search::history::CommitsQuery;
-use ratatoskr::search::project::{Project, ProjectSpec};
-use ratatoskr::search::sources::{DocSource, Source};
+use hrafn::work::{After, Needs};
+use muninn::search::EMBED_TEXT_VERSION;
+use muninn::search::engine::{EngineSpec, LocalEngine, SelfCheck};
+use muninn::search::history::CommitsQuery;
+use muninn::search::project::{Project, ProjectSpec};
+use muninn::search::send::{Gate, NotOfFiles};
+use muninn::search::sources::{DocSource, Source};
+use norn::deny::SharedDeny;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// The texts of these tests are no project's files.
+fn gate() -> Gate {
+    Gate::not_of_files(NotOfFiles::Eval)
+}
 
 /// The keys one embed request of the backfill takes.
 const FILL_BATCH: usize = 512;
 
 fn var(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set (the module's doc)"))
+    stig::var(name).unwrap_or_else(|| panic!("{name} is not set (the module's doc)"))
 }
 
 fn out(line: &str) {
@@ -40,22 +48,22 @@ fn engine() -> Arc<LocalEngine> {
         label: format!("the engine ({} on the row's device)", gguf.id),
         ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
         ubatch: hrafn_embed::models::QWEN3_MAX_TOKENS,
-        idle: ratatoskr::search::engine::IDLE,
+        idle: muninn::search::engine::IDLE,
         selfcheck: gguf
             .selfcheck()
             .map(|(text, vector)| SelfCheck { text, vector }),
         device: Some(var("DRGNX_TEST_DEVICE")),
-        limits: ratatoskr::search::engine_limits::Limits::default(),
+        limits: muninn::search::engine_limits::Limits::default(),
         systemd: None,
         hold: None,
-        free: Some(Arc::new(ratatoskr::search::engine_hold::free_native)),
+        free: Some(Arc::new(muninn::search::engine_hold::free_native)),
         devices: Default::default(),
-        keep_warm: ratatoskr::search::engine::KeepWarm::Always,
+        keep_warm: muninn::search::engine::KeepWarm::Always,
     }))
 }
 
 fn path_var(name: &str, default: PathBuf) -> PathBuf {
-    std::env::var_os(name).map_or(default, PathBuf::from)
+    stig::var_os(name).map_or(default, PathBuf::from)
 }
 
 #[test]
@@ -73,13 +81,12 @@ fn history_questions_recall_at_5() {
             let state = path_var("DRGNX_TEST_HISTORY_STATE", scratch.path().to_path_buf());
             let e = engine();
             let p = Project::open(ProjectSpec {
-                door: norn::project::Door::in_dir(b, &state),
+                door: Arc::new(norn::project::Door::in_dir(b, &state)),
                 root: eitri::fs::canonicalize_async(&repo).await.unwrap(),
-                caches: ratatoskr::search::caches::Caches::new(&state),
+                caches: muninn::search::caches::Caches::new(&state),
                 state,
-                home: home.path().to_path_buf(),
-                config_dir: home.path().join(".config/drgnx"),
-                parsers: ratatoskr::parse_worker::test_parsers(b),
+                deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
+                parsers: holl::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
                 power_root: PathBuf::from("/nonexistent"),
@@ -110,12 +117,16 @@ fn history_questions_recall_at_5() {
             let cache = p.cache(&id).await.unwrap();
             let (t, mut embedded) = (stund::real::instant(), 0usize);
             loop {
-                let items = h.missing(&cache, FILL_BATCH).await.unwrap();
+                let items = h
+                    .window(&cache, &After::Start, FILL_BATCH as u32)
+                    .await
+                    .unwrap()
+                    .items;
                 let Some(&(kind, _, _)) = items.first() else {
                     break;
                 };
                 let texts: Vec<String> = items.iter().map(|(_, _, t)| t.clone()).collect();
-                let vectors = e.embed_docs(&texts).await.unwrap();
+                let vectors = e.embed_docs(&texts, &gate()).await.unwrap();
                 let rows: Vec<([u8; 32], Vec<f32>)> = items
                     .iter()
                     .zip(vectors)

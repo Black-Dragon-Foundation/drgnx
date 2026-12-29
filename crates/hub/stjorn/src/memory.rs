@@ -1,13 +1,14 @@
 //! The doors of the memory layer (work tracking §5.12, §5.15): `records/mirror-kind`, `memory/write` and `memory/read`,
-//! which the agent hook and `ratatoskr memory` call as the user. The agents' own doors are the tools (`norn::tools`).
+//! which the agent hook and `ratatoskr memory` call as the user. The agents' own doors are the tools (`verk`).
 //!
 //! - A hooked file write (`HookWrite`) is an agent's Edit or Write of a memory or research mirror. The hook did not
 //!   let it reach the file: the hub parses the text it would have made and writes the record as the agent, under the
 //!   same rules as the tools (the self-contained rule, no secrets, no rewrite of a rule). The file is rendered from the
 //!   record afterwards, so it is never the agent's bytes.
-//! - Recall, the brief and the check with a recall set need Hrafn: they go through [`norn::tools::Hub::memory_op`].
+//! - Recall, the brief and the check with a recall set need Hrafn: they go through [`verk::Hub::memory_op`].
 
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::Home;
 
 use norn::store::CoordError;
 use norn::write::memory::{self as mem, Authority};
@@ -32,7 +33,7 @@ fn refused(message: impl ToString) -> Error {
 /// A store error as the wire's: a refusal says its words.
 fn wire(e: CoordError) -> Error {
     match e {
-        CoordError::Refused(m) => refused(m),
+        CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => refused(m),
         e => fail(e),
     }
 }
@@ -41,10 +42,14 @@ fn villa_wire(e: villa::Error) -> Error {
     refused(e)
 }
 
-/// The org folder the memory and research mirrors are in, from the mirror rows.
-async fn org_root(f: &dyn Host) -> Result<Option<PathBuf>, Error> {
+/// The org folder a memory works in ([`memories::memory_root`] is the one owner): from the mirror rows, else from FILE's
+/// own `kb/` or `docs/`; the typed reason when neither gives one.
+async fn org_root(
+    f: &dyn Host,
+    file: Option<&Path>,
+) -> Result<Result<PathBuf, memories::NoMemoryRoot>, Error> {
     let live = mirror::live(&f.writer().db).await.map_err(villa_wire)?;
-    Ok(memories::root_of_mirrors(&live))
+    Ok(memories::memory_root(&live, file))
 }
 
 /// `records/mirror-kind`: what the file is to the records. The memory and research files are known by where they are
@@ -55,15 +60,10 @@ pub async fn mirror_kind(
     p: MirrorKindParams,
 ) -> Result<MirrorKind, Error> {
     let path = PathBuf::from(&p.path);
-    let kind = match org_root(f).await? {
-        Some(root) => {
-            if path == root.join("kb/memory/MEMORY.md") {
-                Some(memories::MEMORY_INDEX)
-            } else {
-                memories::mirror_kind_of(&root, &path)
-            }
-        }
-        None => None,
+    // a file with no root is no memory file (the reason is not an error here: the hook asks about every file it sees)
+    let kind = match org_root(f, Some(&path)).await? {
+        Ok(root) => memories::mirror_kind_of(&root, &path),
+        Err(_) => None,
     };
     Ok(MirrorKind {
         kind: kind.map(str::to_owned),
@@ -98,6 +98,18 @@ fn made_text(
     } else {
         text.replacen(&old, &new, 1)
     })
+}
+
+fn digest(of: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
+/// The digest of the file at PATH; of nothing when there is none.
+async fn file_digest(path: &Path) -> u64 {
+    digest(&eitri::fs::read_to_string_async(path).await.ok())
 }
 
 /// `memory/write`.
@@ -159,11 +171,22 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
             agent,
         } => {
             let path = PathBuf::from(path);
-            let root = org_root(f)
-                .await?
-                .ok_or_else(|| refused("no memory or research mirror is adopted yet"))?;
+            let root = org_root(f, Some(&path)).await?.map_err(refused)?;
             let kind = memories::mirror_kind_of(&root, &path)
                 .ok_or_else(|| refused("the file is no memory or research"))?;
+            // the same write sent again, its first answer late: told its outcome, as long as the file is as it was left
+            let request = digest(&(&content, &old, &new, replace_all));
+            let prior = f.records().hooked(&path);
+            if let Some((sent, after, saved)) = prior
+                && sent == request
+                && file_digest(&path).await == after
+            {
+                return Ok(MemoryWritten {
+                    id: None,
+                    state: None,
+                    saved: Some(format!("{saved}; it is written")),
+                });
+            }
             let at = path.clone();
             let text =
                 crate::clock::blocking(move |b| made_text(b, &at, content, old, new, replace_all))
@@ -186,14 +209,22 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                 fields.source.words = None;
                 fields.source.actor = who.clone();
                 let name = fields.name.clone();
+                let (at, not_kept) = memories::header(&parsed.front);
                 db.write(meta, move |tx| {
                     let caller = norn::lifecycle::caller_of(tx);
-                    mem::write(tx, fields, None, &caller)?;
+                    let written = mem::write(tx, fields, None, &caller)?;
+                    if let Some(at) = at {
+                        mem::dated(tx, &written.id, &caller, at)?;
+                    }
                     Ok(())
                 })
                 .await
                 .map_err(wire)?;
-                format!("saved as memory {name}")
+                if not_kept.is_empty() {
+                    format!("saved as memory {name}")
+                } else {
+                    format!("saved as memory {name}; not kept: {}", not_kept.join(", "))
+                }
             } else {
                 let parsed = saga::research::parse_research(&text, &shown)
                     .map_err(|p| refused(p.first().map(ToString::to_string).unwrap_or_default()))?;
@@ -211,6 +242,9 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                 .await
                 .map_err(villa_wire)?;
             f.tools().hub().notify();
+            let after = file_digest(&path).await;
+            f.records()
+                .set_hooked(path, (request, after, saved.clone()));
             Ok(MemoryWritten {
                 id: None,
                 state: None,
@@ -230,7 +264,7 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                         norn::recorded::Record {
                             id: format!("note:boundary:{session}"),
                             kind: "note".into(),
-                            project: None,
+                            home: Home::HUB,
                             title: Some("a recap boundary".into()),
                             status: None,
                             body: None,
@@ -255,7 +289,7 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
 }
 
 /// `memory/read`.
-pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows, Error> {
+pub async fn read(f: &dyn Host, c: &Caller, p: MemoryRead) -> Result<MemoryRows, Error> {
     let db = &f.writer().db;
     match p {
         MemoryRead::List {
@@ -308,9 +342,10 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 MEMORY_MAX_LIMIT,
                 &scope,
             )?;
-            let root = org_root(f).await?.unwrap_or_default();
+            // with no memory root the check goes on without the anchor files ([`crate::health::memory_check`])
+            let root = org_root(f, None).await?.ok();
             let now = f.tools().now();
-            let found = crate::health::memory_check(db, &root, now)
+            let found = crate::health::memory_check(db, root.as_deref(), now)
                 .await
                 .map_err(villa_wire)?;
             let rows: Vec<Value> = found
@@ -324,7 +359,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 let answer = f
                     .tools()
                     .hub()
-                    .memory_op("recall-set", json!({"jsonl": file}), Some(root))
+                    .memory_op(c.class, "recall-set", json!({"jsonl": file}), root.clone())
                     .await
                     .map_err(refused)?;
                 out.recall_at_5 = serde_json::from_str::<Value>(&answer)
@@ -340,6 +375,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
         } => {
             text_of(
                 f,
+                c.class,
                 "brief",
                 json!({"task": task, "first_message": first_message}),
                 home,
@@ -355,6 +391,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
         } => {
             text_of(
                 f,
+                c.class,
                 "recall",
                 json!({"query": query, "task": task, "k": k.unwrap_or(5), "tier": tier}),
                 home,
@@ -370,6 +407,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
         } => {
             text_of(
                 f,
+                c.class,
                 "research-recall",
                 json!({"query": query, "k": k.unwrap_or(5), "grade": grade, "since": since}),
                 home,
@@ -377,7 +415,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
             .await
         }
         MemoryRead::Why { id } => {
-            let tree = crate::why::why(db, &id)
+            let tree = crate::why::why(db, &id, Default::default())
                 .await
                 .map_err(villa_wire)?
                 .ok_or_else(|| refused("no such record"))?;
@@ -412,11 +450,17 @@ fn paged(rows: Vec<Value>, info: PageInfo) -> MemoryRows {
 }
 
 /// The hub's answer to a recall-type read as text (and as the one row it parses to, when it is JSON).
-async fn text_of(f: &dyn Host, op: &str, args: Value, home: String) -> Result<MemoryRows, Error> {
+async fn text_of(
+    f: &dyn Host,
+    class: runstav::registry::Class,
+    op: &str,
+    args: Value,
+    home: String,
+) -> Result<MemoryRows, Error> {
     let answer = f
         .tools()
         .hub()
-        .memory_op(op, args, Some(PathBuf::from(home)))
+        .memory_op(class, op, args, Some(PathBuf::from(home)))
         .await
         .map_err(refused)?;
     Ok(MemoryRows {

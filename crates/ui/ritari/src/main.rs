@@ -1,4 +1,4 @@
-//! nh-recorder: a recording Wayland compositor for Nidhogg's client tests.  Test-only; never shipped.
+//! nh-recorder: a recording Wayland compositor for the client tests of the UI crates.  Test-only; never shipped.
 mod clock;
 mod control;
 mod dnd;

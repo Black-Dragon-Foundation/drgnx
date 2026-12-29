@@ -1,8 +1,25 @@
 //! The data side of the `lsp-command` start kind: the brace words of a server's command line, `{glob:…}`, file URIs and the
 //! values a server's answer may put into the launch arguments.
-use super::lsp_command::{Vars, expand, file_uri, plain};
+use super::lsp_command::{Vars, expand, file_uri, plain, ready_rule};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use tulkr::notices::Notice;
+use tulkr::ready::{Readiness, State, step};
+
+#[test]
+fn the_debuggers_server_is_ready_at_service_ready() {
+    let start = State::new(&ready_rule());
+    let said = |word: &str| {
+        let notice = Notice {
+            method: "language/status".into(),
+            params: json!({"type": word}),
+        };
+        step(&start, &notice).readiness()
+    };
+    assert_eq!(said("Starting"), Readiness::Loading);
+    assert_eq!(said("ServiceReady"), Readiness::Ready { proved: true });
+    assert_eq!(said("Started"), Readiness::Ready { proved: true });
+}
 
 fn vars(tools: &Path) -> Vars {
     Vars {

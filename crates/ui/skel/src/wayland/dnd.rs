@@ -11,7 +11,9 @@
 //! `cancelled` once its grab ends after that, which must not reach the host as a second end) or at `cancelled`.  The
 //! bytes stay until the next `drag_start`: a drop on our own window reads them without a round trip. `drag_cancel` of our
 //! drag while it is over one of our surfaces ends that offer at once (a `DND_LEAVE` for the host, `dragging` off): the
-//! compositor's leave that follows finds no offer.
+//! compositor's leave that follows finds no offer.  When our cancel comes before the reader read the compositor's
+//! `enter` of that drag, the enter is dropped: until the compositor answered the two `sync`s of the cancel
+//! ([`DragCancelled`]), a drag that enters is the cancelled one (no other can start while ours runs).
 //!
 //! **State** is `Selections::dnd`, under the selections' lock, which is taken before libwayland's (requests are sent
 //! while holding it) and never while the records' lock is held.  `Shared::dragging` follows it: a drag over one of our
@@ -29,6 +31,7 @@ use crate::wayland::selection;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
@@ -57,6 +60,13 @@ pub struct DataOfferData {
 
 /// Our drag's source's user data, which tells it from the clipboard's.
 pub struct DragSource;
+
+/// The user data of the `sync`s sent with our cancel of a drag: the first goes with the cancel, the second when the
+/// first is answered.  A compositor built on Smithay sends the `enter` of a new drag after the requests it read with
+/// `start_drag`, the first `sync` among them; before the second answer that `enter` is here.
+pub struct DragCancelled {
+    again: bool,
+}
 
 /// The offer of the drag over one of our surfaces.
 struct DropOffer {
@@ -145,6 +155,8 @@ pub struct Dnd {
     own_last: bool,
     /// A drag is over one of our surfaces (enter until leave or drop).
     over: bool,
+    /// Our cancels that the compositor has not answered yet: a drag that enters before the answer is a cancelled one.
+    cancels: u32,
 }
 
 impl Dnd {
@@ -195,6 +207,7 @@ impl Dnd {
         self.drag = None;
         self.over = false;
         self.own_last = false;
+        self.cancels = 0;
     }
 }
 
@@ -235,6 +248,13 @@ impl ReaderState {
         let shared = self.shared.clone();
         let mut sel = selection::lock(&shared);
         let dnd = &mut sel.dnd;
+        // the enter of a drag that we cancelled before we read it: no drag, and the leave that follows finds no offer
+        if dnd.drag.is_none() && dnd.cancels > 0 {
+            if let Some(offer) = offer {
+                offer.destroy();
+            }
+            return;
+        }
         // a new drag replaces an offer the host has not finished
         if let Some(old) = dnd.offer.take() {
             old.offer.destroy();
@@ -507,6 +527,7 @@ impl WaylandShell {
                     o.offer.destroy();
                     ev
                 });
+            dnd.cancels += u32::from(drag.is_some());
             dnd.sync_dragging(&self.shared);
             (drag, left)
         };
@@ -517,6 +538,9 @@ impl WaylandShell {
         match drag {
             Some(d) => {
                 d.source.destroy();
+                if let Some(qh) = &self.main.reader_qh {
+                    self.conn.display().sync(qh, DragCancelled { again: true });
+                }
                 self.flush()
             }
             None => Ok(()),
@@ -542,6 +566,27 @@ impl Dispatch<WlDataOffer, DataOfferData> for ReaderState {
                 data.action.store(bits(dnd_action), Ordering::Release)
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlCallback, DragCancelled> for ReaderState {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        cancel: &DragCancelled,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            if cancel.again {
+                // the reader's loop flushes before it polls again
+                conn.display().sync(qh, DragCancelled { again: false });
+            } else {
+                let mut sel = selection::lock(&state.shared);
+                sel.dnd.cancels = sel.dnd.cancels.saturating_sub(1);
+            }
         }
     }
 }

@@ -550,6 +550,30 @@ pub struct WheelSaved {
     pub unsaved: Vec<AbsPath>,
 }
 
+/// `agents/trust-folder`: PATH trusted, or with `trusted: false` no longer; with no PATH nothing changes.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrustFolder {
+    #[serde(default)]
+    pub path: Option<AbsPath>,
+    #[serde(default = "trust_yes")]
+    pub trusted: bool,
+}
+
+fn trust_yes() -> bool {
+    true
+}
+
+/// The answer of `agents/trust-folder`: the file and the names it holds after the call.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct TrustedFolders {
+    pub file: String,
+    pub folders: Vec<String>,
+    pub untrusted: Vec<String>,
+}
+
 /// The agent's `_drgnx/panel` extension: the features it advertised in `initialize` (`context`, `drop`, `pin`,
 /// `compact-preview`, `before-tool`) and its last `_drgnx/context`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1300,6 +1324,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "the facts behind a chip (context, cost, mode, model, waiting, mcp): facts only, from the hub's own state and the adapter's last report",
+        ),
+        method!(
+            "agents/trust-folder", AgentsTrustFolder(TrustFolder) -> TrustedFolders,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the user trusts a folder (`trusted: false`: no longer) in `<state>/trusted-folders.toml`, whose one writer is `fylgja::trust`; `/`, the home folder, a temp dir and their ancestors are refused, and so is a change to a file the hub cannot read; with no `path` nothing changes; the answer is the file and its names",
         ),
         method!(
             "agents/compact-preview", AgentsCompactPreview(ById) -> CompactPreview,

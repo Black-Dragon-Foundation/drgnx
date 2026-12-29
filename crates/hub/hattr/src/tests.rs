@@ -46,6 +46,20 @@ fn quiet_minutes_is_a_setting() {
     );
 }
 
+// [D] pure: `jobs.manifests-per-key` takes at least one manifest, and ships as 4
+#[test]
+fn manifests_per_key_is_a_setting() {
+    let mut v = defaults().values.clone();
+    assert_eq!(v.jobs_manifests_per_key, 4);
+    assert!(overrides::from_json("jobs.manifests-per-key", &json!(0), &mut v).is_err());
+    overrides::from_json("jobs.manifests-per-key", &json!(6), &mut v).unwrap();
+    assert_eq!(v.jobs_manifests_per_key, 6);
+    assert_eq!(
+        overrides::to_json("jobs.manifests-per-key", &v),
+        Some(json!(6))
+    );
+}
+
 // [D] pure (D8): `jobs.checks-shown` takes a whole number of checks from 1 to 200, and ships as 20
 #[test]
 fn checks_shown_is_a_setting() {
@@ -56,6 +70,105 @@ fn checks_shown_is_a_setting() {
     overrides::from_json("jobs.checks-shown", &json!(50), &mut v).unwrap();
     assert_eq!(v.jobs_checks_shown, 50);
     assert_eq!(overrides::to_json("jobs.checks-shown", &v), Some(json!(50)));
+}
+
+// [D] on battery the search index runs on the fast GPU when the user's file says nothing; what the file says stays, each key
+// on its own
+#[test]
+fn search_uses_the_fast_gpu_on_battery_unless_the_user_says_otherwise() {
+    saman::entry(|b| {
+        for (text, engine, gpu) in [
+            ("", true, "dgpu"),
+            // the shipped values, set by the user: they stay as set
+            (
+                "[search]\nbattery-engine = true\nbattery-gpu = \"dgpu\"\n",
+                true,
+                "dgpu",
+            ),
+            ("[search]\nbattery-engine = false\n", false, "dgpu"),
+            ("[search]\nbattery-gpu = \"igpu\"\n", true, "igpu"),
+            // `pause` alone goes on holding every local source on battery, the built-in model too, as it did
+            ("[search]\nbattery-gpu = \"pause\"\n", false, "pause"),
+            // the two set together are taken as they are
+            (
+                "[search]\nbattery-engine = true\nbattery-gpu = \"pause\"\n",
+                true,
+                "pause",
+            ),
+        ] {
+            let dir = config(b, text);
+            let v = Settings::load(b, dir.path(), &Kv::default()).values;
+            assert_eq!(v.search_battery_engine, engine, "{text:?}");
+            assert_eq!(v.search_battery_gpu.as_deref(), Some(gpu), "{text:?}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure (c45 item b; L2 of the 2026-12-21 utilization audit): `jobs.sizing` refuses at set time a key that is no
+// sizing setting, in the whole table and in a machine's own, and the error names the key; a table of known keys is kept
+#[test]
+fn an_unknown_sizing_key_is_refused_at_set_time_by_name() {
+    let mut v = defaults().values.clone();
+    for bad in [
+        json!({"owed-shar": 1.3}),
+        json!({"machine": {"desktop": {"evict-mx": 1}}}),
+    ] {
+        let e = overrides::from_json("jobs.sizing", &bad, &mut v).unwrap_err();
+        let text = format!("{e:?}");
+        assert!(
+            text.contains("owed-shar") || text.contains("evict-mx"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        v.jobs_sizing,
+        defaults().values.jobs_sizing,
+        "nothing was set"
+    );
+    let good = json!({"owed-share": 1.3, "machine": {"desktop": {"evict-max": 1}}});
+    overrides::from_json("jobs.sizing", &good, &mut v).unwrap();
+    assert_eq!(v.jobs_sizing, good);
+}
+
+// [D] an old key (the table of the merges, the pool's folder count) stops nothing for one more install: the other keys of its
+// table and of its file hold, and one problem for each names it with its line; at set time it is taken too
+#[test]
+fn an_old_key_is_named_and_the_rest_holds() {
+    saman::entry(|b| {
+        for (toml, key) in [
+            (
+                "jobs.sizing = { merge = { max = 2 }, owed-share = 1.3 }",
+                "`jobs.sizing.merge`",
+            ),
+            (
+                "jobs.sizing = { owed-share = 1.3, machine = { x = { merge = { max = 2 } } } }",
+                "`jobs.sizing.machine.x.merge`",
+            ),
+        ] {
+            let text =
+                format!("{toml}\ndisk.kinds.output.max-folders = 3\njobs.wait-limit = 600\n");
+            let dir = config(b, &text);
+            let l = Settings::load(b, dir.path(), &Kv::default());
+            assert_eq!(l.values.jobs_sizing["owed-share"], json!(1.3), "{toml}");
+            assert_eq!(l.values.jobs_wait_limit, 600);
+            assert_eq!(l.problems.len(), 2, "{:?}", l.problems);
+            assert!(l.problems[0].text.contains(key), "{:?}", l.problems);
+            assert_eq!(l.problems[0].setting, Some("jobs.sizing"));
+            assert_eq!(l.problems[0].line, Some(1));
+            let folders = &l.problems[1];
+            assert!(
+                folders.text.contains("`disk.kinds.output.max-folders`"),
+                "{folders:?}"
+            );
+            assert_eq!(folders.line, Some(2));
+        }
+    })
+    .unwrap();
+    let mut v = defaults().values.clone();
+    let old = json!({"merge": {"max": 2}, "owed-share": 1.3});
+    overrides::from_json("jobs.sizing", &old, &mut v).unwrap();
+    assert_eq!(v.jobs_sizing, old);
 }
 
 #[test]
@@ -285,7 +398,7 @@ layers = ["vscode"]
         assert_eq!(or.zdr, Some(true));
         assert_eq!(v.ai_roles[0].chain.len(), 2);
         // what is not a runtime setting has no place to go: RUNTIME is the whole list
-        assert_eq!(RUNTIME_NAMES.len(), 107);
+        assert_eq!(RUNTIME_NAMES.len(), 116);
         assert!(RUNTIME_NAMES.iter().all(|n| {
             [
                 "agents.",
@@ -298,6 +411,7 @@ layers = ["vscode"]
                 "runners.",
                 "sandbox.",
                 "search.",
+                "store.",
                 "streams.",
                 "work.",
                 "workbench.",

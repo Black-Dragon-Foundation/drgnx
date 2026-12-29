@@ -1,6 +1,5 @@
 //! Task 9: presets and per-project layouts (§8.2).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 fn active_ref(wb: &Draft, g: GroupId) -> Option<Ref> {

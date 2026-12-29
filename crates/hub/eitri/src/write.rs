@@ -10,11 +10,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, RawMode, fsync, openat, renameat, statat, unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, RawMode, flock, fsync, openat, renameat,
+    statat, unlinkat,
 };
 use rustix::io::Errno;
 
-use crate::open::{checked_rel, invalid, open_beneath, open_path};
+use crate::open::{Pinned, checked_rel, invalid, open_beneath, open_path};
 use crate::{FsError, Kind};
 
 /// Writes `bytes` to `rel` beneath `dir` through a temporary file and a rename.
@@ -28,6 +29,28 @@ pub fn write_regular(
     rel: &Path,
     bytes: &[u8],
     mode: u32,
+) -> Result<(), FsError> {
+    write_with(dir, rel, mode, |file| write_all(file, bytes))
+}
+
+/// [`write_regular`] of every byte of `from`, a part at a time.
+pub(crate) fn write_regular_from(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    from: &mut dyn io::Read,
+    mode: u32,
+) -> Result<(), FsError> {
+    write_with(dir, rel, mode, |file| {
+        crate::in_parts(from, |part| write_all(file, part)).map(|_| ())
+    })
+}
+
+/// The one writer of both: `fill` writes the temporary file's bytes.
+fn write_with(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    mode: u32,
+    fill: impl FnOnce(&OwnedFd) -> Result<(), FsError>,
 ) -> Result<(), FsError> {
     checked_rel(rel)?;
     if mode & !0o777 != 0 {
@@ -47,7 +70,7 @@ pub fn write_regular(
     let parent = open_beneath(dir, parent, Kind::Dir)?;
     let parent = parent.fd.as_fd();
     let (tmp, file) = create_temp(parent, mode)?;
-    let done = write_all(&file, bytes)
+    let done = fill(&file)
         .and_then(|()| fsync(&file).map_err(FsError::from))
         .and_then(|()| replaceable(parent, name))
         .and_then(|()| renameat(parent, &tmp, parent, name).map_err(FsError::from));
@@ -57,6 +80,8 @@ pub fn write_regular(
         }
         return done;
     }
+    // the file is `name` now, whose own locks are not this writer's: its lock goes before the sync, which can be long
+    drop(file);
     sync_dir(parent)
 }
 
@@ -64,12 +89,43 @@ pub fn write_regular(
 thread_local! {
     /// How many times this thread synced a directory after a rename or a write.
     static DIR_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many times this thread synced a whole file system ([`sync_fs`]).
+    static FS_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many metadata commits this thread made ([`crate::commit_metadata`]).
+    pub(crate) static COMMITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many files' data this thread flushed ([`crate::sync::data`]).
+    pub(crate) static DATA_SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many files' data this thread has flushed with [`crate::sync::data`] (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn data_syncs() -> u32 {
+    DATA_SYNCS.with(std::cell::Cell::get)
+}
+
+/// N flushes that helper threads made for this thread's step, counted here, so [`data_syncs`] reads the step's whole
+/// count (a caller that spreads its flushes over threads).
+#[cfg(any(test, feature = "test-support"))]
+pub fn count_data_syncs(n: u32) {
+    DATA_SYNCS.with(|c| c.set(c.get() + n));
 }
 
 /// How many directory syncs this thread has made (a test counts the difference over a step).
 #[cfg(any(test, feature = "test-support"))]
 pub fn dir_syncs() -> u32 {
     DIR_SYNCS.with(std::cell::Cell::get)
+}
+
+/// How many syncs of a whole file system this thread has made (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn fs_syncs() -> u32 {
+    FS_SYNCS.with(std::cell::Cell::get)
+}
+
+/// How many metadata commits this thread has made (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn metadata_commits() -> u32 {
+    COMMITS.with(std::cell::Cell::get)
 }
 
 /// `fsync` of the directory itself, so a crash cannot lose the rename (GL-T1-3). The held parent may be an `O_PATH`
@@ -332,6 +388,8 @@ pub fn open_lock(abs: &Path, mode: u32) -> Result<std::fs::File, FsError> {
                 path: abs.to_path_buf(),
             });
         }
+        // A directory refuses a read-write open at once (before the `fstat` below): it is the same answer.
+        Err(Errno::ISDIR) => return Err(FsError::NotRegular),
         Err(e) => return Err(e.into()),
     };
     let st = rustix::fs::fstat(&fd)?;
@@ -399,6 +457,18 @@ pub fn rename_file(from: &Path, to: &Path) -> Result<(), FsError> {
 /// missing (an old kernel, a file system without it), `Unsupported` names it; there is no fallback. Both parents are
 /// synced.
 pub(crate) fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
+    let (a_dir, b_dir) = exchange_dirs(a, b)?;
+    sync_dir(b_dir.fd.as_fd())?;
+    sync_dir(a_dir.fd.as_fd())
+}
+
+/// [`exchange`] with no sync: an error says that nothing moved. The caller syncs both parents.
+pub(crate) fn exchange_unsynced(a: &Path, b: &Path) -> Result<(), FsError> {
+    exchange_dirs(a, b).map(|_| ())
+}
+
+/// The exchange of [`exchange`]: the two parents.
+fn exchange_dirs(a: &Path, b: &Path) -> Result<(Pinned, Pinned), FsError> {
     let (Some(a_parent), Some(a_name), Some(b_parent), Some(b_name)) =
         (a.parent(), a.file_name(), b.parent(), b.file_name())
     else {
@@ -432,8 +502,83 @@ pub(crate) fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
         }
         Err(e) => return Err(e.into()),
     }
-    sync_dir(b_fd)?;
-    sync_dir(a_fd)
+    Ok((a_dir, b_dir))
+}
+
+/// Renames the regular file `from` to `to` only when nothing has that name, a link included (absolute paths, each parent
+/// opened with `open_path`): `renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS. `Ok(true)` when
+/// it did, `Ok(false)` when the name is taken: then nothing moved. A file system without that call gets a hard link and the
+/// removal of `from`, which refuses a taken name too; where it has no hard links either, `Unsupported` says so. There is
+/// no plain rename, which would replace what another program made in that moment. Both parents are synced.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<bool, FsError> {
+    let Some((from_dir, to_dir)) = rename_new_dirs(from, to)? else {
+        return Ok(false);
+    };
+    sync_dir(to_dir.fd.as_fd())?;
+    sync_dir(from_dir.fd.as_fd())?;
+    Ok(true)
+}
+
+/// [`rename_new`] with no sync: an error says that nothing moved. The caller syncs both parents.
+pub(crate) fn rename_new_unsynced(from: &Path, to: &Path) -> Result<bool, FsError> {
+    Ok(rename_new_dirs(from, to)?.is_some())
+}
+
+/// The rename of [`rename_new`]: the two parents, or none when the name is taken.
+fn rename_new_dirs(from: &Path, to: &Path) -> Result<Option<(Pinned, Pinned)>, FsError> {
+    let (Some(from_parent), Some(from_name), Some(to_parent), Some(to_name)) =
+        (from.parent(), from.file_name(), to.parent(), to.file_name())
+    else {
+        return Err(invalid("a path names nothing to rename"));
+    };
+    let from_dir = open_path(from_parent, Kind::Dir)?;
+    let to_dir = open_path(to_parent, Kind::Dir)?;
+    let (from_fd, to_fd) = (from_dir.fd.as_fd(), to_dir.fd.as_fd());
+    match FileType::from_raw_mode(statat(from_fd, from_name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode) {
+        FileType::RegularFile => {}
+        FileType::Symlink => {
+            return Err(FsError::Link {
+                path: from.to_path_buf(),
+            });
+        }
+        _ => return Err(FsError::NotRegular),
+    }
+    let flags = rustix::fs::RenameFlags::NOREPLACE;
+    match rustix::fs::renameat_with(from_fd, from_name, to_fd, to_name, flags) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return Ok(None),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            if !rename_by_link(from_fd, from_name, to_fd, to_name)? {
+                return Ok(None);
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(Some((from_dir, to_dir)))
+}
+
+/// [`rename_new`] on a file system without that rename: a hard link, which takes only a free name, then the old name gone.
+fn rename_by_link(
+    from_dir: BorrowedFd<'_>,
+    from: &OsStr,
+    to_dir: BorrowedFd<'_>,
+    to: &OsStr,
+) -> Result<bool, FsError> {
+    match rustix::fs::linkat(from_dir, from, to_dir, to, AtFlags::empty()) {
+        Ok(()) => {
+            if let Err(e) = unlinkat(from_dir, from, AtFlags::empty()) {
+                // the file has both names: the new one goes, so an error says that nothing moved
+                unlinkat(to_dir, to, AtFlags::empty())?;
+                return Err(e.into());
+            }
+            Ok(true)
+        }
+        Err(Errno::EXIST) => Ok(false),
+        Err(Errno::PERM | Errno::NOSYS | Errno::NOTSUP) => {
+            Err(FsError::Unsupported("a rename that replaces nothing"))
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// The call [`exchange`] makes, as an `Unsupported` error names it.
@@ -578,16 +723,63 @@ pub fn rename_file_unsynced(from: &Path, to: &Path) -> Result<(), FsError> {
     rename_entry_with(from, to, FileType::RegularFile, FsError::NotRegular, false)
 }
 
-/// Everything written so far on the file system that holds DIR is on disk when this returns: one `syncfs` (Linux), or an
-/// `fsync` of DIR itself where there is none. A filesystem with no sync (`EINVAL`, `ENOTSUP`) is fine.
-pub fn sync_fs(dir: &Path) -> Result<(), FsError> {
+/// Renames the directory `from` to `to` as [`rename_dir`] does, with NO directory sync: the caller makes its many renames
+/// durable in one step ([`sync_fs`]). On btrfs each directory sync waits for the tree log and a device flush (desktop,
+/// 2026-12-21: a merge of 1,059 entries spent 238 s in the four syncs each entry cost).
+pub fn rename_dir_unsynced(from: &Path, to: &Path) -> Result<(), FsError> {
+    rename_entry_with(from, to, FileType::Directory, FsError::NotDir, false)
+}
+
+/// The link `from` moved to `to` as a link, with NO directory sync (the caller commits both parents, as for
+/// [`rename_file_unsynced`]): the narrow door through the rule that no rename moves a link. Its text, read at `from`'s
+/// parent fd and never resolved, must be TARGET (the text the caller checked: a link that changed after the check is
+/// `Escapes`); `from` that is no link is `NotRegular`; `to` must be free (an entry there is `AlreadyExists`, never
+/// replaced). Each parent is opened with `open_path` (a link in any component is refused).
+pub fn place_link_unsynced(from: &Path, to: &Path, target: &[u8]) -> Result<(), FsError> {
+    let (Some(from_parent), Some(from_name), Some(to_parent), Some(to_name)) =
+        (from.parent(), from.file_name(), to.parent(), to.file_name())
+    else {
+        return Err(invalid("a path names nothing to place"));
+    };
+    let from_dir = open_path(from_parent, Kind::Dir)?;
+    let to_dir = open_path(to_parent, Kind::Dir)?;
+    let (from_fd, to_fd) = (from_dir.fd.as_fd(), to_dir.fd.as_fd());
+    let st = statat(from_fd, from_name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::Symlink {
+        return Err(FsError::NotRegular);
+    }
+    let text = rustix::fs::readlinkat(from_fd, from_name, Vec::new())?;
+    if text.as_bytes() != target {
+        return Err(FsError::Escapes);
+    }
+    match statat(to_fd, to_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => {}
+        Ok(_) => {
+            return Err(FsError::Io(io::Error::from(io::ErrorKind::AlreadyExists)));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    renameat(from_fd, from_name, to_fd, to_name)?;
+    Ok(())
+}
+
+/// The directory DIR opened for a sync or a `statfs` (read only, no link followed on the way).
+pub(crate) fn open_dir_fd(dir: &Path) -> Result<rustix::fd::OwnedFd, FsError> {
     let dir = open_path(dir, Kind::Dir)?;
-    let fd = openat(
+    Ok(openat(
         dir.fd.as_fd(),
         ".",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
-    )?;
+    )?)
+}
+
+/// Everything written so far on the file system that holds DIR is on disk when this returns: one `syncfs` (Linux), or an
+/// `fsync` of DIR itself where there is none. A filesystem with no sync (`EINVAL`, `ENOTSUP`) is fine.
+pub fn sync_fs(dir: &Path) -> Result<(), FsError> {
+    #[cfg(any(test, feature = "test-support"))]
+    FS_SYNCS.with(|c| c.set(c.get() + 1));
+    let fd = open_dir_fd(dir)?;
     #[cfg(target_os = "linux")]
     let done = rustix::fs::syncfs(&fd);
     #[cfg(not(target_os = "linux"))]
@@ -657,7 +849,9 @@ fn create_temp(parent: BorrowedFd<'_>, mode: u32) -> Result<(String, OwnedFd), F
     for _ in 0..16 {
         let name = temp_name();
         match openat(parent, &name, flags, Mode::from_raw_mode(mode as RawMode)) {
-            Ok(fd) => return Ok((name, fd)),
+            Ok(fd) if own_temp(&fd)? => return Ok((name, fd)),
+            // a sweep took it before its lock was held
+            Ok(_) => continue,
             Err(Errno::EXIST) => continue,
             Err(e) => return Err(e.into()),
         }
@@ -666,6 +860,58 @@ fn create_temp(parent: BorrowedFd<'_>, mode: u32) -> Result<(String, OwnedFd), F
         io::ErrorKind::AlreadyExists,
         "no free temporary name",
     )))
+}
+
+/// Takes the lock that says that the new temporary file FD has a live writer ([`sweep_temps`]): whether the file still has its
+/// name (a sweep that came between its making and this lock removed it). On a file system with no such lock the file is its
+/// writer's all the same, as a sweep there takes nothing.
+fn own_temp(fd: &OwnedFd) -> Result<bool, FsError> {
+    if let Err(e) = flock(fd, FlockOperation::LockShared) {
+        tracing::debug!(error = %e, "a temporary file takes no lock");
+    }
+    Ok(rustix::fs::fstat(fd)?.st_nlink > 0)
+}
+
+/// The temporary files in DIR that no live writer owns, removed; how many. A writer holds the lock of its file from its
+/// making to its rename, and the kernel ends the lock with the process. A name of another form, a link and a folder stay.
+pub fn sweep_temps(dir: &Path) -> io::Result<usize> {
+    let dir = open_dir_fd(dir).map_err(io::Error::from)?;
+    let mut names = vec![];
+    for e in rustix::fs::Dir::read_from(&dir)? {
+        let e = e?;
+        let name = OsStr::from_bytes(e.file_name().to_bytes()).to_os_string();
+        if is_temp_name(&name) {
+            names.push(name);
+        }
+    }
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let mut gone = 0;
+    for name in names {
+        // a link, or a file whose writer renamed or removed it since the list
+        let Ok(fd) = openat(&dir, &name, flags, Mode::empty()) else {
+            continue;
+        };
+        let file = FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode);
+        if file != FileType::RegularFile
+            || flock(&fd, FlockOperation::NonBlockingLockExclusive).is_err()
+        {
+            continue;
+        }
+        match unlinkat(&dir, &name, AtFlags::empty()) {
+            Ok(()) => gone += 1,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(gone)
+}
+
+/// Whether NAME has the form of [`temp_name`].
+fn is_temp_name(name: &OsStr) -> bool {
+    name.as_bytes()
+        .strip_prefix(b".eitri-")
+        .is_some_and(|hex| hex.len() == 16 && hex.iter().all(u8::is_ascii_hexdigit))
 }
 
 fn write_all(fd: &OwnedFd, mut bytes: &[u8]) -> Result<(), FsError> {
@@ -704,6 +950,22 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let fd = fs::File::open(root.path()).unwrap().into();
         (root, fd)
+    }
+
+    /// A file system without a rename that replaces nothing: the way by a link takes only a free name too.
+    #[test]
+    fn a_rename_by_a_link_takes_only_a_free_name() {
+        let (root, fd) = root();
+        let [from, taken, free] = ["from", "taken", "free"].map(|n| root.path().join(n));
+        fs::write(&from, "the hub's render").unwrap();
+        fs::write(&taken, "the user's save").unwrap();
+        let to =
+            |name: &str| rename_by_link(fd.as_fd(), "from".as_ref(), fd.as_fd(), name.as_ref());
+        assert!(!to("taken").unwrap());
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "the user's save");
+        assert!(to("free").unwrap());
+        assert_eq!(fs::read_to_string(&free).unwrap(), "the hub's render");
+        assert!(!from.exists());
     }
 
     #[test]
@@ -800,6 +1062,36 @@ mod tests {
         );
     }
 
+    // [D] tmpfs (the symlink merge, option 1): a link moves as a link with its text, never followed; a link whose text
+    // changed after the caller's check, a target that is taken, and an entry that is no link are refused
+    #[test]
+    fn place_link_moves_a_link_as_a_link_and_refuses_the_rest() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        fs::create_dir(p.join("b")).unwrap();
+        symlink("libfoo.so.1", p.join("l")).unwrap();
+        place_link_unsynced(&p.join("l"), &p.join("b/l"), b"libfoo.so.1").unwrap();
+        assert_eq!(
+            fs::read_link(p.join("b/l")).unwrap(),
+            Path::new("libfoo.so.1")
+        );
+        assert!(
+            fs::symlink_metadata(p.join("l")).is_err(),
+            "the old name is gone"
+        );
+        symlink("x", p.join("m")).unwrap();
+        let r = place_link_unsynced(&p.join("m"), &p.join("n"), b"y");
+        assert!(matches!(r, Err(FsError::Escapes)), "{r:?}");
+        let r = place_link_unsynced(&p.join("m"), &p.join("b/l"), b"x");
+        assert!(
+            matches!(&r, Err(FsError::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists),
+            "{r:?}"
+        );
+        fs::write(p.join("f"), b"f").unwrap();
+        let r = place_link_unsynced(&p.join("f"), &p.join("g"), b"f");
+        assert!(matches!(r, Err(FsError::NotRegular)), "{r:?}");
+    }
+
     #[test]
     fn rename_dir_syncs_both_parents() {
         let root = tempfile::tempdir().unwrap();
@@ -817,6 +1109,35 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with(".eitri-"))
             .collect()
+    }
+
+    // [D] a writer that a kill or a power loss ended leaves its temporary file; the sweep takes that one, and never the file
+    // of a writer that lives, a name that is not ours, a link or a folder
+    #[test]
+    fn a_sweep_takes_only_the_temporary_files_of_dead_writers() {
+        let (root, fd) = root();
+        let (dead, file) = create_temp(fd.as_fd(), 0o600).unwrap();
+        drop(file);
+        let (live, _file) = create_temp(fd.as_fd(), 0o600).unwrap();
+        fs::write(root.path().join(".eitri-notes"), b"n").unwrap();
+        fs::create_dir(root.path().join(".eitri-00000000000000aa")).unwrap();
+        symlink("x", root.path().join(".eitri-00000000000000bb")).unwrap();
+        assert_eq!(sweep_temps(root.path()).unwrap(), 1);
+        let left = temps(root.path());
+        assert!(!left.contains(&dead) && left.contains(&live), "{left:?}");
+        assert_eq!(left.len(), 4, "{left:?}");
+    }
+
+    // [D] a sweep that comes between the making of a temporary file and its lock takes the file: its writer sees that and
+    // makes another, so no write is lost
+    #[test]
+    fn a_writer_sees_that_a_sweep_took_its_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let at = root.path().join("t");
+        let file: OwnedFd = fs::File::create(&at).unwrap().into();
+        assert!(own_temp(&file).unwrap());
+        fs::remove_file(&at).unwrap();
+        assert!(!own_temp(&file).unwrap());
     }
 
     #[test]

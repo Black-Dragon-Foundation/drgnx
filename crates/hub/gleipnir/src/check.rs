@@ -69,10 +69,12 @@ pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFac
     let (ids, version) = read("/etc/os-release")
         .map(|t| parse_os_release(&t))
         .unwrap_or_default();
-    let (macos, sandbox_exec) = backend::host_macos();
+    let (macos, sandbox_exec) = backend::host_macos(b);
     let (bwrap, bwrap_late) = match backend::host_bwrap(b, bwrap_override) {
+        #[cfg(target_os = "linux")]
         backend::Probed::Found(path, version) => (Some((path, version)), false),
         backend::Probed::Absent => (None, false),
+        #[cfg(target_os = "linux")]
         backend::Probed::Late => (None, true),
     };
     HostFacts {
@@ -185,7 +187,7 @@ pub fn explain(
     if late_bwrap(f, tier) {
         return (
             "the version of bubblewrap (bwrap) did not come in time: nothing is decided".into(),
-            Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
+            Some("run drgnx sandbox check --json again when the machine is quiet".into()),
         );
     }
     if full && f.bwrap.is_none() {
@@ -252,7 +254,7 @@ pub fn explain(
         .unwrap_or("no message");
     (
         format!("the sandbox cannot start here: {first}"),
-        Some("run ratatoskr sandbox check --json and see the stderr".into()),
+        Some("run drgnx sandbox check --json and see the stderr".into()),
     )
 }
 
@@ -313,7 +315,7 @@ impl Check {
                     "the sandbox check did not finish within {} ms",
                     waited.as_millis()
                 ),
-                Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
+                Some("run drgnx sandbox check --json again when the machine is quiet".into()),
             )
         }
     }
@@ -498,7 +500,7 @@ where
                 c.late = exit.is_none();
                 c.reason = Some(reason);
                 c.stderr = Some(ran.stderr).filter(|s| !s.is_empty());
-                c.fix = Some("run ratatoskr sandbox check --json and see the stderr".into());
+                c.fix = Some("run drgnx sandbox check --json and see the stderr".into());
                 c
             }
         },

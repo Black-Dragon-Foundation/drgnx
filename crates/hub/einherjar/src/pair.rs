@@ -76,28 +76,9 @@ fn inside(b: &saman::Blocking, root: &Path, path: &Path) -> Result<(PathBuf, Pat
     }
 }
 
-/// Whether REL (relative to the checkout) names a credential file: a name of Gleipnir's [`SECRET_FILES`] or one of
-/// the key files the snapshots leave out, at any depth.
-///
-/// [`SECRET_FILES`]: gleipnir::toolchain::SECRET_FILES
+/// Whether REL (relative to the checkout) names a secret file ([`stig::secret::named`]).
 fn credential(rel: &Path) -> bool {
-    let s = rel.to_string_lossy();
-    let base = rel
-        .file_name()
-        .map(|b| b.to_string_lossy())
-        .unwrap_or_default();
-    gleipnir::toolchain::SECRET_FILES.iter().any(|n| {
-        if n.contains('/') {
-            s == *n || s.ends_with(&format!("/{n}"))
-        } else {
-            base == *n
-        }
-    }) || eykt::snapshot::ALSO_SECRET
-        .iter()
-        .any(|n| match n.strip_prefix('*') {
-            Some(ext) => base.ends_with(ext),
-            None => base == *n,
-        })
+    stig::secret::named(&rel.to_string_lossy())
 }
 
 /// `chat.project-read` never: refused, naming the row.
@@ -299,6 +280,28 @@ mod tests {
                 "sub/Makefile.am",
                 "build.rs",
                 "scripts/release.sh",
+            ] {
+                let r = gate(b, &e, &root, &root.join(rel)).unwrap_err();
+                assert!(r.0.contains("code.ci-config"), "{rel}: {r}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] A chat never writes a file that holds commands of the runners.
+    #[test]
+    fn a_chat_never_writes_the_job_pack() {
+        saman::entry(|b| {
+            let (_d, root) = checkout(b);
+            let mut e = chat(Preset::Autonomous);
+            e.cells.insert(Action::CodeCiConfig, cell(Verdict::Allow));
+            for rel in [
+                ".drgnx/jobs.toml",
+                ".drgnx/presets/mine.toml",
+                ".cargo/config.toml",
+                "sub/.cargo/config",
+                "rust-toolchain.toml",
+                "sub/rust-toolchain",
             ] {
                 let r = gate(b, &e, &root, &root.join(rel)).unwrap_err();
                 assert!(r.0.contains("code.ci-config"), "{rel}: {r}");

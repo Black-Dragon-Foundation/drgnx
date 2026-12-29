@@ -11,12 +11,14 @@
 use crate::search_prefer::{Server, gate, tei, tei_chain};
 use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
-use ratatoskr::embed::is_loopback;
-use ratatoskr::search::caches::Caches;
+use muninn::embed::is_loopback;
+use muninn::search::caches::Caches;
+use muninn::search::send::Gate;
+use norn::deny::SharedDeny;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
-    use ratatoskr::search::caches::{CacheSet, Caches};
+    use muninn::search::caches::{CacheSet, Caches};
     use std::path::Path;
     use std::sync::{Arc, LazyLock};
 
@@ -32,11 +34,11 @@ mod shared_caches {
         }
     }
 }
-use ratatoskr::search::project::{Project, ProjectSpec};
-use ratatoskr::search::sources::{
-    DocSource, FillOutcome, Item, Slot, Source, SourceChain, SourceKind, run_pass,
+use muninn::search::project::{Project, ProjectSpec};
+use muninn::search::sources::{
+    DocSource, FillOutcome, Item, Sends, Slot, Source, SourceChain, SourceKind, run_pass,
 };
-use ratatoskr::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
+use muninn::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
 use serde_json::json;
 use shared_caches::Shared as _;
 use std::path::Path;
@@ -77,9 +79,18 @@ struct Fake {
     poison: Option<String>,
     /// Its failure on the poison text is the engine's "over the model's tokens".
     too_long: bool,
+    /// What happens elsewhere while the next request is on its way.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Fake {
+    fn requested(&self) {
+        let meanwhile = saman::lock(&self.meanwhile).take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    }
+
     fn new(id: &str, kind: SourceKind, ident: Option<Identity>) -> Fake {
         Fake {
             id: id.into(),
@@ -96,6 +107,7 @@ impl Fake {
             remote: None,
             poison: None,
             too_long: false,
+            meanwhile: Mutex::new(None),
         }
     }
 
@@ -141,9 +153,13 @@ impl Source for Fake {
         &'a self,
         kind: KeyKind,
         keys: &'a [[u8; 32]],
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        saman::lock(&self.lookups).push((kind, keys.len()));
         Box::pin(async move {
+            // as a source on a wire: only what the gate let go is a request
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
+            saman::lock(&self.lookups).push((kind, keys.len()));
+            self.requested();
             if !self.up.load(Ordering::SeqCst) {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
@@ -164,20 +180,23 @@ impl Source for Fake {
         &'a self,
         items: &'a [Item],
         _overriding: bool,
+        gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
         let up = self.up.load(Ordering::SeqCst);
         let poisoned = items
             .iter()
             .any(|(_, _, t)| self.poison.as_ref() == Some(t));
         Box::pin(async move {
+            let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
+            saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
+            self.requested();
             if !up {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
             if poisoned && self.too_long {
                 return Err(EmbedError(format!(
                     "{}: a text of 9000 tokens",
-                    ratatoskr::search::engine::TOO_LONG
+                    muninn::search::engine::TOO_LONG
                 )));
             }
             if poisoned {
@@ -201,13 +220,25 @@ fn items(range: std::ops::Range<u8>) -> Vec<Item> {
         .collect()
 }
 
+/// The door to the sources under a deny list that keeps nothing out.
+pub(crate) fn sends() -> Arc<Sends> {
+    let deny = SharedDeny::empty();
+    let judged = deny.held().now();
+    Arc::new(Sends::new(deny, judged))
+}
+
 fn chain(id: &Identity, sources: &[&Arc<Fake>]) -> SourceChain {
+    chain_under(id, sources, sends())
+}
+
+fn chain_under(id: &Identity, sources: &[&Arc<Fake>], sends: Arc<Sends>) -> SourceChain {
     SourceChain::new(
         id.fp,
         sources
             .iter()
             .map(|s| Arc::clone(*s) as Arc<dyn Source>)
             .collect(),
+        sends,
     )
 }
 
@@ -219,6 +250,69 @@ async fn has_all(cache: &VectorCache, range: std::ops::Range<u8>) -> bool {
         .unwrap()
         .iter()
         .all(|h| *h)
+}
+
+/// Pattern D. The user saves another deny list while the texts of a project are on their way. The next request, a lookup of
+/// keys too, goes to no source, and no source is at fault; after the project has followed the list, all the texts go.
+/// Catches: a request under a list that the texts were not judged under, in each place that sends one.
+#[test]
+fn a_request_goes_out_only_under_the_list_that_its_texts_were_judged_under() {
+    #[derive(Clone, Copy, Debug)]
+    enum Moves {
+        BeforeAll,
+        InTheLookup,
+        InTheFirstOfTwoRequests,
+        InARequestThatIsThenSplit,
+    }
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (moves, lookups, embeds) in [
+                (Moves::BeforeAll, 0, 0),
+                (Moves::InTheLookup, 1, 0),
+                (Moves::InTheFirstOfTwoRequests, 1, 1),
+                (Moves::InARequestThatIsThenSplit, 1, 1),
+            ] {
+                let state = tempfile::tempdir().unwrap();
+                let id = ident("list");
+                let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+                let look = Arc::new(Fake::new("look", SourceKind::Lookup, None));
+                let mut e = Fake::new("e", SourceKind::Embed, Some(id.clone()));
+                e.batch = 2;
+                if matches!(moves, Moves::InARequestThatIsThenSplit) {
+                    e.poison = Some("text1".into());
+                }
+                let e = Arc::new(e);
+                let deny = SharedDeny::empty();
+                let sends = Arc::new(Sends::new(deny.clone(), deny.held().now()));
+                let other = norn::deny::DenyList::load(b, state.path(), state.path());
+                let saves: Box<dyn FnOnce() + Send> = {
+                    let deny = deny.clone();
+                    Box::new(move || deny.set(Arc::new(other)))
+                };
+                match moves {
+                    Moves::BeforeAll => saves(),
+                    Moves::InTheLookup => *saman::lock(&look.meanwhile) = Some(saves),
+                    Moves::InTheFirstOfTwoRequests | Moves::InARequestThatIsThenSplit => {
+                        *saman::lock(&e.meanwhile) = Some(saves);
+                    }
+                }
+                let mut c = chain_under(&id, &[&look, &e], sends.clone());
+                let out = c.fill(&cache, &items(0..4), t0()).await;
+                assert_eq!(out, FillOutcome::ListMoved, "{moves:?}");
+                let asked = (look.lookups().len(), e.embeds().len());
+                assert_eq!(asked, (lookups, embeds), "{moves:?}");
+                let down = c.status().into_iter().find(|s| s.state == "down");
+                assert_eq!(down, None, "{moves:?}");
+
+                assert!(sends.follow(deny.held().now()), "it is another list");
+                let out = c.fill(&cache, &items(0..4), t0()).await;
+                assert!(matches!(out, FillOutcome::Filled { .. }), "{out:?}");
+                let sent = e.embeds()[embeds..].concat();
+                assert!(sent.contains(&"text3".to_owned()), "{moves:?}: {sent:?}");
+            }
+        })
+    })
+    .unwrap();
 }
 
 /// Pattern D. A key the cache has is neither looked up nor embedded: no source is asked.
@@ -282,7 +376,7 @@ fn lookup_before_embed() {
             look.remote = Some(remote);
             let look = Arc::new(look);
             let provider: Arc<dyn Source> = Arc::new(DocSource::new(Arc::new(e)));
-            let mut c = SourceChain::new(id.fp, vec![look.clone(), provider]);
+            let mut c = SourceChain::new(id.fp, vec![look.clone(), provider], sends());
             let out = c.fill(&cache, &items(0..3), t0()).await;
             assert_eq!(
                 out,
@@ -358,10 +452,16 @@ fn failure_falls_through_same_batch() {
             }
         );
         let texts: Vec<String> = ["text0", "text1", "text2"].map(String::from).to_vec();
+        let asked = e1.embeds();
         assert_eq!(
-            e1.embeds(),
+            asked[..3],
             [texts.clone(), texts[..1].to_vec(), texts[1..].to_vec()],
-            "asked once, then its two halves, and it failed"
+            "asked once, then its two halves"
+        );
+        assert_eq!(
+            texts_and_controls(&e1),
+            (3, 1),
+            "then the control text, which failed too"
         );
         assert_eq!(
             e2.embeds(),
@@ -444,6 +544,16 @@ fn f6_a_text_over_the_tokens_is_skipped_not_a_source_down() {
     })
 }
 
+/// How often FAKE was asked for the vectors of texts, and how often for the chain's control text.
+fn texts_and_controls(fake: &Fake) -> (usize, usize) {
+    let asked = fake.embeds();
+    let controls = asked
+        .iter()
+        .filter(|t| t.len() == 1 && t[0].starts_with("control "))
+        .count();
+    (asked.len() - controls, controls)
+}
+
 /// Pattern D (virtual clock: the `now` each fill is given). Each source waits its own 1, 5 and 30 minutes; the one that
 /// answers is never held back by the one that is down.
 #[test]
@@ -461,24 +571,37 @@ fn backoff_per_source_on_virtual_clock() {
             next += 1;
             c.fill(&cache, &batch, t0() + at).await
         };
+        // e1's error says no kind, so each try of its lone text costs one control text, which it does not answer
         fill(s(0)).await;
-        assert_eq!((e1.embeds().len(), e2.embeds().len()), (1, 1));
+        assert_eq!((texts_and_controls(&e1), e2.embeds().len()), ((1, 1), 1));
         fill(s(30)).await;
         assert_eq!(
-            (e1.embeds().len(), e2.embeds().len()),
-            (1, 2),
+            (texts_and_controls(&e1), e2.embeds().len()),
+            ((1, 1), 2),
             "e1 waits its minute, e2 goes on"
         );
         fill(s(61)).await;
-        assert_eq!(e1.embeds().len(), 2, "asked again after a minute");
+        assert_eq!(
+            texts_and_controls(&e1),
+            (2, 2),
+            "asked again after a minute"
+        );
         fill(s(61 + 299)).await;
-        assert_eq!(e1.embeds().len(), 2, "its second wait is five minutes");
+        assert_eq!(
+            texts_and_controls(&e1),
+            (2, 2),
+            "its second wait is five minutes"
+        );
         fill(s(61 + 301)).await;
-        assert_eq!(e1.embeds().len(), 3);
+        assert_eq!(texts_and_controls(&e1), (3, 3));
         // it answers again once its wait is over, and takes the first place back
         e1.set_up(true);
         fill(s(61 + 301 + 30 * 60 - 1)).await;
-        assert_eq!(e1.embeds().len(), 3, "its third wait is thirty minutes");
+        assert_eq!(
+            texts_and_controls(&e1),
+            (3, 3),
+            "its third wait is thirty minutes"
+        );
         let out = fill(s(61 + 301 + 30 * 60 + 1)).await;
         assert_eq!(
             out,
@@ -486,6 +609,11 @@ fn backoff_per_source_on_virtual_clock() {
                 n: 1,
                 from: "e1".into()
             }
+        );
+        assert_eq!(
+            texts_and_controls(&e1),
+            (4, 3),
+            "an answer needs no control"
         );
     })
 }
@@ -507,13 +635,18 @@ fn all_down_reads_no_store_rows() {
             );
             let mut reads = 0;
             let s = Duration::from_secs;
+            let files = hrafn::work::Files {
+                store: &store,
+                order: &[],
+            };
+            let mut cursor = hrafn::work::Cursor::default();
             let out = c
-                .step(&store, &cache, &[], t0() + s(10), &mut reads)
+                .step(&files, &mut cursor, &cache, t0() + s(10), &mut reads)
                 .await
                 .unwrap();
             assert_eq!((out, reads), (FillOutcome::AllDown, 0), "down, none due");
             let out = c
-                .step(&store, &cache, &[], t0() + s(61), &mut reads)
+                .step(&files, &mut cursor, &cache, t0() + s(61), &mut reads)
                 .await
                 .unwrap();
             assert_eq!(
@@ -570,7 +703,7 @@ fn untrusted_remote_never_receives_text() {
 // ---- Task 15: the chains of a project, one pass at a time
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -610,13 +743,12 @@ async fn project_judged(
     git(b, &root, &["add", "-A"]);
     git(b, &root, &["commit", "-q", "-m", "one"]);
     let p = Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(b, state.path()),
+        door: Arc::new(norn::project::Door::in_dir(b, state.path())),
         root,
         caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),
-        home: home.path().to_path_buf(),
-        config_dir: home.path().join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
+        parsers: holl::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: Path::new("/nonexistent").to_path_buf(),
@@ -642,10 +774,11 @@ fn a_pass_steps_the_chains_under_the_real_pressure_gauge() {
             let main = Fake::embedder("main", &id);
             let mut slots = vec![slot(&p, &id, &[&main]).await];
             let mut reads = 0;
-            run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
                 .await
                 .unwrap();
-            assert!(!main.embeds().is_empty(), "the pass embedded nothing");
+            // the code store's real commits can saturate the disk that the cache is on too
+            assert_eq!(out.slow, main.embeds().is_empty(), "{out:?}");
             // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
             let r = p.store().pressure();
             assert!(
@@ -657,8 +790,75 @@ fn a_pass_steps_the_chains_under_the_real_pressure_gauge() {
     .unwrap()
 }
 
+/// The cache of ID, which does not judge the speed of the machine's disk ([`project`] says why).
 async fn slot(p: &Project, id: &Identity, sources: &[&Arc<Fake>]) -> Slot {
-    Slot::new(chain(id, sources), p.cache(id).await.unwrap())
+    let cache = p.cache(id).await.unwrap();
+    measured(
+        &cache,
+        urdr::pressure::Event::JudgeBy(urdr::pressure::Limits::never_moved()),
+    )
+    .await;
+    Slot::new(chain(id, sources), cache)
+}
+
+/// CACHE's thread takes EVENT as a measurement of its own.
+async fn measured(cache: &VectorCache, event: urdr::pressure::Event) {
+    cache.observe_pressure(event).await.unwrap();
+}
+
+/// Waits until CACHE's disk is saturated, or until it is not.
+async fn disk_is(cache: &VectorCache, saturated: bool) {
+    let mut w = cache.pressure_watch();
+    stund::real::timeout(Duration::from_secs(10), async {
+        while matches!(
+            w.borrow_and_update().pressure,
+            urdr::pressure::Pressure::Saturated { .. }
+        ) != saturated
+        {
+            w.changed().await.expect("the cache is open");
+        }
+    })
+    .await
+    .expect("the cache's thread took the measurements");
+}
+
+/// A pass asks no chain whose cache's disk is saturated, and says so: its caller waits for the disk in one place (the
+/// gates). Once the disk is calm the next pass asks it.
+#[test]
+fn a_pass_asks_no_chain_whose_disk_is_saturated() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            use urdr::pressure::{Event, Limits};
+            let (_h, _s, p) = project(b, 20).await;
+            let id = ident("main");
+            let main = Fake::embedder("main", &id);
+            let mut slots = vec![slot(&p, &id, &[&main]).await];
+            let cache = p.cache(&id).await.unwrap();
+            // the cache judges again, and its WAL is far behind its checkpoint
+            measured(&cache, Event::JudgeBy(Limits::DEFAULT)).await;
+            measured(&cache, Event::Wal(80 << 20)).await;
+            disk_is(&cache, true).await;
+            let mut reads = 0;
+            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+                .await
+                .unwrap();
+            assert!(out.slow && !out.filled, "{out:?}");
+            assert!(main.embeds().is_empty(), "the source was asked");
+            for _ in 0..80 {
+                let took = Duration::from_millis(1);
+                measured(&cache, Event::Commit { took, bytes: 0 }).await;
+            }
+            measured(&cache, Event::Checkpointed(0)).await;
+            disk_is(&cache, false).await;
+            measured(&cache, Event::JudgeBy(Limits::never_moved())).await;
+            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+                .await
+                .unwrap();
+            assert!(out.filled && !out.slow, "{out:?}");
+            assert!(!main.embeds().is_empty(), "the calm disk's chain was asked");
+        })
+    })
+    .unwrap()
 }
 
 /// Pattern D (MP-15). The built-in model's chain runs only when the main chain has nothing to fill: while the main one
@@ -736,8 +936,8 @@ fn builtin_fills_while_main_is_down() {
                 .await
                 .unwrap();
             assert!(out.filled, "{out:?}");
-            // a down source is asked three times (the batch and its two halves: F6, a key refused alone is no failure)
-            assert_eq!((main.embeds().len(), builtin.embeds().len()), (3, 1));
+            // a down source is asked four times: the batch, its two halves and the control text (F6)
+            assert_eq!((main.embeds().len(), builtin.embeds().len()), (4, 1));
             run_pass(
                 &mut slots,
                 p.store(),
@@ -747,7 +947,7 @@ fn builtin_fills_while_main_is_down() {
             )
             .await
             .unwrap();
-            assert_eq!(main.embeds().len(), 3, "waits its backoff");
+            assert_eq!(main.embeds().len(), 4, "waits its backoff");
             assert_eq!(builtin.embeds().len(), 2);
         })
     })
@@ -881,7 +1081,7 @@ fn battery_holds_local_not_remote() {
 #[test]
 fn remote_down_falls_through_to_local_engine() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        use ratatoskr::search::remote::{MemPins, RemoteSpec, RemoteVectors};
+        use muninn::search::remote::{MemPins, RemoteSpec, RemoteVectors};
         let dead = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -890,7 +1090,7 @@ fn remote_down_falls_through_to_local_engine() {
         let remote = Arc::new(RemoteVectors::new(RemoteSpec {
             id: "desk".into(),
             url: format!("http://127.0.0.1:{dead}"),
-            token: Some("t".into()),
+            token: Some(hulda::Secret::new("t".into())),
             trusted: false,
             pins: Arc::new(MemPins::default()),
             ledger: None,
@@ -903,7 +1103,7 @@ fn remote_down_falls_through_to_local_engine() {
             SourceKind::LocalEngine,
             Some(id.clone()),
         ));
-        let mut c = SourceChain::new(id.fp, vec![remote.clone(), engine.clone()]);
+        let mut c = SourceChain::new(id.fp, vec![remote.clone(), engine.clone()], sends());
         let out = c.fill(&cache, &items(0..3), t0()).await;
         assert_eq!(
             out,
@@ -941,6 +1141,7 @@ impl DocEmbedder for Wide {
         &'a self,
         texts: &'a [String],
         _overriding: bool,
+        _gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.sizes).push(texts.len());
         Box::pin(async move { Ok(vec![vec![0.5; DIMS]; texts.len()]) })
@@ -961,7 +1162,7 @@ fn a_wide_embedder_gets_wide_requests() {
         assert_eq!(source.max_batch(), 32);
         let state = tempfile::tempdir().unwrap();
         let cache = Caches::shared(state.path()).get(&id).await.unwrap();
-        let mut c = SourceChain::new(id.fp, vec![source as Arc<dyn Source>]);
+        let mut c = SourceChain::new(id.fp, vec![source as Arc<dyn Source>], sends());
         assert_eq!(c.batch(), 32);
         let out = c.fill(&cache, &items(0..40), t0()).await;
         assert_eq!(

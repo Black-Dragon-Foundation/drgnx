@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub use stofn::exe::{resolve_exe, start_exe};
 
 /// The path whose file the idle watch compares. EXE is the running binary as resolved at start
-/// (`versions/<id>/bin/ratatoskr`); when the install's stable path STABLE (`bin/ratatoskr`, a link through `current`)
+/// (`versions/<id>/bin/drgnx`); when the install's stable path STABLE (`bin/drgnx`, a link through `current`)
 /// leads to it, the watch takes STABLE, so a swap of `current` is a changed file (design §6.3). Any other binary (a
 /// development build) is watched at its own path.
 pub fn watch_path(b: &saman::Blocking, exe: &Path, stable: &Path) -> PathBuf {
@@ -16,9 +16,9 @@ pub fn watch_path(b: &saman::Blocking, exe: &Path, stable: &Path) -> PathBuf {
     }
 }
 
-/// The install's stable path in the data folder DATA: `bin/ratatoskr`, the link through `current`.
+/// The install's stable path in the data folder DATA: `bin/drgnx`, the link through `current`.
 pub fn stable_path(data: &Path) -> PathBuf {
-    data.join("bin").join("ratatoskr")
+    data.join("bin").join("drgnx")
 }
 
 /// What the idle watch of the hub that runs EXE (resolved at start) looks at, with its data folder DATA.

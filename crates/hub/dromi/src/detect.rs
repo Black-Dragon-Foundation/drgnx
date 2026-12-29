@@ -31,7 +31,7 @@ pub async fn detect() -> Result<Sandbox, Refusal> {
     #[cfg(target_os = "macos")]
     let sb = sb.with_mac(
         saman::blocking::FS
-            .run("dromi-mac-context", |b| crate::mac_context(b))
+            .run("dromi-mac-context", crate::mac_context)
             .await
             .unwrap_or_default(),
     );

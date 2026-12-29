@@ -3,17 +3,20 @@
 //! only the request and its answer; the model's install row and the engine's start are the hub's, and the reranker is not
 //! used until the eval shows it earns its place (`hrafn::rerank`).
 
+use super::send::Gate;
 use hrafn::rerank::{BoxFuture, RerankError, Reranker};
 use serde_json::{Value, json};
 
 /// A reranking `llama-server` on 127.0.0.1:PORT.
 pub struct LlamaRerank {
     port: u16,
+    /// The texts it ranks are a project's files: asked directly before the request.
+    gate: Gate,
 }
 
 impl LlamaRerank {
-    pub fn new(port: u16) -> LlamaRerank {
-        LlamaRerank { port }
+    pub fn new(port: u16, gate: Gate) -> LlamaRerank {
+        LlamaRerank { port, gate }
     }
 }
 
@@ -24,14 +27,15 @@ impl Reranker for LlamaRerank {
         docs: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<f32>, RerankError>> {
         Box::pin(async move {
-            let (status, body) = super::engine::http(
-                self.port,
-                "POST",
-                "/v1/rerank",
-                Some(&json!({"query": query, "documents": docs, "top_n": docs.len()})),
-            )
-            .await
-            .map_err(RerankError)?;
+            let body = json!({"query": query, "documents": docs, "top_n": docs.len()});
+            let (status, body) =
+                super::engine::http_text(self.port, "/v1/rerank", &body, &self.gate)
+                    .await
+                    .map_err(|e| match e {
+                        super::engine::Wire::Held(why) | super::engine::Wire::Broke(why) => {
+                            RerankError(why)
+                        }
+                    })?;
             if status != 200 {
                 let said: String = String::from_utf8_lossy(&body).chars().take(200).collect();
                 return Err(RerankError(format!("the engine answered {status}: {said}")));

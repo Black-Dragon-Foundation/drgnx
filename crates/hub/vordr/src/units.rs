@@ -21,6 +21,12 @@ impl Reader {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Reader::Lines => "lines",
+        }
+    }
+
     /// Why the reader S is refused: the removed tool-named readers say what replaces them.
     pub fn refusal(s: &str) -> String {
         if matches!(s, "cargo-metadata" | "npm-workspaces") {

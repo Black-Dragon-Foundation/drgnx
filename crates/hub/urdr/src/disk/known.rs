@@ -1,4 +1,4 @@
-//! A disk that may be gone: the registry of a [`super::Disks`] and the deadline thread hold disks like this, never a share
+//! A disk that may be gone: the registry of a [`super::Disks`] holds disks like this, never a share
 //! in a disk's life (the last member's leaving drops the disk).
 
 use super::Disk;

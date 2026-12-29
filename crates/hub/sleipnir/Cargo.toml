@@ -1,29 +1,27 @@
 [package]
 name = "sleipnir"
-description = "The runner: the machine probe and executor on Linux, the shared podman argv, the reservation files, sync and the wire protocol"
+description = "The runner: a job's run (job-exec and its helper), the sync of its inputs, the pool of its outputs, and `serve`"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of the test files; the fake runners' programs are [[test]]s below
 
 [features]
 default = ["runner"]
-# the wire protocol: pure (serde, and `secrecy` for a key's value)
-proto = ["dep:forseti", "dep:serde_json", "dep:secrecy", "dep:zeroize"]
 # input capture, the hardened git and slots: blocking, no tokio
-sync = ["dep:forseti", "dep:serde_json", "dep:sha2", "dep:sha1", "dep:tar", "dep:similar", "dep:rustix", "dep:secrecy", "dep:regex", "std-owners"]
-# the probe, the reservation files and the executor: blocking, std, rustix and serde only, no tokio; the probe's
-# facts are the protocol's. It needs `sync`: the disk guard's stop floor reads the runner's register, and a job's git dir
-# (`gitro`) is made by `sync` and mounted by the podman argv here
-linux = ["proto", "sync", "dep:forseti", "dep:serde_json", "dep:rustix", "dep:libc", "dep:regex", "dep:quick-xml", "dep:libloading", "std-owners"]  # (libloading: not on musl, see below)
+sync = ["dep:forseti", "dep:serde_json", "dep:sha2", "dep:sha1", "dep:tar", "dep:similar", "dep:rustix", "dep:secrecy", "dep:regex", "dep:jord", "std-owners"]
+# the executor and what a run leaves: blocking, std, rustix and serde only, no tokio; the machine probe and the podman
+# argv are the host layer's (`jord`). It needs `sync`: the disk guard's stop floor reads the runner's register
+linux = ["sync", "dep:hofr", "dep:zeroize", "dep:forseti", "dep:serde_json", "dep:rustix", "dep:libc", "dep:regex", "dep:quick-xml", "dep:libloading", "dep:njosn", "std-owners"]  # (libloading: not on musl, see below)
 # the standards' owner crates (errors, files, processes, time, threads, output, paths): every blocking module reaches
-# them; the wire protocol and the key line stay pure
+# them; the key line stays pure
 std-owners = ["dep:villa", "dep:eitri", "dep:draugr", "dep:stund", "dep:saman", "dep:annall", "dep:stig", "dep:tracing"]
 # the binary's modes; the job helper's proxy is Gleipnir's, on tokio
-runner = ["proto", "sync", "linux", "dep:gleipnir", "dep:tokio", "dep:ferja", "dep:hlaup", "dep:bifrost"]
-# test-only entry points; compiled away otherwise
-test-hooks = []
+runner = ["sync", "linux", "jord/runner", "dep:gleipnir", "dep:tokio", "dep:ferja", "dep:hlaup", "dep:bifrost"]
+# test-only entry points (the machine's figures too: `jord/test-hooks`); compiled away otherwise
+test-hooks = ["jord?/test-hooks"]
 # `serve::platform::fake`: a double of the OS under `serve` (no systemd, no podman), for another crate's tests of the
 # in-process runner; only ever enabled from a dev-dependency
 fake-platform = []
@@ -32,6 +30,8 @@ fake-platform = []
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 forseti = { path = "../forseti", version = "0.1.0", optional = true }
+hofr = { path = "../hofr", version = "0.1.0", optional = true }  # the protocol with the hub
+jord = { path = "../jord", version = "0.1.0", optional = true }  # the host layer: the probe, the units, the podman argv
 rustix = { workspace = true, features = ["event"], optional = true }
 libc = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
@@ -43,6 +43,7 @@ similar = { workspace = true, optional = true }  # a returned patch's hunks (the
 secrecy = { workspace = true, features = ["serde"], optional = true }
 zeroize = { workspace = true, optional = true }
 gleipnir = { path = "../gleipnir", version = "0.1.0", optional = true }
+njosn = { path = "../njosn", version = "0.1.0", optional = true }  # the recorder's reader, shim and probe
 ferja = { path = "../ferja", version = "0.1.0", optional = true }  # the job helper's relay sidecar
 hlaup = { path = "../hlaup", version = "0.1.0", optional = true }  # a job's own drgnx-key copy, never busy (ETXTBSY)
 bifrost = { path = "../bifrost", version = "0.1.0", optional = true }  # the files download's HTTP client (its `Upstream`)
@@ -75,35 +76,65 @@ name = "drgnx-key"
 path = "src/bin/drgnx-key.rs"
 required-features = ["std-owners"]
 
-# `drgnx-key` run on its own against a stand-in helper
+# what a traced job runs in front of its command: the njosn shim (docs/develop/njosn.md); no tokio, so its static build
+# starts in any image
+[[bin]]
+name = "drgnx-njosn"
+path = "src/bin/drgnx-njosn.rs"
+required-features = ["linux"]
+
+# what a test process of an output-keyed stage runs in front of its program: it enters the view of the process's unit
+# (docs/develop/sleipnir.md, "The view"); libc, sha2 and serde only, no tokio, so its static build starts in any image
+[[bin]]
+name = "drgnx-view"
+path = "src/bin/drgnx-view.rs"
+required-features = ["linux"]
+
+# every tests/*.rs not named below, as modules of one program (a file that needs a feature is behind its `cfg` there):
+# `cargo nextest run -p sleipnir --test it -E 'test(/^<file>::/)'`. The programs below are their own: each is built
+# alone and run by its name, inside a fake runner or by a stage of its own.
 [[test]]
-name = "key_bin"
-required-features = ["std-owners"]
+name = "it"
+path = "tests/main.rs"
 
 # the job helper's rows inside a fake runner: its keys, its socket, its disk watch, drgnx-key in a container
 [[test]]
 name = "runner_host_helper"
+path = "tests/linux/runner_host_helper.rs"
 required-features = ["runner", "test-hooks"]
 
-# the static bundle in an image of another libc (CI's container lane, with the bundle built)
+# the pool's rules on one mounted file system of each type (the runner's `fs-matrix` feature); the `fsmatrix` stage runs
+# it by name and nextest's default filter leaves it out by name (.config/nextest.toml)
 [[test]]
-name = "bundle_host"
+name = "fs_matrix"
+path = "tests/linux/fs_matrix.rs"
 required-features = ["linux"]
 
-# run inside a fake runner (tests/runner_host.rs)
+# the rows of a job with the runner's `nested-containers` feature (`nested::`, the `fleet` stage) and of a job without it
+# (`plain::`, the `nested-plain` stage); each stage runs it by name and nextest's default filter leaves it out by name
+[[test]]
+name = "nested_job"
+path = "tests/linux/nested_job.rs"
+required-features = ["linux"]
+
+# run inside a fake runner (tests/runner_host.rs): test/runners/fleet.sh builds this program alone, without the
+# default features, and runs it in every runner
 [[test]]
 name = "runner_host"
+path = "tests/linux/runner_host.rs"
 required-features = ["linux"]
 
 # the hub's side of `serve`, run in the fake fleet's harness (tests/fleet_serve.rs); test-hooks so the runner's
 # machine is the rows' figures, not the host's
 [[test]]
 name = "fleet_serve"
+path = "tests/linux/fleet_serve.rs"
 required-features = ["runner", "test-hooks"]
 
 # sync's rows run inside a fake runner too (the real binary's git-receive and credential-helper modes)
 [[test]]
 name = "runner_host_sync"
+path = "tests/linux/runner_host_sync.rs"
 required-features = ["linux", "sync", "test-hooks"]
 
 # sync's rows over real SSH, from the fleet's harness to a fake runner (the binary's test-hooks bundle mode)
@@ -112,10 +143,13 @@ name = "fleet_sync"
 required-features = ["sync"]
 
 [dev-dependencies]
+raun.workspace = true  # a test that needs its own environment runs in a child of its binary (`raun::proc::rerun_test`)
+stig.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }   # the loop's timers move when a test says
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
 skuld = { path = "../skuld", version = "0.1.0" }
 tempfile.workspace = true
+jord = { path = "../jord", version = "0.1.0", features = ["test-hooks"] }  # the machine's figures from a file, the count of links read
 eitri = { workspace = true, features = ["test-support"] }  # the directory-sync counter of a test
 proptest.workspace = true
 

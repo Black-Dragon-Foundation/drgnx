@@ -2,37 +2,36 @@
 //! runner (`docs/develop/hub.md`, "Runners: the queue"). A pack job (a check stage, an artifact build, a canary) placed
 //! here runs through it: units, rows, artifacts and the end are the runner path's, with no second implementation.
 //!
-//! - The hub's bundle (`sleipnir`, `drgnx-key`, the relay) is installed under `<root>/bin/<version>/`, so `bundle` and
+//! - The hub's bundle (the files of `runners::bundle`: all of them, or none) is installed under `<root>/bin/<version>/`, so `bundle` and
 //!   `job-exec` resolve as they do on a runner. The installed `sleipnir` is the process that runs.
 //! - `serve` is a process of its own (`sleipnir serve` with the flags of [`Config::to_args`]); its stdin and stdout are the
 //!   control channel of a [`Session`]. The hub holds no runner thread and no GPU-probe library. The bulk channels stay
 //!   idle: the tree is already here.
-//! - Its scheduler is `drgnx-hub-runner`, apart from the in-place jobs' (`runners::local`), so the two never share a
-//!   reservation file. Both admit by the light runner's rules ([`forseti::Limits::light_runner`]); the hub's live
-//!   switches reach this one as `rules` frames.
+//! - It is this machine's one admitter: its controller's `state` frame and its pull decide the jobs it is offered and
+//!   the in-place jobs that start here too (`runners::local`, the allocator design's one admission path). It admits by
+//!   the light runner's rules; the hub's live switches reach it as `rules` frames.
 //! - The process runs under [`saman::supervise`] as a permanent child: after an end it is started again on a new
 //!   session after the supervisor's backoff (1 s, 2 s, 4 s), and past 3 restarts in 60 s it stays down, with a WARN and
-//!   a notice. Attempts keep running in their units and come back through its `hello-ok`.
+//!   a notice. Attempts keep running in their units and come back through its `hello-ok`. One that is refused since
+//!   another runner has the account is started again only when the user asks.
 //! - Test builds only (`test`, the `test-support` feature): a test that gives a double of the OS (`Spec::platform`) runs
 //!   `serve` on a thread of the test's process instead (the `double` module). The hub has the one path above.
 
+use super::bundle;
 use super::link::Session;
-use super::queue::{LOCAL, Queue, RemoteRunner, SizingRead};
+use super::queue::{LOCAL, Queue, RemoteRunner};
 use super::transport::{Channel, Channels};
-use forseti::{Accept, Os, Profile, RunnerTrust};
+use forseti::{Accept, MachineRole, Os, RunnerTrust};
 use sleipnir::serve::Config;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 #[cfg(any(test, feature = "test-support"))]
 mod double;
-#[cfg(any(test, feature = "test-support"))]
-pub use double::Platforms;
 #[cfg(test)]
 pub(crate) use double::link;
-
-/// The scheduler of the in-process runner's reservations.
-pub const SCHEDULER: &str = "drgnx-hub-runner";
+#[cfg(any(test, feature = "test-support"))]
+pub use double::{Platforms, Probe};
 
 /// What the in-process runner needs.
 pub struct Spec {
@@ -44,6 +43,9 @@ pub struct Spec {
     /// of the machine's own. Test builds only (`test`, the `test-support` feature): the hub has the one path.
     #[cfg(any(test, feature = "test-support"))]
     pub platform: Option<Platforms>,
+    /// The probe of the `serve` on a double of the OS: a thread that `serve`'s thread starts. Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub probe: Arc<Probe>,
 }
 
 /// The hub's bundle copied to `<root>/bin/<version>/`, each file whole before it takes its name; the installed
@@ -56,31 +58,22 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
     let from = bundles.join(arch);
     let sleipnir = eitri::fs::read(b2, from.join("sleipnir")).map_err(|e| {
         villa::Error::unavailable(format!(
-            "no runner bundle for {arch} in {}: build it with `bin/drgnx build runner-bundle --arch {arch}` ({e})",
-            bundles.display()
+            "no runner bundle for {arch} in {}: {} ({e})",
+            bundles.display(),
+            bundle::build_hint(Some(arch))
         ))
     })?;
-    let dir = spec
-        .root
-        .join("bin")
-        .join(super::registry::bundle_version(&sleipnir));
+    // the files of the one list (`runners::bundle`); the folder's name is the version that all of them give
+    let loaded =
+        bundle::load_blocking(b2, &from, arch, sleipnir).map_err(villa::Error::unavailable)?;
+    let dir = spec.root.join("bin").join(bundle::version_of(&loaded));
     eitri::fs::create_dir_all(b2, &dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())).with_source(e))?;
-    let px = format!("drgnx-px-{arch}-linux-musl");
-    for file in ["sleipnir", "drgnx-key", px.as_str()] {
+    for (file, bytes) in &loaded {
         let to = dir.join(file);
-        if eitri::fs::present(b2, &to) {
-            continue;
+        if !eitri::fs::present(b2, &to) {
+            put(b2, &to, bytes)?;
         }
-        let bytes = if file == "sleipnir" {
-            sleipnir.clone()
-        } else {
-            match eitri::fs::read(b2, from.join(file)) {
-                Ok(b) => b,
-                Err(_) => continue,
-            }
-        };
-        put(b2, &to, &bytes)?;
     }
     Ok(Some(dir.join("sleipnir")))
 }
@@ -169,19 +162,14 @@ fn proc_of(started: std::io::Result<draugr::Child>) -> villa::Result<Proc> {
 /// A runner of this machine is a process (`sleipnir serve`, under [`saman::supervise`], permanent): the hub holds no
 /// runner thread and no GPU-probe library.
 ///
-/// The reserve for the user is the `jobs.sizing` keys `reserve-mib` and `reserve-threads` of the machine `local` (read
-/// from SIZING when the process starts; a changed value reaches the process at its next start).
-pub fn start(
-    b: &saman::Blocking,
-    queue: &Arc<Queue>,
-    spec: Spec,
-    sizing: Option<SizingRead>,
-) -> villa::Result<()> {
+/// The reserve for the user and the role are the machine's, as for any runner: the queue sends them in the `machine`
+/// frame before each `hello` (the role is `shared`, the keys the `jobs.sizing` keys of the machine `local`).
+pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     // the runner's folder exists whatever the spec says of bundles: its probe reads the disk it stands on
     eitri::fs::create_dir_all(b, &spec.root)
         .map_err(|e| villa::Error::io(format!("{}: {e}", spec.root.display())).with_source(e))?;
     let exe = install(b, &spec)?;
-    let cfg = local_cfg(spec.root, queue.hub_id(), exe, reserve_of(sizing.as_ref()));
+    let cfg = local_cfg(spec.root, queue.hub_id(), exe);
     let weak = Arc::downgrade(queue);
     let runner = RemoteRunner {
         name: LOCAL.into(),
@@ -191,21 +179,32 @@ pub fn start(
         arch: std::env::consts::ARCH.into(),
         grace_s: 600,
         image: None,
+        role: MachineRole::Shared,
+        // this machine's opt-ins are its own record's (`local_enabled`), given by the registry
+        enabled: Default::default(),
     };
     // a registration made at the hub's start, before the owner takes any other message (it holds them all until the
     // queue is restored): a setup message, which the owner runs at once
     #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(platform) = spec.platform {
-            return double::start(queue, cfg, platform, runner);
+            return double::start(queue, cfg, platform, spec.probe, runner);
         }
     }
     let first = spawn_child(b, &cfg)?;
-    let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
+    let session = Session::start(
+        LOCAL,
+        queue.link_of(LOCAL),
+        first.channels,
+        queue.route(),
+        queue.link_events(),
+    );
     queue.register_runner(runner, session);
     let mut first = Some(first.child);
-    let child =
-        saman::supervise::Supervised::new("local-runner", saman::supervise::Policy::Permanent);
+    let child = saman::supervise::Supervised::new(
+        "local-runner",
+        saman::supervise::Policy::on_spawn(saman::supervise::Restart::Permanent),
+    );
     let beat = child.beat().clone();
     // the queue keeps the task: its stop ends it ([`Queue::stop`]), and with it the process's pipes
     queue.keep_runner(crate::clock::spawn("runners:local-runner", async move {
@@ -220,7 +219,8 @@ pub fn start(
 }
 
 /// The reserve for the user (MiB, threads) of the machine [`LOCAL`] in the `jobs.sizing` table SIZING reads now.
-pub(super) fn reserve_of(sizing: Option<&SizingRead>) -> (Option<u64>, Option<u32>) {
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn reserve_of(sizing: Option<&super::queue::SizingRead>) -> (Option<u64>, Option<u32>) {
     let user = sizing.map_or(serde_json::Value::Null, |read| read());
     match super::sizing_table::resolve(&user, None, LOCAL) {
         Ok((s, _)) => (s.reserve_mib, s.reserve_threads),
@@ -231,86 +231,177 @@ pub(super) fn reserve_of(sizing: Option<&SizingRead>) -> (Option<u64>, Option<u3
     }
 }
 
-/// The `serve` config of this machine's runner, in ROOT, for the hub HUB_ID, from the installed EXE, with the RESERVE
-/// for the user (MiB, threads).
-fn local_cfg(
-    root: PathBuf,
-    hub_id: &str,
-    exe: Option<PathBuf>,
-    reserve: (Option<u64>, Option<u32>),
-) -> Config {
+/// The `serve` config of this machine's runner, in ROOT, for the hub HUB_ID, from the installed EXE.
+fn local_cfg(root: PathBuf, hub_id: &str, exe: Option<PathBuf>) -> Config {
     Config {
         root,
         prefix: LOCAL.into(),
         hub_id: hub_id.into(),
-        profile: Profile::Workstation,
         name: LOCAL.into(),
         watchdog: None,
         allow: Default::default(),
-        reserve_mib: reserve.0,
-        reserve_threads: reserve.1,
         io_pct: None,
         island: None,
         // this machine is the user's own: its image builds from the tree may reach the network when the hub sends them,
         // which it does only with the project's consent or this machine's grant (placement spec decision 2)
         features: vec!["*:build-net".into()],
         exe,
-        scheduler: Some(SCHEDULER.into()),
         light: true,
     }
 }
 
 /// One run of the runner process under the supervisor: the process FIRST started at the hub's start, or a new one on
 /// a new session of the queue's runner [`LOCAL`]. Ends with the process; the queue's end is the loop's (`stop`).
+///
+/// A `serve` that was refused since another runner has this account is no crash: the run goes on, and the next process
+/// starts when the user asks (`runner resume local`). It does not wait for the other one's end: that one may only start
+/// again, and this hub would take its account.
 async fn run_child(
     queue: Weak<Queue>,
     cfg: Config,
-    first: Option<draugr::Child>,
+    mut first: Option<draugr::Child>,
 ) -> villa::Result<saman::supervise::Ended> {
     let gone = saman::supervise::Ended {
         normal: true,
         stop: true,
     };
-    let mut child = match first {
-        Some(c) => c,
-        None => {
-            let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
-                return Ok(gone);
-            };
-            let next = spawn_child_again(&cfg).await?;
-            let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
-            annall::done(q.set_session(LOCAL, session).await, "the local runner");
-            next.child
+    loop {
+        let mut child = match first.take() {
+            Some(c) => c,
+            None => {
+                let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
+                    return Ok(gone);
+                };
+                let next = spawn_child_again(&cfg).await?;
+                let session = Session::start(
+                    LOCAL,
+                    q.link_of(LOCAL),
+                    next.channels,
+                    q.route(),
+                    q.link_events(),
+                );
+                annall::done(q.set_session(LOCAL, session).await, "the local runner");
+                next.child
+            }
+        };
+        let status = child.wait().await;
+        tracing::warn!(
+            "runners: the local runner's serve ended ({status:?}): {}",
+            child.stderr_tail()
+        );
+        let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
+            return Ok(gone);
+        };
+        let refused = matches!(
+            status,
+            Ok(Some(s)) if s.code() == Some(sleipnir::serve::account::TAKEN_RC)
+        );
+        if !refused {
+            return Ok(saman::supervise::Ended {
+                normal: matches!(status, Ok(Some(s)) if s.success()),
+                stop: false,
+            });
         }
-    };
-    let status = child.wait().await;
-    tracing::warn!(
-        "runners: the local runner's serve ended ({status:?}): {}",
-        child.stderr_tail()
-    );
-    if queue.upgrade().is_none_or(|q| q.is_stopped()) {
-        return Ok(gone);
+        let asked = q.local_asked();
+        // the wait may last for the hub's life: it does not keep the queue
+        drop(q);
+        asked.notified().await;
     }
-    Ok(saman::supervise::Ended {
-        normal: matches!(status, Ok(Some(s)) if s.success()),
-        stop: false,
-    })
 }
 
 #[cfg(test)]
+mod install_tests;
+
+#[cfg(test)]
 mod tests {
+    use super::super::queue::SizingRead;
     use super::*;
 
     // [D] (placement spec decision 2): this machine's runner serves with `*:build-net`, so an image build the hub sends
     // it (only with the project's consent or this machine's grant) reaches the network
     #[test]
     fn the_local_runner_serves_with_build_net() {
-        let cfg = local_cfg(PathBuf::from("/r"), "hub", None, (None, None));
+        let cfg = local_cfg(PathBuf::from("/r"), "hub", None);
         assert!(
             cfg.features.iter().any(|f| f == "*:build-net"),
             "{:?}",
             cfg.features
         );
+    }
+
+    // [D] (the runner of 2026-12-18 had no `drgnx-njosn`): the install puts every file of the bundle's list in the folder
+    // that its version names, `drgnx-njosn` too, and another `drgnx-njosn` is another folder
+    #[test]
+    fn the_local_install_has_drgnx_njosn_and_a_folder_for_each_version() {
+        saman::entry(|b| {
+            let arch = std::env::consts::ARCH;
+            let make = |njosn: &[u8]| {
+                let dir = tempfile::tempdir().unwrap();
+                let from = dir.path().join("bundles").join(arch);
+                eitri::fs::create_dir_all(b, &from).unwrap();
+                let px = format!("drgnx-px-{arch}-linux-musl");
+                for (name, bytes) in [
+                    ("sleipnir", &b"s"[..]),
+                    ("drgnx-key", b"k"),
+                    ("drgnx-njosn", njosn),
+                    ("drgnx-view", b"v"),
+                    (px.as_str(), b"p"),
+                ] {
+                    eitri::replace_file(b, &from.join(name), bytes).unwrap();
+                }
+                let spec = Spec {
+                    root: dir.path().join("root"),
+                    bundles: Some(dir.path().join("bundles")),
+                    platform: None,
+                    probe: Default::default(),
+                };
+                let sleipnir = install(b, &spec).unwrap().unwrap();
+                let folder = sleipnir.parent().unwrap().to_path_buf();
+                for name in [
+                    "sleipnir",
+                    "drgnx-key",
+                    "drgnx-njosn",
+                    "drgnx-view",
+                    px.as_str(),
+                ] {
+                    assert!(eitri::fs::present(b, folder.join(name)), "{name}");
+                }
+                folder.file_name().unwrap().to_string_lossy().into_owned()
+            };
+            assert_ne!(
+                make(b"one"),
+                make(b"two"),
+                "the folder is named by every file"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] (audit A8): the install refuses a bundle folder that lacks a file of the list, names the file, and makes no folder
+    #[test]
+    fn the_local_install_refuses_a_bundle_that_lacks_a_listed_file() {
+        saman::entry(|b| {
+            let arch = std::env::consts::ARCH;
+            let dir = tempfile::tempdir().unwrap();
+            let from = dir.path().join("bundles").join(arch);
+            eitri::fs::create_dir_all(b, &from).unwrap();
+            for name in ["sleipnir", "drgnx-key", "drgnx-njosn", "drgnx-view"] {
+                eitri::replace_file(b, &from.join(name), b"x").unwrap();
+            }
+            let spec = Spec {
+                root: dir.path().join("root"),
+                bundles: Some(dir.path().join("bundles")),
+                platform: None,
+                probe: Default::default(),
+            };
+            let e = install(b, &spec).unwrap_err().to_string();
+            assert!(e.contains(&format!("drgnx-px-{arch}-linux-musl")), "{e}");
+            assert!(
+                !eitri::fs::present(b, dir.path().join("root/bin")),
+                "a folder was made"
+            );
+        })
+        .unwrap();
     }
 
     // the local runner's reserve for the user is the machine `local`'s `jobs.sizing` keys, and a changed value changes
@@ -322,23 +413,8 @@ mod tests {
             Arc::new(move || v.clone())
         };
         assert_eq!(reserve_of(None), (None, None));
-        let cfg = local_cfg(
-            PathBuf::from("/r"),
-            "hub",
-            None,
-            reserve_of(Some(&table(2048))),
-        );
-        assert_eq!(
-            (cfg.reserve_mib, cfg.reserve_threads),
-            (Some(2048), Some(2))
-        );
-        let cfg = local_cfg(
-            PathBuf::from("/r"),
-            "hub",
-            None,
-            reserve_of(Some(&table(4096))),
-        );
-        assert_eq!(cfg.reserve_mib, Some(4096));
+        assert_eq!(reserve_of(Some(&table(2048))), (Some(2048), Some(2)));
+        assert_eq!(reserve_of(Some(&table(4096))), (Some(4096), Some(2)));
         let other = serde_json::json!({"machine": {"desktop": {"reserve-mib": 2048}}});
         let other: SizingRead = Arc::new(move || other.clone());
         assert_eq!(reserve_of(Some(&other)), (None, None));

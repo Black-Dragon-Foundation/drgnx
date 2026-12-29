@@ -1,0 +1,13 @@
+{"scenario": "work/the-user-accepts-a-proposed-decision", "requires": ["v1"], "doc": "decisions/accept: the user accepts a decision that an agent only proposed (an outside manager's, or one outside its own task). It becomes current, the decision it replaces becomes replaced, and the log version moves. A second accept, a current decision and a number nothing has are refused with invalid-params; the store is read after each."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql", "sql": ["insert into meta values ('log-version', '2')", "insert into tx (id, at, actor, class) values (1, 1.0, 'hub', 'system')", "insert into entity (id, kind, title, status, data, origin, ver, created_tx, updated_tx) values ('decision:1', 'decision', 'the parser', 'current', '{\"n\":1,\"kind\":\"build\",\"author\":\"user\",\"at\":1.0,\"ver\":1}', 'recorded', 1, 1, 1)", "insert into entity (id, kind, title, status, data, origin, ver, created_tx, updated_tx) values ('decision:2', 'decision', 'the parser, again', 'proposed', '{\"n\":2,\"kind\":\"build\",\"author\":\"manager-1\",\"at\":2.0,\"ver\":2}', 'recorded', 2, 1, 1)", "insert into link (src, dst, kind, origin, tx_from) select s.n, d.n, 'supersedes', 'recorded', 1 from entity s, entity d where s.id = 'decision:2' and d.id = 'decision:1'"]}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "decisions/accept", "params": {"decision": "2"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"decision": "decision:2", "status": "current"}}}
+{"do": "sql_expect", "sql": "select id, status from entity where kind = 'decision' order by id", "rows": [["decision:1", "replaced"], ["decision:2", "current"]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "decisions/accept", "params": {"decision": "2"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "decisions/accept", "params": {"decision": "9"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}}
+{"do": "sql_expect", "sql": "select id, status from entity where kind = 'decision' order by id", "rows": [["decision:1", "replaced"], ["decision:2", "current"]]}

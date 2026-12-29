@@ -5,51 +5,12 @@
 //! reads the transcript back, so nothing the session said is lost.
 
 use runstav::methods::agents::Entry;
-use runstav::secrets::looks_like_secret;
 use serde_json::Value;
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
-/// TEXT with every secret-looking part replaced by `[redacted: KIND]`.  A private key (it spans lines) takes the
-/// whole text; otherwise each line is looked at, and within a hit line each word: a hit that no single word explains
-/// (`KEY = value` over three words) takes the line.
-pub fn redact(text: &str) -> String {
-    match looks_like_secret(text) {
-        None => return text.to_string(),
-        Some(kind @ "private-key") => return format!("[redacted: {kind}]"),
-        Some(_) => {}
-    }
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches(['\n', '\r']);
-        let tail = &line[body.len()..];
-        let Some(line_kind) = looks_like_secret(body) else {
-            out.push_str(line);
-            continue;
-        };
-        let mut hit = false;
-        let mut redone = String::with_capacity(body.len());
-        for word in body.split_inclusive(char::is_whitespace) {
-            let w = word.trim_end();
-            match looks_like_secret(w) {
-                Some(kind) if !w.is_empty() => {
-                    hit = true;
-                    redone.push_str(&format!("[redacted: {kind}]"));
-                    redone.push_str(&word[w.len()..]);
-                }
-                _ => redone.push_str(word),
-            }
-        }
-        if hit {
-            out.push_str(&redone);
-        } else {
-            out.push_str(&format!("[redacted: {line_kind}]"));
-        }
-        out.push_str(tail);
-    }
-    out
-}
+pub use runstav::secrets::redact;
 
 /// V with every string value redacted (keys are the protocol's, not content).
 pub fn redact_value(v: &mut Value) {
@@ -122,8 +83,16 @@ impl Store {
     /// changed after it was written is appended again as its revision; a line that does not parse, a torn one or a
     /// blank one, is skipped).
     pub fn load(&self, b: &saman::Blocking, sid: &str) -> Vec<Entry> {
-        let Ok(text) = eitri::fs::read_to_string(b, self.file(sid, "jsonl")) else {
-            return Vec::new();
+        self.try_load(b, sid).unwrap_or_default()
+    }
+
+    /// [`Store::load`] for a caller that must not take a file it cannot read for an empty one; a session with no file
+    /// yet has no entries.
+    pub fn try_load(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Vec<Entry>> {
+        let text = match eitri::fs::read_to_string(b, self.file(sid, "jsonl")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
         };
         let mut by: std::collections::BTreeMap<u64, Entry> = std::collections::BTreeMap::new();
         for line in text.lines() {
@@ -139,7 +108,7 @@ impl Store {
             };
             by.insert(n, e);
         }
-        by.into_values().collect()
+        Ok(by.into_values().collect())
     }
 }
 

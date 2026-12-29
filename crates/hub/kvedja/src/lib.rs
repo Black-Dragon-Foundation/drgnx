@@ -2,12 +2,12 @@
 //!
 //! What a command does to reach the hub, without the hub's own code: the one hub per data dir (`lock`), the blocking
 //! client that says `hello` and checks the hub's proof (`client`) and the control socket's client (`control`).
-//! `ratatoskr` re-exports each module under its old path, so every `crate::client::…` there still holds. Also here:
+//! `holl` re-exports each module under its old path, so every `crate::client::…` there still holds. Also here:
 //! `supervise` (`ensure` and `stop`), `idle` (which file the restart-when-idle watch looks at), `mcp` (the search
-//! tools and their `Backend` trait; the hub's own backend stays in `ratatoskr`), `version` (the numbers `version`
-//! prints; the build id is `ratatoskr`'s and is passed in), `update` and the command files (`*_cli`, `agents_kit`,
-//! `agents_run`), `bridge` (`mcp-bridge`) and `cli` (the command line), with `run_client`: it runs every command
-//! `kvedja` owns and gives the hub-side ones back to the binary.
+//! tools and their `Backend` trait; the hub's own backend stays in `holl`), `version` (the numbers `version`
+//! prints; the build id is `holl`'s and is passed in), `update` and the command files (`*_cli`, `agents_kit`,
+//! `agents_run`), `bridge` (`mcp-bridge`), `eval` (the token benchmark) and `cli` (the command line), with
+//! `run_client`: it runs every command `kvedja` owns and gives the hub-side ones back to the binary.
 
 pub mod agents_cli;
 pub mod agents_kit;
@@ -18,8 +18,10 @@ pub mod client;
 pub mod control;
 pub mod door_cli;
 pub mod embed_serve;
+pub mod eval;
 pub mod folder;
 pub mod graph_cli;
+pub mod heap_cli;
 pub mod idle;
 pub mod job_cli;
 pub mod jobs_cli;
@@ -31,16 +33,24 @@ pub mod outside_cli;
 pub mod packs_cli;
 pub mod plugins_cli;
 pub mod recording_cli;
+pub mod route;
 pub mod run;
 pub mod runner_cli;
 pub mod search_cli;
+pub mod services_cli;
 pub mod settings_cli;
 pub mod setups_cli;
 pub mod stacks_cli;
+pub mod stamp;
+pub mod start_wait;
 pub mod store_cli;
 pub mod supervise;
+pub mod trust_cli;
+#[cfg(target_os = "linux")]
+pub mod unit_end;
 pub mod update;
 pub mod version;
+pub mod workbench_cli;
 
 pub use cli::parse;
 pub use run::run_client;

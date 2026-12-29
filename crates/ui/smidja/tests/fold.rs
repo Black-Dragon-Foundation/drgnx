@@ -1,6 +1,5 @@
 //! Task 6: folding at narrow widths (§4.6, §6.6): the table at every breakpoint ±1 px and ±1 column.
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 use SideFold::{Folded, Open};

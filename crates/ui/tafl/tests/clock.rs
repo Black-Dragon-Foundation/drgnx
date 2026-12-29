@@ -1,6 +1,6 @@
 //! Clock cells: a timer only while something reads the time, one aligned tick for readers of the same grain.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

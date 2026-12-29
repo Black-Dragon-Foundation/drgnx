@@ -18,6 +18,7 @@
 //! Exit status: 0 when the agent closes stdin, 1 when the hub refuses the bridge or none answers for 10 minutes, 2 for
 //! a command line that does not parse.
 
+use crate::agents_kit::log::{self, Call};
 use crate::cli::{BridgeArgs, BridgeTarget};
 use mimir::BoxFuture;
 use mimir::bridge::{BridgeEnd, BridgeOpts, Connector, Dial, Greeting};
@@ -25,6 +26,7 @@ use mimir::server::ServerInfo;
 use runstav::paths::{self, Env};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -55,6 +57,8 @@ pub struct Outside {
     pub cwd: Option<String>,
     /// How many tools the hub serves this bridge (`--tier`; left out: the hub's default, `process`).
     pub tier: Option<runstav::methods::mcp::ToolTier>,
+    /// Where each answered tool call goes, to be written for `agents hook stats` (`None`: not counted).
+    pub calls: Option<Sender<Option<Call>>>,
 }
 
 type Prelude = Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf), Dial>;
@@ -90,6 +94,18 @@ impl Connector for Outside {
             info: ServerInfo::default(),
             live: true,
         })
+    }
+
+    fn counted(&self, tool: &str, op: Option<&str>, failed: bool) {
+        if let Some(calls) = &self.calls {
+            let call = Call {
+                ts_ms: crate::agents_cli::now_ms(),
+                tool: tool.to_owned(),
+                op: op.map(str::to_owned),
+                failed,
+            };
+            saman::delivered(calls.send(Some(call)), "a call's line of the bridge's log");
+        }
     }
 }
 
@@ -216,7 +232,7 @@ pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
     let runtime = match saman::Executor::new(1) {
         Ok(r) => r,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr mcp-bridge: no async runtime: {e}"));
+            annall::err_line(&format!("drgnx mcp-bridge: no async runtime: {e}"));
             return 1;
         }
     };
@@ -224,7 +240,7 @@ pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
     let end = match args.target {
         BridgeTarget::Socket(socket) => {
             if let Err(why) = is_socket(b, &socket) {
-                annall::err_line(&format!("ratatoskr mcp-bridge: {why}"));
+                annall::err_line(&format!("drgnx mcp-bridge: {why}"));
                 return 1;
             }
             runtime.drive(mimir::bridge::run(Inside { socket }, stdin, stdout, opts))
@@ -237,30 +253,71 @@ pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
                 .and_then(|c| c.to_str().map(str::to_owned));
             // `hub_status` and `hub_stacks` are the bridge's own, from the hub's control socket: they answer while the
             // hub is stalled or restarting
-            let local: std::sync::Arc<dyn mimir::bridge::Local> = std::sync::Arc::new(
-                crate::control::mcp::HubTools::new(crate::control::client::ctl_of(&socket)),
-            );
+            let local: std::sync::Arc<dyn mimir::bridge::Local> =
+                std::sync::Arc::new(crate::control::mcp::HubTools::new(&socket));
+            // the calls are counted on a thread of their own, which `agents hook stats` reads
+            let counter =
+                Counter::start(log::calls_path(&runstav::paths::state_dir(&Env::process())));
             let conn = Outside {
                 socket,
                 kind,
                 cwd,
                 tier,
+                calls: counter.as_ref().map(|c| c.calls.clone()),
             };
-            runtime.drive(mimir::bridge::run_with(
+            let end = runtime.drive(mimir::bridge::run_with(
                 conn,
                 stdin,
                 stdout,
                 opts,
                 Some(local),
-            ))
+            ));
+            if let Some(counter) = counter {
+                counter.end(b);
+            }
+            end
         }
     };
     // stdin's read runs on a blocking thread that cannot be cancelled: never wait for it
     runtime.shutdown_background();
     if let BridgeEnd::GaveUp(why) | BridgeEnd::Fatal(why) = &end {
-        annall::err_line(&format!("ratatoskr mcp-bridge: {why}"));
+        annall::err_line(&format!("drgnx mcp-bridge: {why}"));
     }
     end.code()
+}
+
+/// The thread that writes the bridge's log: a call is counted without a write on the bridge's runtime.
+struct Counter {
+    /// A call to write; `None` ends the thread.
+    calls: Sender<Option<Call>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Counter {
+    /// `None`: no thread could be started (the calls are then not counted, and the bridge says so).
+    fn start(path: PathBuf) -> Option<Counter> {
+        let (calls, rx) = std::sync::mpsc::channel::<Option<Call>>();
+        let thread = saman::spawn_thread("kvedja:calls", move |b| {
+            while let Ok(Some(call)) = saman::recv(b, &rx) {
+                annall::done(log::append_call(b, &path, &call), "the bridge's log line");
+            }
+        });
+        match thread {
+            Ok(thread) => Some(Counter { calls, thread }),
+            Err(e) => {
+                annall::err_line(&format!("drgnx mcp-bridge: the calls are not counted: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Every call sent before this is written when it returns.
+    fn end(self, b: &saman::Blocking) {
+        saman::delivered(self.calls.send(None), "the end of the bridge's log");
+        if saman::join(b, self.thread).is_err() {
+            annall::err_line("drgnx mcp-bridge: the thread that counts the calls panicked");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -320,6 +377,7 @@ mod tests {
             kind: "codex".into(),
             cwd: Some("/w/proj".into()),
             tier: None,
+            calls: None,
         }
     }
 

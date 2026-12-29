@@ -10,7 +10,7 @@ use hrafn::{
 };
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The fingerprint every vector here is of.
@@ -345,6 +345,123 @@ fn a_store_of_another_schema_is_rebuilt() {
     })
 }
 
+/// Pattern D. Catches: a first pass over many files left a log of 34.6 GB beside a store of 0.6 GB. The log has a limit, and
+/// the pass waits for its cut, also while questions read all the time.
+#[test]
+fn a_first_pass_keeps_the_log_of_the_store_small_while_questions_read() {
+    const MIB: u64 = 1 << 20;
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("code.db");
+        let s = Arc::new(crate::open_store_on(&file).await.unwrap());
+        s.observe_pressure(urdr::pressure::Event::JudgeBy(urdr::pressure::Limits {
+            wal_warn: 2 * MIB,
+            wal_clear: MIB,
+            wal_hard: 4 * MIB,
+            ..urdr::pressure::Limits::DEFAULT
+        }))
+        .await
+        .unwrap();
+        let text = |f: usize| -> String {
+            (0..120)
+                .map(|n| {
+                    format!(
+                        "word{} of file{f} line{}\n",
+                        (f * 31 + n * 7) % 977,
+                        f * 1000 + n
+                    )
+                })
+                .collect()
+        };
+        let files: Vec<Listed> = (0..1200)
+            .map(|f| Listed {
+                lang: Lang::Text,
+                size: text(f).len() as u64,
+                ..el(&format!("d{}/f{f}.txt", f % 40), &format!("b{f}"))
+            })
+            .collect();
+        // the log's size is looked at with each file that the pass reads
+        let (largest, wal) = (Arc::new(AtomicU64::new(0)), dir.path().join("code.db-wal"));
+        let seen = largest.clone();
+        let read = hrafn::read_with(move |b, p| {
+            let size = eitri::fs::metadata(b, &wal).map_or(0, |m| m.len());
+            seen.fetch_max(size, Ordering::SeqCst);
+            let f = p.rsplit('f').next().and_then(|n| n.strip_suffix(".txt"));
+            Ok(text(f.unwrap().parse().unwrap()).into_bytes())
+        });
+        // always a question on some state of the store: the log cannot begin again by itself
+        let stop = Arc::new(AtomicBool::new(false));
+        let questions: Vec<_> = (0..3)
+            .map(|_| {
+                let (s, stop) = (s.clone(), stop.clone());
+                saman::spawn("hrafn-test-ask", async move {
+                    while !stop.load(Ordering::SeqCst) {
+                        s.handle()
+                            .read(|c| {
+                                Ok(c.query_row(
+                                    "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000)
+                                     select count(*) + (select count(*) from file) from n",
+                                    [],
+                                    |r| r.get::<_, i64>(0),
+                                )?)
+                            })
+                            .await
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        let done = refresh(&s, &files, &read, &[]).await.unwrap();
+        stop.store(true, Ordering::SeqCst);
+        for q in questions {
+            q.await.unwrap();
+        }
+        assert_eq!(done.files_changed, 1200);
+        let largest = largest.load(Ordering::SeqCst);
+        assert!(largest > 0, "the log was looked at");
+        assert!(
+            largest <= 16 * MIB,
+            "the log's limit is 4 MiB, and it had {largest} bytes"
+        );
+    })
+}
+
+/// Pattern D. The way back from a newer build: its store has a higher number, so this build makes the store anew, empty, and
+/// the next pass fills it.
+#[test]
+fn a_store_of_a_newer_schema_is_made_anew_and_the_next_pass_fills_it() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("newer.db");
+        let cache = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+            .await
+            .unwrap();
+        let tree = Tree::new(&[("a.el", A)]);
+        let mut s = crate::open_store_on(&file).await.unwrap();
+        run_in(&s, &cache, &tree, &[el("a.el", "a1")]).await;
+        let newer = (hrafn::schema::SCHEMA_VERSION + 1).to_string();
+        s.meta_set("schema", &newer).await.unwrap();
+        crate::restart_store(&mut s).await;
+        assert!(
+            s.snapshot(hrafn::View::Base)
+                .await
+                .unwrap()
+                .get("a.el")
+                .is_none()
+        );
+        let number = s.meta_get("schema").await.unwrap();
+        assert_eq!(number, Some(hrafn::schema::SCHEMA_VERSION.to_string()));
+        run_in(&s, &cache, &tree, &[el("a.el", "a1")]).await;
+        assert!(
+            s.snapshot(hrafn::View::Base)
+                .await
+                .unwrap()
+                .get("a.el")
+                .is_some()
+        );
+    })
+}
+
 /// Pattern D (Task 13). `hold` reports the store's live key set to the cache as a diff: what a refresh added is held,
 /// what it dropped is not, and a key another store holds stays held.
 #[test]
@@ -444,6 +561,67 @@ async fn keys_of(s: &CodeStore, path: &str) -> Vec<([u8; 32], String)> {
         })
         .await
         .unwrap()
+}
+
+/// Pattern D. A store made before a name was one of a secret file holds that file's chunks and symbols: the next pass
+/// takes them out, with no change of the file, also where a `no-embed` rule had written them.
+#[test]
+fn the_next_pass_drops_the_content_of_a_file_that_is_secret_by_its_name_now() {
+    saman::block_on_current(async {
+        let s = store().await;
+        let tree = Tree::new(&[("credentials.json", A), (".keys/auth.json", B), ("a.el", A)]);
+        // as the older admission listed them: parsed, one with vectors and one without
+        let mut quiet = el(".keys/auth.json", "b1");
+        quiet.embed = false;
+        run(
+            &s,
+            &tree,
+            &[el("credentials.json", "c1"), quiet, el("a.el", "a1")],
+        )
+        .await;
+        assert!(!keys_of(&s, "credentials.json").await.is_empty());
+        assert!(!keys_of(&s, ".keys/auth.json").await.is_empty());
+        assert_eq!(
+            s.meta_get("secret_names").await.unwrap(),
+            Some(stig::secret::version())
+        );
+
+        // as the admission lists them now: the same blobs, the two secret ones unparsed
+        let unparsed = |path: &str, blob: &str| Listed {
+            embed: false,
+            parsed: false,
+            ..el(path, blob)
+        };
+        let now = [
+            unparsed("credentials.json", "c1"),
+            unparsed(".keys/auth.json", "b1"),
+            el("a.el", "a1"),
+        ];
+        // a store that has seen this list does not look again: the file that had no vectors keeps its chunks
+        run(&s, &tree, &now).await;
+        assert!(!keys_of(&s, ".keys/auth.json").await.is_empty());
+        // one that last saw an older list does
+        s.meta_set("secret_names", "an older list").await.unwrap();
+        tree.reads();
+        run(&s, &tree, &now).await;
+        assert_eq!(keys_of(&s, "credentials.json").await, []);
+        assert_eq!(keys_of(&s, ".keys/auth.json").await, []);
+        assert!(!keys_of(&s, "a.el").await.is_empty());
+        assert_eq!(tree.reads(), 0, "no secret file is read for this");
+        let left: i64 = s
+            .handle()
+            .read(|c| {
+                Ok(c.query_row(
+                    "select (select count(*) from chunk where parse not in (select parse from file where parse is not null))
+                          + (select count(*) from symbol where parse not in (select parse from file where parse is not null))",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "no chunk and no symbol without a file row");
+    })
 }
 
 /// Pattern D (Hrafn redesign Task 8). One text under two paths is one chunk key, made of the text alone: tier 2 is
@@ -995,7 +1173,12 @@ mod fresh {
                     .unwrap();
                 git(b, d.path(), &["commit", "-q", "-am", "notes only"]);
                 let now = listed(d.path(), &config).await;
-                assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
+                assert!(
+                    diff(&s, &now.clone().into(), 1000)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
                 assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 0);
             })
         })
@@ -1011,7 +1194,7 @@ mod fresh {
                 let s = store().await;
                 index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
                 assert!(
-                    diff(&s, &listed(d.path(), &Config::default()).await, 1000)
+                    diff(&s, &listed(d.path(), &Config::default()).await.into(), 1000)
                         .await
                         .unwrap()
                         .is_empty()
@@ -1024,11 +1207,11 @@ mod fresh {
                     .await
                     .unwrap();
                 let now = listed(d.path(), &Config::default()).await;
-                let changes = diff(&s, &now, 1000).await.unwrap();
+                let changes = diff(&s, &now.clone().into(), 1000).await.unwrap();
                 assert_eq!(changes.changed, ["b.el"]);
                 assert_eq!(changes.gone, ["a.el"]);
                 // the diff is bounded: past its limit it says so, and the caller refreshes everything
-                let capped = diff(&s, &now, 1).await.unwrap();
+                let capped = diff(&s, &now.clone().into(), 1).await.unwrap();
                 assert!(capped.capped);
                 assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 2);
             })

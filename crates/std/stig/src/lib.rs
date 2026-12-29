@@ -6,12 +6,14 @@
 //! (absolute) name the config and data folder themselves, as they are. A test calls [`init_for_test`] (raun's
 //! sandbox does) and every directory is under its temp root, with the `test` profile.
 //!
-//! This crate owns the `paths` standard: nothing else reads `HOME` or an `XDG_` variable.
+//! This crate owns the `paths` standard: nothing else reads `HOME` or an `XDG_` variable. It also holds the one list of
+//! the names of secret files ([`secret`]).
 
 mod env;
 pub mod places;
+pub mod secret;
 
-pub use env::{Env, Xdg};
+pub use env::{Env, Xdg, var, var_os, vars};
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -158,6 +160,19 @@ pub const SYSTEM_RUNTIME_VAR: &str = "XDG_RUNTIME_DIR";
 pub const SYSTEM_DATA_DIRS_VAR: &str = "XDG_DATA_DIRS";
 /// The name of the variable that holds the system's config search path (`XDG_CONFIG_DIRS`), as [`SYSTEM_DATA_DIRS_VAR`].
 pub const SYSTEM_CONFIG_DIRS_VAR: &str = "XDG_CONFIG_DIRS";
+/// The variables that decide where [`config`], [`state`], [`cache`], [`data`] and [`runtime`] are: a process of this
+/// program that must find the same folders gets them by name.
+pub const DIR_VARS: &[&str] = &[
+    HOME_VAR,
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    SYSTEM_RUNTIME_VAR,
+];
+/// The name of the variable that names the desktop of this login (`XDG_CURRENT_DESKTOP`): one or more names with `:`
+/// between them, the general one last (`ubuntu:GNOME`).
+pub const DESKTOP_VAR: &str = "XDG_CURRENT_DESKTOP";
 
 /// The system's runtime directory (see [`SYSTEM_RUNTIME_VAR`]), when the environment gives an absolute one.
 pub fn system_runtime_dir() -> Option<PathBuf> {

@@ -1,5 +1,6 @@
-//! The chrome's documents: the window, its title row, tabs, breadcrumb, status bar, dock headers and the notices are Luau
-//! parts (`app/chrome/*.luau`) that the app ships inside itself and the user may override (docs/guide/customising.md).
+//! The chrome's documents: the window, its title row, tabs, the strip over a text, breadcrumb, status bar, dock headers and
+//! the notices are Luau parts (`app/chrome/*.luau`) that the app ships inside itself and the user may override
+//! (docs/guide/customising.md).
 //!
 //! Two Luau states hold them. The shipped parts run in a `Builtin` state, from the sources compiled into the binary. An
 //! override is the file `<config>/chrome/<part>.luau`; it runs in a `User` state, and a part it defines replaces the
@@ -20,32 +21,42 @@ use std::time::Duration;
 
 use kvardi::Lp;
 use mynd::lua::{Lua, Trust, Watch};
-use mynd::{Args, Documents, InstanceId, List, LpRect, Obj, Placement};
+use mynd::{Args, Documents, InstanceId, List, LpRect, Markup, Obj, Placement, Subject};
 use tafl::{Engine, Model, Origin};
 use tidindi::{DedupTag, Level, Notice, Notices};
 
-use crate::models::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
+use crate::models::chrome::{Crumbs, DockHeader, StatusBar, Strip, TitleRow};
 use crate::models::notices::NoticeRow;
 use crate::models::view::{Slot, WindowView};
 use crate::models::workbench::{Group, Tab};
 
 /// The parts the app ships, by name: each is a file of `app/chrome/` and the name of an override's file.
-pub const PARTS: [(&str, &str); 7] = [
+pub const PARTS: [(&str, &str); 11] = [
     ("window", include_str!("../chrome/window.luau")),
     ("title_row", include_str!("../chrome/title_row.luau")),
     ("tabs", include_str!("../chrome/tabs.luau")),
+    ("strip", include_str!("../chrome/strip.luau")),
     ("breadcrumb", include_str!("../chrome/breadcrumb.luau")),
     ("status_bar", include_str!("../chrome/status_bar.luau")),
     ("dock_header", include_str!("../chrome/dock_header.luau")),
     ("notices", include_str!("../chrome/notices.luau")),
+    ("index", include_str!("../chrome/index.luau")),
+    ("welcome", include_str!("../chrome/welcome.luau")),
+    ("palette", include_str!("../chrome/palette.luau")),
 ];
 
-/// The width of the notices' stack (logical px) and the room each toast takes.
-const TOAST_W: f32 = 360.0;
+/// The width of the notices' stack (logical px), the room each toast takes with two lines of words, what a button adds to
+/// it, and the width that the words have in it.
+const TOAST_W: f32 = 340.0;
 const TOAST_H: f32 = 84.0;
-/// Where the stack starts: under the title row, at the right, clear of the window's edge.
-const TOAST_TOP: f32 = 44.0;
-const TOAST_EDGE: f32 = 14.0;
+const TOAST_BUTTON: f32 = 30.0;
+const TOAST_WORDS: f32 = 256.0;
+/// How far the stack stands from the lower and the right edge of the editor (the look's notice).
+const TOAST_EDGE: f32 = 16.0;
+/// The height of the status bar, and the room between the window's cards and its edge (`status_bar.luau`,
+/// `window.luau`).
+const STATUS_H: f32 = 24.0;
+const CARD_GAP: f32 = 6.0;
 
 /// Whether the user's overrides count.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,10 +67,21 @@ pub enum Mode {
     Overrides(PathBuf),
 }
 
+/// What "show markup" opens.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum MarkupSource {
+    /// A Luau file.
+    File(PathBuf),
+    /// Rust code: nothing to open.
+    Rust(Subject),
+}
+
 /// What one OS window has open.
 struct Open {
     window: InstanceId,
     notices: InstanceId,
+    /// The palette, while it is open over the window (the top document).
+    palette: Option<InstanceId>,
 }
 
 /// The documents of every window, the two Luau states that define them, and the watch on the overrides.
@@ -104,12 +126,19 @@ fn expose_all(docs: &mut Documents) {
     docs.expose::<TitleRow>();
     docs.expose::<StatusBar>();
     docs.expose::<Crumbs>();
+    docs.expose::<Strip>();
     docs.expose::<DockHeader>();
     docs.expose::<Tab>();
     docs.expose::<Group>();
     docs.expose::<Slot>();
     docs.expose::<WindowView>();
     docs.expose::<NoticeRow>();
+    docs.expose::<crate::index::Controls>();
+    docs.expose::<crate::start::Start>();
+    docs.expose::<crate::start::Recent>();
+    docs.expose::<crate::palette::Palette>();
+    docs.expose::<crate::palette::Command>();
+    docs.expose::<crate::palette::Entry>();
 }
 
 /// The first presentation of a T with no data, in a document of its own in DOCS: what it has no name for. A problem the
@@ -156,10 +185,21 @@ impl ChromeDocs {
         mode: Mode,
         notices: Arc<Notices>,
     ) -> villa::Result<ChromeDocs> {
-        let mut docs = Documents::new();
+        ChromeDocs::over(b, e, mode, notices, Documents::new())
+    }
+
+    /// [`ChromeDocs::new`] in DOCS, which can have the text of files.
+    pub fn over(
+        b: &saman::Blocking,
+        e: &mut Engine,
+        mode: Mode,
+        notices: Arc<Notices>,
+        mut docs: Documents,
+    ) -> villa::Result<ChromeDocs> {
         expose_all(&mut docs);
         let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
         let titles = command_titles()?;
+        docs.set_command_titles(titles.clone());
         builtin.set_command_titles(titles.clone());
         for (part, src) in PARTS {
             builtin.load_source(e, &mut docs, &source_name(part), src)?;
@@ -184,8 +224,11 @@ impl ChromeDocs {
             open: BTreeMap::new(),
             notices,
         };
-        me.load_overrides(b, e);
+        // the watch comes before the read, so that no change falls between them
         me.rewatch(b);
+        me.load_overrides(b, e);
+        #[cfg(test)]
+        crate::order::reached(crate::order::Point::ChromeLoaded, b);
         Ok(me)
     }
 
@@ -197,6 +240,22 @@ impl ChromeDocs {
     /// The documents, read only.
     pub fn docs(&self) -> &Documents {
         &self.docs
+    }
+
+    /// The part NAME on ARGS on its own, in a pane of SIZE (logical px) that no window shows: a view that no host embeds
+    /// yet, and what a test reads the text of.
+    pub fn open_part(
+        &mut self,
+        e: &mut Engine,
+        name: &str,
+        args: Args,
+        size: (f32, f32),
+    ) -> villa::Result<InstanceId> {
+        let at = Placement {
+            window: 0,
+            rect: whole(size),
+        };
+        self.docs.open(e, name, args, at)
     }
 
     /// The override of PART's file, when the mode has a folder.
@@ -217,33 +276,48 @@ impl ChromeDocs {
         }
     }
 
-    /// Make the watch again over the override files that are loaded and the folder. A folder that is not there yet is
-    /// not given up: its nearest folder that exists is watched, and the folder is watched as soon as it is made.
+    /// Make the watch again over the overrides' folder and the override files in it (a file may be a link into another
+    /// folder). A folder that is not there yet is not given up: its nearest folder that exists is watched, and the folder is
+    /// watched as soon as it is made.
     fn rewatch(&mut self, b: &saman::Blocking) {
         let (Some(user), Some(dir)) = (self.user.as_mut(), self.dir.clone()) else {
             return;
         };
-        self.watching_dir = eitri::fs::is_dir(b, &dir);
-        let target = if self.watching_dir {
-            Some(dir)
-        } else {
-            dir.ancestors()
-                .skip(1)
-                .find(|a| eitri::fs::is_dir(b, a))
-                .map(Path::to_path_buf)
-        };
-        let Some(target) = target else {
-            self.watch = None;
-            return;
-        };
-        // a folder above the overrides' (not made yet) is watched for the way to it only: the other entries of the user's
-        // folders are not the editor's, and an idle editor wakes for none of them
-        let only = self.dir.clone();
-        match user.watch_dirs(b, &[target], only.as_deref()) {
-            Ok(w) => self.watch = Some(w),
-            Err(err) => {
+        loop {
+            self.watching_dir = eitri::fs::is_dir(b, &dir);
+            let mut targets = Vec::new();
+            if self.watching_dir {
+                targets.push(dir.clone());
+                let files = PARTS.iter().map(|(n, _)| dir.join(format!("{n}.luau")));
+                targets.extend(files.filter(|f| eitri::fs::is_file(b, f)));
+            } else {
+                let above = dir.ancestors().skip(1).find(|a| eitri::fs::is_dir(b, a));
+                targets.extend(above.map(Path::to_path_buf));
+            }
+            if targets.is_empty() {
                 self.watch = None;
-                tracing::warn!("the chrome's overrides are not watched: {err}");
+                return;
+            }
+            #[cfg(test)]
+            crate::order::reached(crate::order::Point::ChromeFolderChosen, b);
+            // a folder above the overrides' (not made yet) is watched for the way to it only: the other entries of the
+            // user's folders are not the editor's, and an idle editor wakes for none of them
+            let only = (!self.watching_dir).then_some(dir.as_path());
+            match user.watch_dirs(b, &targets, only) {
+                Ok(w) => self.watch = Some(w),
+                Err(err) => {
+                    self.watch = None;
+                    tracing::warn!("the chrome's overrides are not watched: {err}");
+                    return;
+                }
+            }
+            // a folder on the way that was made before the watch stood is not heard: the nearer one is watched instead
+            let nearer = dir
+                .ancestors()
+                .take_while(|a| Some(*a) != targets.first().map(PathBuf::as_path))
+                .any(|a| eitri::fs::is_dir(b, a));
+            if !nearer {
+                return;
             }
         }
     }
@@ -314,11 +388,13 @@ impl ChromeDocs {
     pub fn probe(b: &saman::Blocking, app: &Engine, part: &str, path: &Path) -> Option<String> {
         if !matches!(
             part,
-            "title_row" | "status_bar" | "breadcrumb" | "dock_header"
+            "title_row" | "status_bar" | "strip" | "breadcrumb" | "dock_header"
         ) {
             return None;
         }
-        let mut e = Engine::new(app.pool(), Arc::new(crate::displays::Clock));
+        let pool = app.pool();
+        let clock = Arc::new(crate::displays::UiClock(pool.handle()));
+        let mut e = Engine::new(pool, clock);
         let mut docs = Documents::new();
         expose_all(&mut docs);
         let mut lua = Lua::new(&mut e, &mut docs, Trust::User).ok()?;
@@ -326,6 +402,7 @@ impl ChromeDocs {
         let said = match part {
             "title_row" => first_presentation::<TitleRow>(&mut e, &mut docs, &lua),
             "status_bar" => first_presentation::<StatusBar>(&mut e, &mut docs, &lua),
+            "strip" => first_presentation::<Strip>(&mut e, &mut docs, &lua),
             "breadcrumb" => first_presentation::<Crumbs>(&mut e, &mut docs, &lua),
             _ => first_presentation::<DockHeader>(&mut e, &mut docs, &lua),
         };
@@ -434,15 +511,50 @@ impl ChromeDocs {
         Ok(aside)
     }
 
-    /// What the builds since the last call could not raise (a control that came out with no name, a presentation that
-    /// failed): one notice each, which names the control. A control with no name is built with its command's id as its
-    /// name, so no control is ever nameless.
-    pub fn report_problems(&mut self) {
+    /// Where "show markup" of document NAME opens: the Luau file that defines it (the override when there is one), or
+    /// Rust code. A part the app ships has a reference copy in `<chrome folder>/shipped/<part>.luau`, written afresh by
+    /// each call, so it is never an old one; the copy is no override (the folder's loader reads only the folder itself).
+    pub fn markup_source(&self, b: &saman::Blocking, name: &str) -> villa::Result<MarkupSource> {
+        let mut luas: Vec<&Lua> = self.user.iter().collect();
+        luas.push(&self.builtin);
+        match self.docs.markup_of_document(name, &luas) {
+            Markup::Rust { subject } => Ok(MarkupSource::Rust(subject)),
+            Markup::Luau { module, .. } => {
+                let Some((part, src)) = PARTS.iter().find(|(p, _)| source_name(p) == module) else {
+                    return Ok(MarkupSource::File(module));
+                };
+                let dir = self.dir.as_ref().ok_or_else(|| {
+                    villa::Error::unavailable(
+                        "The editor runs with its default chrome: there is no folder for the source it ships.",
+                    )
+                })?;
+                let copy = dir.join("shipped").join(format!("{part}.luau"));
+                if let Some(parent) = copy.parent() {
+                    eitri::fs::create_dir_all(b, parent).map_err(|e| {
+                        villa::Error::io("The shipped source's folder could not be made.")
+                            .with_source(e)
+                    })?;
+                }
+                eitri::replace_file(b, &copy, src.as_bytes())?;
+                Ok(MarkupSource::File(copy))
+            }
+        }
+    }
+
+    /// The problems of the builds since the last call, of the shipped parts and of the user's.
+    pub(crate) fn take_problems(&mut self) -> Vec<String> {
         let mut all = self.builtin.take_problems();
         if let Some(u) = &self.user {
             all.extend(u.take_problems());
         }
-        for p in all {
+        all
+    }
+
+    /// What the builds since the last call could not raise (a control that came out with no name, a presentation that
+    /// failed): one notice each, which names the control. A control with no name is built with its command's id as its
+    /// name, so no control is ever nameless.
+    pub fn report_problems(&mut self) {
+        for p in self.take_problems() {
             self.say(
                 &DedupTag(format!("chrome:build:{p}")),
                 Level::Warning,
@@ -496,29 +608,114 @@ impl ChromeDocs {
             Args::new().with_list(toasts),
             Placement {
                 window: w,
-                rect: stack(size, 0),
+                rect: stack(size, 0.0, 0.0),
             },
         )?;
-        self.open.insert(w, Open { window, notices });
+        self.open.insert(
+            w,
+            Open {
+                window,
+                notices,
+                palette: None,
+            },
+        );
         Ok(())
     }
 
-    /// Window W is SIZE now, with TOASTS toasts showing.
-    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: usize) {
+    /// The palette document opens over window W on PALETTE (size: the window's, logical px). A palette that is open stays.
+    pub fn open_palette(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        palette: Obj<crate::palette::Palette>,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        if self.open.get(&w).is_none_or(|o| o.palette.is_some()) {
+            return Ok(());
+        }
+        let i = self.docs.open(
+            e,
+            "palette",
+            Args::new().with_obj(palette),
+            Placement {
+                window: w,
+                rect: palette_rect(size),
+            },
+        )?;
+        self.docs.open_overlay(w, i);
+        if let Some(o) = self.open.get_mut(&w) {
+            o.palette = Some(i);
+        }
+        Ok(())
+    }
+
+    /// DOC opens over the whole of window W, on top of its chrome, in the palette's place: a scene's page.
+    pub(crate) fn open_page(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        doc: &str,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        let i = self.docs.open(
+            e,
+            doc,
+            Args::new(),
+            Placement {
+                window: w,
+                rect: whole(size),
+            },
+        )?;
+        // the page takes the window's own slot, so `place` gives it the whole window
+        if let Some(o) = self.open.get_mut(&w) {
+            let old = std::mem::replace(&mut o.window, i);
+            self.docs.close(e, old);
+        }
+        Ok(())
+    }
+
+    /// The palette over window W closes.
+    pub fn close_palette(&mut self, e: &mut Engine, w: u64) {
+        if let Some(i) = self.open.get_mut(&w).and_then(|o| o.palette.take()) {
+            self.docs.close(e, i);
+        }
+    }
+
+    /// The palette document of window W, while it is open.
+    pub fn palette_root(&self, w: u64) -> Option<InstanceId> {
+        self.open.get(&w).and_then(|o| o.palette)
+    }
+
+    /// The notices' document of window W.
+    pub fn notices_root(&self, w: u64) -> Option<InstanceId> {
+        self.open.get(&w).map(|o| o.notices)
+    }
+
+    /// Window W is SIZE now, with toasts that are TOASTS px high ([`toasts_height`]) and RIGHT px of docks at the right of
+    /// its editor.
+    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: f32, right: f32) {
         let Some(o) = self.open.get(&w) else { return };
-        let (win, not) = (o.window, o.notices);
-        for (i, rect) in [(win, whole(size)), (not, stack(size, toasts))] {
+        let (win, not, pal) = (o.window, o.notices, o.palette);
+        let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
+        if let Some(p) = pal {
+            places.push((p, palette_rect(size)));
+        }
+        for (i, rect) in places {
             if let Err(err) = self.docs.place(i, Placement { window: w, rect }) {
                 tracing::warn!("window {w}'s chrome is not placed: {err}");
             }
         }
     }
 
-    /// The instances of window W, bottom first: its `window` and its notices.
+    /// The instances of window W, bottom first: its `window`, its notices and the palette (on top, while it is open).
     pub fn roots(&self, w: u64) -> Vec<InstanceId> {
         self.open
             .get(&w)
-            .map(|o| vec![o.window, o.notices])
+            .map(|o| {
+                let mut v = vec![o.window, o.notices];
+                v.extend(o.palette);
+                v
+            })
             .unwrap_or_default()
     }
 
@@ -532,6 +729,9 @@ impl ChromeDocs {
         if let Some(o) = self.open.remove(&w) {
             self.docs.close(e, o.window);
             self.docs.close(e, o.notices);
+            if let Some(p) = o.palette {
+                self.docs.close(e, p);
+            }
         }
     }
 
@@ -567,13 +767,52 @@ fn whole(size: (f32, f32)) -> LpRect {
     LpRect::new(Lp(0.0), Lp(0.0), Lp(size.0), Lp(size.1))
 }
 
-/// The notices' stack at the window's top right, as tall as N toasts (no toast: no area, so it takes no click).
-fn stack(size: (f32, f32), n: usize) -> LpRect {
-    let h = TOAST_H * n as f32;
+/// The palette's area: 640 px wide (the look's palette), centred, under the title row, as tall as its field and nine rows.
+fn palette_rect(size: (f32, f32)) -> LpRect {
+    let w = 640.0_f32.min(size.0);
     LpRect::new(
-        Lp((size.0 - TOAST_W - TOAST_EDGE).max(0.0)),
-        Lp(TOAST_TOP),
-        Lp(if n == 0 { 0.0 } else { TOAST_W }),
+        Lp(((size.0 - w) / 2.0).max(0.0)),
+        Lp(64.0),
+        Lp(w),
+        Lp(360.0_f32.min((size.1 - 64.0).max(0.0))),
+    )
+}
+
+/// The height that the toasts ROWS need, all their words shown.
+pub(crate) fn toasts_height(
+    b: &saman::Blocking,
+    fonts: &stafr::Fonts,
+    scale: &kvardi::Scale,
+    rows: &[NoticeRow],
+) -> f32 {
+    let role = stafr::Role::Small;
+    let line = fonts.metrics(b, role, scale).line_height.0 as f32 / scale.effective();
+    let room = Lp(TOAST_WORDS).to_px(scale).0;
+    let high = rows.iter().map(|row| {
+        let words = mynd::layout::text::wrap_lines(b, fonts, role, &row.text, room, scale).len();
+        let lines = words + usize::from(!row.path.is_empty());
+        let button = if row.action.is_empty() {
+            0.0
+        } else {
+            TOAST_BUTTON
+        };
+        TOAST_H + button + line * lines.saturating_sub(2) as f32
+    });
+    high.sum()
+}
+
+/// The notices' stack at the lower right of the editor, HIGH px high (0: no toast, so no area, and it takes no click).
+/// RIGHT is the width of what stands at the right of the editor's card.
+fn stack(size: (f32, f32), high: f32, right: f32) -> LpRect {
+    let bottom = size.1 - STATUS_H - TOAST_EDGE;
+    let h = high.min(bottom.max(0.0));
+    LpRect::new(
+        Lp((size.0 - right - CARD_GAP - TOAST_EDGE - TOAST_W).max(0.0)),
+        Lp(bottom - h),
+        Lp(if high > 0.0 { TOAST_W } else { 0.0 }),
         Lp(h),
     )
 }
+
+#[cfg(test)]
+mod tests;

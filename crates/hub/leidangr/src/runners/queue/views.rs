@@ -1,7 +1,6 @@
 use super::*;
-
-/// Who may hold a pin of the user's (`jobs pin`).
-const USER_PIN: &str = "user";
+use crate::runners::artifact::store::USER_PIN;
+use sleipnir::sync::outputs::{Lend, Pick, StartFact};
 
 /// The phase histories of jobs, by job ID, as the writer read them ([`jb::Store::histories_later`]).
 pub(super) type Histories = BTreeMap<String, Vec<crate::runners::job::store::JobEvent>>;
@@ -19,53 +18,73 @@ pub(super) struct ChecksRead {
 /// The `jobs why` line of attempt N's `lend` fact, as its runner's result carries it (the runner's `outputs::Lend`): the
 /// folders it lent with their warmth and the rule that chose each, or why it lent none. A shape it does not know is shown
 /// as it is, never dropped.
-pub(super) fn lend_line(n: u32, lend: &Value) -> String {
-    let word = |v: &Value| v.as_str().unwrap_or("?").to_string();
-    let pick = |p: &str| match p {
-        "stage" => "the folder of its stage closest to its source",
-        "free" => "a folder no stage claimed",
-        "new" => "a new folder",
-        _ => "an unknown rule",
+pub(super) fn lend_line(n: u32, lend: &Lend) -> String {
+    let pick = |p: Pick| match p {
+        Pick::Stage => "the folder of its stage closest to its source",
+        Pick::Free => "a folder no stage claimed",
+        Pick::New => "a new folder",
     };
-    let text = match lend["outcome"].as_str() {
-        Some("lent") => lend["folders"]
-            .as_array()
-            .map(|fs| {
-                fs.iter()
-                    .map(|f| {
-                        format!(
-                            "{} {} ({}; {}{})",
-                            word(&f["output"]),
-                            word(&f["folder"]),
-                            if f["warm"].as_bool().unwrap_or(false) {
-                                "warm"
-                            } else {
-                                "cold"
-                            },
-                            match f["seeded_from"].as_str() {
-                                Some(from) => format!(
-                                    "{}, a copy of {from}",
-                                    pick(f["pick"].as_str().unwrap_or(""))
-                                ),
-                                None => pick(f["pick"].as_str().unwrap_or("")).to_string(),
-                            },
-                            match f["pruned_bytes"].as_u64() {
-                                Some(n) if n > 0 =>
-                                    format!("; freed {} MiB of units it did not use", n >> 20),
-                                _ => String::new(),
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
+    // the word the wire has for a reason
+    let word = |v: serde_json::Result<Value>| {
+        v.ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "?".into())
+    };
+    let text = match lend {
+        Lend::Lent { folders, .. } => folders
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} {} ({}; {}{}{})",
+                    f.output,
+                    f.folder,
+                    if f.warm { "warm" } else { "cold" },
+                    match &f.seeded_from {
+                        Some(from) => format!("{}, a copy of {from}", pick(f.pick)),
+                        None => pick(f.pick).to_string(),
+                    },
+                    match f.distance {
+                        Some(0) => "; built from the same files".to_string(),
+                        Some(1) => "; 1 file differs from what it was built from".to_string(),
+                        Some(n) => format!("; {n} files differ from what it was built from"),
+                        None => String::new(),
+                    },
+                    match f.pruned_bytes {
+                        Some(n) if n > 0 =>
+                            format!("; freed {} MiB of units it did not use", n >> 20),
+                        _ => String::new(),
+                    }
+                )
             })
-            .unwrap_or_default(),
-        Some("not-pooled") => format!("not pooled: {}", word(&lend["reason"])),
-        Some("private") => format!(
+            .collect::<Vec<_>>()
+            .join(", "),
+        Lend::NotPooled { reason } => {
+            format!("not pooled: {}", word(serde_json::to_value(reason)))
+        }
+        Lend::Private { reason } => format!(
             "built in folders of its own (it started cold): {}",
-            word(&lend["reason"])
+            word(serde_json::to_value(reason))
         ),
-        _ => lend.to_string(),
+        Lend::Started { outputs } => {
+            let line = |s: &StartFact| {
+                let Some(from) = &s.from else {
+                    return format!("{} started empty", s.output);
+                };
+                let differ = match s.distance {
+                    Some(0) => "built from the same files".to_string(),
+                    Some(1) => "1 file differs".to_string(),
+                    Some(n) => format!("{n} files differ"),
+                    None => "how many files differ is not known".to_string(),
+                };
+                let parts = match s.parts {
+                    0 => "a copy".to_string(),
+                    1 => "1 part".to_string(),
+                    n => format!("{n} parts"),
+                };
+                format!("{} starts from {from}, {differ} ({parts})", s.output)
+            };
+            outputs.iter().map(line).collect::<Vec<_>>().join(", ")
+        }
     };
     format!("attempt {n} outputs: {text}")
 }
@@ -134,6 +153,16 @@ impl Queue {
         ends
     }
 
+    /// The checks that ended and whose end is not told yet ([`Queue::told`]), as the job store holds them.
+    pub async fn check_ends(&self) -> villa::Result<Vec<runstav::methods::runners::CheckEnded>> {
+        self.ask_owner(|b, q, st| {
+            let mut ends = st.store.untold();
+            q.name_logs(b, &mut ends);
+            ends
+        })
+        .await
+    }
+
     /// ENDS told to every callback of [`Queue::on_check_ended`].
     pub fn fire_check_ends(&self, ends: &[runstav::methods::runners::CheckEnded]) {
         if ends.is_empty() {
@@ -161,8 +190,24 @@ impl Queue {
         eitri::fs::present(b, &dir).then(|| dir.display().to_string())
     }
 
+    /// What job JOB of stage STAGE returned that is not where the user looks for it, a line each: what was over its limit and
+    /// so did not come to the hub, and a patch that waits for a review. A stage that passed says it in its result.
+    fn not_here(&self, b: &saman::Blocking, stage: &str, job: &str) -> Vec<String> {
+        let dir = self.exec_root.join(job);
+        let read =
+            |what, ext| eitri::fs::read_to_string(b, super::returned_file(&dir, what, ext)).ok();
+        let stayed = ["patch", "outputs"].into_iter().filter_map(|what| {
+            Some(format!(
+                "{stage}: its {what} ({} bytes) did not come back: over the limit, it stayed on the runner",
+                read(what, ".kept")?.trim()
+            ))
+        });
+        let review = read("patch", ".review").map(|line| format!("{stage}: {line}"));
+        stayed.chain(review).collect()
+    }
+
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it. Its own priority goes up to RAISE
-    /// when that is higher (the one write: the job store's `own`, here on the owner).
+    /// when that is higher (through the one writer of `own`, [`Queue::set_own_in`]).
     pub(super) fn find_live_in(
         &self,
         st: &mut Core,
@@ -171,10 +216,8 @@ impl Queue {
         raise: forseti::Priority,
     ) -> Option<super::checks::LiveJob> {
         let live = super::checks::join(&st.in_flight(), identity, role)?;
-        if st.job(&live.id).is_some_and(|j| j.own < raise)
-            && let Err(e) = st.store.edit(&live.id, |j| j.own = raise)
-        {
-            tracing::warn!("runners: job {}: {}", live.id, e.message());
+        if st.job(&live.id).is_some_and(|j| j.own < raise) {
+            self.set_own_in(st, &live.id, raise);
         }
         Some(live)
     }
@@ -199,11 +242,8 @@ impl Queue {
         &self,
         st: &mut Core,
         check: &str,
-    ) -> (
-        jb::Later<Option<jb::check::CheckView>>,
-        Arc<BTreeMap<String, jb::store::Entry>>,
-    ) {
-        (st.store.check_later(check), st.store.snapshot())
+    ) -> (jb::Later<Option<jb::check::CheckView>>, jb::store::BothMaps) {
+        (st.store.check_later(check), st.store.both())
     }
 
     /// `jobs/check-state`, second step (any thread): where CHECK stands, from what the writer read (FOUND) and the jobs as
@@ -212,22 +252,49 @@ impl Queue {
         &self,
         b: &saman::Blocking,
         st: &Core,
-        jobs: &BTreeMap<String, jb::store::Entry>,
+        jobs: &jb::store::BothMaps,
         check: &str,
         found: Option<jb::check::CheckView>,
     ) -> Option<runstav::methods::runners::CheckState> {
-        use runstav::methods::runners::{CheckState, StageState, Verdict};
-        let job = |id: &str| jobs.get(id).map(|e| (*e.job).clone());
-        let live = |id: &str| job(id).filter(|j| j.phase.ended().is_none());
+        use runstav::methods::runners::{CheckState, NOT_RUN, StageState, Verdict};
+        // where a job stands, from what the store keeps of it: no record of an ended job is unpacked
+        let phase_of = |id: &str| {
+            jobs.0
+                .get(id)
+                .map(|e| e.job.phase.clone())
+                .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, g)| g.phase.clone()))
+        };
+        let live = |id: &str| {
+            jobs.0
+                .get(id)
+                .map(|e| e.job.clone())
+                .filter(|j| j.phase.ended().is_none())
+        };
+        // a stage that did not run because its tree does not compile: who found that, while the store keeps its job
+        let not_run = |id: &str| {
+            let phase = phase_of(id)?;
+            let (stage, _) = phase.ended()?.not_run()?;
+            Some(format!(
+                "{NOT_RUN}: the tree does not compile (stage `{stage}`)"
+            ))
+        };
         // the stage's word: a red that was its time box running out says so
-        let state_of = |v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
+        let state_of = |id: &str, v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
             (Verdict::Pass, _) => "pass".to_string(),
             (Verdict::Fail, Some(forseti::Verdict::Timeout)) => "timeout".to_string(),
             (Verdict::Fail, _) => "fail".to_string(),
-            (Verdict::Stopped, _) => "stopped".to_string(),
+            (Verdict::Stopped, _) => not_run(id).unwrap_or_else(|| "stopped".to_string()),
             (Verdict::Infra, Some(w)) => format!("infra: {w}"),
             (Verdict::Infra, None) => "infra".to_string(),
         };
+        // the check is the store's: its end once every stage ended, else how each stage stands
+        let (rec, state, ends, warnings, phase_rows) = found?;
+        let warned = |stage: &str, job: &str| {
+            let mut lines = warnings.get(job).cloned().unwrap_or_default();
+            lines.extend(self.not_here(b, stage, job));
+            lines
+        };
+        let timed = |job: &str| phase_rows.get(job).cloned().unwrap_or_default();
         let from_ended = |e: &runstav::methods::runners::CheckEnded| CheckState {
             check: e.check.clone(),
             done: true,
@@ -239,21 +306,24 @@ impl Queue {
                     job: s.job.clone(),
                     // how its job ended, while the store keeps it
                     state: state_of(
+                        &s.job,
                         s.verdict,
-                        job(&s.job)
-                            .and_then(|j| j.phase.ended().map(|e| e.verdict.clone()))
+                        phase_of(&s.job)
+                            .and_then(|p| p.ended().map(|e| e.verdict.clone()))
                             .as_ref(),
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
                     log: s.log.clone().or_else(|| self.job_log(b, &s.job)),
                     outputs: self.job_outputs(b, &s.job),
                     needs_user: vec![],
+                    warnings: warned(&s.stage, &s.job),
+                    phases: timed(&s.job),
                 })
                 .collect(),
             ended: Some(e.clone()),
         };
         // the check is the store's: its end once every stage ended, else how each stage stands
-        let (rec, state, ends) = found?;
+
         if let jb::check::CheckState::Ended(e) = &state {
             return Some(from_ended(e));
         }
@@ -266,12 +336,14 @@ impl Queue {
                     return StageState {
                         stage: s.stage.clone(),
                         job: s.job.clone(),
-                        state: state_of(row.verdict, Some(&end.verdict)),
+                        state: state_of(&s.job, row.verdict, Some(&end.verdict)),
                         rc: Some(super::check::rc_text(row.verdict, None)),
                         // an ended stage's log is readable while the check goes on (`--out` copies it at once)
                         log: row.log,
                         outputs: self.job_outputs(b, &s.job),
                         needs_user: vec![],
+                        warnings: warned(&s.stage, &s.job),
+                        phases: timed(&s.job),
                     };
                 }
                 let state = match live(&s.job) {
@@ -294,6 +366,8 @@ impl Queue {
                     log: None,
                     outputs: None,
                     needs_user: self.needs_user_in(st, &s.job),
+                    warnings: vec![],
+                    phases: timed(&s.job),
                 }
             })
             .collect();
@@ -332,9 +406,11 @@ impl Queue {
                 continue;
             }
             for rows in machines.values() {
+                // a run that was paused says nothing of how long the stage takes
+                let steady = rows.iter().filter(|r| !r.disturbed);
                 runs.entry(name.to_string())
                     .or_default()
-                    .extend(rows.iter().map(|r| (r.at, r.wall_s)));
+                    .extend(steady.map(|r| (r.at, r.wall_s)));
             }
         }
         let usual = runs
@@ -512,13 +588,12 @@ impl Queue {
                 .or_default()
                 .push((r.id.0, r.reserve_mib, until));
         }
-        for (id, o) in &st.on {
+        for (machine, id, o) in st.on_runners() {
             let until = (o.expected_s > 0.0).then(|| o.since + o.expected_s as u64);
-            by_machine.entry(o.machine.clone()).or_default().push((
-                id.clone(),
-                st.held_mib(id, o),
-                until,
-            ));
+            by_machine
+                .entry(machine)
+                .or_default()
+                .push((id.clone(), o.need_mib, until));
         }
         let mut f = Facts::default();
         let live = st.store.live_arcs();
@@ -529,12 +604,14 @@ impl Queue {
         };
         for (machine, jobs) in &mut by_machine {
             jobs.sort();
-            for (i, (id, mib, until)) in jobs.iter().enumerate() {
+            let ids: Vec<&str> = jobs.iter().map(|(id, _, _)| id.as_str()).collect();
+            let slots = super::graph::slots(&st.graph, machine, &ids);
+            for ((id, mib, until), slot) in jobs.iter().zip(slots) {
                 f.running.push(Running {
                     job: id.clone(),
                     stage: stage_of(id),
                     runner: machine.clone(),
-                    slot: i as u32 + 1,
+                    slot,
                     reserve_mib: *mib,
                     until: *until,
                 });
@@ -567,8 +644,8 @@ impl Queue {
             });
         }
         for j in &live {
-            if let Some(img) = &j.place.image {
-                f.uses.push((j.id.clone(), Kind::Image, img.clone()));
+            if let Some(img) = j.place.image_of(&j.spec) {
+                f.uses.push((j.id.clone(), Kind::Image, img.to_string()));
             }
             // what a job that started uses: its caches and artifacts, and the output folders it holds
             if !j.phase.queued() {
@@ -576,7 +653,7 @@ impl Queue {
                 for c in &spec.derived.caches {
                     f.uses.push((j.id.clone(), Kind::Cache, c.name.clone()));
                 }
-                for a in &spec.artifacts {
+                for a in spec.artifacts.iter() {
                     f.uses.push((j.id.clone(), Kind::Artifact, a.name.clone()));
                 }
                 for o in j.place.pack.iter().flat_map(|p| p.outputs.iter()) {
@@ -627,76 +704,104 @@ impl Queue {
         );
     }
 
-    /// This machine's switches ([`LocalRunner`]): the ones given in P are set (`heavy_for_min` 0 and `max_job_mib` 0
-    /// clear theirs), then all of them are returned as they stand at NOW. Nothing given only reads. Each is kept in the
-    /// job store too (its `local_switch` row, none at its default), in this one turn that sets it, so a hub restart finds
-    /// it: the store is the truth and the runner's atomics are what admission reads.
+    /// One step of the prune P of `graph_event`, as a batch of its own; the next one is sent only after the commit of this
+    /// one (the writer's message), behind what came to the writer meanwhile. So the table's size never holds the writer,
+    /// and a stop waits for one step at most: the next run of the retention does the rest. The last step ends the
+    /// retention: it writes RAN_AT, when that began, in its transaction (none: a part of it failed).
+    pub(super) fn graph_prune_in(
+        &self,
+        st: &mut Core,
+        mut p: super::graph::Prune,
+        ran_at: Option<u64>,
+    ) {
+        let (done, stepped) = std::sync::mpsc::channel();
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                let more = p.step(c, super::graph::PRUNE_ROWS)?;
+                if let (false, Some(at)) = (more, ran_at) {
+                    jb::retention::set_ran_at(c, at)?;
+                }
+                saman::delivered(done.send((p, more)), "a step of the graph's prune");
+                Ok(())
+            }),
+        );
+        let mail = self.mail.clone();
+        st.store.on_writer(move |_| match stepped.try_recv() {
+            Ok((p, true)) => mail.tell(Msg::Setup(Box::new(
+                move |_b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                    q.graph_prune_in(st, p, ran_at)
+                },
+            ))),
+            Ok((p, false)) => {
+                tracing::info!(
+                    graph_events = p.taken(),
+                    "runners: the job store's retention of the graph's events ran"
+                );
+            }
+            Err(e) => tracing::warn!("runners: a step of the graph's prune gave no answer: {e}"),
+        });
+    }
+
+    /// This machine's switches ([`LocalRunner`]): the ones given in P are set (`heavy_for_min` 0 clears its own), then
+    /// all of them are returned as they stand at NOW. Nothing given only reads. The registry's record
+    /// of this machine is the one store of them (`Registry::switch` writes it first); the runner's atomics are its copy,
+    /// which admission reads.
     pub(super) fn switches_in(
         &self,
         st: &mut Core,
         p: &runstav::methods::runners::SwitchParams,
         now: u64,
     ) -> runstav::methods::runners::Switches {
-        use super::super::job::tables::Switch;
-        let mut keep = |switch: Switch, value: Option<i64>| {
-            if let Err(e) = st.store.put_local_switch(switch, value) {
-                tracing::warn!("runners: a switch is not kept: {}", e.message());
-            }
-        };
         if let Some(b) = p.battery_ok {
             self.local.set_battery_ok(b);
-            keep(Switch::BatteryOk, b.then_some(1));
         }
         if let Some(m) = p.heavy_for_min {
-            let until = (m > 0).then(|| now + u64::from(m) * 60);
-            self.local.set_heavy_until(until);
-            keep(
-                Switch::HeavyUntil,
-                until.and_then(|u| i64::try_from(u).ok()),
-            );
-        }
-        if let Some(m) = p.max_job_mib {
-            self.local.set_max_job_mib((m > 0).then_some(m));
-            keep(
-                Switch::MaxJobMib,
-                (m > 0).then(|| i64::try_from(m).ok()).flatten(),
-            );
+            self.local
+                .set_heavy_until((m > 0).then(|| now + u64::from(m) * 60));
         }
         if let Some(on) = p.jobs {
             self.local.set_jobs_on(on);
-            keep(Switch::Jobs, (!on).then_some(0));
         }
-        let (battery_ok, until, ceiling) = self.local.switches();
-        if p.battery_ok.is_some()
-            || p.heavy_for_min.is_some()
-            || p.max_job_mib.is_some()
-            || p.jobs.is_some()
-        {
-            self.send_rules(st);
+        let (battery_ok, until) = self.local.switches();
+        if p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.jobs.is_some() {
+            self.send_rules(st, LOCAL);
+            // the switches are the local runner's atomics, which no fingerprint of the state sees
+            st.ask_place();
         }
         // jobs on again is an event of this runner's health: it was not checked while they were off
         if p.jobs == Some(true) {
             self.check_now_in(st, LOCAL);
         }
+        // the machine's role and its current mode: its own runner's last state frame (none before its first)
+        let control = st
+            .runners
+            .get(LOCAL)
+            .and_then(|r| r.ready.as_ref())
+            .map(|rd| frame_control(&rd.state));
         runstav::methods::runners::Switches {
             battery_ok,
             jobs: self.local.jobs_on(),
             heavy_until: until.filter(|u| *u > now),
-            max_job_mib: ceiling,
+            control,
         }
     }
 
-    /// The switches as they stand, to this machine's own runner (a `rules` frame: its admission follows them as the
-    /// in-place path's does). A change of the switches is a change of that runner's state: what it refused for a
-    /// reason that did not end by itself is offered to it again ([`Queue::never_may_end`]).
-    pub(super) fn send_rules(&self, st: &mut Core) {
-        let (battery_ok, heavy_until, max_job_mib) = self.local.switches();
-        Self::never_may_end(st, LOCAL);
-        if let Some(r) = st.runners.get(LOCAL) {
+    /// The switches of runner NAME as they stand, to its `serve` (a `rules` frame: its admission follows them, as the
+    /// in-place path's does here): its battery pause, and for this machine the laptop-only mode's end. A change of the
+    /// switches is a change of that runner's state: what it refused for a reason that did not end by itself is offered
+    /// to it again ([`Queue::never_may_end`]).
+    pub(super) fn send_rules(&self, st: &mut Core, name: &str) {
+        let (battery_ok, heavy_until) = if name == LOCAL {
+            self.local.switches()
+        } else {
+            (!st.battery_paused.contains(name), None)
+        };
+        Self::never_may_end(st, name);
+        if let Some(r) = st.runners.get(name) {
             r.session.send(Frame::Rules {
                 battery_ok,
                 heavy_until,
-                max_job_mib,
             });
         }
     }
@@ -738,6 +843,7 @@ impl Queue {
         &self,
         st: &mut Core,
         id: &str,
+        record: Option<&QJob>,
         now: u64,
         hist: &Histories,
     ) -> Vec<String> {
@@ -745,53 +851,56 @@ impl Queue {
         if self.local.ran_on_battery(id) {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
-        lines.extend(Self::sizing_lines(st, id));
+        lines.extend(record.map_or_else(Vec::new, |q| Self::sizing_lines(st, q)));
+        lines.extend(Self::disk_of_results(st, id));
         // the job's own record of each attempt's outputs (the attempts' map forgets an attempt at its end)
-        if let Some(j) = st.store.get(id) {
+        if let Some(j) = record {
             let mut lends: Vec<_> = j.lends.iter().collect();
             lends.sort_by_key(|(n, _)| *n);
             lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
+            // the phase times: the hub's own rows from the phase history, then its runner's from the job's end
+            let events = hist.get(id).map(|h| h.as_slice()).unwrap_or_default();
+            lines.extend(jb::phase_rows::lines(events, j.phase.ended(), now));
         }
         lines
     }
 
     /// The lines of `jobs why` for job ID's sizing (design §10): its key's estimate and where it came from, the need,
-    /// the probe slot, the warm mode and its record, and the `oom` attempts (with the end when the machine could not
-    /// give more). A job the store does not hold has none.
-    pub(super) fn sizing_lines(st: &Core, id: &str) -> Vec<String> {
+    /// the settle rule of a key with no rows, the warm mode and its record, and the `oom` attempts (with the end when the
+    /// machine could not give more).
+    pub(super) fn sizing_lines(st: &Core, q: &QJob) -> Vec<String> {
         use forseti::why;
-        let Some(q) = st.store.get(id) else {
-            return vec![];
-        };
         if q.kind == jb::Kind::Canary {
             return vec![];
         }
-        let machine = q
-            .phase
-            .site()
-            .map_or_else(|| LOCAL.to_string(), |s| s.name().to_string());
-        let basis = st.basis_on(&q.spec, q.place.sizing.as_ref(), &machine, q.evictions);
-        let rows: Vec<forseti::HistRow> = st
-            .history_of(&forseti::history_key(&q.spec))
-            .into_iter()
-            .filter(|r| r.machine == machine)
-            .collect();
-        // the `{jobs}` of its newest run here: what the need is shown at besides one job
-        let jobs = rows
-            .iter()
-            .max_by_key(|r| r.at)
-            .map_or(1, |r| r.sz.jobs.max(1));
-        let unit_mib = basis.unit_mib.unwrap_or(basis.settings.unit_mib);
+        // a job that has no machine yet is judged on the runner where it may start with the smaller figure (this machine at
+        // a tie): its history there is what an offer to it reads
+        let machine = match q.phase.site() {
+            Some(s) => s.name().to_string(),
+            None => st
+                .runners
+                .keys()
+                .max_by_key(|name| (st.pause_swap_of(name), *name == LOCAL))
+                .cloned()
+                .unwrap_or_else(|| LOCAL.to_string()),
+        };
+        // the one estimate: the figure an offer to that machine carries, so the need line is the grant's reserve
+        let project = q.place.sizing.as_ref();
+        let mut basis = st.basis_on(&q.spec, project, &machine, q.evictions);
+        let oomed = !q.oom_grants.is_empty();
+        let (estimate, from) = st.estimate_from(&q.spec, project, &machine, q.evictions, oomed);
+        basis.estimate = estimate;
+        let run = match basis.mode {
+            forseti::WarmMode::Warm => forseti::estimate::RunMode::Warm,
+            forseti::WarmMode::Cold { .. } => forseti::estimate::RunMode::Cold,
+        };
+        let swap = st.pause_swap_of(&machine);
         let mut lines = vec![
-            why::estimate_line(&basis.estimate),
-            why::need_line(&basis.estimate, jobs, unit_mib),
+            why::estimate_line(&basis.estimate, run),
+            why::need_line(&basis.estimate, from, q.spec.mem_mib.min, swap),
         ];
-        lines.extend(why::probe_line(
-            &basis.estimate,
-            q.spec.heavy(),
-            basis.settings.probes,
-        ));
-        lines.extend(why::warm_lines(&basis.mode, &forseti::warm::record(&rows)));
+        lines.extend(why::no_rows_line(&basis.estimate).map(String::from));
+        lines.extend(why::warm_lines(&basis.mode));
         let end = match &q.phase {
             Phase::Ended(e) => match &e.how {
                 jb::How::Oom(end) => Some(end),
@@ -802,7 +911,7 @@ impl Queue {
         lines.extend(why::oom_lines(&q.oom_grants, end));
         if q.evictions > 0 {
             lines.push(format!(
-                "evictions: {} by its runners' memory ladders; the job ends at {} (evict-max)",
+                "evictions: {} (shed by its runners); after {} (evict-max) no runner sheds it again",
                 q.evictions, basis.settings.evict_max
             ));
         }
@@ -817,6 +926,14 @@ impl Queue {
         hist: &Histories,
     ) -> Vec<runstav::methods::runners::WhyStep> {
         let view = |j: &str| -> Option<super::checks::JobView> {
+            // a job set aside at the start: the end of the chain, with the reason
+            if let Some(why) = st.store.unread(j) {
+                return Some(super::checks::JobView {
+                    text: format!("set aside: {why}; its rows stay in the job store"),
+                    needs: vec![],
+                    eta_s: None,
+                });
+            }
             let q = st.job(j)?;
             let needs: Vec<String> = match &q.phase {
                 Phase::Held(Held::Needs(ids)) => ids.clone(),
@@ -825,7 +942,7 @@ impl Queue {
             let machine = q.phase.site().map(|s| s.name().to_string());
             let text = match (&machine, needs.first()) {
                 (None, Some(n)) => format!("waits for job {n}"),
-                (None, None) => waits(&q.phase),
+                (None, None) => Self::wait_words(st, &q),
                 (Some(m), _) => format!("runs on {m}"),
             };
             let joined = q
@@ -867,7 +984,6 @@ impl Queue {
     /// `jobs/status`'s machine block: each machine's memory, reservations, pressure, island and disk.
     pub(super) fn machine_block_in(
         &self,
-        b2: &saman::Blocking,
         st: &mut Core,
         now: u64,
     ) -> Vec<runstav::methods::runners::MachineLine> {
@@ -884,31 +1000,33 @@ impl Queue {
                 })
                 .collect()
         };
-        // the filesystem's allocation, and the alarm when an io-heavy job would wait on it (Task 28)
+        // the filesystem's allocation: no shortage and no wait comes from it
         let notes_of = |name: &str| -> Vec<String> {
             let mut notes: Vec<String> = disks
                 .iter()
                 .filter(|d| d.machine == name)
                 .filter_map(|d| d.btrfs_unallocated)
-                .flat_map(|b| {
+                .map(|b| {
                     let gib = b as f64 / (1u64 << 30) as f64;
-                    let mut v = vec![format!("btrfs: {gib:.1} GiB unallocated")];
-                    if b < 4 << 30 {
-                        v.push(
-                            "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance"
-                                .to_string(),
-                        );
-                    }
-                    v
+                    format!("btrfs: {gib:.1} GiB unallocated")
                 })
                 .collect();
-            // the output pool: each output folder with its size and idle time
+            // the parts of build results, each with its size and idle time
             for d in disks.iter().filter(|d| d.machine == name) {
                 notes.extend(super::disk::pool_lines(d, now));
-                // a quota that nothing may be removed for: the pass took nothing, and what holds the rest
+                // a budget that nothing may be removed for: the pass took no live item, what holds the rest, and the
+                // biggest part of a result (what the user may remove)
                 if let Some(q) = &d.quota_short {
+                    let pool = q.pool.as_ref().map_or(String::new(), |f| {
+                        format!(
+                            "; the biggest part of a build result is {} ({:.1} GB)",
+                            f.id,
+                            f.bytes as f64 / 1e9
+                        )
+                    });
                     notes.push(format!(
-                        "the owner's quota is not met ({:.1} GB over) and nothing was removed for it: {} ({:.1} GB) stays: {}",
+                        "{} is not met ({:.1} GB over) and no live item was removed for it: {} ({:.1} GB) stays: {}{pool}",
+                        q.budget.words(),
                         q.over as f64 / 1e9,
                         q.holder,
                         q.holder_bytes as f64 / 1e9,
@@ -918,68 +1036,57 @@ impl Queue {
             }
             notes
         };
-        let mut lines = vec![];
-        let running = st.local_running_now();
-        let reserved: u64 = running.iter().map(|r| r.reserve_mib).sum();
-        let mut local = MachineLine {
-            name: LOCAL.to_string(),
-            free_mib: 0,
-            reserved_mib: reserved,
-            running: running.len() as u32,
-            psi: None,
-            island: None,
-            disk: disk_of(LOCAL),
-            notes: notes_of(LOCAL),
-            degraded: self.local.degraded(),
-            jobs_off: !self.local.jobs_on(),
-        };
-        if let Some((m, _)) = self.local.state(b2, &running, st.last_local_start, now) {
-            local.free_mib = m.mem_available_mib;
-            local.psi = Some((m.psi.mem_some10, m.psi.cpu_some10, m.psi.io_full10));
-            local.island = m
-                .island
-                .as_ref()
-                .and_then(|i| i.busy.as_ref().map(|j| j.0.clone()));
-        }
-        if let Some((state, out)) = self
-            .local
-            .ladder_state(b2, &running, st.last_local_start, now)
-        {
-            local
-                .notes
-                .push(super::local::ladder_text(out.level, running.len()));
-            local
-                .notes
-                .extend(forseti::why::ladder_line(&out, &state, now));
-        }
-        local.notes.extend(st.guards.values().cloned());
-        // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so it
-        // joins this line (those jobs are on a runner, not `here`, so nothing is counted twice), never a line of its own
-        if let Some(r) = st.runners.get(LOCAL) {
-            let on: Vec<(&String, &OnMachine)> =
-                st.on.iter().filter(|(_, o)| o.machine == LOCAL).collect();
-            local.reserved_mib += on.iter().map(|(id, o)| st.held_mib(id, o)).sum::<u64>();
-            local.running += on.len() as u32;
-            if local.free_mib == 0 {
-                local.free_mib = r.ready.as_ref().map_or(0, |rd| rd.available_mib);
+        // one line per machine from its last `state` frame: free for jobs is the frame's figure, never one of the hub's
+        // own (the allocator design, 5.6, F9)
+        let waiters = st.disk_limit_waiters();
+        let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
+            let mut notes: Vec<String> = Self::low_disk(st, name, now).into_iter().collect();
+            if name != LOCAL {
+                let taken = r.and_then(|r| r.link.account());
+                notes.extend(taken.map(|who| sleipnir::serve::account::taken_text(name, who)));
             }
-        }
-        lines.push(local);
-        for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
-            let on: Vec<(&String, &OnMachine)> =
-                st.on.iter().filter(|(_, o)| &o.machine == name).collect();
-            lines.push(MachineLine {
-                name: name.clone(),
-                free_mib: r.ready.as_ref().map_or(0, |rd| rd.available_mib),
-                reserved_mib: on.iter().map(|(id, o)| st.held_mib(id, o)).sum(),
+            notes.extend(notes_of(name));
+            let rd = r.and_then(|r| r.ready.as_ref());
+            if let (Some(waiting), Some(limit)) = (
+                waiters.get(name),
+                rd.and_then(|rd| st.disk_limit_of(name, rd)),
+            ) {
+                notes.push(format!(
+                    "disk limit: {limit} disk jobs at one time; {waiting} jobs wait for it"
+                ));
+            }
+            let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
+            MachineLine {
+                name: name.to_string(),
+                free_mib: rd.map_or(0, |rd| rd.state.free_for_jobs_mib),
+                // what the jobs placed there need, counted with them (`running`): a restart reads it back from the store
+                need_mib: on.iter().map(|(_, o)| o.need_mib).sum(),
                 running: on.len() as u32,
+                control: rd.map(|rd| frame_control(&rd.state)),
+                terms: rd.map(|rd| frame_terms(&rd.state)),
                 psi: None,
                 island: None,
                 disk: disk_of(name),
-                notes: notes_of(name),
-                degraded: None,
+                notes,
                 jobs_off: false,
-            });
+            }
+        };
+        let mut lines = vec![];
+        // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so its
+        // line is this machine's; the in-place jobs here add their memory and count (they are not on the runner, so
+        // nothing is counted twice)
+        let mut local = line_of(LOCAL, st.runners.get(LOCAL));
+        let running = st.local_running_now();
+        local.need_mib += running.iter().map(|r| r.reserve_mib).sum::<u64>();
+        local.running += running.len() as u32;
+        local.jobs_off = !self.local.jobs_on();
+        local.notes.extend(st.guards.values().cloned());
+        local
+            .notes
+            .extend(self.local.account_taken().map(|d| d.why));
+        lines.push(local);
+        for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
+            lines.push(line_of(name, Some(r)));
         }
         lines
     }
@@ -987,7 +1094,8 @@ impl Queue {
     /// `jobs/status`'s waiters: each queued job's place in the order the scheduler reads at its tick (the effective
     /// priority, lifted by what waits on a job and by its own wait, then the shortest expected job first;
     /// `forseti::queue_order`, less the fairness between projects that the tick adds), the priority that order reads,
-    /// and the head of the queue with what it needs. Read from the store each time, never kept.
+    /// and the head of the queue with what it needs. A job the user paused has no place and is never the head: it waits
+    /// for the user, not for room. Read from the store each time, never kept.
     pub(super) fn waiter_lines_in(
         &self,
         st: &mut Core,
@@ -997,19 +1105,18 @@ impl Queue {
         let eff = Self::effective_in(st, &all);
         let queued: Vec<Job> = live
             .iter()
-            .filter(|j| j.phase.queued())
+            .filter(|j| j.phase.queued() && !matches!(j.phase, Phase::Held(Held::Paused { .. })))
             .map(Self::forseti_job)
             .collect();
         let now = crate::clock::wall_secs() as u64;
-        let expected: HashMap<JobId, Expected> = queued
-            .iter()
-            .map(|j| (j.id.clone(), st.expected_on(&j.spec, LOCAL)))
-            .collect();
+        // the tick's own order input: each job's expected time on the machine it waits for
+        let expected = Self::order_expected(st, &queued);
         let order = forseti::queue_order(&queued, &eff, &|id| expected[id], now);
         let by_id: HashMap<&JobId, &Job> = queued.iter().map(|j| (&j.id, j)).collect();
+        // the head's need is its own room figure (the need of its room refusal), never its declared minimum
         let head = order
             .first()
-            .map(|id| (id.0.clone(), by_id[id].spec.mem_mib.min));
+            .map(|id| (id.0.clone(), Self::head_need(st, &id.0)));
         let total = order.len() as u32;
         order
             .iter()
@@ -1018,7 +1125,7 @@ impl Queue {
                 job: id.0.clone(),
                 place: i as u32 + 1,
                 total,
-                head_need_mib: head.as_ref().map(|(_, mib)| *mib),
+                head_need_mib: head.as_ref().and_then(|(_, mib)| *mib),
                 priority: forseti::ordered_priority(by_id[id], &eff, now).number(),
                 head: head.as_ref().map(|(h, _)| h.clone()),
             })
@@ -1039,7 +1146,9 @@ impl Queue {
                 continue;
             }
             for (m, rows) in machines {
-                by_machine.entry(m.clone()).or_default().extend(rows.iter());
+                // a run that was paused says nothing of how long the job takes
+                let steady = rows.iter().filter(|r| !r.disturbed);
+                by_machine.entry(m.clone()).or_default().extend(steady);
             }
         }
         by_machine
@@ -1170,6 +1279,163 @@ impl Queue {
             }
         }
     }
+
+    /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK, which says
+    /// false once the viewer is gone. The watch's id.
+    pub(super) fn telemetry_watch_in(
+        &self,
+        st: &mut Core,
+        conn: u64,
+        runner: &str,
+        (level, ids, every_ms): (hofr::telemetry::Level, Vec<String>, u64),
+        sink: super::telemetry::Sink,
+    ) -> villa::Result<u64> {
+        let Some(r) = st.runners.get(runner) else {
+            return Err(villa::Error::not_found(format!("no runner {runner}")));
+        };
+        let session = r.session.clone();
+        let id = st.telemetry.watch(conn, runner, sink);
+        if !session.send(Frame::TelemetryWatch {
+            id,
+            level,
+            ids,
+            every_ms,
+        }) {
+            st.telemetry.unwatch(id);
+            return Err(villa::Error::unavailable(format!(
+                "{runner} is not connected"
+            )));
+        }
+        Ok(id)
+    }
+
+    /// Connection CONN has closed: the job logs, the test progress and the runners' samples that it followed end.
+    pub fn conn_closed(&self, conn: u64) {
+        self.feed().closed(conn);
+        self.tests_feed().closed(conn);
+        self.tell_owner(move |_, _, st| {
+            for (id, runner) in st.telemetry.closed(conn) {
+                if let Some(r) = st.runners.get(&runner) {
+                    r.session.send(Frame::TelemetryUnwatch { id });
+                }
+            }
+        });
+    }
+
+    /// The viewer under ID is done: its runner stops sending.
+    pub fn telemetry_unwatch(&self, id: u64) {
+        self.tell_owner(move |_, _, st| {
+            if let Some(runner) = st.telemetry.unwatch(id)
+                && let Some(r) = st.runners.get(&runner)
+            {
+                r.session.send(Frame::TelemetryUnwatch { id });
+            }
+        });
+    }
+
+    /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
+    pub(super) fn telemetry_range_in(
+        &self,
+        st: &mut Core,
+        runner: &str,
+        range: hofr::telemetry::Range,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<super::super::telemetry::Answered>> {
+        let Some(r) = st.runners.get(runner) else {
+            return Err(villa::Error::not_found(format!("no runner {runner}")));
+        };
+        let session = r.session.clone();
+        let (id, rx) = st.telemetry.range(runner);
+        if !session.send(Frame::TelemetryRange { id, range }) {
+            st.telemetry.forget(id);
+            return Err(villa::Error::unavailable(format!(
+                "{runner} is not connected"
+            )));
+        }
+        Ok(rx)
+    }
+
+    /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
+    pub(super) fn disk_view_in(
+        &self,
+        st: &mut Core,
+        machine: Option<&str>,
+        now: u64,
+    ) -> Vec<super::disk::DiskView> {
+        st.disk.view(machine, now)
+    }
+
+    /// Every runner's network facts, or RUNNER's (`runners/net`), sorted by name; `not_found` for a runner the queue does
+    /// not hold.
+    pub(super) fn net_view_in(
+        &self,
+        st: &mut Core,
+        runner: Option<&str>,
+    ) -> villa::Result<Vec<runstav::methods::runners::RunnerNet>> {
+        if let Some(n) = runner
+            && !st.runners.contains_key(n)
+        {
+            return Err(villa::Error::not_found(format!("no runner {n}")));
+        }
+        let mut out: Vec<_> = st
+            .runners
+            .iter()
+            .filter(|(n, _)| runner.is_none_or(|w| w == n.as_str()))
+            .map(|(n, r)| crate::runners::netfacts::runner_net(n, r.probed, &r.net))
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
+    pub(super) fn disk_pin_in(
+        &self,
+        st: &mut Core,
+        machine: &str,
+        id: &str,
+        on: bool,
+    ) -> villa::Result<()> {
+        st.disk.user_pin(machine, id, on)?;
+        Self::send_pins(st, machine);
+        Ok(())
+    }
+
+    /// The user's `runner reclaim`: MACHINE's runner plans it from its own register and policy (DRY_RUN: only the plan,
+    /// nothing removed). The receiver of the plan, in the order its items go.
+    pub(super) fn disk_reclaim_in(
+        &self,
+        st: &mut Core,
+        machine: &str,
+        dry_run: bool,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>> {
+        if st.disk.machine(machine).is_none() {
+            return Err(villa::Error::not_found(format!(
+                "no disk report from {machine}"
+            )));
+        }
+        Self::send_pins(st, machine);
+        let (order, rx) = st.disk.ask_reclaim(machine, dry_run);
+        let sent = st
+            .runners
+            .get(machine)
+            .is_some_and(|r| r.session.send(Frame::Reclaim { order, dry_run }));
+        if !sent {
+            st.disk.reclaimed(order, Vec::new());
+            return Err(villa::Error::unavailable(format!(
+                "{machine} is not connected"
+            )));
+        }
+        Ok(rx)
+    }
+
+    /// The hub's policy source joins the disk register.
+    pub(super) fn set_disk_policy_in(&self, st: &mut Core, f: super::disk::PolicyFn) {
+        st.disk.set_policy_source(f);
+    }
+
+    /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
+    pub(super) fn add_disk_source_in(&self, st: &mut Core, s: Arc<dyn forseti::disk::DiskSource>) {
+        st.disk.add_source(s);
+    }
 }
 
 /// How many of the latest runs the usual time reads.
@@ -1185,13 +1451,14 @@ mod lend_tests {
     // cold, by which rule, or why it built in folders of its own
     #[test]
     fn jobs_why_words_each_attempts_lend_fact() {
+        let read = |v: Value| serde_json::from_value::<Lend>(v).unwrap();
         let lent = serde_json::json!({"outcome": "lent", "folders": [
             {"output": "target", "folder": "o2", "warm": true, "pick": "stage"},
             {"output": "deps", "folder": "o1", "warm": false, "pick": "new"},
             {"output": "doc", "folder": "o4", "warm": true, "pick": "new", "seeded_from": "o2"},
         ]});
         assert_eq!(
-            lend_line(2, &lent),
+            lend_line(2, &read(lent)),
             "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source), deps o1 (cold; a new folder), doc o4 (warm; a new folder, a copy of o2)"
         );
         // a pass that removed the units it did not use says how much that freed
@@ -1199,27 +1466,50 @@ mod lend_tests {
             {"output": "target", "folder": "o2", "warm": true, "pick": "stage", "pruned_bytes": 5 * 1_048_576},
         ]});
         assert_eq!(
-            lend_line(2, &pruned),
+            lend_line(2, &read(pruned)),
             "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; freed 5 MiB of units it did not use)"
+        );
+        // how far the folder's last build is from the job's tree
+        let far = |n: u32| {
+            let fact = serde_json::json!({"outcome": "lent", "folders": [
+                {"output": "target", "folder": "o2", "warm": true, "pick": "stage", "distance": n},
+            ]});
+            lend_line(2, &read(fact))
+        };
+        let start =
+            "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; ";
+        assert_eq!(far(0), format!("{start}built from the same files)"));
+        assert_eq!(
+            far(1),
+            format!("{start}1 file differs from what it was built from)")
+        );
+        assert_eq!(
+            far(3),
+            format!("{start}3 files differ from what it was built from)")
         );
         assert_eq!(
             lend_line(
                 1,
-                &serde_json::json!({"outcome": "private", "reason": "busy"})
+                &read(serde_json::json!({"outcome": "private", "reason": "io"}))
             ),
-            "attempt 1 outputs: built in folders of its own (it started cold): busy"
+            "attempt 1 outputs: built in folders of its own (it started cold): io"
         );
         assert_eq!(
             lend_line(
                 3,
-                &serde_json::json!({"outcome": "not-pooled", "reason": "network"})
+                &read(serde_json::json!({"outcome": "not-pooled", "reason": "network"}))
             ),
             "attempt 3 outputs: not pooled: network"
         );
-        // a shape it does not know is shown as it is
+        let started = serde_json::json!({"outcome": "started", "outputs": [
+            {"output": "target", "from": {"job": "b1", "output": "target"}, "distance": 0, "parts": 2},
+            {"output": "deps", "from": {"job": "b0", "output": "deps"}, "distance": 1, "parts": 0},
+            {"output": "doc", "parts": 0},
+        ]});
         assert_eq!(
-            lend_line(4, &serde_json::json!({"outcome": "later"})),
-            r#"attempt 4 outputs: {"outcome":"later"}"#
+            lend_line(1, &read(started)),
+            "attempt 1 outputs: target starts from b1/target, built from the same files (2 parts), \
+             deps starts from b0/deps, 1 file differs (a copy), doc started empty"
         );
     }
 }

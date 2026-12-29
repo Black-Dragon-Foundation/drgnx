@@ -6,8 +6,8 @@
 //!
 //! A [`Budget`] looks at the waiter every `step`. A look that comes late (more than two steps after the last one) means
 //! the host did not run the waiter, and counts as one step. The window is spent only by the time the waiter ran. A hard
-//! outer cap ends a wait that is never run: [`Budget::OUTER`] times the window of wall time. Then the failure says so
-//! ([`Over::HostStalled`]), so nobody reads it as a slow answer.
+//! outer cap ends a wait that is never run, or never charged: [`Budget::OUTER`] times the window of wall time. Then the
+//! failure says so ([`Over::HostStalled`]), so nobody reads it as a slow answer.
 //!
 //! Where a virtual clock is installed ([`within`]) the window is plain virtual time: a test moves it, and no host stalls it.
 
@@ -85,8 +85,9 @@ impl Budget {
         if charged {
             let spent = if gap > self.step * 2 { self.step } else { gap };
             self.ran += spent.saturating_sub(credit);
-            self.wall += gap;
         }
+        // the outer cap counts every stretch, charged or not: a thing that stays busy on its disk ends the wait too
+        self.wall += gap;
         if self.wall >= self.window * Self::OUTER {
             Duration::ZERO
         } else {
@@ -201,6 +202,29 @@ mod tests {
             ended,
             "60 s of wall time end the wait whatever was credited"
         );
+        assert!(matches!(b.over(), Some(Over::HostStalled { .. })));
+    }
+
+    /// The outer cap counts wall time also while the stretch is not charged: a wait for a thing that stays busy on its
+    /// disk still ends (c51-all2: a conformance wait of 30 s ran 3 min, until the stage's guard stopped it, while a thread
+    /// of the hub stayed on its disk).
+    #[test]
+    fn an_uncharged_wait_still_ends_at_the_outer_cap() {
+        let mut b = Budget::new(MS(1000), MS(100));
+        let mut at = b.last;
+        let mut ended = false;
+        for _ in 0..61 {
+            at += MS(100);
+            if b.look(at, false).is_zero() {
+                ended = true;
+                break;
+            }
+        }
+        assert!(
+            ended,
+            "6 s of wall time end a 1 s wait that is never charged"
+        );
+        assert_eq!(b.ran(), Duration::ZERO);
         assert!(matches!(b.over(), Some(Over::HostStalled { .. })));
     }
 

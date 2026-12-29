@@ -1,4 +1,4 @@
-pub use super::fixture::{FILES, Fix, fix, fixed};
+pub use super::fixture::{FILES, Fix, fix, fix_on, fixed};
 use super::*;
 use urdr::graph::link;
 
@@ -1021,7 +1021,7 @@ fn a_file_changed_inside_one_tick_is_read_again() {
             .unwrap()
             .set_modified(before)
             .unwrap();
-        f.mirrors.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
         let title: String =
             f.db.read(|c| {
                 Ok(c.query_row(
@@ -1121,7 +1121,7 @@ fn a_ledger_that_goes_keeps_what_was_recorded() {
         f.sync(&f.root.join("docs/plans/drgnx/pair.md")).await;
         assert_eq!(ledger_of(&f, "1").await, "none");
         f.import(None, false).await;
-        f.mirrors.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
         let got = implements_of(&f).await;
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].2, "recorded", "{got:?}");
@@ -1186,7 +1186,7 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
             )
             .await
             .unwrap();
-            let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
+            let deny = SharedDeny::load(b, &home, &f._dir.path().join("config"));
             let heard = |_e: ViewEvent| {};
             let got = import_core(
                 &f.db,
@@ -1221,6 +1221,138 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
     .unwrap();
 }
 
+const PAIR: &str = "docs/plans/drgnx/pair.md";
+const PAIR_LEDGER: &str = "docs/plans/drgnx/pair.ledger.md";
+
+/// A plan of one task, TITLE its own, and the ledger beside it with a mark and a ruling.
+async fn plan_with_ledger(f: &Fix, title: &str) {
+    let plan = format!("# {title}\n\n### Task 1: one\n\n- [ ] a\n");
+    put_at(&f.root, PAIR, &plan).await;
+    let ledger = "# SDD ledger — plan: pair.md\nTask 1: complete (commits 1111111..2222222)\nRuling: the tables stay\n";
+    put_at(&f.root, PAIR_LEDGER, ledger).await;
+}
+
+/// How many live records of the plan have the title TITLE.
+async fn titled(f: &Fix, title: &str) -> i64 {
+    let title = title.to_owned();
+    let sql = "select count(*) from entity where title = ?1 and retired_tx is null";
+    f.db.read(move |c| Ok(c.query_row(sql, [title], |r| r.get(0))?))
+        .await
+        .unwrap()
+}
+
+/// A deny file with an entry for the file REL of the root.
+fn denies(f: &Fix, rel: &str) -> String {
+    json!({"version": 1, "entries": [{"kind": "file", "path": f.root.join(rel)}]}).to_string()
+}
+
+fn bypass(f: &Fix) {
+    let broken = f.deny.held().search().unwrap_err();
+    assert!(f.deny.bypass(broken.mark()));
+}
+
+/// An import while the deny file has a problem reads nothing and says the problem; the user's bypass lets it read.
+#[test]
+fn an_import_of_records_waits_for_a_right_deny_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            f.deny_file(b, "{not json");
+            let e = import_result(&f).await.unwrap_err().message;
+            assert!(e.starts_with(norn::deny::DENY_FILE), "{e}");
+            assert_eq!(f.count(RECS).await, 0);
+            bypass(&f);
+            import_result(&f).await.unwrap();
+            assert!(f.count(RECS).await > 0);
+        })
+    })
+    .unwrap();
+}
+
+/// An imported file is read again only while the list lets it: not while the deny file has a problem, and never when the
+/// user keeps it out. The bypass lets it be read.
+#[test]
+fn a_file_is_read_again_only_when_the_deny_list_lets_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            plan_with_ledger(&f, "First").await;
+            f.import(None, false).await;
+            plan_with_ledger(&f, "Second").await;
+            for text in ["{not json".to_owned(), denies(&f, PAIR)] {
+                f.deny_file(b, &text);
+                f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
+                assert_eq!(titled(&f, "Second").await, 0, "{text}");
+                assert_eq!(titled(&f, "First").await, 1, "{text}");
+            }
+            // the bypass holds to the last list with no problem: one that lets the plan be read
+            f.deny_file(b, r#"{"version": 1, "entries": []}"#);
+            f.deny_file(b, "{not json");
+            bypass(&f);
+            f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
+            assert_eq!(titled(&f, "Second").await, 1);
+        })
+    })
+    .unwrap();
+}
+
+/// A ledger that the user keeps out counts as one that is not there: its marks and rulings go, and no later read of its
+/// plan brings them back. While the deny file has a problem they stay.
+#[test]
+fn a_denied_ledger_gives_its_plan_nothing() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            plan_with_ledger(&f, "Pair").await;
+            f.import(None, false).await;
+            let marked = ledger_of(&f, "1").await;
+            assert!(marked.contains("1111111"), "{marked}");
+            assert_eq!(titled(&f, "the tables stay").await, 1);
+
+            f.deny_file(b, "{not json");
+            f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
+            assert_eq!(ledger_of(&f, "1").await, marked);
+            assert_eq!(titled(&f, "the tables stay").await, 1);
+
+            f.deny_file(b, &denies(&f, PAIR_LEDGER));
+            let writer = f.db.graph_writer().unwrap();
+            norn::privacy::apply(writer, f.deny.held().now())
+                .await
+                .unwrap();
+            // the plan is read twice, once after an edit
+            for title in ["Pair", "Pair again"] {
+                plan_with_ledger(&f, title).await;
+                f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
+                assert_eq!(titled(&f, title).await, 1);
+                assert_eq!(ledger_of(&f, "1").await, "none");
+                assert_eq!(titled(&f, "the tables stay").await, 0);
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// A list that comes in force while files are read under the one before it: what it denies goes again, though its own
+/// removal came before the write.
+#[test]
+fn what_a_newer_list_denies_goes_after_a_read_under_the_older_one() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            plan_with_ledger(&f, "Pair").await;
+            let was = f.deny.held().now();
+            f.import(None, false).await;
+            let lane = Some(f.mirrors.lane());
+            if_moved(lane, &f.db, &f.deny, &was).await.unwrap();
+            assert_eq!(titled(&f, "Pair").await, 1);
+            f.deny_file(b, &denies(&f, PAIR));
+            if_moved(lane, &f.db, &f.deny, &was).await.unwrap();
+            assert_eq!(titled(&f, "Pair").await, 0);
+        })
+    })
+    .unwrap();
+}
+
 /// A spec a plan names inside the user's `~/org` (by its path, or through a link) is not read: the hard tier
 /// denies the file whatever names it (`a-spec-into-org-is-not-sent`, `a-spec-symlink-into-org-is-not-sent`).
 #[test]
@@ -1245,7 +1377,7 @@ fn a_spec_a_plan_names_inside_org_is_never_read() {
         )
         .await
         .unwrap();
-        let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
+        let deny = SharedDeny::load(b, &home, &f._dir.path().join("config"));
         let heard = |_e: ViewEvent| {};
         import_core(
             &f.db,
@@ -1317,8 +1449,8 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
             )
             .await
             .unwrap();
-            let deny = std::sync::Arc::new(DenyList::load(b, &home, &config));
-            assert_eq!(deny.check(b, &reading), Verdict::OptedIn);
+            let deny = SharedDeny::load(b, &home, &config);
+            assert_eq!(deny.held().now().check(b, &reading), Verdict::OptedIn);
             let heard = |_e: ViewEvent| {};
             import_core(
                 &f.db,
@@ -1506,7 +1638,7 @@ fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
             eitri::fs::write_async(org.join("board.org"), "* TODO a board item\n")
                 .await
                 .unwrap();
-            let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
+            let deny = SharedDeny::load(b, &home, &f._dir.path().join("config"));
             let heard = |_e: ViewEvent| {};
             let full = import_core(
                 &f.db,
@@ -1879,8 +2011,8 @@ fn a_new_hub_reads_an_imported_file_from_the_file_alone() {
         let p = imported(&f).await;
         let before = eitri::fs::read_to_string_async(&p).await.unwrap();
         let fresh = Mirrors::default();
-        fresh.start(&f.owners);
-        assert_eq!(fresh.sync(&f.db, &p).await.unwrap(), 0);
+        fresh.start(&f.owners, f.deny.clone());
+        assert_eq!(fresh.sync(&f.db, &p, &f.deny).await.unwrap(), 0);
         assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), before);
     })
 }
@@ -2222,7 +2354,7 @@ fn an_adopted_file_that_grows_past_the_limit_is_forgotten_not_rewritten() {
         .unwrap();
         let big = big_plan();
         put_at(&f.root, rel, &big).await;
-        f.mirrors.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
         assert_eq!(
             eitri::fs::read_to_string_async(&p).await.unwrap(),
             big,
@@ -2274,7 +2406,7 @@ fn an_adopted_file_that_became_git_ignored_is_not_rewritten() {
         .unwrap();
         assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), PLAN);
         put_at(&f.root, ".gitignore", "docs/plans/x/ign.md\n").await;
-        f.mirrors.sync_all(&f.db).await.unwrap();
+        f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
         assert_eq!(
             eitri::fs::read_to_string_async(&p).await.unwrap(),
             PLAN,
@@ -2339,7 +2471,7 @@ fn forget_root_retires_and_leaves_every_file_alone() {
                     .is_empty()
             );
             // nothing that follows touches a file either
-            f.mirrors.sync_all(&f.db).await.unwrap();
+            f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
             assert_eq!(snapshot(b, &f.root), before);
         })
     })
@@ -2498,6 +2630,91 @@ fn adopt_on_again_imports_the_root_afresh() {
             );
             assert_eq!(f.count(LIVE_RECS).await, live);
             assert_eq!(snapshot(b, &f.root), before);
+        })
+    })
+    .unwrap();
+}
+
+/// Records import is background work: `sync_all` waits while work.db's disk is saturated (another store of the disk says
+/// so) and goes on once the disk is calm (`stund::Manual`: no disk speed, no real time).
+#[test]
+fn records_import_waits_for_a_calm_disk() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let clock = stund::Manual::default();
+    let _on = clock.on_this_thread();
+    let disks = urdr::disk::Disks::default();
+    saman::block_on_current(async move {
+        let d = disks.clone();
+        let f = crate::clock::blocking(move |b| fix_on(b, Some(d)))
+            .await
+            .unwrap();
+        f.start();
+        f.import(None, false).await;
+        let folder =
+            f.db.graph_writer()
+                .and_then(|w| w.path().parent().map(Path::to_path_buf))
+                .unwrap();
+        let d = disks.clone();
+        let other = crate::clock::blocking(move |b| d.join(b, &folder, "test/other.db"))
+            .await
+            .unwrap()
+            .unwrap();
+        other.report(
+            stund::Instant::ORIGIN + clock.elapsed(),
+            Some((2, urdr::pressure::PressureWhy::BackgroundFull)),
+        );
+        let asleep = clock.sleepers();
+        let done = AtomicBool::new(false);
+        let sync = async {
+            let r = f.mirrors.sync_all(&f.db, &f.deny).await;
+            done.store(true, Ordering::Release);
+            r
+        };
+        let release = async {
+            // the import reached its wait: one more timer on the clock, the wait's own bound
+            let c = clock.clone();
+            saman::spawn_blocking("records-test-wait", move |_b| {
+                skuld::wait_until("the import waits on the saturated disk", 10, || {
+                    (c.sleepers() > asleep).then_some(())
+                })
+            })
+            .await
+            .unwrap();
+            assert!(
+                !done.load(Ordering::Acquire),
+                "a saturated disk holds the import"
+            );
+            // the disk is calm: the wait ends on the disk's reading, and the import goes on
+            other.report(stund::Instant::ORIGIN + clock.elapsed(), None);
+        };
+        let (synced, ()) = tokio::join!(sync, release);
+        synced.unwrap();
+        assert!(done.load(Ordering::Acquire));
+    });
+}
+
+/// Pattern D. The user saves the deny file and nothing tells the hub: the next read of a record file, and the next import,
+/// have the list of that save.
+#[test]
+fn a_save_of_the_deny_file_is_in_force_at_the_next_read_of_a_record_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            plan_with_ledger(&f, "First").await;
+            f.import(None, false).await;
+            let file = f._dir.path().join("config").join(norn::deny::DENY_FILE);
+            let save = |text: &str| eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+
+            plan_with_ledger(&f, "Second").await;
+            save(&denies(&f, PAIR));
+            f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
+            assert_eq!(titled(&f, "Second").await, 0);
+            save(r#"{"version": 1, "entries": []}"#);
+            f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
+            assert_eq!(titled(&f, "Second").await, 1);
+            save("{not json");
+            let e = import_result(&f).await.unwrap_err().message;
+            assert!(e.starts_with(norn::deny::DENY_FILE), "{e}");
         })
     })
     .unwrap();

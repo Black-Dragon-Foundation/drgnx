@@ -108,28 +108,39 @@ pub fn tables(text: &str) -> Vec<Table> {
     out
 }
 
-/// A task number at the start of `s` (`"5: x"` → `"5"`, `"22b (wave B1)"` → `"22b"`): digits and then lowercase letters,
-/// or a capital and then digits, as a word of its own (`"A1 (now): x"` → `"A1"`, `"B: x"` → `"B"`, `"Force"` none).
+/// A task number at the start of `s` (`"5: x"` → `"5"`, `"22b (wave B1)"` → `"22b"`, `"0.1: x"` → `"0.1"`):
+/// digits and then lowercase letters, more of them after each dot that a digit follows, or a capital and then digits,
+/// as a word of its own (`"A1 (now): x"` → `"A1"`, `"B: x"` → `"B"`, `"Force"` none).
 pub fn task_number(s: &str) -> Option<&str> {
-    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        let b = s.as_bytes();
+    let b = s.as_bytes();
+    let run =
+        |from: usize, is: fn(&u8) -> bool| from + b[from..].iter().take_while(|c| is(c)).count();
+    let mut end = run(0, u8::is_ascii_digit);
+    if end == 0 {
         if !b.first().is_some_and(u8::is_ascii_uppercase) {
             return None;
         }
-        let n = 1 + b[1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let n = run(1, u8::is_ascii_digit);
         return (!b.get(n).is_some_and(u8::is_ascii_alphanumeric)).then(|| &s[..n]);
     }
-    let letters = s[digits..]
-        .bytes()
-        .take_while(u8::is_ascii_lowercase)
-        .count();
-    Some(&s[..digits + letters])
+    loop {
+        end = run(end, u8::is_ascii_lowercase);
+        if b.get(end) != Some(&b'.') || !b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+            return Some(&s[..end]);
+        }
+        end = run(end + 1, u8::is_ascii_digit);
+    }
 }
 
 /// The task a heading text opens (`"Task 5: x"` → `"5"`); `None` for any other heading.
 pub fn task_heading(text: &str) -> Option<&str> {
     task_number(text.strip_prefix("Task ")?)
+}
+
+/// The task number that the heading of the task piece RAW (its heading line first) says.
+pub fn piece_number(raw: &str) -> Option<&str> {
+    let line = raw.lines().next()?.trim_start().strip_prefix('#')?;
+    task_heading(line.trim_start_matches('#').trim_start())
 }
 
 /// The task a ledger heading mentions anywhere (`"Library evaluation (Task 5 step 1)"` → `"5"`).

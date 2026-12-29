@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use forseti::JobTrust;
 use forseti::disk::{DiskItem, ItemKind};
 
-use crate::runners::disk::DiskSource;
+use forseti::disk::DiskSource;
 
 /// The `exec` source.
 pub struct ExecSource {
@@ -195,7 +195,7 @@ mod tests {
             left.sort();
             assert_eq!(left, ["xfresh", "xhour", "xrunning", "xweek"]);
             // the folders are the hub's machine's items now, each of the job-folder kind
-            let hub = reg.machine(crate::runners::disk::HUB_MACHINE).unwrap();
+            let hub = reg.machine(forseti::disk::HUB_MACHINE).unwrap();
             assert!(hub.items.values().all(|i| i.kind == ItemKind::JobFolder));
         })
         .unwrap();

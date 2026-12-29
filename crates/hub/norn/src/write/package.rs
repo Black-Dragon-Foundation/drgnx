@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 use vordr::package::TestEdit;
 
 use crate::lifecycle::Refused;
@@ -67,7 +67,7 @@ pub fn build(
         EntityNew {
             id: id.clone(),
             kind: "review_package".into(),
-            project: t.project,
+            home: Home::like(&t),
             title: Some(format!("review package of {task} at {head}")),
             status: Some("done".into()),
             body: None,

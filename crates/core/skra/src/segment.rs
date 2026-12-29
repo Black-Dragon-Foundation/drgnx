@@ -5,12 +5,12 @@
 //! `open` drops and cuts a torn tail. A reader sees what the syncer has written; `sync` waits until everything queued
 //! so far is on disk (shutdown and tests; an editor path never calls it).
 
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::event::{Record, decode, encode};
 use crate::frame::{FRAME, frame, unframe};
@@ -19,40 +19,140 @@ use crate::syncer::{self, Job};
 /// The largest payload a reader accepts (a longer length is a torn or corrupt frame).
 const MAX_PAYLOAD: usize = 1 << 30;
 
+/// Why a log takes no records now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The disk is full, or the user's share of it.
+    DiskFull,
+    /// Anything else, in the system's words.
+    Other(String),
+}
+
+impl Trouble {
+    pub fn of(e: &villa::Error) -> Trouble {
+        use std::io::ErrorKind;
+        let mut at: Option<&(dyn std::error::Error + 'static)> = Some(e);
+        while let Some(e) = at {
+            if e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+            }) {
+                return Trouble::DiskFull;
+            }
+            at = e.source();
+        }
+        Trouble::Other(e.message().to_owned())
+    }
+}
+
+impl std::fmt::Display for Trouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Trouble::DiskFull => f.write_str("the disk is full"),
+            Trouble::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+/// What a writer runs when a log's trouble begins or ends, on the thread that finds it.
+pub type Told = Arc<dyn Fn() + Send + Sync>;
+
+/// The folders under which every write fails, with the reason.
+static REFUSED: Mutex<BTreeMap<PathBuf, std::io::ErrorKind>> = Mutex::new(BTreeMap::new());
+
+/// For a test: from now on each write of a log under `dir` fails for the reason `why` (a full disk), or with none the
+/// writes go through again.
+pub fn refuse_writes_under(dir: &Path, why: Option<std::io::ErrorKind>) {
+    let mut refused = saman::lock(&REFUSED);
+    match why {
+        Some(why) => refused.insert(dir.to_path_buf(), why),
+        None => refused.remove(dir),
+    };
+}
+
+/// Whether a write to `path` is refused ([`refuse_writes_under`]).
+pub(crate) fn refused(path: &Path) -> std::io::Result<()> {
+    let refused = saman::lock(&REFUSED);
+    match refused.iter().find(|(dir, _)| path.starts_with(dir)) {
+        Some((_, why)) => Err((*why).into()),
+        None => Ok(()),
+    }
+}
+
 /// What the syncer thread and the appenders share.
 pub(crate) struct Inner {
     path: PathBuf,
-    /// The append handle: only the syncer thread writes through it.
-    pub(crate) file: File,
+    /// The append handle: only the syncer thread writes through it. None until the syncer has made the file of a segment
+    /// that [`Segment::start`] gave.
+    file: OnceLock<File>,
     /// The next offset to hand out. Held while a frame is queued, so queue order is offset order.
     next: Mutex<u64>,
     flushed: AtomicU64,
-    failed: AtomicBool,
-    why: Mutex<String>,
+    /// Set once: the segment is failed for good.
+    trouble: OnceLock<Trouble>,
+    told: OnceLock<Told>,
 }
 
 impl Inner {
+    fn new(path: PathBuf, valid: u64) -> Inner {
+        Inner {
+            path,
+            file: OnceLock::new(),
+            next: Mutex::new(valid),
+            flushed: AtomicU64::new(valid),
+            trouble: OnceLock::new(),
+            told: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn file(&self) -> Option<&File> {
+        self.file.get()
+    }
+
     pub(crate) fn is_failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+        self.trouble.get().is_some()
     }
 
     pub(crate) fn advance_flushed(&self, n: u64) {
         self.flushed.fetch_add(n, Ordering::AcqRel);
     }
 
-    pub(crate) fn fail(&self, why: &str) {
-        *saman::lock(&self.why) = why.to_string();
-        self.failed.store(true, Ordering::Release);
+    /// The segment is failed for good, for the reason `e`; an earlier reason stays.
+    pub(crate) fn fail(&self, e: &villa::Error) {
+        if self.trouble.set(Trouble::of(e)).is_ok() {
+            self.tell();
+        }
+    }
+
+    /// The syncer made the segment's `file` with its first `n` bytes.
+    pub(crate) fn started(&self, file: File, n: u64) {
+        self.file.get_or_init(|| file);
+        self.longer(n);
+        self.tell();
+    }
+
+    /// The syncer wrote `n` bytes that no appender has a place for.
+    pub(crate) fn longer(&self, n: u64) {
+        *saman::lock(&self.next) += n;
+        self.advance_flushed(n);
+    }
+
+    fn tell(&self) {
+        if let Some(told) = self.told.get() {
+            told();
+        }
     }
 
     fn check(&self) -> villa::Result<()> {
-        if self.is_failed() {
-            let why = saman::lock(&self.why).clone();
-            return Err(villa::Error::io(format!(
+        match self.trouble.get() {
+            Some(why) => Err(villa::Error::io(format!(
                 "the log cannot be written: {why}"
-            )));
+            ))),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -73,7 +173,12 @@ impl Segment {
     pub fn open(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Segment> {
         let path = dir.join(name);
         let valid = match eitri::open_read(b, &path) {
-            Ok(f) => scan(f)?,
+            Ok(f) => {
+                // frames that an earlier handle of this process queued are part of the file: a scan before they are
+                // written would hand out their offsets again, and would cut a frame that is half written
+                syncer::flush(b)?;
+                scan(f)?
+            }
             Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => 0,
             Err(e) => return Err(e.into()),
         };
@@ -82,16 +187,101 @@ impl Segment {
             file.set_len(valid)?;
             eitri::sync::data(b, &file)?;
         }
+        let inner = Inner::new(path, valid);
+        inner.file.get_or_init(|| file);
         Ok(Segment {
-            inner: Arc::new(Inner {
-                path,
-                file,
-                next: Mutex::new(valid),
-                flushed: AtomicU64::new(valid),
-                failed: AtomicBool::new(false),
-                why: Mutex::new(String::new()),
-            }),
+            inner: Arc::new(inner),
         })
+    }
+
+    /// The segment `name` in `dir`, new, with the records that `first` gives as its first ones. The syncer makes both, so
+    /// this never waits on the disk; a file that cannot be made is a failed segment. What a segment of this name had is
+    /// gone, and `first`, which runs before that, can refuse it.
+    pub(crate) fn start(
+        dir: &Path,
+        name: &str,
+        told: Option<Told>,
+        first: impl FnOnce(&saman::Blocking) -> villa::Result<Vec<Record>> + Send + 'static,
+    ) -> villa::Result<Segment> {
+        let seg = Segment {
+            inner: Arc::new(Inner::new(dir.join(name), 0)),
+        };
+        if let Some(told) = told {
+            seg.told(told);
+        }
+        seg.queue(Job::Start {
+            seg: seg.inner.clone(),
+            first: Box::new(move |b| Ok(frames(&first(b)?))),
+        })?;
+        Ok(seg)
+    }
+
+    /// Queues the record that `made` gives; the syncer runs it. Never waits on the disk.
+    pub(crate) fn append_made(
+        &self,
+        made: impl FnOnce(&saman::Blocking) -> villa::Result<Record> + Send + 'static,
+    ) -> villa::Result<()> {
+        self.inner.check()?;
+        self.queue(Job::Made {
+            seg: self.inner.clone(),
+            made: Box::new(move |b| Ok(frames(&[made(b)?]))),
+        })
+    }
+
+    fn queue(&self, job: Job) -> villa::Result<()> {
+        syncer::queue()?
+            .send(job)
+            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))
+    }
+
+    /// Whether the segment has its file: a started one gets it from the syncer.
+    pub(crate) fn has_file(&self) -> bool {
+        self.inner.file().is_some()
+    }
+
+    /// Ends the segment `name` in `dir` that a crash left with no `End`, on the syncer's own thread: nothing that this
+    /// process queued is for it.
+    pub(crate) fn end_left(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<()> {
+        let path = dir.join(name);
+        let valid = scan(eitri::open_read(b, &path)?)?;
+        let seg = Segment {
+            inner: Arc::new(Inner::new(path, valid)),
+        };
+        if seg.ends_with_end(b)? {
+            return Ok(());
+        }
+        Segment::add_left(b, dir, name, &[Record::End])
+    }
+
+    /// Writes `records` at the end of the segment `name` in `dir`, which it makes when there is none, and waits for the disk.
+    /// Only for a segment that no writer has and for which nothing is queued.
+    pub(crate) fn add_left(
+        b: &saman::Blocking,
+        dir: &Path,
+        name: &str,
+        records: &[Record],
+    ) -> villa::Result<()> {
+        let path = dir.join(name);
+        refused(&path)?;
+        let mut file = eitri::open_append(b, &path, Some(0o600))?;
+        file.set_len(scan(eitri::open_read(b, &path)?)?)?;
+        file.write_all(&frames(records))?;
+        Ok(eitri::sync::data(b, &file)?)
+    }
+
+    /// `told` runs when the segment fails, and when the file of a started segment is there.
+    pub(crate) fn told(&self, told: Told) {
+        self.inner.told.get_or_init(|| told);
+    }
+
+    /// Why the segment takes no records; none while it does.
+    pub fn trouble(&self) -> Option<Trouble> {
+        self.inner.trouble.get().cloned()
+    }
+
+    /// The segment takes no more records, for the reason `e`.
+    pub(crate) fn fail(&self, e: &villa::Error) {
+        self.inner.fail(e);
     }
 
     pub fn path(&self) -> &Path {
@@ -120,12 +310,7 @@ impl Segment {
 
     /// Waits until everything queued so far is on disk. `Io` when a write failed.
     pub fn sync(&self, b: &saman::Blocking) -> villa::Result<()> {
-        let (tx, rx) = mpsc::channel();
-        syncer::queue()?
-            .send(Job::Flush { reply: tx })
-            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
-        saman::recv(b, &rx)
-            .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
+        syncer::flush(b)?;
         self.inner.check()
     }
 
@@ -141,7 +326,10 @@ impl Segment {
 
     /// The file's size on disk now.
     pub fn bytes_on_disk(&self) -> u64 {
-        self.inner.file.metadata().map_or(0, |m| m.len())
+        self.inner
+            .file()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len())
     }
 
     /// Whether the last record on disk is an `End` (the writer left this segment). Call it when nothing is queued: a freshly
@@ -172,6 +360,18 @@ impl Segment {
     pub fn reader(b: &saman::Blocking, dir: &Path, name: &str, off: u64) -> Records {
         Records::open(b, &dir.join(name), off)
     }
+}
+
+/// `records` as whole frames.
+fn frames(records: &[Record]) -> Vec<u8> {
+    let (mut payload, mut out) = (Vec::new(), Vec::new());
+    for r in records {
+        payload.clear();
+        encode(r, &mut payload);
+        out.reserve(payload.len() + FRAME);
+        frame(&payload, &mut out);
+    }
+    out
 }
 
 /// The valid length of a segment's file: whole frames from the start.
@@ -239,7 +439,7 @@ pub struct Records {
     first_error: Option<villa::Error>,
     /// Skip a frame that is whole but does not decode (kept in `bad`) instead of ending with an error.
     tolerant: bool,
-    bad: Vec<(u64, String)>,
+    bad: Vec<(u64, String, Vec<u8>)>,
 }
 
 impl Records {
@@ -285,8 +485,8 @@ impl Records {
         self
     }
 
-    /// The frames skipped so far (offset, why), and forgets them.
-    pub fn take_bad(&mut self) -> Vec<(u64, String)> {
+    /// The frames skipped so far (offset, why, payload), and forgets them.
+    pub fn take_bad(&mut self) -> Vec<(u64, String, Vec<u8>)> {
         std::mem::take(&mut self.bad)
     }
 }
@@ -348,7 +548,8 @@ impl Iterator for Records {
                     return Some(Ok((at, r)));
                 }
                 Err(e) if self.tolerant => {
-                    self.bad.push((at, e.message().to_string()));
+                    self.bad
+                        .push((at, e.message().to_string(), payload.to_vec()));
                     self.off += n as u64;
                 }
                 Err(e) => {

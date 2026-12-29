@@ -62,6 +62,7 @@ async fn start(
 /// A limit and what was spent against it are kept across an update that makes runtime.db again.
 #[test]
 fn a_limit_and_its_spend_survive_a_rebuild_of_runtime_db() {
+    urdr::schema::testing::as_the_update();
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         {

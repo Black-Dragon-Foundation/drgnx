@@ -1,0 +1,72 @@
+{
+  "pid": 4242,
+  "socket": "/run/user/1000/drgnx/hub-0.sock",
+  "started": "2026-12-24T18:01:48Z",
+  "proto": 1,
+  "proto_min": 1,
+  "records": 2,
+  "drgnx_version": "be854ca4f8b9dab5e50afc6824f0e804f0bac5f7",
+  "schema": 24,
+  "store": {
+    "schema": 24,
+    "writer": "ready",
+    "writes": 0,
+    "instance": "18ec960ac60ed9af-5e61f",
+    "wal_bytes": 37112,
+    "last_backup": "2026-12-24T21:30:00Z",
+    "backup_ok": true,
+    "batches": 1,
+    "replays": 0,
+    "readers": 0
+  },
+  "mcp": {
+    "sessions": 0,
+    "outside": 0
+  },
+  "runtime": {
+    "version": "0.1.0",
+    "commit": "be854ca4f8b9dab5e50afc6824f0e804f0bac5f7"
+  },
+  "refusals": {
+    "count": 0,
+    "last": []
+  },
+  "job_agents": "every session runs in the job sandbox; where it cannot, none starts",
+  "gateway": {
+    "port": 34000,
+    "registrations": 0,
+    "requests": 0,
+    "errors": 0,
+    "fallbacks": 0,
+    "bytes_in": 0,
+    "bytes_out": 0,
+    "providers": 16,
+    "keys_held": [],
+    "warnings": []
+  },
+  "settings": {
+    "file": "ok",
+    "problems": 0,
+    "presets": 16,
+    "profiles": 7
+  },
+  "watch": {
+    "max_user_watches": 132614,
+    "projects": []
+  },
+  "degraded": [
+    {
+      "part": "runners/local",
+      "kind": "jobs-off",
+      "why": "paused by user: this machine takes no job (`ratatoskr runner resume local` ends it)"
+    }
+  ],
+  "embedder": {
+    "state": "running",
+    "device": {
+      "kind": "gpu",
+      "name": "a GPU",
+      "why": "the engine's build"
+    }
+  }
+}

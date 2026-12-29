@@ -1,15 +1,15 @@
 //! The PTY and the shell on it: a new session whose controlling terminal is the PTY's other side.
 
+use draugr::StdChild;
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcgetwinsize, tcsetwinsize};
 use std::io;
-use std::process::Child;
 
 /// A PTY master and the program running on it.
 pub struct Pty {
     pub master: OwnedFd,
-    pub child: Child,
+    pub child: StdChild,
 }
 
 /// The window size of COLS × ROWS cells of CELL px.
@@ -68,7 +68,9 @@ impl Pty {
             stderr: draugr::Redirect::To(slave),
             ..draugr::Opts::default()
         };
-        let child = draugr::spawn_std(b, &spec, &opts)?;
+        // no fork of the worker: the shell is a `posix_spawn` child with a session of its own, and the terminal is its
+        // controlling terminal by the open (`draugr::spawn_direct`)
+        let child = draugr::spawn_direct(b, &spec, &opts)?;
         set_nonblocking(b, &master)?;
         Ok(Pty { master, child })
     }

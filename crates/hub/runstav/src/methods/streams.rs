@@ -201,6 +201,10 @@ pub struct Status {
     /// A page of the stream's takes in order, each with its cause.
     #[schemars(length(max = 1000))]
     pub takes: Vec<TakeView>,
+    /// For an agent: how many conflicts and documents judged by lines are left out, because the user's deny list keeps the
+    /// document out. Missing when it is none, and for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_out: Option<u64>,
     /// The `cursor` of the next page: each list goes on where it ended; missing at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<PageCursor>,
@@ -237,6 +241,10 @@ pub struct Events {
     /// The stream's version now. While `next` is there, the client has not read every event up to it: it goes on with
     /// `cursor` first, and takes this version only from the last page.
     pub version: Vec<String>,
+    /// For an agent: how many events are left out, because the user's deny list keeps their document out. Missing when it is
+    /// none, and for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_out: Option<u64>,
     /// The `cursor` of the next page; missing at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<PageCursor>,
@@ -375,11 +383,6 @@ pub struct Journal {
     /// How many `taken` rows follow this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
-    /// The user's writer in the hub's registry (32 hex digits): the editor writes its events as this writer.
-    pub writer: String,
-    /// The next event number of that writer in the project's trunk (one more than the highest the stream holds, at least the
-    /// stream's floor; 0 when no branch is open): the editor's one counter for the writer starts at or above it.
-    pub next_seq: u64,
     /// The document id of each path asked for, in the order asked (at most [`JOURNAL_PATHS_MAX`]: the paths' own cap).
     #[schemars(length(max = 256))]
     pub docs: Vec<JournalDoc>,

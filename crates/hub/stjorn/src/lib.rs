@@ -17,7 +17,6 @@
 
 // the hub's paths the moved files use
 use eykt::clock;
-use leidangr::{exec, runners};
 use stofn::{proc, shell_env};
 use vitni::coord;
 #[cfg(test)]
@@ -43,7 +42,8 @@ pub mod bases;
 pub mod brief;
 pub mod budget;
 pub mod budget_detail;
-pub mod checkout;
+pub use norn::checkout;
+pub mod cleared;
 pub mod flakes;
 pub mod forecast;
 pub mod graph;

@@ -166,10 +166,8 @@ pub fn golden(b: &saman::Blocking, name: &str, actual: &str) {
 
 /// The first executable NAME in PATH.
 pub fn find_program(b: &saman::Blocking, name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| eitri::fs::is_file(b, p))
+    stig::Env::process()
+        .find_program(b, name)
         .unwrap_or_else(|| panic!("the check image has no `{name}`"))
 }
 
@@ -199,7 +197,7 @@ done
 pub fn run(b: &saman::Blocking, program: &str, args: &[&str], dir: &Path) -> (String, String) {
     let mut path = vec![install_fake_prog(b, dir)];
     path.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
+        &stig::var_os("PATH").unwrap_or_default(),
     ));
     let joined = std::env::join_paths(path).unwrap();
     let home = dir.join("home");

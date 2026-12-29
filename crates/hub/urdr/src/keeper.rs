@@ -1,0 +1,204 @@
+//! The owner's side of a file's upkeep: what the thread that writes a file keeps (the pressure gauge, the frames that wait
+//! for a checkpoint, the sync thread) and the events that move it. The store thread ([`crate::Store`]) and a caller that
+//! writes on its own thread ([`crate::open_owned`]) both hold one, so the checkpoint trigger, the pressure and the disk's
+//! report have one code. The holder is the one writer of it.
+
+use crate::pressure::{Event, Gauge};
+use crate::sync::Syncer;
+use crate::thread::{Out, WAL_SOFT, asks_again, feed};
+use crate::wal::Frames;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// The owner's upkeep state of one file.
+pub(crate) struct Keeper {
+    gauge: Gauge,
+    out: Out,
+    /// The frames that wait for a checkpoint: the owner is their one writer.
+    frames: Frames,
+    /// A write left the WAL past `WAL_SOFT`: a checkpoint is due (an event of a write, never a timer).
+    due: bool,
+    /// The bytes of a WAL page.
+    page: u64,
+    /// The frames in the log after the last commit: SQLite's WAL hook on the owner's connection sets it.
+    log: Arc<AtomicU64>,
+    /// What was said of a log that is far over its limit.
+    over: Over,
+    syncer: Option<Syncer>,
+}
+
+/// The size at which a log over its limit was last said (none: 0), so that it is said each time that it has doubled and not
+/// at each commit.
+#[derive(Default)]
+struct Over(u64);
+
+impl Over {
+    /// Whether a log of SIZE bytes is to be said now: it is twice its LIMIT, or twice the size said last. A log under its
+    /// limit begins again.
+    fn doubled(&mut self, size: u64, limit: u64) -> bool {
+        if size < limit {
+            self.0 = 0;
+            return false;
+        }
+        let due = size >= self.0.max(limit).saturating_mul(2);
+        if due {
+            self.0 = size;
+        }
+        due
+    }
+}
+
+impl Keeper {
+    pub(crate) fn new(
+        gauge: Gauge,
+        out: Out,
+        page: u64,
+        log: Arc<AtomicU64>,
+        syncer: Option<Syncer>,
+    ) -> Keeper {
+        Keeper {
+            gauge,
+            out,
+            frames: Frames::default(),
+            due: false,
+            page,
+            log,
+            over: Over::default(),
+            syncer,
+        }
+    }
+
+    /// A measurement of the owner's work (a commit's time, a request's age) goes to the gauge.
+    pub(crate) fn feed(&mut self, event: Event) {
+        feed(&mut self.gauge, &self.out, event);
+    }
+
+    /// A checkpoint ran: what it copied back is no longer pending, and the gauge hears it. The report asks the next
+    /// checkpoint while frames wait over the soft limit and this one made progress (no progress is a reader holding the
+    /// log: a write asks again).
+    pub(crate) fn checkpointed(&mut self, in_log: u64, copied: u64) {
+        self.frames.checkpointed(in_log, copied);
+        if in_log == 0 {
+            // a write that changes nothing runs no hook: it must not find the count of the log that was cut
+            self.log.store(0, Ordering::Relaxed);
+        }
+        let pending = self.frames.pending() * self.page;
+        self.feed(Event::Checkpointed(pending));
+        if asks_again(copied, pending)
+            && let Some(s) = &self.syncer
+        {
+            s.ask();
+        }
+    }
+
+    /// A write committed: its time (when the owner measures it) with the bytes that it wrote, then the frames that wait in
+    /// the log, go to the gauge, and a log past `WAL_SOFT` makes a checkpoint due.
+    pub(crate) fn committed(&mut self, took: Option<Duration>) {
+        let written = self.frames.committed(self.log.load(Ordering::Relaxed));
+        if let Some(took) = took {
+            let bytes = written * self.page;
+            self.feed(Event::Commit { took, bytes });
+        }
+        let wal = self.frames.pending() * self.page;
+        self.feed(Event::Wal(wal));
+        if wal > WAL_SOFT {
+            self.due = true;
+        }
+        let (size, limit) = (
+            self.frames.total() * self.page,
+            self.gauge.limits().wal_hard,
+        );
+        if let Some(s) = &self.syncer {
+            s.committed(size, limit);
+        }
+        if self.over.doubled(size, limit) {
+            tracing::warn!(
+                store = %self.out.name,
+                bytes = size,
+                limit,
+                "urdr: the log of the store is over its limit: a read that does not end keeps it from being cut"
+            );
+        }
+    }
+
+    /// Whether background work waits for the cut of the log. The report of each try wakes the store, which asks this again
+    /// ([`crate::cuts`]).
+    pub(crate) fn is_cutting(&self) -> bool {
+        self.syncer.as_ref().is_some_and(Syncer::is_cutting)
+    }
+
+    /// When a checkpoint is due, ask the sync thread (which flushes on a connection of its own: nothing here waits) and say
+    /// so.
+    pub(crate) fn ask_if_due(&mut self) -> bool {
+        if !self.due {
+            return false;
+        }
+        self.due = false;
+        if let Some(s) = &self.syncer {
+            s.ask();
+        }
+        true
+    }
+
+    /// A `TRUNCATE` checkpoint is asked of the sync thread, which answers REPLY when it has run (a store with no sync
+    /// thread, a read-only one, answers that it cannot).
+    pub(crate) fn truncate(&mut self, reply: tokio::sync::oneshot::Sender<crate::Result<bool>>) {
+        match &self.syncer {
+            Some(s) => s.truncate(reply),
+            None => {
+                saman::delivered(reply.send(Err(crate::Error::ReadOnly)), "urdr truncate");
+            }
+        }
+    }
+
+    /// Another file stands at the path and is open now: its pages are PAGE bytes, nothing of it waits for a checkpoint,
+    /// and SYNCER is its sync thread (the old one ends).
+    pub(crate) fn reopened(&mut self, b: &saman::Blocking, page: u64, syncer: Option<Syncer>) {
+        if let Some(s) = self.syncer.take() {
+            s.end(b);
+        }
+        self.syncer = syncer;
+        self.page = page;
+        self.frames = Frames::default();
+        self.due = false;
+        self.log.store(0, Ordering::Relaxed);
+    }
+
+    /// The sync thread ends and its connection closes, before the store opens another file at its path
+    /// ([`Keeper::reopened`] gives the next one).
+    pub(crate) fn let_go(&mut self, b: &saman::Blocking) {
+        if let Some(s) = self.syncer.take() {
+            s.end(b);
+        }
+    }
+
+    /// The sync thread ends, and its connection closes.
+    pub(crate) fn end(self, b: &saman::Blocking) {
+        if let Some(s) = self.syncer {
+            s.end(b);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Over;
+
+    /// The log over its limit is said at twice the limit and then each time that it has doubled, not at each commit; after a
+    /// cut it begins again.
+    #[test]
+    fn a_log_over_its_limit_is_said_each_time_that_it_has_doubled() {
+        let mut over = Over::default();
+        let said = |over: &mut Over, sizes: &[u64]| -> Vec<u64> {
+            let due = |s: &&u64| over.doubled(**s, 64);
+            sizes.iter().filter(due).copied().collect()
+        };
+        assert_eq!(
+            said(&mut over, &[10, 64, 127, 130, 140, 259, 260, 500, 530]),
+            [130, 260, 530]
+        );
+        assert_eq!(said(&mut over, &[0, 100, 128]), [128], "after a cut");
+        assert_eq!(said(&mut Over::default(), &[u64::MAX - 1]), [u64::MAX - 1]);
+    }
+}

@@ -17,7 +17,7 @@ fn web_proxy_rows_hold_without_the_sandbox() {
         let rows = row::parse_file(b, &file, Platform::Linux).unwrap();
         assert_eq!(rows.len(), 10, "the web proxy's rows");
         let opts = Opts {
-            ratatoskr: PathBuf::from("/nonexistent/ratatoskr"),
+            ratatoskr: PathBuf::from("/nonexistent/drgnx"),
             probe: PathBuf::from(PROBE),
         };
         let host = Host {

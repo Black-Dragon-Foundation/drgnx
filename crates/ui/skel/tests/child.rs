@@ -4,7 +4,6 @@
 //! `{"above":`.
 
 use glitnir::geom::Rect;
-use kvardi::Px;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use skel::api::*;
@@ -31,7 +30,7 @@ impl Recorder {
 
     fn start_profile(_b: &saman::Blocking, name: &str) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
-        let bin = std::env::var_os("NH_RECORDER")
+        let bin = stig::var_os("NH_RECORDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")
@@ -204,13 +203,7 @@ fn popup(shell: &mut WaylandShell, parent: u64, anchor: Anchor) -> u64 {
 }
 
 fn draw(shell: &mut WaylandShell, id: u64, w: i32, h: i32) {
-    let b = shell.present_begin(id, w, h).unwrap();
-    // SAFETY: the buffer is `stride * h` writable bytes.
-    unsafe { std::ptr::write_bytes(b.pixels, 0x80, (b.stride * b.h) as usize) };
-    shell
-        .present_commit(id, &[Rect::new(Px(0), Px(0), Px(w), Px(h))])
-        .unwrap();
-    shell.flush().unwrap();
+    crate::common::draw(shell, id, w, h);
 }
 
 /// The recorder has handled every request the shell sent so far, and the shell every event the recorder sent before
@@ -471,7 +464,7 @@ mod windows {
             assert_eq!(ev.window, p);
             rec.wait_surfaces(b, 1);
             // the ids the recorder let go of (`delete_id`) are read, so the client library hands them out again
-            shell.roundtrip().unwrap();
+            sync(b, &shell);
             let top = WindowDesc {
                 w: 200,
                 h: 100,

@@ -1,27 +1,53 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 3, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
-//! …]}` with the hub's last policy, each pool partition's borrow costs and the next trash number.
+//! `<root>/register.json` holds `{"version": 7, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! …]}` with the hub's last policy, the next trash number and the boot id of the last
+//! restart pass (`boot`, the reboot rule), and the results of the builds (`results`, [`forseti::results`]).
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
 //! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
-//! or 2 register is read forward and written as version 3 at its first open.
+//! or 2 register is read forward and written as version 3 at its first open. A stored policy that does not fit the
+//! policy of this build is dropped (the hub sends it again), never a reason to refuse the register.
 //!
 //! An entry changes only through [`Register::transition`] (runner disk spec §6.1): its one private `apply` is the only
 //! code that writes an entry, and an item's state changes only by `forseti::disk::state::transition`.
+//!
+//! **How a size gets known.** A read takes time, and what it reads can change meanwhile. So each entry has a change number.
+//! [`Register::raise`] is the one function that raises it, for an item that is unread already too, and [`Register::keep`] is
+//! the one that writes a size. A read notes the number at its start ([`Register::read_sizes`]). Its size goes on record only if
+//! the number is still the same ([`Register::keep_sizes`]); if not, the item stays unread and its event stays owed. The events
+//! that raise the number of an item:
+//!
+//! - It is added: its folder is new, or a build or a job starts to write in one that has an item.
+//! - A job uses it, and it is of a kind that jobs write in ([`written_by_jobs`]).
+//! - A job that wrote in it ended, however it ended: its part, its folder, its slot, its caches ([`Register::wrote`]).
+//! - The checkout of its slot moved to other inputs, or failed on the way ([`super::slot::lease`]).
+//! - The runner starts: a job may have ended with no record of it ([`ResultsStep::interrupted`]).
+//! - Files in it were removed: the scratch of an ended job.
+//! - It is made (`Event::Made`): its folder is whole only then.
+//! - Its files move to the trash while it is unread, before the move and after it ([`Register::moved`]), or are set aside.
+//! - A join: the parts, the flat folder, and each older flat folder ([`ResultsStep::joined`]).
+//! - An item that counted files for it, or shared some with it, goes ([`Register::gone`]).
+//! - A flat folder over it is found, or changes between readable and not ([`Register::peers_unread`]).
+//!
+//! While a job writes, a read gives the bytes so far. They count, so that a limit can be judged while jobs run, and the end of
+//! the job raises the number in each case.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use forseti::disk::policy::{DiskPolicy, defaults_kind};
 use forseti::disk::state::{self, Event, ItemState, KeptWhy};
-use forseti::disk::value::{self, Borrow, PartitionCost};
+use forseti::disk::value;
 use forseti::disk::{DiskItem, ItemKind, Measure, Sizing};
+use forseti::results::{self as record, Results};
 use rustix::fs::FlockOperation;
 use serde::{Deserialize, Serialize};
+
+use super::results::is_flat;
 
 /// One change of a register entry: the only way an entry changes ([`Register::transition`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -34,11 +60,11 @@ pub enum Change {
         rel: PathBuf,
         making: bool,
     },
-    /// A job used it: its last use and its use count.
+    /// A job used it: its last use and its use count. Of a kind that jobs write in, its size too.
     Used,
-    /// A read of its folder found this size ([`Size`]).
+    /// Its maker says its size ([`Size`]).
     Sized(Size),
-    /// Its content changed (a job wrote in it): its size is read again at the next event; until then it is not a size.
+    /// Its size may be another one now: it is read again at the next event; until then it is not a size.
     Measuring,
     /// It shares extents with the items of this family (a seed and its clones).
     Family(String),
@@ -66,15 +92,19 @@ pub struct Size {
     pub sizing: Sizing,
 }
 
-/// The kinds whose folder a job writes in: a use of one makes its size unknown until it is read again.
+/// The size that a read of ITEM found, and the item's change number when the read began.
+pub(super) struct ReadSize {
+    item: DiskItem,
+    size: Size,
+    as_of: u64,
+}
+
+/// The kinds whose folder a job writes in: the start and the end of its use change the size. A part of a result (`Output`) is
+/// not one: a job over it only reads it, and the job that made it has the start and the end of its own.
 fn written_by_jobs(kind: ItemKind) -> bool {
     matches!(
         kind,
-        ItemKind::Output
-            | ItemKind::Slot
-            | ItemKind::BuildDir
-            | ItemKind::Cache
-            | ItemKind::JobFolder
+        ItemKind::Slot | ItemKind::BuildDir | ItemKind::Cache | ItemKind::JobFolder
     )
 }
 
@@ -83,13 +113,17 @@ pub const FILE: &str = "register.json";
 const LOCK: &str = "register.lock";
 /// The folder under the runner folder that removals rename into (`trash/<n>`) before they empty it.
 pub const TRASH: &str = "trash";
-const VERSION: u32 = 3;
+/// The folder under the runner folder that holds the job folders (`jobs/<job>.<attempt>`): every child is one.
+const JOBS: &str = "jobs";
+/// The folder under the runner folder that holds the parts of the results ([`super::results`]).
+pub(super) const PARTS: &str = "parts";
+const VERSION: u32 = 8;
 
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
-/// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
-/// child that the register does not know is `unknown`.
-const ITEM_PARENTS: [(&str, usize); 13] = [
-    ("jobs", 1),
+/// `cache/<project>/<trust>/<role>/<name>`, a folder of the old output pool `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
+/// child that the register does not know is `unknown`, except under `jobs/`, where it is a job folder.
+const ITEM_PARENTS: [(&str, usize); 14] = [
+    (JOBS, 1),
     ("artifacts", 1),
     ("exports", 1),
     ("imports", 1),
@@ -101,6 +135,7 @@ const ITEM_PARENTS: [(&str, usize); 13] = [
     ("bin", 1),
     ("cache", 4),
     ("pool", 6),
+    (PARTS, 1),
     ("telemetry", 1),
 ];
 /// The folders whose items are files (a telemetry day file), not folders.
@@ -114,6 +149,10 @@ struct Entry {
     /// The `measure` round that last sized it (0: never).
     #[serde(default)]
     measured: u64,
+    /// The last read of it ended as [`Sizing::Unreadable`]. It stays while the item is `Measuring` again, so the read after
+    /// that one says whether anything changed.
+    #[serde(default)]
+    unreadable: bool,
     /// What making it again costs, seconds; none: not measured.
     #[serde(default)]
     cost_s: Option<f64>,
@@ -132,6 +171,13 @@ struct Entry {
     /// An artifact's content digest (`sha256:…`), recorded at its commit (artifact placement spec §4).
     #[serde(default)]
     digest: Option<String>,
+    /// The register's number of its last use (a higher number is newer; 0: never, or a file that had none).
+    #[serde(default)]
+    used_seq: u64,
+    /// The number of the last event that could change its size ([`Register::raise`]). The register gives each number once, so
+    /// an item that was forgotten and made again has another one. 0: none since the file has numbers.
+    #[serde(default)]
+    changed: u64,
 }
 
 fn one_use() -> f64 {
@@ -149,16 +195,54 @@ struct OnDisk {
     version: u32,
     #[serde(default)]
     round: u64,
-    items: Vec<Entry>,
-    /// The hub's last `disk-policy`.
-    #[serde(default)]
+    /// The entries, each read alone ([`Register::load`]): one of a shape this build does not know stays as it is.
+    items: Vec<serde_json::Value>,
+    /// The hub's last `disk-policy`. One of an older shape is dropped ([`policy_of_this_shape`]).
+    #[serde(default, deserialize_with = "policy_of_this_shape")]
     policy: Option<DiskPolicy>,
-    /// Each pool partition's borrow costs, by its path under the runner folder.
-    #[serde(default)]
-    partitions: BTreeMap<String, PartitionCost>,
     /// The next trash folder's number.
     #[serde(default)]
     trash_next: u64,
+    /// The last number given to a use ([`Entry::used_seq`]).
+    #[serde(default)]
+    use_seq: u64,
+    /// The last change number ([`Entry::changed`]).
+    #[serde(default)]
+    change_seq: u64,
+    /// The machine's boot id at the last restart pass ([`crate::sync::guard::restart_on_boot`]): another one at the next
+    /// is a reboot, and the reboot rule runs (docs/develop/sleipnir.md, "Known durable"). Empty: none seen yet.
+    #[serde(default)]
+    boot: String,
+    /// What each build made ([`forseti::results`]).
+    #[serde(default, deserialize_with = "results_of_this_shape")]
+    results: Results,
+}
+
+/// The results, or none when they do not fit this build's shape: their folders have no record then, so they go, and what
+/// still needs one builds it again.
+fn results_of_this_shape<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Results, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(raw).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the disk register: the results of the builds are of another shape and are dropped");
+        Results::default()
+    }))
+}
+
+/// The stored policy, or none when it does not fit the policy of this build (a runner of an older bundle wrote it,
+/// with fewer fields). The policy is the hub's, sent again at each link, so dropping it loses nothing; failing the
+/// whole register on it turned every job away (the canary of 2026-12-17: the runner refused each offer, "the disk
+/// register does not parse").
+fn policy_of_this_shape<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<DiskPolicy>, D::Error> {
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.and_then(|v| match serde_json::from_value(v) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            tracing::warn!(error = %e, "the disk register: its stored policy is of an older shape and is dropped until the hub sends it again");
+            None
+        }
+    }))
 }
 
 /// The register of runner folder `root`.
@@ -167,8 +251,16 @@ pub struct Register {
     entries: BTreeMap<String, Entry>,
     round: u64,
     policy: Option<DiskPolicy>,
-    partitions: BTreeMap<String, PartitionCost>,
     trash_next: u64,
+    use_seq: u64,
+    change_seq: u64,
+    boot: String,
+    results: Results,
+    /// The version the file had when it was read, when a newer build wrote it (a downgrade): written back as it was,
+    /// so the newer build still reads its own file.
+    seen: u32,
+    /// The entries of a shape this build does not know (a newer build wrote them): kept as they are, and written back.
+    foreign: Vec<serde_json::Value>,
 }
 
 fn io_err(what: &str, e: impl Into<io::Error>) -> villa::Error {
@@ -189,13 +281,19 @@ impl Register {
             entries: BTreeMap::new(),
             round: 0,
             policy: None,
-            partitions: BTreeMap::new(),
             trash_next: 0,
+            use_seq: 0,
+            change_seq: 0,
+            boot: String::new(),
+            results: Results::default(),
+            seen: VERSION,
+            foreign: Vec::new(),
         };
         // a register of an older version is stepped forward under its lock and written at once
         if r.load(b)? {
             r.change(b, |_| Ok(()))?;
         }
+        r.sweep_sources(b)?;
         Ok(r)
     }
 
@@ -213,8 +311,13 @@ impl Register {
                 self.entries.clear();
                 self.round = d.round;
                 self.policy = d.policy;
-                self.partitions = d.partitions;
                 self.trash_next = d.trash_next;
+                self.use_seq = d.use_seq;
+                self.change_seq = d.change_seq;
+                self.boot = d.boot;
+                self.results = d.results;
+                self.seen = VERSION;
+                self.foreign.clear();
                 return Ok(false);
             }
             r => r.map_err(|e| io_err("read", e))?,
@@ -222,27 +325,44 @@ impl Register {
         let d: OnDisk = serde_json::from_str(&text).map_err(|e| {
             villa::Error::invalid(format!("the disk register {FILE} does not parse: {e}"))
         })?;
-        if !(1..=VERSION).contains(&d.version) {
+        if d.version == 0 {
             return Err(villa::Error::invalid(format!(
-                "the disk register is version {}, not {VERSION}",
-                d.version
+                "the disk register is version 0, not 1 to {VERSION}"
             )));
         }
+        // a newer build wrote it (this is a downgrade): what this build reads, it reads; the rest stays as it is, and
+        // the version stays, so the newer build reads its own file again. Refusing the file would turn every job away.
+        if d.version > VERSION {
+            tracing::warn!(
+                version = d.version,
+                "the disk register is of a newer build: read as far as this build can, the rest kept"
+            );
+        }
+        self.seen = d.version.max(VERSION);
         let v1 = d.version == 1;
         self.round = d.round;
         self.policy = d.policy;
-        self.partitions = d.partitions;
         self.trash_next = d.trash_next;
-        self.entries = d
-            .items
-            .into_iter()
-            .map(|mut e| {
-                if v1 {
-                    e.decayed_at = e.item.last_used;
+        self.use_seq = d.use_seq;
+        self.change_seq = d.change_seq;
+        self.boot = d.boot;
+        self.results = d.results;
+        self.entries.clear();
+        self.foreign.clear();
+        for raw in d.items {
+            match serde_json::from_value::<Entry>(raw.clone()) {
+                Ok(mut e) => {
+                    if v1 {
+                        e.decayed_at = e.item.last_used;
+                    }
+                    self.entries.insert(e.item.id.clone(), e);
                 }
-                (e.item.id.clone(), e)
-            })
-            .collect();
+                Err(e) => {
+                    tracing::warn!(error = %e, "the disk register: an entry of a shape this build does not know is kept as it is");
+                    self.foreign.push(raw);
+                }
+            }
+        }
         let old = d.version < VERSION;
         if old {
             self.step_variants(b);
@@ -332,13 +452,24 @@ impl Register {
     }
 
     fn save(&self, b: &saman::Blocking) -> villa::Result<()> {
+        let mut items = Vec::with_capacity(self.entries.len() + self.foreign.len());
+        for e in self.entries.values() {
+            items.push(
+                serde_json::to_value(e)
+                    .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?,
+            );
+        }
+        items.extend(self.foreign.iter().cloned());
         let d = OnDisk {
-            version: VERSION,
+            version: self.seen,
             round: self.round,
-            items: self.entries.values().cloned().collect(),
+            items,
             policy: self.policy.clone(),
-            partitions: self.partitions.clone(),
             trash_next: self.trash_next,
+            use_seq: self.use_seq,
+            change_seq: self.change_seq,
+            boot: self.boot.clone(),
+            results: self.results.clone(),
         };
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
@@ -417,14 +548,76 @@ impl Register {
         self.change(b, |r| r.apply(id, c, now))
     }
 
+    /// What each build made, as the register was read.
+    pub fn results(&self) -> &Results {
+        &self.results
+    }
+
+    /// F's changes of the results and of their parts' items, all in one write under the register's lock. When F fails,
+    /// nothing changes.
+    pub(super) fn results_step<T>(
+        &mut self,
+        b: &saman::Blocking,
+        f: impl FnOnce(&mut ResultsStep<'_>) -> villa::Result<T>,
+    ) -> villa::Result<T> {
+        let out = self.change(b, |r| f(&mut ResultsStep { reg: r }));
+        if out.is_err() {
+            self.load(b)?;
+        }
+        out
+    }
+
+    /// Removes the source records no entry names, as the register stands under its lock: what a crash between a record's
+    /// file and the transition that names it left. A record is looked for as unnamed in the register as read; only when
+    /// one is, the lock is taken and the register read again, so a record its writer is about to name is never taken.
+    fn sweep_sources(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+        let named = |r: &Register| -> std::collections::BTreeSet<String> {
+            r.results
+                .records()
+                .iter()
+                .filter_map(|x| match &x.state {
+                    record::State::Ready { source, .. } => Some(source.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let present = |b: &saman::Blocking, r: &Register| -> std::collections::BTreeSet<String> {
+            eitri::fs::read_dir(b, r.root.join(super::sources::DIR))
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .map(|n| n.strip_suffix(".json").map_or(n.clone(), str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if present(b, self).is_subset(&named(self)) {
+            return Ok(());
+        }
+        eitri::fs::create_dir_all(b, &self.root).map_err(|e| io_err("the runner folder", e))?;
+        let lock = eitri::open_lock(b, std::path::Path::new(&self.root.join(LOCK)), 0o600)
+            .map_err(|e| io_err("its lock", e))?;
+        rustix::fs::flock(&lock, FlockOperation::LockExclusive)
+            .map_err(|e| io_err("its lock", e))?;
+        self.load(b)?;
+        super::sources::sweep(b, &self.root, &named(self));
+        Ok(())
+    }
+
     /// The register's one writer of an entry: C to item ID at NOW, on the register as read under its lock.
     fn apply(&mut self, id: &str, c: Change, now: u64) -> villa::Result<Option<ItemState>> {
         if let Change::Add { item, rel, making } = c {
             let mut item = item;
-            let e = match self.entries.remove(id) {
+            let there = self.entries.remove(id);
+            // a folder added with no bytes has no size yet, and a job starts to write in one that is there
+            let unread = match &there {
+                Some(_) => written_by_jobs(item.kind) || item.kind == ItemKind::Output,
+                None => item.bytes == 0,
+            };
+            let e = match there {
                 Some(mut old) => {
                     item.created = old.item.created;
-                    // the size and the family are the register's own: only `Sized`, `Measuring` and `Family` change them
+                    // the size and the family are the register's own: an `Add` does not say them
                     item.bytes = old.item.bytes;
                     item.shared = old.item.shared;
                     item.sizing = old.item.sizing.clone();
@@ -436,21 +629,16 @@ impl Register {
                 }
                 None => Entry {
                     decayed_at: item.last_used,
-                    // a folder added with no bytes has no size yet: it is read at its next event, and is not a size until then
-                    item: DiskItem {
-                        sizing: if item.bytes == 0 && !rel.as_os_str().is_empty() {
-                            Sizing::Measuring
-                        } else {
-                            item.sizing
-                        },
-                        ..item
-                    },
+                    item,
                     rel,
                     measured: 0,
+                    unreadable: false,
+                    changed: 0,
                     cost_s: None,
                     uses: 1.0,
                     image: None,
                     digest: None,
+                    used_seq: 0,
                     state: if making {
                         ItemState::Making
                     } else {
@@ -466,12 +654,13 @@ impl Register {
             }
             let s = e.state.clone();
             self.entries.insert(id.to_string(), e);
+            if unread {
+                self.raise(id);
+            }
             return Ok(Some(s));
         }
         if c == Change::Forget {
-            if let Some(old) = self.entries.remove(id) {
-                self.peers_unread(old.item.kind, old.item.family.as_deref());
-            }
+            self.gone(id);
             return Ok(None);
         }
         let half_life = |r: &Register, k: ItemKind| {
@@ -479,22 +668,34 @@ impl Register {
                 .as_ref()
                 .map_or_else(|| defaults_kind(k).half_life_s, |p| p.kind(k).half_life_s)
         };
-        let round = self.round;
         let Some(kind) = self.entries.get(id).map(|e| e.item.kind) else {
             return Err(villa::Error::not_found(format!(
                 "{id} is not in the disk register"
             )));
         };
+        if let Change::Sized(size) = c {
+            // no read that began while it was made is kept
+            self.raise(id);
+            self.keep(id, size);
+            return Ok(self.state(id));
+        }
+        let next_use = if c == Change::Used {
+            self.use_seq += 1;
+            self.use_seq
+        } else {
+            0
+        };
         let half_life_s = half_life(self, kind);
         let Some(e) = self.entries.get_mut(id) else {
             return Ok(None);
         };
+        let mut raises = c == Change::Measuring;
         match c {
+            Change::Measuring => {}
             Change::Used => {
+                e.used_seq = next_use;
                 e.item.last_used = e.item.last_used.max(now);
-                if written_by_jobs(e.item.kind) && !e.rel.as_os_str().is_empty() {
-                    e.item.sizing = Sizing::Measuring;
-                }
+                raises = written_by_jobs(e.item.kind);
                 let mut v = value::Entry {
                     item: e.item.clone(),
                     cost_s: e.cost_s,
@@ -504,13 +705,6 @@ impl Register {
                 value::used(&mut v, now, half_life_s);
                 (e.uses, e.decayed_at) = (v.uses, v.decayed_at);
             }
-            Change::Sized(size) => {
-                e.item.bytes = size.bytes;
-                e.item.shared = size.shared;
-                e.item.sizing = size.sizing;
-                e.measured = round;
-            }
-            Change::Measuring => e.item.sizing = Sizing::Measuring,
             Change::Family(f) => e.item.family = Some(f),
             Change::Cost(s) => e.cost_s = Some(s),
             Change::Image(id) => {
@@ -521,30 +715,121 @@ impl Register {
             Change::State(ev) => {
                 let next = state::transition(&e.state, &ev)?;
                 if let ItemState::Gone { .. } = next {
-                    if let Some(old) = self.entries.remove(id) {
-                        self.peers_unread(old.item.kind, old.item.family.as_deref());
-                    }
+                    self.gone(id);
                     return Ok(None);
                 }
+                // the folder is whole only when it is made; a read that is on its way may walk a path that the files leave now
+                raises = ev == Event::Made
+                    || (matches!(next, ItemState::Trashed { .. })
+                        && e.item.sizing == Sizing::Measuring);
                 e.state = next;
             }
-            Change::Add { .. } | Change::Forget => {}
+            Change::Add { .. } | Change::Forget | Change::Sized(_) => {}
         }
-        Ok(Some(e.state.clone()))
+        let state = e.state.clone();
+        if raises {
+            self.raise(id);
+        }
+        Ok(Some(state))
     }
 
-    /// What a removal of an item of KIND (of family FAMILY) changes for the others: the files an artifact copy and the blob
-    /// store hold by hard link count at the one holder that is left, and the extents a clone family shared with it. Their
-    /// sizes are read again at the next event; until then they are no size.
-    fn peers_unread(&mut self, kind: ItemKind, family: Option<&str>) {
-        let linked = |k: ItemKind| matches!(k, ItemKind::Artifact | ItemKind::Blobs);
-        for e in self.entries.values_mut() {
-            let peer = (linked(kind) && linked(e.item.kind))
-                || (family.is_some() && e.item.family.as_deref() == family);
-            if peer && !e.rel.as_os_str().is_empty() {
-                e.item.sizing = Sizing::Measuring;
-            }
+    /// An event that may have changed the size of the item ID: it has a new change number, so no read that is on its way is kept,
+    /// and it is read again. The one place that raises the number (the events are in the text of this module). An image has no
+    /// folder to read, and an ID that the register does not have is nothing.
+    fn raise(&mut self, id: &str) {
+        let e = self.entries.get_mut(id);
+        if let Some(e) = e.filter(|e| !e.rel.as_os_str().is_empty()) {
+            self.change_seq += 1;
+            e.changed = self.change_seq;
+            e.item.sizing = Sizing::Measuring;
         }
+    }
+
+    /// SIZE is the size of the item ID. The one place that writes a size. A flat folder that is found unreadable counts no files for
+    /// the parts under it, and one that is read again may; the half folder of a failed join gets its size only in the trash, and
+    /// counts files from then on. These parts are read again.
+    fn keep(&mut self, id: &str, size: Size) {
+        let Some(e) = self.entries.get_mut(id) else {
+            return;
+        };
+        let unreadable = matches!(size.sizing, Sizing::Unreadable { .. });
+        let recount = e.unreadable != unreadable || matches!(e.state, ItemState::Trashed { .. });
+        e.unreadable = unreadable;
+        e.item.bytes = size.bytes;
+        e.item.shared = size.shared;
+        e.item.sizing = size.sizing;
+        e.measured = self.round;
+        if recount && is_flat(id) {
+            let flat = e.item.clone();
+            self.peers_unread(&flat, true);
+        }
+    }
+
+    /// Jobs that wrote in the items IDS ended: their sizes are read again. An ID that the register does not have is left out.
+    pub fn wrote(&mut self, b: &saman::Blocking, ids: &[String]) -> villa::Result<()> {
+        if !ids.iter().any(|id| self.entries.contains_key(id)) {
+            return Ok(());
+        }
+        self.change(b, |r| {
+            ids.iter().for_each(|id| r.raise(id));
+            Ok(())
+        })
+    }
+
+    /// The files of the item ID moved, and before that [`Register::settled`] gave BEFORE: a read that met the move may have found
+    /// none of them. A size that was on record before it stays.
+    pub(super) fn moved(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        before: Option<u64>,
+    ) -> villa::Result<()> {
+        self.change(b, |r| {
+            if before.is_none() || r.settled(id) != before {
+                r.raise(id);
+            }
+            Ok(())
+        })
+    }
+
+    /// The change number of the item ID while its size is on record.
+    pub(super) fn settled(&self, id: &str) -> Option<u64> {
+        let e = self.entries.get(id)?;
+        (e.item.sizing != Sizing::Measuring).then_some(e.changed)
+    }
+
+    /// The item ID leaves the register: what it counted for others, or they for it, is read again. A flat folder that never had a
+    /// size, as one whose join failed, counted no files for others. One that is unreadable may be the only one now that has the
+    /// files of a part that goes.
+    fn gone(&mut self, id: &str) {
+        let Some(old) = self.entries.remove(id) else {
+            return;
+        };
+        self.peers_unread(&old.item, old.measured > 0);
+        let over = |e: &&Entry| e.unreadable && counts_after(&e.item, &old.item);
+        let blind: Vec<String> = self
+            .entries
+            .values()
+            .filter(over)
+            .map(|e| e.item.id.clone())
+            .collect();
+        blind.iter().for_each(|id| self.raise(id));
+    }
+
+    /// What a change of OLD is for the others: the files an artifact copy and the blob store hold by hard link count at
+    /// the one holder that is left, the extents a clone family shared with it, and the files that a flat folder counted for
+    /// the parts under it. Their sizes are read again at the next event; until then they are no size. COUNTS: OLD is a flat
+    /// folder that counts files for others, or did.
+    fn peers_unread(&mut self, old: &DiskItem, counts: bool) {
+        let linked = |k: ItemKind| matches!(k, ItemKind::Artifact | ItemKind::Blobs);
+        let peer = |i: &DiskItem| {
+            (linked(old.kind) && linked(i.kind))
+                || (old.family.is_some() && i.family == old.family)
+                || (counts && i.kind == ItemKind::Output && counts_after(old, i))
+        };
+        let items = self.entries.values().map(|e| &e.item);
+        let ids: Vec<String> = items.filter(|i| peer(i)).map(|i| i.id.clone()).collect();
+        ids.iter().for_each(|id| self.raise(id));
     }
 
     /// The podman image that is a part of artifact item ID (an `image` artifact's), none for any other item.
@@ -569,6 +854,12 @@ impl Register {
     /// Artifact item ID's content digest as its commit recorded it; none when it was not recorded.
     pub fn digest_of(&self, id: &str) -> Option<String> {
         self.entries.get(id).and_then(|e| e.digest.clone())
+    }
+
+    /// The number of item ID's last use: the register's one record of which item was used last (a higher number is newer;
+    /// 0: never used, or an item an older file wrote).
+    pub fn used_seq(&self, id: &str) -> u64 {
+        self.entries.get(id).map_or(0, |e| e.used_seq)
     }
 
     /// Item ID's state.
@@ -597,6 +888,15 @@ impl Register {
             .collect()
     }
 
+    /// Each item that has a folder, and its path under the runner folder.
+    pub fn folders(&self) -> Vec<(String, PathBuf)> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| !e.rel.as_os_str().is_empty())
+            .map(|(id, e)| (id.clone(), e.rel.clone()))
+            .collect()
+    }
+
     /// The items at rest (`Kept`) with their numbers: what a pass may plan.
     pub fn kept(&self) -> Vec<value::Entry> {
         self.entries()
@@ -610,12 +910,11 @@ impl Register {
         self.policy.clone()
     }
 
-    /// The policy the passes keep on a disk of TOTAL bytes under PROFILE: the hub's last one, else the built-in one
+    /// The policy the passes keep on a disk of TOTAL bytes under ROLE: the hub's last one, else the built-in one
     /// resolved here, so a runner that never heard from a hub keeps its disk (runner disk spec §9, Review Focus 1).
-    pub fn policy_or_builtin(&self, total: u64, profile: forseti::Profile) -> DiskPolicy {
+    pub fn policy_or_builtin(&self, total: u64, role: forseti::MachineRole) -> DiskPolicy {
         self.policy.clone().unwrap_or_else(|| {
-            forseti::disk::policy::resolve(total, profile, &Default::default(), Default::default())
-                .0
+            forseti::disk::policy::resolve(total, role, &Default::default(), Default::default()).0
         })
     }
 
@@ -623,6 +922,20 @@ impl Register {
     pub fn set_policy(&mut self, b: &saman::Blocking, policy: &DiskPolicy) -> villa::Result<()> {
         self.change(b, |r| {
             r.policy = Some(policy.clone());
+            Ok(())
+        })
+    }
+
+    /// The machine's boot id at the last restart pass (empty: none seen yet).
+    pub fn boot(&self) -> &str {
+        &self.boot
+    }
+
+    /// BOOT is the machine's boot id now: the restart pass that ran on it ended.
+    pub fn set_boot(&mut self, b: &saman::Blocking, boot: &str) -> villa::Result<()> {
+        let boot = boot.to_string();
+        self.change(b, move |r| {
+            r.boot = boot.clone();
             Ok(())
         })
     }
@@ -636,33 +949,21 @@ impl Register {
         })
     }
 
-    /// The cost record of pool partition PART (its path under the runner folder).
-    pub fn partition(&self, part: &str) -> PartitionCost {
-        self.partitions.get(part).cloned().unwrap_or_default()
-    }
-
-    /// A job on a folder of pool partition PART, borrowed BORROW, cost COST_S.
-    pub fn record_borrow(
-        &mut self,
-        b: &saman::Blocking,
-        part: &str,
-        borrow: Borrow,
-        cost_s: f64,
-    ) -> villa::Result<()> {
-        self.change(b, |r| {
-            r.partitions
-                .entry(part.to_string())
-                .or_default()
-                .record(borrow, cost_s);
-            Ok(())
-        })
-    }
-
-    /// A trash folder name no removal has used: `trash/<n>`.
+    /// A trash folder name no removal has used: `trash/<n>`, past both the counter and the highest `trash/<n>` on disk.
+    /// The counter alone is not enough when the register and the trash folder come from different moments: a copy of
+    /// the runner root while a `serve` ran (desktop, 2026-12-20: rsync copied `register.json` before `trash/`, a guard
+    /// pass trashed items in between, and `trash/4107` was given twice; the second rename met the first's files).
     pub fn next_trash(&mut self, b: &saman::Blocking) -> villa::Result<String> {
         self.change(b, |r| {
-            let n = r.trash_next;
-            r.trash_next += 1;
+            let on_disk = eitri::fs::read_dir(b, r.root.join(TRASH))
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| e.file_name().to_str()?.parse::<u64>().ok())
+                        .max()
+                })
+                .unwrap_or(None);
+            let n = on_disk.map_or(r.trash_next, |m| r.trash_next.max(m + 1));
+            r.trash_next = n + 1;
             Ok(format!("{TRASH}/{n}"))
         })
     }
@@ -709,49 +1010,200 @@ impl Register {
     /// shared ones its `shared`. A filesystem with no extent map gives the allocated blocks and nothing shared
     /// ([`Measure::Blocks`]). A walk that reaches its bound ([`ITEM_BUDGET`], [`ITEM_EXTENTS`]) ends as `Unreadable`, with the
     /// blocks it could count: the item is no longer `Measuring`, and a pass may remove it.
+    ///
+    /// A file that a flat folder and the parts under it hold is counted once, at the flat folder ([`counts_after`]), when the
+    /// size of the flat folder is known: so the flat folders are read first, the last one before the others. A size that is
+    /// read makes no total by itself: that is known when no item is `Measuring` ([`forseti::disk::freed::all_read`]). The
+    /// caller asks again until this reads nothing.
     pub fn measure(&mut self, b: &saman::Blocking, budget: Duration) -> usize {
+        self.try_measure(b, budget).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the disk register: sizes not kept");
+            0
+        })
+    }
+
+    /// [`Register::measure`]; an error when the sizes that it read are not on record.
+    pub fn try_measure(&mut self, b: &saman::Blocking, budget: Duration) -> villa::Result<usize> {
+        let read = self.read_sizes(b, budget);
+        self.keep_sizes(b, read)
+    }
+
+    /// The items that count for the total and whose size is not read, by id. Empty: the total is known.
+    pub fn unread(&self) -> BTreeSet<String> {
+        let items = self.entries.values().map(|e| &e.item);
+        items
+            .filter(|i| !forseti::disk::freed::all_read([*i]))
+            .map(|i| i.id.clone())
+            .collect()
+    }
+
+    /// The reads of [`Register::measure`]: they change nothing.
+    pub(super) fn read_sizes(&self, b: &saman::Blocking, budget: Duration) -> Vec<ReadSize> {
         let start = stund::now();
-        let mut pending: Vec<(String, PathBuf, ItemKind)> = self
+        let mut pending: Vec<&Entry> = self
             .entries
             .values()
             .filter(|e| e.item.sizing == Sizing::Measuring && !e.rel.as_os_str().is_empty())
-            .map(|e| (e.item.id.clone(), e.rel.clone(), e.item.kind))
+            .filter(|e| !self.being_joined(b, e))
             .collect();
-        pending.sort();
-        let mut sized: Vec<(String, Size)> = Vec::new();
-        for (id, rel, kind) in pending {
-            if !sized.is_empty() && stund::now().saturating_sub(start) >= budget {
+        pending.sort_by_key(|e| {
+            let flat = is_flat(&e.item.id).then_some((e.item.created, &e.item.id));
+            std::cmp::Reverse(flat)
+        });
+        let mut held: BTreeMap<PathBuf, eitri::FilesSeen> = BTreeMap::new();
+        let mut read: Vec<ReadSize> = Vec::new();
+        for e in pending {
+            if !read.is_empty() && stund::now().saturating_sub(start) >= budget {
                 break;
             }
-            let at = self.root.join(rel);
-            sized.push((id, read_size(b, &at, kind)));
+            let elsewhere = self.counted_elsewhere(b, &e.item, &read);
+            let seen = (e.item.kind == ItemKind::Output).then(|| {
+                let mut seen = eitri::FilesSeen::default();
+                for rel in elsewhere {
+                    let files = held
+                        .entry(rel.clone())
+                        .or_insert_with(|| files_in(b, &self.root.join(rel)));
+                    seen.extend(files);
+                }
+                seen
+            });
+            let size = read_size(b, &self.root.join(self.place(b, e)), e.item.kind, seen);
+            read.push(ReadSize {
+                item: e.item.clone(),
+                size,
+                as_of: e.changed,
+            });
         }
-        let n = sized.len();
+        read
+    }
+
+    /// Whether E is a flat folder that a join still fills: it is at rest, no result has it, and it is not closed. It has no size
+    /// until then: one that was read now would be too low. The half folder of a failed join that is in the trash is no longer one.
+    fn being_joined(&self, b: &saman::Blocking, e: &Entry) -> bool {
+        matches!(e.state, ItemState::Kept { .. })
+            && is_flat(&e.item.id)
+            && super::results::part_of(&e.item.id).is_some_and(|p| {
+                !self.results.parts().contains(&p)
+                    && !super::results::is_closed(b, &self.root.join(&e.rel))
+            })
+    }
+
+    /// Where the files of E are, under the runner folder: at its path, or in the trash folder that its removal moved them to.
+    fn place(&self, b: &saman::Blocking, e: &Entry) -> PathBuf {
+        match &e.state {
+            ItemState::Trashed { trash, .. } if !eitri::fs::present(b, self.root.join(&e.rel)) => {
+                PathBuf::from(trash)
+            }
+            _ => e.rel.clone(),
+        }
+    }
+
+    /// Where the flat folders are that count the files that they and ITEM hold both: those whose size is known, here or in READ, the
+    /// sizes read since.
+    fn counted_elsewhere(
+        &self,
+        b: &saman::Blocking,
+        item: &DiskItem,
+        read: &[ReadSize],
+    ) -> Vec<PathBuf> {
+        if item.kind != ItemKind::Output {
+            return vec![];
+        }
+        let known = |f: &DiskItem| {
+            let now = read.iter().find(|r| r.item.id == f.id);
+            let sizing = now.map_or(&f.sizing, |r| &r.size.sizing);
+            matches!(sizing, Sizing::Known { .. })
+        };
+        let flats = self.entries.values();
+        flats
+            .filter(|f| counts_after(&f.item, item) && known(&f.item))
+            .map(|f| self.place(b, f))
+            .collect()
+    }
+
+    /// READ goes on record, in its order: the flat folders come before what they count for. The size of an item whose change
+    /// number is another one now is not kept, and with a flat folder's the sizes that went by it are not. Returns how many sizes
+    /// were read. An error: the register could not be written, so nothing is nearer to a known total.
+    pub(super) fn keep_sizes(
+        &mut self,
+        b: &saman::Blocking,
+        read: Vec<ReadSize>,
+    ) -> villa::Result<usize> {
+        let n = read.len();
         if n == 0 {
-            return 0;
+            return Ok(0);
         }
-        let now = epoch_s();
         let done = self.change(b, |r| {
             r.round += 1;
-            for (id, size) in sized {
-                // an item removed while it was walked is not sized; one a job wrote in meanwhile is read again
-                if r.entries
-                    .get(&id)
-                    .is_some_and(|e| e.item.sizing == Sizing::Measuring)
-                {
-                    r.apply(&id, Change::Sized(size), now)?;
+            let mut lost: Vec<DiskItem> = vec![];
+            for ReadSize { item, size, as_of } in read {
+                let same = r.entries.get(&item.id).is_some_and(|e| {
+                    e.item.sizing == Sizing::Measuring
+                        && e.changed == as_of
+                        && !lost.iter().any(|f| counts_after(f, &item))
+                });
+                if same {
+                    r.keep(&item.id, size);
+                } else if is_flat(&item.id) {
+                    lost.push(item);
                 }
             }
             Ok(())
         });
-        if let Err(e) = done {
-            tracing::warn!(error = %e, "the disk register: sizes not kept");
-        }
-        n
+        done.map(|()| n)
+    }
+
+    /// The items whose every folder is gone from the runner folder, as the register stands: not an image, not an unknown
+    /// item, and only one at rest, held or planned (an item being made or removed keeps its record: its restart reads it,
+    /// spec §6.4). A folder that cannot be read counts as there.
+    fn gone_ids(&self, b: &saman::Blocking) -> Vec<String> {
+        self.entries
+            .values()
+            .filter(|e| {
+                !e.rel.as_os_str().is_empty()
+                    && e.item.kind != ItemKind::Unknown
+                    && matches!(
+                        e.state,
+                        ItemState::Kept { .. } | ItemState::Held { .. } | ItemState::Doomed { .. }
+                    )
+                    && covered(&e.item, &e.rel).iter().all(|p| {
+                        matches!(
+                            eitri::fs::symlink_metadata(b, self.root.join(p)),
+                            Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+                        )
+                    })
+                    // R1: the entry comes before the folder; a live maker holds its lock from before the entry until the
+                    // folder's own claim, so an entry being made is not gone (the kernel drops the lock with its holder)
+                    && !super::guard::claim_live(b, self, &e.item.id)
+            })
+            .map(|e| e.item.id.clone())
+            .collect()
+    }
+
+    /// Items whose folders are all gone leave the register (0 bytes freed, nothing learned): what the register holds
+    /// for a folder that is not there is stale, and a quota must never count it. The one writer is [`Register::change`].
+    /// The guard calls it before it plans, and a start calls it, so a moved or emptied runner folder is read at once.
+    /// Returns the ids dropped.
+    pub fn forget_gone(&mut self, b: &saman::Blocking) -> Vec<String> {
+        let now = epoch_s();
+        let r = self.change(b, |r| {
+            let gone = r.gone_ids(b);
+            for id in &gone {
+                r.apply(id, Change::Forget, now)?;
+            }
+            Ok(gone)
+        });
+        r.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the disk register: gone items not dropped");
+            vec![]
+        })
     }
 
     /// The folders under the runner folder where items live that the register does not know: each is added as an
-    /// `unknown` item (reported and kept: only the one-time prune removes those) and returned. Items whose folder is
+    /// `unknown` item (reported and kept: only the one-time prune removes those) and returned, except a folder under
+    /// `jobs/`, which joins as a job folder, and one under `git/`, which joins as a mirror, each last used at its mtime
+    /// (and replacing an `unknown` item of it). This is the one
+    /// writer of what the folder holds unregistered. Items whose folder is
     /// gone leave the register (the hub hears the whole item set, so no list of them is kept). A link is never followed or listed.
     pub fn reconcile(&mut self, b: &saman::Blocking) -> Vec<PathBuf> {
         let now = epoch_s();
@@ -776,20 +1228,8 @@ impl Register {
                 .filter(|e| e.item.kind != ItemKind::Unknown)
                 .flat_map(|e| covered(&e.item, &e.rel))
                 .collect();
-            let gone: Vec<String> = r
-                .entries
-                .values()
-                .filter(|e| {
-                    // an item being made or removed keeps its record: its restart reads it (spec §6.4)
-                    !e.rel.as_os_str().is_empty()
-                        && e.item.kind != ItemKind::Unknown
-                        && matches!(e.state, ItemState::Kept { .. } | ItemState::Held { .. })
-                        && eitri::fs::symlink_metadata(b, root.join(&e.rel)).is_err()
-                })
-                .map(|e| e.item.id.clone())
-                .collect();
-            for id in &gone {
-                r.apply(id, Change::Forget, now)?;
+            for id in r.gone_ids(b) {
+                r.apply(&id, Change::Forget, now)?;
             }
             // an unknown folder someone removed since leaves too
             let stale: Vec<String> = r
@@ -807,6 +1247,64 @@ impl Register {
             let mut unknown = Vec::new();
             for rel in found {
                 if known.contains(&rel) {
+                    continue;
+                }
+                // a folder under `jobs/` is a job folder: the admission records a job's folder before it makes it, so
+                // one that no item covers is no live job's. It joins (an `unknown` item of it is replaced) last used at
+                // its own time, and the guard ends it by the job folder's keep (desktop, 2026-12-22: health-check folders
+                // of 12-09 to 12-14 stood as `unknown`, which no rule removes; a copy of the runner root left 9 more).
+                // A folder under `git/` is a mirror in the same way (`mirror::register` records each one it makes): it
+                // joins as `mirror:<name>`, last used at its own time, and the mirror kind's `max-age` frees one that no
+                // job used since (desktop, 2026-12-22: 53 old fixture mirrors `git/<lang>-<hash>` stood as `unknown`)
+                let folded = if rel.starts_with(JOBS) {
+                    Some((ItemKind::JobFolder, rel.display().to_string()))
+                } else if rel.starts_with("git") {
+                    rel.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| (ItemKind::Mirror, format!("mirror:{n}")))
+                } else if rel.starts_with(PARTS) {
+                    // a start that did not reach the register left it: no result names it, so the next sweep takes it
+                    rel.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| (ItemKind::Output, super::results::item_id(n)))
+                } else {
+                    None
+                };
+                if let Some((kind, id)) = folded {
+                    let at = eitri::fs::symlink_metadata(b, root.join(&rel))
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(now, |d| d.as_secs());
+                    let item = DiskItem {
+                        id: id.clone(),
+                        kind,
+                        owner: String::new(),
+                        machine: machine.clone(),
+                        bytes: 0,
+                        last_used: at,
+                        created: at,
+                        name: None,
+                        budget_bytes: None,
+                        shared: 0,
+                        family: None,
+                        sizing: Default::default(),
+                        trust: forseti::JobTrust::Private,
+                    };
+                    let add = Change::Add {
+                        item: item.clone(),
+                        rel: rel.clone(),
+                        making: false,
+                    };
+                    r.apply(&id, add, now)?;
+                    // a flat folder that the register did not know has files of the parts under it
+                    if is_flat(&id) {
+                        r.peers_unread(&item, true);
+                    }
+                    let was = format!("unknown:{}", rel.display());
+                    if r.entries.contains_key(&was) {
+                        r.apply(&was, Change::Forget, now)?;
+                    }
                     continue;
                 }
                 let id = format!("unknown:{}", rel.display());
@@ -844,6 +1342,72 @@ impl Register {
                 vec![]
             }
         }
+    }
+}
+
+/// The register inside one [`Register::results_step`].
+pub(super) struct ResultsStep<'a> {
+    reg: &'a mut Register,
+}
+
+impl ResultsStep<'_> {
+    pub fn results(&self) -> &Results {
+        &self.reg.results
+    }
+
+    /// E to the results ([`Results::transition`]).
+    pub fn event(&mut self, e: &record::Event) -> villa::Result<()> {
+        self.reg.results.transition(e)
+    }
+
+    /// Whether the register has the item ID, also one whose files are in the trash.
+    pub fn knows(&self, id: &str) -> bool {
+        self.reg.entries.contains_key(id)
+    }
+
+    /// C to the item ID.
+    pub fn item(&mut self, id: &str, c: Change) -> villa::Result<()> {
+        self.reg.apply(id, c, epoch_s()).map(|_| ())
+    }
+
+    /// A job that wrote in the item ID ended ([`Register::wrote`]).
+    pub fn wrote(&mut self, id: &str) {
+        self.reg.raise(id);
+    }
+
+    /// The runner starts, and a job may have ended with no record of it: the sizes of all that jobs write in are read again. A
+    /// closed part is written by none; one with no change number has a size from a build of drgnx that had not this rule.
+    pub fn interrupted(&mut self, b: &saman::Blocking) {
+        let open = |e: &Entry| {
+            super::results::part_of(&e.item.id).is_some()
+                && (e.changed == 0
+                    || !super::results::is_closed(b, &self.reg.root.join(self.reg.place(b, e))))
+        };
+        let all = self.reg.entries.values();
+        let ids: Vec<String> = all
+            .filter(|e| written_by_jobs(e.item.kind) || open(e))
+            .map(|e| e.item.id.clone())
+            .collect();
+        ids.iter().for_each(|id| self.reg.raise(id));
+    }
+
+    /// FLAT holds the files of the parts FROM now: the sizes of these parts, of FLAT and of each older flat folder, which may
+    /// hold some of these files too, are read again.
+    pub fn joined(&mut self, flat: &record::Part, from: &[record::Part]) {
+        let flat = super::results::item_id(&flat.0);
+        let mut ids: Vec<String> = from.iter().map(|p| super::results::item_id(&p.0)).collect();
+        if let Some((new, _)) = self.reg.get(&flat) {
+            let items = self.reg.entries.values().map(|e| &e.item);
+            let older = items.filter(|i| is_flat(&i.id) && counts_after(&new, i));
+            ids.extend(older.map(|i| i.id.clone()));
+        }
+        ids.push(flat);
+        ids.iter().for_each(|id| self.reg.raise(id));
+    }
+
+    /// The digest of the source record S, written before a result names it.
+    pub fn source(&self, b: &saman::Blocking, s: &super::sources::Source) -> villa::Result<String> {
+        super::sources::put(b, &self.reg.root, s)
     }
 }
 
@@ -890,19 +1454,65 @@ fn children(b: &saman::Blocking, root: &Path, rel: &Path, files: bool) -> Vec<Pa
     out
 }
 
+/// Whether A is a flat folder that counts the files that it and B hold both: a flat folder is made of links to the files of
+/// older parts, and of two flat folders the later one counts.
+fn counts_after(a: &DiskItem, b: &DiskItem) -> bool {
+    is_flat(&a.id) && (a.created, true, &a.id) > (b.created, is_flat(&b.id), &b.id)
+}
+
+/// The files in the folder AT. A walk that ends early leaves some out: they count two times, which is too high, never too low.
+fn files_in(b: &saman::Blocking, at: &Path) -> eitri::FilesSeen {
+    let start = stund::now();
+    let out_of_time = || stund::now().saturating_sub(start) >= ITEM_BUDGET;
+    let mut seen = eitri::FilesSeen::default();
+    if let Err(e) = eitri::tree_blocks_once(b, at, &out_of_time, &mut seen) {
+        tracing::warn!(at = %at.display(), error = %e, "the disk register: the files of a flat folder");
+    }
+    seen
+}
+
 /// The time one folder's read may take, on the installed clock (a read that needs more ends as `Unreadable`).
 pub const ITEM_BUDGET: Duration = Duration::from_secs(30);
 /// The extents one folder's read may count (a read that needs more ends as `Unreadable`).
 pub const ITEM_EXTENTS: u64 = 5_000_000;
 
-/// The size of the folder AT of an item of KIND. Always a size, never a wait: a read that cannot finish is `Unreadable`.
-fn read_size(b: &saman::Blocking, at: &Path, kind: ItemKind) -> Size {
-    let start = stund::now();
-    let out_of_time = || stund::now().saturating_sub(start) >= ITEM_BUDGET;
+/// The size of the folder AT of an item of KIND. SEEN: each file counts once, and one that it has counts elsewhere (none: a
+/// file counts at each name). Always a size, never a wait: a read that cannot finish is `Unreadable`.
+fn read_size(
+    b: &saman::Blocking,
+    at: &Path,
+    kind: ItemKind,
+    seen: Option<eitri::FilesSeen>,
+) -> Size {
+    let once = seen.clone();
+    read_size_by(b, at, kind, seen, &|out_of_time| match &once {
+        Some(seen) => eitri::tree_extents_once(at, ITEM_EXTENTS, out_of_time, &mut seen.clone()),
+        None => eitri::tree_extents(at, ITEM_EXTENTS, out_of_time),
+    })
+}
+
+/// The walk of a folder's extent map, until its argument says that its time is over.
+type ExtentWalk<'a> = &'a dyn Fn(&dyn Fn() -> bool) -> io::Result<eitri::Extents>;
+
+/// [`read_size`] with its walk of the extent map.
+fn read_size_by(
+    b: &saman::Blocking,
+    at: &Path,
+    kind: ItemKind,
+    seen: Option<eitri::FilesSeen>,
+    extents: ExtentWalk<'_>,
+) -> Size {
+    // each walk has a time of its own
+    let bound = || {
+        let start = stund::now();
+        move || stund::now().saturating_sub(start) >= ITEM_BUDGET
+    };
     let blocks = |sizing: Sizing, links: Option<eitri::Links>| {
-        let walk = match links {
-            Some(l) => eitri::tree_blocks_links(b, at, &out_of_time, l),
-            None => eitri::tree_blocks(b, at, &out_of_time),
+        let out_of_time = bound();
+        let walk = match (links, &seen) {
+            (Some(l), _) => eitri::tree_blocks_links(b, at, &out_of_time, l),
+            (None, Some(seen)) => eitri::tree_blocks_once(b, at, &out_of_time, &mut seen.clone()),
+            (None, None) => eitri::tree_blocks(b, at, &out_of_time),
         };
         match walk {
             Ok(s) if s.complete => Size {
@@ -935,7 +1545,7 @@ fn read_size(b: &saman::Blocking, at: &Path, kind: ItemKind) -> Size {
     match kind {
         ItemKind::Artifact => blocks(by_blocks, Some(eitri::Links::UpTo(2))),
         ItemKind::Blobs => blocks(by_blocks, Some(eitri::Links::Except(2))),
-        _ => match eitri::tree_extents(at, ITEM_EXTENTS, &out_of_time) {
+        _ => match extents(&bound()) {
             Ok(e) if e.complete && e.mapped => Size {
                 bytes: e.exclusive,
                 shared: e.shared,
@@ -963,7 +1573,7 @@ pub fn blocks_bytes(b: &saman::Blocking, path: &Path) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use forseti::JobTrust;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1087,8 +1697,49 @@ mod tests {
                 let d: serde_json::Value =
                     serde_json::from_str(&eitri::read_string(b, &path, eitri::SMALL_FILE).unwrap())
                         .unwrap();
-                assert_eq!(d["version"], 3, "round {round}");
+                assert_eq!(d["version"], VERSION, "round {round}");
             }
+        })
+        .unwrap();
+    }
+
+    /// [D] an output (pool) folder that is gone leaves the register at a reconcile, planned or at rest, and the one that is
+    /// there stays; `forget_gone` does the same with no walk, and names what it dropped.
+    #[test]
+    fn a_gone_pool_folder_leaves_at_a_reconcile_whatever_its_rest_or_plan() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            let evict = forseti::disk::plan::Evict {
+                id: String::new(),
+                step: 2,
+                why: forseti::disk::plan::Why::Quota,
+                score: None,
+                rule: "disk.quota".into(),
+            };
+            for rel in ["pool/p/a/1", "pool/p/a/2", "pool/p/a/3"] {
+                r.add(b, item(rel, ItemKind::Output), Path::new(rel))
+                    .unwrap();
+            }
+            eitri::fs::create_dir_all(b, t.path().join("pool/p/a/3")).unwrap();
+            r.transition(
+                b,
+                "pool/p/a/2",
+                Change::State(forseti::disk::state::Event::Plan(evict)),
+                1,
+            )
+            .unwrap();
+            r.reconcile(b);
+            assert!(r.get("pool/p/a/1").is_none(), "at rest, gone");
+            assert!(r.get("pool/p/a/2").is_none(), "planned, gone");
+            assert!(r.get("pool/p/a/3").is_some(), "there");
+            r.add(
+                b,
+                item("pool/p/a/4", ItemKind::Output),
+                Path::new("pool/p/a/4"),
+            )
+            .unwrap();
+            assert_eq!(r.forget_gone(b), ["pool/p/a/4".to_string()]);
         })
         .unwrap();
     }
@@ -1208,7 +1859,6 @@ mod tests {
             assert_eq!(
                 unknown,
                 [
-                    PathBuf::from("jobs/stray.1"),
                     // `bin/` holds the bundles (version items) since register v2: one not registered is unknown
                     PathBuf::from("bin/v1"),
                     PathBuf::from("cache/p/public/gate/cargo")
@@ -1218,15 +1868,65 @@ mod tests {
                 r.get("jobs/went.1").is_none(),
                 "its folder is gone: it left the register"
             );
-            let (u, rel) = r.get("unknown:jobs/stray.1").unwrap();
+            // a folder under `jobs/` is a job folder, never `unknown`
+            let (u, rel) = r.get("jobs/stray.1").unwrap();
             assert_eq!(
                 (u.kind, rel),
-                (ItemKind::Unknown, PathBuf::from("jobs/stray.1"))
+                (ItemKind::JobFolder, PathBuf::from("jobs/stray.1"))
             );
             assert!(eitri::fs::present(b, root.join("jobs/stray.1")), "kept");
-            // a second pass reports it again and adds nothing new
-            assert_eq!(r.reconcile(b).len(), 3);
+            // a second pass reports the unknown ones again and adds nothing new
+            assert_eq!(r.reconcile(b).len(), 2);
             assert_eq!(r.items().len(), 5);
+        })
+        .unwrap();
+    }
+
+    /// [D] (desktop, 2026-12-22: 7 health-check job folders of 12-09 to 12-14 stood as `unknown` items, which no rule
+    /// removes) A folder under `jobs/` is a job folder: one that the register holds as `unknown`, or does not hold at all,
+    /// becomes a job folder last used at its own time (its mtime), so the guard's keep rule ends it.
+    #[test]
+    fn an_unknown_folder_under_jobs_becomes_a_job_folder_at_its_own_time() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut r = Register::open(b, root).unwrap();
+            let old_at = 1_796_789_794_u64; // 2026-12-09
+            for name in ["old.1", "new.1"] {
+                let dir = root.join("jobs").join(name);
+                eitri::fs::create_dir_all(b, &dir).unwrap();
+                eitri::fs::open(b, &dir)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(old_at),
+                    ))
+                    .unwrap();
+            }
+            r.add(
+                b,
+                DiskItem {
+                    last_used: 1_797_000_000,
+                    ..item("unknown:jobs/old.1", ItemKind::Unknown)
+                },
+                Path::new("jobs/old.1"),
+            )
+            .unwrap();
+            let unknown = r.reconcile(b);
+            assert!(
+                unknown.is_empty(),
+                "nothing under jobs/ is unknown: {unknown:?}"
+            );
+            assert!(
+                r.get("unknown:jobs/old.1").is_none(),
+                "the unknown item is replaced"
+            );
+            for name in ["jobs/old.1", "jobs/new.1"] {
+                let (it, rel) = r.get(name).expect("a job folder");
+                assert_eq!((it.kind, rel), (ItemKind::JobFolder, PathBuf::from(name)));
+                assert_eq!(it.last_used, old_at, "{name}: last used at its own time");
+            }
+            assert_eq!(r.reconcile(b), Vec::<PathBuf>::new());
+            assert_eq!(r.items().len(), 2, "a second pass adds nothing");
         })
         .unwrap();
     }
@@ -1269,8 +1969,63 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] (cache design, P6: "last used" had two records, the folder's `meta.json` and the register) A use takes the
+    /// register's next number, whatever the time says, and a restart keeps it. A file that an older runner wrote has no
+    /// number: the item reads 0 (the oldest), and the next use numbers it again. `register.json` is not under
+    /// `urdr::schema`: its own version and `reconcile` cover an older file, so a new field with a default is no step.
+    #[test]
+    fn a_use_takes_the_registers_next_number_and_an_older_file_reads_zero() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            for id in ["jobs/a.1", "jobs/b.1"] {
+                r.add(b, item(id, ItemKind::JobFolder), Path::new(id))
+                    .unwrap();
+            }
+            assert_eq!(r.used_seq("jobs/a.1"), 0, "never used");
+            // the times say a is newer; the numbers say the order of the uses
+            r.touch(b, "jobs/a.1", 900).unwrap();
+            r.touch(b, "jobs/b.1", 100).unwrap();
+            r.touch(b, "jobs/a.1", 50).unwrap();
+            assert_eq!(
+                (r.used_seq("jobs/b.1"), r.used_seq("jobs/a.1")),
+                (2, 3),
+                "one counter, one number for each use"
+            );
+            let again = Register::open(b, t.path()).unwrap();
+            assert_eq!(
+                (again.used_seq("jobs/b.1"), again.used_seq("jobs/a.1")),
+                (2, 3),
+                "a restart keeps the numbers"
+            );
+            // a file with no numbers at all (an older runner wrote it)
+            let text = eitri::read_string(b, &t.path().join(FILE), eitri::SMALL_FILE).unwrap();
+            let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            v.as_object_mut().unwrap().remove("use_seq");
+            for it in v["items"].as_array_mut().unwrap() {
+                it.as_object_mut().unwrap().remove("used_seq");
+            }
+            eitri::replace_file(
+                b,
+                &t.path().join(FILE),
+                serde_json::to_vec(&v).unwrap().as_slice(),
+            )
+            .unwrap();
+            let mut old = Register::open(b, t.path()).unwrap();
+            assert_eq!(old.used_seq("jobs/a.1"), 0);
+            old.touch(b, "jobs/b.1", 200).unwrap();
+            assert_eq!(
+                (old.used_seq("jobs/b.1"), old.used_seq("jobs/a.1")),
+                (1, 0),
+                "the oldest has 0 and the next use is numbered from 1"
+            );
+        })
+        .unwrap();
+    }
+
     /// [D] the source (runner disk spec §6.1, "one writer"): no code of the register but its one `apply` (the inside of
-    /// `transition`) and `load` changes `entries`; every other change goes through them.
+    /// `transition`), its parts and `load` changes `entries`; every other change goes through them. Of these, one raises the
+    /// change number of an item, and one more writes a size (2026-12-28).
     #[test]
     fn only_transition_changes_an_entry() {
         let src = include_str!("register.rs");
@@ -1286,67 +2041,656 @@ mod tests {
                 .unwrap_or(lines.len());
             start..end
         };
-        // `step_variants` is `load`'s version step: only `load` calls it; `peers_unread` is `apply`'s own (a removal
-        // makes the sizes of the items that shared with the removed one unknown)
-        let allowed = [
-            body("fn apply("),
-            body("fn peers_unread("),
-            body("fn load("),
-            body("fn step_variants("),
-        ];
-        let writes = [
-            "entries.insert(",
-            "entries.remove(",
-            "entries.get_mut(",
-            "entries.entry(",
-            "entries.clear(",
-            "entries.retain(",
-            "entries = ",
-            "entries.values_mut(",
-            "entries.iter_mut(",
-        ];
-        let strays: Vec<String> = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| writes.iter().any(|w| l.contains(w)))
-            .filter(|(i, _)| !allowed.iter().any(|r| r.contains(i)))
-            .map(|(i, l)| format!("{}: {}", i + 1, l.trim()))
-            .collect();
-        assert!(
-            strays.is_empty(),
-            "entries changed outside `apply`: {strays:#?}"
+        let only = |heads: &[&str], writes: &[&str]| {
+            let allowed: Vec<_> = heads.iter().map(|h| body(h)).collect();
+            let writes = |l: &str| writes.iter().any(|w| l.contains(w));
+            let strays: Vec<String> = (1..)
+                .zip(&lines)
+                .filter(|(n, l)| writes(l) && !allowed.iter().any(|r| r.contains(&(n - 1))))
+                .map(|(n, l)| format!("{n}: {}", l.trim()))
+                .collect();
+            assert!(strays.is_empty(), "outside {heads:?}: {strays:#?}");
+        };
+        // `step_variants` is `load`'s version step: only `load` calls it; `raise`, `keep` and `gone` are `apply`'s own
+        let (raise, keep) = ("fn raise(", "fn keep(");
+        only(
+            &[
+                "fn apply(",
+                raise,
+                keep,
+                "fn gone(",
+                "fn load(",
+                "fn step_variants(",
+            ],
+            &[
+                "entries.insert(",
+                "entries.remove(",
+                "entries.get_mut(",
+                "entries.entry(",
+                "entries.clear(",
+                "entries.retain(",
+                "entries = ",
+                "entries.values_mut(",
+                "entries.iter_mut(",
+            ],
         );
+        only(&[raise], &["e.changed = ", "change_seq += "]);
+        only(&[keep], &["e.item.bytes = ", "e.item.shared = "]);
+        only(&[raise, keep], &["e.item.sizing = "]);
     }
 
-    /// [D] tmpfs root (F7): the policy the hub sent and each pool partition's costs survive a restart of the runner.
+    /// [D] the 2026-12-17 canary: a register written by an older runner holds a policy that lacks a field the policy has
+    /// now. The hub sends its policy again at each link, so that policy is dropped, and the register (the guard's
+    /// record of what drgnx made) still opens, with its entries; it must never turn every job away.
+    #[test]
+    fn a_policy_of_an_older_shape_is_dropped_and_the_register_opens() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (policy, _) = forseti::disk::policy::resolve(
+                500 * 1_000_000_000,
+                forseti::MachineRole::Dedicated,
+                &Default::default(),
+                Default::default(),
+            );
+            {
+                let mut r = Register::open(b, t.path()).unwrap();
+                r.add(
+                    b,
+                    item("jobs/a.1", ItemKind::JobFolder),
+                    Path::new("jobs/a.1"),
+                )
+                .unwrap();
+                r.set_policy(b, &policy).unwrap();
+            }
+            let file = t.path().join(FILE);
+            let text = eitri::read_string(b, file.as_path(), eitri::SMALL_FILE).unwrap();
+            let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let removed = doc["policy"].as_object_mut().unwrap().remove("stop_floor");
+            assert!(removed.is_some(), "the policy has the field to remove");
+            eitri::replace_file(b, file.as_path(), doc.to_string().as_bytes()).unwrap();
+            let again = Register::open(b, t.path()).unwrap();
+            assert_eq!(again.policy(), None);
+            assert!(again.entries.contains_key("jobs/a.1"), "the entries stay");
+        })
+        .unwrap();
+    }
+
+    /// [D] (audit A3, the downgrade: `ratatoskr update --back` starts the previous hub, whose runner reads the file that
+    /// the new one wrote) A register of a newer build opens: unknown fields are ignored, an entry of a kind this build does
+    /// not know is kept as it is and written back, and the newer version number stays. It never turns every job away.
+    #[test]
+    fn a_register_written_by_a_newer_build_opens_and_keeps_what_it_cannot_read() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            {
+                let mut r = Register::open(b, t.path()).unwrap();
+                r.add(
+                    b,
+                    item("jobs/a.1", ItemKind::JobFolder),
+                    Path::new("jobs/a.1"),
+                )
+                .unwrap();
+            }
+            let file = t.path().join(FILE);
+            let text = eitri::read_string(b, file.as_path(), eitri::SMALL_FILE).unwrap();
+            let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            doc["version"] = (VERSION + 1).into();
+            doc["a_field_of_the_next_build"] = serde_json::json!({"x": 1});
+            doc["items"][0]["a_field_too"] = serde_json::json!(true);
+            let mut future = doc["items"][0].clone();
+            future["item"]["id"] = "jobs/future.1".into();
+            future["item"]["kind"] = "a-kind-of-the-next-build".into();
+            doc["items"].as_array_mut().unwrap().push(future.clone());
+            eitri::replace_file(b, file.as_path(), doc.to_string().as_bytes()).unwrap();
+
+            let mut r = Register::open(b, t.path()).expect("a newer register opens");
+            assert!(r.get("jobs/a.1").is_some(), "the entry it knows is read");
+            assert!(
+                r.get("jobs/future.1").is_none(),
+                "the one it does not know is not"
+            );
+            // a change of this build is written, and what it could not read stays, with the newer version
+            r.add(
+                b,
+                item("jobs/b.1", ItemKind::JobFolder),
+                Path::new("jobs/b.1"),
+            )
+            .unwrap();
+            let text = eitri::read_string(b, file.as_path(), eitri::SMALL_FILE).unwrap();
+            let back: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(back["version"], VERSION + 1, "the newer version stays");
+            assert!(
+                back["items"].as_array().unwrap().contains(&future),
+                "the entry of the newer build is written back as it was: {text}"
+            );
+            assert_eq!(back["items"].as_array().unwrap().len(), 3);
+        })
+        .unwrap();
+    }
+
+    /// The fields of `register.json` and of its parts, for each version of the file. A field added to a part without a new
+    /// version fails [`the_fields_of_the_register_file_are_the_ones_its_version_names`]: the change is a new version
+    /// (add its row, never change an old one), so an older runner can tell what it reads.
+    const SHAPES: &[(u32, &[&str])] = &[
+        (
+            3,
+            &[
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.folder_cap",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 4 (output-folder review, 6.1): an entry of a pool folder carries its record (`folder`, optional)
+        (
+            4,
+            &[
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.folder",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 5 (the reboot rule, 2026-12-22): the file keeps the machine's boot id of the last restart pass (`boot`)
+        (
+            5,
+            &[
+                "file.boot",
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.folder",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 6 (`disk.first-check`, `disk.measure-budget`, `disk.foreign-budget`, 2026-12-22): the policy carries the
+        // free-space timer's three times
+        (
+            6,
+            &[
+                "file.boot",
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.folder",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.first_check_s",
+                "policy.foreign_budget_s",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.measure_budget_s",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 7 (2026-12-25): the file has the results of the builds (`results`), and nothing of the output
+        // pool that they replace (`folder` of an entry, `partitions`, `max_folders` of the policy)
+        (
+            7,
+            &[
+                "file.boot",
+                "file.items",
+                "file.policy",
+                "file.results",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.first_check_s",
+                "policy.foreign_budget_s",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.measure_budget_s",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+            ],
+        ),
+        // 8 (2026-12-28): the policy has the most parts of a result (`stack_max`), the results say which parts were joined
+        // (`joined`), and an entry says whether its last read found no size (`unreadable`) and which change of its size was the
+        // last (`changed`, a number of `change_seq`)
+        (
+            8,
+            &[
+                "file.boot",
+                "file.change_seq",
+                "file.items",
+                "file.policy",
+                "file.results",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.changed",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.unreadable",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.first_check_s",
+                "policy.foreign_budget_s",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.measure_budget_s",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stack_max",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+            ],
+        ),
+    ];
+
+    /// The fields of the file's parts that they cannot be read without (the audit's baseline, 2026-12-18): a new field
+    /// has a default and never joins this list.
+    const REQUIRED: &[&str] = &[
+        "file.items",
+        "file.version",
+        "entry.item",
+        "entry.rel",
+        "item.bytes",
+        "item.created",
+        "item.id",
+        "item.kind",
+        "item.last_used",
+        "item.machine",
+        "item.owner",
+        "item.trust",
+        "policy.check",
+        "policy.clean_below",
+        "policy.clean_to",
+        "policy.hash",
+        "policy.idle_delay_s",
+        "policy.keep_uncollected_s",
+        "policy.kinds",
+        "policy.max_pass_s",
+        "policy.max_removals",
+        "policy.pace_io_pct",
+        "policy.pace_max_s",
+        "policy.projects",
+        "policy.reserve",
+        "policy.stop_floor",
+        "policy.total",
+    ];
+
+    /// A register file with one entry of each part: the entry, its item and the policy.
+    fn written_register(b: &saman::Blocking, root: &Path) -> serde_json::Value {
+        let (policy, _) = forseti::disk::policy::resolve(
+            500 * 1_000_000_000,
+            forseti::MachineRole::Dedicated,
+            &Default::default(),
+            Default::default(),
+        );
+        let mut r = Register::open(b, root).unwrap();
+        r.add(
+            b,
+            item("jobs/a.1", ItemKind::JobFolder),
+            Path::new("jobs/a.1"),
+        )
+        .unwrap();
+        r.set_policy(b, &policy).unwrap();
+        let text = eitri::read_string(b, root.join(FILE).as_path(), eitri::SMALL_FILE).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// [D] (audit A3) The fields of the file, an entry, its item and the policy are the ones that the table
+    /// names for `VERSION`.
+    #[test]
+    fn the_fields_of_the_register_file_are_the_ones_its_version_names() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let doc = written_register(b, t.path());
+            let mut got = crate::shape::dotted("file", crate::shape::fields(&doc));
+            got.extend(crate::shape::dotted("entry", crate::shape::fields(&doc["items"][0])));
+            got.extend(crate::shape::dotted("item", crate::shape::fields(&doc["items"][0]["item"])));
+            got.extend(crate::shape::dotted("policy", crate::shape::fields(&doc["policy"])));
+            let (_, want) = SHAPES
+                .iter()
+                .find(|(v, _)| *v == VERSION)
+                .unwrap_or_else(|| panic!("no row for version {VERSION}: add one for the new shape"));
+            assert_eq!(
+                got,
+                want.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "the shape of register.json changed: a new version number (VERSION) and a new row of SHAPES"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] (audit A3, C4, C8) The fields that the file's parts cannot be read without are the ones they had when this
+    /// test was written; every field added since has a default. A new required field fails here, and a runner of the
+    /// next build would refuse the register of this one (2026-12-17).
+    #[test]
+    fn a_new_field_of_the_register_parts_has_a_default() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let doc = written_register(b, t.path());
+            let part = |ty: &str, v: Vec<String>| crate::shape::dotted(ty, v);
+            let mut got = part(
+                "file",
+                crate::shape::required(&serde_json::from_value::<OnDisk>(doc.clone()).unwrap()),
+            );
+            got.extend(part(
+                "entry",
+                crate::shape::required(
+                    &serde_json::from_value::<Entry>(doc["items"][0].clone()).unwrap(),
+                ),
+            ));
+            got.extend(part(
+                "item",
+                crate::shape::required(
+                    &serde_json::from_value::<DiskItem>(doc["items"][0]["item"].clone()).unwrap(),
+                ),
+            ));
+            got.extend(part(
+                "policy",
+                crate::shape::required(
+                    &serde_json::from_value::<DiskPolicy>(doc["policy"].clone()).unwrap(),
+                ),
+            ));
+            assert_eq!(
+                got,
+                REQUIRED.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "a field added to a part of register.json needs #[serde(default)]"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root (F7): the policy the hub sent survives a restart of the runner.
     #[test]
     fn the_policy_survives_a_restart() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (policy, _) = forseti::disk::policy::resolve(
                 500 * 1_000_000_000,
-                forseti::Profile::Dedicated,
+                forseti::MachineRole::Dedicated,
                 &Default::default(),
                 Default::default(),
             );
             {
                 let mut r = Register::open(b, t.path()).unwrap();
                 r.set_policy(b, &policy).unwrap();
-                r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Cold, 30.0)
-                    .unwrap();
-                r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Warm, 5.0)
-                    .unwrap();
             }
             let again = Register::open(b, t.path()).unwrap();
             assert_eq!(again.policy(), Some(policy));
-            let c = again.partition("pool/p/private/author/tc/out");
-            assert_eq!((c.cold, c.warm), (vec![30.0], vec![5.0]));
         })
         .unwrap();
     }
 
     /// [D] tmpfs root (F9): mirrors, runner bundles and telemetry day files are items of their own kinds; a stray
-    /// folder under `git/`, `bin/` or `pool/` is reported `unknown` and kept.
+    /// folder under `bin/` or `pool/` is reported `unknown` and kept, and one under `git/` joins as a mirror.
     #[test]
     fn mirrors_bundles_and_telemetry_are_registered() {
         saman::entry(|b| {
@@ -1398,7 +2742,14 @@ mod tests {
                 ))
             );
             let unknown = r.reconcile(b);
-            assert!(unknown.contains(&PathBuf::from("git/stray")), "{unknown:?}");
+            assert!(
+                !unknown.contains(&PathBuf::from("git/stray")),
+                "{unknown:?}"
+            );
+            assert_eq!(
+                r.get("mirror:stray").map(|(i, _)| i.kind),
+                Some(ItemKind::Mirror)
+            );
             assert!(
                 unknown.contains(&PathBuf::from("pool/q/private/author/tc/out/o9")),
                 "{unknown:?}"
@@ -1563,27 +2914,28 @@ mod tests {
         r.add(b, item(rel, kind), Path::new(rel)).unwrap();
     }
 
-    /// [D] (batch 4, F9) a folder added with no bytes is `Measuring`, not a size of 0; a read settles it; a job's use makes
-    /// it `Measuring` again until the next read; a read never keeps the size it had (an item that shrank shrinks).
+    /// [D] (batch 4, F9) a folder added with no bytes is `Measuring`, not a size of 0; a read settles it; a use by a job that
+    /// writes in it makes it `Measuring` again until the next read; a read never keeps the size it had (an item that shrank
+    /// shrinks).
     #[test]
     fn a_new_folder_is_not_a_size_until_it_is_read_and_a_use_makes_it_unread_again() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let mut r = Register::open(b, t.path()).unwrap();
-            folder(b, &mut r, "outputs/a", ItemKind::Output, 3);
-            let it = r.get("outputs/a").unwrap().0;
+            folder(b, &mut r, "build/a", ItemKind::BuildDir, 3);
+            let it = r.get("build/a").unwrap().0;
             assert_eq!((it.bytes, it.sizing.clone()), (0, Sizing::Measuring));
             assert_eq!(r.measure(b, Duration::from_secs(10)), 1);
-            let it = r.get("outputs/a").unwrap().0;
+            let it = r.get("build/a").unwrap().0;
             assert!(it.sizing.settled() && it.bytes >= 3 * 4096, "{it:?}");
             // a job used it: its size is not known until it is read again
-            r.touch(b, "outputs/a", epoch_s()).unwrap();
-            assert_eq!(r.get("outputs/a").unwrap().0.sizing, Sizing::Measuring);
+            r.touch(b, "build/a", epoch_s()).unwrap();
+            assert_eq!(r.get("build/a").unwrap().0.sizing, Sizing::Measuring);
             // the job removed its files: the next read is what is there now, not the most it ever was
-            eitri::fs::remove_dir_all(b, t.path().join("outputs/a")).unwrap();
-            eitri::fs::create_dir_all(b, t.path().join("outputs/a")).unwrap();
+            eitri::fs::remove_dir_all(b, t.path().join("build/a")).unwrap();
+            eitri::fs::create_dir_all(b, t.path().join("build/a")).unwrap();
             assert_eq!(r.measure(b, Duration::from_secs(10)), 1);
-            let it = r.get("outputs/a").unwrap().0;
+            let it = r.get("build/a").unwrap().0;
             assert!(it.sizing.settled() && it.bytes < 4096, "{it:?}");
         })
         .unwrap();
@@ -1615,6 +2967,32 @@ mod tests {
             );
             let small = r.get("outputs/small").unwrap().0;
             assert!(matches!(small.sizing, Sizing::Known { .. }), "{small:?}");
+        })
+        .unwrap();
+    }
+
+    // [D] (review of the flat folder, 2026-12-28) A walk of the extent map that used all its time says nothing of the time for
+    // the walk of the blocks: that one counts every file.
+    #[test]
+    fn the_walk_of_the_blocks_has_its_own_time_after_the_one_of_the_extents() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            for f in 0..10 {
+                eitri::replace_file(b, &t.path().join(f.to_string()), &[1u8; 64 << 10]).unwrap();
+            }
+            // every reading moves 1 s
+            let _clock = stund::on_this_thread(std::sync::Arc::new(Ticking(AtomicU64::new(0))));
+            let too_long = |out_of_time: &dyn Fn() -> bool| {
+                while !out_of_time() {}
+                Ok(eitri::Extents {
+                    mapped: true,
+                    ..Default::default()
+                })
+            };
+            let seen = Some(eitri::FilesSeen::default());
+            let size = read_size_by(b, t.path(), ItemKind::Output, seen, &too_long);
+            assert!(size.bytes >= 10 * (64 << 10), "{size:?}");
+            assert!(matches!(size.sizing, Sizing::Unreadable { .. }), "{size:?}");
         })
         .unwrap();
     }

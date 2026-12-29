@@ -5,6 +5,7 @@ use super::{Piece, pieces};
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
+use norn::deny::SharedDeny;
 use norn::store::CoordDb;
 use runstav::methods::records::{
     READ_DEFAULT_LIMIT, READ_MAX_LIMIT, RecordLink, RecordRead, RecordView, SectionView,
@@ -12,6 +13,7 @@ use runstav::methods::records::{
 use runstav::page::{Multi, Page};
 use runstav::wire::Error;
 use saga::import;
+use std::path::Path;
 use urdr::graph::entity;
 use urdr::graph::schema::SENTINEL;
 
@@ -35,6 +37,17 @@ fn view_of(p: &Piece) -> SectionView {
     }
 }
 
+/// Refused when the deny list keeps FILE from agents: an answer that quotes the file and its record is not given.
+pub(super) async fn refuse_kept(deny: SharedDeny, file: &Path) -> Result<(), Error> {
+    let (list, at) = (deny.look().await.door(), file.to_path_buf());
+    let why = crate::clock::blocking(move |b| list.refusal(b, &at))
+        .await
+        .map_err(|e| super::err(e.to_string()))?;
+    why.map_or(Ok(()), |why| {
+        Err(Error::new(runstav::wire::ErrorCode::NotAllowed, why))
+    })
+}
+
 /// The record READ names, as ACTOR may reach it.
 pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<RecordView, Error> {
     // the cursor is read before the record is looked up: a cursor of another record is refused first
@@ -48,7 +61,12 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
     )?;
     let mut pager = Multi::new(&page, 2)?;
     let (file, kind) = locate(db, p.record.as_str()).await?;
-    actor.scope.allows_path(&file).map_err(fail)?;
+    // an agent does not read a file that the deny list keeps out; the user's own read is his
+    if actor.agent {
+        actor.reaches(&file).await?;
+    } else {
+        actor.scope.allows_path(&file).map_err(fail)?;
+    }
     let ps = pieces(db, &file).await?;
     let head = ps
         .first()
@@ -96,6 +114,17 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
             .map(view_of)
             .collect(),
     )?;
+    // a link names the record at its other end: none to a record that is kept out
+    let (links, kept_out) = if actor.agent {
+        let kept = norn::kept::kept_by(db, actor.deny.clone());
+        kept.judge(links.iter().map(|l| l.to.clone()).collect())
+            .await
+            .map_err(fail)?;
+        let shown: Vec<RecordLink> = links.into_iter().filter(|l| !kept.keeps(&l.to)).collect();
+        (shown, kept.note())
+    } else {
+        (links, None)
+    };
     let links = pager.take_indexed("links", links)?;
     let info = pager.finish(&scope);
     Ok(RecordView {
@@ -108,6 +137,7 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
         head: head.body.clone(),
         sections,
         links,
+        kept_out,
         next: info.next,
         remaining: info.remaining,
     })
@@ -115,12 +145,24 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
 
 pub async fn records_read(f: &dyn Host, c: &Caller, p: RecordRead) -> Result<RecordView, Error> {
     let scope = crate::runner::effects::scope_of(f, c).await?;
+    let agent = c.class == runstav::registry::Class::Agent;
+    let deny = super::deny_of(f)?;
+    let number = deny.number();
+    let looked = deny.look().await;
     let actor = Actor {
         meta: crate::coord::tx_meta(c, "records/read"),
-        agent: c.class == runstav::registry::Class::Agent,
+        agent,
         scope,
         root: None,
         may_approve: false,
+        deny: if agent { looked.door() } else { looked.now() },
     };
-    read_core(&f.writer().db, &actor, p).await
+    let view = read_core(&f.writer().db, &actor, p).await?;
+    if agent && deny.moved_since(number).await {
+        return Err(Error::new(
+            runstav::wire::ErrorCode::NotAllowed,
+            norn::deny::LIST_MOVED,
+        ));
+    }
+    Ok(view)
 }

@@ -439,7 +439,7 @@ fn query_sees_only_its_repos_keys() {
 
 /// Pattern D. The lag and the vectors a query reads are kept between two changes of the store or the cache, never past
 /// one: a vector written after a query is the next query's nearest and leaves one file fewer behind, and a commit to
-/// the cache by another connection (its `data_version`) is seen too.
+/// a cache that another process writes is seen too.
 #[test]
 fn what_a_query_keeps_ends_at_the_next_write() {
     saman::block_on_current(async {
@@ -486,7 +486,20 @@ fn what_a_query_keeps_ends_at_the_next_write() {
         let after = ask().await.unwrap();
         assert_eq!(after.hits[0].path, "core/drgnx-ai.el", "{:?}", after.hits);
         assert_eq!(after.lag.files_behind + 1, first.lag.files_behind);
-        // another connection takes every vector away
+        // a cache that another process writes: its commits are not counted here, so nothing of it is kept
+        let theirs = crate::open_on(dir.path().join("vectors"), FP, "{}")
+            .await
+            .unwrap();
+        let ask = || {
+            search(
+                &store,
+                &query,
+                hrafn::View::Base,
+                Some((&theirs, &[0.0, 1.0, 0.0, 0.0])),
+                &same,
+            )
+        };
+        assert_eq!(ask().await.unwrap().hits[0].path, "core/drgnx-ai.el");
         let other = urdr::open_fixture(c.path()).unwrap();
         other.execute("delete from chunk_vec", []).unwrap();
         let gone = ask().await.unwrap();
@@ -788,11 +801,11 @@ fn the_lag_counts_are_passes_over_an_index() {
         let c = cache(dir.path()).await;
         for sql in [
             hrafn::index::LAG_TOTAL_SQL,
-            hrafn::index::LAG_BEHIND_SQL,
-            hrafn::index::LAG_FILES_SQL,
+            hrafn::index::LAG_KEYS_SQL,
+            hrafn::index::LAG_HELD_SQL,
         ] {
             let plan = plan_vc(&store, &c, sql, usize::from(sql.contains("?1"))).await;
-            for line in plan.lines().filter(|l| l.starts_with("SCAN")) {
+            for line in plan.lines().filter(|l| l.trim().starts_with("SCAN")) {
                 assert!(line.contains("COVERING INDEX"), "{line}\n{plan}");
             }
         }
@@ -1359,4 +1372,345 @@ fn search_reranked_reorders_the_top_cuts_to_k_and_keeps_the_answer_when_it_fails
             down.lag_line()
         );
     })
+}
+
+/// A memory chunk of PATH whose vector is V.
+fn mem_chunk(path: &str, line: u32, text: &str, v: &[f32]) -> hrafn::query::MemChunk {
+    let (mut vec, ints, scale) = hrafn::cache::quantize_around(v, None);
+    vec.extend(ints.into_iter().map(|i| i as u8));
+    hrafn::query::MemChunk {
+        path: path.into(),
+        line_start: line,
+        line_end: line + 2,
+        symbol: None,
+        class: "code".into(),
+        generated: false,
+        embed_text: text.into(),
+        row: hrafn::cache::QuantRow {
+            key: [7; 32],
+            bits: 8,
+            vec,
+            scale,
+        },
+    }
+}
+
+/// The hidden paths' stored chunks leave the answer, and the memory chunk of such a path ranks by its own vector, with
+/// its own text and lines.
+#[test]
+fn a_memory_chunk_ranks_by_its_vector_and_the_stored_chunks_of_its_path_leave() {
+    saman::block_on_current(async {
+        let (dir, store, texts) = indexed().await;
+        let c = cache(dir.path()).await;
+        let want = hrafn::missing(&store, &c, 100).await.unwrap();
+        let hub = want
+            .iter()
+            .find(|(k, _, t)| *k == KeyKind::Chunk && t.contains("drgnx-hub-call"))
+            .unwrap()
+            .1;
+        c.put(KeyKind::Chunk, 4, &[(hub, vec![0.0, 1.0, 0.0, 0.0])])
+            .await
+            .unwrap();
+        let extra = hrafn::query::Extra {
+            hidden: ["core/drgnx-hub.el".to_owned()].into(),
+            chunks: vec![mem_chunk(
+                "core/drgnx-hub.el",
+                10,
+                "(defun the-new-text ())",
+                &[1.0, 0.0, 0.0, 0.0],
+            )],
+        };
+        let a = hrafn::query::search_with(
+            &store,
+            &q("completely unrelated words", Scope::All),
+            hrafn::View::Base,
+            Some((&c, &[1.0, 0.0, 0.0, 0.0])),
+            &unchanged(texts),
+            std::sync::Arc::new(extra),
+        )
+        .await
+        .unwrap();
+        let first = &a.hits[0];
+        assert_eq!(
+            (first.path.as_str(), first.line_start, first.line_end),
+            ("core/drgnx-hub.el", 10, 12),
+            "{:?}",
+            a.hits
+        );
+        assert_eq!(first.routes, ["vector"]);
+        assert!(first.preview.contains("the-new-text"), "{}", first.preview);
+        assert!(!first.reanchored);
+        assert!(
+            a.hits.iter().all(|h| !h.preview.contains("drgnx-hub-call")),
+            "{:?}",
+            a.hits
+        );
+    })
+}
+
+/// A hidden path is in no list: not as the definition of a name, not by its keywords, not by its path.
+#[test]
+fn a_hidden_path_leaves_the_name_keyword_and_path_lists() {
+    saman::block_on_current(async {
+        let (_dir, store, texts) = indexed().await;
+        let now = unchanged(texts);
+        let query = q("drgnx-timer-fire", Scope::All);
+        let extra = hrafn::query::Extra {
+            hidden: ["core/drgnx-timer.el".to_owned()].into(),
+            chunks: Vec::new(),
+        };
+        let a = hrafn::query::search_with(
+            &store,
+            &query,
+            hrafn::View::Base,
+            None,
+            &now,
+            std::sync::Arc::new(extra),
+        )
+        .await
+        .unwrap();
+        assert!(!a.hits.is_empty());
+        assert!(
+            a.hits.iter().all(|h| h.path != "core/drgnx-timer.el"),
+            "{:?}",
+            a.hits
+        );
+    })
+}
+
+/// A chunk of a text that no store holds has the key that the same text in a stored file has, so its vector is the
+/// cached one.
+#[test]
+fn the_chunks_of_an_unstored_text_have_the_keys_that_the_store_embeds() {
+    saman::block_on_current(async {
+        let (dir, store, texts) = indexed().await;
+        let c = cache(dir.path()).await;
+        let stored: Vec<[u8; 32]> = hrafn::missing(&store, &c, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(k, ..)| *k == KeyKind::Chunk)
+            .map(|(_, key, _)| key)
+            .collect();
+        let got = hrafn::index::unstored_chunks(
+            &store.parsers().current(),
+            "core/drgnx-hub.el",
+            texts["core/drgnx-hub.el"].as_bytes(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            got.iter().any(|u| u.embed_text.contains("drgnx-hub-call")),
+            "{got:?}"
+        );
+        for u in &got {
+            assert!(stored.contains(&u.key), "{u:?}");
+            assert!(u.line_start >= 1 && u.class == "code", "{u:?}");
+        }
+    })
+}
+
+/// Pattern D. Questions that run while the vectors are written, again and again: a question that is asked after a write was
+/// answered counts that write, whatever the questions that began before it kept.
+#[test]
+fn a_question_after_a_write_never_takes_what_an_older_one_kept() {
+    saman::Executor::new(4).unwrap().drive(async {
+        let (dir, store, _) = indexed().await;
+        let c = cache(dir.path()).await;
+        let behind = async || {
+            lag(&store, Some(&c), hrafn::View::Base)
+                .await
+                .unwrap()
+                .chunks_behind
+        };
+        let mut left = behind().await;
+        let keys: Vec<[u8; 32]> = hrafn::missing(&store, &c, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(kind, _, _)| *kind == KeyKind::Chunk)
+            .map(|(_, key, _)| key)
+            .collect();
+        assert_eq!(keys.len(), left as usize, "each chunk has a key of its own");
+        for round in 0..20 {
+            for key in &keys {
+                let row = [(*key, vec![1.0, 0.0, 0.0, 0.0])];
+                let (put, _, _) = tokio::join!(c.put(KeyKind::Chunk, 4, &row), behind(), behind());
+                put.unwrap();
+                left = left.saturating_sub(1);
+                assert_eq!(behind().await, left, "round {round}");
+            }
+        }
+    });
+}
+
+/// A store of 12 code files with `zulualpha`, 4 of them with `yankeebeta` too, and 12 docs with both and `xraygamma`.
+async fn groups() -> (
+    tempfile::TempDir,
+    CodeStore,
+    HashMap<&'static str, &'static str>,
+) {
+    let mut files: Vec<(&'static str, &'static str, Class)> = Vec::new();
+    for i in 0..12 {
+        let beta = if i < 4 { " yankeebeta" } else { "" };
+        files.push((
+            format!("core/c{i:02}.el").leak(),
+            format!("(defun c{i:02}-run ()\n  \"Run the zulualpha{beta} step {i}.\"\n  {i})\n")
+                .leak(),
+            Class::Code,
+        ));
+        files.push((
+            format!("docs/d{i:02}.md").leak(),
+            format!("# Note {i}\n\nThe zulualpha, the yankeebeta and the xraygamma of note {i}.\n")
+                .leak(),
+            Class::Docs,
+        ));
+    }
+    indexed_with(&files).await
+}
+
+/// The code hits of `Auto` are those of `Code`: same files, lines, scores and order, with and without vectors and with
+/// and without a reranker. The docs take no place of theirs, and the reranker leaves the docs as they are.
+#[test]
+fn the_code_hits_of_auto_are_those_of_code() {
+    saman::block_on_current(async {
+        // the second store has more code hits than the limit, and docs beside them: a docs hit that took part in the
+        // order would push code out of the limit
+        for (d, store, texts) in [indexed().await, groups().await] {
+            let now = unchanged(texts);
+            let c = cache(d.path()).await;
+            let spread = |t: &str| {
+                let mut v = vec![0.0_f32; DIMS];
+                for (i, b) in t.bytes().enumerate() {
+                    v[i % DIMS] += f32::from(b % 7) - 3.0;
+                }
+                v
+            };
+            embed_with(&store, &c, &spread, &spread).await;
+            let rows = |hits: &[hrafn::query::Hit], docs: bool| -> Vec<(String, u32, u32, f64)> {
+                hits.iter()
+                    .filter(|h| h.docs == docs)
+                    .map(|h| (h.path.clone(), h.line_start, h.line_end, h.score))
+                    .collect()
+            };
+            let mut seen_docs = 0;
+            for text in [
+                "timer",
+                "timer fires",
+                "drgnx-timer-fire",
+                "drgnx-with-timer",
+                "drgnx-timer-table",
+                "drgnx-hub-call",
+                "drgnx-ai-embed",
+                "when is the timer due",
+                "send a method to the hub",
+                "embed texts",
+                "live timers table",
+                "run the timer",
+                "fires when due",
+                "provider of the embed role",
+                "macros",
+                "tests",
+                "the function runs it",
+                "params and answer",
+                "body with a timer",
+                "due",
+                "zulualpha",
+                "yankeebeta",
+            ] {
+                let v = spread(text);
+                for vectors in [false, true] {
+                    let qvec = vectors.then_some((&c, v.as_slice()));
+                    let ask = async |scope, rr: Option<&dyn hrafn::rerank::Reranker>| {
+                        hrafn::rerank::search_reranked(
+                            &store,
+                            &q(text, scope),
+                            hrafn::View::Base,
+                            qvec,
+                            &now,
+                            rr,
+                        )
+                        .await
+                        .unwrap()
+                        .hits
+                    };
+                    let mut docs = Vec::new();
+                    for rr in [None, Some(&Backwards as &dyn hrafn::rerank::Reranker)] {
+                        let code = ask(Scope::Code, rr).await;
+                        let auto = ask(Scope::Auto, rr).await;
+                        assert_eq!(rows(&auto, false), rows(&code, false), "{text} {vectors}");
+                        seen_docs += auto.iter().filter(|h| h.docs).count();
+                        docs.push(rows(&auto, true));
+                    }
+                    assert_eq!(
+                        docs[0], docs[1],
+                        "{text} {vectors}: the reranker moved the docs"
+                    );
+                }
+            }
+            assert!(seen_docs > 0, "no question had a docs hit");
+        }
+    });
+}
+
+/// Three docs hits after code that fills the limit; more when the code does not fill it.
+#[test]
+fn auto_adds_three_docs_or_fills_the_limit() {
+    saman::block_on_current(async {
+        let (_d, store, texts) = groups().await;
+        let now = unchanged(texts);
+        for (text, k, code, docs) in [
+            ("zulualpha", 10, 10, 3),
+            ("yankeebeta", 10, 4, 6),
+            ("xraygamma", 10, 0, 10),
+            ("zulualpha", 1, 1, 1),
+        ] {
+            let mut ask = q(text, Scope::Auto);
+            ask.k = k;
+            let a = search(&store, &ask, hrafn::View::Base, None, &now)
+                .await
+                .unwrap();
+            let marked: Vec<bool> = a.hits.iter().map(|h| h.docs).collect();
+            let want: Vec<bool> = (0..code + docs).map(|i| i >= code).collect();
+            assert_eq!(marked, want, "{text} {k}: {:?}", a.hits);
+            assert!(
+                a.hits.iter().all(|h| h.path.starts_with("docs/") == h.docs),
+                "{:?}",
+                a.hits
+            );
+        }
+    });
+}
+
+/// A scope that the caller names answers as before `Auto` came: these files, in this order.
+#[test]
+fn an_explicit_scope_gives_the_same_bytes_as_before() {
+    saman::block_on_current(async {
+        let (_d, store, texts) = groups().await;
+        let now = unchanged(texts);
+        let code: Vec<String> = [4, 5, 6, 7, 8, 9, 10, 11, 0, 1]
+            .map(|i| format!("core/c{i:02}.el"))
+            .into();
+        let docs: Vec<String> = (0..10).map(|i| format!("docs/d{i:02}.md")).collect();
+        for (scope, want) in [
+            (Scope::Code, &code),
+            (Scope::Tests, &Vec::new()),
+            (Scope::Docs, &docs),
+            (Scope::All, &code),
+        ] {
+            let a = search(
+                &store,
+                &q("zulualpha", scope),
+                hrafn::View::Base,
+                None,
+                &now,
+            )
+            .await
+            .unwrap();
+            let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
+            assert_eq!(paths, *want, "{scope:?}");
+            assert!(a.hits.iter().all(|h| !h.docs), "{scope:?}");
+        }
+    });
 }

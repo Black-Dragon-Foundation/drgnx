@@ -136,6 +136,56 @@ fn c_x_c_equals_zooms_the_pane() {
     );
 }
 
+// Proves: each command that changes a text, and the save, has a key in both shipped profiles, and a key that changes the
+// text works only where the text has the focus.
+#[test]
+fn the_vscode_and_emacs_profiles_bind_every_edit_command() {
+    for name in ["vscode", "emacs"] {
+        let k = lykill::Keymap::from_profile(&lykill::Profile::builtin(name).expect("shipped"));
+        for (command, only_text) in [
+            ("edit.newline", true),
+            ("edit.delete-backward", true),
+            ("edit.delete-forward", true),
+            ("edit.cut", true),
+            ("edit.paste", true),
+            ("edit.copy", false),
+            ("edit.undo", false),
+            ("edit.redo", false),
+            ("file.save", false),
+        ] {
+            let bound = k.bindings_of(command);
+            assert!(!bound.is_empty(), "{name}: {command}");
+            for b in bound {
+                let at = |text| {
+                    let cx = lykill::KeyContext::new()
+                        .with_flag("fileView", true)
+                        .with_flag("fileText", text);
+                    k.resolve(&b.chord, &cx) == lykill::Resolution::Command(command.into())
+                };
+                assert!(at(true), "{name}: {command} {:?}", b.chord);
+                assert_eq!(at(false), !only_text, "{name}: {command} {:?}", b.chord);
+            }
+        }
+    }
+}
+
+// Proves: a shifted sign is written as itself, also `<` and `>`, and the key the shell gives for it is that key with and
+// without Shift, so it works on every layout.
+#[test]
+fn a_shifted_sign_is_the_key_of_its_own_character() {
+    for (keysym, text) in [(0x3c, "M-<"), (0x3e, "M->"), (0x25, "M-%")] {
+        let want = lykill::parse_chord(text).expect("a chord");
+        for mods in [NHSHELL_MOD_ALT, NHSHELL_MOD_ALT | NHSHELL_MOD_SHIFT] {
+            assert_eq!(
+                KeyEvent::from_skel(&press(keysym, mods)),
+                Some(want[0]),
+                "{text}"
+            );
+        }
+        assert_eq!(lykill::format_chord(&want), text);
+    }
+}
+
 #[test]
 fn the_shipped_profiles_read_clean() {
     for name in ["emacs", "vscode"] {
@@ -145,11 +195,11 @@ fn the_shipped_profiles_read_clean() {
         };
         let (p, problems) = lykill::Profile::parse(name, text.as_bytes()).expect("parses");
         assert!(problems.is_empty(), "{name}: {problems:?}");
-        assert_eq!(
-            p.bindings.len(),
-            6,
-            "{name}: three zoom commands for the pane and the window"
-        );
+        // the palette's and the zoom keys, the keys of a file's view (the cursor's, the selection's and those of several
+        // cursors among them), the keys that change text and lines, undo and save, those of the Clipboard, those that
+        // move the focus, and the vscode profile's quick open and folder
+        let want = if name == "emacs" { 101 } else { 86 };
+        assert_eq!(p.bindings.len(), want, "{name}: its shipped rows");
     }
 }
 

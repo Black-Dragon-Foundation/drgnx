@@ -1,19 +1,21 @@
 //! Selections: the clipboard (`wl_data_device`) and the primary selection (`zwp_primary_selection_device_v1`).
 //!
 //! Threads: the managers, the devices, the offers and our sources are reader-queue objects, so the reader
-//! thread tracks the offers and answers another client's `send` whatever the host's thread is doing.  `Selections`
-//! (`Shared::selections`) is what both threads see.  The host's thread only sends requests (own, disown, `receive`)
-//! and reads its pipe with a timeout; the reader writes our bytes from its poll loop with non-blocking writes
-//! (`clipboard::SendBytes`), each descriptor closed when written or after 5 s.
+//! (`Shared::selections`) is what both threads see. The host's thread only sends requests (own, disown, `receive`). It reads
+//! the pipe of a `receive` with a timeout (`sel_read`), or a thread of the host reads it, and that read ends with the offer
+//! (`sel_ask`). The reader writes our bytes from its poll loop with non-blocking writes (`clipboard::SendBytes`), and
+//! closes each descriptor when it is written, or after 5 s.
 //!
 //! Locks: `Selections` is taken before libwayland's (requests are sent while holding it), never the other way round.
 
 use crate::api::{
-    NHSHELL_SEL_CLIPBOARD, NHSHELL_SEL_DND, NHSHELL_SEL_PRIMARY, ShellError, ShellResult,
+    Asked, NHSHELL_SEL_CLIPBOARD, NHSHELL_SEL_DND, NHSHELL_SEL_PRIMARY, ShellError, ShellResult,
 };
 use crate::event::{Record, SelectionEv, ShellEvent};
 use crate::wayland::WaylandShell;
-use crate::wayland::clipboard::{OfferTypes, SendBytes, read_with_timeout, receive_pipe, timespec};
+use crate::wayland::clipboard::{
+    OfferTypes, SendBytes, end_pipe, read_until, read_with_timeout, receive_pipe, timespec,
+};
 use crate::wayland::conn::Shared;
 use crate::wayland::dnd::{DataOfferData, Dnd};
 use crate::wayland::reader::ReaderState;
@@ -118,6 +120,28 @@ impl Owned {
 struct Slot {
     owned: Option<Owned>,
     offer: Option<Offer>,
+    /// The two ends of a pipe that tells the reads of the offer (`sel_ask`) that the offer went: it is dropped then.
+    asked: Option<(Arc<OwnedFd>, OwnedFd)>,
+}
+
+impl Slot {
+    /// The end that tells a read that the offer of now went.
+    fn end(&mut self) -> ShellResult<Arc<OwnedFd>> {
+        if let Some((end, _)) = &self.asked {
+            return Ok(end.clone());
+        }
+        let (read, write) = end_pipe()?;
+        let end = Arc::new(read);
+        self.asked = Some((end.clone(), write));
+        Ok(end)
+    }
+}
+
+/// Where the bytes of a selection come from.
+enum Start {
+    Ours(Vec<u8>),
+    /// Another client writes them to this pipe; the other end says that its offer went.
+    Pipe(OwnedFd, Arc<OwnedFd>),
 }
 
 /// The selections both threads see (`Shared::selections`), indexed by `NHSHELL_SEL_*`.
@@ -168,6 +192,7 @@ impl Selections {
             if let Some(o) = &mut slot.owned {
                 o.source = None;
             }
+            slot.asked = None;
             if slot.offer.take().is_some() && slot.owned.is_none() {
                 self.lost.push(kind as u32);
             }
@@ -261,7 +286,11 @@ pub fn bind(
 /// The device named the selection's new offer (`None`: the selection is empty now).
 fn new_offer(state: &mut ReaderState, kind: u32, offer: Option<Offer>) {
     let i = kind as usize;
-    let old = std::mem::replace(&mut lock(&state.shared).slots[i].offer, offer);
+    let old = {
+        let slot = &mut lock(&state.shared).slots[i];
+        slot.asked = None;
+        std::mem::replace(&mut slot.offer, offer)
+    };
     if let Some(old) = old {
         old.destroy();
     }
@@ -397,6 +426,30 @@ impl WaylandShell {
         })
     }
 
+    /// Our own bytes as `mime_type`, or a pipe that the client of the offer was asked to write them to.  `State` when
+    /// there is no selection or it lacks `mime_type`.
+    fn sel_start(&mut self, i: usize, mime_type: &str) -> ShellResult<Start> {
+        let (fd, end) = {
+            let mut sel = lock(&self.shared);
+            let cur = &mut sel.slots[i];
+            if let Some(owned) = &cur.owned {
+                return owned
+                    .bytes(mime_type)
+                    .map(|b| Start::Ours(b.to_vec()))
+                    .ok_or(ShellError::State);
+            }
+            let offer = cur.offer.as_ref().ok_or(ShellError::State)?;
+            if !offer.types().iter().any(|t| t == mime_type) {
+                return Err(ShellError::State);
+            }
+            // sent while the lock is held, so the reader cannot destroy the offer in between
+            let fd = offer.receive(mime_type)?;
+            (fd, cur.end()?)
+        };
+        self.flush()?;
+        Ok(Start::Pipe(fd, end))
+    }
+
     /// Our own bytes without a round trip, or another client's through a pipe this thread reads for `timeout_ms` at
     /// most.  `State` when there is no selection or it lacks `mime_type`.
     pub(super) fn sel_read(
@@ -408,29 +461,28 @@ impl WaylandShell {
         if kind == NHSHELL_SEL_DND {
             return self.dnd_read(mime_type, timeout_ms);
         }
+        match self.sel_start(slot(kind)?, mime_type)? {
+            Start::Ours(bytes) => Ok(bytes),
+            Start::Pipe(fd, _) => read_with_timeout(
+                fd,
+                Duration::from_millis(timeout_ms.into()),
+                self.shared.gone.fd(),
+            ),
+        }
+    }
+
+    /// Our own bytes, or a read of another client's that ends with its offer (a new selection, a lost connection) or with
+    /// the host's `stop`.
+    pub(super) fn sel_ask(&mut self, kind: u32, mime_type: &str) -> ShellResult<Asked> {
         let i = slot(kind)?;
-        let fd = {
-            let sel = lock(&self.shared);
-            let cur = &sel.slots[i];
-            if let Some(owned) = &cur.owned {
-                return owned
-                    .bytes(mime_type)
-                    .map(|b| b.to_vec())
-                    .ok_or(ShellError::State);
-            }
-            let offer = cur.offer.as_ref().ok_or(ShellError::State)?;
-            if !offer.types().iter().any(|t| t == mime_type) {
-                return Err(ShellError::State);
-            }
-            // sent while the lock is held, so the reader cannot destroy the offer in between
-            offer.receive(mime_type)?
-        };
-        self.flush()?;
-        read_with_timeout(
-            fd,
-            Duration::from_millis(timeout_ms.into()),
-            self.shared.gone.fd(),
-        )
+        let (stopped, stop) = end_pipe()?;
+        Ok(match self.sel_start(i, mime_type)? {
+            Start::Ours(bytes) => Asked::Now(bytes),
+            Start::Pipe(fd, gone) => Asked::Later {
+                read: Box::new(move |_b, most| read_until(fd, most, [&gone, &stopped])),
+                stop: Box::new(stop),
+            },
+        })
     }
 }
 

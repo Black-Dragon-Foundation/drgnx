@@ -321,12 +321,12 @@ pub async fn seed(front: &dyn Host) -> villa::Result<()> {
                 now,
             )?;
             job_set(tx, JOB, Some("running"), None, now)?;
-            norn::write::evidence::rule_pack(tx, JOB, &pack, None)?;
+            norn::write::evidence::rule_pack(tx, JOB, &pack)?;
             for t in &tasks {
                 let id = format!("{JOB}#{}", t.n);
                 norn::write::tasks::force_status(tx, &id, t.status, t.agent, now)?;
                 for e in &t.evidence {
-                    norn::write::evidence::record(tx, e, None)?;
+                    norn::write::evidence::record(tx, e)?;
                 }
             }
             norn::write::cards::card_create(
@@ -341,7 +341,7 @@ pub async fn seed(front: &dyn Host) -> villa::Result<()> {
                 now,
             )?;
             for e in &gate_ev {
-                norn::write::evidence::record(tx, e, None)?;
+                norn::write::evidence::record(tx, e)?;
             }
             Ok(())
         })

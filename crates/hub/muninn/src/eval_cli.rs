@@ -747,8 +747,7 @@ fn open_source<'a>(
 /// never does.
 fn eval_weights() -> (f32, f32) {
     let read = |name: &str, default: f32| {
-        std::env::var(name)
-            .ok()
+        stig::var(name)
             .and_then(|v| v.trim().parse::<f32>().ok())
             .unwrap_or(default)
     };
@@ -1007,9 +1006,10 @@ fn run_set(
     let phase = RefCell::new(Tally::new("scoring", questions.len(), 25));
     // the reranker the run names: proved first, as the hub's install proves it, so a file without its template is a
     // failed run, not a flat column of figures
-    let reranker = policy
-        .rerank_port
-        .map(crate::search::rerank::LlamaRerank::new);
+    let reranker = policy.rerank_port.map(|port| {
+        let gate = crate::search::send::Gate::not_of_files(crate::search::send::NotOfFiles::Eval);
+        crate::search::rerank::LlamaRerank::new(port, gate)
+    });
     if let Some(r) = &reranker {
         rt.drive(hrafn::rerank::check_installable(r))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -1220,7 +1220,7 @@ pub fn run(b2: &saman::Blocking, env: &runstav::paths::Env, cmd: EvalCommand) ->
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr search eval: {}", e.message()));
+            annall::err_line(&format!("drgnx search eval: {}", e.message()));
             1
         }
     };
@@ -1275,7 +1275,7 @@ pub fn run(b2: &saman::Blocking, env: &runstav::paths::Env, cmd: EvalCommand) ->
                 i32::from(!pass)
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr search eval: {e}"));
+                annall::err_line(&format!("drgnx search eval: {e}"));
                 1
             }
         },

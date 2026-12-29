@@ -1,20 +1,12 @@
-//! test-pattern: property (P) and pure (D) over the sizing core: random run histories, ladder traces, `oom` re-runs and
-//! trigger sets; every time is a number the test gives, nothing sleeps. `job_sizing_replays_the_switch_proof_run` replays
-//! the five faults of the switch's proof run (2026-12-06): a dedicated machine of 30 GiB and 24 cores.
+//! test-pattern: property (P) and pure (D) over the sizing core: random run histories and `oom` re-runs; every time is
+//! a number the test gives, nothing sleeps.
 
-use forseti::estimate::{Class, Estimate, PartialWhy, Rows, UnknownWhy, classify, keep, of};
-use forseti::grant::{SizeCtx, SizeWhy, size};
-use forseti::history::{HistRow, Predicted, Reuse, RowSizing};
-use forseti::ladder::{Ladder, LadderIn, LadderJob, Psi3, Signals, step};
+use forseti::estimate::{RunMode, ShedHistory, keep, of};
+use forseti::history::{HistRow, Reuse, RowSizing};
 use forseti::rerun::{OomEnd, OomGrant, Rerun, next};
-use forseti::safety::{Action, Level};
-use forseti::sizing::{RerunMode, SizingSettings, WarmReserve};
-use forseti::trigger::{Bar, Signal, Trigger, Triggers, Window};
-use forseti::warm::{WarmMode, mode, predict};
-use forseti::{
-    Expected, Grant, JobId, Limits, MachineState, Priority, Profile, Psi, Range, RunningJob,
-    Verdict, WaitReason,
-};
+use forseti::sizing::{RerunMode, SizingSettings};
+use forseti::warm::mode;
+use forseti::{Grant, Range, Verdict};
 use proptest::prelude::*;
 
 const DAY: u64 = 86_400;
@@ -39,7 +31,7 @@ fn row(at: u64, peak: u64, verdict: Verdict, sz: RowSizing) -> HistRow {
         verdict,
         disturbed: false,
         at,
-        warm: true,
+        in_place: true,
         disk_gib: None,
         io_mib: 0,
         sz,
@@ -66,12 +58,40 @@ fn cold(at: u64, peak: u64, jobs: u32, units: &[(&str, u64)]) -> HistRow {
     )
 }
 
+/// [D] (allocator design 5.7) The 9 dead `jobs.sizing` keys that the old grant still read are gone from the settings: no
+/// code can read them, and the figures that stay are fixed in their one owner. The 4 keys of the second estimator's
+/// prune (`cold-runs`, `heavy-units`, `keep-warm`, `keep-for`) went with it (the one estimator, 2026-12-21).
+#[test]
+fn the_sizing_settings_have_no_dead_fields() {
+    let v = serde_json::to_value(SizingSettings::default()).unwrap();
+    let dead = [
+        "cap_margin",
+        "reserve_margin",
+        "warm_reserve",
+        "hold_margin",
+        "hold_floor_mib",
+        "probe_start_mib",
+        "unit_mib",
+        "light_cap_mib",
+        "oom_bump",
+        "cold_runs",
+        "heavy_units",
+        "keep_warm",
+        "keep_for_s",
+    ];
+    for key in ["cold-runs", "heavy-units", "keep-warm", "keep-for"] {
+        assert!(!forseti::sizing::SIZING_KEYS.contains(&key), "{key}");
+    }
+    let left: Vec<&str> = dead.into_iter().filter(|k| v.get(k).is_some()).collect();
+    assert!(left.is_empty(), "still in the settings: {left:?}");
+}
+
 /// [D] (the proof run ipf11: a jobserver job's `parallel` reached no history) The most compilers a cold run ran at once
-/// are a floor of the key's useful parallelism: 8 compilers against 5 cores' worth of CPU time give 8 × 1.25.
+/// are a floor of the key's useful parallelism: 8 compilers against 5 cores' worth of CPU time give 8.
 #[test]
 fn the_compilers_a_cold_run_ran_at_once_floor_the_keys_parallelism() {
-    let parallel = |par: u32| match est(
-        &[row(
+    let parallel = |par: u32| {
+        let r = row(
             DAY,
             1000,
             Verdict::Pass,
@@ -80,17 +100,21 @@ fn the_compilers_a_cold_run_ran_at_once_floor_the_keys_parallelism() {
                 peak_par: par,
                 ..Default::default()
             },
-        )],
-        &SizingSettings::default(),
-    ) {
-        Estimate::Known { parallel, .. } => parallel,
-        other => panic!("{other:?}"),
+        );
+        of(
+            &[r],
+            RunMode::Cold,
+            &ShedHistory::default(),
+            0,
+            &Default::default(),
+        )
+        .par_peak
     };
     // 3000 s of CPU over 600 s of wall time is 5 cores' worth
-    assert_eq!(parallel(0), Some(6.25));
-    assert_eq!(parallel(8), Some(10.0));
+    assert_eq!(parallel(0), Some(5));
+    assert_eq!(parallel(8), Some(8));
     // fewer compilers than the CPU time says change nothing
-    assert_eq!(parallel(3), Some(6.25));
+    assert_eq!(parallel(3), Some(5));
 }
 
 /// A run that ended `oom` at CAP: censored, cold.
@@ -108,407 +132,40 @@ fn oom(at: u64, cap: u64, jobs: u32) -> HistRow {
     )
 }
 
-fn est(rows: &[HistRow], s: &SizingSettings) -> Estimate {
-    of(
-        &Rows {
-            here: rows,
-            neighbour: &[],
-            elsewhere: &[],
-        },
-        s,
-    )
-}
-
-fn ctx() -> SizeCtx {
-    SizeCtx {
-        key: "build".into(),
-        mem: Range {
-            min: 2048,
-            max: 22_528,
-        },
-        cores: Range { min: 1, max: 24 },
-        heavy: true,
-        unit_mib: None,
-        has_jobs: false,
-        budget_mem_mib: 28_000,
-        budget_cpu: 24.0,
-        waiting_fit: 1,
-        usable_mem_mib: 30_720,
-        max_job_mib: None,
-        reachable_mib: u64::MAX,
-        predicted: Predicted::Cold,
-        mode: WarmMode::Cold { hits: 0, needed: 5 },
-        oom_jobs: None,
-        probes_running: 0,
-    }
-}
-
-// ---- a probe's reservation follows its peak (proof 10e: nextest held 22528 MiB while it used a few GiB, and the other
-// stages waited on it one by one)
-
-/// [D] A probe starts at its ceiling, and its reservation then is `peak × probe-margin`: never under `probe-floor`, never
-/// under its peak, never over its ceiling while the peak is under it.
+/// [D] A suite key's siblings are the same stage on another tree-size bucket or selection, nearest first (same selection
+/// by bucket distance, then the others); another stage, dialect or project is never one.
 #[test]
-fn a_probes_reservation_follows_its_peak_and_never_goes_under_it() {
-    use forseti::grant::probe_reserve;
-    let s = SizingSettings::default().follow();
-    assert_eq!(probe_reserve(22_528, 0, &s), 22_528, "no peak told yet");
-    assert_eq!(probe_reserve(22_528, 4000, &s), 5000, "peak 4000 at 1.25");
-    assert_eq!(probe_reserve(22_528, 100, &s), s.floor_mib, "the floor");
-    assert_eq!(probe_reserve(22_528, 20_000, &s), 22_528, "never over");
-    let flat = forseti::sizing::ProbeFollow {
-        margin: 1.0,
-        floor_mib: 0,
+fn a_keys_siblings_are_the_same_stage_on_other_trees() {
+    let k = |suite: &str, class: &str, bucket: u8, project: &str| {
+        format!("check\u{1f}suite\u{1f}{suite}\u{1f}\u{1f}{class}\u{1f}{bucket}\u{1f}{project}")
     };
-    assert_eq!(probe_reserve(22_528, 9000, &flat), 9000);
-    assert_eq!(
-        probe_reserve(22_528, 30_000, &s),
-        30_000,
-        "never under its peak, though that is past the ceiling"
-    );
-}
-
-/// [D] Two probes run at once when the budget holds both; `probes` is only the upper bound.
-#[test]
-fn two_probes_run_at_once_when_they_fit() {
-    let s = SizingSettings::default();
-    let e = est(&[], &s);
-    let c = |running: u32, budget: i64| SizeCtx {
-        probes_running: running,
-        budget_mem_mib: budget,
-        ..ctx()
-    };
-    assert!(
-        size(&e, &c(1, 28_000), &s)
-            .expect("a second probe fits")
-            .probe,
-        "the second probe starts while one runs"
-    );
-    assert!(
-        matches!(size(&e, &c(1, 10_000), &s), Err(WaitReason::NoRoom { .. })),
-        "the room decides, not the count"
-    );
-    assert!(
-        matches!(
-            size(&e, &c(s.probes, 28_000), &s),
-            Err(WaitReason::Probe { .. })
-        ),
-        "the limit is the upper bound"
-    );
-}
-
-// ---- the replay of the switch's proof run
-
-/// The cold build's units on the desktop (MiB): the six the pack's comment names, then the smaller crates.
-const UNITS: [(&str, u64); 12] = [
-    ("ratatoskr", 4813),
-    ("link", 4096),
-    ("stjorn", 2765),
-    ("leidangr", 2355),
-    ("skyggna", 2048),
-    ("einherjar", 1843),
-    ("sleipnir", 1500),
-    ("forseti", 1200),
-    ("urdr", 900),
-    ("saman", 700),
-    ("villa", 500),
-    ("stund", 300),
-];
-
-#[test]
-fn job_sizing_replays_the_switch_proof_run() {
-    let s = SizingSettings::default();
-
-    // F1: three heavy stages of `mem = [2048, 22528]`: one starts (a probe, the whole cap), two wait on the probe slot.
-    for rows in [
-        vec![],
-        (0..7).map(|i| warm(100 + i, 254)).collect::<Vec<_>>(),
-    ] {
-        let e = est(&rows, &s);
-        let first = size(&e, &ctx(), &s).expect("the first probe starts");
-        assert!(first.probe, "{e:?}");
-        assert_eq!(first.grant.mem_cap_mib, 22_528);
-        assert_eq!(
-            first.grant.reserve_mib, 22_528,
-            "a probe reserves its whole cap"
-        );
-        // the `probes` limit is an upper bound: at it, the next probe waits
-        let c = SizeCtx {
-            probes_running: s.probes,
-            ..ctx()
-        };
-        for _ in 0..2 {
-            assert!(
-                matches!(size(&e, &c, &s), Err(WaitReason::Probe { .. })),
-                "the next probe waits: {e:?}"
-            );
-        }
-    }
-
-    // F3: seven cached rows and one `oom` row at 2048 MiB: the row is kept and the next cap is above 2048 × 1.5.
-    let mut rows: Vec<HistRow> = (0..7).map(|i| warm(100 + i, 254)).collect();
-    rows.push(oom(200, 2048, 1));
-    let e = est(&rows, &s);
-    assert!(matches!(e, Estimate::Known { .. }), "{e:?}");
-    let g = size(&e, &ctx(), &s).unwrap();
-    assert!(g.grant.mem_cap_mib >= 3072, "{g:?}");
-    // the measured cold peak: the cap is at least that × 1.2, within 22528
-    rows.push(cold(300, 17_000, 0, &[]));
-    let e = est(&rows, &s);
-    let g = size(&e, &ctx(), &s).unwrap();
-    assert_eq!(g.grant.mem_cap_mib, 20_400, "{g:?}");
-    // 50 warm rows and 60 days later: the cap does not fall
-    for i in 0..50 {
-        rows.push(warm(400 + i, 254));
-    }
-    let late = est(&rows, &s);
-    let later = size(&late, &ctx(), &s).unwrap();
-    assert_eq!(
-        later.grant.mem_cap_mib, 20_400,
-        "60 days and 50 warm rows: {later:?}"
-    );
-    assert!(60 * DAY > s.keep_for_s, "the clock passes keep-for");
-
-    // F2: the four running jobs at a memory-fact pressure and a PSI `some` of 30 % (avg60 4.6 %)
-    let lim = Limits::for_profile(Profile::Dedicated, 30_720, 24);
-    let jobs = vec![
-        lj("build", Priority::P4, 100, 2048, 14_000, true),
-        lj("clippy", Priority::P4, 120, 2048, 3000, false),
-        lj("xtask", Priority::P4, 130, 512, 800, false),
-        lj("fetch", Priority::P4, 140, 256, 200, false),
+    let own = k("nextest", "all", 10, "p");
+    let all = [
+        own.clone(),
+        k("nextest", "all", 12, "p"),
+        k("nextest", "all", 9, "p"),
+        k("nextest", "other", 10, "p"),
+        k("clippy", "all", 10, "p"),
+        k("nextest", "all", 11, "q"),
     ];
-    let psi_only = Signals {
-        some: Psi3 {
-            avg10: 30.0,
-            avg60: 4.6,
-            avg300: 1.0,
-        },
-        ..Default::default()
-    };
-    let mut quiet = machine(10_000, 1000);
-    quiet.psi.mem_some10 = 30.0;
-    let (_, out) = step(
-        &Ladder::default(),
-        &LadderIn {
-            m: &quiet,
-            limits: &lim,
-            s: &s,
-            signals: psi_only,
-            jobs: &jobs,
-            now: 1000,
-        },
-    );
-    assert!(
-        !out.stop_admitting,
-        "PSI some alone, with memory to spare, stops no admission"
-    );
-    assert_eq!(out.act, None, "PSI some alone evicts nothing");
-    // memory facts: MemAvailable under floor + 1 GiB; one step per settle, and never the fetch job
-    // (each eviction gives its memory back; a pause gives none)
-    let mut avail = 2500u64;
-    let mut jobs = jobs;
-    let mut state = Ladder::default();
-    let mut acts = vec![];
-    for t in 1000..1040u64 {
-        let m = machine(avail, t);
-        let (next_state, out) = step(
-            &state,
-            &LadderIn {
-                m: &m,
-                limits: &lim,
-                s: &s,
-                signals: Signals::default(),
-                jobs: &jobs,
-                now: t,
-            },
-        );
-        state = next_state;
-        if let Some((a, _)) = out.act {
-            match &a {
-                Action::Pause(id) => jobs
-                    .iter_mut()
-                    .filter(|j| j.job.id == *id)
-                    .for_each(|j| j.paused = true),
-                Action::Evict(id) | Action::Kill(id) => {
-                    avail += jobs
-                        .iter()
-                        .find(|j| j.job.id == *id)
-                        .map_or(0, |j| j.job.current_mib);
-                    jobs.retain(|j| j.job.id != *id);
-                }
-                Action::StopAdmitting => {}
-            }
-            acts.push((t, a));
-        }
-    }
+    let got = forseti::sibling_keys(&own, all.iter());
+    let buckets: Vec<(u8, &str)> = got.iter().map(|(b, key)| (*b, key.as_str())).collect();
     assert_eq!(
-        acts.len(),
-        2,
-        "one pause, then one eviction, then it is calm: {acts:?}"
+        buckets,
+        vec![
+            (9, all[2].as_str()),
+            (12, all[1].as_str()),
+            (10, all[3].as_str())
+        ]
     );
-    assert!(matches!(acts[0].1, Action::Pause(_)), "{acts:?}");
-    assert!(
-        matches!(acts[1].1, Action::Evict(ref id) if id.0 == "build"),
-        "{acts:?}"
-    );
-    assert!(
-        acts[1].0 - acts[0].0 >= s.danger_settle_s,
-        "one step per settle: {acts:?}"
-    );
-    assert_eq!(jobs.len(), 3, "the fetch job and the others still run");
-
-    // F4: a stage with no `cores` on an idle 24-core machine gets more than one core
-    let e = est(&[], &s);
-    let c = SizeCtx {
-        heavy: false,
-        mem: Range {
-            min: 512,
-            max: 2048,
-        },
-        ..ctx()
-    };
-    assert!(size(&e, &c, &s).unwrap().grant.cores > 1);
-
-    // F5: the real unit peaks: the n biggest plus the base, × 1.2, fit 22528 MiB and n + 1 do not
-    let cold_row = cold(300, 18_000, 12, &UNITS);
-    let e = est(&[cold_row], &s);
-    let c = SizeCtx {
-        has_jobs: true,
-        ..ctx()
-    };
-    let got = size(&e, &c, &s).unwrap();
-    let fits = |n: usize| {
-        let sum: u64 = UNITS.iter().take(n).map(|u| u.1).sum();
-        ((256 + sum) as f64 * 1.2).ceil() as u64
-    };
-    assert!(fits(got.jobs as usize) <= 22_528, "{got:?}");
-    assert!(fits(got.jobs as usize + 1) > 22_528, "{got:?}");
-    assert_eq!(got.jobs, 6);
-    assert!(matches!(got.why, SizeWhy::Need { .. }));
-}
-
-fn lj(id: &str, p: Priority, started: u64, reserve: u64, current: u64, long: bool) -> LadderJob {
-    LadderJob {
-        job: RunningJob {
-            id: JobId(id.into()),
-            priority: p,
-            started,
-            reserve_mib: reserve,
-            current_mib: current,
-            cores: 4,
-            expected: Expected {
-                minutes: 3.0,
-                cpu: 1.0,
-                mem_p95_mib: Some(reserve),
-                io_p95_mbps: None,
-            },
-            restartable: true,
-            evicted_once: false,
-            long_build: long,
-        },
-        grew_mib: current / 2,
-        evictions: 0,
-        paused: false,
-    }
-}
-
-fn machine(avail: u64, now: u64) -> MachineState {
-    MachineState {
-        name: "m".into(),
-        profile: Profile::Dedicated,
-        now,
-        boot_id: "b".into(),
-        mem_total_mib: 30_720,
-        mem_available_mib: avail,
-        psi: Psi::default(),
-        disk_free_gb: 500,
-        disk_total_gb: 1000,
-        disk_unused_gib: 0,
-        disk_health: Default::default(),
-        on_ac: true,
-        last_start: None,
-        last_start_small: false,
-        running: vec![],
-        features: vec![],
-        reachable: true,
-        others: vec![],
-        island: None,
-    }
-}
-
-// ---- the estimate
-
-#[test]
-fn an_estimate_has_a_reason_when_it_is_not_known() {
-    let s = SizingSettings::default();
-    assert_eq!(
-        est(&[], &s),
-        Estimate::Unknown {
-            why: UnknownWhy::NoRows
-        }
-    );
-    let rows: Vec<HistRow> = (0..4).map(|i| warm(i, 300)).collect();
-    assert!(matches!(
-        est(&rows, &s),
-        Estimate::Partial {
-            why: PartialWhy::NoColdRow,
-            warm_mib: 300
-        }
-    ));
-}
-
-#[test]
-fn a_partial_cache_that_rebuilds_a_heavy_unit_counts_as_cold() {
-    let s = SizingSettings::default();
-    let heavy = cold(10, 17_000, 12, &UNITS);
-    // a same-epoch run that measured `ratatoskr` at 90 % of its known peak is a cold run
-    let mut partial = warm(20, 16_000);
-    partial.sz.units = vec![("ratatoskr".into(), 4400)];
-    let rows = [heavy, partial];
-    assert_eq!(classify(&rows, &s), vec![Class::Cold, Class::Cold]);
-    // a light unit does not
-    let mut light = warm(30, 800);
-    light.sz.units = vec![("stund".into(), 290)];
-    let rows = [rows[0].clone(), light];
-    assert_eq!(classify(&rows, &s)[1], Class::Warm);
-}
-
-#[test]
-fn a_neighbour_bucket_and_another_machine_give_a_known_estimate() {
-    let s = SizingSettings::default();
-    let near = vec![(12u8, vec![cold(5, 9000, 4, &[])])];
-    let e = of(
-        &Rows {
-            here: &[],
-            neighbour: &near,
-            elsewhere: &[],
-        },
-        &s,
-    );
-    assert!(matches!(
-        e,
-        Estimate::Known {
-            source: forseti::estimate::Source::NeighbourKey(12),
-            ..
-        }
-    ));
-    let mut other = cold(5, 9000, 4, &[]);
-    other.machine = "laptop".into();
-    let e = of(
-        &Rows {
-            here: &[],
-            neighbour: &[],
-            elsewhere: &[other],
-        },
-        &s,
-    );
-    assert!(matches!(
-        e,
-        Estimate::Known {
-            source: forseti::estimate::Source::OtherMachine(ref m),
-            ..
-        } if m == "laptop"
-    ));
+    // the runs that do the same work: no other selection, and no tree over four times larger or smaller
+    let mut sizes = all.to_vec();
+    sizes.extend([13, 8, 7, 14].map(|b| k("nextest", "all", b, "p")));
+    let near = forseti::near_size_keys(&own, sizes.iter());
+    assert_eq!(near, vec![&sizes[2], &sizes[7], &sizes[1]]);
+    let no_size = own.replace("\u{1f}10\u{1f}", "\u{1f}\u{1f}");
+    assert!(forseti::near_size_keys(&no_size, sizes.iter()).is_empty());
+    assert!(forseti::sibling_keys("build\u{1f}cmd\u{1f}x", all.iter()).is_empty());
 }
 
 #[test]
@@ -554,7 +211,6 @@ fn forseti_spec() -> forseti::JobSpec {
         timeout_s: 1200,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: forseti::Expect::default(),
@@ -571,332 +227,185 @@ fn forseti_spec() -> forseti::JobSpec {
         local_only: false,
         writes: vec![],
         derived: Default::default(),
-        artifacts: vec![],
+        artifacts: Default::default(),
     }
 }
 
-// ---- the prediction and the warm mode
-
-fn predicted(at: u64, peak: u64, reserve: u64, figure: u64, censored: bool) -> HistRow {
-    let mut r = warm(at, peak);
-    r.sz.predicted = Some(Predicted::Warm);
-    r.sz.warm_figure_mib = figure;
-    r.sz.censored_mem = censored;
-    r.grant.reserve_mib = reserve;
-    r
+/// [D] (the c42 desktop, 2026-12-21: every build ran at one core) a job's grant and its `{jobs}` are its whole core
+/// range, learned parallelism or not: the CPU is shared by `cpu.weight` and the jobserver tokens (design 5.3.4), and a
+/// `par_peak` learned under a cap must never keep the next run at that cap.
+#[test]
+fn a_grant_takes_the_whole_core_range() {
+    let mut spec = forseti_spec();
+    spec.command = vec!["cargo".into(), "build".into(), "-j{jobs}".into()];
+    let (grant, jobs) = forseti::grant::grant_for(&spec, 2048, 4096, 24);
+    assert_eq!((grant.cores, jobs), (4, 4));
 }
 
+/// [D] a count that a job names in a variable (a preset's `jobs-env`) or in a step of a build is the grant's cores as it is
+/// in the command: with 1 there, a `go build` of a 24-core grant ran at one core. A job that names no count keeps 1.
 #[test]
-fn a_key_earns_the_warm_figure_after_five_hits_and_loses_it_at_the_first_miss() {
-    let s = SizingSettings::default();
-    let mut rows: Vec<HistRow> = (0..4)
-        .map(|i| predicted(i, 300, 2000, 400, false))
-        .collect();
-    assert_eq!(mode(&rows, &s), WarmMode::Cold { hits: 4, needed: 5 });
-    rows.push(predicted(4, 300, 2000, 400, false));
-    assert_eq!(mode(&rows, &s), WarmMode::Warm);
-    rows.push(predicted(5, 900, 400, 400, false));
-    assert!(
-        matches!(mode(&rows, &s), WarmMode::Cold { hits: 0, .. }),
-        "a peak above the figure is a miss"
-    );
-    for i in 6..11 {
-        rows.push(predicted(i, 300, 2000, 400, false));
-    }
-    assert_eq!(
-        mode(&rows, &s),
-        WarmMode::Warm,
-        "five new hits earn it back"
-    );
-    rows.push(predicted(11, 400, 400, 400, true));
-    assert!(
-        matches!(mode(&rows, &s), WarmMode::Cold { .. }),
-        "a censored row is a miss"
-    );
+fn a_count_outside_the_command_is_the_grants_cores() {
+    let jobs = |spec: &forseti::JobSpec| forseti::grant::grant_for(spec, 2048, 4096, 24).1;
+    let mut spec = forseti_spec();
+    spec.command = vec!["go".into(), "build".into()];
+    assert_eq!(jobs(&spec), 1);
+    spec.derived.env = vec![("GOMAXPROCS".into(), "{jobs}".into())];
+    assert_eq!(jobs(&spec), 4, "in a variable");
+    spec.derived.env.clear();
+    spec.derived.build = Some(forseti::ArtifactBuild {
+        kind: "command".into(),
+        key: forseti::ArtifactKey("0a1b".into()),
+        name: "lib".into(),
+        steps: vec![
+            vec!["./configure".into()],
+            vec!["make".into(), "-j{jobs}".into()],
+        ],
+        keep: None,
+        image: None,
+    });
+    assert_eq!(jobs(&spec), 4, "in a later step");
 }
 
+/// [D] (M4 and L7 of the 2026-12-21 audit) a stage with no `cores` (the range up to 1024) gets the machine's cores as its
+/// grant and its `{jobs}`, never 1024 processes.
 #[test]
-fn a_run_is_predicted_warm_only_at_the_same_epoch_with_no_heavy_unit_to_rebuild() {
-    let s = SizingSettings::default();
-    let mut rows = vec![cold(10, 17_000, 12, &UNITS)];
-    rows.extend((0..3).map(|i| warm(20 + i, 300)));
-    let e = est(&rows, &s);
-    let none: &[String] = &[];
-    let heavy = vec!["ratatoskr".to_string()];
-    let light = vec!["stund".to_string()];
-    assert_eq!(predict(&e, Reuse::SameEpoch, Some(none)), Predicted::Warm);
-    assert_eq!(predict(&e, Reuse::SameEpoch, Some(&light)), Predicted::Warm);
-    assert_eq!(predict(&e, Reuse::SameEpoch, Some(&heavy)), Predicted::Cold);
-    assert_eq!(predict(&e, Reuse::OtherEpoch, Some(none)), Predicted::Cold);
-    assert_eq!(predict(&e, Reuse::None, Some(none)), Predicted::Cold);
-    assert_eq!(
-        predict(&e, Reuse::SameEpoch, None),
-        Predicted::Cold,
-        "an unknown context is cold"
-    );
+fn a_grant_never_passes_the_machines_cores() {
+    let mut spec = forseti_spec();
+    spec.command = vec!["cargo".into(), "build".into(), "-j{jobs}".into()];
+    spec.cores = forseti::Range { min: 1, max: 1024 };
+    let (grant, jobs) = forseti::grant::grant_for(&spec, 2048, 4096, 24);
+    assert_eq!((grant.cores, jobs), (24, 24));
 }
 
+/// [D] (the c42 desktop, 2026-12-21) a pass whose parallelism reached its grant's cores was bound by the cap: it gives no
+/// `par_peak`, so a key learned under the one-core cap falls back to the whole core range until an uncapped pass exists.
 #[test]
-fn a_key_in_warm_mode_reserves_the_warm_figure_and_caps_at_the_need() {
-    let s = SizingSettings::default();
-    let mut rows = vec![cold(10, 17_000, 0, &[])];
-    rows.extend((0..5).map(|i| warm(20 + i, 300)));
-    let e = est(&rows, &s);
-    let mut c = ctx();
-    c.predicted = Predicted::Warm;
-    c.mode = WarmMode::Warm;
-    let g = size(&e, &c, &s).unwrap();
-    assert_eq!(g.grant.reserve_mib, 330, "warm p95 300 × 1.1");
-    assert!(
-        g.grant.mem_cap_mib >= 17_000,
-        "the cap follows the cold envelope: {g:?}"
-    );
-    c.mode = WarmMode::Cold { hits: 2, needed: 5 };
-    let g = size(&e, &c, &s).unwrap();
-    assert!(
-        g.grant.reserve_mib >= 17_000,
-        "not earned: reserves the need"
-    );
-    let typical = SizingSettings {
-        warm_reserve: WarmReserve::Typical,
-        ..s.clone()
+fn a_pass_bound_by_its_cores_gives_no_par_peak() {
+    use forseti::estimate::{RunMode, ShedHistory};
+    let capped = |at: u64| {
+        let mut r = warm(at, 1000);
+        r.grant.cores = 1;
+        r.cpu_s = r.wall_s;
+        r
     };
-    let g = size(&e, &c, &typical).unwrap();
-    assert_eq!(g.grant.reserve_mib, 330);
-    let cold_only = SizingSettings {
-        warm_reserve: WarmReserve::Cold,
-        ..s
-    };
-    c.mode = WarmMode::Warm;
-    let g = size(&e, &c, &cold_only).unwrap();
-    assert!(g.grant.reserve_mib >= 17_000);
+    let rows = vec![capped(1), capped(2)];
+    let est = forseti::estimate::of(
+        &rows,
+        RunMode::Warm,
+        &ShedHistory::default(),
+        0,
+        &Default::default(),
+    );
+    assert_eq!(est.par_peak, None, "only capped passes");
+    // an uncapped pass (cpu 3000 s over 600 s on 24 cores: 5) is the key's figure
+    let mut rows = rows;
+    rows.push(warm(3, 1000));
+    let est = forseti::estimate::of(
+        &rows,
+        RunMode::Warm,
+        &ShedHistory::default(),
+        0,
+        &Default::default(),
+    );
+    assert_eq!(est.par_peak, Some(5));
 }
 
-// ---- the grant
-
+/// [D] (H4 of the 2026-12-21 utilization audit) a pass that ran as many compilers as its pool held tokens was bound by
+/// the tokens: it gives no `par_peak`; a pass with tokens to spare gives its compilers.
 #[test]
-fn after_an_oom_at_n_jobs_the_next_grant_has_fewer() {
-    let s = SizingSettings::default();
-    let e = est(&[cold(10, 17_000, 8, &UNITS)], &s);
-    let free = SizeCtx {
-        has_jobs: true,
-        ..ctx()
+fn a_pass_bound_by_its_tokens_gives_no_par_peak() {
+    use forseti::estimate::{RunMode, ShedHistory};
+    let ran = |at: u64, tokens: u32| {
+        let mut r = warm(at, 1000);
+        r.sz.peak_par = 8;
+        r.sz.tokens = tokens;
+        r
     };
-    let before = size(&e, &free, &s).unwrap().jobs;
-    assert!(before > 3, "without an oom the job runs {before} units");
-    let c = SizeCtx {
-        has_jobs: true,
-        oom_jobs: Some(4),
-        ..ctx()
+    let est = |rows: &[HistRow]| {
+        forseti::estimate::of(
+            rows,
+            RunMode::Warm,
+            &ShedHistory::default(),
+            0,
+            &Default::default(),
+        )
+        .par_peak
     };
-    assert!(size(&e, &c, &s).unwrap().jobs <= 3);
-    let one = SizeCtx {
-        oom_jobs: Some(1),
-        ..c
-    };
-    assert_eq!(
-        size(&e, &one, &s).unwrap().jobs,
-        1,
-        "after an oom at 1 it stays 1"
-    );
+    assert_eq!(est(&[ran(1, 8), ran(2, 6)]), None, "bound by the tokens");
+    assert_eq!(est(&[ran(1, 8), ran(2, 16)]), Some(8));
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// Random histories and clock steps: the grant keeps its bounds, the envelope never falls on warm rows or time, a
-    /// censored row raises the cap, and the prune never changes the cold window.
+    /// Random histories of every kind of row (warm, cold, `oom`, shed, disturbed, red, older basis), up to past two
+    /// windows: the prune keeps exactly what the readers read, so the estimate of both modes, the warm mode, the CPU limit
+    /// and the expected time are the same over the kept rows as over all of them (the one estimator, 2026-12-21).
     #[test]
-    fn estimates_and_grants_hold_for_random_histories(
-        ops in prop::collection::vec((0u8..6, 100u64..30_000, 0u32..16, 1u64..(90 * DAY)), 1..40),
-        mem_min in 512u64..4096,
-        extra in 0u64..24_000,
+    fn the_prune_never_changes_an_estimate_or_the_warm_mode(
+        ops in prop::collection::vec((0u8..8, 100u64..30_000, 0u32..16, 0u64..(2 * DAY)), 1..60),
     ) {
         let s = SizingSettings::default();
-        let mem = Range { min: mem_min, max: mem_min + extra };
         let mut rows: Vec<HistRow> = vec![];
         let mut at = 1000u64;
-        let mut last_envelope: Option<(u64, usize)> = None; // (envelope, cold rows seen)
-        let mut cold_n = 0usize;
-        let mut saw_cold = false;
         for (kind, peak, jobs, dt) in ops {
             at += dt;
-            let r = match kind {
+            rows.push(match kind {
                 0 | 1 => warm(at, peak % 1500 + 100),
-                2 => cold(at, peak, jobs, &[("a", peak / 2), ("b", peak / 4)]),
+                2 => cold(at, peak, jobs, &[]),
                 3 => oom(at, peak, jobs.max(1)),
                 4 => { let mut r = cold(at, peak, jobs, &[]); r.disturbed = true; r }
-                _ => predicted(at, peak % 1500 + 100, 2000, 400, peak % 7 == 0),
-            };
-            // a disturbed run that was not censored says nothing of memory (F2: it never moves the figure)
-            let was_cold = classify(std::slice::from_ref(&r), &s)[0] == Class::Cold
-                && !(r.disturbed && !r.sz.censored_mem);
-            saw_cold |= was_cold;
-            cold_n += usize::from(was_cold);
-            rows.push(r);
-            let e = est(&rows, &s);
-            prop_assert_eq!(matches!(e, Estimate::Known { .. }), saw_cold, "a cold row makes a key known: {:?}", e);
-            if let Estimate::Known { envelope_mib, cold: win, .. } = &e {
-                prop_assert!(win.len() <= s.cold_runs);
-                let top = win.iter().map(|c| c.sample_mib).max().unwrap_or(0);
-                prop_assert_eq!(*envelope_mib, top);
-                // the window drops a cold row only when more than `cold-runs` cold rows exist
-                if let Some((prev, _)) = last_envelope
-                    && cold_n <= s.cold_runs
-                {
-                    prop_assert!(*envelope_mib >= prev, "falls with only {cold_n} cold rows");
+                5 => {
+                    let mut r = warm(at, peak);
+                    r.verdict = Verdict::Shed;
+                    r.sz.censored_mem = peak % 2 == 0;
+                    r
                 }
-                last_envelope = Some((*envelope_mib, cold_n));
-            }
-            for has_jobs in [false, true] {
-                let c = SizeCtx { mem, has_jobs, heavy: false, ..ctx() };
-                if let Ok(g) = size(&e, &c, &s) {
-                    prop_assert!(g.jobs >= 1);
-                    prop_assert!(g.grant.reserve_mib <= g.grant.mem_cap_mib);
-                    prop_assert!(g.grant.mem_cap_mib >= mem.min && g.grant.mem_cap_mib <= mem.max,
-                        "cap {} outside {:?}", g.grant.mem_cap_mib, mem);
-                    prop_assert!(g.grant.cores >= 1);
-                }
-            }
+                6 => row(at, peak, Verdict::Red, RowSizing { reuse: Reuse::None, ..Default::default() }),
+                _ => { let mut r = cold(at, peak, jobs, &[]); r.sz.mem_basis = 1; r }
+            });
         }
-        // the prune keeps what the estimate reads: the same cold window and units
-        let kept: Vec<bool> = keep(&rows, at + 90 * DAY, &s);
+        let kept: Vec<bool> = keep(&rows, &s);
         prop_assert_eq!(kept.len(), rows.len());
-        let kept_rows: Vec<HistRow> = rows.iter().zip(&kept).filter(|(_, k)| **k).map(|(r, _)| r.clone()).collect();
-        match (est(&rows, &s), est(&kept_rows, &s)) {
-            (Estimate::Known { cold: a, units: ua, envelope_mib: ea, .. },
-             Estimate::Known { cold: b, units: ub, envelope_mib: eb, .. }) => {
-                prop_assert_eq!(a, b);
-                prop_assert_eq!(ua, ub);
-                prop_assert_eq!(ea, eb);
-            }
-            // warm rows older than `keep-for` go: a key with no cold row may fall from partial to unknown, never a
-            // known key to another state
-            (a @ Estimate::Known { .. }, b) => prop_assert_eq!(std::mem::discriminant(&a), std::mem::discriminant(&b)),
-            (_, Estimate::Known { .. }) => prop_assert!(false, "the prune made a key known"),
-            _ => {}
+        let kept_rows: Vec<HistRow> =
+            rows.iter().zip(&kept).filter(|(_, k)| **k).map(|(r, _)| r.clone()).collect();
+        let shed = ShedHistory::default();
+        for m in [RunMode::Warm, RunMode::Cold] {
+            prop_assert_eq!(of(&rows, m, &shed, 2, &Default::default()), of(&kept_rows, m, &shed, 2, &Default::default()), "{:?}", m);
         }
         prop_assert_eq!(mode(&rows, &s), mode(&kept_rows, &s), "a prune never changes the warm mode");
+        let any = |_: &HistRow| true;
+        prop_assert_eq!(
+            forseti::history::cpu_limit_s(&rows, &any, &Default::default()),
+            forseti::history::cpu_limit_s(&kept_rows, &any, &Default::default())
+        );
+        prop_assert_eq!(
+            forseti::history::expected(&rows, &[], 1.0, None, &Default::default()),
+            forseti::history::expected(&kept_rows, &[], 1.0, None, &Default::default())
+        );
     }
 
-    /// After a censored row of peak P at jobs m, every grant at jobs <= m has a cap of at least P × oom-bump, or the
-    /// cap is the maximum.
+    /// The `oom` re-run (5.3.7, a count only): the count never passes the mode's maximum; every job ends.
     #[test]
-    fn a_censored_row_raises_every_later_cap(peak in 1000u64..12_000, jobs in 1u32..8, warm_n in 0usize..30) {
-        let s = SizingSettings::default();
-        let mut rows: Vec<HistRow> = (0..warm_n as u64).map(|i| warm(100 + i, 200)).collect();
-        rows.push(oom(500, peak, jobs));
-        let e = est(&rows, &s);
-        let mem = Range { min: 512, max: 40_000 };
-        for has_jobs in [false, true] {
-            let c = SizeCtx { mem, has_jobs, heavy: false, oom_jobs: Some(jobs), ..ctx() };
-            let g = size(&e, &c, &s).unwrap();
-            // a row at more jobs is no bound for fewer (the design's §5.3): the cap rises for every grant at jobs >= m
-            if g.jobs >= jobs {
-                let want = (peak as f64 * s.oom_bump) as u64;
-                prop_assert!(g.grant.mem_cap_mib >= want.min(mem.max), "{} < {}", g.grant.mem_cap_mib, want);
-            }
-        }
-    }
-
-    /// Under `auto`, the warm figure is reserved only when the last `warm-hits` warm predictions are all hits.
-    #[test]
-    fn the_warm_mode_is_the_last_five_predictions(
-        mut hits in prop::collection::vec(any::<bool>(), 0..24),
-        earned in any::<bool>(),
-    ) {
-        let s = SizingSettings::default();
-        if earned {
-            hits.extend([true; 5]);
-        }
-        let rows: Vec<HistRow> = hits.iter().enumerate()
-            .map(|(i, h)| if *h { predicted(i as u64, 300, 2000, 400, false) } else { predicted(i as u64, 900, 2000, 400, false) })
-            .collect();
-        let expect_warm = hits.len() >= s.warm_hits && hits[hits.len() - s.warm_hits..].iter().all(|h| *h);
-        prop_assert_eq!(mode(&rows, &s) == WarmMode::Warm, expect_warm);
-    }
-
-    /// The ladder: the level state follows the level on the same tick; at most one step per settle window; PSI `some`
-    /// alone never evicts; every victim frees a share of the deficit when such a job exists.
-    #[test]
-    fn the_ladder_acts_one_step_per_window(
-        trace in prop::collection::vec((500u64..12_000, 0f64..60.0, 0f64..90.0, 1u64..6), 1..80),
-        workstation in any::<bool>(),
-    ) {
-        let s = SizingSettings::default();
-        let profile = if workstation { Profile::Workstation } else { Profile::Dedicated };
-        let lim = Limits::for_profile(profile, 30_720, 24);
-        let jobs = vec![
-            lj("a", Priority::P4, 10, 1000, 6000, true),
-            lj("b", Priority::P3, 20, 1000, 2000, false),
-            lj("c", Priority::P5, 30, 500, 100, false),
-        ];
-        let mut state = Ladder::default();
-        let mut now = 1000u64;
-        let mut last_act: Option<u64> = None;
-        for (avail, some, full, dt) in trace {
-            now += dt;
-            let mut m = machine(avail, now);
-            m.profile = profile;
-            m.psi.mem_some10 = some;
-            let sig = Signals {
-                some: Psi3 { avg10: some, avg60: some / 2.0, avg300: some / 4.0 },
-                full: Psi3 { avg10: full, avg60: full / 2.0, avg300: full / 4.0 },
-                ..Default::default()
-            };
-            let (n, out) = step(&state, &LadderIn { m: &m, limits: &lim, s: &s, signals: sig, jobs: &jobs, now });
-            state = n;
-            let base = if profile == Profile::Workstation {
-                lim.reserve_user_mib + lim.floor_mib
-            } else {
-                lim.floor_mib
-            };
-            prop_assert_eq!(
-                out.stop_admitting,
-                out.level >= Level::Tight && avail < base + forseti::ladder::TIGHT_HEADROOM_MIB
-            );
-            prop_assert_eq!(out.shrink_pool, out.level >= Level::Pressure);
-            if let Some((a, _)) = &out.act {
-                if let Some(t) = last_act {
-                    prop_assert!(now - t >= s.danger_settle_s.min(s.settle_s), "{} then {}", t, now);
-                }
-                last_act = Some(now);
-                let _ = a;
-            }
-            let base = if workstation { lim.reserve_user_mib + lim.floor_mib } else { lim.floor_mib };
-            if avail >= base + 2048 && full < 50.0 {
-                prop_assert!(out.act.is_none(), "PSI some alone never evicts: {:?}", out);
-            }
-        }
-    }
-
-    /// The `oom` re-run: no two attempts have the same cap and jobs; each re-run has a larger cap, or the same cap
-    /// and fewer jobs; the count never passes the mode's maximum; every job ends.
-    #[test]
-    fn oom_reruns_are_strictly_larger_and_end(
+    fn oom_reruns_are_counted_and_end(
         mode_n in 0u8..3,
         max in 1u32..6,
         ceiling in 4000u64..30_000,
-        start_cap in 500u64..4000,
+        cap in 500u64..4000,
         jobs0 in 1u32..12,
-        wants in prop::collection::vec(0u64..40_000, 12),
     ) {
         let m = [RerunMode::Off, RerunMode::Once, RerunMode::Smart][mode_n as usize];
-        let mut prior = vec![OomGrant { cap_mib: start_cap.min(ceiling), jobs: jobs0 }];
+        let g = OomGrant { cap_mib: cap.min(ceiling), jobs: jobs0 };
+        let mut prior = vec![g];
         let mut reruns = 0u32;
         let allowed = match m { RerunMode::Off => 0, RerunMode::Once => 1, RerunMode::Smart => max };
-        for want in wants {
-            match next(m, max, &prior, want, ceiling) {
-                Rerun::Again { cap_mib, jobs } => {
+        for _ in 0..12 {
+            match next(m, max, &prior, ceiling, None) {
+                Rerun::Again => {
                     reruns += 1;
                     prop_assert!(reruns <= allowed, "{} re-runs, allowed {}", reruns, allowed);
-                    prop_assert!(cap_mib <= ceiling);
-                    prop_assert!(jobs >= 1);
-                    for p in &prior {
-                        prop_assert!(cap_mib > p.cap_mib || (cap_mib == p.cap_mib && jobs < p.jobs),
-                            "{:?} is not larger than {:?}", (cap_mib, jobs), p);
-                    }
-                    prior.push(OomGrant { cap_mib, jobs });
+                    prior.push(g);
                 }
                 Rerun::End(OomEnd::OomRerunsUsed { attempts }) => {
                     prop_assert_eq!(attempts as usize, prior.len());
@@ -910,45 +419,5 @@ proptest! {
             }
         }
         prop_assert!(reruns <= allowed);
-    }
-
-    /// A trigger set with an evicting trigger at `for = 0` falls back to the defaults with a notice; a signal never
-    /// causes a level above its `up-to`.
-    #[test]
-    fn a_trigger_set_resolves_or_falls_back(
-        up in prop::collection::vec(0u8..5, 5),
-        fors in prop::collection::vec(0u64..30, 5),
-    ) {
-        let lv = |n: u8| match n { 0 => None, 1 => Some(Level::Tight), 2 => Some(Level::Pressure), _ => Some(Level::Danger) };
-        let t = |i: usize| Trigger { bar: Bar::Builtin, window: Window::Avg10, for_s: fors[i], up_to: lv(up[i]), settle_s: None };
-        let set = Triggers { mem_available: t(0), mem_fall: t(1), psi_full: t(2), psi_some: t(3), app_psi: t(4) };
-        let bad = Signal::ALL.iter().any(|sg| { let tr = set.get(*sg); tr.up_to.is_some_and(|l| l >= Level::Pressure) && tr.for_s == 0 });
-        let (got, notice) = set.resolve();
-        if bad {
-            prop_assert_eq!(&got, &Triggers::default());
-            prop_assert!(notice.is_some());
-        } else {
-            prop_assert_eq!(&got, &set);
-            prop_assert!(notice.is_none());
-        }
-        // PSI some with any up-to never causes a higher level
-        let lim = Limits::for_profile(Profile::Dedicated, 30_720, 24);
-        let s = SizingSettings { triggers: got.clone(), ..Default::default() };
-        let m = machine(20_000, 5000);
-        let sig = Signals { some: Psi3 { avg10: 80.0, avg60: 80.0, avg300: 80.0 }, ..Default::default() };
-        let mut mm = m.clone();
-        mm.psi.mem_some10 = 80.0;
-        let jobs = vec![lj("a", Priority::P4, 10, 1000, 6000, true)];
-        let mut state = Ladder::default();
-        for t in 0..20u64 {
-            mm.now = 5000 + t;
-            let (n, out) = step(&state, &LadderIn { m: &mm, limits: &lim, s: &s, signals: sig, jobs: &jobs, now: 5000 + t });
-            state = n;
-            match got.psi_some.up_to {
-                Some(cap) if out.cause == Some(Signal::PsiSome) => prop_assert!(out.level <= cap),
-                None => prop_assert!(out.cause != Some(Signal::PsiSome)),
-                Some(_) => {}
-            }
-        }
     }
 }

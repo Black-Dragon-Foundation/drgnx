@@ -37,6 +37,32 @@ fn a_link_is_counted_as_a_link_and_not_followed() {
     .unwrap();
 }
 
+// [D] the walk spends one unit of the control plane's work meter for each entry it reads (prevention D, the scale check):
+// a walk on a marked thread counts the tree, a walk off it counts nothing
+#[test]
+fn a_walk_on_a_marked_thread_spends_one_unit_per_entry() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tree");
+        for d in 0..3 {
+            let sub = root.join(format!("d{d}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for f in 0..5 {
+                std::fs::write(sub.join(format!("f{f}")), b"x").unwrap();
+            }
+        }
+        tree_blocks(b, &root, &|| false).unwrap();
+        assert_eq!(saman::plane::turn_spent(), 0, "off the plane");
+        let plane = saman::plane::enter("owner");
+        tree_blocks(b, &root, &|| false).unwrap();
+        let spent = saman::plane::turn_spent();
+        drop(plane);
+        // 3 folders and 15 files
+        assert_eq!(spent, 18);
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_budget_stops_the_walk_incomplete() {
     saman::entry(|b| {
@@ -117,6 +143,43 @@ fn the_links_walk_counts_a_file_by_its_names() {
             dirb + f("one") + f("two") + f("three")
         );
         assert_eq!(walk(eitri::Links::Except(2)), dirb + f("one") + f("three"));
+    })
+    .unwrap();
+}
+
+// [D] A file with a name in two trees, and with two names in one of them: with one record of what was counted, the walks of
+// both kinds count it one time, in the tree that comes first. A file with one name counts where it is.
+#[test]
+fn a_file_of_many_names_counts_once_in_the_first_tree() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, then) = (dir.path().join("first"), dir.path().join("then"));
+        for (d, own) in [(&first, 1u8), (&then, 2)] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("own"), vec![own; 1 << 20]).unwrap();
+        }
+        std::fs::write(first.join("both"), vec![3u8; 1 << 20]).unwrap();
+        std::fs::hard_link(first.join("both"), first.join("again")).unwrap();
+        std::fs::hard_link(first.join("both"), then.join("both")).unwrap();
+        let own = |d: &std::path::Path| blocks(d) + blocks(&d.join("own"));
+        let mut seen = eitri::FilesSeen::default();
+        let mut walk = |d: &std::path::Path| {
+            let size = eitri::tree_blocks_once(b, d, &|| false, &mut seen).unwrap();
+            assert!(size.complete);
+            size.bytes
+        };
+        assert_eq!(walk(&first), own(&first) + blocks(&first.join("both")));
+        assert_eq!(walk(&then), own(&then));
+        let mut seen = eitri::FilesSeen::default();
+        let [one, two] = [&first, &then].map(|d| {
+            let e = eitri::tree_extents_once(d, 1000, &|| false, &mut seen).unwrap();
+            (e.mapped, e.exclusive + e.shared)
+        });
+        // a file system with no extent map says so, and the caller counts the blocks
+        if one.0 && two.0 {
+            assert!((2 << 20..3 << 20).contains(&one.1), "{one:?}");
+            assert!((1 << 20..2 << 20).contains(&two.1), "{two:?}");
+        }
     })
     .unwrap();
 }

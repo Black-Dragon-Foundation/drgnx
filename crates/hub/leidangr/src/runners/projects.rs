@@ -12,9 +12,11 @@
 //! - Git runs through norn's hardened git and only reads.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use forseti::ProjectId;
-use norn::project::{Door, Info, Placed, State, Why};
+use hattr::host::Boxed;
+use norn::project::{Door, Identity, Info, Placed, State, Why};
 use serde::{Deserialize, Serialize};
 
 /// A registered project.
@@ -93,21 +95,58 @@ impl Resolved {
     }
 }
 
+/// The project table as the registry uses it: norn's [`Door`] in the process that holds `work.db`, else a call to that
+/// process.
+pub trait ProjectTable: Send + Sync {
+    /// [`Door::projects`].
+    fn projects(&self) -> Boxed<'_, villa::Result<Vec<Info>>>;
+    /// [`Door::identify`].
+    fn identify<'a>(&'a self, dir: &'a Path) -> Boxed<'a, villa::Result<Identity>>;
+    /// [`Door::register_name`].
+    fn register_name<'a>(&'a self, id: &'a str, name: &'a str) -> Boxed<'a, villa::Result<()>>;
+    /// [`Door::forget_name`].
+    fn forget_name<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>>;
+    /// [`Door::place`].
+    fn place<'a>(&'a self, worktree: &'a Path) -> Boxed<'a, villa::Result<Placed>>;
+}
+
+impl ProjectTable for Door {
+    fn projects(&self) -> Boxed<'_, villa::Result<Vec<Info>>> {
+        Box::pin(Door::projects(self))
+    }
+
+    fn identify<'a>(&'a self, dir: &'a Path) -> Boxed<'a, villa::Result<Identity>> {
+        Box::pin(Door::identify(self, dir))
+    }
+
+    fn register_name<'a>(&'a self, id: &'a str, name: &'a str) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(Door::register_name(self, id, name))
+    }
+
+    fn forget_name<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(Door::forget_name(self, id))
+    }
+
+    fn place<'a>(&'a self, worktree: &'a Path) -> Boxed<'a, villa::Result<Placed>> {
+        Box::pin(Door::place(self, worktree))
+    }
+}
+
 /// The registry: norn's project table, read and named through its door. Without a door (a hub with no work.db) nothing
 /// is registered and nothing can be.
 #[derive(Clone, Default)]
 pub struct Projects {
-    door: Option<Door>,
+    door: Option<Arc<dyn ProjectTable>>,
 }
 
 impl Projects {
-    pub fn new(door: Option<Door>) -> Projects {
+    pub fn new(door: Option<Arc<dyn ProjectTable>>) -> Projects {
         Projects { door }
     }
 
-    fn door(&self) -> villa::Result<&Door> {
+    fn door(&self) -> villa::Result<&dyn ProjectTable> {
         self.door
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| villa::Error::unavailable("the project table (work.db) is not open"))
     }
 
@@ -369,11 +408,17 @@ mod tests {
     /// A registry over a project table of its own, in TEMP, that reads git through a git with no time bound: the hub's
     /// own gives up after 3 s, and a row about what the registry maps must not depend on how busy the machine is.
     fn registry(b: &saman::Blocking, temp: &Path) -> Projects {
-        registry_silenced(b, temp, Arc::new(AtomicBool::new(false)))
+        registry_silenced(b, temp, Arc::new(AtomicBool::new(false))).0
     }
 
-    /// [`registry`] whose git answers nothing in time (as the hub's does at its bound) while SILENT is set.
-    fn registry_silenced(b2: &saman::Blocking, temp: &Path, silent: Arc<AtomicBool>) -> Projects {
+    /// [`registry`] whose git answers nothing in time (as the hub's does at its bound) while SILENT is set; with its store,
+    /// whose [`norn::store::CoordDb::end`] a test that restarts calls first (a drop on the runtime does not free the
+    /// file's lease at once).
+    fn registry_silenced(
+        b2: &saman::Blocking,
+        temp: &Path,
+        silent: Arc<AtomicBool>,
+    ) -> (Projects, norn::store::CoordDb) {
         let git: norn::project::TestGit = Arc::new(move |b, dir, args| {
             if silent.load(Ordering::SeqCst) {
                 return Err(villa::Error::timeout(format!(
@@ -399,7 +444,10 @@ mod tests {
         });
         let db = temp.join("work.db");
         let db = crate::blocking(b2, move |b| norn::store::CoordDb::spawn(b, db));
-        Projects::new(Some(Door::new(db).with_git(git)))
+        (
+            Projects::new(Some(Arc::new(Door::new(db.clone()).with_git(git)))),
+            db,
+        )
     }
 
     fn id(r: &Resolved) -> ProjectId {
@@ -624,7 +672,7 @@ mod tests {
             saman::block_on_current(async {
                 let t = tempfile::tempdir().unwrap();
                 let silent = Arc::new(AtomicBool::new(false));
-                let p = registry_silenced(b, t.path(), silent.clone());
+                let (p, _db) = registry_silenced(b, t.path(), silent.clone());
                 let r = repo(b, t.path(), "r", "a", Some("o"));
                 let added = p.add(&r, None).await.unwrap();
                 let c = t.path().join("c");
@@ -753,14 +801,16 @@ mod tests {
     #[test]
     fn the_registry_survives_a_restart() {
         saman::entry(|b| {
-            // [D] the table is norn's: what add named is what the next hub reads
+            // [D] the table is norn's: what add named is what the next hub reads. A restart is "end, then open": the
+            // first store is still held (a clone lives on, as the hub's other holders would) and ended before the
+            // next open, so the next open never meets the old lease
             saman::block_on_current(async {
                 let t = tempfile::tempdir().unwrap();
                 let r = repo(b, t.path(), "r", "a", Some("o"));
-                let a = {
-                    let p = registry(b, t.path());
-                    p.add(&r, Some("name")).await.unwrap()
-                };
+                let (p, first) = registry_silenced(b, t.path(), Arc::new(AtomicBool::new(false)));
+                let a = p.add(&r, Some("name")).await.unwrap();
+                drop(p);
+                crate::blocking(b, move |b| first.end(b));
                 let p = registry(b, t.path());
                 assert_eq!(p.list().await, vec![a.clone()]);
                 assert_eq!(id(&p.resolve(&r).await), a.id);

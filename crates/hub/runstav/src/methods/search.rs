@@ -19,6 +19,8 @@ pub enum Scope {
     Tests,
     Docs,
     All,
+    /// The hits of `code`, then a few of `docs`, marked.
+    Auto,
 }
 
 /// How a query reads its text (Hrafn one-engine design §3, "The planner").
@@ -94,6 +96,9 @@ pub struct QueryParams {
     /// `branch`'s base (none: the upstream, else `main`, else `master`). Only with `git_scope: branch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_base: Option<String>,
+    /// The asking agent's key: the files of its overlay are read in place of the index and the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// The git scopes `search/query` takes (the Search view's `changed`, `staged` and `branch`).
@@ -120,6 +125,19 @@ pub struct ExactHit {
     pub end: u64,
     /// Its first line, without the line end.
     pub text: String,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
+}
+
+/// Where a text that is not the disk's comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSource {
+    /// The overlay of the session that asks.
+    Overlay,
+    /// Unsaved in the editor.
+    Unsaved,
 }
 
 /// Which view answered: the base, or a linked worktree's rows over it.
@@ -145,6 +163,10 @@ pub struct QueryView {
     /// was brought up to the checkout's git state when it was asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lags: Vec<QueryViewLag>,
+    /// How many journals of the user's editor cannot be read and name no file, so the answer cannot show the text that
+    /// they may hold. It does not make the answer less than exact.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unplaced: u32,
 }
 
 /// One thing that lags in an answer.
@@ -152,8 +174,10 @@ pub struct QueryView {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct QueryViewLag {
-    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or
-    /// `no-grammar` (the packs whose grammar is not built are the `files`).
+    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget`,
+    /// `unreadable` (the `files` are there and cannot be read), `no-grammar` (the packs whose grammar is not built are
+    /// the `files`), `editor-unread` (the unsaved text of the user's editor could not be read: the saved text answers) or
+    /// `text-not-known` (the editor's text of the `files` is not known to the hub: their saved text answers).
     pub why: String,
     /// The first paths it concerns (none where they are not known).
     pub files: Vec<String>,
@@ -162,18 +186,34 @@ pub struct QueryViewLag {
 }
 
 impl QueryView {
+    /// The worktree that the question was about, when it has no rows of its own yet: the main checkout's text and lines are
+    /// the answer.
+    pub fn in_place_of(&self) -> Option<&str> {
+        self.worktree.as_deref().filter(|_| self.state == "seeding")
+    }
+
     /// The part of an answer's last line that is about the view: `worktree KEY at HEAD: N files differ from the base at
-    /// BASE` (or `base at BASE`), then `exact`, or each lag as `lags: why: paths`. Every tool prints this, so none says
-    /// "current" without the view having said so.
+    /// BASE (main checkout, with uncommitted files)` (or `base at BASE`, with the worktree it answers in place of), then `exact`, or each lag as `lags: why:
+    /// paths`. Every tool prints this, so none says "current" without the view having said so.
     pub fn line(&self) -> String {
         let short = |c: &str| c.chars().take(7).collect::<String>();
         let base = self.base.as_deref().map(short);
         let mut out = match (&self.worktree, &self.at) {
+            _ if self.in_place_of().is_some() => {
+                let base = base.map_or("base".to_string(), |b| format!("base at {b}"));
+                format!(
+                    "{base} in place of worktree {}",
+                    self.in_place_of().unwrap_or_default()
+                )
+            }
             (Some(key), at) => {
                 let at = at
                     .as_deref()
                     .map_or(String::new(), |a| format!(" at {}", short(a)));
-                let of = base.map_or(String::new(), |b| format!(" from the base at {b}"));
+                // the base is the main checkout's files, not the commit's: what is changed or untracked there counts
+                let of = base.map_or(String::new(), |b| {
+                    format!(" from the base at {b} (main checkout, with uncommitted files)")
+                });
                 format!(
                     "worktree {key}{at}: {} files differ{of}",
                     self.differing_files
@@ -188,25 +228,60 @@ impl QueryView {
             out.push_str("; lags: ");
             out.push_str(&lags.join("; "));
         }
+        match self.unplaced {
+            0 => {}
+            1 => out.push_str(
+                "; the editor has 1 unsaved text that cannot be read and that names no file",
+            ),
+            n => out.push_str(&format!(
+                "; the editor has {n} unsaved texts that cannot be read and that name no file"
+            )),
+        }
         out
     }
 }
 
 impl QueryViewLag {
+    /// Why this lag leaves the files' saved text unknown, in words; none when it does not.
+    fn not_known(&self) -> Option<String> {
+        Some(match self.why.as_str() {
+            // the saved text is all there
+            "editor-unread" | "text-not-known" => return None,
+            "no-grammar" => format!(
+                "this hub has no grammar for {}, so it did not look for definitions and uses in their files; \
+                 `drgnx packs install` builds the grammars",
+                self.files.join(", ")
+            ),
+            "base-pass" if self.files.is_empty() => {
+                "the index is not complete: the base's pass has not ended".into()
+            }
+            _ => format!("the index is not complete: {}", self.text()),
+        })
+    }
+
     /// The lag in words: why, then the paths it names and how many more.
     pub fn text(&self) -> String {
         let why = match self.why.as_str() {
-            "seeding" => "the worktree's first rows are being made, the base answers",
+            "seeding" => {
+                "the worktree is opened now and its first rows are being made, the base answers"
+            }
             "seed-base-moved" => {
                 "the worktree's seed gave up: the base kept moving under it; the base answers"
             }
-            "checking" => "the worktree's check has not ended, its stored rows answer",
+            "checking" => "the worktree's check has not ended or it failed, its stored rows answer",
             "git-locked" => "git is writing the index, the last pass answered",
             "base-pass" => "the base's pass has not ended, the last pass answered",
             "store-busy" => "the store's disk is saturated, so tier 1 is behind",
             "owed" => "saved files not parsed yet",
             "no-grammar" => "these packs' grammars are not built, their files read as text",
             "budget" => "files changed since the last pass and not read in time",
+            "unreadable" => "these files cannot be read now, what the index has of them can be old",
+            "editor-unread" => {
+                "the editor's unsaved text could not be read, the saved text answers"
+            }
+            "text-not-known" => {
+                "these files changed outside the editor and the hub does not know the editor's text of them, the saved text answers"
+            }
             other => other,
         };
         if self.files.is_empty() && self.more == 0 {
@@ -237,6 +312,12 @@ pub struct Hit {
     pub routes: Vec<String>,
     /// Its lines were found again in the file as it is now.
     pub reanchored: bool,
+    /// One of the docs hits of an `auto` answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub docs: bool,
+    /// Where its text is from, when it is not the disk's: the lines are those of that text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 /// How far behind the vectors are.
@@ -246,6 +327,7 @@ pub struct Lag {
     /// The fingerprint (64 hex characters) of the model these vectors belong to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The chunks that get a vector at all. An answer that asked for no vectors does not count them: 0.
     pub chunks_total: u32,
     pub chunks_behind: u32,
     pub files_behind: u32,
@@ -257,7 +339,7 @@ pub struct Lag {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryNotice {
-    /// `no-model`, `embed-down`, `rerank` or `cpu-fallback`.
+    /// `no-model`, `embed-down`, `rerank`, `cpu-fallback` or `deny-list` (the user bypasses a problem of the deny-list).
     pub kind: String,
     pub detail: String,
 }
@@ -331,26 +413,50 @@ pub struct WorkerStatus {
     pub crashes: u32,
 }
 
+/// How far the history's messages have their vectors.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryVectors {
+    /// Whether messages get vectors (`search.history-vectors`).
+    pub on: bool,
+    /// Vectors made.
+    pub done: u64,
+    /// Vectors wanted: one for each distinct message with a text, for each model.
+    pub needed: u64,
+    /// Messages a source refused.
+    pub refused: u64,
+    /// Why the history cannot be read; the counts are then 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct StatusAnswer {
+    /// The vectors of the history's messages; none when the project has no history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryVectors>,
     /// The root's index id: the hub's own name for it, as `search/list` gives it. Its bus stores are `hrafn/<id>` and
     /// `hrafn-state/<id>`.
     pub id: String,
     pub files: u64,
     pub chunks: u64,
     pub per_class: Vec<ClassCount>,
-    /// Classes with listed files and no chunks, and non-empty files with none (storage design §12A.3 item 9).
+    /// Classes with listed files and no chunks, and non-empty files with none (storage design §12A.3 item 9); or that the
+    /// files cannot be listed now.
     pub coverage_errors: Vec<String>,
     pub lag: Lag,
+    /// The last pass over the files failed, so what is indexed can be old (none: it did not fail).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_pass: Option<FailedPass>,
     /// Models that have vectors here: the model, and how many.
     pub models: Vec<ModelCount>,
     /// Where each fingerprint's vectors come from here: its chain of sources as the last pass of tier 2 left it.
     pub sources: Vec<ChainStatus>,
     pub worker: WorkerStatus,
     /// Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,
-    /// `disk-floor`, `store-slow`, `no-source` or `failed` (tried again when due).
+    /// `disk-floor`, `store-slow`, `deny-list`, `no-source` or `failed` (tried again when due).
     pub tier2: String,
     /// The pressure of this root's stores (its code store and the vector caches opened): the state each store thread
     /// judged from its own commits, with its reason and when it last measured.
@@ -364,6 +470,39 @@ pub struct StatusAnswer {
     /// The project's worktree overlays.
     pub trees: Vec<TreeInfo>,
     pub watch: SearchWatch,
+}
+
+/// What failed a pass. The text of the error is in the hub's log only: it can name a file outside the checkout, or one that
+/// the user keeps out, and an agent can ask for the status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum FailedPassWhy {
+    /// The files could not be listed (git, or the root).
+    List,
+    /// The index could not be written.
+    Store,
+}
+
+impl FailedPassWhy {
+    /// The words for a person.
+    pub fn text(self) -> &'static str {
+        match self {
+            FailedPassWhy::List => "the files cannot be listed",
+            FailedPassWhy::Store => "the index cannot be written",
+        }
+    }
+}
+
+/// A pass over a root's files that failed. A change of a file, of the rules or of git, and `search/index` with `now`, end
+/// the wait for the next try at once.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FailedPass {
+    pub why: FailedPassWhy,
+    /// How many passes failed in a row, the last one too.
+    pub failures: u32,
+    /// Seconds until the next try, at the latest.
+    pub retry_in_s: u64,
 }
 
 /// One fingerprint's chain of sources, in the order they are asked.
@@ -490,6 +629,8 @@ pub enum PauseWhy {
     /// A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait
     /// until it clears. The `text` says which store and why.
     StoreSlow,
+    /// The user bypasses a problem of the deny-list (`search/bypass-deny`): no new vectors until the file is right.
+    DenyList,
 }
 
 /// One root the hub keeps an index of.
@@ -559,6 +700,58 @@ pub struct ExtraGpusParams {
 pub struct ExtraGpusAnswer {
     pub gpus: Vec<String>,
     pub changed: bool,
+}
+
+/// `search/bypass-deny`: with neither ACCEPT nor OFF, only what is so now.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BypassDenyParams {
+    /// The `mark` of the problem that the user has seen and accepts. A mark of another problem starts nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<String>,
+    /// Ends the bypass: the search is stopped again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<bool>,
+}
+
+/// What the search does about the user's deny-list (`personal-notes-deny.json`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DenyListState {
+    /// The file has no problem: the search holds to all of it.
+    InForce,
+    /// The file has a problem: the search is stopped.
+    Stopped,
+    /// The file has a problem, and the user lets the search go on past it.
+    Bypassed,
+}
+
+/// What holds of the user's list during a bypass, besides the built-in entries, which always hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DenyListHolds {
+    /// The entries of the file that are right; a bad one is skipped.
+    GoodEntries,
+    /// The last list without a problem that this hub had.
+    LastWhole,
+    /// Nothing of the user's.
+    BuiltIns,
+}
+
+/// The deny-list's state; the other fields are there when it is not `in-force`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DenyListStatus {
+    pub state: DenyListState,
+    /// The file and its problem, in words; it names no path that the user keeps out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Says which problem of which content of the file this is, for `accept`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// What holds during a bypass of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<DenyListHolds>,
 }
 
 /// `search/delete`: ROOT's index, once the user CONFIRMed (the CLI asks).
@@ -1465,6 +1658,9 @@ pub struct SymbolAtParams {
 pub struct SymbolAt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What the user must know of this answer: a bypass of the deny-list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// How `search/symbols` matches a name.
@@ -1514,6 +1710,9 @@ pub struct SymbolsParams {
     /// True: the base's rows even when ROOT is a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
+    /// The asking agent's key: its overlay's changed files are read in place of the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// One definition.
@@ -1534,6 +1733,9 @@ pub struct SymbolHit {
     pub container: Option<String>,
     /// `code`, `test` or `docs`.
     pub class: String,
+    /// The text that answered is not the disk's (none: it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 /// How current a structural answer is: the files tier 1 has still to index, and the view that answered.
@@ -1542,6 +1744,21 @@ pub struct SymbolHit {
 pub struct Fresh {
     pub files_pending: u32,
     pub view: QueryView,
+    /// How many files of the asking agent's overlay the answer read in place of the index (no vectors for them).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub overlay_files: u32,
+}
+
+/// Why an index with LAGS cannot say that there is nothing: it has no grammar for some of the files, or its rows of them
+/// are not complete. None when it can. An answer that found nothing says this in place of "nothing", and a caller that
+/// asks whether the index can answer at all gets the same words.
+pub fn not_known(lags: &[QueryViewLag]) -> Option<String> {
+    let why: Vec<String> = lags.iter().filter_map(QueryViewLag::not_known).collect();
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1556,6 +1773,9 @@ pub struct SymbolsAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_name: Option<Vec<SymbolsOfName>>,
     pub fresh: Fresh,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// The definitions of one of `search/symbols`' NAMES.
@@ -1580,6 +1800,9 @@ pub struct OutlineParams {
     pub docs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
+    /// The asking agent's key: its overlay's changed files are read in place of the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// One definition of an outline; DEPTH counts the definitions around it.
@@ -1605,6 +1828,22 @@ pub struct OutlineAnswer {
     pub lang: String,
     pub entries: Vec<OutlineEntry>,
     pub fresh: Fresh,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
+}
+
+/// `search/list`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListParams {
+    /// False: no store's rows and bytes are counted (`files`, `chunks` and `bytes` are 0), for a caller that wants
+    /// the roots alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<bool>,
 }
 
 /// `search/why`: which layer and rule decide whether a file is indexed.
@@ -1614,6 +1853,11 @@ pub struct WhyParams {
     pub root: AbsPath,
     /// Relative to ROOT, inside it.
     pub path: String,
+    /// Only whether the open index of ROOT's project has the file, read from its rows: `index` when it has, `ignored`
+    /// when it has not, `unknown` when the project or its view of the worktree is not ready. No rule is read and no git
+    /// runs: what a hook asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
 }
 
 /// What the rules do with a file.
@@ -1623,6 +1867,8 @@ pub enum WhyVerdict {
     Index,
     NoEmbed,
     Ignored,
+    /// With `held` only: the project is not open, or its view of the worktree is not ready, so nothing is known.
+    Unknown,
 }
 
 /// The layer that decided.
@@ -1653,6 +1899,9 @@ pub struct WhyAnswer {
     /// The rule line that matched (`!` and all); none when no line did (the allowlist, or no rule at all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// What a repo map ranks: code only, or tests and docs too.
@@ -1706,6 +1955,9 @@ pub struct MapAnswer {
     /// The files ranked.
     pub files_total: u32,
     pub fresh: Fresh,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `search/usages`: where a name is used in ROOT's view, by name only.
@@ -1737,6 +1989,9 @@ pub struct UsagesParams {
     /// Never the usages in files that match one of these globs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<String>>,
+    /// The asking agent's key: its overlay's changed files are read in place of the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// One file's use of the name.
@@ -1755,6 +2010,9 @@ pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enclosing: Option<String>,
     pub rank: f64,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1775,6 +2033,9 @@ pub struct UsagesAnswer {
     /// The cursor of the next page (one NAME only); none: this was the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// How many usages `search/usages` answers in a page when `limit` is not given.
@@ -1887,6 +2148,9 @@ pub struct HistoryState {
 pub struct CommitsAnswer {
     pub commits: Vec<CommitHitWire>,
     pub history: HistoryState,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `search/commit`: one commit of a project's history, by its sha or a prefix of four or more characters that names
@@ -1926,6 +2190,9 @@ pub struct CommitAnswer {
     pub cut: bool,
     pub files: Vec<CommitFile>,
     pub hunks: Vec<CommitHunk>,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `search/files`' answer with a view (the view path, switched off with the views): QUERY numbers the query.
@@ -1941,6 +2208,9 @@ pub struct FilesStarted {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct FilesAnswer {
     pub files: Vec<String>,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `explorer/subscribe`: list ROOTS, and inside them the folders of EXPANDED, for the Explorer's hub-fed VIEW: its
@@ -2090,7 +2360,7 @@ pub struct SearchSpec {
 }
 
 /// One saved search: its NAME, the search, whether it is PINNED to the view's header (a live count), whether it comes
-/// from the project's `.drgnx/searches.eld` (PROJECT: read-only here) and whether the user shared it there (SHARED).
+/// from the project's `.drgnx/searches.toml` (PROJECT: read-only here) and whether the user shared it there (SHARED).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SavedSearch {
@@ -2112,8 +2382,8 @@ pub struct RecentAnswer {
     pub recent: Vec<SearchSpec>,
 }
 
-/// `search/saved/list`'s answer: the hub's saved searches of ROOT, then the project's; PROBLEMS names each form of
-/// `.drgnx/searches.eld` that was refused, and why.
+/// `search/saved/list`'s answer: the hub's saved searches of ROOT, then the project's; PROBLEMS names each search of
+/// `.drgnx/searches.toml` that was refused, and why.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
@@ -2264,9 +2534,21 @@ pub struct ReadParams {
 #[serde(deny_unknown_fields)]
 pub struct ReadAnswer {
     pub text: String,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 pub(crate) fn methods() -> Vec<Method> {
+    let of_the_search = of_the_search().into_iter().map(|m| Method {
+        served_by: Some(crate::service::Service::Index),
+        ..m
+    });
+    of_the_hub().into_iter().chain(of_the_search).collect()
+}
+
+/// The rows that the hub answers itself, so that they work while the search has no process.
+fn of_the_hub() -> Vec<Method> {
     vec![
         method!(
             "search/read", SearchRead(ReadParams) -> ReadAnswer,
@@ -2274,6 +2556,18 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: false,
             doc: "lines of a file of a project's view, a symbol or a handle, as text with line numbers and the range's handle; for an agent session (its seen ledger), a range it was sent and that did not change answers one line, and a changed one its diff",
         ),
+        method!(
+            "search/bypass-deny", SearchBypassDeny(BypassDenyParams) -> DenyListStatus,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "let the search go on while personal-notes-deny.json has a problem: without accept it only answers the problem and its mark, with accept (that mark) it starts the bypass, with off it ends it; the bypass ends when the file changes and when the hub restarts; the user's, never an MCP tool's",
+        ),
+    ]
+}
+
+/// The rows that the process of the search answers.
+fn of_the_search() -> Vec<Method> {
+    vec![
         method!(
             "search/query", SearchQuery(QueryParams) -> QueryAnswer,
             size: Small,
@@ -2374,7 +2668,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/saved/list", SearchSavedList(RootParams) -> SavedList,
             size: Small,
             classes: [User], writes: false,
-            doc: "a project's saved searches: the hub's, then the project's .drgnx/searches.eld (read as data only, nothing evaluated; a refused form is named in problems)",
+            doc: "a project's saved searches: the hub's, then the project's .drgnx/searches.toml (read as data only, nothing evaluated; a refused search is named in problems)",
         ),
         method!(
             "search/saved/put", SearchSavedPut(SavedPutParams) -> bool,
@@ -2392,7 +2686,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "search/saved/share", SearchSavedShare(SavedNameParams) -> SavedShared,
             size: Small,
             classes: [User], writes: true,
-            doc: "write a saved search into the project's .drgnx/searches.eld (atomically: a temporary file, then a rename; the rest of the file kept as it was), on the user's click",
+            doc: "write a saved search into the project's .drgnx/searches.toml as a [[search]] row (atomically: a temporary file, then a rename; the comments and the other rows kept as they were), on the user's click",
         ),
         method!(
             "search/files", SearchFiles(FilesParams) -> FilesAnswer,
@@ -2425,7 +2719,7 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "merge a vector pack into the cache: only the keys a repo store here references (or all with keep_all); a model no source here can use is refused unless keep_all",
         ),
         method!(
-            "search/list", SearchList(Empty) -> ListAnswer,
+            "search/list", SearchList(ListParams) -> ListAnswer,
             size: Small,
             classes: [User], writes: false,
             doc: "every root this machine keeps an index of: its state, why it waits, its files, chunks and bytes",
@@ -2581,7 +2875,35 @@ mod tests {
             at: worktree.map(|_| "9f863b648aa0".into()),
             base: Some("a96363f2d11e".into()),
             lags,
+            unplaced: 0,
         }
+    }
+
+    /// The line says that the editor's unsaved text was not read, and how many unsaved texts name no file: that number
+    /// leaves an exact answer exact.
+    #[test]
+    fn the_view_line_tells_what_it_could_not_show_of_the_editor() {
+        let unread = QueryViewLag {
+            why: "editor-unread".into(),
+            files: vec![],
+            more: 0,
+        };
+        assert_eq!(
+            view_of(None, vec![unread]).line(),
+            "base at a96363f; lags: the editor's unsaved text could not be read, the saved text answers"
+        );
+        let of = |unplaced| QueryView {
+            unplaced,
+            ..view_of(None, vec![])
+        };
+        assert_eq!(
+            of(1).line(),
+            "base at a96363f; exact; the editor has 1 unsaved text that cannot be read and that names no file"
+        );
+        assert_eq!(
+            of(2).line(),
+            "base at a96363f; exact; the editor has 2 unsaved texts that cannot be read and that name no file"
+        );
     }
 
     /// The line says the commits the view was made at, and `exact` only when nothing lags; a lag is named with its
@@ -2591,7 +2913,7 @@ mod tests {
         assert_eq!(view_of(None, vec![]).line(), "base at a96363f; exact");
         assert_eq!(
             view_of(Some("standards"), vec![]).line(),
-            "worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact"
+            "worktree standards at 9f863b6: 298 files differ from the base at a96363f (main checkout, with uncommitted files); exact"
         );
         let lag = QueryViewLag {
             why: "owed".into(),
@@ -2604,6 +2926,23 @@ mod tests {
         assert!(
             line.ends_with("; lags: saved files not parsed yet: a.rs, b.rs (+3 more)"),
             "{line}"
+        );
+        let opens = QueryView {
+            state: "seeding".into(),
+            at: None,
+            ..view_of(
+                Some("standards"),
+                vec![QueryViewLag {
+                    why: "seeding".into(),
+                    files: vec![],
+                    more: 0,
+                }],
+            )
+        };
+        assert_eq!(
+            opens.line(),
+            "base at a96363f in place of worktree standards; lags: the worktree is opened now and its first rows are \
+             being made, the base answers"
         );
         let git = QueryViewLag {
             why: "git-locked".into(),
@@ -2623,5 +2962,27 @@ mod tests {
         assert!(view_of(None, vec![packs]).line().ends_with(
             "; lags: these packs' grammars are not built, their files read as text: go, rust"
         ));
+        let closed = QueryViewLag {
+            why: "unreadable".into(),
+            files: vec!["a.rs".into()],
+            more: 0,
+        };
+        assert!(view_of(None, vec![closed]).line().ends_with(
+            "; lags: these files cannot be read now, what the index has of them can be old: a.rs"
+        ));
+    }
+
+    /// A reason that this build does not know (a newer hub's) is still a lag with its files, and never an exact answer.
+    #[test]
+    fn a_reason_that_is_not_known_is_still_a_lag() {
+        let lag: QueryViewLag = serde_json::from_value(
+            serde_json::json!({"why": "a-later-reason", "files": ["a.rs"], "more": 2}),
+        )
+        .expect("the reason is a word of the wire, not a closed list");
+        let line = view_of(None, vec![lag]).line();
+        assert!(
+            line.ends_with("; lags: a-later-reason: a.rs (+2 more)"),
+            "{line}"
+        );
     }
 }

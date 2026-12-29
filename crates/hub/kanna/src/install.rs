@@ -62,7 +62,7 @@ pub fn pins(b: &saman::Blocking) -> Vec<Pin> {
 /// that its token is used in a shipped build too.
 #[cfg(feature = "test-hooks")]
 fn pins_override() -> Option<PathBuf> {
-    std::env::var_os("DRGNX_TEST_PINS").map(PathBuf::from)
+    stig::var_os("DRGNX_TEST_PINS").map(PathBuf::from)
 }
 
 #[cfg(not(feature = "test-hooks"))]
@@ -154,7 +154,7 @@ pub async fn install(
     log: &dyn Fn(&str),
 ) -> Result<Installed, InstallError> {
     #[cfg(feature = "test-hooks")]
-    let base = std::env::var_os("DRGNX_TEST_CFT_BASE")
+    let base = stig::var_os("DRGNX_TEST_CFT_BASE")
         .and_then(|b| b.into_string().ok())
         .map_or(Base::Pinned, |b| {
             Base::Dir(PathBuf::from(b.strip_prefix("file://").unwrap_or(&b)))
@@ -437,8 +437,8 @@ async fn download(
     Ok(sink.finish())
 }
 
-/// URL's body into the new file TO, over https only, hashed as it comes: its sha256 as lower-case hex.  Debug: Install
-/// Adapter's downloads (`debug/install.rs`) go through here too.
+/// URL's body into the new file TO, over https only, hashed as it comes: its sha256 as lower-case hex. The recipe
+/// installer (`crate::recipe`) downloads through here too.
 pub async fn fetch(url: &str, to: &Path, limits: Limits) -> Result<String, InstallError> {
     let file = eitri::create_exclusive_async(to, 0o600)
         .await

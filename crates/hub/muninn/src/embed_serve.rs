@@ -15,6 +15,7 @@
 
 use crate::search::DocEmbedder;
 use crate::search::caches::Caches;
+use crate::search::send::{Gate, NotOfFiles};
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::Identity;
 use serde::{Deserialize, Serialize};
@@ -318,7 +319,9 @@ impl Serve for CacheServe {
                 return Err(UNKNOWN_FP.into());
             };
             let texts: Vec<String> = items.iter().map(|(_, t)| t.clone()).collect();
-            let vecs = e.embed_docs(&texts, false).await.map_err(|e| e.0)?;
+            // the sender judged them by its list: this machine has no path of theirs to judge
+            let gate = Gate::not_of_files(NotOfFiles::Served);
+            let vecs = e.embed_docs(&texts, false, &gate).await.map_err(|e| e.0)?;
             if let Some(l) = &self.ledger {
                 let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
                 l.record(spend_row(SERVED, SERVED, &id.record.model_id, &texts))

@@ -1,6 +1,6 @@
-# drgnx's own job pack (docs/guide/job-packs.md): what `ratatoskr jobs check` runs on this tree. It names no machine:
+# drgnx's own job pack (docs/guide/job-packs.md): what `drgnx jobs check` runs on this tree. It names no machine:
 # anything about one machine (the timing island, a runner's name) is in the user's own overlay (`jobs-overlay`).
-jobs = 1
+jobs = 2
 default-pipeline = "quick"
 tools = ["sh"]
 project = "drgnx"
@@ -11,6 +11,11 @@ project = "drgnx"
 # `test/container/mise.toml`, locked by `mise.lock`; Fedora gives only system packages.
 [toolchains.ci-rust]
 image = { artifact = "ci-rust-image" }
+
+# The `fleet` stage's own toolchain: the Rust image and the tools of a job that runs its own containers (podman, crun,
+# netavark, skopeo; test/container/Containerfile.fleet), so the other stages keep the smaller image.
+[toolchains.ci-fleet]
+image = { artifact = "ci-fleet-image" }
 
 # `fmt` is the one stage that still keeps cargo's registry cache: it reads no crate. Every stage that builds reads its crates
 # from the `deps-cargo` artifact (`deps = true`), which a fetch job with a network writes once per Cargo.lock.
@@ -52,6 +57,8 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = [".gitlinks"]
 hosts = ["github.com:443"]
+# git's own lines say when the network failed the fetch (`infra: network`, never a final red)
+preset = "git"
 steps = [["sh", "-c", '''
 set -eu
 while read -r path url commit; do
@@ -77,6 +84,30 @@ pins = ["deny.toml"]
 hosts = ["github.com:443"]
 refresh = "24h"
 pinned = "none"
+# the lines of git, and of cargo's own client, that say the network failed the clone (`infra: network`, never a final red).
+# The job's proxy answers 502 when a listed host does not resolve or connect, and 403 when a host is not listed: that is a
+# fault of this file, so no list of this file names it
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "The remote end hung up unexpectedly",
+  "early EOF",
+  "gnutls_handshake() failed",
+  "SSL_ERROR_SYSCALL",
+  "RPC failed",
+  "dns error",
+  "failed to lookup address",
+  "tcp connect error",
+  "operation timed out",
+]
 steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname = \"stub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n" > "$0/stub/Cargo.toml"; : > "$0/stub/src/lib.rs"; CARGO_HOME="$0/cargo" cargo deny --manifest-path "$0/stub/Cargo.toml" --config deny.toml fetch db; mv "$0/cargo/advisory-dbs" "$0/advisory-dbs"; rm -r "$0/cargo" "$0/stub"', "{out}"]]
 
 # The pack-built grammars and the pinned models the tests read: made once per set of pins, then used read-only. The grammars
@@ -85,7 +116,7 @@ steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname 
 name = "hub-grammars"
 kind = "command"
 toolchain = "ci-rust"
-inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.eld"]
+inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.toml"]
 uses = [
   { artifact = "grammar-sources", use = "ro" },
   { artifact = "deps-cargo", use = "cow" },
@@ -102,43 +133,6 @@ features = ["sandbox"]
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
-# What the conformance shards run, built once for the tree (proof run ipf6: each shard ran its own `cargo build` from another
-# pooled folder, and three shards compiled the hub at the same time): every binary of the workspace, built with the
-# test-hooks the rows need (`domr`, `ratatoskr` with `sleipnir`, `ratatoskr-mock`, `drgnx-term` and the others, which the rows
-# start beside the hub), and the plugin fixtures that brokkr's tests build (`target/plugin-fixtures`, which the `hooks/*` rows
-# install). The key is the whole tree, so the artifact is made again for each tree and never for a tree it has. The shards
-# use it read-only and build nothing.
-# An artifact builds in a folder of its own, which no stage's pooled folder (`outputs-share`) can seed, so it cannot start
-# from `build`'s output. It runs the same cargo command as `build` (every target, the same `--features`) in the same
-# environment: the unit hashes and the compiler's arguments are the same, so each crate is a hit of the compiler cache that
-# `build` filled, not a compile (proof run ipf7: `--bins` alone compiled 675 crates cold in 14 minutes). The `host` test
-# names the feature it requires (`brokkr/test-support`), as cargo refuses a named target without it.
-[[artifact]]
-name = "conformance-bin"
-kind = "command"
-toolchain = "ci-rust"
-inputs = ["**"]
-uses = [
-  { artifact = "deps-cargo", use = "cow" },
-  { artifact = "ghostty-vt-tarballs", use = "ro" },
-]
-steps = [["sh", "-c", '''
-set -eu
-sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"
-export CARGO_HOME="$0" CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$1/target"
-cargo build --locked --workspace --all-targets --features ratatoskr/test-hooks,ferja/test-hooks
-cargo test --locked --workspace --features ratatoskr/test-hooks,ferja/test-hooks,brokkr/test-support --test host every_fixture_that_needs_only_the_provided_interfaces_loads
-mkdir -p "$1/bin"
-for f in "$1"/target/debug/*; do
-  if [ -f "$f" ] && [ -x "$f" ]; then cp "$f" "$1/bin/"; fi
-done
-cp -R target/plugin-fixtures "$1/plugin-fixtures"
-''', "{art:deps-cargo}", "{build}"]]
-keep = { from = ".", paths = ["bin/**", "plugin-fixtures/**"] }
-class = "io-heavy"
-caches = ["sccache"]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
-
 # The pinned libghostty-vt tarballs that ghostty-vt-sys's build script reads (it never downloads): fetch.sh checks the
 # sha256 of each against pin.toml. Every stage that compiles the workspace reads them through GHOSTTY_VT_TARBALLS.
 [[artifact]]
@@ -149,6 +143,20 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.sh"]
 hosts = ["release.files.ghostty.org:443"]
+# curl's lines
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "SSL_ERROR_SYSCALL",
+]
 steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
 
 # The hub's own agent tools (docs/develop/agent-tools.md): codex-acp with its locked packages, and DeepSeek Harness at the
@@ -162,6 +170,28 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/codex-acp/package.json", "etc/agents/tools/codex-acp/package-lock.json"]
 hosts = ["nodejs.org:443", "registry.npmjs.org:443"]
+# curl's lines (Node) and npm's (the packages)
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "SSL_ERROR_SYSCALL",
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
 
 [[artifact]]
@@ -172,6 +202,32 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/dsh/pin.toml"]
 hosts = ["nodejs.org:443", "github.com:443", "registry.npmjs.org:443"]
+# curl's lines (Node), git's (the fork) and npm's (the packages)
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "The remote end hung up unexpectedly",
+  "early EOF",
+  "gnutls_handshake() failed",
+  "SSL_ERROR_SYSCALL",
+  "RPC failed",
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-src", "{out}"]]
 
 [[artifact]]
@@ -207,10 +263,14 @@ env = { CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "clippy"
 toolchain = "ci-rust"
+# the stages that compile this code for Linux (docs/guide/job-packs.md, "Stop at a compile error"): when one says that the
+# tree does not compile, the others of an author's check stop. `clippy-macos` and `clippy-lean` compile other code (another
+# target, no features), so they have no `compiles`
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
-units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
+units = { command = ["bash", "-c", 'set -o pipefail; cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -218,7 +278,11 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 prune = true
 # The one type-check: every feature (test-hooks, fake-platform, fuzzing, fleet, ghostty, ...), so code behind a feature
 # that no build or test names is still checked. This line is the only definition: the local tools read it from here.
-run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--all-features", "--", "-D", "warnings"]
+# Build scope (docs/develop/ci.md): a check whose `nextest=FILTER` names its packages (`package(a) | package(b)`) checks
+# those packages only (`{scope}` is `-p a -p b`, every feature of each, its own pool folder and stage identity); a gate,
+# a check with no filter and a filter with no package term (`rdeps(x)`) check the workspace.
+scope-from = "nextest"
+run = ["cargo", "clippy", "--locked", "{scope}", "--all-targets", "-j", "{jobs}", "--all-features", "--", "-D", "warnings"]
 parser = "exit"
 caches = ["sccache"]
 # clippy writes metadata, not the code the stages below build: it names its own share of the pool's folders
@@ -229,10 +293,11 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "build"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
-units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
+units = { command = ["bash", "-c", 'set -o pipefail; cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -240,7 +305,7 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 prune = true
 # One cargo step builds every target (the libraries and binaries too): a second step of other targets built about 200 crates
 # a second time, as resolver 2 gives the dependencies of a build with dev-dependencies other features than those of a build
-# without. The stages below start from this folder (`outputs-share`) and find all of it built.
+# without. The test stages below start from this result (`outputs-from`) and find all of it built.
 run = ["cargo", "build", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 parser = "exit"
 caches = ["sccache"]
@@ -253,6 +318,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "check"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
@@ -278,28 +344,73 @@ parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
 
+# The macOS code, type-checked only (nothing runs): clippy for each Apple target over the crates that hold macOS code, with
+# every feature, so a change that breaks the Mac runner or the hub's macOS paths is a red here and not a surprise on the
+# first Mac run. The image holds both standard libraries (`test/container/mise.toml`). A gate stage; docs/develop/ci.md.
 [[stage]]
-name = "nextest"
+name = "clippy-macos"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
-split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-needs = ["build"]
+run = ["bash", "xtask/apple-clippy.sh", "{jobs}"]
+parser = "exit"
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The features OFF, as `drgnx-check.sh`'s `clippy-lean` stage runs it: `cargo clippy -p P --all-targets --no-default-features`
+# for each crate marked `lean = true` in standards.toml. The `clippy` stage runs `--all-features`, so code behind
+# `cfg(not(feature = ..))` is built by no other stage. Never a gate.
+[[stage]]
+name = "clippy-lean"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+run = ["bash", "-c", 'rc=0; for p in $(grep -E "^[A-Za-z0-9_-]+ *= *\{([^}]*[ ,])?lean *= *true" standards.toml | sed "s/ *=.*//"); do echo "== $p"; cargo clippy --locked -p "$p" --all-targets --no-default-features -j {jobs} -- -D warnings || rc=1; done; exit $rc']
+parser = "exit"
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+[[stage]]
+name = "nextest"
+toolchain = "ci-rust"
+compiles = "linux"
+git = "ro"
+preset = "cargo"
+deps = true
+units = { command = ["bash", "-c", 'set -o pipefail; cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})" }
+split = "units"
+# recorded keys (docs/guide/job-packs.md) stay off here until two blockers are gone: (1) a loss of a task that maps to no
+# unit stops every unit of the stage from recording (the stage-wide loss rule; it waits for the user's design decision),
+# so a traced run records nothing; (2) the tests that install their own seccomp listener (sleipnir `rk`, ratatoskr
+# `sandbox_inner`) meet the recorder's listener and fail (the njosn nesting design batch). With `trace = true` the
+# declared key below goes. The tests' results depend on the kernel (the sandbox rows) and the GPU (the frame and
+# embedding rows), which are no files.
+trace = false
+facts = ["kernel", "gpu"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+# the xtask tests walk the sources of the hub crates (`hub_line_limit`, `hub_cap_walker`, `product_names`), which are outside
+# the unit's closure: its key covers the whole tree, else a pass record hides a red in a crate it never listed
+# and no key holds this file (an edit of another stage must not move every key), so the units whose tests read it by path
+# (`xtask`: an `include_str!` of it in its pack tests; a test of xtask finds every such unit) are keyed by the whole tree
+key-whole-tree = ["xtask"]
+outputs-from = "build"
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-# a job's own variable never starts with DRGNX_ (the runner refuses it): the test variables are exported by the script
-run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; exec "$@"',
-  "{art:hub-grammars}", "{art:test-models}",
-  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "{jobs}",
-  "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
-]
+# a red run records the units that passed: `nextest.sh` runs every test after a failure (`--no-fail-fast`)
+keep-going = true
+# the program is a script (test/jobs/nextest.sh): the build step makes an archive with the cargo flags before `--` (they
+# stay in the stage's words: a stage with `outputs-from` has the flags of its build), the run step runs it; `{rows}` reaches
+# the run step only
+run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "{art:test-models}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 parser = "junit"
 progress = "nextest"
 # a row a report listed keeps its binary; a test no report has seen (`nextest=PATH`) has no class, so its selector is the
@@ -307,24 +418,22 @@ progress = "nextest"
 select = "args:--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}"
 class = "io-heavy"
 caches = ["sccache"]
-outputs-share = "compiled"
-# the tests are 16 threads wide and llvmpipe draws on the CPU: a job placed on one or two cores starves the frame tests
-# (the proof run of 2026-12-12: `first_frame` took 14 s), so the stage asks for cores, as conformance does
-cores = [8, 16]
+# no `cores`: a job has no CPU cap, and nextest runs as many tests at once as the machine has CPUs (the 2026-12-21
+# utilization audit, M4); a stage outside the jobserver gets the machine's cores as its `{jobs}`
 expect = { min-ran = 1 }
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "doctest"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
-needs = ["build"]
+outputs-from = "build"
 run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 parser = "exit"
 caches = ["sccache"]
-cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -343,6 +452,8 @@ uses = [{ artifact = "deny-data", use = "ro" }]
 run = ["sh", "-c", 'cp -R --no-preserve=mode "$0/advisory-dbs" "$CARGO_HOME/advisory-dbs" && exec cargo deny --locked --offline check', "{art:deny-data}"]
 parser = "exit"
 class = "light"
+# `cargo deny` writes no build output: it takes no pool folder (a folder it borrowed was one more to keep and to clone)
+outputs-pool = false
 
 [[stage]]
 name = "xtask"
@@ -353,28 +464,52 @@ deps = true
 run = ["cargo", "xtask", "standards"]
 parser = "exit"
 caches = ["sccache"]
-cores = [2, 4]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
-# The runner bundle (sleipnir, drgnx-key, drgnx-px) is built for the musl target, as `ratatoskr update --from` and a
-# runner's link need it: a change that breaks that build is red here. The script builds ring's C with zig (in the image)
-# and checks that every binary is static; the crates are `deps-cargo`, so the stage has no network.
+# The runner bundle (sleipnir, drgnx-key, drgnx-njosn, drgnx-px) is built for the musl target of each architecture a
+# release ships, as `drgnx update --from` and a runner's link need it: a change that breaks that build is red here.
+# The script builds ring's C with zig (in the image) and checks that every binary is static; the crates are `deps-cargo`,
+# so the stage has no network. It needs nothing that only an install gives: it makes what an install takes.
 [[stage]]
 name = "bundle"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
+run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64,aarch64"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-cores = [4, 8]
+# the musl release build of the runner bundle is the one `install-bundle` makes too: its folder starts from this one
+outputs-share = "release"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
-# What `ratatoskr update --commit C` installs (docs/guide/update.md): the hub (as the host's musl target builds it) and the
+# The install gate (`test/jobs/install-gate.sh`, test/runner-state/README.md): this machine's bundle, built as `bundle`
+# builds it (it needs `bundle`, so its folder starts from the one `bundle` left in the share `release`), copied by the
+# hub's copy code over the last release's runner state, its `serve` started on it, each helper once; then the last
+# release's `serve` on the folder the new one used. The last release's bundle is the runner's installed one, the runner
+# feature `installed-bundle` (read-only): the stage is placed only on a runner that offers it, so it is in no gate before
+# the install that brings that feature (the manager adds it to [gate] after the c43 install).
+[[stage]]
+name = "install-gate"
+needs = ["bundle"]
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+features = ["installed-bundle"]
+run = ["bash", "test/jobs/install-gate.sh"]
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+# the musl release build of the runner bundle is the one `install-bundle` makes too: its folder starts from this one
+outputs-share = "release"
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# What `drgnx update --commit C` installs (docs/guide/update.md): the hub (as the host's musl target builds it) and the
 # runner bundles of the targets in use, with the manifest that names every file's sha256, in `install-build/`. The script
 # is the one the maintainer's `--install DIR` runs; the commit the hub reports is the tree's own (`git = "ro"`: the job's
 # own variable may not start with DRGNX_, so the command exports it). In no gate and no pipeline: only `update` runs it.
@@ -386,13 +521,15 @@ preset = "cargo"
 deps = true
 run = ["sh", "-c", 'export DRGNX_BUILD_COMMIT="$(git rev-parse HEAD)"; CARGO_BUILD_JOBS={jobs} exec bash xtask/runner-bundle.sh "$@" --install install-build', "sh", "{rows}"]
 parser = "exit"
-# the architectures to build are this stage's rows (`install-bundle=x86_64,aarch64`): `ratatoskr update` names the ones in use
+# the architectures to build are this stage's rows (`install-bundle=x86_64,aarch64`): `drgnx update` names the ones in use
 # (the hub's own and each runner's); with none the script builds this machine's own
 select = "args:--arch={name}"
 outputs = ["install-build/"]
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-cores = [4, 8]
+# the release folder is reused: a new commit compiles what changed and nothing else, because the commit and the build id are
+# written into the binary after the build (`drgnx version --stamp`, in the script), not compiled in
+outputs-share = "release"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -405,109 +542,128 @@ preset = "cargo"
 deps = true
 lane = "timing"
 # (a job's own variable never starts with DRGNX_, so the script exports the island's name from its argument)
-run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale"]
+# the job's tree is read-only, so the report goes under target/; its numbers are in the stage's log too
+run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale", "--out", "target/records_org_scale.report.json"]
+parser = "exit"
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
+
+# The text-tree benchmark (crates/hub/spor/benches/text_tree.rs): the trees under a buffer's text and under a merge, and
+# the display's rows, a release build on the timing lane. Each row is its own process, so that a memory number has its own
+# baseline; `memory` runs three times. In no pipeline and not in the gate: its numbers are read, not judged.
+[[stage]]
+name = "bench-text"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+lane = "timing"
+run = ["sh", "-c", 'for row in memory memory memory memory-grow far-edit open regex merge merge-same display; do cargo bench --locked -j {jobs} -p spor --bench text_tree -- "$row" || exit 1; done']
+parser = "exit"
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
+
+# gleipnir's and the other timing rows (test/timing-rust.txt) run here, never in a traced stage: a traced stage's
+# recorder adds its own cost to every notified call (recorded keys, section 12 Q4). In no pipeline and not in the gate:
+# the rows are report-only.
+[[stage]]
+name = "timing-rust"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+lane = "timing"
+run = ["bash", "test/timing-rust.sh", "--inside"]
 parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 
 
-# The conformance rows, one unit per group folder of test/conformance: an edit to one group's scenarios reruns that
-# group only (any `key-paths` entry switches the stage to per-folder keys; each unit's own folder is claimed by
-# the unit itself); a change to code or to a file no group claims reruns every group.
-#
-# Three shards (the pipeline `conformance` runs them together; the gate needs each): the stage has the same entry three times,
-# and only its name and the share of groups differ (a test of the pack checks it). A group belongs to the shard `cksum(name) mod
-# 3` names (0: `conformance-1`), so a new group changes no other group's shard. Each shard builds nothing and runs no cargo: it
-# runs `domr` from the artifact `conformance-bin` (the binaries and the plugin fixtures, built once for the tree), so its
-# memory is a hub's and its cases', not a compiler's.
+# The conformance rows. Three shards (the pipeline `conformance` runs them together; the gate needs each): the stage has the
+# same entry three times, and only its name and its `CONFORMANCE_SHARD` differ (a test of the pack checks it). Each row is in
+# exactly one shard: `domr --shard K/3 --timings test/conformance/timings.json` takes the rows (of those a selection
+# `conformance=GLOB` leaves) by their times, so the three shards run the rows once between them, balanced. A stage with no
+# `units` has one pass record for its tree. Each shard runs the binaries that `build` built, over its result
+# (`outputs-from = "build"`), and leaves no result of its own.
+# The shard's program (test/jobs/conformance.sh) runs `build`'s own cargo command first (the flags before `--` here, and the
+# same environment and compiler cache), which finds every unit fresh; it prints how many units were not. Then it builds the
+# plugin fixtures (brokkr's `host` test) and runs `domr` from the same target folder. (The artifact `conformance-bin` that did this before
+# compiled the workspace a second time for each tree, about 330 s and 11 GB, and the shards waited for it: the held-inputs
+# findings of 2026-12-20.)
 [[stage]]
 name = "conformance-1"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
-deps = false
-units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 0 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
-split = "units"
+deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
-needs = ["build"]
-run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
-  "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
-]
-# the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+outputs-from = "build"
+run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
+# the `{rows}` item is where a selection (`conformance=GLOB`) goes; a whole run has none, which `select` says
 select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-# a hub and its cases, no compiler
-cores = [4, 8]
+caches = ["sccache"]
 # the rows start a hub that parses with the pack-built grammars and reads the pinned models, as the nextest stage's tests do
-# (`drgnx-check.sh` gives its conformance stage the same two: DRGNX_PACK_LOCK, DRGNX_PACK_GRAMMARS, DRGNX_TEST_MODELS), and
-# the binaries and plugin fixtures of the one artifact `conformance-bin`
+# (`drgnx-check.sh` gives its conformance stage the same two: DRGNX_PACK_LOCK, DRGNX_PACK_GRAMMARS, DRGNX_TEST_MODELS); the
+# tarballs are those `build` read (ghostty-vt-sys's build script is fresh only with the same ones)
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
-  { artifact = "conformance-bin", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-env = { CARGO_TERM_COLOR = "never" }
+# build's variables (a unit is fresh only with the same ones) and this shard's share of the rows: `domr --shard K/N` takes
+# the Kth of every N rows by their time (the timings file)
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}", CONFORMANCE_SHARD = "1/3" }
 
 [[stage]]
 name = "conformance-2"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
-deps = false
-units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 1 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
-split = "units"
+deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
-needs = ["build"]
-run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
-  "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
-]
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+outputs-from = "build"
+run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-cores = [4, 8]
+caches = ["sccache"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
-  { artifact = "conformance-bin", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-env = { CARGO_TERM_COLOR = "never" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}", CONFORMANCE_SHARD = "2/3" }
 
 [[stage]]
 name = "conformance-3"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
-deps = false
-units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] && continue; [ $(( $(printf %s "$g" | cksum | cut -d" " -f1) % 3 )) = 2 ] && echo "$g test/conformance/$g"; done; true'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
-split = "units"
+deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-key-paths = { records = ["test/conformance/records"] }
-parser = "exit"
-needs = ["build"]
-run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; bin="$2"; shift 2; mkdir -p target && ln -sfn "$bin/plugin-fixtures" target/plugin-fixtures && exec "$bin/bin/domr" --hub-bin "$bin/bin/ratatoskr" --scenarios test/conformance --require-all "$@"',
-  "{art:hub-grammars}", "{art:test-models}", "{art:conformance-bin}", "{rows}",
-]
+parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+outputs-from = "build"
+run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
-cores = [4, 8]
+caches = ["sccache"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
-  { artifact = "conformance-bin", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-env = { CARGO_TERM_COLOR = "never" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}", CONFORMANCE_SHARD = "3/3" }
 
 # What the release build builds, as `drgnx-check.sh`'s `ship` stage runs it: clippy with `-D warnings` over the shipped
 # packages alone (their own feature set, so a path that compiles only there is seen), for both musl targets, no build.
@@ -521,7 +677,6 @@ run = ["bash", "-c", 'CARGO_BUILD_JOBS={jobs} bash xtask/runner-bundle.sh --chec
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
@@ -534,6 +689,248 @@ git = "ro"
 preset = "cargo"
 deps = true
 run = ["cargo", "test", "--locked", "-j", "{jobs}", "-p", "runstav", "registry"]
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The pool's rules on one mounted file system of each type (`crates/hub/sleipnir/tests/fs_matrix.rs`). The mounts are the
+# runner's own (`test/runners/fs-matrix-setup.sh`; `fs-matrix = "PATH"` under `[features]` of its `runner.conf`): only a runner
+# that offers the `fs-matrix` feature takes this stage, and `sandbox` lets the overlay probe mount in a user namespace. In
+# no gate: a machine without the mounts has no matrix to run.
+[[stage]]
+name = "fsmatrix"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+features = ["sandbox", "fs-matrix"]
+run = ["cargo", "test", "--locked", "-j", "{jobs}", "-p", "sleipnir", "--features", "linux", "--test", "fs_matrix"]
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The fake fleet in one job (test/runners/README.md, "The fleet in a runner job"): fake runners with systemd and rootless
+# podman, in the job's own containers. The job asks for the runner's `nested-containers` feature (a `mine` runner, granted
+# for this project); it has no network, so its images are artifacts: `fleet-base` (the base at the digest of
+# test/runners/images.pin, an archive) and `fleet-runner-image` (the fake runner's image, used as its root file system).
+# `/tmp` is on the job's disk: the job's own podman keeps its storage there. In no pipeline and not in `[gate]` until the
+# user says so. Rows: `fleet=ROW,ROW` (fleet-stage.sh names them).
+[[artifact]]
+name = "ci-fleet-image"
+kind = "image"
+dir = "test/container"
+path = "test/container/Containerfile.fleet"
+inputs = [
+  "test/container/Containerfile.fleet",
+  "test/container/rust-packages.sh",
+  "test/container/mise.sh",
+  "test/container/mise-tools.sh",
+  "test/container/mise.toml",
+  "test/container/mise.lock",
+  "test/container/fleet-packages.sh",
+]
+
+[[artifact]]
+name = "fleet-base"
+kind = "fetch"
+toolchain = "ci-fleet"
+# skopeo copies by digest and checks every blob against it: the image cannot change the data
+key-toolchain = false
+pins = ["test/runners/images.pin", "test/runners/fleet-base.sh"]
+# the registry sends each blob from its CDN host (a redirect): both are reached
+hosts = ["registry.fedoraproject.org:443", "cdn.registry.fedoraproject.org:443"]
+# skopeo's lines (its HTTP client says the proxy's 502 by its words only)
+net-errors = [
+  "Bad Gateway",
+  "no such host",
+  "i/o timeout",
+  "TLS handshake timeout",
+  "connection reset by peer",
+  "connection refused",
+  "network is unreachable",
+  "connection timed out",
+]
+steps = [["bash", "test/runners/fleet-base.sh", "{out}"]]
+
+[[artifact]]
+name = "fleet-runner-image"
+kind = "image"
+dir = "test/runners/fake-runner"
+path = "test/runners/fake-runner/Containerfile"
+inputs = ["test/runners/fake-runner/*"]
+
+[[stage]]
+name = "fleet"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+# not the `cargo` preset: its stages share one `deps-cargo` fetch, which is keyed by the one toolchain `ci-rust`. The crates
+# are that fetch's, used as hub-grammars uses them (a copy-on-write layer, its vendor folder as cargo's source); the build
+# goes to the job's /tmp
+run = ["env", "JOBS={jobs}", "DRGNX_FLEET_DEPS={art:deps-cargo}", "bash", "test/runners/fleet-stage.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The fixture projects (test/fixtures/projects/*) on the fake fleet: the `fleet` stage and one more image, the tools of the
+# fixtures' languages. A stage of its own, so only its rows pay for that image. In no pipeline and not in `[gate]`.
+[[artifact]]
+name = "fixture-tools"
+kind = "image"
+dir = "test/runners/fixture-tools"
+path = "test/runners/fixture-tools/Containerfile"
+inputs = ["test/runners/fixture-tools/Containerfile"]
+
+[[stage]]
+name = "fleet-fixtures"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+run = ["env", "DRGNX_FLEET_FIXTURE_TOOLS={art:fixture-tools}", "JOBS={jobs}", "DRGNX_FLEET_DEPS={art:deps-cargo}", "bash", "test/runners/fleet-stage.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "fixture-tools", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The source of the last release, the commit of prev-release.pin, for the build that `fleet-update` updates from. An
+# artifact's build has no git history, so it comes from the public repository. git checks each object against the commit's
+# id. The whole command is here and not in a script: the network grant covers this entry, so also the address it names.
+[[artifact]]
+name = "prev-src"
+kind = "fetch"
+toolchain = "ci-rust"
+key-toolchain = false
+pins = ["test/runners/prev-release.pin"]
+hosts = ["github.com:443"]
+preset = "git"
+steps = [["sh", "-c", '''
+set -eu
+commit=$(grep -v "^#" test/runners/prev-release.pin)
+git init -q --bare "$0/git"
+git -C "$0/git" fetch -q --depth 1 https://github.com/Black-Dragon-Foundation/drgnx.git "$commit"
+mkdir "$0/src"
+git -C "$0/git" archive -o "$0/src.tar" "$commit"
+tar -x -f "$0/src.tar" -C "$0/src"
+rm -r "$0/git" "$0/src.tar"
+''', "{out}"]]
+
+# The crates of the last release, from the lock of `prev-src`, in the layout of `deps-cargo` (`vendor/` and
+# `vendor-config.toml`). Not the `cargo` preset: its download list is made from this tree's locks.
+[[artifact]]
+name = "deps-prev"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["test/runners/prev-release.pin"]
+hosts = ["index.crates.io:443", "static.crates.io:443"]
+uses = [{ artifact = "prev-src", use = "ro" }]
+# the lines of cargo that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "dns error",
+  "failed to lookup address",
+  "error trying to connect",
+  "tcp connect error",
+  "operation timed out",
+  "connection reset",
+  "tls handshake",
+  "spurious network error",
+  "Timeout was reached",
+  "SSL connect error",
+]
+steps = [["sh", "-c", 'set -eu; CARGO_HOME="$0/.home" cargo vendor --locked --versioned-dirs --manifest-path "$1/src/Cargo.toml" "$0/vendor" > "$0/vendor-config.toml"; rm -r "$0/.home"', "{out}", "{art:prev-src}"]]
+
+# The two builds of `fleet-update`, as `drgnx update --from DIR` takes them (test/runners/fleet-bundle.sh): the last
+# release, once per pin, and this tree. An artifact cannot read the tree's commit, so this tree's build has a fixed id. The
+# last release has its own crates (`deps-prev`). This tree's build has the bundle of each architecture a release ships,
+# the last release's only the fleet's own.
+[[artifact]]
+name = "bundle-prev"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["test/runners/prev-release.pin", "test/runners/fleet-bundle.sh"]
+uses = [
+  { artifact = "prev-src", use = "ro" },
+  { artifact = "deps-prev", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+steps = [["sh", "-c", 'CARGO_BUILD_JOBS={jobs} exec bash test/runners/fleet-bundle.sh "$0/src" "$(grep -v "^#" test/runners/prev-release.pin)" x86_64 "$1" "$2"', "{art:prev-src}", "{build}", "{art:deps-prev}"]]
+keep = { from = "install", paths = ["**"] }
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+[[artifact]]
+name = "bundle-next"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["**"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md", "test/runners/**", ".drgnx/**"]
+uses = [
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+steps = [["sh", "-c", 'CARGO_BUILD_JOBS={jobs} exec bash test/runners/fleet-bundle.sh . 00000000000000000000000000000000000f1ee7 x86_64,aarch64 "$0" "$1"', "{build}", "{art:deps-cargo}"]]
+keep = { from = "install", paths = ["**"] }
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The update from the last release to this tree on the fake fleet (test/runners/README.md, "The update on the fleet"): the
+# release gate's stage, not every gate's. Offline as `fleet` is, with the same feature and images. In no pipeline and not in
+# `[gate]`. `fleet-update=ROW` runs the path up to that row (fleet-update.sh names them).
+[[stage]]
+name = "fleet-update"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+run = ["bash", "test/runners/fleet-update.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{art:bundle-prev}", "{art:bundle-next}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "bundle-prev", use = "ro" },
+  { artifact = "bundle-next", use = "ro" },
+]
+
+# The row of a job without the feature (sleipnir's `nested_job` `plain::`): its bounding set is empty, no_new_privs is on
+# and a user namespace of many ids is refused. In no pipeline and not in `[gate]`, as `fleet`.
+[[stage]]
+name = "nested-plain"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["cargo", "test", "--locked", "-j", "{jobs}", "-p", "sleipnir", "--features", "linux", "--test", "nested_job", "plain::"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
@@ -579,16 +976,25 @@ writes = ["Cargo.lock", "**/Cargo.lock"]
 class = "light"
 env = { CARGO_TERM_COLOR = "never" }
 
-# The committed schema dumps (`crates/hub/vitni/schema/`), rewritten after a store schema change.
+# The committed schema dumps (`crates/hub/NAME/schema/`), rewritten after a store schema change: every crate that has
+# `urdr::schema_tests!` (a test of xtask finds a crate that is not here).
 [[stage]]
 name = "schema"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["env", "UPDATE_SCHEMA_DUMPS=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "vitni", "--test", "schema"]
+run = ["env", "UPDATE_SCHEMA_DUMPS=1", "cargo", "test", "--locked", "-j", "{jobs}", "-p", "fylgja", "-p", "hrafn", "-p", "leidangr", "-p", "muninn", "-p", "norn", "-p", "spor", "-p", "vitni", "--tests", "the_committed_dump_is_what_the_code_makes"]
 parser = "exit"
-writes = ["crates/hub/vitni/schema/**"]
+writes = [
+  "crates/hub/fylgja/schema/**",
+  "crates/hub/hrafn/schema/**",
+  "crates/hub/leidangr/schema/**",
+  "crates/hub/muninn/schema/**",
+  "crates/hub/norn/schema/**",
+  "crates/hub/spor/schema/**",
+  "crates/hub/vitni/schema/**",
+]
 caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -596,25 +1002,26 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 # The look scenes (`drgnx scene NAME --out DIR --scale 1|2`, docs/develop/ui.md): builds the drgnx binary and draws each
 # named scene (none named: window-dark, window-light, window-hc) at scale 1 and 2. Rows are scene names. The PNGs and their
 # facts come back as `scene-out/NAME-sN.png` and `NAME-sN-facts.json`, the shots `tooling/look-side.sh` puts beside the
-# approved mockup.
+# approved mockup. The pack-built grammars give the text of a scene its colours: `hub-grammars.sh`
+# only prints its two variables, as the artifact has the folder already, and the stage stops when it prints none.
 [[stage]]
 name = "scenes"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["sh", "-c", 'set -eu; [ "$#" -gt 0 ] || set -- window-dark window-light window-hc; cargo build --locked -j {jobs} -p drgnx --bin drgnx; t=${CARGO_TARGET_DIR:-target}; mkdir -p scene-out; for n in "$@"; do for s in 1 2; do mkdir -p "scene-tmp/$s"; "$t"/debug/drgnx scene "$n" --out "scene-tmp/$s" --scale "$s"; mv "scene-tmp/$s/$n.png" "scene-out/$n-s$s.png"; mv "scene-tmp/$s/$n-facts.json" "scene-out/$n-s$s-facts.json"; done; done', "sh", "{rows}"]
+run = ["sh", "-c", 'set -eu; g=$1; shift; eval "$(bash test/packs/hub-grammars.sh "$g" | grep "^export ")"; [ -n "$DRGNX_PACK_LOCK" ]; [ "$#" -gt 0 ] || set -- window-dark window-light window-hc; cargo build --locked -j {jobs} -p drgnx --bin drgnx-editor --features drgnx/test-grammars; t=${CARGO_TARGET_DIR:-target}; mkdir -p scene-out; for n in "$@"; do for s in 1 2; do mkdir -p "scene-tmp/$s"; "$t"/debug/drgnx-editor scene "$n" --out "scene-tmp/$s" --scale "$s"; mv "scene-tmp/$s/$n.png" "scene-out/$n-s$s.png"; mv "scene-tmp/$s/$n-facts.json" "scene-out/$n-s$s-facts.json"; done; done', "sh", "{art:hub-grammars}", "{rows}"]
 parser = "exit"
 select = "args:{name}"
 outputs = ["scene-out/"]
 caches = ["sccache"]
-uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }, { artifact = "hub-grammars", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The release `xtask` binary (the standards scan parses every file it reads, slow in a debug build), as `xtask-out/xtask`
 # (executable). Its pass is keyed by what the binary is built from, and nothing else: xtask and every path crate it
 # depends on (the closure of its manifests: a test of this file checks the list against them), the workspace manifest and
-# lock, and the cargo config (the Rust version is the toolchain image's key). So an edit to any other crate keeps the pass, and `ratatoskr jobs output WORKTREE xtask-bin`
+# lock, and the cargo config (the Rust version is the toolchain image's key). So an edit to any other crate keeps the pass, and `drgnx jobs output WORKTREE xtask-bin`
 # gives the folder of the pass that answers this tree (the commit hook runs the binary from there).
 [[stage]]
 name = "xtask-bin"
@@ -659,6 +1066,18 @@ kind = "fetch"
 toolchain = "ci-rust"
 pins = [".github/ci/mise.toml", ".github/ci/mise.lock", ".github/ci/workflows-tools.sh"]
 hosts = ["github.com:443", "api.github.com:443", "objects.githubusercontent.com:443", "release-assets.githubusercontent.com:443"]
+# the lines of mise's HTTP client
+net-errors = [
+  "dns error",
+  "failed to lookup address",
+  "error sending request",
+  "error trying to connect",
+  "tcp connect error",
+  "operation timed out",
+  "connection reset",
+  "connection closed before message completed",
+  "tls handshake",
+]
 steps = [["bash", ".github/ci/workflows-tools.sh", "{out}"]]
 
 # The workflows check, as `drgnx-check.sh`'s `workflows` stage runs it (the fixtures' own test, then the real workflows). The
@@ -674,13 +1093,16 @@ uses = [{ artifact = "workflows-tools", use = "ro" }]
 
 # The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
 # nextest left out and this file's `nextest` runs. `xtask` is the standards scan (`cargo xtask standards`): a tree with an
-# enforced finding is not green, as in the shell's gate.
+# enforced finding is not green, as in the shell's gate. `workspaces` is not in the shell's list: no other stage compiles
+# the workspaces of their own, so a change of a crate that they use broke the fuzz targets and nobody saw it.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask"]
+stages = ["fmt", "clippy", "clippy-macos", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "workspaces", "xtask"]
 max-age = { deny = "24h" }
 
-# `conformance` is the three shards together (a word for `jobs check`; a row filter names one shard: `conformance-2=GROUP/*`)
+# `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the
+# ones that own no row of it end 0 with "no row matches", and the check fails when no shard had one; `conformance-2=GLOB`
+# names one shard). The shards' `regex:` parser reads the conformance runner's row lines (`PASS`, `FAIL`, `SKIP`) as their rows.
 [pipelines]
 quick = ["fmt", "clippy", "build"]
 conformance = ["conformance-1", "conformance-2", "conformance-3"]
-full = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows"]
+full = ["fmt", "clippy", "clippy-macos", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows", "workspaces"]

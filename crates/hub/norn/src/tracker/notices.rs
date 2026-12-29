@@ -230,6 +230,7 @@ mod tests {
     use super::super::tests::{Fx, ok};
     use super::super::{TaskAnswer, TaskOp};
     use serde_json::Value;
+    use urdr::graph::entity::Home;
 
     /// A task ID assigned to ASSIGNEE (none: nobody), as an adopted plan's piece.
     fn task(fx: &mut Fx, id: &str, assignee: Option<&str>) -> i64 {
@@ -243,7 +244,7 @@ mod tests {
                     EntityNew {
                         id: id.clone(),
                         kind: "task".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some(id),
                         status: Some("open".into()),
                         body: None,

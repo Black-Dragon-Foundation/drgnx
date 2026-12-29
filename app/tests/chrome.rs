@@ -12,10 +12,10 @@ use drgnx::link::Msg;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerKind};
 use glitnir::prim::Prim;
-use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+use skel::event::{ConfigureEv, Record, ShellEvent};
 use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis, WorkbenchRead, load};
 
-const W: u64 = 7;
+pub(crate) const W: u64 = 7;
 const SEARCH: &str = "Search files, commands, symbols";
 
 fn configure(serial: u32, size: (i32, i32)) -> Record {
@@ -31,12 +31,8 @@ fn configure(serial: u32, size: (i32, i32)) -> Record {
     )
 }
 
-fn frame_done() -> Record {
-    Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0)
-}
-
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
-fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
+pub(crate) fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     first_frame(b, size).0
 }
 
@@ -44,15 +40,26 @@ fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
 fn first_frame(b: &saman::Blocking, size: (i32, i32)) -> (App, Frame) {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
-    assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
+    assert!(app.step(configure(1, size)).unwrap().redraws());
     let f = app.commit(b).expect("the first frame");
-    app.step(frame_done()).unwrap();
+    crate::common::shown(&mut app, W);
     (app, f)
+}
+
+/// A project opened in APP, and drawn: the docks have their cards only with one. The folder lives as long as the value.
+fn open_project(b: &saman::Blocking, app: &mut App) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("orchard");
+    eitri::fs::create_dir(b, &project).unwrap();
+    app.open_now(b, &project).unwrap();
+    app.commit(b);
+    crate::common::shown(app, W);
+    dir
 }
 
 /// The next frame of APP (its last one is shown first).
 fn next_frame(b: &saman::Blocking, app: &mut App) -> Frame {
-    app.step(frame_done()).unwrap();
+    crate::common::shown(app, W);
     app.commit(b).expect("a frame")
 }
 
@@ -104,7 +111,7 @@ fn title_row_is_the_designs() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         let text = app.window_text(W);
         // the project's name, the search box with its key, and the window's three buttons
@@ -124,12 +131,10 @@ fn title_row_is_the_designs() {
 fn a_window_given_room_shows_its_docks() {
     saman::entry(|b| {
         let mut app = shown(b, (700, 600));
+        let _dir = open_project(b, &mut app);
         let narrow = app.cards(W).len();
-        app.step(frame_done()).unwrap();
-        assert_eq!(
-            app.step(configure(2, (1440, 900))).unwrap(),
-            Changed::Redraw
-        );
+        crate::common::shown(&mut app, W);
+        assert!(app.step(configure(2, (1440, 900))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
         let wide = app.cards(W);
         assert_eq!(wide.len(), 3, "a wide window has its three cards: {wide:?}");
@@ -137,8 +142,8 @@ fn a_window_given_room_shows_its_docks() {
             narrow < 3,
             "a window of 700 px kept all {narrow} cards: it did not fold"
         );
-        app.step(frame_done()).unwrap();
-        assert_eq!(app.step(configure(3, (700, 600))).unwrap(), Changed::Redraw);
+        crate::common::shown(&mut app, W);
+        assert!(app.step(configure(3, (700, 600))).unwrap().redraws());
         app.commit(b).expect("a frame for the small size");
         assert!(
             app.cards(W).len() < 3,
@@ -158,11 +163,11 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
-            app.step(frame_done()).unwrap();
-            assert_eq!(app.step(configure(serial, size)).unwrap(), Changed::Redraw);
+            crate::common::shown(&mut app, W);
+            assert!(app.step(configure(serial, size)).unwrap().redraws());
             app.commit(b).expect("a frame for the new size");
             let text = app.window_text(W);
             for part in ["orchard", SEARCH] {
@@ -172,6 +177,32 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
                 );
             }
         }
+    })
+    .unwrap();
+}
+
+/// The tab strip is below the title row. Names that are too long are cut: no word of a tab leaves the window.
+#[test]
+fn long_tab_names_are_cut_in_a_narrow_window() {
+    saman::entry(|b| {
+        const WIDE: i32 = 420;
+        let mut app = shown(b, (WIDE, 700));
+        let _dir = open_project(b, &mut app);
+        for n in 0..3 {
+            let name = format!("{n}_a_name_far_too_long_for_its_tab_in_a_narrow_window.rs");
+            open(&mut app, &name, How::Pin);
+        }
+        let f = next_frame(b, &mut app);
+        let words: Vec<Rect> = prims(&f)
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { .. } => Some(p.bounds()),
+                _ => None,
+            })
+            .filter(|r| r.y >= 40 && r.y + r.h <= 76)
+            .collect();
+        assert!(words.len() >= 3, "each tab has its name: {words:?}");
+        assert!(words.iter().all(|r| r.x + r.w <= WIDE), "{words:?}");
     })
     .unwrap();
 }
@@ -201,6 +232,50 @@ fn status_bar_never_wider_than_its_window() {
     .unwrap();
 }
 
+/// The status bar of a window with a project draws both counts, grey at zero; an error count above zero is red, a
+/// warning count amber. A window on its start page draws none of them: it says only the hub.
+#[test]
+fn the_status_bar_draws_its_counts_grey_at_zero_and_red_and_amber_above() {
+    saman::entry(|b| {
+        let themes = mot::Theme::builtin();
+        let dark = &themes[0];
+        let ink = |token| dark.colour(token).to_argb();
+        // the grey, the red and the amber parts of the status row of F
+        let counts = |f: &Frame| {
+            let inks: Vec<u32> = prims(f)
+                .into_iter()
+                .filter(|p| p.bounds().y >= 900 - 24)
+                .filter_map(|p| match p {
+                    Prim::Sprite { tint, .. } => Some(tint),
+                    Prim::Text { run, .. } => Some(run.color),
+                    _ => None,
+                })
+                .collect();
+            let of = |token| inks.iter().filter(|i| **i == ink(token)).count();
+            let grey = of(mot::Token::ZeroCount);
+            let (red, amber) = (of(mot::Token::Error), of(mot::Token::Warn));
+            (grey.min(4), red, amber)
+        };
+        for (errors, warnings) in [(0, 0), (3, 12)] {
+            let (mut app, f) = first_frame(b, (1440, 900));
+            assert_eq!(counts(&f), (0, 0, 0), "counts on the start page");
+            let dir = tempfile::tempdir().unwrap();
+            let project = dir.path().join("orchard");
+            eitri::fs::create_dir(b, &project).unwrap();
+            app.open_now(b, &project).unwrap();
+            // the first frame with a project draws the two zeros
+            if errors + warnings > 0 {
+                app.made_counts(errors, warnings);
+            }
+            let f = app.commit(b).expect("a frame for the project");
+            // an icon and its number for each count
+            let want = if errors == 0 { (4, 0, 0) } else { (0, 2, 2) };
+            assert_eq!(counts(&f), want, "{errors} {warnings}");
+        }
+    })
+    .unwrap();
+}
+
 /// An override of the status bar whose first segment fails when it is built (while the hub says something, which the
 /// probe's default model does not): the other segments show, and the failure is one notice, however many frames come.
 #[test]
@@ -220,10 +295,7 @@ fn a_failing_segment_is_skipped_and_recorded_once() {
         .unwrap();
     for (serial, w) in [(2, 1441), (3, 1442), (4, 1443)] {
         next_frame(b, &mut app);
-        assert_eq!(
-            app.step(configure(serial, (w, 900))).unwrap(),
-            Changed::Redraw
-        );
+        assert!(app.step(configure(serial, (w, 900))).unwrap().redraws());
     }
     // the last frame says what the builds before it could not raise
     app.commit(b);
@@ -249,6 +321,7 @@ fn a_failing_segment_is_skipped_and_recorded_once() {
 fn a_preview_tab_is_italic_until_kept() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
         let tab = open(&mut app, "a.rs", How::Preview);
         let strip = {
             let c = app.cards(W);
@@ -278,7 +351,7 @@ fn theme_switch_redraws_the_chrome_at_once() {
         app.settings()
             .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
             .unwrap();
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         let light = app.commit(b).expect("a frame for the new theme");
         let damaged: u64 = light
             .layers
@@ -333,11 +406,11 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        app.open_path(b, &project).unwrap();
+        app.open_now(b, &project).unwrap();
         app.commit(b);
         let text = app.window_text(W);
         for part in [
-            "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Explorer",
+            "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Agents",
         ] {
             assert!(text.contains(part), "the window lacks `{part}`: {text:?}");
         }
@@ -358,6 +431,7 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
 fn the_cards_follow_the_workbench() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
         assert_eq!(app.cards(W).len(), 3);
         app.intent(W, |d, w| d.side(w, Region::Right, Vis::Hide, Origin::User))
             .unwrap();
@@ -378,6 +452,7 @@ fn the_cards_follow_the_workbench() {
 fn windows_that_tile_a_rectangle_are_one_card() {
     saman::entry(|b2| {
         let mut app = shown(b2, (1440, 900));
+        let _dir = open_project(b2, &mut app);
         open(&mut app, "a.rs", How::Pin);
         let g = app.group_ids(W)[0];
         app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
@@ -396,6 +471,28 @@ fn windows_that_tile_a_rectangle_are_one_card() {
     .unwrap();
 }
 
+/// A window of 1440 x 900 with a project, a file pinned and the centre split in two groups, drawn and shown; the
+/// project's folder.
+pub(crate) fn two_groups(b: &saman::Blocking) -> (App, tempfile::TempDir) {
+    let mut app = shown(b, (1440, 900));
+    let dir = open_project(b, &mut app);
+    open(&mut app, "a.rs", How::Pin);
+    let g = app.group_ids(W)[0];
+    app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
+        .unwrap();
+    next_frame(b, &mut app);
+    crate::common::shown(&mut app, W);
+    (app, dir)
+}
+
+/// A place of a window, in its logical px.
+fn place(x: f32, y: f32) -> kvardi::WindowPos {
+    kvardi::WindowPos {
+        x: x.into(),
+        y: y.into(),
+    }
+}
+
 /// A click runs the command of the button under it: the title row's buttons ask the shell; a click on the gap runs
 /// nothing.
 #[test]
@@ -403,13 +500,13 @@ fn a_click_runs_the_hit_buttons_command() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
         // the buttons are 26 px with 4 between, the last 8 px from the right edge, in the title row's middle
-        assert_eq!(app.click(W, (1419.0, 19.0)), Changed::Shell);
-        assert_eq!(app.click(W, (1359.0, 19.0)), Changed::Shell);
+        assert_eq!(app.click(W, place(1419.0, 19.0)), Changed::Shell);
+        assert_eq!(app.click(W, place(1359.0, 19.0)), Changed::Shell);
         assert_eq!(
             app.take_shell_acts(),
             vec![(W, WindowAct::Close), (W, WindowAct::Minimise)]
         );
-        assert_eq!(app.click(W, (700.0, 500.0)), Changed::Nothing);
+        assert_eq!(app.click(W, place(700.0, 500.0)), Changed::Nothing);
         assert!(app.take_shell_acts().is_empty());
     })
     .unwrap();
@@ -421,6 +518,7 @@ fn a_click_runs_the_hit_buttons_command() {
 fn a_tab_drag_drops_over_the_documents_hit() {
     saman::entry(|b2| {
         let mut app = shown(b2, (1440, 900));
+        let _dir = open_project(b2, &mut app);
         open(&mut app, "a.rs", How::Pin);
         let g = app.group_ids(W)[0];
         app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
@@ -431,10 +529,10 @@ fn a_tab_drag_drops_over_the_documents_hit() {
         let (a, b) = (c[1], c[2]);
         // the first group's tab: on its strip, a little in from the card's corner
         let from = (a.x.0 + 40.0, a.y.0 + 19.0);
-        let over = (b.x.0 + b.w.0 / 2.0, b.y.0 + b.h.0 / 2.0);
-        app.pointer_press(W, from);
+        let over = place(b.x.0 + b.w.0 / 2.0, b.y.0 + b.h.0 / 2.0);
+        app.pointer_press(W, place(from.0, from.1));
         assert_eq!(
-            app.pointer_move(W, (from.0 + 30.0, from.1 + 30.0)),
+            app.pointer_move(W, place(from.0 + 30.0, from.1 + 30.0)),
             Changed::Nothing
         );
         app.pointer_move(W, over);
@@ -445,11 +543,43 @@ fn a_tab_drag_drops_over_the_documents_hit() {
     .unwrap();
 }
 
+/// A dock that shows a view (the Explorer) is resized by its divider, as one that shows only its header.
+#[test]
+fn the_dock_with_a_view_in_it_is_resized_by_its_divider() {
+    saman::entry(|b| {
+        let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
+        let left = app.cards(W)[0];
+        let y = f64::from(left.y.0 + left.h.0 / 2.0);
+        let x = f64::from(left.x.0 + left.w.0 + 3.0);
+        // the pointer goes down on the divider, moves 60 px to the right and comes up
+        let pointer = |x: f64, state: u32| skel::event::PointerEv {
+            x,
+            y,
+            button: 0x110,
+            state,
+        };
+        let down = skel::event::NHSHELL_BUTTON_PRESSED;
+        for ev in [
+            ShellEvent::PointerMotion(pointer(x, 0)),
+            ShellEvent::Button(pointer(x, down)),
+            ShellEvent::PointerMotion(pointer(x + 60.0, down)),
+            ShellEvent::Button(pointer(x + 60.0, 0)),
+        ] {
+            app.step(Record::new(ev, W, 0)).unwrap();
+        }
+        next_frame(b, &mut app);
+        let now = app.cards(W)[0];
+        assert!(now.w.0 > left.w.0 + 40.0, "{} then {}", left.w.0, now.w.0);
+    })
+    .unwrap();
+}
 /// A layout saved as text comes back through the one writer (an intent): the groups are the ones that were saved.
 #[test]
 fn a_persisted_layout_restores_through_the_one_writer() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
         open(&mut app, "a.rs", How::Pin);
         open(&mut app, "b.rs", How::Pin);
         let g = app.group_ids(W)[0];
@@ -464,6 +594,7 @@ fn a_persisted_layout_restores_through_the_one_writer() {
         assert_eq!(groups, 2);
         // a new editor reads the text
         let mut other = shown(b, (1440, 900));
+        let _other_dir = open_project(b, &mut other);
         assert_eq!(other.group_ids(W).len(), 1);
         other
             .intent(W, |d, _| {
@@ -510,21 +641,25 @@ fn resizing_a_split_over_and_over_leaves_no_cells_behind() {
     .unwrap();
 }
 
-/// A save runs on the work pool and its receipt lands at a frame: a finished save wakes the loop, and the frame it brings
-/// posts the save's failure on the app's own notices, once. (The write fails because its folder is gone.)
+/// A save runs on the work pool: a finished save wakes the loop, and the loop takes its result. A file that is gone is no
+/// notice of the save: its document says it, and the strip above the text asks what to do.
 #[test]
-fn land_saves_runs_once_per_frame_with_the_apps_notices() {
+fn a_finished_save_wakes_the_loop_and_its_document_says_what_failed() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         eitri::replace_file(b, &path, b"hello\n").unwrap();
         let mut app = shown(b, (1440, 900));
         let doc = skjal::Document::open_file(b, &path, false).unwrap();
+        let id = doc.id;
         let view = app.open_text_view(doc).unwrap();
         drop(dir);
         app.save_view(view).unwrap();
         assert_eq!(app.saves_pending(), 1, "the save did not go to the pool");
-        assert!(app.notices().is_empty(), "nothing is posted before a frame");
+        assert!(
+            app.notices().is_empty(),
+            "nothing is posted before the wake"
+        );
         // the one wait: the finished save wakes the loop (one bound for the whole wait)
         let wake = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
         saman::block_on_current(async {
@@ -540,17 +675,13 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
         });
         let (changed, told) = app.poll_hub_told(b).unwrap();
         assert_eq!(told, vec![Msg::Saved]);
-        assert_eq!(changed, Changed::Redraw, "the wake asks for a frame");
-        assert_eq!(app.saves_pending(), 1, "nothing lands before the frame");
-        assert!(app.notices().is_empty(), "nothing is posted before a frame");
-        next_frame(b, &mut app);
-        assert_eq!(app.saves_pending(), 0, "the frame did not land the save");
-        assert_eq!(app.notices().len(), 1, "the failed write is one notice");
-        next_frame(b, &mut app);
-        assert_eq!(
-            app.notices().len(),
-            1,
-            "a later frame landed the save again"
+        assert!(changed.redraws(), "the wake asks for a frame");
+        assert_eq!(app.saves_pending(), 0, "the wake did not take the save");
+        assert!(app.notices().is_empty(), "the strip says it");
+        let state = app.state_of(id).unwrap();
+        assert!(
+            matches!(&state, skjal::DocState::Conflicted { why, .. } if why.is_gone()),
+            "{state:?}"
         );
     })
     .unwrap();
@@ -589,7 +720,7 @@ fn a_nameless_button_built_later_is_a_notice_at_the_next_frame() {
         app.intent(W, |d, _| Ok(d.set_attention(3, Vec::new())))
             .unwrap();
         for serial in 2..5 {
-            app.step(frame_done()).unwrap();
+            crate::common::shown(&mut app, W);
             app.step(configure(
                 serial,
                 (1440, 900 - i32::try_from(serial).unwrap()),

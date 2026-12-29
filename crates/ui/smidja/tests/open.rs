@@ -1,6 +1,5 @@
 //! Task 2: `open`, `pin`, `close`, `reopen_closed` (§4.3 rules 1–4 as cases).
-mod fixture;
-use fixture::*;
+use crate::fixture::*;
 use smidja::*;
 
 #[test]

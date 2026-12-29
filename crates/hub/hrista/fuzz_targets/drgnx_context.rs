@@ -9,5 +9,5 @@ fuzz_target!(|data: &[u8]| {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) else {
         return;
     };
-    ratatoskr::agents::session::fuzz_context(&v);
+    holl::agents::session::fuzz_context(&v);
 });

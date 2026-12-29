@@ -47,6 +47,40 @@ fn refused(path: impl Into<String>, message: impl Into<String>) -> Refused {
     }
 }
 
+/// The path of the first key of the `jobs.sizing` table V, or of a `machine.NAME` table in it, that is no sizing setting
+/// ([`forseti::sizing::SIZING_KEYS`]), like `machine.desktop.evict-mx`; none: every key is one.
+fn unknown_sizing_key(v: &Value) -> Option<String> {
+    use forseti::sizing::{OLD_SIZING_KEYS, SIZING_KEYS};
+    sizing_key(v, &|k| {
+        !SIZING_KEYS.contains(&k) && !OLD_SIZING_KEYS.contains(&k)
+    })
+}
+
+/// The path of the first key of the `jobs.sizing` table V that an earlier version had and that does nothing now
+/// ([`forseti::sizing::OLD_SIZING_KEYS`]).
+pub(crate) fn old_sizing_key(v: &Value) -> Option<String> {
+    sizing_key(v, &|k| forseti::sizing::OLD_SIZING_KEYS.contains(&k))
+}
+
+/// The path of the first key of the `jobs.sizing` table V, or of a `machine.NAME` table in it, that IS says yes to.
+fn sizing_key(v: &Value, is: &dyn Fn(&str) -> bool) -> Option<String> {
+    for (k, own) in v.as_object()? {
+        if k != "machine" {
+            if is(k) {
+                return Some(k.clone());
+            }
+            continue;
+        }
+        for (name, keys) in own.as_object().into_iter().flatten() {
+            let mut own_keys = keys.as_object().into_iter().flatten().map(|(k, _)| k);
+            if let Some(bad) = own_keys.find(|k| is(k)) {
+                return Some(format!("machine.{name}.{bad}"));
+            }
+        }
+    }
+    None
+}
+
 fn de<T: DeserializeOwned>(v: &Value) -> Result<T, Refused> {
     serde_path_to_error::deserialize(v).map_err(|e| {
         let path = e.path().to_string();
@@ -156,10 +190,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             values.agents_after_exit = s;
         }
         "agents.relaunch-limit" => values.agents_relaunch_limit = de(v)?,
+        "agents.outside-manager" => values.agents_outside_manager = de(v)?,
+        "agents.clear-trigger" => values.agents_clear_trigger = de(v)?,
+        "agents.clear-keep" => values.agents_clear_keep = de(v)?,
+        "agents.clear-at-least" => values.agents_clear_at_least = de(v)?,
         "agents.ended-days" => values.agents_ended_days = de(v)?,
         "agents.checkpoint-cap" => values.agents_checkpoint_cap = de(v)?,
         "agents.job-memory" => values.agents_job_memory = de(v)?,
-        "agents.job-cpus" => values.agents_job_cpus = de(v)?,
         "agents.net-hosts" => {
             let Alist(pairs) = de::<Alist<Vec<String>>>(v)?;
             values.agents_net_hosts = pairs;
@@ -217,6 +254,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.jobs_quiet_minutes = n;
         }
+        "jobs.manifests-per-key" => {
+            let n: u64 = de(v)?;
+            if n == 0 {
+                return Err(refused("", "manifests, at least 1"));
+            }
+            values.jobs_manifests_per_key = n;
+        }
         "jobs.checks-shown" => {
             let n: u64 = de(v)?;
             if !(1..=200).contains(&n) {
@@ -225,19 +269,39 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             values.jobs_checks_shown = n;
         }
         "jobs.sizing" => {
-            // the keys and values are checked by the queue's decoder (`forseti::SizingSettings`); here it must be a table
+            // the values are checked by the queue's decoder (`forseti::SizingSettings`); here it must be a table, and every
+            // key must be a sizing setting (`forseti::sizing::SIZING_KEYS`): one that is not is refused by its name
             if !v.is_object() {
                 return Err(refused("", "a table (job-sizing design §5.9)"));
+            }
+            if let Some(path) = unknown_sizing_key(v) {
+                return Err(refused(
+                    path,
+                    "not a sizing setting (job-sizing design §5.9)",
+                ));
             }
             values.jobs_sizing = v.clone();
         }
         "recordings.root" => values.recordings_root = de(v)?,
         "records.adopt" => values.records_adopt = de(v)?,
+        "store.group-limit" | "store.work-db-group-limit" => {
+            let n: u64 = de(v)?;
+            if !(1..=4096).contains(&n) {
+                return Err(refused("", "writes, from 1 to 4096"));
+            }
+            if name == "store.group-limit" {
+                values.store_group_limit = n;
+            } else {
+                values.store_work_db_group_limit = n;
+            }
+        }
         "work.only-user-closes" => values.work_only_user_closes = de(v)?,
         "work.loop-records-need-manager" => values.work_loop_records_need_manager = de(v)?,
         "work.integration-branches" => values.work_integration_branches = de(v)?,
         "work.flake-proof-runs" => values.work_flake_proof_runs = de(v)?,
         "workbench.seen-max-calls" => values.workbench_seen_max_calls = de(v)?,
+        "workbench.format-command" => values.workbench_format_command = de(v)?,
+        "workbench.file-rules-command" => values.workbench_file_rules_command = de(v)?,
         "merge.coarse-above" => values.merge_coarse_above = de(v)?,
         "streams.retention-days" => values.streams_retention_days = de(v)?,
         "streams.mirror-remote" => values.streams_mirror_remote = de(v)?,
@@ -253,6 +317,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
                 super::search_rules(pairs).map_err(|why| refused("", why.message()))?;
         }
         "search.off" => values.search_off = de(v)?,
+        "search.history-vectors" => values.search_history_vectors = de(v)?,
         "search.base" => values.search_base = de(v)?,
         "search.cache-cap" => values.search_cache_cap = de(v)?,
         "search.battery-engine" => values.search_battery_engine = de(v)?,
@@ -405,10 +470,13 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.close-idle-after" => json!(values.agents_close_idle_after),
         "agents.after-exit" => json!(values.agents_after_exit),
         "agents.relaunch-limit" => json!(values.agents_relaunch_limit),
+        "agents.outside-manager" => json!(values.agents_outside_manager),
+        "agents.clear-trigger" => json!(values.agents_clear_trigger),
+        "agents.clear-keep" => json!(values.agents_clear_keep),
+        "agents.clear-at-least" => json!(values.agents_clear_at_least),
         "agents.ended-days" => json!(values.agents_ended_days),
         "agents.checkpoint-cap" => json!(values.agents_checkpoint_cap),
         "agents.job-memory" => json!(values.agents_job_memory),
-        "agents.job-cpus" => json!(values.agents_job_cpus),
         "agents.net-hosts" => object(
             values
                 .agents_net_hosts
@@ -454,14 +522,19 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "jobs.wait-limit" => json!(values.jobs_wait_limit),
         "jobs.quiet-minutes" => json!(values.jobs_quiet_minutes),
         "jobs.checks-shown" => json!(values.jobs_checks_shown),
+        "jobs.manifests-per-key" => json!(values.jobs_manifests_per_key),
         "jobs.sizing" => values.jobs_sizing.clone(),
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),
+        "store.group-limit" => json!(values.store_group_limit),
+        "store.work-db-group-limit" => json!(values.store_work_db_group_limit),
         "work.only-user-closes" => json!(values.work_only_user_closes),
         "work.loop-records-need-manager" => json!(values.work_loop_records_need_manager),
         "work.integration-branches" => json!(values.work_integration_branches),
         "work.flake-proof-runs" => json!(values.work_flake_proof_runs),
         "workbench.seen-max-calls" => json!(values.workbench_seen_max_calls),
+        "workbench.format-command" => json!(values.workbench_format_command),
+        "workbench.file-rules-command" => json!(values.workbench_file_rules_command),
         "merge.coarse-above" => json!(values.merge_coarse_above),
         "streams.retention-days" => json!(values.streams_retention_days),
         "streams.mirror-remote" => json!(values.streams_mirror_remote),
@@ -480,6 +553,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
             "no-embed": values.search_rules.no_embed,
         }),
         "search.off" => json!(values.search_off),
+        "search.history-vectors" => json!(values.search_history_vectors),
         "search.base" => json!(values.search_base),
         "search.cache-cap" => json!(values.search_cache_cap),
         "search.battery-engine" => json!(values.search_battery_engine),
@@ -555,6 +629,7 @@ pub const PER_PROJECT: &[&str] = &[
     "runners.jobs-overlay",
     "search.rules",
     "search.off",
+    "search.history-vectors",
     "search.base",
     "work.integration-branches",
     // the user's own per-project plugin choice and hook rules: the Lisp declares them `:scope project :workspace never`,
@@ -887,6 +962,7 @@ mod tests {
     /// An update that changes runtime.db's schema makes the file again, empty: the editor's sets are not in that file.
     #[test]
     fn the_sets_survive_a_rebuild_of_runtime_db() {
+        urdr::schema::testing::as_the_update();
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
@@ -1021,6 +1097,7 @@ mod tests {
                         || [
                             "search.rules",
                             "search.off",
+                            "search.history-vectors",
                             "search.base",
                             "agents.plugins",
                             "agents.hook-rules",

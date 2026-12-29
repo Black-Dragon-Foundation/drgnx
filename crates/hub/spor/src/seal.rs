@@ -29,6 +29,10 @@ impl Signer {
         Ok(Signer { pair })
     }
 
+    /// The key that checks this hub's seals.
+    pub(crate) fn public(&self) -> &[u8] {
+        self.pair.public_key().as_ref()
+    }
     /// The seal of `evs` (not empty).
     pub(crate) fn seal(&self, evs: &[&Event]) -> villa::Result<Seal> {
         let Some(first) = evs.first() else {

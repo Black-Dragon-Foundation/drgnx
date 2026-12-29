@@ -1,0 +1,185 @@
+//! Git marks of a listing: a repository's status as a mark per changed path, and each entry's mark from it.
+
+use runstav::methods::explorer::{ListEntry, Mark};
+use runstav::path_text;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::time::Duration;
+
+/// More ignored paths than this are all left out (a `node_modules` tree is not a mark each).
+const IGNORED_LIMIT: usize = 20_000;
+
+/// A repository's status: each changed path (relative to the repository, no trailing slash) with its mark.
+pub(crate) type Status = BTreeMap<String, Mark>;
+
+fn xy(xy: &str) -> Mark {
+    let (x, y) = (
+        xy.as_bytes()[0],
+        xy.as_bytes().get(1).copied().unwrap_or(b'.'),
+    );
+    if x == b'D' || y == b'D' {
+        Mark::Deleted
+    } else if x == b'A' {
+        Mark::Added
+    } else if x == b'R' {
+        Mark::Renamed
+    } else {
+        Mark::Modified
+    }
+}
+
+/// The path after N space-separated fields of ENTRY (a path may hold spaces).
+fn after_fields(entry: &str, n: usize) -> Option<&str> {
+    let mut rest = entry;
+    for _ in 0..n {
+        rest = &rest[rest.find(' ')? + 1..];
+    }
+    Some(rest)
+}
+
+/// Read `git status --porcelain=v2 -z --ignored=matching` OUTPUT. A path keeps its bytes, as the listing's names do
+/// ([`path_text`]).
+pub(crate) fn parse(output: &[u8]) -> Status {
+    let mut st = Status::new();
+    let mut ignored: Vec<String> = Vec::new();
+    let mut skip = false;
+    for record in output.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        // the fields before the path are ASCII, so they read as they did
+        let e = path_text::encode(OsStr::from_bytes(record));
+        if std::mem::take(&mut skip) {
+            continue; // the original path of a rename
+        }
+        match e.bytes().next() {
+            // "1 XY sub mH mI mW hH hI path"
+            Some(b'1') => {
+                if let Some(p) = after_fields(&e, 8) {
+                    st.insert(p.to_owned(), xy(&e[2..]));
+                }
+            }
+            // "2 XY sub mH mI mW hH hI Xscore path", then the origin as a record of its own
+            Some(b'2') => {
+                if let Some(p) = after_fields(&e, 9) {
+                    st.insert(p.to_owned(), xy(&e[2..]));
+                }
+                skip = true;
+            }
+            // "u XY sub m1 m2 m3 mW h1 h2 h3 path"
+            Some(b'u') => {
+                if let Some(p) = after_fields(&e, 10) {
+                    st.insert(p.to_owned(), Mark::Conflict);
+                }
+            }
+            Some(b'?') => {
+                st.insert(e[2..].trim_end_matches('/').to_owned(), Mark::Untracked);
+            }
+            Some(b'!') => ignored.push(e[2..].trim_end_matches('/').to_owned()),
+            _ => {}
+        }
+    }
+    if ignored.len() <= IGNORED_LIMIT {
+        st.extend(ignored.into_iter().map(|p| (p, Mark::Ignored)));
+    }
+    st
+}
+
+/// ROOT's git status, read now on the caller's thread with the trusted, read-only git (it writes no index, runs no
+/// hook and no fsmonitor program); git's complaint when it cannot.
+pub(crate) fn read(b: &saman::Blocking, root: &Path) -> villa::Result<Status> {
+    let out = stofn::git::git(
+        b,
+        root,
+        stofn::git::As::Reader,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=normal",
+        ],
+        None,
+        Some(Duration::from_secs(10)),
+        None,
+    )?;
+    Ok(parse(&out))
+}
+
+/// Each folder of SHOWN → the strongest mark inside it that is not ignored, `Added` for one holding untracked files.
+fn rollup(status: &Status, shown: &BTreeSet<String>) -> BTreeMap<String, Mark> {
+    let mut out: BTreeMap<String, Mark> = BTreeMap::new();
+    for (path, mark) in status {
+        let mark = match mark {
+            Mark::Ignored => continue,
+            Mark::Untracked => Mark::Added,
+            m => *m,
+        };
+        let mut end = 0;
+        while let Some(i) = path[end..].find('/') {
+            end += i;
+            let dir = &path[..end];
+            if shown.contains(dir) {
+                let slot = out.entry(dir.to_owned()).or_insert(mark);
+                if mark > *slot {
+                    *slot = mark;
+                }
+            }
+            end += 1;
+        }
+    }
+    out
+}
+
+/// ENTRIES, the entries of folder DIR, with their marks from STATUS, the status of the repository REPO. A file takes
+/// its own mark; a folder its own when it is ignored or untracked, else the strongest mark inside it; what an ignored or
+/// untracked folder above holds takes that folder's mark. A folder that is a repository of its own (it holds a `.git`)
+/// is that repository's to mark, and a folder outside REPO has none.
+pub(crate) fn mark(
+    b: &saman::Blocking,
+    entries: &mut [ListEntry],
+    dir: &Path,
+    repo: &Path,
+    status: &Status,
+) {
+    let Ok(rel) = dir.strip_prefix(repo) else {
+        return;
+    };
+    let rel = path_text::encode(rel);
+    let at = |name: &str| {
+        if rel.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{rel}/{name}")
+        }
+    };
+    let shown: BTreeSet<String> = entries
+        .iter()
+        .filter(|e| e.folder)
+        .map(|e| at(&e.name))
+        .collect();
+    let folders = rollup(status, &shown);
+    // DIR itself, and each folder above it up to REPO, may be ignored or untracked as a whole
+    let inherited = rel
+        .match_indices('/')
+        .map(|(i, _)| &rel[..i])
+        .chain((!rel.is_empty()).then_some(rel.as_str()))
+        .find_map(|p| match status.get(p) {
+            Some(m @ (Mark::Ignored | Mark::Untracked)) => Some(*m),
+            _ => None,
+        });
+    for e in entries.iter_mut() {
+        let path = at(&e.name);
+        if e.folder && eitri::fs::present(b, dir.join(path_text::decode(&e.name)).join(".git")) {
+            continue;
+        }
+        let own = if e.folder {
+            status
+                .get(&path)
+                .filter(|m| matches!(m, Mark::Ignored | Mark::Untracked))
+                .or_else(|| folders.get(&path))
+        } else {
+            status.get(&path)
+        };
+        e.git = inherited.or(own.copied());
+    }
+}

@@ -1,0 +1,15 @@
+{"scenario": "search/entity-vectors-follow-events", "requires": ["v1", "test-hooks"], "doc": "The entity embedder waits on events, not on a tick (docs/develop/runtime.md, \"The embed chain\"). A hub starts with no embedder in its chain and one note in work.db, so nothing is embedded. The embed role gets a server (config/settings): the chain is read again and the note gets its vector after the quiet time. A note that the hub then writes (graph/import) gets one too. No scenario covers another process's commit, because a live hub holds the file's lease: the row of `WriterHandle::moved` (urdr) proves that one."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql": ["insert into entity (id, kind, title, data, origin, source, ver, created_tx, updated_tx) values ('note:before', 'note', 'a note from before the start', '{}', 'recorded', 'recorded', 1, 1, 1)"]}
+{"do": "spawn", "capture": "tei", "argv": ["$MOCK", "embed", "--log", "$ROOT/tei.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-EMBED-PORT (\\d+)", "name": "port"}}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "text": "search.builtin = false\n", "mode": "0600"}
+{"do": "start", "hub": "h", "args": ["--embed-idle-ms", "300"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "ai.providers", "source": "row", "value": {"tei": {"kind": "tei", "url": "http://127.0.0.1:$port", "caps": ["embed"]}}}, {"name": "ai.roles", "source": "row", "value": [{"role": "embed", "chain": [{"provider": "tei"}]}]}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 2}}}
+{"do": "sql_expect", "sql": "select e.id from entity e join entity_vec v on v.n = e.n order by e.id", "rows": [["note:before"]], "within_ms": 20000}
+{"do": "write_file", "path": "$ROOT/in/entities.jsonl", "text": "{\"id\": \"note:by-the-hub\", \"kind\": \"note\", \"project\": null, \"title\": \"a note that the hub wrote\", \"status\": null, \"body\": null, \"priority\": null, \"assignee\": null, \"data\": {}, \"origin\": \"imported\", \"source\": null, \"ver\": 1}\n"}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/import", "params": {"dir": "$ROOT/in"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"entities": 1}}}
+{"do": "sql_expect", "sql": "select e.id from entity e join entity_vec v on v.n = e.n order by e.id", "rows": [["note:before"], ["note:by-the-hub"]], "within_ms": 20000}

@@ -106,22 +106,25 @@ fn the_time_of_day_is_the_systems_unless_a_clock_says_otherwise() {
 fn the_real_clock_ignores_the_installed_one() {
     let clock = stund::Manual::default();
     let _on = clock.on_this_thread();
+    let installed = stund::Instant::now();
     let a = stund::real::instant();
     clock.advance(Duration::from_secs(3600));
     stund::real::sleep_blocking(Duration::from_millis(5));
     let spent = a.elapsed();
+    assert_eq!(installed.elapsed(), Duration::from_secs(3600));
     assert!(spent >= Duration::from_millis(5) && spent < Duration::from_secs(60));
 }
 
 /// `real::wall` is the system's time of day whatever clock is installed: a virtual clock's base is not the virtual time.
 #[test]
 fn the_real_wall_ignores_the_installed_clock() {
-    let clock = stund::Manual::default();
+    let start = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
+    let clock = stund::Manual::with_wall(start);
     let _on = clock.on_this_thread();
     clock.advance(Duration::from_secs(3600));
-    assert_ne!(
+    assert_eq!(
         stund::wall(),
-        stund::real::wall(),
+        start + Duration::from_secs(3600),
         "the installed clock is virtual"
     );
     let since = stund::real::wall()

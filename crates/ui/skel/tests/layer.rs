@@ -3,9 +3,7 @@
 //! viewporter, per-window pacing and the nine-slice shadow.
 //! test-pattern: real compositor (`ritari`), one recorder per test.
 
-mod common;
-
-use common::{Recorder, number, sync};
+use crate::common::{Recorder, number, sync};
 use glitnir::geom::Rect;
 use glitnir::layer::{LayerId, LayerKind};
 use glitnir::shadow::{NineSlice, ShadowSpec};
@@ -37,7 +35,7 @@ fn open(b: &saman::Blocking, rec: &Recorder, w: i32, h: i32) -> (Native, WindowI
         .unwrap()
         .layer(LayerKind::Root, None)
         .unwrap();
-    fill_root(&mut shell, id, root, w, h);
+    fill_root(&mut shell, id, w, h);
     (shell, id, root)
 }
 
@@ -70,13 +68,12 @@ fn window(shell: &mut Native, w: i32, h: i32) -> WindowId {
     id
 }
 
-fn fill_root(shell: &mut Native, id: WindowId, root: LayerId, w: i32, h: i32) {
+fn fill_root(shell: &mut Native, id: WindowId, w: i32, h: i32) {
     let win = shell.window_mut(id).unwrap();
-    let (b, buf) = win.buffer(root, w, h).unwrap();
-    // SAFETY: the buffer was just handed out and nothing else reads it.
-    let (px, _) = unsafe { skel::layer::words(buf) };
-    px.fill(colour(mot::Token::Gap));
-    win.set_buffer(root, b, &[rect(0, 0, w, h)]).unwrap();
+    let mut leases = win.target(w, h).unwrap().expect("a buffer is free");
+    let gap = colour(mot::Token::Gap);
+    leases.canvas().target.px.fill(gap);
+    assert!(win.show(leases, &[rect(0, 0, w, h)]).unwrap());
 }
 
 /// Fill every exposed band in the editor's colour.
@@ -376,12 +373,12 @@ fn two_windows_pace_independently() {
         let mut wins = Vec::new();
         for out in ["slow", "fast"] {
             let id = window(&mut shell, 200, 100);
-            let root = shell
+            shell
                 .window_mut(id)
                 .unwrap()
                 .layer(LayerKind::Root, None)
                 .unwrap();
-            fill_root(&mut shell, id, root, 200, 100);
+            fill_root(&mut shell, id, 200, 100);
             shell.window_mut(id).unwrap().commit().unwrap();
             sync(b, shell.backend());
             let r = rec.control_ok(
@@ -389,7 +386,7 @@ fn two_windows_pace_independently() {
                 &format!(r#"{{"cmd":"output","op":"enter","name":"{out}","surface":"toplevel"}}"#),
             );
             assert!(r.contains("\"ok\":true"), "{r}");
-            wins.push((id, root));
+            wins.push(id);
         }
         let mut pace = Pace::default();
         for _ in 0..1000 {
@@ -397,15 +394,15 @@ fn two_windows_pace_independently() {
             sync(b, shell.backend());
             while let Some(r) = shell.next_event() {
                 if pace.on_record(&r, |w| shell.backend().window_ready(w).unwrap_or(0))
-                    && let Some(&(id, root)) = wins.iter().find(|(w, _)| *w == r.window)
+                    && let Some(&id) = wins.iter().find(|w| **w == r.window)
                 {
-                    fill_root(&mut shell, id, root, 200, 100);
+                    fill_root(&mut shell, id, 200, 100);
                     shell.window_mut(id).unwrap().commit().unwrap();
                 }
             }
             sync(b, shell.backend());
         }
-        let (slow, fast) = (pace.frames(wins[0].0), pace.frames(wins[1].0));
+        let (slow, fast) = (pace.frames(wins[0]), pace.frames(wins[1]));
         assert!(
             slow.abs_diff(60) <= 1,
             "the 60 Hz window drew {slow} frames"
@@ -452,7 +449,7 @@ fn os_layers_are_made_again_after_a_reconnect() {
         let id = window(&mut shell, 400, 300);
         let win = shell.window_mut(id).unwrap();
         let root = win.layer(LayerKind::Root, None).unwrap();
-        fill_root(&mut shell, id, root, 400, 300);
+        fill_root(&mut shell, id, 400, 300);
         let win = shell.window_mut(id).unwrap();
         let l = win.layer(LayerKind::Floating, Some(root)).unwrap();
         let (b, buf) = win.buffer(l, 40, 30).unwrap();
@@ -491,7 +488,7 @@ fn os_layers_are_made_again_after_a_reconnect() {
             .ack_configure(id, serial.unwrap(), NHSHELL_ACK_CONTENT)
             .unwrap();
         let seq = next_seq(b2, &rec);
-        fill_root(&mut shell, id, root, 400, 300);
+        fill_root(&mut shell, id, 400, 300);
         shell.window_mut(id).unwrap().commit().unwrap();
         sync(b2, shell.backend());
         assert_eq!(
@@ -543,6 +540,33 @@ fn a_floating_layers_shadow_is_drawn_once_and_stretched() {
         assert!(
             c.iter().any(|c| c.contains("\"dst\":[")),
             "no slice was stretched"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_commit_says_whether_a_frame_done_follows() {
+    saman::entry(|b| {
+        let rec = Recorder::start(b, "mutter");
+        let (mut shell, id, _) = open(b, &rec, 200, 100);
+        let win = shell.window_mut(id).unwrap();
+        assert!(
+            win.commit().unwrap(),
+            "a commit with damage asks for a frame"
+        );
+        assert!(!win.commit().unwrap(), "a commit of nothing asks for none");
+        // a second frame, so that the first buffer is free and has an age
+        fill_root(&mut shell, id, 200, 100);
+        assert!(shell.window_mut(id).unwrap().commit().unwrap());
+        sync(b, shell.backend());
+        let win = shell.window_mut(id).unwrap();
+        let leases = win.target(200, 100).unwrap().expect("a buffer is free");
+        assert!(leases.age() > 0, "a buffer that was shown before");
+        assert!(win.show(leases, &[]).unwrap());
+        assert!(
+            !win.commit().unwrap(),
+            "a commit with no damage asks for none"
         );
     })
     .unwrap();

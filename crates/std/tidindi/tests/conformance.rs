@@ -104,6 +104,27 @@ fn tidindi_has_no_rows() {
 }
 
 #[test]
+fn a_clear_takes_its_notice_away_and_adds_none() {
+    let clear = |key: &str| Notice {
+        key: Some(DedupTag(key.into())),
+        clear: true,
+        ..Notice::default()
+    };
+    let n = Notices::new();
+    let v0 = n.version();
+    n.post(clear("disk"));
+    assert!(n.is_empty(), "a clear with nothing to clear is no notice");
+    assert_eq!(n.version(), v0, "nothing changed");
+    let a = n.post(notice(Level::Warning, "Low disk", Some("disk")));
+    n.post(notice(Level::Info, "Indexing", Some("index")));
+    let v = n.version();
+    assert_eq!(n.post(clear("disk")), a);
+    assert!(n.get(a).is_none());
+    assert_eq!(n.len(), 1, "the other notice stays");
+    assert!(n.version() > v);
+}
+
+#[test]
 fn a_repeat_notice_only_counts() {
     let n = Notices::new();
     let a = n.post(notice(Level::Info, "Indexing", Some("index")));
@@ -131,6 +152,32 @@ fn the_version_goes_up_with_every_change_of_the_list() {
     let v = n.version();
     assert!(n.dismiss(a).is_err());
     assert_eq!(n.version(), v, "a dismiss that failed changed nothing");
+}
+
+#[test]
+fn a_waking_list_wakes_once_for_each_change() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let woke = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&woke);
+    let n = Notices::waking(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let clear = Notice {
+        key: Some(DedupTag("k".into())),
+        clear: true,
+        ..Notice::default()
+    };
+    n.post(clear.clone());
+    assert_eq!(woke.load(Ordering::SeqCst), 0, "nothing changed");
+    let a = n.post(notice(Level::Info, "One", None));
+    n.post(notice(Level::Info, "Two", Some("k")));
+    n.post(notice(Level::Info, "Two", Some("k")));
+    n.post(clear);
+    n.dismiss(a).expect("dismisses");
+    assert_eq!(woke.load(Ordering::SeqCst), 5);
+    assert!(n.dismiss(a).is_err());
+    assert_eq!(woke.load(Ordering::SeqCst), 5, "nothing changed");
 }
 
 #[test]

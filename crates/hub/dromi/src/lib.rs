@@ -455,13 +455,13 @@ mod run {
         });
         if let Err(e) = eitri::fs::write(b, &args.result, format!("{result}\n")) {
             annall::err_line(&format!(
-                "ratatoskr sandbox run: {}: {e}",
+                "drgnx sandbox run: {}: {e}",
                 args.result.display()
             ));
             return REFUSED;
         }
         if let Some(r) = &outcome.refused {
-            annall::err_line(&format!("ratatoskr sandbox run: refused: {r}"));
+            annall::err_line(&format!("drgnx sandbox run: refused: {r}"));
             return REFUSED;
         }
         outcome.exit.unwrap_or(REFUSED)
@@ -478,7 +478,7 @@ mod run {
         // the developer dir is read from files: on the FS class, never this task's thread
         #[cfg(target_os = "macos")]
         let mac = saman::blocking::FS
-            .run("dromi-mac-context", |b| mac_context(b))
+            .run("dromi-mac-context", mac_context)
             .await
             .unwrap_or_default();
         #[cfg(not(target_os = "macos"))]
@@ -997,7 +997,7 @@ pub fn browser_for(
         return Err(NoBrowser {
             kind: "tier",
             why: "the agent browser needs bubblewrap's full sandbox tier, which this host does not run".into(),
-            fix: "install bubblewrap 0.12 or later and allow user namespaces (`ratatoskr sandbox check` says what \
+            fix: "install bubblewrap 0.12 or later and allow user namespaces (`drgnx sandbox check` says what \
                   is missing)"
                 .into(),
         });
@@ -1494,7 +1494,7 @@ fn login_grants_base(
             // refreshes its token in place), at this place of the session's own home
             LoginUse::User => g.binds.push(user_login_bind(
                 b,
-                std::env::var_os(stig::HOME_VAR).as_deref(),
+                stig::var_os(stig::HOME_VAR).as_deref(),
                 p,
             )?),
         }

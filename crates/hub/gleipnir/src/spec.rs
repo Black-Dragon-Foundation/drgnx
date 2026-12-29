@@ -279,6 +279,10 @@ pub struct Rlimits {
     /// `RLIMIT_NOFILE`: the highest file descriptor number plus one.
     #[serde(default)]
     pub open_files: Option<u64>,
+    /// `RLIMIT_FSIZE`: bytes of the largest file the program may write; a write past it fails (or `SIGXFSZ` ends the
+    /// program).
+    #[serde(default)]
+    pub file_size: Option<u64>,
 }
 
 /// A loopback port inside, forwarded to a Unix socket; `socket` is the socket's path inside.

@@ -45,6 +45,29 @@ impl State {
     }
 }
 
+/// What a beat's stall means for the hub (the watchdog's judge reads it; the beat only carries it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// A fault of the process itself (the control thread, a runtime canary, the accept loop): a stall holds the systemd
+    /// ping, so the service manager restarts the hub.
+    Process,
+    /// A part of the hub that can be stuck while the process lives (a store, the runners' queue, a child, a link): a stall
+    /// gives a dump, a notice and `degraded` in `status`, and holds no ping.
+    Service,
+    /// Shown in `status` only.
+    Shown,
+}
+
+impl Health {
+    fn of(code: u8) -> Health {
+        match code {
+            0 => Health::Process,
+            1 => Health::Service,
+            _ => Health::Shown,
+        }
+    }
+}
+
 /// The process's origin for the times of beats.
 fn origin() -> Instant {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -65,7 +88,7 @@ pub struct Beat {
     name: &'static str,
     labels: &'static [&'static str],
     budget: Duration,
-    critical: AtomicBool,
+    health: AtomicU8,
     /// Whether the beat is a canary of the runtime: the hub's own work on the runtime ([`crate::stall::own`]) makes it late.
     runtime_bound: AtomicBool,
     state: AtomicU8,
@@ -89,8 +112,8 @@ pub struct BeatNow {
     pub age: Duration,
     /// How long a `Busy` beat may stand still.
     pub budget: Duration,
-    /// Whether the hub's liveness depends on this beat.
-    pub critical: bool,
+    /// What a stall of this beat means for the hub.
+    pub health: Health,
 }
 
 struct Registry {
@@ -109,19 +132,19 @@ fn registry() -> &'static Mutex<Registry> {
 }
 
 impl Beat {
-    /// A beat NAME whose operations are LABELS, standing still at most BUDGET while `Busy`; CRITICAL when the hub's
-    /// liveness depends on it. It starts `Idle`. The listener, if one is installed, gets it as a `Weak`.
+    /// A beat NAME whose operations are LABELS, standing still at most BUDGET while `Busy`; HEALTH says what its stall
+    /// means for the hub. It starts `Idle`. The listener, if one is installed, gets it as a `Weak`.
     pub fn new(
         name: &'static str,
         labels: &'static [&'static str],
         budget: Duration,
-        critical: bool,
+        health: Health,
     ) -> Arc<Beat> {
         let beat = Arc::new(Beat {
             name,
             labels,
             budget,
-            critical: AtomicBool::new(critical),
+            health: AtomicU8::new(health as u8),
             runtime_bound: AtomicBool::new(false),
             state: AtomicU8::new(State::Idle as u8),
             label: AtomicUsize::new(usize::MAX),
@@ -205,7 +228,7 @@ impl Beat {
             progress: self.progress.load(Ordering::Relaxed),
             age,
             budget: self.budget,
-            critical: self.critical.load(Ordering::Relaxed),
+            health: Health::of(self.health.load(Ordering::Relaxed)),
         }
     }
 
@@ -217,10 +240,10 @@ impl Beat {
             && crate::stall::own_for(now, self.own_ends.load(Ordering::Relaxed)).is_some()
     }
 
-    /// Whether the hub's liveness depends on this beat, from now on. The owner of a thread that does not know its place
-    /// in the hub (a store thread) gets a beat that is not critical; the one that opened the store says so.
-    pub fn set_critical(&self, critical: bool) {
-        self.critical.store(critical, Ordering::Relaxed);
+    /// What a stall of this beat means for the hub, from now on. The owner of a thread that does not know its place in
+    /// the hub (a store thread) gets a `Shown` beat; the one that opened the store says `Service`.
+    pub fn set_health(&self, health: Health) {
+        self.health.store(health as u8, Ordering::Relaxed);
     }
 
     /// This beat is a canary of the runtime (the owner is a task on its workers): while the hub's own work holds the runtime
@@ -270,7 +293,7 @@ mod tests {
     // a thread that holds the guard and panics leaves its beat Dead; one that ends normally leaves it Idle
     #[test]
     fn a_panicked_owner_reads_dead() {
-        let beat = Beat::new("t-dead", &["work"], Duration::from_secs(1), true);
+        let beat = Beat::new("t-dead", &["work"], Duration::from_secs(1), Health::Process);
         let b = beat.clone();
         let owner = crate::spawn_thread("t-owner", move |_| {
             let _guard = b.guard();
@@ -281,7 +304,7 @@ mod tests {
         assert!(owner.join().is_err(), "the owner panicked");
         assert_eq!(beat.now().state, State::Dead);
 
-        let fine = Beat::new("t-fine", &["work"], Duration::from_secs(1), true);
+        let fine = Beat::new("t-fine", &["work"], Duration::from_secs(1), Health::Process);
         let f = fine.clone();
         let owner = crate::spawn_thread("t-owner", move |_| {
             let _guard = f.guard();
@@ -295,8 +318,16 @@ mod tests {
     // every write of the owner moves the progress, and the label names the operation
     #[test]
     fn the_writers_move_progress_and_name_the_operation() {
-        let beat = Beat::new("t-progress", &["a", "b"], Duration::from_secs(1), false);
+        let beat = Beat::new(
+            "t-progress",
+            &["a", "b"],
+            Duration::from_secs(1),
+            Health::Shown,
+        );
         let start = beat.now();
+        assert_eq!(start.health, Health::Shown);
+        beat.set_health(Health::Service);
+        assert_eq!(beat.now().health, Health::Service);
         assert_eq!((start.state, start.label), (State::Idle, ""));
         beat.busy(1);
         let busy = beat.now();
@@ -311,7 +342,12 @@ mod tests {
     // a slow call is a state of its own: it names the operation and keeps its age, and the next busy or idle ends it
     #[test]
     fn a_slow_call_is_its_own_state_with_a_label_and_an_age() {
-        let beat = Beat::new("t-slow", &["a", "commit"], Duration::from_secs(1), false);
+        let beat = Beat::new(
+            "t-slow",
+            &["a", "commit"],
+            Duration::from_secs(1),
+            Health::Shown,
+        );
         beat.busy(0);
         beat.slow(1);
         let slow = beat.now();
@@ -327,9 +363,19 @@ mod tests {
     // judged) while the hold lasts, `Busy` after it; a beat that is not bound to the runtime is never changed
     #[test]
     fn a_runtime_bound_beat_reads_slow_while_the_hub_holds_the_runtime() {
-        let canary = Beat::new("t-canary", &["tick"], Duration::from_millis(250), true);
+        let canary = Beat::new(
+            "t-canary",
+            &["tick"],
+            Duration::from_millis(250),
+            Health::Process,
+        );
         canary.set_runtime_bound(true);
-        let plain = Beat::new("t-plain", &["work"], Duration::from_millis(250), true);
+        let plain = Beat::new(
+            "t-plain",
+            &["work"],
+            Duration::from_millis(250),
+            Health::Process,
+        );
         canary.busy(0);
         plain.busy(0);
         assert_eq!(canary.now().state, State::Busy);
@@ -351,7 +397,12 @@ mod tests {
     // a hold that outlasts its bound no longer excuses: the canary reads `Busy`, and the reader judges it
     #[test]
     fn a_hold_past_its_bound_does_not_excuse_a_canary() {
-        let canary = Beat::new("t-bound", &["tick"], Duration::from_millis(250), true);
+        let canary = Beat::new(
+            "t-bound",
+            &["tick"],
+            Duration::from_millis(250),
+            Health::Process,
+        );
         canary.set_runtime_bound(true);
         canary.busy(0);
         // a zero bound is over at once: the guard lives, the excuse does not
@@ -363,9 +414,9 @@ mod tests {
     // a listener gets the beats that live and the beats made later
     #[test]
     fn the_listener_gets_old_and_new_beats() {
-        let old = Beat::new("t-listen-old", &[], Duration::from_secs(1), false);
+        let old = Beat::new("t-listen-old", &[], Duration::from_secs(1), Health::Shown);
         let rx = listen();
-        let new = Beat::new("t-listen-new", &[], Duration::from_secs(1), false);
+        let new = Beat::new("t-listen-new", &[], Duration::from_secs(1), Health::Shown);
         let names: Vec<&str> = rx
             .try_iter()
             .filter_map(|w| w.upgrade())

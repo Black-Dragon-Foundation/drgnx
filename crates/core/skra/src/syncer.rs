@@ -3,23 +3,40 @@
 //! its queue (0 idle wakeups). An appender never waits on it: a send on an unbounded queue. A crash loses at most the
 //! records of the last batch.
 
+use std::fs::File;
 use std::io::Write;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::segment::Inner;
+use crate::segment::{Inner, refused};
 
 /// Records written together.
 pub const BATCH: usize = 256;
 /// The longest the first record of a batch waits for company.
 pub const BATCH_WAIT: Duration = Duration::from_millis(4);
 
+/// What gives whole frames on the syncer's thread, off the thread that asks for them.
+pub(crate) type Made = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<Vec<u8>> + Send>;
+
 pub(crate) enum Job {
     /// `bytes`, whole frames, to the end of the segment's file.
     Write { seg: Arc<Inner>, bytes: Vec<u8> },
+    /// The frames that `made` gives, to the end of the segment's file.
+    Made { seg: Arc<Inner>, made: Made },
+    /// The segment's file is made, empty, and `first` is written to it. A segment that cannot be made has failed.
+    Start { seg: Arc<Inner>, first: Made },
     /// Everything queued before this is on disk: answer.
     Flush { reply: Sender<()> },
+}
+/// Waits until everything queued before this call is written.
+pub(crate) fn flush(b: &saman::Blocking) -> villa::Result<()> {
+    let stopped = || villa::Error::unavailable("the log's writer thread has stopped");
+    let (tx, rx) = std::sync::mpsc::channel();
+    queue()?
+        .send(Job::Flush { reply: tx })
+        .map_err(|_| stopped())?;
+    saman::recv(b, &rx).map_err(|_| stopped())
 }
 
 static SYNCER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
@@ -75,6 +92,14 @@ fn process(b: &saman::Blocking, batch: Vec<Job>) {
                     None => pending.push((seg, bytes)),
                 }
             }
+            Job::Made { seg, made } => {
+                commit(b, &mut pending);
+                seg.write_made(b, made);
+            }
+            Job::Start { seg, first } => {
+                commit(b, &mut pending);
+                seg.start(b, first);
+            }
             Job::Flush { reply } => {
                 commit(b, &mut pending);
                 saman::delivered(reply.send(()), "a log flush's waiter");
@@ -94,16 +119,48 @@ impl Inner {
     /// Writes `bytes` to the end of the file and makes them durable; on a failure the segment is failed for good
     /// (its appenders and `sync` say so) and nothing more is written to it.
     fn write_out(&self, b: &saman::Blocking, bytes: &[u8]) {
-        if self.is_failed() {
+        let Some(file) = self.file().filter(|_| !self.is_failed()) else {
             return;
-        }
-        let mut f = &self.file;
-        let done = f
-            .write_all(bytes)
-            .and_then(|()| eitri::sync::data(b, &self.file));
-        match done {
+        };
+        match self.put(b, file, bytes) {
             Ok(()) => self.advance_flushed(bytes.len() as u64),
-            Err(e) => self.fail(&e.to_string()),
+            Err(e) => self.fail(&e.into()),
+        }
+    }
+
+    fn put(&self, b: &saman::Blocking, mut file: &File, bytes: &[u8]) -> std::io::Result<()> {
+        refused(self.path())?;
+        file.write_all(bytes)?;
+        eitri::sync::data(b, file)
+    }
+
+    /// Writes the frames that `made` gives. An appender gave them no place: the segment is longer by them from now on.
+    fn write_made(&self, b: &saman::Blocking, made: Made) {
+        let Some(file) = self.file().filter(|_| !self.is_failed()) else {
+            return;
+        };
+        match made(b).and_then(|bytes| Ok(self.put(b, file, &bytes).map(|()| bytes.len())?)) {
+            Ok(n) => self.longer(n as u64),
+            Err(e) => self.fail(&e),
+        }
+    }
+
+    /// Makes the segment's file and writes `first` to it. `first` runs before there is a file.
+    fn start(&self, b: &saman::Blocking, first: Made) {
+        let made = || -> villa::Result<(File, u64)> {
+            let bytes = first(b)?;
+            if let Some(dir) = self.path().parent() {
+                eitri::fs::create_dir_all(b, dir)?;
+            }
+            let file = eitri::open_append(b, self.path(), Some(0o600))?;
+            // what an earlier try left is no whole frame
+            file.set_len(0)?;
+            self.put(b, &file, &bytes)?;
+            Ok((file, bytes.len() as u64))
+        };
+        match made() {
+            Ok((file, n)) => self.started(file, n),
+            Err(e) => self.fail(&e),
         }
     }
 }

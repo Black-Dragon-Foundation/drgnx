@@ -1,25 +1,22 @@
 //! Documents and views: independent views on one document, cursors that follow anchors through remote edits, follow,
-//! an edit that never calls the hub, an undo that is sent and returns, a read-only mapped open, and the crate's
-//! dependency boundary.
+//! an edit that never calls the hub, a read-only mapped open, and the crate's dependency boundary.
 //!
 //! test-pattern: pure (D) over real files in the sandbox's temp HOME; the port is a stub.
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use skjal::{Document, ReqId, Sel, StreamPort, UndoScope, View};
-use skra::{DocId, Event, EventId, Op, StreamId, Version, WriterId};
+use skjal::{Document, Sel, StreamPort, View};
+use skra::{DocId, Event, EventId, Op, Version, WriterId};
 use vefr::Edit;
 
 const ME: WriterId = WriterId([1; 16]);
 const YOU: WriterId = WriterId([2; 16]);
 
-/// A port that counts its calls and records the undo requests; its hub never answers.
+/// A port that counts its calls; its hub never answers.
 struct Stub {
     calls: AtomicUsize,
-    undos: Mutex<Vec<(StreamId, WriterId, UndoScope, ReqId)>>,
     root: PathBuf,
 }
 
@@ -27,18 +24,12 @@ impl Stub {
     fn new(root: PathBuf) -> Stub {
         Stub {
             calls: AtomicUsize::new(0),
-            undos: Mutex::new(Vec::new()),
             root,
         }
     }
 }
 
 impl StreamPort for Stub {
-    fn undo(&self, stream: StreamId, writer: WriterId, scope: UndoScope, req: ReqId) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        skjal_lock(&self.undos).push((stream, writer, scope, req));
-    }
-
     fn journal_root(&self) -> PathBuf {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.root.clone()
@@ -47,10 +38,6 @@ impl StreamPort for Stub {
     fn taken(&self, _doc: skra::DocId) -> Option<skra::JournalPos> {
         None
     }
-}
-
-fn skjal_lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    saman::lock(m)
 }
 
 fn file(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
@@ -108,6 +95,85 @@ fn two_panes_on_one_document_keep_independent_views() {
             vec![Sel { anchor: 6, head: 6 }]
         );
         assert_eq!(left.doc, right.doc, "one document under both");
+    })
+    .unwrap();
+}
+
+/// What is typed after an event of another writer names every event it stands on: with the other's alone, the hub would
+/// take the typing as concurrent with what the same editor typed before.
+#[test]
+fn an_edit_after_a_remote_event_names_both_heads() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "hello\n"), false).expect("open");
+        d.edit(b, ME, ins(0, "a")).expect("typing");
+        let mine = d.version().0[0];
+        let theirs = remote(d.id, YOU, 0, |doc| Op::Insert {
+            doc,
+            pos: 0,
+            text: "b".into(),
+        });
+        d.apply_remote(b, std::slice::from_ref(&theirs))
+            .expect("a concurrent event");
+        assert_eq!(d.version(), &Version::of(vec![mine, theirs.id]));
+        d.edit(b, ME, ins(0, "c")).expect("typing on both");
+        let last = d.version().clone();
+        assert_eq!(last.0.len(), 1, "one head again: {last:?}");
+        // an event that names the head takes its place
+        let mut next = remote(d.id, YOU, 1, |doc| Op::Insert {
+            doc,
+            pos: 0,
+            text: "d".into(),
+        });
+        next.parents = last;
+        d.apply_remote(b, std::slice::from_ref(&next))
+            .expect("an event after it");
+        assert_eq!(d.version(), &Version::of(vec![next.id]));
+    })
+    .unwrap();
+}
+
+/// The hub sends the editor its own events back, and may send one twice: the document takes each event once. It keeps
+/// the numbers it has, not the highest one, so an event with a lower number that it does not have is still taken.
+#[test]
+fn an_event_the_document_has_is_not_applied_again() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "x"), false).expect("open");
+        d.edit(b, ME, ins(1, "a")).expect("typing");
+        let mine = Event {
+            id: d.version().0[0],
+            parents: Version::default(),
+            task: None,
+            time_ms: 0,
+            op: Op::Insert {
+                doc: d.id,
+                pos: 1,
+                text: "a".into(),
+            },
+        };
+        d.apply_remote(b, std::slice::from_ref(&mine))
+            .expect("the echo");
+        assert_eq!(text(&d), "xa");
+        let insert = |seq, pos: usize| {
+            let mut ev = remote(d.id, YOU, seq, |doc| Op::Insert {
+                doc,
+                pos: 0,
+                text: "y".into(),
+            });
+            ev.op = Op::Insert {
+                doc: d.id,
+                pos,
+                text: seq.to_string(),
+            };
+            ev
+        };
+        let (later, earlier) = (insert(1, 0), insert(0, 0));
+        d.apply_remote(b, &[later.clone(), later.clone()])
+            .expect("twice in one batch");
+        assert_eq!(text(&d), "1xa");
+        d.apply_remote(b, &[earlier, later]).expect("one new");
+        assert_eq!(text(&d), "01xa");
     })
     .unwrap();
 }
@@ -258,51 +324,6 @@ fn edit_never_calls_the_hub() {
 }
 
 #[test]
-fn undo_sends_and_returns_without_waiting() {
-    saman::entry(|b| {
-        let sb = raun::Sandbox::new();
-        let port = Stub::new(sb.home().join("journals"));
-        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "hello"), false).expect("open");
-        d.stream = Some(StreamId(7));
-        d.edit(b, ME, ins(5, " world")).expect("mine");
-        d.apply_remote(
-            b,
-            &[remote(d.id, YOU, 0, |doc| Op::Insert {
-                doc,
-                pos: 0,
-                text: "!!".into(),
-            })],
-        )
-        .expect("yours");
-        assert_eq!(text(&d), "!!hello world");
-        let req = d.undo(ME, &port);
-        {
-            let sent = skjal_lock(&port.undos);
-            assert_eq!(sent.len(), 1, "the request was sent");
-            assert_eq!((sent[0].0, sent[0].1, sent[0].3), (StreamId(7), ME, req));
-        }
-        assert_eq!(
-            text(&d),
-            "!!hello world",
-            "nothing changed until the hub answers"
-        );
-        // the hub's answer, later: the inverse of my change only
-        d.apply_remote(
-            b,
-            &[remote(d.id, ME, 1, |doc| Op::Delete {
-                doc,
-                pos: 7,
-                len: 6,
-                text: " world".into(),
-            })],
-        )
-        .expect("the inverse");
-        assert_eq!(text(&d), "!!hello", "only my chars went");
-    })
-    .unwrap();
-}
-
-#[test]
 fn open_file_read_only_maps_the_file_and_refuses_edits() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
@@ -324,12 +345,13 @@ fn open_file_read_only_maps_the_file_and_refuses_edits() {
 }
 
 #[test]
-fn the_language_is_detected_and_saved_as_a_document_setting() {
+fn the_language_is_saved_as_a_document_setting() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let mut d =
             Document::open_file(b, &file(b, &sb, "a.rs", "fn main() {}\n"), false).expect("open");
-        assert_eq!(d.language.0, "rust");
+        // a document knows no language of its own: whoever opens the file says it
+        assert_eq!(d.language.0, "text");
         let settings = skipan::Settings::new();
         settings
             .define(
@@ -357,11 +379,11 @@ fn the_language_is_detected_and_saved_as_a_document_setting() {
 /// package for another platform (an Android-only crate) is no part of it, and `cargo metadata --offline` needs no copy of
 /// it in the cargo home.
 fn host_triple(b: &saman::Blocking) -> String {
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let rustc = stig::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let spec = draugr::spawn::Spec {
         program: rustc.into(),
         args: vec!["-vV".into()],
-        env: std::env::vars_os().collect(),
+        env: stig::vars(),
         cwd: None,
         stdin_null: true,
         pass_fds: Vec::new(),
@@ -380,7 +402,7 @@ fn host_triple(b: &saman::Blocking) -> String {
 
 /// The packages `skjal` depends on (normal dependencies, transitively) on the host platform, from `cargo metadata`.
 fn closure(b: &saman::Blocking) -> Vec<String> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let cargo = stig::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let host = host_triple(b);
     let spec = draugr::spawn::Spec {
@@ -399,7 +421,7 @@ fn closure(b: &saman::Blocking) -> Vec<String> {
         .map(Into::into)
         .chain([manifest.into_os_string()])
         .collect(),
-        env: std::env::vars_os().collect(),
+        env: stig::vars(),
         cwd: None,
         stdin_null: true,
         pass_fds: Vec::new(),

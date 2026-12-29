@@ -3,7 +3,8 @@
 //! `DRGNX_TEST_RUNNER_LINK=<dir>` makes the hub reach every runner through [`Played`]. The records in `<dir>/*.record.json`
 //! are put in the registry at the hub's start ([`seed`]). A runner's `serve` is a Unix socket `<dir>/<name>.sock` that the
 //! test (`domr`'s `runner_listen` and `runner_accept` steps) owns: it reads the hub's frames and writes the runner's. The
-//! `sh -c` commands the registry runs before the link (a bundle copy, a size question) all pass.
+//! `sh -c` commands the registry runs before the link (a bundle copy, a size question) all pass, and an add finds a Linux
+//! machine.
 
 use super::RunnerCfg;
 use super::registry::{EXIT, Record, Store};
@@ -32,7 +33,8 @@ impl Transport for Played {
             let bulk = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
             if r.remote.control.first().is_some_and(|c| c == "sh") {
                 // a shell: it reads its input to the end, then prints its exit code as `wrapped` has it print
-                let size = r.remote.control.get(2).is_some_and(|s| s.contains("wc -c"));
+                let asks = |words| r.remote.control.get(2).is_some_and(|s| s.contains(words));
+                let (size, uname) = (asks("wc -c"), asks("uname -m; uname -s"));
                 let (hub_tx, mut sh_rx) = tokio::io::duplex(1 << 16);
                 let (mut sh_tx, hub_rx) = tokio::io::duplex(1 << 16);
                 drop(crate::clock::spawn("test:played-sh", async move {
@@ -40,6 +42,9 @@ impl Transport for Played {
                     annall::done(sh_rx.read_to_end(&mut input).await, "played sh");
                     let text = if size {
                         format!("0\n{EXIT}0\n")
+                    } else if uname {
+                        // an add's first question: the machine, the kernel and the home
+                        format!("x86_64\nLinux\n/home/u\n{EXIT}0\n")
                     } else {
                         format!("\n{EXIT}0\n")
                     };

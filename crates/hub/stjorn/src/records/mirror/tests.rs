@@ -729,7 +729,8 @@ fn forget_ends_a_held_mirror_and_keeps_its_bytes() {
             matches!(
                 s,
                 State::Detached {
-                    why: DetachWhy::Forgot
+                    why: DetachWhy::Forgot,
+                    ..
                 }
             ),
             "{s:?}"
@@ -760,6 +761,119 @@ fn a_deleted_mirror_is_rendered_again() {
         assert!(matches!(s, State::Clean { .. }), "{s:?}");
         assert_eq!(text(&p).await, before);
         assert_eq!(status(&f, &p, "1").await, "in-review");
+    })
+}
+
+/// Pattern D. A deleted mirror is rendered again, and the user makes the file in the instant before the render goes in: the
+/// user's text is an edit as any other, and it is not lost.
+#[test]
+fn a_file_that_the_user_makes_before_the_swap_is_an_edit() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let mine = text(&p)
+            .await
+            .replacen("- [ ] y", "- [ ] y, my own words", 1);
+        eitri::fs::remove_file_async(&p).await.unwrap();
+        let at = p.clone();
+        on_step(f.mirrors.lane(), &p, Step::BeforeSwap, move || {
+            let (at, mine) = (at.clone(), mine.clone());
+            async move {
+                eitri::fs::write_async(&at, mine).await.unwrap();
+                Hook::Go
+            }
+        });
+        let s = file_seen(f.mirrors.lane(), &f.db, &p, Author::Unattributed)
+            .await
+            .unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        let now = text(&p).await;
+        assert!(now.contains("my own words"), "the text is lost: {now}");
+        assert_eq!(beside(&p).await, [""; 0]);
+    })
+}
+
+/// The permission bits of the file at P.
+async fn mode(p: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = eitri::fs::symlink_metadata_async(p).await.unwrap();
+    meta.permissions().mode() & 0o777
+}
+
+/// Pattern D. A render has the permission bits of the file that it replaces, also while it waits in the swap file: a file
+/// that only the user can read stays so, and one that a group can write too.
+#[test]
+fn a_render_has_the_permission_bits_of_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        for (bits, word) in [(0o600, "parked"), (0o664, "open")] {
+            eitri::fs::set_permissions_async(&p, std::fs::Permissions::from_mode(bits))
+                .await
+                .unwrap();
+            let waits = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let (w, swap) = (waits.clone(), swap_of(&p));
+            on_step(f.mirrors.lane(), &p, Step::BeforeSwap, move || {
+                let (w, swap) = (w.clone(), swap.clone());
+                async move {
+                    let bits = mode(&swap).await;
+                    saman::lock(&w).replace(bits);
+                    Hook::Go
+                }
+            });
+            set_status(&f, &p, "1", word).await;
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            assert!(text(&p).await.contains(word));
+            let waiting = saman::lock(&waits).expect("the render waited in the swap file");
+            assert_eq!(waiting, bits, "the swap file: {waiting:o}, not {bits:o}");
+            let now = mode(&p).await;
+            assert_eq!(now, bits, "the file: {now:o}, not {bits:o}");
+        }
+    })
+}
+
+/// Pattern D. A held save that goes back into a denied file has the permission bits of that file.
+#[test]
+fn a_save_that_goes_back_has_the_permission_bits_of_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            eitri::fs::set_permissions_async(&p, std::fs::Permissions::from_mode(0o600))
+                .await
+                .unwrap();
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            assert!(text(&p).await.contains("my own words"));
+            let bits = mode(&p).await;
+            assert_eq!(bits, 0o600, "{bits:o}");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A save file is the user's alone, whatever the mirror's file lets others do.
+#[test]
+fn a_save_file_is_readable_by_the_user_only() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let (from, to) = ("- [ ] y", "- [ ] y, my own words");
+        crash_over_a_save(&f, &p, Step::Swapped, from, to).await;
+        edit(&p, from, "- [ ] y, my newer words").await;
+        eitri::fs::set_permissions_async(&p, std::fs::Permissions::from_mode(0o664))
+            .await
+            .unwrap();
+        restart(f.mirrors.lane(), &f.db).await.unwrap();
+        let bits = mode(&norn::hidden::save(&p, 1)).await;
+        assert_eq!(bits, 0o600, "{bits:o}");
     })
 }
 
@@ -932,7 +1046,8 @@ fn a_mirror_whose_file_became_ignored_is_detached_not_rewritten() {
             matches!(
                 s,
                 State::Detached {
-                    why: DetachWhy::Ignored
+                    why: DetachWhy::Ignored,
+                    ..
                 }
             ),
             "{s:?}"
@@ -946,6 +1061,1344 @@ fn a_mirror_whose_file_became_ignored_is_detached_not_rewritten() {
         )
         .await;
         assert_eq!(mark, "none");
+    })
+}
+
+/// The user's two files say ALLOW (the opt-ins) and ENTRIES (the deny entries), and their list is in force from then on.
+fn in_force(b: &saman::Blocking, f: &Fix, allow: &[&Path], entries: Value) {
+    let (home, config) = (f._dir.path().join("home"), f._dir.path().join("config"));
+    for (name, body) in [
+        (
+            norn::deny::ALLOW_FILE,
+            json!({"version": 1, "paths": allow}),
+        ),
+        (
+            norn::deny::DENY_FILE,
+            json!({"version": 1, "entries": entries}),
+        ),
+    ] {
+        eitri::replace_file(b, &config.join(name), body.to_string().as_bytes()).unwrap();
+    }
+    let list = Arc::new(norn::deny::DenyList::load(b, &home, &config));
+    f.deny.set(list);
+}
+
+/// [`in_force`], and the hub applies that list.
+async fn applied(
+    b: &saman::Blocking,
+    f: &Fix,
+    allow: &[&Path],
+    entries: Value,
+) -> norn::privacy::PrivacyReport {
+    in_force(b, f, allow, entries);
+    let writer = f.db.graph_writer().unwrap();
+    apply_privacy(f.mirrors.lane(), &f.db, writer, f.deny.held().now())
+        .await
+        .unwrap()
+}
+
+/// [`applied`] with an entry for each file of DENY: how many records went.
+async fn privacy(b: &saman::Blocking, f: &Fix, allow: &[&Path], deny: &[&Path]) -> u64 {
+    let entries: Vec<Value> = deny
+        .iter()
+        .map(|p| json!({"kind": "file", "path": p}))
+        .collect();
+    applied(b, f, allow, json!(entries)).await.excised
+}
+
+/// A user's save of the file at P just before the next render swaps its text in, so the swap displaces it.
+fn save_before_the_swap(f: &Fix, p: &Path, from: &'static str, to: &'static str) {
+    let at = p.to_path_buf();
+    on_step(f.mirrors.lane(), p, Step::BeforeSwap, move || {
+        let at = at.clone();
+        async move {
+            edit(&at, from, to).await;
+            Hook::Go
+        }
+    });
+}
+
+/// The mirror at P ended and its file still holds WAS, also after a change of the records and after a restart.
+async fn ended_with(f: &Fix, p: &Path, was: &str) {
+    records_changed(f.mirrors.lane(), &f.db, p).await.unwrap();
+    assert_eq!(text(p).await, was, "after a change of the records");
+    restart(f.mirrors.lane(), &f.db).await.unwrap();
+    assert_eq!(text(p).await, was, "after a restart");
+    let s = now(f, p).await;
+    assert!(
+        matches!(
+            s,
+            Some(State::Detached {
+                why: DetachWhy::Forgot,
+                ..
+            })
+        ),
+        "{s:?}"
+    );
+}
+
+/// Pattern D. A deny entry for an adopted file takes its records out of the graph and never touches the file: the
+/// mirror ends, so no render of the records that are gone writes over it.
+#[test]
+fn a_deny_entry_for_an_adopted_file_leaves_the_file_as_it_is() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            assert!(was.contains("### Task 2: b"), "{was}");
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            ended_with(&f, &p, &was).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The same for an adopted file under `~/org` whose opt-in the user takes out.
+#[test]
+fn an_opt_in_taken_out_leaves_the_adopted_file_as_it_is() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let org = f._dir.path().join("home/org");
+            let p = org.join(REL);
+            eitri::fs::create_dir_all_async(p.parent().unwrap())
+                .await
+                .unwrap();
+            eitri::fs::write_async(&p, SMALL).await.unwrap();
+            assert_eq!(privacy(b, &f, &[&p], &[]).await, 0);
+            let one = std::slice::from_ref(&p);
+            let r = crate::records::adopt::adopt(f.mirrors.lane(), &f.db, &org, one, false, false);
+            assert_eq!(r.await.unwrap().adopted.len(), 1);
+            let was = text(&p).await;
+            assert!(was.contains("### Task 2: b"), "{was}");
+            assert!(privacy(b, &f, &[], &[]).await > 0);
+            ended_with(&f, &p, &was).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A render that a crash cut before the swap is not finished from records that the list took out since.
+#[test]
+fn a_cut_render_of_a_denied_file_is_not_finished() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            set_status(&f, &p, "1", "parked").await;
+            on_step(f.mirrors.lane(), &p, Step::RenderingCommitted, || async {
+                Hook::Crash
+            });
+            let cut = records_changed(f.mirrors.lane(), &f.db, &p).await;
+            assert!(cut.is_err(), "a crash");
+            let s = now(&f, &p).await;
+            assert!(matches!(s, Some(State::Rendering { .. })), "{s:?}");
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            ended_with(&f, &p, &was).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The hub crashes right after the records went, before any pass of the mirrors: the restart, which finishes
+/// each mirror from its row, writes nothing into the file.
+#[test]
+fn a_restart_after_a_deny_entry_leaves_the_file_as_it_is() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            restart(f.mirrors.lane(), &f.db).await.unwrap();
+            assert_eq!(text(&p).await, was, "after the restart");
+            ended_with(&f, &p, &was).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A crash after the swap leaves the save that the render displaced in the hidden swap file, its only copy:
+/// the deny entry puts it back into the file and removes the swap file.
+#[test]
+fn a_save_in_the_swap_file_goes_back_into_the_denied_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] y", "- [ ] y, my own words");
+            on_step(f.mirrors.lane(), &p, Step::Swapped, || async {
+                Hook::Crash
+            });
+            let cut = records_changed(f.mirrors.lane(), &f.db, &p).await;
+            assert!(cut.is_err(), "a crash");
+            let mine = text(&swap_of(&p)).await;
+            assert!(mine.contains("my own words"), "{mine}");
+            assert!(!text(&p).await.contains("my own words"));
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            assert_eq!(text(&p).await, mine);
+            assert!(!eitri::fs::present_async(swap_of(&p)).await);
+            ended_with(&f, &p, &mine).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user saved again after that crash: the newer text stays in the file, and the older save is in a save file
+/// beside it.
+#[test]
+fn a_newer_text_in_the_denied_file_wins_over_the_swap_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] y", "- [ ] y, my own words");
+            on_step(f.mirrors.lane(), &p, Step::Swapped, || async {
+                Hook::Crash
+            });
+            let cut = records_changed(f.mirrors.lane(), &f.db, &p).await;
+            assert!(cut.is_err(), "a crash");
+            let older = text(&swap_of(&p)).await;
+            let newer = edit(&p, "- [ ] y", "- [ ] y, my newer words").await;
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            assert_eq!(beside(&p).await, [older]);
+            ended_with(&f, &p, &newer).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A save that a render displaced and that waits as an edit, held or not applied yet, is only in the store,
+/// and the file holds the render: the deny entry puts the save back into the file.
+#[test]
+fn a_displaced_save_that_waits_goes_back_into_the_denied_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for applying in [false, true] {
+                let f = fixed().await;
+                let p = adopted(&f, REL, SMALL).await;
+                set_status(&f, &p, "1", "parked").await;
+                save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+                let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+                let State::Held { edit, base, .. } = s else {
+                    panic!("both changed task 1: {s:?}");
+                };
+                let mine = edits(&f.db, &p).await.unwrap().remove(0).text;
+                assert!(mine.contains("my own words"), "{mine}");
+                let render = text(&p).await;
+                assert!(!render.contains("my own words"));
+                if applying {
+                    // as a crash between the render's `written` and the apply leaves the row
+                    let to = State::Applying {
+                        edit,
+                        author: Author::Unattributed,
+                        base,
+                        disk: Some(Base {
+                            on_disk: Some(view::digest(&render)),
+                            ..Base::default()
+                        }),
+                        force: false,
+                    };
+                    let at = shown(&p);
+                    f.db.write(hub_meta(), move |tx| {
+                        tx.sql().execute(
+                            "update mirror set state = ?2, data = ?3 where path = ?1",
+                            (at, to.word(), to_row(&to).unwrap()),
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                }
+                assert!(privacy(b, &f, &[], &[&p]).await > 0);
+                assert!(!eitri::fs::present_async(swap_of(&p)).await);
+                ended_with(&f, &p, &mine).await;
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A held edit of the file: the file keeps the user's bytes, and the open confirm card is withdrawn.  The
+/// user who took that edit back before the hub saw it keeps the text that is in the file.
+#[test]
+fn a_held_edit_of_a_denied_file_keeps_the_file_and_ends_its_card() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for undone in [false, true] {
+                let f = fixed().await;
+                let p = adopted(&f, REL, SMALL).await;
+                let first = text(&p).await;
+                let (from, to) = ("**Status:** review — built", "**Status:** done — merged");
+                let mut was = edit(&p, from, to).await;
+                let s = file_seen(f.mirrors.lane(), &f.db, &p, Author::Unattributed)
+                    .await
+                    .unwrap();
+                assert!(held_card(&s).is_some(), "{s:?}");
+                if undone {
+                    eitri::fs::write_async(&p, &first).await.unwrap();
+                    was = first;
+                }
+                assert!(privacy(b, &f, &[], &[&p]).await > 0);
+                assert!(confirm_cards(&f.db, &p).await.is_empty());
+                ended_with(&f, &p, &was).await;
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The notice says in words, and with no path, that the hub does not keep the file up to date any more.
+#[test]
+fn the_notice_says_that_a_denied_file_is_not_followed() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let r = applied(b, &f, &[], json!([{"kind": "file", "path": p}])).await;
+            let said = r.notice.unwrap();
+            assert!(
+                said.ends_with(
+                    "; the hub no longer keeps 1 of your adopted files up to date, because your deny list or your \
+                     opt-ins keep them out"
+                ),
+                "{said}"
+            );
+            assert!(!said.contains(REL), "{said}");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A deny list with a fault is no decision of the user: no mirror ends, also not one that a right entry of the
+/// same list names.
+#[test]
+fn a_deny_list_with_a_fault_ends_no_mirror() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            let entries = json!([{"kind": "file", "path": p}, {"kind": "no such kind", "path": p}]);
+            let r = applied(b, &f, &[], entries).await;
+            assert_eq!(r.excised, 0, "{r:?}");
+            assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
+            assert_eq!(text(&p).await, was);
+        })
+    })
+    .unwrap();
+}
+
+/// A deny file that nobody can read: no move knows what the user keeps out.
+const BROKEN: &str = "{not json";
+/// A deny file with no problem and no entry.
+const RIGHT: &str = r#"{"version": 1, "entries": []}"#;
+
+/// What the mirrors' task does with the mirror at P when another list is in force: first the file, by the agent of an
+/// open claim or by nobody, then the records.
+async fn looked_at(f: &Fix, p: &Path) -> State {
+    let author = author_of(&f.db, p).await.unwrap();
+    file_seen(f.mirrors.lane(), &f.db, p, author).await.unwrap();
+    records_changed(f.mirrors.lane(), &f.db, p).await.unwrap()
+}
+
+/// Every move that reads or writes the file at P, run once.
+async fn moved(f: &Fix, p: &Path) {
+    let lane = f.mirrors.lane();
+    file_seen(lane, &f.db, p, Author::User).await.unwrap();
+    records_changed(lane, &f.db, p).await.unwrap();
+    restart_one(lane, &f.db, p).await.unwrap();
+    restart(lane, &f.db).await.unwrap();
+}
+
+/// Pattern D. While the deny file has a problem, no move reads or writes the file of a mirror, and its row stays.  When
+/// the file is right again, the edit that waited is taken and the records are rendered: neither side is lost.
+#[test]
+fn a_mirror_waits_while_the_deny_file_has_a_problem() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let before = now(&f, &p).await;
+            f.deny_file(b, BROKEN);
+            let mine = edit(&p, "- [ ] y", "- [ ] y, my own words").await;
+            set_status(&f, &p, "1", "parked").await;
+            moved(&f, &p).await;
+            assert_eq!(text(&p).await, mine);
+            assert_eq!(now(&f, &p).await, before);
+            assert!(edits(&f.db, &p).await.unwrap().is_empty());
+            assert!(!body(&f, &p, "2").await.contains("my own words"));
+
+            f.deny_file(b, RIGHT);
+            let s = looked_at(&f, &p).await;
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            let both = text(&p).await;
+            assert!(both.contains("- [ ] y, my own words"), "{both}");
+            assert!(both.contains("**Status:** parked"), "{both}");
+            assert!(body(&f, &p, "2").await.contains("my own words"));
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A record changed while the deny file had a problem, and nobody touched the file: the hub does not write it in
+/// that time, and writes the change when the deny file is right.
+#[test]
+fn a_change_of_the_records_waits_for_a_right_deny_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            f.deny_file(b, BROKEN);
+            set_status(&f, &p, "1", "parked").await;
+            moved(&f, &p).await;
+            assert_eq!(text(&p).await, was);
+
+            f.deny_file(b, RIGHT);
+            let s = looked_at(&f, &p).await;
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            assert!(text(&p).await.contains("**Status:** parked"));
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user and a record changed the same task while the deny file had a problem: the edit is held as a conflict
+/// when the file is right, and the file keeps the user's bytes.
+#[test]
+fn a_conflict_that_waited_for_a_right_deny_file_is_held() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            f.deny_file(b, BROKEN);
+            let mine = edit(&p, "- [ ] x", "- [ ] x, my own words").await;
+            set_status(&f, &p, "1", "parked").await;
+            moved(&f, &p).await;
+            assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
+
+            f.deny_file(b, RIGHT);
+            let s = looked_at(&f, &p).await;
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            assert_eq!(text(&p).await, mine);
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A render that a crash cut short waits too: a restart while the deny file has a problem does not finish it,
+/// and the first look after that does.
+#[test]
+fn a_cut_render_waits_for_a_right_deny_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            set_status(&f, &p, "1", "parked").await;
+            on_step(f.mirrors.lane(), &p, Step::RenderingCommitted, || async {
+                Hook::Crash
+            });
+            let cut = records_changed(f.mirrors.lane(), &f.db, &p).await;
+            assert!(cut.is_err(), "a crash");
+            f.deny_file(b, BROKEN);
+            moved(&f, &p).await;
+            assert_eq!(text(&p).await, was);
+            let s = now(&f, &p).await;
+            assert!(matches!(s, Some(State::Rendering { .. })), "{s:?}");
+
+            f.deny_file(b, RIGHT);
+            let s = looked_at(&f, &p).await;
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            assert!(text(&p).await.contains("**Status:** parked"));
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user's answer to a held mirror is refused while the deny file has a problem, with the problem in words,
+/// and the hold stays.  The same answer is taken when the file is right.
+#[test]
+fn an_answer_to_a_held_mirror_is_refused_while_the_deny_file_has_a_problem() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let (from, to) = ("**Status:** review — built", "**Status:** done — merged");
+            let mine = edit(&p, from, to).await;
+            let s = file_seen(f.mirrors.lane(), &f.db, &p, Author::Unattributed)
+                .await
+                .unwrap();
+            assert!(held_card(&s).is_some(), "{s:?}");
+            f.deny_file(b, BROKEN);
+            for answer in [Resolution::Mine, Resolution::Record, Resolution::Discard] {
+                let e = resolve(f.mirrors.lane(), &f.db, &p, answer)
+                    .await
+                    .unwrap_err();
+                assert!(e.message().contains(norn::deny::DENY_FILE), "{e:?}");
+                assert_eq!(now(&f, &p).await, Some(s.clone()));
+                assert_eq!(text(&p).await, mine);
+            }
+
+            f.deny_file(b, RIGHT);
+            let s = resolve(f.mirrors.lane(), &f.db, &p, Resolution::Mine)
+                .await
+                .unwrap();
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            assert_eq!(status(&f, &p, "1").await, "done");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. An agent's claim that ended while the deny file had a problem says nothing about the edit any more: the edit
+/// is nobody's, so a field that only the user may set still asks the user.  No claim begins in that time either.
+#[test]
+fn an_edit_whose_claim_ended_while_the_deny_file_had_a_problem_still_asks_the_user() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for session_end in [false, true] {
+                let f = fixed().await;
+                let p = adopted(&f, REL, SMALL).await;
+                let lane = f.mirrors.lane();
+                let paths = std::slice::from_ref(&p);
+                assert_eq!(claim_open(lane, &f.db, AGENT, paths).await.unwrap(), 1);
+                f.deny_file(b, BROKEN);
+                let (from, to) = ("**Status:** review — built", "**Status:** done — merged");
+                let theirs = edit(&p, from, to).await;
+                let ended = if session_end {
+                    claims_end(lane, &f.db, AGENT).await
+                } else {
+                    claim_release(lane, &f.db, AGENT, paths).await
+                };
+                assert_eq!(ended.unwrap(), 1);
+                assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
+                assert_eq!(claim_open(lane, &f.db, AGENT, paths).await.unwrap(), 0);
+
+                f.deny_file(b, RIGHT);
+                let s = looked_at(&f, &p).await;
+                assert_eq!(s.reason(), Some("needs-confirm"), "{s:?}");
+                assert_eq!(text(&p).await, theirs);
+                assert_eq!(status(&f, &p, "1").await, "in-review");
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The stored edits of a denied file go with its records, also those of a mirror that the user forgot before:
+/// the hub keeps no text of a file that the user keeps out.
+#[test]
+fn a_denied_file_leaves_no_stored_edit() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for forgotten in [false, true] {
+                let f = fixed().await;
+                let p = adopted(&f, REL, SMALL).await;
+                let lane = f.mirrors.lane();
+                // two edits that need the user's word: the first one is replaced, the second one waits
+                let first = "**Status:** done — merged";
+                edit(&p, "**Status:** review — built", first).await;
+                file_seen(lane, &f.db, &p, Author::Unattributed)
+                    .await
+                    .unwrap();
+                let mine = edit(&p, first, "**Status:** done — merged and seen").await;
+                file_seen(lane, &f.db, &p, Author::Unattributed)
+                    .await
+                    .unwrap();
+                assert_eq!(edits(&f.db, &p).await.unwrap().len(), 2);
+                if forgotten {
+                    forget(lane, &f.db, &p, DetachWhy::Forgot).await.unwrap();
+                    assert_eq!(edits(&f.db, &p).await.unwrap().len(), 2);
+                }
+                privacy(b, &f, &[], &[&p]).await;
+                assert_eq!(edits(&f.db, &p).await.unwrap(), []);
+                ended_with(&f, &p, &mine).await;
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A save that a render displaced waits in the store, and the user saved a newer text since: the newer text
+/// stays in the file, and the older save goes from the store into the swap file beside it, so it is not lost.
+#[test]
+fn a_stored_save_older_than_the_denied_files_text_goes_into_the_swap_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            let older = edits(&f.db, &p).await.unwrap().remove(0).text;
+            let newer = edit(&p, "- [ ] y", "- [ ] y, my newer words").await;
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            assert_eq!(beside(&p).await, [older]);
+            assert_eq!(edits(&f.db, &p).await.unwrap(), []);
+            ended_with(&f, &p, &newer).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user forgot the mirror while such a save waited, so nothing says any more what the file held before it:
+/// the file stays as it is, and the save goes from the store into the swap file beside it.
+#[test]
+fn a_stored_save_of_a_forgotten_mirror_goes_beside_the_denied_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            let mine = edits(&f.db, &p).await.unwrap().remove(0).text;
+            let render = text(&p).await;
+            forget(f.mirrors.lane(), &f.db, &p, DetachWhy::Forgot)
+                .await
+                .unwrap();
+            privacy(b, &f, &[], &[&p]).await;
+            assert_eq!(beside(&p).await, [mine]);
+            assert_eq!(edits(&f.db, &p).await.unwrap(), []);
+            ended_with(&f, &p, &render).await;
+        })
+    })
+    .unwrap();
+}
+
+fn swap_of(p: &Path) -> PathBuf {
+    norn::hidden::swap(p)
+}
+
+/// The texts in the hidden files of the mirror at P, sorted.
+async fn beside(p: &Path) -> Vec<String> {
+    let start = format!(".{}.mirror-", p.file_name().unwrap().to_string_lossy());
+    let mut found = Vec::new();
+    for e in eitri::fs::read_dir_async(p.parent().unwrap())
+        .await
+        .unwrap()
+    {
+        let e = e.unwrap();
+        if e.file_name().to_string_lossy().starts_with(&start) {
+            found.push(text(&e.path()).await);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The mirror at P, whose next render displaces a save of the user (FROM to TO) and is cut by a crash at STEP: the text of
+/// that save.
+async fn crash_over_a_save(
+    f: &Fix,
+    p: &Path,
+    step: Step,
+    from: &'static str,
+    to: &'static str,
+) -> String {
+    let mine = text(p).await.replacen(from, to, 1);
+    set_status(f, p, "1", "parked").await;
+    save_before_the_swap(f, p, from, to);
+    on_step(f.mirrors.lane(), p, step, || async { Hook::Crash });
+    let cut = records_changed(f.mirrors.lane(), &f.db, p).await;
+    assert!(cut.is_err(), "a crash");
+    assert_ne!(text(p).await, mine, "the render is in the file");
+    mine
+}
+
+/// The user forgets the file at P and makes it a mirror again, of the same records.
+async fn forgotten_and_attached(f: &Fix, p: &Path) {
+    let lane = f.mirrors.lane();
+    let head = head_id(f, p).await;
+    forget(lane, &f.db, p, DetachWhy::Forgot).await.unwrap();
+    attach(lane, &f.db, p, &head, "plan", Some(&f.root))
+        .await
+        .unwrap();
+}
+
+/// Pattern D. A crash after the hub read the save that a render displaced, and before the store has it: the restart finds
+/// the save.
+#[test]
+fn a_crash_before_the_store_has_a_displaced_save_does_not_lose_it() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        crash_over_a_save(&f, &p, Step::Taken, "- [ ] y", "- [ ] y, my own words").await;
+        restart(f.mirrors.lane(), &f.db).await.unwrap();
+        let now = text(&p).await;
+        assert!(now.contains("my own words"), "the save is lost: {now}");
+        assert!(now.contains("**Status:** parked"), "{now}");
+        assert_eq!(beside(&p).await, [""; 0]);
+    })
+}
+
+/// Pattern D. A crash after the swap, and the user saves the file again before the hub starts: the restart takes the text
+/// in the file, and the save that the render displaced stays beside it.
+#[test]
+fn a_restart_keeps_the_displaced_save_beside_a_newer_text() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let (from, to) = ("- [ ] y", "- [ ] y, my own words");
+        let mine = crash_over_a_save(&f, &p, Step::Swapped, from, to).await;
+        edit(&p, from, "- [ ] y, my newer words").await;
+        for _ in 0..2 {
+            restart(f.mirrors.lane(), &f.db).await.unwrap();
+            assert!(text(&p).await.contains("my newer words"));
+            assert_eq!(beside(&p).await, std::slice::from_ref(&mine));
+        }
+    })
+}
+
+/// Pattern D. A save that a crash left in the swap file, of a file that the user then forgot: the renders of the file as a
+/// mirror again do not write over it.
+#[test]
+fn a_render_does_not_write_over_a_save_in_the_swap_file() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let (from, to) = ("- [ ] y", "- [ ] y, my own words");
+        let mine = crash_over_a_save(&f, &p, Step::Swapped, from, to).await;
+        forgotten_and_attached(&f, &p).await;
+        for word in ["open", "parked"] {
+            set_status(&f, &p, "1", word).await;
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            assert_eq!(beside(&p).await, std::slice::from_ref(&mine));
+        }
+    })
+}
+
+/// Pattern D. The hub crashed while it put a held save back into a denied file, in the instant in which the user saved
+/// again: the swap file has that newer save.  The user saves once more, and then the hub tries again: the text in the file
+/// stays, and the other two saves are beside it.
+#[test]
+fn a_save_that_goes_back_does_not_write_over_a_newer_one() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my first save");
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            let first = edits(&f.db, &p).await.unwrap().remove(0).text;
+            let render = text(&p).await;
+            // as the crash between the exchange and the look at the displaced text leaves the two files
+            let second = render.replacen("- [ ] y", "- [ ] y, my second save", 1);
+            eitri::fs::write_async(swap_of(&p), &second).await.unwrap();
+            let third = first.replacen("- [ ] y", "- [ ] y, my third save", 1);
+            eitri::fs::write_async(&p, &third).await.unwrap();
+
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            assert_eq!(text(&p).await, third);
+            let mut both = vec![first, second];
+            both.sort();
+            assert_eq!(beside(&p).await, both);
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user saves in the instant in which the hub puts a held save back into a denied file: the new text stays in
+/// the file, and the save that came back is beside it.
+#[test]
+fn a_save_in_the_instant_of_the_way_back_stays_in_the_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            let mine = edits(&f.db, &p).await.unwrap().remove(0).text;
+            let newer = text(&p)
+                .await
+                .replacen("- [ ] y", "- [ ] y, my newer words", 1);
+
+            // after two looks at the swap file, its write is held: the hub has seen the render in the file by then
+            let held = eitri::fs::disk::slow_after(&swap_of(&p), 2);
+            let (at, new) = (p.clone(), newer.clone());
+            let user = crate::clock::blocking(move |b| {
+                held.reached();
+                eitri::fs::write(b, &at, new).unwrap();
+                held.release();
+            });
+            let denied = [p.as_path()];
+            let (_, saved) = tokio::join!(privacy(b, &f, &[], &denied), user);
+            saved.unwrap();
+            assert_eq!(text(&p).await, newer);
+            assert_eq!(beside(&p).await, [mine]);
+            ended_with(&f, &p, &newer).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A forget puts the save that a crash left in the swap file into a save file, before the row forgets it.
+#[test]
+fn a_forget_keeps_the_save_in_the_swap_file() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let (from, to) = ("- [ ] y", "- [ ] y, my own words");
+        let mine = crash_over_a_save(&f, &p, Step::Swapped, from, to).await;
+        forget(f.mirrors.lane(), &f.db, &p, DetachWhy::Forgot)
+            .await
+            .unwrap();
+        assert!(!eitri::fs::present_async(swap_of(&p)).await);
+        assert_eq!(beside(&p).await, [mine]);
+    })
+}
+
+/// Pattern D. A text of the user in the swap file of a file that is no mirror: the file becomes a mirror again with nothing
+/// to write, and the text goes to a save file then too.
+#[test]
+fn an_attach_that_writes_nothing_keeps_the_save_in_the_swap_file() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let lane = f.mirrors.lane();
+        let (was, head) = (text(&p).await, head_id(&f, &p).await);
+        forget(lane, &f.db, &p, DetachWhy::Forgot).await.unwrap();
+        eitri::fs::write_async(swap_of(&p), "my own words")
+            .await
+            .unwrap();
+        attach(lane, &f.db, &p, &head, "plan", Some(&f.root))
+            .await
+            .unwrap();
+        assert_eq!(text(&p).await, was);
+        assert!(!eitri::fs::present_async(swap_of(&p)).await);
+        assert_eq!(beside(&p).await, ["my own words"]);
+    })
+}
+
+/// Pattern D. A hub before this one ended the mirror and left a save in its swap file.  The start of this hub moves it to a
+/// save file and tells the user once, also when the file is denied; no text goes.
+#[test]
+fn a_swap_file_of_an_ended_mirror_is_kept_and_told() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for is_denied in [false, true] {
+                let f = fixed().await;
+                let p = adopted(&f, REL, SMALL).await;
+                forget(f.mirrors.lane(), &f.db, &p, DetachWhy::Forgot)
+                    .await
+                    .unwrap();
+                let was = text(&p).await;
+                let entries = if is_denied {
+                    json!([{"kind": "file", "path": p}])
+                } else {
+                    json!([])
+                };
+                eitri::fs::write_async(swap_of(&p), "my own words")
+                    .await
+                    .unwrap();
+
+                let mut said = Vec::new();
+                for _ in 0..2 {
+                    said.extend(applied(b, &f, &[], entries.clone()).await.notice);
+                    restart(f.mirrors.lane(), &f.db).await.unwrap();
+                    if f.mirrors.lane().take_kept() > 0 {
+                        said.push(saves_beside(1));
+                    }
+                    assert!(!eitri::fs::present_async(swap_of(&p)).await);
+                    assert_eq!(beside(&p).await, ["my own words"], "denied: {is_denied}");
+                }
+                assert_eq!(text(&p).await, was);
+                let told = said.iter().filter(|s| s.contains("a text of 1 of your"));
+                assert_eq!(told.count(), 1, "denied: {is_denied}: {said:?}");
+                let kept = norn::hidden::save(&p, 1);
+                let is_open = f.deny.held().now().file(b, &kept) == FileDoor::Open;
+                assert_eq!(is_open, !is_denied);
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A text that the file or a save file has already makes no new file, and nobody is told.  Another text gets the
+/// next free name, and the file that has the first name stays as it is.
+#[test]
+fn a_text_that_is_there_already_makes_no_new_file() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let lane = f.mirrors.lane();
+        forget(lane, &f.db, &p, DetachWhy::Forgot).await.unwrap();
+        // not what the records render to, so only the copy in the file can answer for it
+        let now = edit(&p, "- [ ] y", "- [ ] y, my own words").await;
+        for (left, kept, told) in [
+            (now.as_str(), vec![], 0),
+            ("one", vec!["one"], 1),
+            ("one", vec!["one"], 0),
+            ("two", vec!["one", "two"], 1),
+        ] {
+            eitri::fs::write_async(swap_of(&p), left).await.unwrap();
+            restart(lane, &f.db).await.unwrap();
+            assert!(!eitri::fs::present_async(swap_of(&p)).await);
+            assert_eq!(beside(&p).await, kept, "{left}");
+            assert_eq!(lane.take_kept(), told, "{left}");
+        }
+        assert_eq!(text(&norn::hidden::save(&p, 1)).await, "one");
+        assert_eq!(text(&norn::hidden::save(&p, 2)).await, "two");
+        assert_eq!(text(&p).await, now);
+    })
+}
+
+/// Pattern D. A hub before this one stopped before the exchange and then ended the mirror, so the swap file has a render and no
+/// save.  While the records still render to exactly that text it is proved: it goes, and nobody is told.  When the records
+/// changed since, nothing proves it: it is kept, and the notice says only that it can be a save.
+#[test]
+fn a_render_in_the_swap_file_of_an_ended_mirror_goes_only_when_it_is_proved() {
+    saman::block_on_current(async move {
+        for records_changed_since in [false, true] {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let lane = f.mirrors.lane();
+            let render = text(&p).await;
+            forget(lane, &f.db, &p, DetachWhy::Forgot).await.unwrap();
+            // the user wrote more, so the file is not a second copy of the render
+            let newer = edit(&p, "- [ ] y", "- [ ] y, my own words").await;
+            eitri::fs::write_async(swap_of(&p), &render).await.unwrap();
+            if records_changed_since {
+                set_status(&f, &p, "1", "parked").await;
+            }
+            restart(lane, &f.db).await.unwrap();
+            assert_eq!(text(&p).await, newer);
+            assert!(!eitri::fs::present_async(swap_of(&p)).await);
+            if records_changed_since {
+                assert_eq!(beside(&p).await, [render]);
+                assert_eq!(lane.take_kept(), 1);
+                assert!(saves_beside(1).contains("it can be a save of yours"));
+            } else {
+                assert_eq!(beside(&p).await, [""; 0]);
+                assert_eq!(lane.take_kept(), 0);
+            }
+        }
+    })
+}
+
+/// Pattern D. At a start of the hub, one task applies the deny list and another one restarts the mirrors, in any order.  A
+/// crash left a displaced save in the swap file: in both orders the save is in the file, or beside it when the file has a
+/// newer text, and the hub writes nothing else into the denied file.
+#[test]
+fn a_save_is_kept_in_each_order_of_the_restart_and_the_deny_entry() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for restart_first in [false, true] {
+                for saved_again in [false, true] {
+                    let f = fixed().await;
+                    let p = adopted(&f, REL, SMALL).await;
+                    let (from, to) = ("- [ ] y", "- [ ] y, my own words");
+                    let mine = crash_over_a_save(&f, &p, Step::Swapped, from, to).await;
+                    let (wanted, hidden) = if saved_again {
+                        (edit(&p, from, "- [ ] y, my newer words").await, vec![mine])
+                    } else {
+                        (mine, Vec::new())
+                    };
+                    let entries = json!([{"kind": "file", "path": p}]);
+                    if restart_first {
+                        in_force(b, &f, &[], entries.clone());
+                        restart(f.mirrors.lane(), &f.db).await.unwrap();
+                    }
+                    applied(b, &f, &[], entries).await;
+                    let order = format!("restart first: {restart_first}, saved: {saved_again}");
+                    assert_eq!(text(&p).await, wanted, "{order}");
+                    assert_eq!(beside(&p).await, hidden, "{order}");
+                    ended_with(&f, &p, &wanted).await;
+                    assert_eq!(beside(&p).await, hidden, "{order}");
+                }
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A held edit was in the file itself, and the user wrote more after the mirror ended: nothing waits, so a deny
+/// entry puts no old text beside the file.
+#[test]
+fn a_held_edit_that_was_in_the_file_does_not_go_beside_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let (from, to) = ("**Status:** review — built", "**Status:** done — merged");
+            edit(&p, from, to).await;
+            let s = file_seen(f.mirrors.lane(), &f.db, &p, Author::Unattributed)
+                .await
+                .unwrap();
+            assert_eq!(s.reason(), Some("needs-confirm"), "{s:?}");
+            forget(f.mirrors.lane(), &f.db, &p, DetachWhy::Forgot)
+                .await
+                .unwrap();
+            let newer = edit(&p, "- [ ] y", "- [ ] y, my newer words").await;
+            privacy(b, &f, &[], &[&p]).await;
+            assert_eq!(text(&p).await, newer);
+            assert_eq!(beside(&p).await, [""; 0]);
+            assert_eq!(edits(&f.db, &p).await.unwrap(), []);
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A displaced save waited in the store as the user forgot the file, and the file is a mirror again since: a
+/// deny entry puts that save beside the file before the store forgets it.
+#[test]
+fn a_displaced_save_from_before_a_forget_goes_beside_the_denied_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            let mine = edits(&f.db, &p).await.unwrap().remove(0).text;
+            forgotten_and_attached(&f, &p).await;
+            let s = now(&f, &p).await;
+            assert!(is_clean(&s), "{s:?}");
+            let was = text(&p).await;
+
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            assert_eq!(text(&p).await, was);
+            assert_eq!(beside(&p).await, [mine]);
+            assert_eq!(edits(&f.db, &p).await.unwrap(), []);
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user hears of a save that is beside the file: one notice for the whole start of the hub, with the number
+/// of files.  The notice of a deny entry says it too, and neither names a file.
+#[test]
+fn the_user_is_told_of_a_save_that_is_beside_the_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let (from, to) = ("- [ ] y", "- [ ] y, my own words");
+            let two = ["docs/plans/drgnx/v.md", "docs/plans/drgnx/w.md"];
+            let mut files = Vec::new();
+            for rel in two {
+                let p = adopted(&f, rel, SMALL).await;
+                crash_over_a_save(&f, &p, Step::Swapped, from, to).await;
+                edit(&p, from, "- [ ] y, my newer words").await;
+                files.push(p);
+            }
+            let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let h = heard.clone();
+            let w = crate::records::worker::Worker::start(
+                f.mirrors.clone(),
+                f.db.clone(),
+                f.hub.clone(),
+                std::sync::Arc::new(move |name: &str, body: serde_json::Value| {
+                    if name == "notice" {
+                        saman::lock(&h).push(body);
+                    }
+                }),
+            );
+            w.restart().await.unwrap();
+            w.restart().await.unwrap();
+            let said = saman::lock(&heard).clone();
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                runstav::events::event("notice").is_some_and(|e| (e.check)(&said[0]).is_ok()),
+                "{said:?}"
+            );
+            let words = said[0]["text"].as_str().unwrap();
+            assert!(words.contains("a text of 2 of your files"), "{words}");
+            assert!(!words.contains("v.md"), "{words}");
+
+            // a third save, held and then followed by a newer text, and the deny entry
+            let p = &files[0];
+            set_status(&f, p, "1", "open").await;
+            save_before_the_swap(&f, p, "- [ ] x", "- [ ] x, my own words");
+            let s = records_changed(f.mirrors.lane(), &f.db, p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            edit(p, "my newer words", "my last words").await;
+            let entry = json!([{"kind": "file", "path": p}]);
+            let words = applied(b, &f, &[], entry).await.notice.unwrap();
+            assert!(words.contains("a text of 1 of your files"), "{words}");
+            assert!(!words.contains("v.md"), "{words}");
+            assert_eq!(saman::lock(&heard).len(), 1, "said once");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A hidden file of a mirror is no record file: it is not adopted, whatever its text is.
+#[test]
+fn a_hidden_file_of_a_mirror_is_not_adopted() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        for name in [".v.md.mirror-swap", ".v.md.mirror-save-1"] {
+            let at = p.with_file_name(name);
+            eitri::fs::write_async(&at, SMALL).await.unwrap();
+            let r = crate::records::adopt::adopt(
+                f.mirrors.lane(),
+                &f.db,
+                &f.root,
+                std::slice::from_ref(&at),
+                false,
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!(r.adopted, [], "{name}");
+            assert_eq!(r.problems.len(), 1, "{r:?}");
+            assert_eq!(now(&f, &at).await, None);
+        }
+    })
+}
+
+/// Pattern D. A save that cannot be put back into the denied file (the disk refuses it) stays in the store, and the mirror
+/// does not end: the next time that the list is applied it goes back.
+#[test]
+fn a_save_that_cannot_go_back_into_the_denied_file_is_tried_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+            let held = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(held.reason(), Some("piece-conflict"), "{held:?}");
+            let mine = edits(&f.db, &p).await.unwrap().remove(0).text;
+            // a folder in the place of the swap file: no save can be written there
+            eitri::fs::create_dir_all_async(swap_of(&p)).await.unwrap();
+            let entry = json!([{"kind": "file", "path": p}]);
+            let r = applied(b, &f, &[], entry.clone()).await;
+            assert!(r.excised > 0, "{r:?}");
+            let said = r.notice.unwrap();
+            assert!(said.contains("a save of 1 of your files waits"), "{said}");
+            assert!(!said.contains("no longer keeps"), "{said}");
+            assert!(!said.contains(REL), "{said}");
+            assert_eq!(now(&f, &p).await, Some(held));
+            assert_eq!(edits(&f.db, &p).await.unwrap()[0].text, mine);
+            moved(&f, &p).await;
+
+            eitri::fs::remove_dir(b, swap_of(&p)).unwrap();
+            let said = applied(b, &f, &[], entry).await.notice.unwrap();
+            assert!(said.contains("no longer keeps 1 of your"), "{said}");
+            assert!(!said.contains("waits"), "{said}");
+            assert_eq!(text(&p).await, mine);
+            assert_eq!(edits(&f.db, &p).await.unwrap(), []);
+            ended_with(&f, &p, &mine).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A live decision whose file the user keeps out: its mirror ends, and no later pass makes it a mirror again.
+#[test]
+fn a_decision_with_a_denied_file_is_not_attached_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            // an adopted plan gives the folder that the decisions are written under
+            adopted(&f, REL, SMALL).await;
+            let p = decision_mirror(&f).await;
+            let was = text(&p).await;
+            privacy(b, &f, &[], &[&p]).await;
+            crate::records::render::render_decisions(f.mirrors.lane(), &f.db)
+                .await
+                .unwrap();
+            ended_with(&f, &p, &was).await;
+            let live = "select id from entity where id = ?1 and retired_tx is null";
+            let id = one(&f, live, vec!["decision:1".into()]).await;
+            assert_eq!(id, "decision:1", "the decision itself stays");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A decision made while the deny file has a problem gets no file; the first pass after that writes it.
+#[test]
+fn a_decision_waits_for_its_file_while_the_deny_file_has_a_problem() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            adopted(&f, REL, SMALL).await;
+            f.deny_file(b, BROKEN);
+            let p = decision_mirror(&f).await;
+            assert!(!eitri::fs::present_async(&p).await);
+            assert_eq!(now(&f, &p).await, None);
+
+            f.deny_file(b, RIGHT);
+            crate::records::render::render_decisions(f.mirrors.lane(), &f.db)
+                .await
+                .unwrap();
+            assert!(text(&p).await.contains("# Warm targets"));
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A file that the user keeps out is a problem of its adoption, with the reason, and none of it is read: the way
+/// of the mirrors' worker, which does not ask before it adopts.
+#[test]
+fn an_adoption_of_a_denied_file_is_refused_unread() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for list in [None, Some(BROKEN)] {
+                let f = fixed().await;
+                let p = f.root.join(REL);
+                eitri::fs::create_dir_all_async(p.parent().unwrap())
+                    .await
+                    .unwrap();
+                eitri::fs::write_async(&p, SMALL).await.unwrap();
+                match list {
+                    Some(text) => f.deny_file(b, text),
+                    None => assert_eq!(privacy(b, &f, &[], &[&p]).await, 0),
+                }
+                let why = f.deny.held().door().refusal(b, &p).unwrap();
+                let one = std::slice::from_ref(&p);
+                let r = crate::records::adopt::adopt(
+                    f.mirrors.lane(),
+                    &f.db,
+                    &f.root,
+                    one,
+                    false,
+                    false,
+                )
+                .await
+                .unwrap();
+                assert_eq!(r.adopted, []);
+                assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+                assert_eq!(r.problems[0].message, why);
+                assert_eq!(now(&f, &p).await, None);
+                assert_eq!(text(&p).await, SMALL);
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. An adopted file that the user opted in and that is away for a time (its disk, a move) is no decision: its
+/// mirror waits with its records, and nothing is written in its place.  When the file is back and the list is loaded
+/// again, the mirror works both ways: an edit in the file is taken, and a change of the records is rendered.
+#[test]
+fn a_mirror_whose_opted_in_file_is_away_waits_for_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let org = f._dir.path().join("home/org");
+            let p = org.join(REL);
+            eitri::fs::create_dir_all_async(p.parent().unwrap())
+                .await
+                .unwrap();
+            eitri::fs::write_async(&p, SMALL).await.unwrap();
+            assert_eq!(privacy(b, &f, &[&p], &[]).await, 0);
+            let one = std::slice::from_ref(&p);
+            let r = crate::records::adopt::adopt(f.mirrors.lane(), &f.db, &org, one, false, false);
+            assert_eq!(r.await.unwrap().adopted.len(), 1);
+
+            let away = f._dir.path().join("away.md");
+            eitri::fs::rename(b, &p, &away).unwrap();
+            let r = applied(b, &f, &[&p], json!([])).await;
+            assert_eq!(r.excised, 0);
+            // the notice names the entry that opens nothing now, and no mirror that ended
+            let said = r.notice.unwrap();
+            assert!(!said.contains("no longer keeps"), "{said}");
+            moved(&f, &p).await;
+            assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
+            assert!(!eitri::fs::present_async(&p).await);
+
+            edit(&away, "- [ ] y", "- [ ] y, my own words").await;
+            eitri::fs::rename(b, &away, &p).unwrap();
+            applied(b, &f, &[&p], json!([])).await;
+            let s = looked_at(&f, &p).await;
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            assert!(body(&f, &p, "2").await.contains("my own words"));
+            set_status(&f, &p, "1", "parked").await;
+            records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            let both = text(&p).await;
+            assert!(both.contains("**Status:** parked"), "{both}");
+            assert!(both.contains("- [ ] y, my own words"), "{both}");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A mirror with no record whose file is empty too has lost nothing: it stays a mirror.
+#[test]
+fn an_adopted_file_that_the_user_emptied_stays_a_mirror() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, "docs/plans/drgnx/v.ledger.md", "# L\n\n- a note\n").await;
+        eitri::fs::write_async(&p, "").await.unwrap();
+        file_seen(f.mirrors.lane(), &f.db, &p, Author::User)
+            .await
+            .unwrap();
+        // the head of an empty ledger is a record still: it goes too, as a revert takes it
+        let at = p.clone();
+        f.db.write(user_meta("graph/revert"), move |tx| {
+            for piece in pieces_in(tx.sql(), &at)? {
+                entity::retire(tx, piece.n)?;
+            }
+            assert!(pieces_in(tx.sql(), &at)?.is_empty());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+        restart(f.mirrors.lane(), &f.db).await.unwrap();
+        assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
+        assert_eq!(text(&p).await, "");
+    })
+}
+
+/// Pattern D. A revert takes back the transaction that made a record: its mirror has nothing to show, so it ends, and
+/// the file keeps its text.
+#[test]
+fn a_mirror_whose_records_a_revert_took_leaves_the_file_as_it_is() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = f.root.join(REL);
+        let (kind, doc) = (RecordKind::Plans, SMALL.to_owned());
+        let at = p.clone();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
+        let (_, made) = create(
+            f.mirrors.lane(),
+            &f.db,
+            &p,
+            &super::super::kind_name(kind),
+            Some(&f.root),
+            user_meta("records/write"),
+            move |tx| {
+                let ops = structure::ops_of(kind, &at, &doc, &[])
+                    .map_err(|e| CoordError::Refused(e.message().to_owned()))?;
+                let data: Vec<Value> = ops.iter().map(|o| data_of(o, &at, kind)).collect();
+                let acts = structure::diff(tx.sql(), &ops, &data)?;
+                let home = urdr::graph::entity::Home::found(None, "a fixture");
+                structure::apply_acts(acts, &ops, &data, Some((&mut *tx, home)))?;
+                Ok((ops[0].id.clone(), tx.id()))
+            },
+        )
+        .await
+        .unwrap();
+        let was = text(&p).await;
+        assert!(was.contains("### Task 2: b"), "{was}");
+        f.db.write(user_meta("graph/revert"), move |tx| {
+            let r = urdr::graph::hist::revert(tx, made)?;
+            assert!(matches!(r, urdr::graph::hist::Revert::Done { .. }), "{r:?}");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        ended_with(&f, &p, &was).await;
     })
 }
 
@@ -1127,4 +2580,27 @@ fn a_plan_mirror_lists_its_rulings_at_its_end() {
         assert_eq!(again.matches("## Rulings").count(), 1, "{again}");
         assert!(again.contains("y, fixed"), "{again}");
     })
+}
+
+/// Pattern D. The user saves the deny file and nothing tells the hub: the next move of the mirror neither reads nor writes
+/// the file.
+#[test]
+fn a_save_of_the_deny_file_is_in_force_at_the_next_move_of_a_mirror() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            assert_eq!(f.mirrors.lane().refusal(&p).await.unwrap(), None);
+            let list = json!({"version": 1, "entries": [{"kind": "file", "path": p}]});
+            let file = f._dir.path().join("config").join(norn::deny::DENY_FILE);
+            eitri::replace_file(b, &file, list.to_string().as_bytes()).unwrap();
+            assert!(f.mirrors.lane().refusal(&p).await.unwrap().is_some());
+            set_status(&f, &p, "1", "parked").await;
+            // it may say why it did not
+            let moved = records_changed(f.mirrors.lane(), &f.db, &p).await;
+            assert_eq!(text(&p).await, was, "{moved:?}");
+        })
+    })
+    .unwrap();
 }

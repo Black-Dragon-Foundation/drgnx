@@ -26,7 +26,7 @@ fn a_pack_with_no_built_grammar_reads_as_text_and_is_said_once_per_set() {
         let rust: Vec<_> = said.iter().filter(|(p, _)| p == "rust").collect();
         assert_eq!(rust.len(), 1, "{said:?}");
         assert!(matches!(rust[0].1, Unavailable::Grammar(_)), "{said:?}");
-        // Lisp has no pack grammar: it still chunks
+        // Lisp is a pack like the others: no grammar, no symbols
         let (_, symbols) = chunk_file(
             b,
             &set,
@@ -36,7 +36,8 @@ fn a_pack_with_no_built_grammar_reads_as_text_and_is_said_once_per_set() {
             "(defun f () 1)\n",
             BUDGET,
         );
-        assert_eq!(symbols.len(), 1);
+        assert!(symbols.is_empty(), "{symbols:?}");
+        assert!(set.said().iter().any(|(p, _)| p == "elisp"));
         // another set says it again: what is said is the set's, not the process's
         let other = ParserSet::text_only();
         chunk_file(b, &other, "a.rs", lang, false, text, BUDGET);

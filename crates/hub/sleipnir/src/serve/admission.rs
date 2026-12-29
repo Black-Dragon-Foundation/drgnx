@@ -1,6 +1,6 @@
-//! An offer's admission and a running job's grow (serve frame loop design, item 2): the owner checks what it keeps (the
-//! id, the slot holders, the ladder's stop), and the folder's and the machine's reads, the
-//! admission lock and the attempt's folder run on the `serve-admit` class, one at a time and in order. A full class
+//! An offer's admission (serve frame loop design, item 2): the owner checks what it keeps (the
+//! id, the slot holders, the controller's last `state` frame), and the folder's and the machine's reads, the room
+//! check on that frame and the attempt's folder run on the `serve-admit` class, one at a time and in order. A full class
 //! refuses the offer at once, saying so: the hub offers it again.
 
 use super::admit;
@@ -8,11 +8,10 @@ use super::attempts::{self, Meta};
 use super::calls::{self, AttemptKey};
 use super::work::{self, Ctx};
 use super::{Live, Next, Serve, now_s, platform, slot};
-use crate::linux::resize;
-use crate::linux::result::RESULT;
-use crate::proto::{Frame, JobRef};
+use crate::jobs::result::RESULT;
 use crate::sync::slot::SlotFamily;
 use forseti::{JobId, RunningJob};
+use hofr::{Frame, JobRef};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -25,7 +24,7 @@ pub(super) struct OfferAsk {
     priority: forseti::Priority,
     expected: Option<forseti::Expected>,
     input_key: String,
-    sizing: Option<forseti::Basis>,
+    est: forseti::estimate::KeyEstimate,
 }
 
 impl OfferAsk {
@@ -42,16 +41,14 @@ struct OfferIn {
     priority: forseti::Priority,
     expected: Option<forseti::Expected>,
     input_key: String,
-    sizing: Option<forseti::Basis>,
+    est: forseti::estimate::KeyEstimate,
     /// The running jobs that read a slot of the offer's family, with their input keys.
     holders: Vec<(String, String)>,
-    /// The ladder stops admissions.
-    stop: bool,
     island: Option<forseti::Island>,
     /// Our started attempts' records and folders.
     started: Vec<(Meta, PathBuf)>,
-    probes_running: u32,
-    last_start: forseti::LastStart,
+    /// The controller's last `state` frame: the room the admission reads, by the one formula.
+    frame: forseti::control::StateFrame,
 }
 
 /// What an offer's call came to.
@@ -59,18 +56,12 @@ enum OfferOut {
     /// The answer, as it is.
     Answer(Frame),
     /// The machine has no room now: the hub hears why, and offers it again.
-    Waited {
-        r: JobRef,
-        no: admit::Refused,
-        priority: forseti::Priority,
-        cores_min: u32,
-    },
+    Waited { r: JobRef, no: admit::Refused },
     /// Admitted: the attempt's folder and record are made.
     Admitted {
         dir: PathBuf,
         meta: Box<Meta>,
-        unit_peaks: Vec<u64>,
-        /// The key's measured parallelism (`Estimate::Known::parallel`): the most tokens its job can use.
+        /// The key's measured parallelism (`KeyEstimate::par_peak`): the most tokens its job can use.
         parallel: Option<f64>,
     },
 }
@@ -82,6 +73,10 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
         reason,
     })
 }
+
+/// The helpers a Linux runner bundle holds next to `sleipnir` (the list of the hub's `runners::bundle`, which a test of
+/// the hub keeps equal to the bundle script's): the key helper, the file-read recorder's shim and the view wrapper.
+const BUNDLE_HELPERS: [&str; 3] = ["drgnx-key", "drgnx-njosn", "drgnx-view"];
 
 /// The job and input key of attempt L when it reads a slot of family FAMILY, none when it does not. A started attempt
 /// reads the instance it leased; an admitted one that has not started reads none yet, but it will lease one at its
@@ -103,9 +98,29 @@ fn slot_reader(l: &Live, family: &str) -> Option<(String, String)> {
 }
 
 impl Ctx {
-    /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
-    /// the output pool, the ladder's stop, the disk, then the admission under the machine's lock.
+    /// Why this runner's bundle cannot run the health canary's proof, in words naming the file, or none. Only a Linux
+    /// runner that runs from a bundle (its binary is `sleipnir`, next to the helpers) is held to the list: a Mac bundle is
+    /// `sleipnir` alone, and a binary of another name (a test's) is no bundle.
+    fn bundle_lacks(&self, b: &saman::Blocking) -> Option<String> {
+        if !crate::platform::CHECKS_BUNDLE {
+            return None;
+        }
+        let exe = self.cfg.exe_path().ok()?;
+        if exe.file_name()? != "sleipnir" {
+            return None;
+        }
+        let dir = exe.parent()?;
+        BUNDLE_HELPERS
+            .iter()
+            .find(|h| !eitri::fs::present(b, dir.join(h)))
+            .map(|h| format!("the runner bundle in {} lacks `{h}`", dir.display()))
+    }
+
+    /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again, the
+    /// disk, then the admission on the controller's frame. The output pool is not asked here: its choice needs the
+    /// checkout, so the start makes it, one time ([`Ctx::lend`]).
     fn offer(&self, b: &saman::Blocking, o: OfferIn) -> OfferOut {
+        let lap = stund::Lap::start();
         let family = SlotFamily::of(&o.spec).id();
         if !o.input_key.is_empty() {
             let holders: Vec<(&str, &str)> = o
@@ -125,7 +140,9 @@ impl Ctx {
             }
         }
         let dir = attempts::dir(&self.cfg.root, &o.r.job, o.r.attempt);
-        if let Ok(meta) = attempts::read_meta(b, &dir) {
+        if let Ok(meta) = attempts::read_meta(b, &dir)
+            && !self.given_back_gone(b, &dir, &meta)
+        {
             // the same offer again (a lost answer): the same answer; anything else in that folder stays
             if meta.hub_id == self.cfg.hub_id && meta.r == o.r {
                 return OfferOut::Answer(Frame::Admit {
@@ -136,40 +153,29 @@ impl Ctx {
             let why = "this runner already holds that job's attempt from another placement";
             return refuse(o.r, why, None);
         }
-        if let Some(output) = self.outputs_busy(b, &o.spec) {
-            let why =
-                format!("every build folder of its `{output}` output is held by running jobs");
-            return refuse(o.r, why, Some(forseti::WaitReason::OutputBusy { output }));
-        }
-        // the hub's health canary is never refused for it: its end is the runner's proof, and the runner frozen by one job
-        // could never prove itself (proof run 10j2)
-        if o.stop && o.spec.kind != forseti::Kind::Canary {
-            return refuse(
-                o.r,
-                "the runner's memory ladder stops admissions",
-                Some(forseti::WaitReason::LadderStop),
-            );
+        // the health canary proves the bundle: a bundle that lacks a helper of the list fails the check now, by the
+        // file's name, and not at the first keyed or traced job (audit A9)
+        if o.spec.kind == forseti::Kind::Canary
+            && let Some(why) = self.bundle_lacks(b)
+        {
+            return refuse(o.r, why, None);
         }
         // the one floor is the policy's stop floor: admission reads the measured free space, and no pass that runs holds a job
         let mut limits = self.limits;
-        // a job the user or an agent started past its soft holds (`jobs start --force`): the battery, the pressure and
-        // the start gap are passed, and a probe waits for no probe slot. Memory, cores and the disk floor stay.
+        // a job the user or an agent started past its soft holds (`jobs start --force`): the battery is passed. Memory,
+        // cores and the disk floor stay.
         let forced = o.spec.derived.forced;
         if forced {
-            limits = limits.forced();
+            limits.no_jobs_on_battery = false;
         }
         if let Ok(df) = self.platform.df(b, &self.cfg.root) {
-            limits.disk.stop_below_gb = self
+            limits.disk_stop_gb = self
                 .disk_policy_for(b, df.total)
                 .stop_floor
                 .div_ceil(crate::sync::guard::GB);
         }
         let metas: Vec<Meta> = o.started.iter().map(|(m, _)| m.clone()).collect();
-        let ours: Vec<RunningJob> = work::running_of(
-            &metas,
-            |id| self.platform.current_mib(b, id),
-            |m| work::peak_told(b, &self.cfg.root, m),
-        );
+        let ours: Vec<RunningJob> = work::running_of(&metas, |id| self.platform.current_mib(b, id));
         let disk_unused_gib = o
             .started
             .iter()
@@ -185,53 +191,28 @@ impl Ctx {
             attempt: o.r.attempt,
             spec: &o.spec,
             priority: o.priority,
-            expected: o.expected,
             island: o.island.clone(),
             disk_unused_gib,
-            basis: o.sizing.clone(),
-            probes_running: if forced { 0 } else { o.probes_running },
+            est: o.est,
+            guard_mib: self.guard_mib(b, 0),
         };
-        let unit_peaks: Vec<u64> = match &offer.basis {
-            Some(forseti::Basis {
-                estimate: forseti::Estimate::Known { units, .. },
-                ..
-            }) => units.iter().map(|u| u.1).collect(),
-            _ => vec![],
-        };
-        let parallel = match &offer.basis {
-            Some(forseti::Basis {
-                estimate: forseti::Estimate::Known { parallel, .. },
-                ..
-            }) => *parallel,
-            _ => None,
-        };
+        let parallel = o.est.par_peak.map(f64::from);
         let here = admit::Here {
             b,
             probe: &*self.platform,
             limits: &limits,
-            scheduler: &self.scheduler,
+            frame: &o.frame,
             ours: &ours,
             now: now_s(),
         };
-        let admitted = admit::admit(b, &here, o.last_start, &offer);
+        let admitted = admit::admit(&here, &offer);
         let admitted = match admitted {
             Err(no) => {
-                return OfferOut::Waited {
-                    cores_min: o.spec.cores.min,
-                    r: o.r,
-                    no,
-                    priority: o.priority,
-                };
+                return OfferOut::Waited { r: o.r, no };
             }
             Ok(a) => a,
         };
-        // the hub's settings of the probe's reservation ride in the offer's basis
-        let follow = offer
-            .basis
-            .as_ref()
-            .map_or_else(Default::default, |b| b.settings.follow());
         let need_mib = o.spec.mem_mib.min;
-        let takes_part = o.spec.derived.jobserver;
         let meta = Meta {
             hub_id: self.cfg.hub_id.clone(),
             r: o.r.clone(),
@@ -239,9 +220,8 @@ impl Ctx {
             priority: o.priority,
             grant: admitted.grant,
             jobs: admitted.jobs,
-            probe: admitted.probe,
-            follow,
             expected: o.expected,
+            est: o.est,
             bundle: self.bundle.clone(),
             unit: None,
             record: forseti::attempt::Attempt::admitted(
@@ -253,11 +233,11 @@ impl Ctx {
             ),
             input_key: o.input_key,
             slot: None,
-            pool_base_mib: takes_part.then_some(admitted.grant.mem_cap_mib),
+            no_trace: None,
+            test_job: false,
         };
         // R1: the register entry first, then the folder; an entry that cannot be written refuses the offer
         if let Err(e) = self.register_job(b, &dir, &meta.spec) {
-            self.unreserve(b, &o.r);
             return refuse(o.r, format!("the disk register: {e}"), None);
         }
         let made = ["src", platform::OUTPUTS_DIR]
@@ -265,13 +245,20 @@ impl Ctx {
             .try_for_each(|d| eitri::fs::create_dir_all(b, dir.join(d)))
             .and_then(|()| attempts::write_meta(b, &dir, &meta));
         if let Err(e) = made {
-            self.unreserve(b, &o.r);
             return refuse(o.r, format!("the attempt's folder: {e}"), None);
+        }
+        // the admission's own time, the first phase of the attempt (desktop, 2026-12-22: admissions behind a register
+        // and a disk that synced held the next offers); a phase is a measure, a note that fails is said
+        if let Err(e) = crate::jobs::phases::note(
+            b,
+            &dir,
+            crate::jobs::phases::row(forseti::phase_row::name::ADMIT, &lap),
+        ) {
+            annall::eline!("sleipnir serve: the phase admit: {e}");
         }
         OfferOut::Admitted {
             dir,
             meta: Box::new(meta),
-            unit_peaks,
             parallel,
         }
     }
@@ -285,7 +272,7 @@ impl<W: Write + 'static> Serve<W> {
         priority: forseti::Priority,
         expected: Option<forseti::Expected>,
         input_key: String,
-        sizing: Option<forseti::Basis>,
+        est: forseti::estimate::KeyEstimate,
     ) -> Next {
         if r.job.is_empty() || !r.job.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return self.refuse(r, "a job id is letters and digits");
@@ -296,7 +283,7 @@ impl<W: Write + 'static> Serve<W> {
             priority,
             expected,
             input_key,
-            sizing,
+            est,
         });
         self.offers_go()
     }
@@ -307,17 +294,36 @@ impl<W: Write + 'static> Serve<W> {
         if self.running("offer") {
             return Next::Go;
         }
+        // no look at the machine yet (a start, or a read that failed): the offers wait for the first one, an event
+        if self.link.last.is_none() {
+            return Next::Go;
+        }
+        // the last offer's answer is out: the state its judging made goes after it
+        if self.flush_state() == Next::Stop {
+            return Next::Stop;
+        }
+        // the room an offer is judged on is the frame the hub last heard: the admission and the frame never disagree
+        let Some(frame) = self.link.sent_frame() else {
+            return Next::Go;
+        };
         let Some(OfferAsk {
             r,
             spec,
             priority,
             expected,
             input_key,
-            sizing,
+            est,
         }) = self.offers_wait.pop_front()
         else {
-            return Next::Go;
+            // no job is in flight: the job the last answer was for used up the pull, so a runner in `fill` pulls again
+            return self.fill_pull();
         };
+        // the job answers a pull of this runner's controller, which said it could start one: the controller learns of it (a
+        // job with no rows arms the settle) and refuses nothing; the lock's own checks follow in the call
+        self.link.defer = true;
+        if self.pulled_job(&r, est) == Next::Stop {
+            return Next::Stop;
+        }
         // a slot instance moves to new inputs only once no running job reads it at others (a writer reads its own
         // copy); with the family at its limit and every instance read at other inputs, the job waits and holds nothing
         let family = SlotFamily::of(&spec).id();
@@ -332,9 +338,8 @@ impl<W: Write + 'static> Serve<W> {
             priority,
             expected,
             input_key,
-            sizing,
+            est,
             holders,
-            stop: self.stop_admitting,
             island: self.island_state(),
             started: self
                 .live
@@ -342,89 +347,9 @@ impl<W: Write + 'static> Serve<W> {
                 .filter(|l| l.meta.started().is_some() || !l.ended())
                 .map(|l| (l.meta.clone(), l.dir.clone()))
                 .collect(),
-            probes_running: u32::try_from(self.live.values().filter(|l| l.meta.probe).count())
-                .unwrap_or(u32::MAX),
-            last_start: self.last_start,
+            frame,
         };
         self.admit_call(o)
-    }
-
-    /// Grows each running job of CANDIDATES (the platform said it runs near its cap) while the machine has room
-    /// ([`admit::grow`], on the admission class, holding the attempt), OURS our running jobs at the sample. The grown
-    /// grant is recorded in the attempt's folder there, and here when the call ends.
-    pub(super) fn grow(
-        &mut self,
-        candidates: Vec<(AttemptKey, resize::Sized)>,
-        ours: &[RunningJob],
-    ) {
-        for (key, job) in candidates {
-            if self.busy(&key) {
-                continue;
-            }
-            let Some(l) = self.live.get(&key) else {
-                continue;
-            };
-            let id = l.meta.r.job.clone();
-            if l.ended() || self.paused.contains(&id) {
-                continue;
-            }
-            let g = admit::Grow {
-                job,
-                reservation: admit::reservation_job(&id, l.meta.r.attempt),
-                head: self.head,
-            };
-            let (ctx, ours) = (self.ctx(), ours.to_vec());
-            let (dir, mut meta) = (l.dir.clone(), l.meta.clone());
-            let k = key.clone();
-            let work = move |b: &saman::Blocking| {
-                let p = &ctx.platform;
-                let here = admit::Here {
-                    b,
-                    probe: &**p,
-                    limits: &ctx.limits,
-                    scheduler: &ctx.scheduler,
-                    ours: &ours,
-                    now: now_s(),
-                };
-                let grown = admit::grow(b, &here, &g, |r| p.resize(b, r));
-                match grown {
-                    Ok(Some(r)) => {
-                        annall::eline!(
-                            "sleipnir serve: {id} grows from {} to {} MiB",
-                            r.from_mib,
-                            r.to_mib
-                        );
-                        meta.grant.mem_cap_mib = r.to_mib;
-                        meta.grant.reserve_mib += r.delta_mib();
-                        if let Err(e) = attempts::write_meta(b, &dir, &meta) {
-                            annall::eline!("sleipnir serve: {id}'s grown grant: {e}");
-                        }
-                        Some((r.to_mib, r.delta_mib()))
-                    }
-                    Ok(None) => None,
-                    Err(e) => {
-                        annall::eline!("sleipnir serve: {id} can't grow: {}", e.why);
-                        None
-                    }
-                }
-            };
-            let then = move |s: &mut Serve<W>,
-                             _b: &saman::Blocking,
-                             done: villa::Result<Option<(u64, u64)>>| {
-                match done {
-                    Ok(Some((to, delta))) => {
-                        if let Some(l) = s.live.get_mut(&k) {
-                            l.meta.grant.mem_cap_mib = to;
-                            l.meta.grant.reserve_mib += delta;
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => annall::eline!("sleipnir serve: {}'s grow: {e}", k.0),
-                }
-                Next::Go
-            };
-            self.call(&calls::ADMIT, "grow", Some(key), work, then);
-        }
     }
 
     /// Offer O on the admission class. A guard pass that runs holds nothing: admission reads the measured free space only.
@@ -440,7 +365,7 @@ impl<W: Write + 'static> Serve<W> {
             move |s, _b, done| {
                 let answered = match done {
                     Ok(out) => s.offered(out),
-                    // the class is full (a grow holds its places): the hub hears so, and offers it again when this runner
+                    // the class is full (an admission holds its places): the hub hears so, and offers it again when this runner
                     // answers another offer or finishes an attempt
                     Err(e) => s.send(&Frame::Refuse {
                         r,
@@ -460,72 +385,34 @@ impl<W: Write + 'static> Serve<W> {
     fn offered(&mut self, out: OfferOut) -> Next {
         match out {
             OfferOut::Answer(f) => {
-                // refused for the ladder's stop: the room says it is stopped (the next read finds it) and, when the
-                // stop is over, says that too
-                if matches!(
-                    &f,
-                    Frame::Refuse {
-                        reason: Some(forseti::WaitReason::LadderStop),
-                        ..
-                    }
-                ) {
-                    self.ready_due = true;
+                // refused after the controller let it start (the disk): nothing started, so its settle ends
+                if let Frame::Refuse { r, .. } = &f {
+                    self.link.unstart(&r.job);
                 }
                 self.send(&f)
             }
-            OfferOut::Waited {
-                r,
-                no,
-                priority,
-                cores_min,
-            } => {
-                // a P1–P2 job waiting for CPU: the running P4–P5 jobs yield at the next `ready`
-                if no.reason == Some(forseti::WaitReason::Threads)
-                    && matches!(priority, forseti::Priority::P1 | forseti::Priority::P2)
-                {
-                    self.p12_waiting = true;
-                    self.p12_cores = self.p12_cores.max(cores_min);
-                }
-                // a refusal for a pressure over its limit: `ready` is read on the beat until that figure is under it
-                if let Some(forseti::WaitReason::Pressure { what, limit, .. }) = &no.reason {
-                    self.pressure_over.refused(what, *limit);
+            OfferOut::Waited { r, no } => {
+                // a check after the controller's refused it: nothing started, so its settle ends
+                if !matches!(no.reason, Some(forseti::WaitReason::Gap { .. })) {
+                    self.link.unstart(&r.job);
                 }
                 // once per wait: the offer comes again until it is admitted
                 if self.waited.insert(r.job.clone()) {
                     self.mark(&r.job, "waited", &no.why);
                 }
-                // a refusal for room is followed by the room as the admission counted it, with a newer version: the hub
-                // offers no job that needs more until a later room says there is more
-                let room = match &no.reason {
-                    Some(forseti::WaitReason::NoRoom { need_mib, free_mib }) => {
-                        Some(self.room.refused(&r.job, *need_mib, *free_mib))
-                    }
-                    // the same for disk: what the job needs there with what admitted jobs reserve, and the disk as read
-                    Some(forseti::WaitReason::DiskNeed {
-                        free_mib,
-                        need_mib,
-                        reserved_mib,
-                        stop_mib,
-                    }) => Some(self.room.refused_disk(
-                        &r.job,
-                        need_mib + reserved_mib,
-                        forseti::attempt::DiskRoom {
-                            free_mib: *free_mib,
-                            stop_mib: *stop_mib,
-                        },
-                    )),
-                    Some(forseti::WaitReason::DiskFloorStop { free_mib, stop_mib }) => {
-                        Some(self.room.refused_disk(
-                            &r.job,
-                            0,
-                            forseti::attempt::DiskRoom {
-                                free_mib: *free_mib,
-                                stop_mib: *stop_mib,
-                            },
-                        ))
-                    }
-                    _ => None,
-                };
+                // the hub is the one owner of who waits and who keeps room: the runner keeps no job of its own, and
+                // the controller holds for none. A read-only disk arms the free-space check: an idle runner has no
+                // other event that reports the disk as writable again
+                let disk = matches!(
+                    &no.reason,
+                    Some(
+                        forseti::WaitReason::DiskNeed { .. }
+                            | forseti::WaitReason::DiskFloorStop { .. }
+                            | forseti::WaitReason::DiskReadOnly
+                    )
+                );
+                let pressure = matches!(&no.reason, Some(forseti::WaitReason::Pressure { .. }));
+                self.link.refused(&r.job, disk, pressure);
                 // a disk that is low may need a pass: an event of the wait, never a hold of the job
                 let disk_wait = matches!(
                     &no.reason,
@@ -534,13 +421,9 @@ impl<W: Write + 'static> Serve<W> {
                             | forseti::WaitReason::DiskFloorStop { .. }
                     )
                 );
-                // the disk's own state (read-only, btrfs with no space to allocate): no pass can end it, so the disk is
-                // reported now and at every disk event after, until an offer is admitted: the hub holds the job until a
-                // report says the disk is fine
-                let health_wait = matches!(
-                    &no.reason,
-                    Some(forseti::WaitReason::DiskReadOnly | forseti::WaitReason::DiskAlloc)
-                );
+                // the disk went read-only: no pass can end it, so the disk is reported now and at every disk event
+                // after, until an offer is admitted: the hub holds the job until a report says the disk is fine
+                let health_wait = matches!(&no.reason, Some(forseti::WaitReason::DiskReadOnly));
                 if self.send(&Frame::Refuse {
                     r,
                     why: no.why,
@@ -553,14 +436,10 @@ impl<W: Write + 'static> Serve<W> {
                     self.health_owed = true;
                     return self.disk_report();
                 }
-                let sent = match room {
-                    Some(room) => self.send_room(room),
-                    None => Next::Go,
-                };
-                if sent == Next::Stop {
-                    return Next::Stop;
-                }
+                // the state that judged the pulled job goes; the next look judges no job, and its state follows
+                self.ready_due = true;
                 if disk_wait {
+                    self.disk.check_soon();
                     return self.disk_event();
                 }
                 Next::Go
@@ -568,7 +447,6 @@ impl<W: Write + 'static> Serve<W> {
             OfferOut::Admitted {
                 dir,
                 meta,
-                unit_peaks,
                 parallel,
             } => {
                 let r = meta.r.clone();
@@ -579,15 +457,13 @@ impl<W: Write + 'static> Serve<W> {
                 self.waited.remove(&r.job);
                 self.health_owed = false;
                 if takes_part {
-                    // what the pool knows of the job from its admission to its end: its units, its first cap, its bound
-                    self.pool_jobs.insert(
-                        r.job.clone(),
-                        super::pool::Entry::admitted(unit_peaks, grant.mem_cap_mib, parallel),
-                    );
+                    // what the pool knows of the job from its admission to its end: its bound
+                    self.pool_jobs
+                        .insert(r.job.clone(), super::pool::Entry::admitted(parallel));
                 }
                 self.mark(&r.job, "admitted", "");
-                self.room.admitted(&r.job);
-                // what it holds is a change of the room: the next loop reads the machine and says so
+                self.link.released(&r.job);
+                // what it holds is a change of the state: the next loop reads the machine and says so
                 self.ready_due = true;
                 self.send(&Frame::Admit { r, grant })
             }
@@ -598,8 +474,8 @@ impl<W: Write + 'static> Serve<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::Nonce;
     use forseti::{Grant, Priority};
+    use hofr::Nonce;
 
     /// An attempt of job JOB at input key KEY: started on instance 0 of the test spec's family, or only admitted.
     fn live(job: &str, key: &str, started: bool) -> Live {
@@ -622,15 +498,15 @@ mod tests {
                     reserve_mib: 128,
                 },
                 jobs: 1,
-                probe: false,
-                follow: Default::default(),
                 expected: None,
+                est: Default::default(),
                 bundle: "v1".into(),
                 unit: None,
                 record: forseti::attempt::Attempt::restored("j", 1, 0, 0, started.then_some(0)),
                 input_key: key.into(),
                 slot: started.then_some(slot),
-                pool_base_mib: None,
+                no_trace: None,
+                test_job: false,
             },
         )
     }

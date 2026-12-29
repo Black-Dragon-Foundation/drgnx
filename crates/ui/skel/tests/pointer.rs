@@ -1,9 +1,7 @@
 //! T1 tests of the pointer against nh-recorder: motion in device pixels, scroll frames, cursor shapes and press serials.
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use skel::api::{NHSHELL_CURSOR_POINTER, NHSHELL_CURSOR_TEXT, ShellBackend, WindowDesc};
 use skel::event::*;
 use skel::wayland::WaylandShell;
@@ -64,6 +62,48 @@ mod pointer {
             rec.control(b, r#"{"cmd":"pointer","pos":[102,50]}"#);
             let m = pointer_ev(&wait_event(&mut shell, Kind::PointerMotion));
             assert_eq!((m.x, m.y), (153.0, 75.0));
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_button_carries_the_pointers_place() {
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b, "mutter");
+            rec.control(b, r#"{"cmd":"scale","value120":180}"#);
+            wait_for(
+                &mut shell,
+                |e| matches!(e.event, ShellEvent::Scale(s) if s.scale120 == 180),
+            );
+            rec.control(b, r#"{"cmd":"pointer","pos":[100,50]}"#);
+            wait_event(&mut shell, Kind::PointerEnter);
+            for state in ["press", "release"] {
+                rec.control(
+                    b,
+                    &format!(r#"{{"cmd":"button","button":272,"state":"{state}"}}"#),
+                );
+                let ev = wait_event(&mut shell, Kind::Button);
+                assert_eq!(ev.window, id);
+                let p = pointer_ev(&ev);
+                assert_eq!((p.x, p.y), (150.0, 75.0), "{state}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// A compositor with no fractional scale says the integer buffer scale, and the unit is the same one.
+    #[test]
+    fn motion_in_device_px_at_an_integer_scale() {
+        saman::entry(|b| {
+            let (rec, mut shell, _) = setup(b, "no-fractional");
+            rec.control(b, r#"{"cmd":"scale","value120":240}"#);
+            wait_for(
+                &mut shell,
+                |e| matches!(e.event, ShellEvent::Scale(s) if s.scale120 == 240),
+            );
+            rec.control(b, r#"{"cmd":"pointer","pos":[100,50]}"#);
+            let e = pointer_ev(&wait_event(&mut shell, Kind::PointerEnter));
+            assert_eq!((e.x, e.y), (200.0, 100.0));
         })
         .unwrap();
     }

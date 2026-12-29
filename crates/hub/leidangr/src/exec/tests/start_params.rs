@@ -115,3 +115,21 @@ fn a_container_image_off_the_list_or_by_tag_is_refused_at_submit() {
     })
     .unwrap();
 }
+
+/// [D] `jobs run --image NAME` runs in the image that the allow-list holds for NAME, also where `runners.image` names
+/// another: that setting is for a job that names no image.
+#[test]
+fn a_named_image_is_the_jobs_whatever_the_runners_image_is() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let mut s = container_spec(d.path());
+            s.place.image = Some(format!("registry.example/other@sha256:{}", "b".repeat(64)));
+            let id = r.start(s).await.unwrap();
+            let job = r.queue().unwrap().job(&id).await.unwrap().unwrap();
+            assert_eq!(job.place.image.as_deref(), Some(REF));
+        })
+    })
+    .unwrap();
+}

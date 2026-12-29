@@ -156,16 +156,26 @@ pub async fn gather(
     cwd: &Path,
     task: Option<&str>,
     up_to: Option<i64>,
-) -> Facts {
+) -> (Facts, Vec<String>) {
     let brief = match task {
-        Some(t) => crate::brief::for_dispatch(front, t, Some(sid)).await,
+        Some(t) => crate::brief::for_dispatch(front, t, Some(sid)).await.ok(),
         None => None,
     };
     let (s, t) = (sid.to_owned(), task.map(str::to_owned));
-    let read = front
-        .writer()
-        .db
-        .read(move |c| {
+    // the summary is the next agent's prompt: what the deny list keeps out is not in it, and nothing of the graph is
+    // when the list cannot be asked
+    let number = front.tools().graph().map(|g| g.deny.number());
+    let judge = match front.tools().graph() {
+        Some(g) => norn::kept::kept_out(&front.writer().db, &g.deny)
+            .await
+            .map_err(|e| tracing::warn!(sid, "handoff: the deny list could not be asked: {e}"))
+            .ok(),
+        None => None,
+    };
+    let no_list = || norn::store::CoordError::Refused("the deny list could not be asked".into());
+    let read = match &judge {
+        None => Err(no_list()),
+        Some(judged) => judged.read(&front.writer().db, move |c, deny| {
             // a step names its session by entity id
             let steps = norn::read::steps::for_session(c, &format!("session:{s}"), 0)?;
             let ids: std::collections::HashSet<i64> = steps.iter().map(|x| x.id).collect();
@@ -199,7 +209,7 @@ pub async fn gather(
             })?;
             for row in rows {
                 let (id, title, status, body, stamp, ver) = row?;
-                if !in_cut(stamp, ver) {
+                if !in_cut(stamp, ver) || deny.keeps(&id) {
                     continue;
                 }
                 let mut line = format!("{id}: {}", title.unwrap_or_default());
@@ -218,9 +228,10 @@ pub async fn gather(
                     } else {
                         norn::write::tasks::entity_id(t)
                     };
-                    match urdr::graph::entity::by_id(c, &id)? {
+                    match urdr::graph::entity::by_id(c, &id)?.filter(|te| !deny.keeps(&te.id)) {
                         Some(te) => crate::runner::effects::reports_of(c, te.n)?
-                            .first()
+                            .iter()
+                            .find(|e| !deny.keeps(&e.id))
                             .map(|e| crate::runner::effects::report_of(c, e))
                             .transpose()?
                             .map(|r| report_text(&r)),
@@ -231,13 +242,31 @@ pub async fn gather(
             };
             Ok((decisions, report, step_facts(&steps, up_to)))
         })
-        .await;
+        .await,
+    };
     let (decisions, report, (steps, snapshot, at_cut)) = match read {
         Ok(x) => x,
         Err(e) => {
             tracing::warn!(sid, "handoff: the graph could not be read: {e}");
             (Vec::new(), None, (None, None, None))
         }
+    };
+    // under another list than the one that judged them, the records do not go into the summary
+    let moved = match (front.tools().graph(), number) {
+        (Some(g), Some(number)) => g.deny.moved_since(number).await,
+        _ => false,
+    };
+    let (decisions, report) = if moved {
+        (Vec::new(), Some(norn::deny::LIST_MOVED.to_owned()))
+    } else {
+        (decisions, report)
+    };
+    let report = match judge.as_ref().and_then(norn::kept::KeptOut::note) {
+        Some(note) => Some(match report {
+            Some(r) => format!("{r}\n{note}"),
+            None => note,
+        }),
+        None => report,
     };
     let head = match (up_to, at_cut) {
         (Some(_), head) => head,
@@ -249,25 +278,34 @@ pub async fn gather(
                 .flatten()
         }
     };
-    Facts {
+    // what the summary comes from, for the deny list to be asked again before it is sent
+    let mut records = judge
+        .as_ref()
+        .map(norn::kept::KeptOut::passed)
+        .unwrap_or_default();
+    records.extend(task.map(crate::brief::record_of_task));
+    let facts = Facts {
         brief,
         decisions,
         report,
         head,
         steps,
         snapshot,
-    }
+    };
+    (facts, records)
 }
 
-/// The summary a session that replaces SID is prompted with; with UP_TO, of SID as it was at that step.
+/// The summary a session that replaces SID is prompted with, and the records that it comes from; with UP_TO, of SID as
+/// it was at that step.
 pub async fn summary(
     front: &dyn Host,
     sid: &str,
     cwd: &Path,
     task: Option<&str>,
     up_to: Option<i64>,
-) -> String {
-    compose(&gather(front, sid, cwd, task, up_to).await)
+) -> (String, Vec<String>) {
+    let (facts, records) = gather(front, sid, cwd, task, up_to).await;
+    (compose(&facts), records)
 }
 
 #[cfg(test)]

@@ -18,20 +18,27 @@ is the built-in `GITHUB_TOKEN`.
 
 Removed in this change: `CI`, `Runtime`, `Test images` and `Reduced tier VM` (their Linux jobs run locally; the macOS
 jobs of `Runtime` come back as a workflow of their own), the `sccache` action, and every reference to the retired
-Nidhogg editor's integration line and its GitHub App (`NIDHOGG_LINE_APP_ID`, `NIDHOGG_LINE_APP_KEY`). The scripts that
+retired editor's integration line and its GitHub App. The scripts that
 only those workflows used stay under `.github/ci/` until the local replacements are in.
 
 ## The dev profile
 
-Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, xtask, and the artifact `conformance-bin`) builds
-one variant of each crate, so a warm folder of the runners' output pool serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
+Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, xtask, and the conformance shards) builds
+one variant of each crate, so one build result on the runner serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
 (`line-tables-only`), the same incremental setting and the same cargo features. The workspace `Cargo.toml` sets
-`[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
+`[profile.dev] debug = "line-tables-only"` for the workspace's own crates, so a cargo run outside the runners builds
+the same variant, and `[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
 debug information, and the debug information of the workspace's own crates is kept in `.dwo` files beside the objects
 (`split-debuginfo = "unpacked"`). A package override wins over the stages' `CARGO_PROFILE_DEV_DEBUG`, so the variable
 never gives a dependency debug information back. A backtrace through a dependency names no line, and a debugger cannot step
 into dependency code; set `debug = true` for the one package in a local, uncommitted `[profile.dev.package.NAME]` when you
 must. A change of this setting changes every dependency unit hash once (one cold build).
+
+### Why a run was cold
+
+The cargo preset runs `build`, `check` and `clippy` with `-v` and drops the `Running` and `Fresh` lines from stderr. The job
+log keeps one `Dirty CRATE vVERSION: reason` line for each unit that cargo rebuilt (the file that changed, or the flag or
+fingerprint that differed), so a cold run names its cause. A run with no `Dirty` line rebuilt nothing.
 
 ## The workspace is built once
 
@@ -40,25 +47,83 @@ libraries and binaries are among the targets). A first step of libraries and bin
 build a second time, because resolver 2 gives the dependencies of a build that has dev-dependencies other features than those
 of a build without them.
 
-`nextest` names `outputs-share = "compiled"`, as `build` does. It starts in a
-copy (a reflink) of a pool folder of the share, so its `cargo` finds the build output and compiles only what its stage adds
-(the test binaries it alone needs). The copy carries the seed's manifest and the mtimes of its sources, and a borrow gives
-each source equal to the manifest those mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a seeded folder at an
-unchanged tree compiles no workspace crate, whichever checkout holds the files. `clippy` writes metadata only and is of
-another share. A stage takes its own folder only when no folder of the share is closer to its tree, else it copies that one;
-a copy is a shared read, so any number of stages copy the folder of `build` at the same time (docs/develop/sleipnir.md,
-"The output pool").
+`nextest`, `doctest` and the three conformance shards say `outputs-from = "build"`: each starts from the result that `build` of
+the same check made, compiles nothing and leaves no result. A follower must have the features and flags of `build`
+(`--features`, `--locked`, a profile, a target): else the result holds units built for other features, and the runner stops the
+stage. The pack's tests in `xtask/tests` (`drgnx_followers.rs`) check it.
+In a scoped check (`nextest=package(x)`) the share of `build` carries the salt of the scope (`scope::share`, the one function
+that salts a share), and the followers start from that scoped result.
 
-The conformance rows run in three shards, `conformance-1` to `conformance-3`: a group folder of `test/conformance` belongs to
-the shard `cksum(name) mod 3` names, so each shard has its own groups and its own pass records. The pipeline `conformance`
-runs the three, and the gate needs each one. A row filter names one shard: `conformance-2=GROUP/*`. A shard compiles nothing and runs
-no cargo (proof run ipf6: three shards compiled the hub at once): it runs `domr` from the artifact `conformance-bin`, one build
-for the tree that holds the workspace's binaries and the plugin fixtures, used read-only, so a shard asks for the memory of a
-hub and its cases (the pack test `the_conformance_shards_run_no_cargo_and_start_from_the_one_artifact`).
+A job over a result gets the times of its sources from the manifest of that result: a source equal to the manifest has the time
+that the build saw (docs/develop/sleipnir.md, "The declared outputs"), so a stage at an unchanged tree compiles no workspace
+crate, whichever checkout holds the files. `clippy` writes metadata only and is of another share. Any
+number of stages start from the result of `build` at the same time (docs/develop/sleipnir.md, "The results of builds").
+
+The conformance rows run in three shards, `conformance-1` to `conformance-3`: each shard runs
+`domr --shard K/3 --timings test/conformance/timings.json` (K is the shard's `CONFORMANCE_SHARD`), so each row is in
+exactly one shard, balanced by the time of each row, and the three shards run the suite once between them (a shard with no
+`--shard`, or with units that no selection narrowed, ran every row: the gate of 2026-12-19 ran all 798 rows three times).
+The pipeline `conformance`
+runs the three, and the gate needs each one. A row filter on the pipeline, `conformance=GLOB`, goes to every shard: a shard that owns no row of it ends 0 with the note `no row matches`, its `regex:` parser counts the rows from the runner's row lines (`PASS group/name`, `FAIL group/name: why`, `SKIP group/name (why)`; a skipped row is not a run), and the check fails with `no row matches GLOB` when the sum over the shards is 0 (a run with no filter that finds no row at all still fails). `conformance-2=GLOB` names one shard (its share of the rows that match).
+
+A shard runs the binaries that `build` built for its tree, over the result of `build`; nothing builds them a
+second time (the artifact `conformance-bin` did, about 330 s and 11 GB for each tree, and the shards waited for it: the
+held-inputs findings of 2026-12-20). The shard's program, `test/jobs/conformance.sh`, works in three steps:
+
+1. It runs `build`'s own cargo command (`cargo build --workspace --all-targets` with the flags its `run` gives before `--`,
+   in `build`'s environment and with the same compiler cache). The shard starts from the result that `build` of its check
+   made, so every unit is fresh and cargo compiles nothing. The program counts the units that were not fresh and prints
+   `conformance: N of M units were not fresh`: a count above 0 is a fault to report.
+2. It builds the plugin fixtures that the `hooks/*` rows install: brokkr's `host` test writes them to
+   `target/plugin-fixtures` of the tree.
+3. It runs `domr` and the hub from the target folder of step 1. A shard of a whole run (no selection) that ran no row ends
+   red with `ran no row`; a skipped row is not a run.
+
+The pack tests `the_conformance_shards_run_the_build_stages_binaries_over_its_result` and
+`the_conformance_shards_run_what_build_compiles` keep this so.
 
 The nested workspaces under `crates/` (`hrista`, the plugin fixtures and template, the fuzz crates) keep the profile of their
 own. The `workspaces` stage only runs `cargo clippy` over them, which writes metadata and no debug information, so the setting
 changes nothing there (the pack test `drgnx_dev_profile_has_no_debug_for_dependencies` keeps this true).
+
+## Build scope
+
+A filter that names its packages type-checks only those packages. Of drgnx's stages, only `clippy` carries
+`scope-from = "nextest"`: a re-check `clippy nextest=package(a) | package(b)` type-checks a and b only, each with every
+feature (`--all-features`). The stages `build` and `nextest` have no scope: with each filter they build every test program of
+the workspace, and the filter only selects the tests that run.
+
+A pack may give a scope to any stage that compiles. When the check's `nextest=FILTER` says which packages it can select,
+`{scope}` in the stage's `run` is `-p A -p B`, and `{scope-features}` holds the `scope-features` of those packages only
+(`cargo -p X --features Y/f` fails when `Y` is not selected). Otherwise `{scope}` is `--workspace`.
+
+The rule (`forseti::filterset::packages`) never guesses:
+- `package(X)` and `package(=X)` select exactly X.
+- `a & b` has the scope of the parts that have one (their intersection); a part with none only narrows it:
+  `package(a) & !test(/x/)` is {a}.
+- `a | b` has a scope only when each side has one (their union): `package(a) | test(/x/)` has none.
+- A negation, `package(~X)`, a glob or a regex, `deps()` and `rdeps()` give no scope. The hub reads no `Cargo.toml`, so it
+  cannot list the dependents of a package. Name them: `package(a) | package(b)`.
+
+With no scope such a stage compiles the workspace, and the reply of `jobs check` says "add package(…) to the filter to
+build less". A gate (`--role gate`, `jobs green`) and a check with no filter always compile the workspace.
+
+A scoped stage has the stage identity of its packages (the scope is in the entry hash), so a pass or a join of the
+workspace stage never answers it, and the reverse. Its results are its own (`outputs-share` gets a suffix from the set),
+because it unifies features its own way: each package set costs one more result, and the normal eviction
+removes the old ones. Where a stage has `scope-features`, only a package with an entry there gets its features; a
+dependency that is not in the filter builds with the features that the selected packages ask of it.
+
+## The macOS type-check
+
+The stage `clippy-macos` runs clippy for `aarch64-apple-darwin` and `x86_64-apple-darwin` over `jord`,
+`sleipnir`, `leidangr`, `ratatoskr`, `draugr`, `eitri`, `saman` and `forseti` (and what they depend on), with every
+feature (`xtask/apple-clippy.sh`). A crate that is named has its tests checked too; of a dependency, only the library is.
+Nothing is linked and nothing runs, so it says that the macOS code still type-checks, and no more.
+Some build scripts compile C for the target (ring), and there is no Apple
+toolchain on Linux: zig's C compiler does it, against the macOS headers that zig carries. The CI image holds both
+standard libraries (`test/container/mise.toml`). It is a stage of the gate. Run it alone with
+`drgnx jobs check WORKTREE clippy-macos` for a change to macOS code.
 
 ## The workflows check
 
@@ -104,7 +169,7 @@ The whole of `docs/` is published to GitHub Pages as one book, built with [mdBoo
 - `docs/book.toml` configures it: no preprocessors (so `standards/README.md` stays `README.html` and the links to it
   resolve), mdBook's own light and dark themes.
 - `.github/workflows/docs-pages.yml` (`Documentation book`) runs on a push to `main` or a pull request that changes
-  `docs/` or the workflow, and on demand. Its `build` job fails when a page of `docs/` is not in `SUMMARY.md`, fetches
+  `docs/` or the workflow, and on demand. Its `build` job fails when a page of `docs/` is not in `SUMMARY.md` (`cargo xtask doc-summary`, the standards rule `page-in-summary`), fetches
   mdBook by version and checksum, and builds the book. Only a run on `main` deploys (`deploy`, with `pages: write` and
   `id-token: write` in that job alone); a pull request builds without deploying, so breakage shows.
 - The repository's Pages source is "GitHub Actions" (Settings, Pages).

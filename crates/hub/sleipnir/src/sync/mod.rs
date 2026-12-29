@@ -28,16 +28,21 @@ pub mod cred;
 pub mod fs;
 pub mod git;
 pub mod guard;
+pub mod listing;
 pub mod mirror;
 pub(crate) mod mtimes;
 pub mod outputs;
-pub(crate) mod pick;
 pub mod register;
+pub mod results;
 pub mod returned;
+pub mod share;
 pub mod slot;
+pub mod sources;
+#[cfg(test)]
+mod sources_tests;
 
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 
 /// Why a sync step refused or failed. Nothing here is retried another way.
 #[derive(Debug)]

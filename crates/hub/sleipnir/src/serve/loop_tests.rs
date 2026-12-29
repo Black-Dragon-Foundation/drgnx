@@ -6,7 +6,7 @@
 
 use super::platform::fake::{Fake, Gate};
 use super::*;
-use crate::proto::{FrameReader, SlowCall};
+use hofr::{FrameReader, SlowCall};
 use std::sync::mpsc::{Receiver, Sender};
 
 /// How long a test waits for a frame it expects (a failure's bound, never what makes a test pass).
@@ -68,17 +68,13 @@ fn cfg(d: &Path) -> Config {
         root: d.join("root"),
         prefix: "t".into(),
         hub_id: "hubA".into(),
-        profile: Profile::Dedicated,
         name: "fake".into(),
         watchdog: None,
         allow: Default::default(),
-        reserve_mib: None,
-        reserve_threads: None,
         io_pct: None,
         island: None,
         features: vec![],
         exe: None,
-        scheduler: None,
         light: false,
     }
 }
@@ -90,11 +86,15 @@ fn start(d: &Path, fake: Fake) -> Hub {
 
 /// [`start`], with the owner's watchdog saying to SAY.
 fn start_said(d: &Path, fake: Fake, say: calls::Say) -> Hub {
+    start_cfg(cfg(d), fake, say)
+}
+
+/// [`start_said`] on CFG.
+fn start_cfg(cfg: Config, fake: Fake, say: calls::Say) -> Hub {
     let (to, rx) = mpsc::channel();
     let (out_tx, out_rx) = mpsc::channel();
     let (frames_tx, from) = mpsc::channel();
     let (ended_tx, ended) = mpsc::channel();
-    let cfg = cfg(d);
     let input = ChanRead {
         rx,
         buf: vec![],
@@ -169,6 +169,16 @@ impl Hub {
     }
 
     fn hello(&self) {
+        self.hello_as(forseti::MachineRole::Dedicated);
+    }
+
+    /// [`Self::hello`] for a machine of ROLE (a dedicated machine is always away: only another role has a person's mode).
+    fn hello_as(&self, role: forseti::MachineRole) {
+        // the hub's order: the machine's role and keys first, then the hello
+        self.send(&Frame::Machine {
+            role,
+            sizing: Box::default(),
+        });
         self.send(&Frame::Hello {
             version: PROTO_VERSION,
             hub_id: "hubA".into(),
@@ -199,19 +209,18 @@ fn r(job: &str) -> JobRef {
     JobRef {
         job: job.into(),
         attempt: 1,
-        nonce: crate::proto::Nonce([1; 16]),
+        nonce: hofr::Nonce([1; 16]),
     }
 }
 
 fn offer(job: &str) -> Frame {
-    Frame::Offer {
+    Frame::Job {
         r: r(job),
         spec: Box::new(super::tests_spec()),
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        grant_hint: None,
-        sizing: None,
+        est: super::warm_est(512),
     }
 }
 
@@ -267,6 +276,213 @@ fn a_pong_answers_while_a_blocking_call_is_held() {
     .unwrap();
 }
 
+/// [D] (audit A2, 2026-12-17: the desktop's serve said "no inventory" in its own log only) A register that `serve`
+/// cannot read is told to the hub in the `hello-ok` and in each `probe-result`, with the file and the error, so the
+/// hub and the user see why every offer is refused.
+#[test]
+fn a_register_that_cannot_be_read_is_told_in_hello_ok_and_probe_result() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        eitri::replace_file(
+            b,
+            &root.join(crate::sync::register::FILE),
+            b"{\"version\": 3, \"items\": [".as_slice(),
+        )
+        .unwrap();
+        let hub = start(d.path(), Fake::new(d.path().join("run")));
+        hub.hello();
+        let told = |m: &Vec<hofr::Missing>| {
+            m.iter()
+                .find(|m| m.what.contains(crate::sync::register::FILE))
+                .map(|m| m.what.clone())
+        };
+        let said = hub.next(b, "the hello-ok", |f| match f {
+            Frame::HelloOk { missing, .. } => Some(told(missing)),
+            _ => None,
+        });
+        assert!(said.is_some(), "the hello-ok does not name the register");
+        hub.send(&Frame::Probe);
+        let said = hub.next(b, "the probe-result", |f| match f {
+            Frame::ProbeResult { missing, .. } => Some(told(missing)),
+            _ => None,
+        });
+        assert!(
+            said.is_some(),
+            "the probe-result does not name the register"
+        );
+        hub.close(b);
+    })
+    .unwrap();
+}
+
+/// The `starting` frame of a `serve` that waits for the lock: its words.
+fn waits(f: &Frame) -> Option<String> {
+    match f {
+        Frame::Starting { step } if step.starts_with("waits for the old serve") => {
+            Some(step.clone())
+        }
+        _ => None,
+    }
+}
+
+/// [D] (the desktop, December 2026: 71 dials refused with "another serve of hub hub holds the runner folder") A new
+/// `serve` waits while the old one still holds the runner folder, tells the hub so before its `hello-ok`, with the
+/// holder's process and state, and starts when the old one has let go. A frame that came while it waited is answered.
+#[test]
+fn a_second_serve_waits_for_the_first_and_says_so() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let hello_ok = |f: &Frame| matches!(f, Frame::HelloOk { .. }).then_some(());
+        let old = start(d.path(), Fake::new(d.path().join("run")));
+        old.hello();
+        old.next(b, "the first hello-ok", hello_ok);
+        let new = start(d.path(), Fake::new(d.path().join("run")));
+        new.hello();
+        new.send(&ping(9));
+        let said = new.next(b, "the word that it waits", waits);
+        let holder = format!("process {}, serving", std::process::id());
+        assert!(said.contains(&holder), "{said}");
+        old.close(b);
+        // the hello came first, so its answer does; the ping's follows
+        let mut greeted = false;
+        new.next(b, "the pong to the early ping", |f| {
+            greeted |= matches!(f, Frame::HelloOk { .. });
+            matches!(f, Frame::Pong { at: 9, .. }).then_some(())
+        });
+        if !greeted {
+            new.next(b, "the second hello-ok", hello_ok);
+        }
+        new.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] A hub hands its runner over: the old `serve` still holds the account for some time. The new `serve` of the same
+/// hub is no second runner: it says that it waits, and it starts when the old one has ended.
+#[test]
+fn the_next_serve_of_a_hub_waits_while_the_old_one_still_has_the_account() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (run, root) = (d.path().join("run"), d.path().join("root"));
+        eitri::fs::create_dir_all(b, &run).unwrap();
+        let lock = run.join(super::account::LOCK);
+        let old = eitri::claim::take_alone(b, &lock).unwrap();
+        let word = serde_json::json!({"pid": 7, "state": "ending",
+            "of": {"hub": "hubA", "root": root}});
+        eitri::replace_file(b, &lock.with_extension("json"), word.to_string().as_bytes()).unwrap();
+        let new = start(d.path(), Fake::new(run));
+        new.hello();
+        let said = new.next(b, "the word that it waits, before its hello-ok", |f| {
+            if matches!(f, Frame::HelloOk { .. } | Frame::Bye { .. }) {
+                return Some(format!("it did not wait: {f:?}"));
+            }
+            waits(f)
+        });
+        assert!(said.contains("process 7, ending"), "{said}");
+        drop(old);
+        new.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        new.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] The runner of a second hub is refused at once: its `bye` names the first one's folder, its exit status says that no
+/// one starts it again, and it leaves no wait behind. So the first hub's restart gets the account back, and the second one
+/// is refused as before.
+#[test]
+fn a_refused_runner_does_not_take_the_account_while_the_first_one_restarts() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        let first = || {
+            let hub = start(d.path(), Fake::new(run.clone()));
+            hub.hello();
+            hub.next(b, "the first runner's hello-ok", |f| {
+                matches!(f, Frame::HelloOk { .. }).then_some(())
+            });
+            hub
+        };
+        let refused = || {
+            let other = Config {
+                root: d.path().join("root-b"),
+                ..cfg(d.path())
+            };
+            // no hello: a serve that is refused may have ended before the hub writes
+            let hub = start_cfg(other, Fake::new(run.clone()), Box::new(|_| {}));
+            let who = hub.next(b, "the second runner's bye", |f| match f {
+                Frame::Bye { account, .. } => Some(account.clone()),
+                _ => None,
+            });
+            let who = who.expect("a bye that names the account's runner");
+            let folder = d.path().join("root").display().to_string();
+            assert!(who.contains(&format!("{folder} ")), "{who}");
+            let rc = saman::recv_timeout(b, &hub.ended, WAIT).expect("the refused serve ended");
+            assert_eq!(rc, super::account::TAKEN_RC);
+        };
+        let one = first();
+        refused();
+        one.close(b);
+        let again = first();
+        refused();
+        again.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] A `serve` whose link ends while it waits for the lock ends at once, with the old one still at work: the next dial
+/// finds no second one that waits.
+#[test]
+fn a_serve_whose_link_ends_while_it_waits_ends() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let old = start(d.path(), Fake::new(d.path().join("run")));
+        old.hello();
+        old.next(b, "the first hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        let new = start(d.path(), Fake::new(d.path().join("run")));
+        new.next(b, "the word that it waits", waits);
+        new.close(b);
+        old.send(&ping(3));
+        old.next(b, "the old one's pong", pong(3));
+        old.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] (the desktop, 2026-12-22: "no frame for 45 s: the link is lost" after a loop that stood still for 76 s, with the
+/// hub's pings in its queue) A frame counts when the link's reader hears it, not when the loop comes to it: a loop that
+/// stood still past the bound goes on, and a link that said nothing for that long is lost.
+#[test]
+fn a_loop_that_stood_still_with_a_frame_in_its_queue_keeps_the_link() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path().join("run"));
+        let mut s = Serve::with_platform(b, cfg(d.path()), Vec::new(), Box::new(fake)).unwrap();
+        let arrived = Arrived::new(std::sync::Mutex::new(stund::Instant::now()));
+        s.arrived = Some(arrived.clone());
+        let lost = s.sizing.link.sane().lost();
+        clock.advance(lost);
+        let mut w = FrameWriter::new(Vec::new());
+        w.write(&ping(1)).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        frame_loop::read_link(io::Cursor::new(w.into_inner()), &tx, &arrived);
+        assert!(
+            s.tick(b) == Next::Go,
+            "the link is lost with a frame in the queue"
+        );
+        clock.advance(lost);
+        assert!(s.tick(b) == Next::Stop, "a silent link is kept");
+    })
+    .unwrap();
+}
+
 /// [D] (serve frame loop design, item 5) The pong names the oldest call in flight: the held contract call, with an age
 /// at least the time it has been held.
 #[test]
@@ -316,7 +532,7 @@ fn a_frame_for_a_busy_attempt_waits_its_turn() {
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -336,7 +552,7 @@ fn a_frame_for_a_busy_attempt_waits_its_turn() {
             matches!(f, Frame::Started { .. }).then_some(())
         });
         heard(b, &said, "kill");
-        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
         hub.close(b);
     })
     .unwrap();
@@ -362,6 +578,15 @@ fn the_watchdog_says_when_the_loop_stands_still() {
             .expect("the watchdog said nothing while the loop was held");
         assert!(line.contains("stood still in a start"), "{line}");
         drop(open);
+        // and its whole length once it moves again: the first line says only that the budget was passed (desktop,
+        // 2026-12-22: "stood still for 1106 ms" was the start of a stand-still that lost the link)
+        let line = saman::recv_timeout(b, &lines, WAIT).expect("no line for the end of it");
+        let ms: u64 = line
+            .split_once("moves again after ")
+            .and_then(|(_, l)| l.split_once(" ms"))
+            .and_then(|(n, _)| n.parse().ok())
+            .unwrap_or_else(|| panic!("{line}"));
+        assert!(ms > 1000 && line.contains("start"), "{line}");
         hub.hello();
         hub.next(b, "the hello-ok", |f| {
             matches!(f, Frame::HelloOk { .. }).then_some(())
@@ -371,22 +596,36 @@ fn the_watchdog_says_when_the_loop_stands_still() {
     .unwrap();
 }
 
-/// [D] (serve frame loop design, item 2; the concurrency audit, C4) With the admission held, the offers that come meanwhile
-/// wait in the owner, one is sent to the class at a time (so the class is never full, and each is weighed against the ones
-/// admitted before it); the loop never waits for the class: a ping is answered, and when the admission goes on every
-/// offer is answered.
+/// [D] pure (the desktop, 2026-12-22: four stand-stills of the loop of 1.0 to 1.2 s said only "in a event") Each kind
+/// of event names itself in the owner's beat, so the watchdog's line says which kind held the loop.
+#[test]
+fn each_kind_of_event_names_itself_in_the_owners_beat() {
+    let label = |e: &Event| calls::OWNER_LABELS[e.beat()];
+    assert_eq!(label(&Event::Done(1, Ok(Box::new(())))), "call's end");
+    assert_eq!(label(&Event::Pressure), "pressure event");
+    assert_eq!(label(&Event::Changed(Vec::new())), "folder change");
+    assert_eq!(label(&Event::Cleaned), "cleanup's end");
+    assert_eq!(label(&Event::Frame(ping(1))), "frame");
+}
+
+/// [D] (serve frame loop design, item 2; the concurrency audit, C4) With the machine's read held (the admission reads the
+/// machine), the offers that come meanwhile wait in the owner, one is sent to the class at a time (so the class is never
+/// full, and each is weighed against the ones admitted before it); the loop never waits for the class: a ping is
+/// answered, and when the read goes on every offer is answered.
 #[test]
 fn offers_wait_in_the_owner_while_the_admission_is_held_and_the_loop_never_waits() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (fake, open, said) = gated(b, d.path(), "reservations");
+        let (fake, open, said) = gated(b, d.path(), "machine");
+        let gated_now = fake.machine_gated.clone();
         let hub = start(d.path(), fake);
         hub.hello();
         hub.next(b, "the hello-ok", |f| {
             matches!(f, Frame::HelloOk { .. }).then_some(())
         });
+        *saman::lock(&gated_now) = true;
         hub.send(&offer("j0"));
-        heard(b, &said, "reservations");
+        heard(b, &said, "machine");
         for n in 1..=17 {
             hub.send(&offer(&format!("j{n}")));
         }
@@ -460,17 +699,25 @@ fn barrier_slow(b: &saman::Blocking, hub: &Hub, n: u64) -> Option<SlowCall> {
     hub.next(b, "a pong", pong(n))
 }
 
+/// The pump passes of the `serve` of runner folder ROOT so far.
+fn passes_of(root: &Path) -> u64 {
+    saman::lock(&super::PUMP_PASSES)
+        .get(root)
+        .copied()
+        .unwrap_or(0)
+}
+
 /// The pump passes of the loop on ROOT once they stop coming, if they do within TRIES round trips: a pass is started by an
 /// event, so after a few round trips the count holds still. The count counts the passes that have started: one that is
 /// running with a word behind it is owed another when it ends, so the count rests only while no call is in flight (the
 /// `pong` names the oldest), or a pass held by a slow disk or a loaded machine would be read as the last.
 fn rested(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64, tries: u32) -> Option<u64> {
-    let mut last = super::passes_of(root);
+    let mut last = passes_of(root);
     let mut still = 0;
     for _ in 0..tries {
         *n += 1;
         let in_flight = barrier_slow(b, hub, *n).is_some();
-        let now = super::passes_of(root);
+        let now = passes_of(root);
         still = if now == last && !in_flight {
             still + 1
         } else {
@@ -484,14 +731,15 @@ fn rested(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64, tries: u32) 
     None
 }
 
-/// The pump passes of the loop on ROOT once they stop coming. Bounded; a loop that never rests fails here.
+/// The pump passes of the loop on ROOT once they stop coming. Bounded by time, not by round trips: a round trip takes
+/// microseconds, and on a loaded machine one call is in flight for longer than hundreds of them. A loop that never rests
+/// fails here.
 fn settled(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64) -> u64 {
-    rested(b, hub, root, n, 200).unwrap_or_else(|| {
-        panic!(
-            "the pump never rests: {} passes and still counting",
-            super::passes_of(root)
-        )
-    })
+    skuld::wait_until(
+        "the pump rests (a stable pass count and no call in flight)",
+        20,
+        || rested(b, hub, root, n, 200),
+    )
 }
 
 /// The real loop with one running attempt j1 (its log has one line, it has no result), whose folder has told the loop all it
@@ -516,7 +764,7 @@ fn live_and_fenced(b: &saman::Blocking, d: &Path) -> (Hub, PathBuf, PathBuf, for
     });
     hub.send(&Frame::Start {
         r: r("j1"),
-        image: Some("img".into()),
+        image: Some(TESTS_IMAGE.into()),
         env: vec![],
         net_hosts: vec![],
         net: vec![],
@@ -576,7 +824,7 @@ fn the_pump_has_not_rested_while_a_pass_is_running() {
         }
         assert!(held, "no pass ran on the pipe");
         // a file made now is a word that is owed a pass
-        let passes = super::passes_of(&root);
+        let passes = passes_of(&root);
         eitri::replace_file(b, &dir.join("word"), b"x").unwrap();
         assert!(
             super::watch::heard(&root, "word", std::time::Duration::from_secs(20)),
@@ -617,7 +865,7 @@ fn a_live_attempt_takes_a_pump_pass_only_when_its_folder_changes() {
             barrier(b, &hub, n);
         }
         assert_eq!(
-            super::passes_of(&root),
+            passes_of(&root),
             rest,
             "a pass started with no change to read"
         );
@@ -668,21 +916,20 @@ fn a_committed_artifact_is_heard_while_the_books_of_its_end_are_held() {
             keep: None,
             image: None,
         });
-        hub.send(&Frame::Offer {
+        hub.send(&Frame::Job {
             r: r("j1"),
             spec: Box::new(spec),
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            grant_hint: None,
-            sizing: None,
+            est: super::warm_est(512),
         });
         hub.next(b, "the admit", |f| {
             matches!(f, Frame::Admit { .. }).then_some(())
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -731,21 +978,20 @@ fn a_job_ends_while_two_artifact_commits_are_held() {
                     image: None,
                 });
             }
-            hub.send(&Frame::Offer {
+            hub.send(&Frame::Job {
                 r: r(job),
                 spec: Box::new(spec),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
+                est: super::warm_est(512),
             });
             hub.next(b, "the admit", |f| {
                 matches!(f, Frame::Admit { r, .. } if r.job == job).then_some(())
             });
             hub.send(&Frame::Start {
                 r: r(job),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -797,7 +1043,7 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -826,7 +1072,7 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
             "a failed look at the unit ended the attempt"
         );
         assert!(
-            !eitri::fs::present(b, dir.join(crate::linux::result::RESULT)),
+            !eitri::fs::present(b, dir.join(crate::jobs::result::RESULT)),
             "a result was written for a unit nobody saw end"
         );
         // the look answers: the unit is down
@@ -844,29 +1090,242 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
     .unwrap();
 }
 
-/// [D] (batch 8) A pressure event of the platform is read as a `ready` with no timer: an idle runner that armed a
-/// trigger sends its `ready` after the hello, then none until the kernel's event comes, then one.
+/// [D] (batch 8) A pressure event of the platform is a look at the machine with no timer: an idle runner that armed a
+/// trigger sends its `state` after the hello, then none until the kernel's event comes; the event, with the stall it
+/// stands for in the counter, makes one.
 #[test]
-fn a_pressure_event_makes_the_runner_send_a_ready() {
+fn a_pressure_event_makes_the_runner_send_a_state() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let runtime = d.path().join("run");
         eitri::fs::create_dir_all(b, &runtime).unwrap();
         let fake = Fake::new(runtime);
         saman::lock(&fake.calls).psi_trigger = true;
+        // short of memory: with memory free, its pressure changes no state
+        *saman::lock(&fake.avail_mib) = 900;
         let wake = fake.pressure_wake.clone();
+        let calls = fake.calls.clone();
         let hub = start(d.path(), fake);
         hub.hello();
-        let ready = |f: &Frame| matches!(f, Frame::Ready { .. }).then_some(());
-        hub.next(b, "the ready of the hello", ready);
+        let state = |f: &Frame| matches!(f, Frame::State { .. }).then_some(());
+        hub.next(b, "the state of the hello", state);
         assert!(
-            hub.next_within(b, Duration::from_secs(3), ready).is_none(),
-            "an idle runner with a trigger sends no ready on a timer"
+            hub.next_within(b, Duration::from_secs(3), state).is_none(),
+            "an idle runner with a trigger sends no state on a timer"
         );
+        // 20 % of a window stalled outside the work slice, over the hold target: the event's look says it (the system's
+        // file alone is no signal, Task 16b; the trigger stays on it)
+        {
+            let mut c = saman::lock(&calls);
+            c.read.mem_some_system_us = 400_000;
+            c.read.mem_some_system_slice_us = 400_000;
+        }
         let fired = saman::lock(&wake).as_ref().map(|w| w());
         assert_eq!(fired, Some(true), "serve armed the trigger");
-        hub.next(b, "the ready after the pressure event", ready);
+        hub.next(b, "the state after the pressure event", state);
         hub.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] (allocator design 5.5) A change of the machine's sessions is a `ready` with the new mode, at once and with no
+/// timer: the hello's `ready` says away; a person's active session makes the next one say present; a lock makes the one
+/// after it say away; an event that changes nothing sends none.
+#[test]
+fn a_presence_change_reaches_the_ready_frame() {
+    use jord::sessions::{Seen, Session};
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let runtime = d.path().join("run");
+        eitri::fs::create_dir_all(b, &runtime).unwrap();
+        let fake = Fake::new(runtime);
+        // a trigger is armed, so `ready` has no timer: only an event sends it
+        saman::lock(&fake.calls).psi_trigger = true;
+        let wake = fake.presence_wake.clone();
+        let hub = start(d.path(), fake);
+        hub.hello_as(forseti::MachineRole::Shared);
+        // the state that says MODE (the hello says more than one state before the look is read)
+        let says = |want: forseti::ceiling::Mode| {
+            move |f: &Frame| match f {
+                Frame::State { frame, .. } => (frame.mode == want).then_some(()),
+                _ => None,
+            }
+        };
+        hub.next(
+            b,
+            "the state of the hello",
+            says(forseti::ceiling::Mode::Away),
+        );
+        let session = |locked: bool| Seen {
+            sessions: vec![Session {
+                id: "2".into(),
+                seat: Some("seat0".into()),
+                tty: Some("tty2".into()),
+                active: true,
+                idle: false,
+                locked,
+            }],
+        };
+        let tell = |seen: Seen| saman::lock(&wake).as_ref().map(|w| w(seen));
+        assert_eq!(tell(session(false)), Some(true), "serve armed the source");
+        hub.next(
+            b,
+            "the state of a person's session",
+            says(forseti::ceiling::Mode::Present),
+        );
+        // the hold of one window that a change of mode makes ends by itself: the state that fills again
+        hub.next(b, "the end of the mode change's hold", |f| match f {
+            Frame::State { frame, .. } => (frame.mode == forseti::ceiling::Mode::Present
+                && frame.state == forseti::control::State::Fill)
+                .then_some(()),
+            _ => None,
+        });
+        // the same mode again: no state, no timer
+        tell(session(false));
+        assert!(
+            hub.next_within(
+                b,
+                Duration::from_secs(3),
+                says(forseti::ceiling::Mode::Present)
+            )
+            .is_none(),
+            "a session event that changes no mode sends no state"
+        );
+        tell(session(true));
+        hub.next(
+            b,
+            "the state of the lock",
+            says(forseti::ceiling::Mode::Away),
+        );
+        hub.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] (allocator design 5.4) The pool's cgroup writes run off the event loop: while a property write is held at the gate,
+/// a `ping` gets its `pong` within 200 ms, and the `hello-ok` was told before the write ended.
+#[test]
+fn pool_writes_run_off_the_event_thread() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, open, said) = gated(b, d.path(), "set-properties");
+        let hub = start(d.path(), fake);
+        hub.hello();
+        heard(b, &said, "set-properties");
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.send(&ping(9));
+        assert!(
+            hub.next_within(b, Duration::from_millis(200), pong(9))
+                .is_some(),
+            "no pong within 200 ms while a property write is held"
+        );
+        drop(open);
+        hub.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] A unit of the view table that the wrapper never started ran with no view: it is a view failure, so it gets no record.
+/// A unit with one seen program is none (the tool's own filter left the other out). The result says that it had views.
+#[test]
+fn a_unit_that_the_view_program_never_started_is_a_view_failure() {
+    use forseti::unitkey::{ProgramKind, UnitView};
+    use jord::viewtable::{MountClasses, SEEN_FOLDER, TABLE_FOLDER, entry_name, write_table};
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let classes = MountClasses {
+            tree: "/work".into(),
+            out_root: "/out".into(),
+            git: vec![],
+            hidden: vec![],
+            scratch: vec![],
+            skip_args: vec![],
+        };
+        let program = |unit: &str, path: &str| hofr::ProgramDigest {
+            unit: unit.into(),
+            kind: ProgramKind::Test,
+            path: path.into(),
+            sha256: "ab".repeat(32),
+        };
+        let view = |unit: &str| UnitView {
+            unit: unit.into(),
+            ..UnitView::default()
+        };
+        write_table(
+            b,
+            &d.path().join(TABLE_FOLDER),
+            &classes,
+            &[view("a"), view("b")],
+            &[
+                program("a", "a-1"),
+                program("a", "a-2"),
+                program("b", "b-1"),
+            ],
+        )
+        .unwrap();
+        let seen = d.path().join(SEEN_FOLDER);
+        eitri::fs::create_dir_all(b, &seen).unwrap();
+        let start = |exe: &str| {
+            eitri::replace_file(b, &seen.join(entry_name(Path::new(exe))), b"{}").unwrap();
+        };
+        let result = || {
+            let mut result = serde_json::json!({ "rows": [] });
+            super::pump::add_view_failures(b, d.path(), &mut result);
+            result
+        };
+        start("/out/a-1");
+        assert_eq!(
+            result(),
+            serde_json::json!({ "rows": [], "views": true, "view_failures": [{
+                "unit": "b",
+                "step": "start",
+                "error": "no program of the unit was started through the view program",
+            }] })
+        );
+        start("/out/b-1");
+        assert_eq!(result(), serde_json::json!({ "rows": [], "views": true }));
+    })
+    .unwrap();
+}
+
+/// [D] (unit keys, batch 7) The views that the wrapper could not make in an attempt reach its result as `view_failures`,
+/// by unit; a file that is no record is left out; an attempt with no failures has none.
+#[test]
+fn the_view_failures_of_an_attempt_reach_its_result() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut result = serde_json::json!({ "rows": [] });
+        super::pump::add_view_failures(b, d.path(), &mut result);
+        assert!(
+            result.get("view_failures").is_none(),
+            "no folder, no failures"
+        );
+        let folder = d.path().join(jord::viewtable::FAILURES_FOLDER);
+        eitri::fs::create_dir_all(b, &folder).unwrap();
+        for (unit, step) in [("b", "mount"), ("a", "seal")] {
+            let f = jord::viewtable::ViewFailure {
+                unit: unit.into(),
+                step: step.into(),
+                error: "EPERM".into(),
+            };
+            eitri::replace_file(
+                b,
+                &folder.join(jord::viewtable::failure_name(unit)),
+                serde_json::to_string(&f).unwrap().as_bytes(),
+            )
+            .unwrap();
+        }
+        eitri::replace_file(b, &folder.join("junk.json"), b"not a record").unwrap();
+        super::pump::add_view_failures(b, d.path(), &mut result);
+        assert_eq!(
+            result["view_failures"],
+            serde_json::json!([
+                {"unit": "a", "step": "seal", "error": "EPERM"},
+                {"unit": "b", "step": "mount", "error": "EPERM"},
+            ])
+        );
     })
     .unwrap();
 }

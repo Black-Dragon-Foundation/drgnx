@@ -1,0 +1,46 @@
+{"scenario": "workbench/check-names-the-files-the-disk-changed", "requires": ["v1"], "doc": "Two sessions of two real bridges change one place; after the first commit, `tx check` of the second names the file and the next step and gives no token; after `tx rebase` it says the same, the other file is checked and committed with `paths`, and the file that met the change is discarded, changed again and committed."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/docs && cd $ROOT/p && git init -q -b main && printf 'one\\ntwo\\nthree\\nfour\\n' > docs/a.md && printf 'alpha\\nbeta\\n' > docs/b.md && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "outside/bind", "params": {"kind": "codex", "root": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "a", "argv": ["/bin/sh", "-c", "\"$1\" mcp-bridge --outside --kind codex --cwd \"$2\" <&0; exit $?", "sh", "$ROOT/bin/drgnx", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/p"}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "spawn_conn", "conn": "b", "argv": ["/bin/sh", "-c", "\"$1\" mcp-bridge --outside --kind codex --cwd \"$2\" <&0; exit $?", "sh", "$ROOT/bin/drgnx", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/p"}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:docs/a.md:2-2@27dd8ed44a83", "new": "SESSION ONE\n"}]}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:docs/a.md:2-2@27dd8ed44a83", "new": "SESSION TWO\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:docs/b.md:2-2@f2c82decdd71", "new": "TWO IN B\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["docs/b.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["9e77373feea668efb0461a0b28b78d68003976289ebca88e36b6f3face1b8280"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "9e77373feea668efb0461a0b28b78d68003976289ebca88e36b6f3face1b8280"}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files: docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md", "`tx discard` with `paths` [\"docs/a.md\"]", "[\"docs/b.md\"]"]}}], "isError": true}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "rebase", "args": {}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["keep your text: docs/a.md", "`tx discard` with `paths` [\"docs/a.md\"]"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md", "`tx discard` with `paths` [\"docs/a.md\"]", "[\"docs/b.md\"]"]}}], "isError": true}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"paths": ["docs/b.md"]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["3ffbbb2407b5e76140a40b556052988c1502d12d0e9865b87960c6badedd3e0d"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "3ffbbb2407b5e76140a40b556052988c1502d12d0e9865b87960c6badedd3e0d"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files: docs/b.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {"paths": ["docs/a.md"]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:docs/a.md:2-2@60401f5719a8", "after": 2, "new": "SESSION TWO\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 10, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 11, "result": {"content": [{"type": "text", "text": {"$text": ["dc4825bf36d36e1047d8d28df191eca406de5533049308704e878bb17e6c4ecf"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "dc4825bf36d36e1047d8d28df191eca406de5533049308704e878bb17e6c4ecf"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files: docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cat $ROOT/p/docs/a.md $ROOT/p/docs/b.md"], "expect_code": 0, "expect_stdout": "one\nSESSION ONE\nSESSION TWO\nthree\nfour\nalpha\nTWO IN B\n"}

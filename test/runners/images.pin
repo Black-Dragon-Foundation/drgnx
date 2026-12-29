@@ -1,0 +1,4 @@
+# The fake runners' base image, by digest: the first FROM of fake-runner/Containerfile and the image their jobs run in
+# (the `fleet-base` fetch of .drgnx/jobs.toml writes it as an archive). Fedora 45's multi-architecture index; a change
+# here is a new key for both. xtask's drgnx_pack test keeps the Containerfile's FROM equal to this line.
+registry.fedoraproject.org/fedora@sha256:074216df519cc535eb1e659be3c9a3f9286f5d178c87bc28f2e366de364261aa

@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use stjorn::cleared::Out;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, TxMeta};
 
@@ -245,7 +246,7 @@ async fn root_of(db: &CoordDb, comment: &str) -> Result<Option<String>, CoordErr
                where l.src = e.n and l.kind = 'replies_to' and l.tx_to = ?2), e.id) \
              from entity e where e.id = ?1 and e.kind = 'comment' and e.retired_tx is null",
         )?;
-        let mut rows = st.query_map(rusqlite::params![id, SENTINEL], |r| r.get::<_, String>(0))?;
+        let mut rows = st.query_map(urdr::sql::params![id, SENTINEL], |r| r.get::<_, String>(0))?;
         Ok(rows.next().transpose()?)
     })
     .await
@@ -279,7 +280,7 @@ async fn roots(
              order by c.n",
         )?;
         let rows = st
-            .query_map(rusqlite::params![SENTINEL, record, file], |r| {
+            .query_map(urdr::sql::params![SENTINEL, record, file], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -329,7 +330,7 @@ pub async fn threads(db: &CoordDb, record: &str) -> Result<Vec<Thread>, CoordErr
                      order by e.n",
                 )?;
                 let rows = st
-                    .query_map(rusqlite::params![id, SENTINEL], |r| {
+                    .query_map(urdr::sql::params![id, SENTINEL], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -371,7 +372,6 @@ pub async fn add_thread(
         text: text.to_owned(),
         author: "user".into(),
         at,
-        project: None,
     };
     let id = db
         .write(hub_meta("comments/add"), move |tx| {
@@ -419,7 +419,6 @@ pub async fn agent_reply(
         text: text.to_owned(),
         author: sid.to_owned(),
         at,
-        project: None,
     };
     db.write(hub_meta("comment_reply"), move |tx| {
         w::new_reply(tx, c, &root)
@@ -530,7 +529,9 @@ async fn planned(f: &dyn Host, file: &Path) -> Vec<String> {
                  order by l.id desc",
             )?;
             let rows = st
-                .query_map(rusqlite::params![plan, SENTINEL], |r| r.get::<_, String>(0))?
+                .query_map(urdr::sql::params![plan, SENTINEL], |r| {
+                    r.get::<_, String>(0)
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })
@@ -551,7 +552,7 @@ async fn planned(f: &dyn Host, file: &Path) -> Vec<String> {
 
 /// TEXT to session S for comment ID: a prompt when it is free (so an idle writer answers now), else a steer ahead of
 /// its queued prompts.  Neither cancels a turn.
-fn deliver(s: &dyn stjorn::host::AgentSession, text: String, id: &str) {
+fn deliver(s: &dyn stjorn::host::AgentSession, text: Out, id: &str) {
     if s.is_free()
         && s.prompt_keyed(
             text.clone(),
@@ -563,6 +564,93 @@ fn deliver(s: &dyn stjorn::host::AgentSession, text: String, id: &str) {
         return;
     }
     s.steer_in(text);
+}
+
+/// TEXT of the thread ROOT on RECORD, as an agent may be given it. Held, it waits, and the user is told why, once until
+/// a text of the thread goes out again.
+async fn cleared(f: &dyn Host, root: &str, record: &str, text: String) -> Option<Out> {
+    let facts = stjorn::cleared::Facts {
+        records: vec![record.to_owned(), root.to_owned()],
+        ..Default::default()
+    };
+    let out = stjorn::cleared::judged(f, facts, text).await;
+    let (id, held) = (root.to_owned(), out.is_none());
+    let changed = f
+        .writer()
+        .db
+        .write(hub_meta("comments/held"), move |tx| {
+            let was =
+                urdr::graph::entity::by_id(tx.sql(), &id)?.is_some_and(|e| e.data["held"] == true);
+            if was != held {
+                w::comment_patch(tx, &id, json!({"held": held}))?;
+            }
+            Ok(was != held)
+        })
+        .await;
+    if held && matches!(changed, Ok(true)) {
+        let title = format!(
+            "your comment {root} waits: your deny list keeps something in it from agents, or it cannot be asked"
+        );
+        stjorn::cleared::say_held(f, title, json!({"comment": root})).await;
+    }
+    out
+}
+
+/// The user's reply REPLY with TEXT in thread T, to the session the thread went to, or, when that one is gone, to the
+/// record's writer now. Not sent, the reply says so (MARKED: it said so before), and [`deliver_waiting`] sends it.
+async fn send_reply(f: &dyn Host, t: &Root, reply: &str, text: &str, marked: bool) {
+    let to = t.data["sent_to"].as_str();
+    let sent = match to.and_then(|s| f.agents().find(s).ok()) {
+        Some(s) => {
+            let title = record_of(&f.writer().db, &t.record)
+                .await
+                .map(|r| r.title)
+                .unwrap_or_default();
+            let text = steer_text(&title, &t.anchor, text, &t.id);
+            match cleared(f, &t.id, &t.record, text).await {
+                Some(out) => {
+                    deliver(&*s, out, reply);
+                    true
+                }
+                None => false,
+            }
+        }
+        None => send(f, &t.id, &t.record, &t.anchor, text).await.is_some(),
+    };
+    if sent != marked {
+        return;
+    }
+    let id = reply.to_owned();
+    let noted = f
+        .writer()
+        .db
+        .write(hub_meta("comments/send"), move |tx| {
+            w::comment_patch(tx, &id, json!({"not_sent": !sent}))
+        })
+        .await;
+    if let Err(e) = noted {
+        tracing::warn!(comment = reply, "the reply's state is not noted: {e}");
+    }
+}
+
+/// The replies of the user that were not sent, of the threads that are not resolved: id, thread and text.
+async fn unsent(db: &CoordDb) -> Result<Vec<(String, String, String)>, CoordError> {
+    db.read(|c| {
+        let mut st = c.prepare(
+            "select e.id, r.id, coalesce(json_extract(e.data, '$.text'), '') from link l \
+             join entity e on e.n = l.src join entity r on r.n = l.dst \
+             where l.kind = 'replies_to' and l.tx_to = ?1 and e.retired_tx is null \
+               and json_extract(e.data, '$.not_sent') = 1 \
+               and coalesce(json_extract(r.data, '$.resolved'), 0) = 0 order by e.n",
+        )?;
+        let rows = st
+            .query_map(urdr::sql::params![SENTINEL], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+    .await
 }
 
 /// Steer the thread ROOT (on RECORD, at ANCHOR) to its record's writer with TEXT, and note where it went; none when
@@ -580,7 +668,9 @@ async fn send(
     let planned = planned(f, &file).await;
     let sid = writer(&edits, &planned)?;
     let s = f.agents().find(&sid).ok()?;
-    deliver(&*s, steer_text(&r.title, anchor, text, root), root);
+    // the text quotes the record's title and the thread
+    let out = cleared(f, root, record, steer_text(&r.title, anchor, text, root)).await?;
+    deliver(&*s, out, root);
     let (id, to) = (root.to_owned(), sid.clone());
     let noted = f
         .writer()
@@ -634,7 +724,6 @@ pub async fn reply(f: &dyn Host, _: &Caller, p: ReplyParams) -> Result<Comment, 
         text: p.text.clone(),
         author: "user".into(),
         at,
-        project: None,
     };
     let r = root.clone();
     let id = db
@@ -644,21 +733,8 @@ pub async fn reply(f: &dyn Host, _: &Caller, p: ReplyParams) -> Result<Comment, 
         .await
         .map_err(|e| invalid("comment", e.to_string()))?;
     f.writer().signals.wrote();
-    let thread = root_thread(db, &root).await;
-    if let Some(t) = thread {
-        let to = t.data["sent_to"].as_str().map(str::to_owned);
-        match to.and_then(|s| f.agents().find(&s).ok()) {
-            Some(s) => {
-                let title = record_of(db, &t.record)
-                    .await
-                    .map(|r| r.title)
-                    .unwrap_or_default();
-                deliver(&*s, steer_text(&title, &t.anchor, &p.text, &root), &id);
-            }
-            None => {
-                send(f, &root, &t.record, &t.anchor, &p.text).await;
-            }
-        }
+    if let Some(t) = root_thread(db, &root).await {
+        send_reply(f, &t, &id, &p.text, false).await;
     }
     Ok(Comment {
         id,
@@ -678,7 +754,7 @@ async fn root_thread(db: &CoordDb, root: &str) -> Option<Root> {
                  where c.id = ?1 and l.kind = 'comments_on' and l.tx_to = ?2",
             )?;
             let mut rows =
-                st.query_map(rusqlite::params![id, SENTINEL], |r| r.get::<_, String>(0))?;
+                st.query_map(urdr::sql::params![id, SENTINEL], |r| r.get::<_, String>(0))?;
             Ok(rows.next().transpose()?)
         })
         .await
@@ -746,12 +822,16 @@ pub async fn reply_from(
     Ok(format!("replied as {id}"))
 }
 
-/// The waiting threads (steered to no one, not resolved) each look for their record's writer again, at most every
-/// [`RETRY_SECS`].
+/// The waiting threads (steered to no one, not resolved) each look for their record's writer again, and the replies that
+/// were not sent go out, at most every [`RETRY_SECS`], and at once under another deny list.
 pub async fn deliver_waiting(f: &dyn Host) {
     static LAST: AtomicU64 = AtomicU64::new(0);
+    static LIST: AtomicU64 = AtomicU64::new(0);
     let now = crate::clock::wall_secs() as u64;
-    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < RETRY_SECS {
+    // another deny list may let go what the last one kept: it is not held back by the limit
+    let list = f.tools().graph().map_or(0, |g| g.deny.number());
+    let moved = LIST.swap(list, Ordering::Relaxed) != list;
+    if !moved && now.saturating_sub(LAST.load(Ordering::Relaxed)) < RETRY_SECS {
         return;
     }
     LAST.store(now, Ordering::Relaxed);
@@ -761,5 +841,13 @@ pub async fn deliver_waiting(f: &dyn Host) {
     for r in waiting {
         let text = r.data["text"].as_str().unwrap_or_default().to_owned();
         send(f, &r.id, &r.record, &r.anchor, &text).await;
+    }
+    let Ok(replies) = unsent(&f.writer().db).await else {
+        return;
+    };
+    for (reply, root, text) in replies {
+        if let Some(t) = root_thread(&f.writer().db, &root).await {
+            send_reply(f, &t, &reply, &text, true).await;
+        }
     }
 }

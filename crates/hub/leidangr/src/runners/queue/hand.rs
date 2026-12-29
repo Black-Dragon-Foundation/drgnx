@@ -34,6 +34,27 @@ pub(super) fn block<F: Future>(fut: F) -> F::Output {
     panic!("the queue's owner did not answer within 30 s");
 }
 
+/// What a test's settle waits for ([`Msg::Settle`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Upto {
+    /// The owner took the messages.
+    Taken,
+    /// The file work that they asked for has ended too, and its result is in the mailbox. No pass is made for it.
+    Files,
+    /// The pass that they asked for is made too, and its output is sent.
+    Pass,
+}
+
+impl Ticked {
+    /// This output, then LATER's.
+    fn and(mut self, later: Ticked) -> Ticked {
+        self.starts.extend(later.starts);
+        self.outcomes.extend(later.outcomes);
+        self.evict.extend(later.evict);
+        self
+    }
+}
+
 impl Queue {
     /// F run on the owner thread over its state, with the owner thread's token, and its answer: the one door of
     /// everything below. The caller gives no token: these calls block the caller only on the owner's answer.
@@ -82,11 +103,16 @@ impl Queue {
     /// way a test reads what the one driver made of the events it fed. A hand-fed owner passes for the messages that drive
     /// it; PASS makes this settle one of them (what the others asked is made then).
     pub fn settle_owner(&self, pass: bool) -> Ticked {
+        self.settle_upto(if pass { Upto::Pass } else { Upto::Taken })
+    }
+
+    /// [`Queue::settle_owner`] with UPTO.
+    fn settle_upto(&self, upto: Upto) -> Ticked {
         let mut seen = Ticked::default();
-        match self
-            .mail
-            .ask_within(|reply| Msg::Settle(pass, reply), jb::ASK_ACK_BOUND)
-        {
+        match self.mail.ask_within(
+            |reply| Msg::Settle(upto, reply),
+            self.local.store_bounds().ask_bound(),
+        ) {
             Ok(mut link_outcomes) => seen.outcomes.append(&mut link_outcomes),
             Err(e) => panic!("the queue's owner did not settle: {}", e.message()),
         }
@@ -101,20 +127,24 @@ impl Queue {
     }
 
     /// One tick message at NOW, after the checks that ended since are told (what the job layer does in two steps): fed to
-    /// the owner, settled. What came out since the last look: a start that an earlier pass of the owner made is in it.
+    /// the owner, settled. What came out since the last look: a start that an earlier pass of the owner made is in it. The
+    /// file work that earlier messages asked for has ended before it, and its result is taken first: which of the two the
+    /// owner reads first is never the file thread's speed.
     pub fn tick(&self, now: u64) -> Ticked {
+        let before = self.settle_upto(Upto::Files);
         self.sync_clock(now);
         self.hand(|b, q, st| q.take_check_ends_in(b, st));
         self.mail.tell(Msg::Tick);
-        self.settle_owner(true)
+        before.and(self.settle_owner(true))
     }
 
     /// What the owner made of the messages since the last look at NOW: its output, and `None` when it made no pass (the
-    /// messages asked for none).
+    /// messages asked for none). Their file work has ended before it, as for [`Queue::tick`].
     pub fn batch_end(&self, now: u64) -> Option<Ticked> {
+        let before = self.settle_upto(Upto::Files);
         self.sync_clock(now);
         self.hand(|b, q, st| q.take_check_ends_in(b, st));
-        let seen = self.settle_owner(true);
+        let seen = before.and(self.settle_owner(true));
         let passes = self.passes.load(std::sync::atomic::Ordering::SeqCst);
         (self
             .passes_seen
@@ -129,11 +159,13 @@ impl Queue {
         self.hand(move |_, q, st| q.next_due_in(st, now))
     }
 
-    /// The clock reached the published deadline at NOW: the owner takes the message of the clock task.
+    /// The clock reached the published deadline at NOW: the owner takes the message of the clock task, after the file work of
+    /// earlier messages, as for [`Queue::tick`].
     pub fn due(&self, now: u64) -> Ticked {
+        let before = self.settle_upto(Upto::Files);
         self.sync_clock(now);
         self.mail.tell(Msg::Due);
-        self.settle_owner(true)
+        before.and(self.settle_owner(true))
     }
 
     /// A runner's link event at NOW: fed to the owner, settled; what the owner sent out since the last look. A panic names
@@ -148,6 +180,29 @@ impl Queue {
         self.sync_clock(now);
         self.mail.tell(Msg::Link(Box::new(ev)));
         Ok(self.settle_owner(false).outcomes)
+    }
+
+    /// The task `test:links`: each event of LINKS fed to the owner at NOW ([`Queue::on_link`]), and beside it one that takes
+    /// the owner's output and drops it, as the hub's job layer does. An output holds the wait marks of the messages it
+    /// follows, and a settle with no pass is answered before it leaves: one that nobody takes keeps a test's barrier
+    /// waiting. The calls of this queue then answer no starts, outcomes or evictions ([`Queue::settle_owner`]).
+    pub fn feed_links(
+        self: &Arc<Self>,
+        mut links: mpsc::UnboundedReceiver<LinkEvent>,
+        now: u64,
+    ) -> crate::clock::Spawned<()> {
+        let mut outs = self
+            .take_out()
+            .expect("the queue's output is taken already");
+        crate::clock::spawn("test:job-layer", async move {
+            while outs.recv().await.is_some() {}
+        });
+        let q = self.clone();
+        crate::clock::spawn("test:links", async move {
+            while let Some(ev) = links.recv().await {
+                q.on_link(ev, now);
+            }
+        })
     }
 
     /// The checks that ended and were not told yet, told to their callbacks and returned, then acknowledged.
@@ -201,6 +256,13 @@ impl Queue {
         self.hand(move |b, q, st| q.stop_in(b, st, &id, &by, now))
     }
 
+    /// The hub's own stop of job ID for BY at NOW, whose end the job layer hears at the next tick ([`Queue::stop_early`]).
+    pub fn stop_by_hub_on_owner(&self, id: &str, by: jb::By, now: u64) -> villa::Result<Phase> {
+        self.sync_clock(now);
+        let id = id.to_string();
+        self.hand(move |b, q, st| q.stop_told(b, st, &id, by, None, now))
+    }
+
     pub fn cloud_gone_on_owner(&self, runner: &str, now: u64) -> Vec<Outcome> {
         self.sync_clock(now);
         let runner = runner.to_string();
@@ -214,7 +276,11 @@ impl Queue {
         now: u64,
     ) -> Vec<Outcome> {
         self.sync_clock(now);
-        self.hand(move |b, q, st| q.restart_in(b, st, &|id| alive.contains(id), now))
+        self.hand(move |b, q, st| {
+            let alive = Alive::Ids(alive);
+            let found = alive.found(b);
+            q.restart_in(b, st, &*found, now)
+        })
     }
 
     pub fn restore_kept_on_owner(&self, k: Kept) {
@@ -265,6 +331,35 @@ impl Queue {
         self.hand(move |_, q, st| q.force_job_in(st, &id, &by))
     }
 
+    pub fn pause_on_owner(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
+        self.sync_clock(now);
+        let (id, by) = (id.to_string(), by.to_string());
+        self.hand(move |b, q, st| q.pause_in(b, st, &id, &by, now))
+    }
+
+    pub fn resume_on_owner(&self, id: &str, now: u64) -> villa::Result<Phase> {
+        self.sync_clock(now);
+        let id = id.to_string();
+        self.hand(move |b, q, st| q.resume_in(b, st, &id, now))
+    }
+
+    pub fn reprioritize_on_owner(&self, ids: &[&str], number: u8) -> Vec<String> {
+        let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+        self.hand(move |_, q, st| q.reprioritize_in(st, &ids, number))
+    }
+
+    pub fn send_modes_on_owner(
+        &self,
+        mode: impl Fn(&str) -> Option<SendMode> + Send + 'static,
+    ) -> Vec<String> {
+        self.hand(move |_, q, st| q.send_modes_in(st, &mode))
+    }
+
+    pub fn bump_on_owner(&self, id: &str) -> bool {
+        let id = id.to_string();
+        self.hand(move |_, q, st| q.bump_in(st, &id))
+    }
+
     pub fn restart_on_on_owner(
         &self,
         id: &str,
@@ -303,7 +398,15 @@ impl Queue {
 
     pub fn set_session_on_owner(&self, name: &str, session: Session) -> bool {
         let name = name.to_string();
-        self.hand(move |b, q, st| q.set_session_in(b, st, &name, session))
+        self.hand(move |b, q, st| q.set_session_in(b, st, &name, session, None))
+    }
+
+    /// Runner R on a new SESSION, with its record as it stands now (a dial's own call).
+    pub fn relink_on_owner(&self, r: RemoteRunner, session: Session) -> bool {
+        self.hand(move |b, q, st| {
+            let name = r.name.clone();
+            q.set_session_in(b, st, &name, session, Some(r))
+        })
     }
 
     pub fn set_features_on_owner(&self, name: &str, features: Vec<String>) {
@@ -321,9 +424,9 @@ impl Queue {
         self.hand(move |_, q, st| q.runner_jobs_in(st, &name))
     }
 
-    pub fn available_mib_on_owner(&self, name: &str) -> Option<u64> {
+    pub fn free_terms_on_owner(&self, name: &str) -> Option<forseti::control::FreeTerms> {
         let name = name.to_string();
-        self.hand(move |_, q, st| q.available_mib_in(st, &name))
+        self.hand(move |_, q, st| q.free_terms_in(st, &name))
     }
 
     pub fn remove_runner_on_owner(&self, name: &str) -> villa::Result<()> {
@@ -339,6 +442,16 @@ impl Queue {
     pub fn upgrade_done_on_owner(&self, name: &str) {
         let name = name.to_string();
         self.hand(move |_, q, st| q.upgrade_done_in(st, &name))
+    }
+
+    pub fn restart_planned_on_owner(&self, name: &str) {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.restart_planned_in(st, &name))
+    }
+
+    pub fn restart_done_on_owner(&self, name: &str) {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.restart_done_in(st, &name))
     }
 
     pub fn upgrade_drain_on_owner(
@@ -370,8 +483,37 @@ impl Queue {
         feature: Feature,
         on: bool,
     ) -> BTreeSet<(Feature, ProjectId)> {
-        let project = project.clone();
-        self.hand(move |_, q, st| q.set_local_feature_in(st, &project, feature, on))
+        let entry = (feature, project.clone());
+        self.hand(move |_, q, st| {
+            let mut enabled = st.local_enabled.clone();
+            if on {
+                enabled.insert(entry);
+            } else {
+                enabled.remove(&entry);
+            }
+            q.set_local_features_in(st, enabled.clone());
+            enabled
+        })
+    }
+
+    pub fn set_paused_on_owner(&self, name: &str, on: bool) {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.set_paused_in(st, &name, on))
+    }
+
+    pub fn paused_on_owner(&self, name: &str) -> bool {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.paused_in(st, &name))
+    }
+
+    pub fn set_battery_pause_on_owner(&self, name: &str, on: bool) {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.set_battery_pause_in(st, &name, on))
+    }
+
+    pub fn battery_paused_on_owner(&self, name: &str) -> bool {
+        let name = name.to_string();
+        self.hand(move |_, _, st| st.battery_paused.contains(&name))
     }
 
     pub fn local_feature_on_owner(&self, project: &ProjectId, feature: Feature) -> bool {
@@ -411,7 +553,7 @@ impl Queue {
         &self,
         id: &forseti::stage::StageId,
         tree_key: &str,
-        files: &[(String, String)],
+        files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
     ) -> Option<(String, u64)> {
@@ -419,7 +561,7 @@ impl Queue {
         let later =
             self.hand(move |_, q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing));
         match block(jb::answered(later)) {
-            Ok(r) => r,
+            Ok(r) => r.map(|r| (r.job, r.at)),
             Err(e) => panic!("the job store's writer did not answer: {}", e.message()),
         }
     }
@@ -452,13 +594,14 @@ impl Queue {
         let id = id.to_string();
         self.hand(move |_, q, st| {
             let hist = std::iter::once((id.clone(), st.store.events(&id))).collect();
-            q.wait_lines_in(st, &id, now, &hist)
+            let record = st.store.record(&id);
+            q.wait_lines_in(st, &id, record.as_ref(), now, &hist)
         })
     }
 
     pub fn machine_block_on_owner(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
         self.sync_clock(now);
-        self.hand(move |b, q, st| q.machine_block_in(b, st, now))
+        self.hand(move |_, q, st| q.machine_block_in(st, now))
     }
 
     pub fn artifact_lines_on_owner(
@@ -508,21 +651,21 @@ impl Queue {
     pub fn telemetry_watch_on_owner(
         &self,
         runner: &str,
-        level: sleipnir::proto::telemetry::Level,
+        level: hofr::telemetry::Level,
         ids: Vec<String>,
         every_ms: u64,
         sink: super::telemetry::Sink,
     ) -> villa::Result<u64> {
         let runner = runner.to_string();
-        self.hand(move |_, q, st| q.telemetry_watch_in(st, &runner, level, ids, every_ms, sink))
+        let what = (level, ids, every_ms);
+        self.hand(move |_, q, st| q.telemetry_watch_in(st, 0, &runner, what, sink))
     }
 
     pub fn telemetry_range_on_owner(
         &self,
         runner: &str,
-        range: sleipnir::proto::telemetry::Range,
-    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
-    {
+        range: hofr::telemetry::Range,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<super::telemetry::Answered>> {
         let runner = runner.to_string();
         self.hand(move |_, q, st| q.telemetry_range_in(st, &runner, range))
     }
@@ -534,22 +677,6 @@ impl Queue {
         f: impl FnOnce(&mut Core) -> R + Send + 'static,
     ) -> R {
         self.hand(move |_, _, st| f(st))
-    }
-
-    /// What this machine's ladder decided (LOOKED, made by the test: the real one reads the machine) at NOW, applied as a
-    /// tick applies it; what it did to the jobs.
-    #[cfg(test)]
-    pub(super) fn local_ladder_on_owner(
-        &self,
-        looked: crate::runners::local::LocalLadder,
-        now: u64,
-    ) -> Ticked {
-        self.sync_clock(now);
-        self.hand(move |b, q, st| {
-            let mut t = Ticked::default();
-            q.apply_local_ladder(b, st, looked, now, &mut t);
-            t
-        })
     }
 
     /// The job store's writer takes no batch until the guard is dropped (a test holds it to look at an owner whose disk is
@@ -591,7 +718,10 @@ impl Queue {
     pub(super) fn settle(&self, b: &saman::Blocking) {
         for _ in 0..3 {
             for _ in 0..3 {
-                self.hand(|b, _, st| st.store.flush(b));
+                self.hand(|b, _, st| {
+                    st.store
+                        .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+                });
             }
             self.files_idle(b);
         }
@@ -599,7 +729,10 @@ impl Queue {
             if self.held_effects() == 0 {
                 return;
             }
-            self.hand(|b, _, st| st.store.flush(b));
+            self.hand(|b, _, st| {
+                st.store
+                    .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+            });
         }
     }
 
@@ -614,6 +747,17 @@ impl Queue {
             .expect("the queue's file thread did not reach the test's turn within 10 s");
     }
 
+    /// Every disk sources pass sent so far is done (its result is in the mailbox, [`Queue::disk_effect`]).
+    #[cfg(test)]
+    pub(super) fn disk_idle(&self, b2: &saman::Blocking) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.disk.run(Box::new(move |_b| {
+            saman::delivered(tx.send(()), "the disk thread's turn");
+        }));
+        saman::recv_timeout(b2, &rx, std::time::Duration::from_secs(10))
+            .expect("the queue's disk thread did not reach the test's turn within 10 s");
+    }
+
     /// How many effects wait for an ack.
     #[cfg(test)]
     pub(super) fn held_effects(&self) -> usize {
@@ -626,8 +770,21 @@ impl Queue {
         self.sync_clock(at);
         let name = name.to_string();
         self.hand(move |_, _, st| {
-            let h = Health::Healthy { at };
-            st.store.set_health(&name, Some(&h)).unwrap();
+            let f = fitness::Fitness::with_health(Health::Healthy { at });
+            st.store.set_fitness(&name, Some(&f)).unwrap();
+        })
+    }
+
+    /// Runner NAME's bundle passed a check before the test, unless its fitness row is proven already (a restart's row,
+    /// with its strikes and bench, stays as it is).
+    #[cfg(test)]
+    pub(crate) fn proven_once(&self, name: &str) {
+        let name = name.to_string();
+        self.hand(move |_, _, st| {
+            if !matches!(st.store.fitness(&name).health(), Health::Healthy { .. }) {
+                let f = fitness::Fitness::with_health(Health::Healthy { at: 1 });
+                st.store.set_fitness(&name, Some(&f)).unwrap();
+            }
         })
     }
 

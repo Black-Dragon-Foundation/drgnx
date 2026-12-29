@@ -5,11 +5,10 @@ threads. Time (`u64` seconds since the epoch) and machine state are parameters, 
 the machine and carry out what it returns:
 
 - the hub's queue, for this machine and the user's runners;
-- `sleipnir`, the runner, for its local admission;
-- jobq, the org folder's scheduler, which pins a tag (`forseti-v0.N`) on `main`.
+- `sleipnir`, the runner, for its local admission.
 
-It depends on `serde` and `sha2` only (`cargo tree -p forseti -e normal`; `sha2` is the result cache's key), so it
-builds for every target, Android's included, and brings no runtime into jobq. Its tests are pure ([D]) or run every order of a pure core with `skuld` ([A]).
+jobq, the org folder's old scheduler, is retired. forseti depends on `serde` and `sha2` only (`cargo tree -p forseti -e
+normal`; `sha2` is the result cache's key), so it builds for every target, Android's included. Its tests are pure ([D]) or run every order of a pure core with `skuld` ([A]).
 
 ## The words
 
@@ -17,7 +16,8 @@ builds for every target, Android's included, and brings no runtime into jobq. It
   picks the more urgent; `number()` gives 1–5.
 - **Job trust** is `JobTrust::{Public, Private, PrivateKeys}`; **runner trust** `RunnerTrust::{Mine, MyCloud,
   Shared}`.
-- **Profile** is `Profile::{Workstation, Dedicated}`: someone's daily machine, or one nobody sits at.
+- **Machine role** is `MachineRole::{Shared, Dedicated}`: a machine a person also works at, or one nobody sits at (the
+  wire and the settings call it the role; `Role` is the job's).
 
 "Class" names none of these.
 
@@ -30,8 +30,7 @@ state locks, pin, lane) plus the runners' fields: `project`, `role`, `trust`, `k
 progress-watched job, a user's server), it leaves the `Site::Local` candidate alone; every other job, a stage above
 all, is offered to runners only, this machine's own (`local`) among them, so a stage is never `Site::Local`. The
 queue's start is a typed `Ask` (the placement, the keys, the machine and the lane), never JSON. A job is heavy only when it is marked so: `weight: Weight::Heavy`, read by `JobSpec::heavy()`; any other job
-is light. `Derived::io_heavy` marks a job that writes the disk hard (the pack declares it): only such a job waits on
-IO pressure.
+is light.
 
 `project` is a `ProjectId`: the id the hub's project registry assigned (`ratatoskr`'s `runners::projects`),
 never a folder name or a pack's `:project`; empty when the job's tree is in no registered project (such a job never
@@ -42,64 +41,65 @@ run wrote.
 `Job` adds the scheduler's view: its id, its own priority, when it was submitted, its state, attempt, whether it was
 evicted once, disturbed, or has a blocked caller.
 
-`MachineState` is one machine as its probe read it: profile, boot id, memory total and available, PSI, disk free and
-total, the running jobs' declared disk need not yet written (`disk_unused_gib`), power, the last start, the running
-jobs, features, and `others`, the other schedulers' reservations.
+`MachineState` is one machine as its probe read it: role, boot id, memory total and available, PSI, disk free and
+total, the running jobs' declared disk need not yet written (`disk_unused_gib`), power, the running jobs and features.
 
 `Limits` are the machine's thresholds, never constants in the code:
 
-| | `Limits::for_profile(Dedicated, …)` | `Limits::for_profile(Workstation, …)` |
+| | `Limits::for_role(Dedicated, …)` | `Limits::for_role(Shared, …)` |
 |---|---|---|
 | floor | 2 GiB | 1.5 GiB |
 | the user's reserve | none (0 MiB, 0 threads) | 4 GiB and 4 threads (out of `cores_usable`) |
 
-`Limits::with_reserve(mib, threads)` replaces the reserve for any profile (the machine's `jobs.sizing` keys `reserve-mib`
-and `reserve-threads`; none keeps the profile's value). A memory reserve above 0 is at least `MIN_RESERVE_MIB` = 1 GiB;
-0 keeps the floor alone. The memory is taken from `admit::budget`; the threads come out of `cores_usable`, which admission
-and the jobserver pool count (at least one core stays).
-| PSI limits (`avg10`) | memory `some` 10 %, CPU 40 %, IO `full` 10 % | memory 2 %, the user's apps 2 %, CPU 20 %, IO 5 % |
-| CPU overcommit | up to 1.5 × while the jobs are mostly idle | none |
-| on battery | runs | no jobs |
-| disk (`Limits::disk`) | §4.8's `DiskRules::standard()`, below | the same |
+| on battery (`with_battery_ok(false)`, the user's pause: no jobs) | runs | runs |
+| disk stop floor (`Limits::disk_stop_gb`) | 20 GB, until a runner sets it from its policy, below | the same |
 | light only | no | no (the laptop as a runner sets `light_only`) |
 
-`Limits::with_io_pct(pct)` sets the IO limit from the runner's `--io-pct` (the desktop passes 35). `Limits::fixed_slots(n)`
-admits by count only, for a hub with no Linux probe (macOS). jobq fills `Limits` from its own configuration.
+`Limits::with_reserve(mib, threads)` replaces the reserve for any role (the machine's `jobs.sizing` keys of that role;
+none keeps the role's value). A memory reserve above 0 is at least `MIN_RESERVE_MIB` = 1 GiB; 0 keeps the floor alone.
+The controller takes the memory reserve out of `free for jobs` and the threads out of its token total (at least one
+token stays). On a dedicated machine the floor is no term of `free for jobs`: the cache margin is its one margin (M6 of
+the 2026-12-21 utilization audit, the manager's call).
+
+`io_full_pct` is the runner's `--io-pct` (the desktop passes 35), the one store of the IO target: none keeps the
+controller's table value. `control::Targets::with_io_pct` puts it in the dedicated and away hold sets as their
+`IoFullSystem` share (M1 of the audit, the manager's call).
 
 **The toolcheck** (`toolcheck`): `Derived::tools` are the programs a job's image must have (its project file's
-`tools`). They are the job's, not its command's: each executor runs the job's final command through
-`toolcheck::argv(tools, argv)`, in `serve::platform::artifacts::prepare` (every stage runs through a runner, this
+`tools`, or its preset's, and those of its caches). They are the job's, not its command's: each executor runs the job's
+final command through `toolcheck::argv(tools, image, argv)`, in `serve::platform::artifacts::prepare` (every stage runs through a runner, this
 machine's own included; the hub's launch of an in-place job has no toolcheck). So a command a units plan put in place of the pack's is checked too, and a
-missing tool ends the job with 127 and `toolcheck: the image has no NAME`
+missing tool ends the job with 127 and `toolcheck: the image has no NAME`, with the image and the line to write
 (`a_runner_stage_whose_image_lacks_a_tool_ends_with_the_toolcheck`).
 
 ## The disk (`disk`)
 
-The editing-model design's §4.8, as rules the runner's guard (`sleipnir::sync::guard`) and the hub's register
-(`ratatoskr::runners::disk`) both read. `DiskRules::standard()`:
+The editing-model design's §4.8, as the one `DiskPolicy` (`forseti::disk::policy`) the runner's guard
+(`sleipnir::sync::guard`) and the hub's register (`holl::runners::disk`) both read. The floors scale with the
+disk's size (`policy::resolve`; `policy::builtin(total, role)` is the policy with no setting and no cap); on a large
+disk they are about the values of §4.8:
 
-| rule | value |
+| rule | where |
 |---|---|
-| `evict_below_gb`: the guard evicts below this much free | 80 GB |
-| `stop_below_gb`: running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need | 20 GB |
-| `build_idle_s`: build output (build dirs, a job's outputs) may go after | 24 h unused |
-| `other_idle_s`: everything else may go after | 3 days unused |
-| `recording_idle_s`: a recording may go after | 30 days unused |
-| `keep_images_per_name` | the newest 2 |
-| `quota_gb`: the owner's cap on what drgnx keeps on the machine | none unless set |
-| `pace_io_full_pct`, `pace_max_s`: a removal waits while IO `full` is above 20 %, at most 60 s | |
+| a machine cleans below this much free | `DiskPolicy::clean_below` (`FsReading::level` warns under it; about 80 GB on a large disk) |
+| running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need. A job over the result of a build may use half of it, for its start and for its stop (`disk::hold::low`, `floor_of`, `to_stop`), because its end frees the result; so may a health check's canary | `DiskPolicy::stop_floor` (`FsReading::level` alarms under it; about 20 GB on a large disk) |
+| an item reads as evictable once unused this long | `KindPolicy::idle_s`: build output 24 h, a recording 30 days, every other kind 3 days, none for a kind that never ages |
+| the newest images per name are kept | `KindPolicy::keep_newest` (2 for images) |
+| the owner's cap on what drgnx keeps on the machine | `DiskPolicy::quota` |
+| a removal waits while IO `full` is above a bar, at most a time | `DiskPolicy::pace_io_pct`, `pace_max_s` |
 
-`COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
+`KindPolicy::idle_s` only decides what the report calls `evictable`; `max_age_s` is what removes an item at any free
+space; its built-in values: a recording 30 days, a telemetry day file and a mirror 14 days. `COMPILER_CACHE_GB` is 15. Every kind of item any line keeps is reserved in `ItemKind` (the runners' `job-folder`,
 `output`, `artifact`, `build-dir`, `slot`, `cache`, `image`; the streams' `stream-worktree`, `stream-log`; the
 records' `records-backup`, `store-backup`, `recording`; and `unknown`, a folder nothing registered); the disk engine adds `version`, `telemetry`, `mirror` and `model` when its
-callers move. `rule_of(kind)` gives each its age rule: build dirs and outputs the build age, a stream log none
-(pinned), a recording the recording age, every other kind the other age.
+callers move. The kind's `idle_s` in the policy is its age: build dirs and outputs 24 h, a stream log none (pinned),
+a recording 30 days, every other kind 3 days.
 
-- **`state_of(item, now, active, pinned, rules)`**: `Active` (in use) beats `Pinned` beats the age: `Evictable` once
-  unused for its rule's time, else `Idle`. An active item is never evictable (`state_of_never_calls_an_active_item_evictable`).
+- **`state_of(item, now, active, pinned, policy)`**: `Active` (in use) beats `Pinned` beats the age: `Evictable` once
+  unused for its kind's `idle_s`, else `Idle`. An active item is never evictable (`state_of_never_calls_an_active_item_evictable`).
 - **`disk_fits(need, free, running_unused, warm_reuse, rules)`**: `free − running_unused − (need − warm_reuse)⁺ ≥
-  stop_below_gb`. The running jobs' unused need counts as taken, and the warm build dir the job would reuse as held.
-- **`classes(items, now, pins, rules)`**: per kind, the items, bytes and evictable bytes: the disk report's lines.
+  stop floor`. The running jobs' unused need counts as taken, and the warm build dir the job would reuse as held.
+- **`classes(items, now, pins, policy)`**: per kind, the items, bytes and evictable bytes: the disk report's lines.
 - The wire's shapes live here too, pure: `DiskItem`, `Pins` (the hub's `active` and `pinned` ids, `learned_at`),
   `Why` (`floor`, `quota`, `cache-budget`, `ordered: …`), `Evict`, `Evicted` (with `refused` when the guard kept it)
   and `ClassUse`.
@@ -110,11 +110,11 @@ The runner disk design (spec `2026-12-06-runner-disk-design`) adds a pure engine
 stays until the guard, the register and the hub move onto the engine; then it goes. The engine takes no file, clock or
 thread: every size is bytes, every time epoch seconds, and a test gives both.
 
-- **Policy** (`policy`). `resolve(T, profile, raw, caps)` gives a `DiskPolicy` for a disk of `T` bytes, and the
+- **Policy** (`policy`). `resolve(T, role, raw, caps)` gives a `DiskPolicy` for a disk of `T` bytes, and the
   `Notice`s of what it changed.
   - The defaults are a share of `T` between a lower and an upper clamp: stop floor `S` 2 % (2 to 20 GB), `F_low` 8 %
-    (8 to 80 GB), `F_high` = `F_low` + 4 % (4 to 40 GB), `total` 50 % (dedicated) or 25 % (workstation), `reserve` the
-    lower of 5 % of `T` and a quarter of `total`, `folder-cap` a quarter of `total`.
+    (8 to 80 GB), `F_high` = `F_low` + 4 % (4 to 40 GB), `total` 50 % (dedicated) or 25 % (shared), `reserve` the
+    lower of 5 % of `T` and a quarter of `total`.
   - The lower clamps shrink on a disk under 56 GB (to a seventh of the disk for `S` and the gap, two sevenths for
     `F_low`), so a 14 GB hosted disk keeps its floors of 2 and 4 GB.
   - Kind shares: pool (`output`) 45 %, `artifact` 20 %, `cache` 15 %, `image` 15 %, work 5 %. A job folder, a slot and
@@ -123,8 +123,8 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
     values together, with one notice that names each key and where it was set. Shares over 100 % scale to 100 %, with
     one notice.
   - The owner's caps (`OwnerCaps`) only add free space: a quota lowers `total`, a floor raises `S` and the two above it.
-  - `slice_bytes` (256 MiB, `SLICE_BYTES`) is the size of one slice of a tree removal. `resolve` sets it; it is not a
-    setting.
+  - `slice_bytes` (256 MiB, `SLICE_BYTES`) is the size of one slice of a tree removal; it also sets the most entries of one
+    (`eitri::remove_tree_slice`). `resolve` sets it; it is not a setting.
   - `parse_size` reads `N%`, `+N%`, `NGB` and `NGiB`; `parse_duration` reads `Ns`, `Nm`, `Nh` and `Nd`. Anything
     else is refused.
   - `child_budgets` gives each project its part of one kind's budget: the claims scale by `min(1, (1 − u) / Σ)` while
@@ -146,7 +146,10 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   remove it). A filesystem without extent sharing reads `Blocks` and `shared` 0.
 - **The pass** (`pass`). `PassState` is `Idle`, `Planning{why}` or `Freeing{why, step, planned_bytes}`; `step` is its
   one writer. `why_due` gives the reason a pass is due (`Floor`, `Clean`, `Quota`, `Budget`; an order from the hub is
-  `Order`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job.
+  `Order`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job. While a size is not read
+  (`freed::all_read`), the sum of the items is too low: `why_due` gives only `Floor` and `Clean`, and the plan leaves out its
+  steps 2, 4 and 5. A model with late sizes and failing joins holds the total against the real one at each step
+  (`sizes_that_come_late_and_joins_that_fail_never_make_the_total_too_low`).
 - **Plan** (`plan`). `plan(pass, items, pins, policy)` returns at most `max_removals` removals, in the order of
   spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, no `min-age`; the queued jobs' pins
   after every unpinned item, `never` items last of all), 2 over the quota (everything not active or pinned: a queued
@@ -172,8 +175,10 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
 `Verdict` is how a job ended; `Verdict::Infra` carries a named reason without its `infra: ` prefix (the `Display`
 adds it). `WaitReason` is why a job waits; the runners added `Trust`, `Pinned`, `NeedsLogin`, `NeedsKeys`,
 `CloudCap`, `Benched`, `Mode`, `Features`, `Matrix`, `AwaitingConfirm` and `NoRunner` to jobq's. `Busy` is a runner whose
-admission has no place for an offer: the hub holds the job off that runner until the runner's next `admit`, `finished`
-or newer `room` (`docs/develop/sleipnir.md`, "Changes between versions", for its wire name).
+admission has no place for a job: the hub holds the job off that runner until the runner's next `admit`, `finished` or
+newer `state` (`docs/develop/sleipnir.md`, "Changes between versions", for its wire name). A runner has no `room` view
+in the hub any more: the hub gives a job only for a `pull` (`control::fits` is its placement hint), and `attempt` keeps
+the attempt's own state, `Version` and `DiskRoom`.
 
 ## Priority (`priority`)
 
@@ -192,57 +197,26 @@ or newer `room` (`docs/develop/sleipnir.md`, "Changes between versions", for its
 
 The properties in `tests/props.rs`: `inheritance_is_monotone` (no job falls below its own priority or below a
 waiter's, and raising one job never lowers another), `a_maker_goes_with_the_highest_consumer_that_waits_for_it`,
-`the_order_never_puts_a_lower_priority_ahead`, `a_higher_priority_that_fits_is_never_held_behind_a_lower_one` (one tick
-on one machine: a job that fits and is not held for the head starts, and a job that starts beside the head's
-reservation is over by the head's start) and `no_starvation` (a job a minute arrives and one starts, so
-higher work never stops; every job still starts within three promotions, its expected time and the backlog).
+`the_order_never_puts_a_lower_priority_ahead`, `a_higher_priority_that_fits_is_never_held_behind_a_lower_one` and
+`no_starvation` (a job a minute arrives and one starts, so higher work never stops).
 
-## Admission (`admit`)
+## The machine's own checks (`admit`)
 
-The model is a partitionable slot (jobq §5.4): each machine is one pool of cores, memory and disk, and each job
-carves its share at start.
+Memory, CPU and IO pressure are the controller's start rule (`control`, below; the allocator design 5.3.3 and 5.10:
+one admission path). `admit` keeps only the checks that are the machine's own rules:
 
-- **`budget(m, limits)`**:
-  - `mem = MemAvailable − floor − reserve_user − Σ ours − others`. One of our running jobs counts
-    `(reserve − current)⁺` from its first second, since what it uses is already gone from `MemAvailable` and its
-    reservation (at least its p95 peak × 1.1) leaves it room to grow; counting the whole reservation while young counted
-    the used part twice. `others` is `count_others` over `m.others` on `m.boot_id`; the probe has
-    already dropped the reservations whose process is gone. Another scheduler's job counts `max(reserve, current)`
-    whole, its use included: careful, since its `current` is that scheduler's last write.
-  - `cpu = cores_usable − Σ expected CPU`: a job's mean from history, or its grant's cores when it has none
-    (`Expected::known()` is false).
-- **`admit(job, eff, exp, m, budget, limits)`** checks, in this order, and answers the first `WaitReason` that holds
-  it back:
-  1. with `fixed_slots(n)`: the count alone (`Threads` at `n` running), and nothing else;
-  2. a `light_only` machine refuses a heavy job (`Mode`); power: `OnBattery` when the limits say no jobs on battery;
-  3. `Limits::start_gap_s` (10 s) since the last start (`Gap`), except between two small jobs: none when the job's
-     history peaks under `SMALL_PEAK_MIB` (1 GiB) and so did the last started job's (`MachineState::last_start_small`,
-     from the scheduler's `LastStart`). A job without history keeps the gap. The hub feeds each job's history into
-     admission: its own machine's admission and the `expected` of a runner's offer both come from the job's runs there
-     (else elsewhere);
-  4. memory: `budget ≥ mem_min` (`NoRoom`);
-  5. CPU: `budget ≥` the job's expected CPU (its `cores.min` with no history), plus `(overcommit − 1) × cores_usable`
-     while the running jobs use less than half their grants on average (`Threads`);
-  6. the PSI limits, each reading strictly below its limit (`Pressure` naming `memory`, `app memory`, `cpu` or `io`).
-     The app gate (the user's apps' memory `some`, 2 % on a workstation) holds every job; the IO gate holds only an
-     `io_heavy` job;
-  7. the disk: `disk::hold::disk_hold(free, need, reserved, stop)`, the stop floor free after the job's need and the
-     running jobs' unused need (`DiskFloorStop` when free space is under the floor, `DiskNeed` with the numbers when the
-     need does not fit above it). It reads the measured free space only: no disk pass holds a job. The runner's policy
-     sets the floor (`limits.disk.stop_below_gb` is taken from `DiskPolicy::stop_floor` at each offer).
+- **`machine_checks(job, m, limits)`**, in this order, answers the first `WaitReason` that holds a start back: the
+  timing lane; a light-only machine refuses a heavy job (`LightOnly`); `OnBattery` when the limits say no jobs on
+  battery; the work disk's health (`DiskReadOnly`); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved,
+  stop)` after the job's need and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free
+  space only: no disk pass holds a job. The runner's policy sets the floor (`limits.disk_stop_gb` from
+  `DiskPolicy::stop_floor`).
+- **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran on battery, or only because `heavy_until`
+  allowed it (its record and `jobs why` say so).
 
-  8. IO bandwidth: the running jobs' expected MiB/s plus this job's must fit `limits.io_device_mbps` (`runner.conf`
-     `[io] device_mbps`); with no figure, or a job without IO history, nothing is counted (`IoBandwidth`).
-
-  `eff` is the job's effective priority; none of F1's checks reads it.
-- **`admit_with_need(job, eff, exp, m, budget, limits, need_mib)`**: `admit` with the memory the job needs now (check 4
-  reads `need_mib`, not `mem_min`); `admit` is it with `mem_min`. The runner passes 0 and sizes the grant after
-  (`grant::size_for`), so the memory is judged once, against the need of the grant.
-- **The grant** is `grant::size` (see "Sizing a job" below): the need, `{jobs}`, the reserve, the cap and the cores
-  come from one function of the estimate and the machine. It replaces `size`, `size_capped`, `oom_rerun` and `jobs_for`.
-- **`head_protection(job, eff, machine, expected_s, reservation, now)`**: the head's reservation applied to a start
-  that `admit` allows: while `backfill_ok` refuses it, the job waits as `WaitReason::HeadProtection(head)`. With no
-  reservation nothing is held. (F1's version, a hold after 600 s of waiting, is replaced by backfill.)
+There is no start gap, no budget, no CPU overcommit, no IO bandwidth count, no fixed slots and no head reservation here
+(the 2026-12-21 old-code audit, C1, C2 and C6): the controller's settle, `free for jobs`, its token total and its
+and the hub's room of a waiting job (`room`) replace them.
 
 ## Sizing a job (`history`, `estimate`, `warm`, `grant`, `rerun`, `sizing`)
 
@@ -251,132 +225,126 @@ a timer or a count of runs.
 
 - **Rows** (`history::HistRow`, `rq_history`): `oom`, `timeout` and `evicted` runs are kept too. `RowSizing` holds
   `censored_mem` (the true need is above the peak: an `oom` at its cap, or an eviction above the reservation), `jobs`,
-  `reuse` (`none`, `other-epoch`, `same-epoch`), `predicted` (`cold` or `warm`), `warm_figure_mib`, `censored_cpu` and
+  `reuse` (`none`, `other-epoch`, `same-epoch`; `same-epoch` only for a warm start of a job that borrows a kept output
+  folder: a job with no output folder, or a scratch one, reused nothing, so its rows are cold, one run makes its key
+  known, and it is sized by its use, not as a probe; held-inputs findings, P3), `censored_cpu` and
   `units` (the 20 biggest unit peaks). `queue::record_run` is the one writer; it prunes with `estimate::keep` in the same
-  call, so the table and the queue's list agree.
-- **The estimate** (`estimate::of(&Rows, &SizingSettings)`, pure): `Known` (a cold window and its envelope, the warm
-  figure, the units, the parallelism, the source: this machine, a neighbour key, another machine), `Partial` (warm rows
-  only) or `Unknown` (no rows, or only disturbed ones). A *cold* row borrowed no folder at the same epoch, or is
-  censored, or measured a heavy unit at 80 % of its known peak. The envelope is the biggest sample of the last
-  `cold-runs` cold rows; it never falls with age.
-- **The need** (`grant::need(est, n, unit_mib)`): `max(256 MiB + sum of the n biggest unit peaks, the biggest cold
-  sample at jobs ≤ n)`. `grant::size(est, ctx, settings)` picks the largest `{jobs}` whose `need × cap-margin` fits
-  the room, reserves `need`, caps at `need × cap-margin`, and gives the cores (the CPU share, or the key's parallelism
-  when that is less). A heavy job with no cold row is a *probe*: it reserves its whole cap and takes one of the
-  machine's `probes` slots (`WaitReason::Probe`); the runner refuses an offer when they are full, and the hub then keeps
-  that job off that runner until a `finished` frame, a `hello-ok` or a lost link of the runner (the queue's
-  `Remote::probe_held`, docs/develop/hub.md). `grant::size_for(basis, key, spec, m, limits, budget, probes)` builds the
-  context from a runner's own machine and the hub's `Basis` (the offer frame's `sizing`).
-- **A probe's reservation follows its peak** (`grant::probe_reserve`): a probe starts at its ceiling, and the budget
-  counts `peak × probe-margin` (default 1.25), never under `probe-floor` (2048 MiB), never under the peak, never over
-  the ceiling. The peak is a fact of the attempt's job-exec: it writes `mem-peak` (MiB) in the attempt's folder each time
-  its peak grew by 64 MiB (an event on growth, no clock), and `serve` reads it at every machine read (`work::running_of`),
-  so a restart restores the reservation from the folder. `probes` is the upper bound of probes at once; how many run is
-  what the budget lets in. A stage writes no memory number (a `mem` line is refused when it is planned): its spec's
-  `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max, machine_mib)` is the one ceiling, the machine's room (the
-  runner's per-job figure, else its usable memory). The grant, the live grow and the `oom` re-run go up to it and not past
-  it; the figure of a key is its rows (the need, times `cap-margin`). A key with no cold row and not heavy starts at
-  `light-cap` (`jobs.sizing.light-cap`, 1024 MiB); a heavy one is a probe at the machine's room. The room is never more
-  than `SizeCtx::reachable_mib`: what is free if all our running jobs ended (the memory the OS and the user's programs
-  leave, less the floor and the user's reserve). A demand above it would wait for a room that no end of any job can make
-  (proof ipf12: the machine's total less floor and reserve was 2,786 MiB above it), and every job behind it. A disturbed run (paused,
-  squeezed, evicted) never enters the cold window; a censored one stays, as the lower bound it is.
-- **The warm mode** (`warm::mode`, `predict`): a key earns the warm figure when its last `warm-hits` warm predictions were
-  all hits; the mode is a function of the rows. `warm-reserve` is `cold`, `typical` or `auto`.
-- **The `oom` re-run** (`rerun::next(mode, max, prior, want_mib, ceiling_mib)`, pure): each re-run is strictly larger than
-  every earlier attempt: a larger cap first, then fewer `{jobs}` at the ceiling; else `NeedsMoreThanTheMachine`; and
-  `OomRerunsUsed` when the mode's count is used. The job store carries it out (`Event::Oom`, `Requeue::Oom`,
-  `Job::oom_grants`): its own counter, apart from `Job::attempt`.
+  call, so the table and the queue's list agree. `keep(rows, settings)` keeps exactly the rows that a reader reads: the
+  memory rows and the passes that `of` reads for each mode (a censored row only inside the window), the newest
+  `warm-hits` rows (the warm mode), the newest undisturbed cold passes (`jobs.sizing.history.cpu-cold-kept`, 20; the CPU limit) and
+  the rows of the expected time and the disk need. So a prune never changes an estimate, the warm mode, the CPU limit
+  or the expected time (a property test asserts it). The offer's guess (`predicted`) and its warm figure
+  (`warm_figure_mib`) left the row and the table with the one estimator (jobs.db step 13): no reader was left.
+- **The key estimate** (`estimate::of(rows, RunMode, &ShedHistory, evict_max, &Counts) -> KeyEstimate`, pure; allocator
+  design 5.2): the one formula for each figure, read from the newest `window` (`jobs.sizing.history.window`, 20) rows of the run mode (warm: a folder at the
+  same epoch, not censored; else cold). `mem_p95_mib` is the nearest-rank p95 of the `need` peak, so with fewer than 20
+  rows it is the maximum; a censored row is a lower bound only while it is among the newest 20 rows of the key over all
+  modes: a run that died of memory (`oom`, `contention-oom`) counts as `peak × OOM_BUMP` (1.5), any other censored run
+  (shed by the runner) as its peak (`max(p95, highest bound)`); a warm run with
+  no warm row reads the cold rows; a cold run with no cold row reads the other rows by the same rules (their p95, a
+  censored row only inside the window; manager's call, 2026-12-21: a stale censored row sized every nextest at 21942
+  MiB for runs that peaked at 11003); rows of an older `mem_basis`
+  give `1.5 × max` as a lower bound until a row of the new basis in that mode replaces them. `wall_p50_s`, `wall_p95_s`
+  and `cpu_p50` (median of `cpu_s / wall_s`) read the undisturbed passes of the mode (a mode with no pass reads the
+  passes of all rows); `par_peak` is the peak
+  parallelism of the passes it did not reach its grant's cores in (a pass that reached them was bound by them, as under
+  the c42 one-core cap; a key with only such passes has no `par_peak`, so it takes the whole core range). A key shed `evict-max` times is `protected` and `mem_p95_mib = max(p95, need at the last shed)`.
+  `mem_p95_mib` is none only for a key with no rows. The figures are inputs of the controller, never grants. It is the
+  one estimate (the manager's call, 2026-12-21, after the second estimator's need line named 2304 MiB for a key whose
+  grant reserved 4000): the admission, the grant, the local runner and `jobs why` all read it.
+- **The rows it reads** (`queue::Core::estimate_on`): the key's rows on the machine; a key with no rows of its own
+  there reads the rows of its nearest sibling on that machine (`forseti::sibling_keys`: the same stage on another
+  tree-size bucket or selection; proof ipf13), so a tree that grew across a power of two does not start blind. That
+  figure binds: the grant reserves it. While the key has too few runs for a usual need (below), its memory p95 is
+  the one of the nearest sibling when that is larger: one small run on the new tree hides nothing. The other figures
+  are the key's own from its first row.
+- **The usual need** (`mem_usual_mib`, allocator design 5.2.1): the nearest-rank p75 of the same peaks, for a start on a machine
+  that can pause a job. A bound (a censored peak, or the peak of a `disturbed` run, which a pause touched) joins the values
+  only when it is over the p75 of the clean ones. A key with fewer than 8 values reads the runs of the same stage, selection
+  and mode on trees of a near size (at most 2 buckets away: four times the size, or a quarter) on the machine together with
+  its own, a whole key at a time and the nearest size first, until 8 values are there (`estimate::usual_beside`,
+  `forseti::near_size_keys`). So one large run is its p95 and never its usual need (2026-12-28: one cold build of 28,487 MiB
+  made each next build ask for the whole machine; its usual need is 13,870). With 2 runs or more of its own, the figure is at
+  least the one that half of them stay under, so a tree that needs more is not hidden by its smaller neighbours. Fewer than
+  8 values also with the neighbours, a protected job, a keyed job and a second try after an `oom` have none.
+  `KeyEstimate::counted_mib(pause_swap_mib)` is the one place that says which figure counts: the usual one when the
+  machine's `pause_swap_mib` (the free swap of a dedicated or away machine with pressure files, else 0) holds the difference
+  to `mem_p95_mib`. The start rule, the admission, the room of a head, the backfill and `owed` all ask it. `jobs why` says
+  which runs the figure was read from (`estimate::UsualFrom`), and reads a job that has no machine yet on the runner with
+  the most `pause_swap_mib`.
+- **The need** (`grant::reserve_mib(est, min_mib, pause_swap_mib)`): the figure that counts, and at least the job's declared
+  minimum. The `jobs why` need line and the grant read the same `KeyEstimate`. There is no grant function, no probe and no hold (the
+  allocator design, 5.7): the machine's controller admits a job against its one free figure and reads what each running
+  job uses (`work::running_of`: its measured use, never a learned figure). A stage writes no memory number (a `mem`
+  line is refused when it is planned): its spec's `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max,
+  machine_mib)` is the one ceiling, the machine's room. A disturbed run (one that a pause touched) keeps its row with the mark
+  `disturbed`: its times and its CPU move no figure, and its peak is a lower bound inside the window, as a censored one is.
+- **The warm mode** (`warm::mode`): a key is warm when its newest `warm-hits` rows on the machine were all warm runs
+  (a folder of the same epoch, not censored: the rule of the estimate's mode rows), else cold with how many of the
+  newest rows in a row were warm. It is read from what the rows measured, never from what an offer predicted (every
+  offer predicted cold, so no key earned the warm mode).
+- **The `oom` re-run** (`rerun::next(mode, max, prior, ceiling_mib, most_mib)`, pure; the allocator design 5.3.7): a
+  count, and one early end. `most_mib` is given for an attempt that held its own cap (`rerun::reached`): the largest cap
+  that any machine that may take the job gives it (the hub's `most_cap`). Where none gives more than the attempt had,
+  `smart` ends it at once. A job that ran out of memory is offered with its estimate cut to
+  `control::largest_admitted` of the machine; its history keeps the measured peak. Every job slice has the same static
+  `memory.max` (5.4), so a re-run gets no larger cap on the same machine. `smart` runs
+  again up to `oom-rerun-max`, then ends `NeedsMoreThanTheMachine`; the user's `off` and `once` end
+  `OomRerunsUsed` when their count is used; a protected job ends `NeedsMoreThanTheMachine` at once
+  (`rerun::machine_end`). The job store carries it out (`Event::Oom`, `Requeue::Oom`, `Job::oom_grants`): its own
+  counter, apart from `Job::attempt`.
 - **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
-  triggers are `trigger::Triggers`. The hub reads the user's table (and the machine's keys under it) and puts the
-  project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: a higher `cap-margin` or
-  `oom-bump`, more `cold-runs`, a longer `settle` and fewer `probes` hold; any other change is refused by name in the
-  hub's log (`leidangr::runners::sizing_table::resolve`).
-- **A job with no history is a probe** (decided with the design's accepted doubts): a heavy job whose key has no cold row
-  reserves its whole cap, not `mem_min`, and waits until the budget holds it. A job below the heavy bar (a light one)
-  reserves its `mem_max`. Both cost room until one cold run is in the history; the alternative, a small first reservation,
-  made the first run of a build end `oom` at a cap taught to nobody.
-- **Paused jobs resume at once when a `serve` starts**: an attempt whose `disturbed` mark says `paused` (an earlier
-  `serve` left it frozen) is unpaused at the start, not one per calm tick: a frozen job never waits for a ladder that
-  is gone. The one-per-tick resume is for jobs this `serve` paused.
-- **The `oom` ceiling** is `ceiling::hard(mem.max, machine_mib)`: what the machine gives jobs when its runner has
-  reported (`St::machine_mib`: the room of its last `ready` and what the hub's jobs hold there), and a job's own
-  explicit maximum (a user's `mem_mib`) when that is lower; with no figure, an automatic job has no ceiling and the
-  re-run asks what the estimate wants.
-- **`why`** (`forseti::why`) words the sizing for `jobs why`: the estimate's state and source, the need at one job and
-  at the run's `{jobs}`, the grant and why, the probe slot, the warm mode with its record (each prediction a hit or a
-  miss), the ladder's trigger and last step (in the machine block), and each `oom` attempt with its end.
-- **The jobserver** (`jobserver::tokens(&PoolInput)`): the smaller of the CPU and the memory the machine can give the
-  pool, where the memory counts the biggest unit peaks (`PoolInput::units`), less the cores a waiting P1-P2 job needs, at
-  least 1. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.
-- **The allocation** (`alloc`, pure): `share(&[PoolJob], &Room)` says how many parallel processes each pool job holds:
-  work-conserving, each job bounded by `ceil(parallel)` (else the room's cores), by priority, then dependents
-  (`Derived::dependents`), then the time one more token saves, with the memory of one token the job's unit peak; every
-  job keeps its first process. `room_mib` is the one computation of the memory room (the budget plus what the jobs hold
-  beyond their use), for the sharing and for the check of a cap raise. `pool_cap(base, tokens, units, unit_mib, hard)`
-  is the cap those tokens need; `sleipnir` raises the cap before it writes the tokens. `after_waiting(room, needs)` takes
-  the needs of the jobs that wait for room (the room's refusals) out of the pool's room, smallest first, as many as it
-  covers: the running jobs give tokens and memory back for a job that would otherwise start only after them.
+  controller's targets are `control::Targets` (`jobs.sizing.control`). The hub reads the user's table (and the machine's keys under it) and puts the
+  project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: fewer retries, a higher
+  `owed-share`, a larger `cache-margin-mib` and a shorter `freeze-max` hold; any other change is refused by name in the hub's log
+  (`leidangr::runners::sizing_table::resolve`). The keys of the old admission (`cap-margin`, `reserve-margin`,
+  `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`, `light-cap`, `oom-bump`, `free-share`,
+  `settle`, `danger-settle`) are refused by name (`sizing_table::DEAD_KEYS`; the allocator design, step 9): the
+  machine's controller replaced them, and `SizingSettings` has no field of them (the design's §5.7). The table `merge` is
+  an old key too (`OLD_SIZING_KEYS`), but it is passed over for one more install and the rest of the table holds: the
+  settings layer gives one problem that names it (`hattr::load::old_keys`). The fixed figure
+  that remains is a constant: `estimate::OOM_BUMP`. The keys of the second estimator's prune (`cold-runs`,
+  `heavy-units`, `keep-warm`, `keep-for`) went with it (2026-12-21): the settings layer refuses them as unknown keys.
+- **A frozen job keeps its freeze when a `serve` starts**: the attempt's `control` record says the freeze stands, and
+  the new controller thaws it by its own rule. An attempt whose `disturbed` mark says `paused` with no freeze in its
+  record and no user's mark is unpaused at the start.
+- **The ceiling** is one function, `ceiling::machine(mem_total, floor, role, s)` =
+  `min(max_job_mib, mem_total − floor − largest_reserve_mib(role, s))`. The largest reserve of the role is the one that
+  enters it (shared: the larger of `reserve-mib` and `away-reserve-mib`; dedicated: `dedicated-reserve-mib`), so a
+  change of mode, free memory or the user's working set never moves it; `ceiling::reserve(role, mode, user_need, s)`
+  is the reserve of the moment (shared present: `reserve-mib` and `reserve-threads`; shared away: the larger of
+  `away-reserve-mib` and the user's need, no threads; dedicated: its own keys in both modes). The runner computes the
+  ceiling and sends it in `hello-ok` (`ceiling_mib`); the hub keeps it as it is and computes none. The `oom` ceiling of
+  a re-run is `ceiling::hard(mem.max, that figure)`: a job's own explicit maximum (a user's `mem_mib`) when that is
+  lower; with no figure, an automatic job has no ceiling and the re-run asks what the estimate wants.
+- **`why`** (`forseti::why`) words the sizing for `jobs why` from the same `KeyEstimate` and warm mode as the grant:
+  the estimate of the run's mode (memory p95, wall p95, parallelism), the need (`grant::reserve_mib`), the no-rows rule
+  of a key with no memory figure, the warm mode (earned, or how many of the newest runs in a row were warm), and each
+  `oom` attempt with its end.
+- **The allocation** (`alloc`, pure): `share(&[PoolJob], total)` says how many parallel processes each pool job holds
+  out of the controller's token total (5.3.4: the free cores): work-conserving. Each job's first share is `ceil(parallel)`
+  (else the whole total), by priority, then dependents (`Derived::dependents`), then the time one more token saves; the
+  tokens left after every first share go out evenly past it. The measure (`par_peak`) is no limit: it comes from passes
+  that had few tokens too, so as a limit it only fell (2026-12-24: a build ran on one token of 24 for hours). A job
+  that arrives gets its first share at the next look, and the others give their tokens back as their processes end.
+  Every job that is not frozen keeps its first process, and a frozen job holds none. No memory term sizes the tokens:
+  memory is the start rule's alone. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.
+- **The grant's `{jobs}`** (`grant::grant_for(spec, est_mib, guard_mib, machine_cores)`): the top of the pack's `cores`
+  range, never above the machine's cores; the jobserver's tokens bound what runs (the 2026-12-21
+  old-code audit, L13). A pass whose parallelism reached its tokens (`RowSizing::tokens`, `rq_history.tokens_max`) was
+  bound by them and gives no `par_peak`.
 
-## The jobserver and IO (`jobserver`, `io`)
-- `io::weight_of` (P1 1000, P2 500, P3 200, P4 100, P5 50), `io::fits(limits, running, exp)` (admission's IO check) and
-  `io::steps(pressure, limit, capped, jobs)` (the live cap: the lowest-priority `io_heavy` job at half its expected IO,
-  one a tick; lifted at half the limit). `Expected::io_p95_mbps` is the p95 of `HistRow::io_mib ÷ wall_s` (`rq_history.io_mib`,
-  migration 15).
+## Drains (`drain`)
 
-## Backfill (`backfill`)
-
-Slurm's backfill, jobq §5.6 phase 3: the scheduler reserves the head job's start, and a smaller job may start before
-it only if it is expected to end first.
-
-- **`reservation(order, eff, m, running_ends)`**: the head is the first job in `order` of the highest priority there;
-  no other job reserves, so a P4 or P5 reservation never holds P1–P3 work. `order` lists the jobs that could start
-  but for room, each with its `Need` (`Need::of(job, exp)`: its minimum memory, its expected CPU or minimum cores, as
-  `admit` checks them). `m` lists the machines that may take the head with their budgets now. On each the head's
-  start is the earliest of now and the running jobs' expected ends at which it fits `budget_at`; it reserves the
-  machine where that comes soonest (ties: the name first in order), as `backfill::Reservation { job, priority,
-  machine, at }`. None when it fits nowhere even once every running job has ended.
-- **`budget_at(m, now_budget, running_ends, t)`**: the budget at `t`: each running job whose end has come gives back
-  what the budget counts for it now (its use, what it holds beyond use, its CPU). A running job with no end listed
-  gives nothing back; one past its end gives it back at once. Overcommit isn't counted.
-- **`backfill_ok(job, eff, machine, expected_s, r, now)`**: another machine, the head itself and a job of higher
-  priority than the head's always pass; otherwise the job must end by `r.at` (`expected_end(now, expected_s)`, rounded
-  up to the second). So what backfill starts has given back what it took by `r.at`, and the head's start never moves.
-
-`no_priority_le_3_job_delayed_by_a_reservation` and `backfill_never_delays_the_heads_start` (properties) check both
-rules, and that the same inputs in any machine order give the same reservation.
-
-## Eviction and drains (`evict`, `drain`)
-
-- **`may_evict(victim, claimant, now)`**: a P1 or P2 claimant may evict a job at least two priorities below it, and
-  only one that is restartable, has run less than half its expected time, and was never evicted before. A job is
-  evicted at most once.
-- **`preempt_victims(claimant, m, need_mib, now, misses_2min_goal)`**: newest first, until what they free (their use
-  plus what the budget held for them) covers the need; nothing when the claimant wouldn't miss its 2-minute start
-  goal, or when evicting every candidate still wouldn't free enough.
 - **Drains** for whole-machine runs: one starts only with no P1–P2 work pending (`drain_may_start`), pauses while P1
   work is there (`drain_paused`), is given up after 1800 s (`drain_abandon`), and may evict running P5 jobs after
   900 s (`drain_may_evict_p5`). A timing run that has started is never stopped.
 
-## Two schedulers on one machine (`reserve`)
+## Two schedulers on one machine
 
-A hub and jobq share the laptop; a runner and jobq the desktop; two hubs may share a runner. Each writes a
-`Reservation { scheduler, pid, boot_id, start_time, job, reserve_mib, current_mib, expires }` per running job
-(`sleipnir::linux::reserve` keeps them as files under `$XDG_RUNTIME_DIR/forseti/` and takes `admit.lock` around
-each admission).
-
-- **`count_others(rs, boot_id, alive, own_scheduler, now)`**: Σ `max(reserve, current)` over the reservations of
-  other schedulers that are on this boot, whose process is alive (pid and start time, so a reused pid isn't taken
-  for it) and that haven't expired. A job written twice counts once.
-- **`ladder_actor(own, own_slice_mib, others)`**: at ladder level 2 or higher only the scheduler whose slice holds
-  the most memory acts; a tie goes to the name first in order. **`ladder_acts(own, ours, others)`** is the call a
-  scheduler makes: every scheduler, its own included, counted by the same rule, Σ `max(reserve, current)` with a job
-  written twice counted once (its own counted by use alone lost to any young job of another's, so two hubs on one
-  runner each stood down at danger).
-
-`admitted_reservations_never_exceed_the_budget` (a property) and `admissions_in_every_order_stay_in_the_budget` ([A],
-every interleaving of two schedulers' admissions under the lock) check that what both reserve stays within one
-machine's budget; `a_job_is_evicted_at_most_once` checks the eviction limit over repeated rounds.
+Two hubs may share a machine, each with an account of its own, and another program may share any machine. No file is shared between them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
+controller reads, and each `serve` admits on its own controller's `state` frame (`control::admit_room`, the one room
+formula). The hub's own machine runs a `serve` as well, so the hub has no admission of its own.
 
 ## One record per attempt (`attempt`)
 
@@ -389,68 +357,173 @@ the deadline, which is set once), `Cancelling { cause }` (its unit is being stop
 change of the phase, and a bad step is an error. The hub's list (`Event::Named`) is the truth: it holds a launched
 attempt it does not name and takes the hold when it names it again; only the clock past the deadline (`Event::Tick`)
 cancels it, as reaped, and a reaped attempt closes as `HubDropped` when its outputs are given back. `held_mib` is what a
-set holds. `owed` says what the runner removes at a phase: the reservation file and the job slice once the unit is down,
-the folder once the record is closed. `settle` (and `sweep` over a set) is the restart rule, read off the machine (`Seen`:
+set holds. `owed` says what the runner removes at a phase: the job slice once the unit is down, the folder once the
+record is closed. `settle` (and `sweep` over a set) is the restart rule, read off the machine (`Seen`:
 the unit is up, the result is there): an admitted attempt the serve does not hold is swept (its launch state was in
 memory); a launched one whose unit is gone, or that has its result, ended and keeps its result; a hold stays with its
-deadline; run twice it gives the same. The reservation files of `linux::reserve` are a projection of the records (rebuilt
-at the start by removing every file of ours that no attempt holding memory names).
+deadline; run twice it gives the same.
 
-`RoomOut` is what a runner says of its room (pure): a `RoomView { version, free_mib, stopped, held, waits }` on each
-change (a step of free memory, the stop, what is held, a refused job whose need now fits) and at each refusal for room
-(`refused`, with the need the runner sized the job at). `Version` is `(epoch, counter)`: the epoch is the runner's start
-and never goes back (`epoch(now, stored)`), so a restarted runner's room is newer than any of its last life. The hub
-keeps one `RoomView` per runner, replaced whole by a newer version (`RoomView::take`), and offers a job where
-`offerable_job(job, minimum)` says it fits. `props.rs`' sibling `attempt_props.rs` runs random sequences of admissions,
-refusals, launches, ends, link loss, runner and hub restarts with the hub's frames in any order: the runner holds no
-more than it has, no phase goes back, a sweep twice is a sweep once, the hub never takes an older room, a hub that has
-not heard its list of attempts ends none, and a refused job is offered no more by its minimum than by the need said.
+`Version` is `(epoch, counter)`: the epoch is the runner's start and never goes back (`epoch(now, stored)`), so a
+restarted runner's `state` and `pull` are newer than any of its last life. The hub takes a `state` or a `pull` only if its
+version is not older than the last (`Remote::version`). `DiskRoom` is what a runner's disk has for jobs, and
+**A full disk.** `S` is the stop floor. One rule, `disk::hold`, for the hub's placement, the runner's admission and the disk
+watch; the test `a_full_disk_goes_by_its_table` reads this table:
 
-## The ladder and other programs' load (`ladder`)
+| free space | a build (any job not named on the right) | a job over a result, a health canary |
+|---|---|---|
+| its need fits over `S` | starts; runs | starts; runs |
+| `S` or more, its need does not fit | waits; one that runs goes on | starts when its need fits over half of `S`; runs |
+| half of `S` up to `S` | waits; those that run are stopped, one at each reading (10 s), the one that wrote most first | the same |
+| under half of `S` | waits; stopped | waits; stopped when no build is left |
 
-`ladder::step` is one tick of the memory ladder (pure). Three rules came from the proof runs of 2026-12-14, where the ladder
-evicted a build twice with 24 GB available:
-- A fall of `MemAvailable` (`Signal::MemFall`) asks danger only when the memory is short (under the floor plus
-  `FALL_HEADROOM_MIB`) or the system's memory `some` is over its bar.
-- On a dedicated machine and on a workstation only a job above its reservation is a victim (an eviction, on a
-  workstation a kill). With none above, the step is `Action::Pause` of the
-  job that uses most, for `LadderWhy::ExternalLoad {available_mib, floor_mib, ours_mib, others_mib}`.
-  `split_load(m)` gives ours (the running jobs' used memory) and the others' (total less available less ours).
-- `StepOut.detail` is a `CauseDetail`: the signal with the numbers it read. `why::ladder_line` shows its `text()`.
-`moves(frozen, runners)` is the hub's rule for a job frozen for the load: the first runner with room for its reservation,
-each runner's room taken by the jobs sent to it. `thaw_due(since, now, settle_s, available_mib, floor_mib)` is the hub's rule
-for letting a frozen job go on: the settle has passed and the memory available is at least the floor plus
-`TIGHT_HEADROOM_MIB`. `grant::size_for` makes the attempt after `evict-max` evictions a probe.
+What comes after:
+
+- A stopped job loses what it wrote and waits (`jobs why`: "waits for space"), at most `infra-setup-max` (2) times; the next
+  stop ends it `infra: disk` with the numbers. Its need is then at least what it had written, so it does not start at the
+  first free byte.
+- Each wait for a machine has an end: the job's time box or `jobs.wait-limit`, the shorter. A job that alone fills the disk
+  is stopped, waits, and ends there with the numbers when no space comes.
+- Three events give space: a result that no job needs any more (the hub's `results`), a job's end, and a pass for the room that the
+  hub names (`disk_mib` in `job-waiting`: the need of the first job that it holds, over its floor). Space from outside drgnx
+  gives no event: while a job waits, the runner reads the disk each 60 s and says the room.
+
+A pass plans its removals and carries them out by the same reading (`Platform::df`). When it planned removals and its floor
+was met before the first one, the runner's log says so.
+
+`DiskRoom::hold(need_mib)` is the hub's hint that a job does not fit it (above the stop floor). `props.rs`' sibling
+`attempt_props.rs` runs random sequences of admissions, launches, ends, link loss, runner and hub restarts with the hub's
+frames in any order: the runner holds no more than it has, no phase goes back, a sweep twice is a sweep once, and a hub
+that has not heard its list of attempts ends none.
+
+## The controller (`control`)
+
+`control::step(ctl, facts, event, targets, settings) -> (ctl, actions)` is the machine controller of the allocator
+design (5.3): one pure function, no clock, no file, no cgroup. `sleipnir serve` builds the `Facts` from one look
+(memory, the pressure shares of the last 2 s window, the running jobs with their estimates, the next job and the
+head), calls `step` on each event and does the `Action`s through the pool. Times are `u64` ms from the caller.
+- **States** (`State`, each but `Fill` carries a `Reason`): `Fill` pulls; `Hold` starts nothing; `Slow` slows jobs;
+  `Shed` is the window after a kill; `Freeze` holds a frozen job. A restart builds the state with `Ctl::start(facts)`
+  (one window of `Hold(ModeChange)`, or `Slow` or `Freeze` for the jobs the cgroups show as slowed or frozen).
+- **Targets** (`Targets`, `Default` = the table of 5.3.2) are the only store of pressure limits: per stage set
+  (`dedicated`, `away`, `present`) a share in percent per signal for hold, slow, shed and freeze, and the weight of
+  `drgnx-runner.slice`. With PSI, the memory row of hold and slow (`Signal::MemSomeSystem`) is the maximum of
+  `MemSomeOutside` (memory some of the cgroups outside the work slice: the user session's slices and `system.slice`,
+  which `serve` reads as sibling files) and `MemSomeOtherJobs` (the job slices). The system's own file is not read for
+  the row; the table has no target of their own for the two parts. Without PSI (macOS) the row is the platform's signal.
+- **The start rule** (`Fill` and an open `Hold`): `Pull` when every hold target is under, `free for jobs >
+  est_mib + cache_margin` and `Σ need + owed + est_mib <= ceiling`. While no job holds or owes memory there, the first need
+  counts only up to `largest_admitted` (`StateFrame::need_here`, which the hub's hold after a `NoRoom` refusal reads too): no
+  job's end gives more room, so a job whose need is over the empty machine starts alone and does not wait for ever (desktop,
+  2026-12-27). A job that the runner admitted after its last state counts as there (`StateFrame::beside_a_job`). A declared
+  minimum counts whole, an estimate over the ceiling is not cut, and memory that other programs hold still makes it wait.
+  `free_for_jobs = avail − floor − reserve − owed`;
+  `owed` is `owed-share × Σ (est − max(need, peak))⁺` of the jobs younger than their `wall_p95`, in every mode. `est` is
+  the figure that counts; a job over its usual need owes up to its `mem_p95_mib`, one that was frozen before owes
+  that and what it has in swap, and one that is frozen for memory owes nothing (`peak` is the job slice's `memory.peak`: a job that reached its estimate owes nothing more, also while its need
+  between two steps is near zero). The token rule (5.3.4) reads a job with no `par_peak` as able to use every core,
+  as the pool does. Each pulled job
+  counts its whole estimate in `owed` at once, so several starts in one window settle by effect. A job with no rows is
+  estimated at `cache_margin(0)` (away, dedicated) or `ceiling / 2` (present), starts alone and arms a one-shot 2 s
+  settle deadline (`SettleDone`). The controller knows no waiting job but the one that it is offered: the hub keeps the
+  room for a job that waits (`room`, below). `StateFrame::takes_pulls` is the one rule of the runner's pull and the
+  hub's standing pull. **A light job is not held for the
+  disk** (desktop, 2026-12-22: a `fmt` waited for "io pressure"): while an away or dedicated machine holds for
+  `IoFullSystem`, `takes_pulls` stays true and `holds_for` lets a light job (`JobSpec::heavy` is false) with a memory
+  estimate in, by the one room formula; a heavy job, and a light one with no estimate, stay held. A present machine
+  holds both.
+- **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, a test job after a build
+  or a check (`Running::test_job`), youngest, fewest actions; a job near its end (from `near-end` of its median time to its p95; past that its history says nothing of its end) waits unless it is alone;
+  but a freeze at a shortage of memory names it too when it holds more than its start was given (`rank::to_pause`): the freeze
+  wastes no work, and the median time is mostly the one of smaller runs; a shed, a slow and the freeze for the disk
+  leave it alone; a protected job is never shed, frozen or killed; a job that
+  holds no memory, because its inputs are still on their way, is never named):
+  slow one job when a slow target is reached; away and dedicated freeze one job when a shed target is reached, and shed one
+  only when no freeze can help (`control/pause.rs`: no swap, no candidate, or a frozen job whose push gave nothing). The
+  cooldown is not a reason to shed: it only chooses between jobs of one priority (user, 2026-12-24: pause the lowest job
+  before one is stopped; ruling of 2026-12-29), so a less important job in its cooldown is paused before a more important one
+  that runs. A job whose freeze the platform refused is left out for the cooldown of that refusal (`Ctl::refused`); present
+  freezes one job (with swap, not in its cooldown) or, with no swap, kills one when the freeze target is reached. `Slow`
+  goes on to shed or freeze only after four windows and only on the others (the user session's signals, the memory row).
+  **The machine's memory pressure acts on a job only at a real shortage** (5.3.5): `MemSomeSystem` and `MemFullWork`
+  slow, shed or freeze a job only while `free for jobs` is under the cache margin (`cache-margin-mib`). With memory free,
+  the pressure is page cache that is read again from the disk, and to end a job frees nothing that anybody waits for (the
+  desktop, 2026-12-24: 312 of 318 sheds came with memory free). It still holds a start. The user session's signals always
+  act, and so does the platform's signal of a machine with no pressure file. **A slow takes CPU only** (`cpu.weight` 1):
+  the controller sets no memory limit on a running job, because a job held at a `memory.high` under its need stalls
+  without an end. After two windows with the others under their slow targets, or with memory free, the last slow is
+  undone (reverse order), whatever the hold targets say (`Ctl::under_windows` counts them). If memory is short is read from
+  what the jobs hold, without `owed`. The thaw needs `freeze::thaw_need` (what is in swap, the growth still to come and the
+  cache margin): present when the pressure is under the hold targets and `avail` is over it; away and dedicated, the most
+  important paused job first, when free for jobs is over it. A job that is alone goes on at once. The cooldown is
+  `2 × 2^(freezes−1)` windows. After `freeze-max` the job goes on with a longer cooldown; a present machine kills it once.
+  Beside a job frozen for memory only a job of a higher priority starts (`StateFrame::above`, `Cx::start_above`).
+  **A disk that stays full** (`Targets::disk_freeze`, away and dedicated) freezes one
+  job with no push to swap, and never kills.
+  The freeze count and the cooldown are the job's record's, never the controller's (`Running::freezes`,
+  `Running::cool_until_ms`): each thaw and each refused freeze (`Event::FreezeFailed`) gives `Action::Cool`, which
+  `serve` writes in the record. A refused thaw (`Event::ThawFailed`) names the job frozen again; a slow or unslow that
+  was not done (`Event::SlowFailed`, `Event::UnslowFailed`) leaves `Ctl::slowed` as the record says.
+- **What a pause for memory needs** (`Cx::pause_one`, away and dedicated). A job is frozen for memory only when all of these
+  hold:
+  1. The event is a window, the machine has a pressure file, the window before had no kill, and no job goes on in this step.
+  2. A shed target is reached (`mem-full-work`), or the slow stage goes on to it.
+  3. The memory is short: free by what the jobs hold now is under `cache-margin-mib`.
+  4. The last pause does not help: free for jobs did not rise by 64 MiB since the last look, and each job paused for memory
+     was asked for its memory already, or has none left to give.
+  5. Two or more jobs run.
+  6. The job holds memory, and it is not frozen, not protected, not asked to end, and the platform did not just refuse its
+     freeze.
+  7. The job is not near its end, or it holds more (with its swap) than the need that a start of it is admitted with
+     (`start_need`: the figure that counts and its cache margin, the one that the room formula reads). The declared minimum
+     of a job is not in this figure (`Running` does not carry it), so a job whose minimum is over its estimate can be paused
+     near its end inside the room that it was given.
+  8. The job may use swap, the user did not pause it, it shares no lock, and the free swap holds what is missing.
+  9. It is the first such job of the rank, or the first one of the same priority that is not in its cooldown.
+
+  When 5 to 8 leave no job, the first job of the shed list ends.
+- **Tokens** (5.3.4, approved by the user 2026-12-21): the token total is the free cores, `cores − reserve threads`
+  of the mode (the user's need in present mode), at least 1, where `cores` is the work slice's cpuset (a timing island's
+  cores are not ours). Our own CPU contention never halves it. `step` sends `Action::Tokens` on any event whose
+  total differs from the last. On a dedicated runner CPU pressure never holds a start (the dedicated hold set has no
+  `CpuSomeWork`); shared and present keep it.
+- **A change of mode or role** writes the runner slice weights and the token total and holds one window; it never
+  slows, sheds, freezes or kills. **The bounded re-read** is armed once per window while a job waits that the runner
+  could take (the hub's `job-waiting`), a job is paused, or the disk is full of work. A `StateFrame` goes out only when
+  it differs from the last one sent (`Ctl.sent`).
+- **The empty machine.** Each `StateFrame` says `when_empty`: available memory less the floor of a dedicated machine and
+  the reserve, plus the measured memory of each of our jobs (a job with no reading counts 0, so the figure is never too
+  large), and `settled`: no job of ours ran there for one whole window.
+- **No pressure file** (`psi` false): only the platform's memory signal holds and slows; nothing is shed, frozen or
+  killed.
+Tests: `control/tests.rs` (rules), `tests/control_props.rs` (the invariants of 6.2 over random traces), `sim::control_run`
+(the desktop mix). `Knobs::of` reads `near-end`, `owed-share`, `cache-margin-mib` and `freeze-max`
+from the settings; `jobs.sizing.control` is the targets table.
+
+## The room of a waiting job (`room`)
+
+The hub keeps one `Room` for each runner: `kept` (the job the room is kept for, with its claim, since when, and the
+jobs that started beside it) and `passed` (the waiting jobs that do not fit there even alone, each with what is
+lacking: memory, the ceiling or the disk). `step` is its one writer; its events are a look (the runners and the waiting
+jobs in the order of the queue) and a start. The rooms are not stored: after a restart of the hub the first look makes
+them again.
+
+- A job takes the room at the first look where it does not fit. It keeps it until it starts, is gone, or a job of a
+  strictly higher priority wants it. One job keeps the room of one runner only, the one where it ends first.
+- A job passes (`passed`) a runner when its estimate is over the ceiling, when the disk does not hold its need, or when
+  its memory does not fit the empty runner and the figure of the empty runner is settled. It leaves `passed` at the
+  first look where it fits. While it is passed, the runner keeps no room for it.
+- `may_start` is the one answer to a pull and to a job that acts in place: the job fits now, and, when the room is kept
+  for another job that is not less urgent, the kept job, the jobs beside it and this job still fit the empty runner and
+  its ceiling.
+
+Tests: `tests/room_props.rs` (the invariants over random traces and the two nights of 28 December), `tests/evening.rs`
+(the replay of one evening).
 
 ## Memory safety (`safety`)
 
-The pure half of jobq §5.5's four layers; the shell writes the top slice's `MemoryHigh` and `MemoryMax` every 2 s
-and reads the PSI files every second.
-
-- **The cap.** `static_ceiling(profile, mem_total)` bounds it while no scheduler runs (dedicated `MemTotal − 3 GiB`,
-  workstation `MemTotal − 8 GiB`). `cap_target(ours_used, MemAvailable, reserve_user, floor, ceiling)` is
-  `ours_used + MemAvailable − reserve_user − floor`, never above the ceiling. `cap_step(high, max, target, step)`:
-  raising writes `MemoryMax = target + 512 MiB` first, then `MemoryHigh = target`; lowering writes `MemoryHigh =
-  target` at once, then brings `MemoryMax` down by at most one step toward `target + 512 MiB`. The step is
-  `STEP_MIB`, 1 GiB per tick: the oomd spike found nothing against it (lowering `MemoryMax` past use gives a kernel
-  OOM within the tick, which classifies cleanly).
-- **The ladder** is `ladder::step(&LadderIn) -> StepOut` (pure; `serve` and `LocalRunner` both call it, each keeping its
-  own `Ladder` state). The levels are normal, tight, pressure and danger. Each signal (`trigger::Signal`: `mem-available`,
-  `mem-fall`, `psi-full`, `psi-some`, `app-psi`) has a trigger (bar, window, `for`, highest level, own `settle`) that is a
-  setting per machine; a fact must hold for `FACT_FOR_S` before it counts. At tight and above the machine stops admitting,
-  but only while `MemAvailable` is under the floor plus `TIGHT_HEADROOM_MIB`: pressure alone, with memory to spare, never
-  stops an offer (it may still order a victim); at pressure and above its pool shrinks to its floor (`StepOut::stop_admitting`, `shrink_pool`). The ladder then does
-  *one* step and waits: a dedicated machine first pauses one unpaused long build, then evicts one job (`ladder::victim`: a
-  job must free `free-share` of the deficit; then the job above its reservation, the lowest priority, the most growth,
-  the fewest earlier evictions, the least wall time, the newest start); a workstation kills one. The wait is `settle`
-  (15 s), or `danger-settle` (2 s; 5 s on a workstation) when the cause is a memory fact. The first read after a restart
-  settles once; a memory-fact danger passes through it. `ladder_acts` keeps one actor per machine.
-- **The throttle** (the oomd spike): a slice over `MemoryHigh` for `over_high_s`, or its memory `full avg10` above 50 %
-  for 10 s, is the `psi-full` signal's and the over-high reading's trigger of the same step, so the throttle and the
-  ladder never evict in the same window.
-
-`cap_never_exceeds_the_static_ceiling` (a property) runs the cap tick after tick from the ceiling: `MemoryHigh`
-never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never comes down more than a step.
+`safety::Level` is a Mac's memory-pressure level (`Normal`, `Tight`, `Pressure`, `Danger`): without a pressure file the
+controller reads it as its memory row. The ceiling is one formula (`ceiling::machine`), and every job slice's
+`memory.max` is static (the allocator design 5.4); the old moving cap is gone.
 
 ## Kill classes (`classify`)
 
@@ -458,12 +531,12 @@ never passes it, `MemoryMax` never by more than 512 MiB, and `MemoryMax` never c
 
 1. we evicted it: `Evicted`. The hub does not end such a job at once: it counts the eviction on the job (`Job::evictions`,
    in the store, so a restart keeps it; `Basis::evictions` is that count) and sends it back to the queue
-   (`Requeue::Ladder`, "its runner's memory ladder evicted it" in `jobs why`) with no end, so the jobs that need it keep
+   (`Requeue::Shed`, "its runner shed it for memory" in `jobs why`) with no end, so the jobs that need it keep
    waiting. The eviction that reaches `evict-max` (2 by default), and any eviction of a job that may not run again
    (`restartable` off), ends it `evicted`; the end names the count, `evict-max` and what the machine had at its last
    report (`jobs why`). A host build (an image: `podman build` run by job-exec) is stopped by job-exec when it sees the
-   kill reason, never by `podman kill`. The ladder does not pick an attempt again once its kill reason is written;
-2. a reason written before our kill (`kill_reason`: the disk guard, the ladder, a setup refusal, a key not
+   kill reason, never by `podman kill`. After `evict-max` the job is protected: the controller never sheds it again;
+2. a reason written before our kill (`kill_reason`: the disk guard, a setup refusal, a key not
    delivered): `Infra(reason)`;
 3. the job slice's `oom_kill` grew: `Oom` (re-run once at × 1.5);
 4. an oomd line that killed or marked it (`oomd_line_matches`: systemd 259 logs "Killed …", 262 "Marked … for
@@ -491,7 +564,7 @@ shmem` of its cgroup, on a Mac the most of its processes' physical footprint (`H
 step 3) names that definition; a row of an older one (basis 0: Linux's `memory.peak`, which counted the cache and made a
 build's need 22 GiB) is ignored by the estimate, by the expected-memory p95 and by the warm record.
 
-- **`disk_need_gib(rows, declared)`**: the p95 of `disk_gib` over the last 5 undisturbed runs that measured it, else
+- **`disk_need_gib(rows, declared, counts)`**: the p95 of `disk_gib` over the last `last-runs` (5) undisturbed runs that measured it, else
   the declared need: history replaces the pack's value once it has a measurement.
 
 - **`history_key(spec)`**: the kind, then the suite (a check's stage), the dialect and the class of the rows selected
@@ -502,9 +575,15 @@ build's need 22 GiB) is ignored by the estimate, by the expected-memory p95 and 
   two projects' stages of one name are two histories, so one's fast runs never size another's time box
   (`two_projects_with_one_suite_keep_their_own_history`). Two selections of one class
   share an expected time and memory; a tree ten times bigger keeps its own.
-- **`expected(rows, other, speed_ratio, suite_default)`**: the median time of the last 5 undisturbed runs on this
-  machine, with their mean CPU and the p95 of their peak memory; else the same from other machines' rows, the time ×
-  the static speed ratio; else the suite's default; else 10 minutes. The last two know no CPU or memory.
+- **`expected(rows, other, speed_ratio, suite_default, counts)`**: the median time of the last `last-runs` (5)
+  undisturbed runs on this machine, with their mean CPU and the p95 of the peak memory of the last `expected-runs` (10);
+  else the same from other machines' rows, the time × the static speed ratio; else the suite's default; else
+  `default-minutes` (10). The last two know no CPU or memory. The CPU limit (`cpu_limit`) reads at least
+  `cpu-limit-runs` (10) cold passes and is at least `cpu-limit-floor-s` (120) CPU seconds.
+- **The counts** (`history::Counts`, the table `jobs.sizing.history`, kebab-case keys; R8 and R9 of the control-loops
+  inventory): `default-minutes`, `last-runs`, `expected-runs`, `window`, `cpu-limit-runs`, `cpu-cold-kept`,
+  `cpu-limit-floor-s`. `Counts::sane` makes every count at least 1 and the default time above 0. The prune reads the
+  same counts, so a change applies at the next estimate and the next prune.
 
 ## Placement (`place`)
 
@@ -556,6 +635,49 @@ job, in queue order, the hub builds a `Candidate` per machine (the local one wit
 
 Properties: `a_job_never_goes_to_a_runner_its_trust_forbids` over generated jobs, runners and modes.
 
+### The disk's recording (`disk_learn`)
+
+How many disk-heavy jobs help each other on one machine, worked out from the recorded runs. This module only computes: the
+hub applies `learned` to its offers (docs/develop/hub.md, "The disk limit"), and `drgnx jobs disk` reports. No start rule or
+controller of the runner reads it.
+- **The facts.** The runner measures minutes (`Minute`, docs/develop/sleipnir.md, "The disk's minutes"), and the hub keeps
+  one `Run` for each attempt (docs/develop/hub.md, "The recording of the disk").
+- **A disk job** (`is_disk_job`): the upper quartile of its key's last runs that the hub keeps is 1,000 MiB or more; a key
+  with no runs is one. The hub decides it at the start. A job called light counts from the minute in which it passed 1,000 MiB.
+- **A look** (`looks`): one minute of the machine, with the disk jobs that ran and how many of them only waited (the sum
+  of their waiting shares). A look teaches nothing (`Skip`) when a job was paused by hand or frozen, when the facts of a
+  disk job are missing, when it holds minutes that were not measured (over 90 s in one), in a disk job's first minute, and when more than a quarter of the bytes were not from the jobs.
+- **The number** (`State::after`, `learned`): it starts at 6. Three looks with under 0.75 jobs waiting raise it by one, if as many
+  jobs as the number ran and one more was there or waited for a place (`mark_waited`); two looks with over 1.5 lower it by one,
+  never under 6 (`LOWEST_LIMIT`: with fewer at one time the jobs take longer in all, 366 s in the mean at 3 and 233 s at 6 in
+  the replay of 447 disk jobs). Nothing caps it. A look
+  with more jobs than the number can only raise it. So jobs that run one by one never move it.
+- **A shadow decision** (`shadows`): for each start of a disk job, what the rule would have done: start, wait because the
+  number was reached, or wait because the most urgent disk job waited for over half of its time. It reads only the looks that
+  ended before the start (test: `a_decision_knows_nothing_of_what_came_later`).
+- **The replay** (`replay`): the recorded jobs once more with no limit, a fixed one and the learned one. The rule in it sees
+  only the looks so far. The speed of N jobs together is the mean of the whole time, so it is a model and shows a
+  direction only.
+- **A full disk** (`Windows`, `Minute::windows`): how often the pause at a full disk (`Targets::disk_freeze`) would start to
+  hold, by today's 15 windows in a row and by 12 of the last 15. The second rule is in use nowhere. Each window that closes is
+  kept as the rule itself judged it (`Ctl::disk_window`, written where the count goes up): full, calm, or a job was paused in it.
+  A calm window that was longer stands for as many as fit in its time, at most four. A row of windows goes on over the end of a
+  minute. A pause, a minute that is missing, and a minute whose end nobody measured end it
+  (test: `a_row_of_windows_goes_on_only_where_nothing_is_missing`). The windows are the machine's: all jobs of a minute carry
+  the same ones, and the report takes them once (test: `the_windows_of_a_minute_count_once_for_all_its_jobs`). A minute has
+  places for 32 windows; the report says how many minutes had more, and does not count them. A machine with its own `disk-freeze`
+  judges by that, and the report says so from the settings of now (test: `the_disk_report_names_a_machines_own_rule_for_a_full_disk`). The report
+  names no share of the time, because calm windows are counted short. Beside the starts it says in how many full windows each
+  rule holds, because the second one can start less often and hold longer (test: `the_wider_rule_holds_longer_with_fewer_starts`).
+  A start is no pause: the rule can find no job to pause. A real pause changes the windows after it. No rule reads the field
+  (test: `what_a_window_was_is_told_and_never_read`).
+- **Enough load:** seven days, not in a row, within the time asked for (30 days, as long as the rows are kept). A day counts with
+  five or more starts beside three or more disk jobs, when each of these starts and every disk job beside it has its facts,
+  and one minute of the day can teach (test: `a_day_without_facts_is_no_day_with_enough_load`). The report says on how many
+  minutes that taught the figures stand (test: `the_load_line_says_how_many_minutes_taught`). With fewer the report says, for example, "TOO LITTLE, 5 of 7 days with
+  enough load in the last 30 days", and the recording goes on. The day is the local date of the hub's machine (`Host::local_day`),
+  and a start counts on its own day, though the job runs over midnight (test: `a_run_over_midnight_counts_on_the_day_of_its_start`).
+
 ### Learned placement (`learn`)
 
 jobq §5.8 phase 3, generalised to runners (runners design §6.8.2, "with F2"). Learning changes estimates only: the
@@ -579,6 +701,15 @@ for it first), over the slower of its two hops (`relay_bps`: source to hub, hub 
 (`may_build` says when that machine may not: no grant, no allow-list entry, its trust; `build_s` its learned time). A
 copy that does not fit the machine's room is never chosen. `make_all` adds the inputs that share a link and takes the
 largest of the independent ones; any input no way can make refuses the machine with its `Unreach`.
+
+**The look-ahead** (`leidangr` `Queue::look_ahead`, at the end of each placement pass): every queued job that waits (ready
+but not placed, or held for the jobs it needs) asks for its artifacts on the machine it is going to now: its own pin, else
+the machine of the job it waits for (a chain of needs is followed). Each build that starts asks for its own inputs the same
+way, so all the builds of a check are queued at once and each is held only for what it uses itself (the image, then what
+runs in it), not one level per placement. A build that the machine cannot start now (`Unreach::CantStart`: memory or CPU in
+use by a heavy stage) is queued there too and waits for its room. Each job wants its copies, so a copy is let go when the
+last job that wants it ends: a stopped check leaves a build that another check also wants. It replaces the older ask when a
+stage it waits for was placed.
 
 With nothing learned and no warmth known, `pick_with` is `pick`; with no history every estimate is 10 minutes.
 `rules_still_hold_under_learning` (a property) checks that, that a picked runner passes the filters and the cloud's
@@ -624,13 +755,10 @@ crashed back into the group: a `Culprit::Row` for up to 15 done rows, a `Culprit
 more rows than four runs can tell apart. With no per-row lines there are no done rows, so `halves` cuts the chunk in two,
 again until every part is one row.
 
-## The replay (`sim`)
+## The controller's simulation (`sim`)
 
-`replay(arrivals, machines, policy)` runs past arrivals (time, job, expected figures) through a policy and reports the
-makespan, the mean wait and `cache_saved_s`. `Policy::FixedSlots(n)` is a pool of n slots, first come first served;
-`Policy::Capacity` starts a job where it finishes first among machines with room for its cores and memory, still first
-come first served. Neither models eviction, drains or the ladder; `cache_saved_s` is the run time of repeats within a
-day, never of a gate, a fresh job or a timing run, an estimate (those jobs still run in the replay).
+`sim::control_run` runs the controller over a desktop mix of jobs (the allocator's checks of 6.2). The old replay
+of fixed slots is gone.
 
 ## The result cache's key (`cachekey`)
 
@@ -643,7 +771,7 @@ a timing run, nor for a red (`Stored::red`); the verdict is judged again from th
 
 ## What cloud machines may cost (`cost`)
 
-Pure, for the hub's cloud meter (`docs/develop/hub.md`, "Runners: cloud spend"; design §6.7.5); jobq doesn't use it.
+Pure, for the hub's cloud meter (`docs/develop/hub.md`, "Runners: cloud spend"; design §6.7.5).
 Amounts are USD, times seconds.
 
 - `projection(month_spent, price_h, expected_busy_s, idle_s, running: &[RunningCost {price_h, remaining_s}])`: this
@@ -685,8 +813,47 @@ A stage's build-output folders, as its preset declares them (`vordr::preset` rea
 `OutputDecl` is `{name, path, point, mtime, reuse, trim}`: `point` says how the tool finds the folder (`Env(NAME)`, a
 `Flag` list with `{dir}`, or a `Mount` at `path` under the source), `reuse` when a folder may be reused (`Always` or
 `Lock(files)`), `trim` how the guard trims it. The hub puts the stage's declarations in `Derived::outputs`; the runner
-mounts one folder per output at `inside_of`: `/outputs/NAME`, or `/work/PATH` for a mount, the same for every job so
-package ids and compiler-cache keys agree across worktrees. A stage that declares none gets no build folder.
+mounts one folder per output by the one `contract(cwd, decl)` (2026-12-19): at the tool's default path `/work/CWD/PATH`
+whatever the stage writes (a stage that declares `outputs` or `writes` gets the same mount as any other), plus the
+variable of an `Env` point set to that path, so a script that ignores the variable and a tool that reads it both write in
+the folder. The path is the same for every job, so package ids and compiler-cache keys agree across worktrees. A stage
+that declares none gets no build folder. `inside_of` (`/outputs/NAME`) remains for the artifact builds only.
+
+## Results of builds (`results`, `needs`)
+
+What a build made has a name, `JOB/OUTPUT`, and the name stands for that one build. `Results` is the runner's record of
+them; `Results::transition` is its one writer, and it takes no file, clock or thread.
+
+- **States.** `Making` (the job writes in its own part, over the parts of the result it started from), `Ready` (the parts,
+  top first; the source record; whether the job passed) and `Gone` with a typed reason. No event of one result changes
+  another one. A part is a folder that nobody writes in after its job ended; it stays while a record names it. The next
+  attempt of a job keeps the job's name, so its record takes the place of the one that the last attempt left.
+- **Needs.** The hub sends the whole set of the results that a job needs (`needs::needed`), also of builds that did not
+  start. The runner keeps the last set. A result in the set is never evicted. It can go only when its files are lost
+  (a power cut, files that cannot be read) or when the user removes it. `spare` names the parts that the disk plan may
+  take: those that no needed result and no running build has.
+- **Mount.** A job names its result. It gets that result's parts, or a typed refusal: not ready, red, gone, another
+  partition, another tree. There is no other result for it and no empty start.
+- **The first stage** of a check has no name to ask for: `closest` gives the result with the fewest different files, then
+  the one with fewer parts, then the newest. A result is a start only where `Depth::leaves_room` says so. One of exactly the
+  depth waits for its flat folder; the result that it was built from has one part fewer and is the start until then, so no
+  build is cold for the depth. A deeper one (made under a larger depth) is a start while a mount has room for one more part.
+- **Restart.** A build with no process is `Gone{crashed}`. After another boot a result stays only if a sync covered each of
+  its parts. The same restart twice changes nothing.
+- **Durable.** A result can be used from its `Ready` event, and no job waits for a sync. A part is durable after the event
+  `Synced`; `owed_sync` names the parts that owe one. A result with a part that is not durable is lost in a power cut.
+- **The flat folder** takes the place of a result's parts in one event. The host makes it from durable parts only, and
+  writes its names to the disk before that event; `owed_flat` names the results that owe one, the newest first: those with as
+  many parts as the depth, and of the deeper ones only the newest of its place. The older deep ones are not worth a folder: the
+  next builds start from the newest, and the disk plan takes the others with their parts. A cut before the event leaves the result on its parts.
+  `taken_over` names the parts that only joined results have: the disk plan takes them before any other item.
+- **The hub's rules** (`needs`). A check uses an earlier build only if the whole input key is the same (`built_whole`), and
+  only after the runner said that it holds the result. A build that is lost runs again under a new job (`again_id`); after
+  the limit (`jobs.sizing.build-again-max`) the job ends as infra with every reason (`after_loss`).
+- **The name on a job.** `derived.start_from` holds the build's job, its whole key and whether the job may compile
+  (`may-build`); `derived.result_key` is the whole key of the job's own outputs (`StageId::whole_key`: each file with its
+  path, mode and content). A job that may not compile has its own history key (`history::NAMED`), so the memory of runs
+  that compiled does not size it.
 
 ## Rows (`row`)
 
@@ -699,6 +866,13 @@ package ids and compiler-cache keys agree across worktrees. A stage that declare
 A dialect turns a set of row names into the argv items that select them: `args:TEMPLATE`, the only
 one (resolved by `dialect::by_name`; the old tool-named dialects are refused with that advice). There is no default: a job without a dialect cannot select rows, and a
 requeue runs it whole. `{rows}` must be a whole argv item; it is replaced by the selector's items.
+
+## Placeholders (`placeholder`)
+
+`placeholder::parts` is the one rule for what `{NAME}` is in a command or a variable: a lower-case word in braces, also after
+a `$`; `{{` and `}}` are literal braces; any other brace is text. The runner expands with it (`sleipnir::artifact::expand`),
+and `vordr` refuses an unknown name with it at the line of the pack or the preset, so the reader passes no text that the
+runner reads as an unknown placeholder. `placeholder::literal_way` is the hint that both errors give.
 
 ## Schema `artifact/4`
 

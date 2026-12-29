@@ -167,6 +167,16 @@ from link l join entity s on s.n = l.src join entity d on d.n = l.dst
 where l.tx_to = 4611686018427387904 and s.retired_tx is null and d.retired_tx is null
   and l.kind in ('derives', 'implements', 'on_branch');";
 
+/// 23 to 24 (the allocator, 2026-12-20: a runner's `profile` became its `role`): each runner record gets the role of its
+/// profile (`workstation` is `shared`, `dedicated` stays) in place of the profile. Without it a new hub cannot read the
+/// record, and the runner is gone from its list. The write is the graph's ([`urdr::graph::schema::RUNNER_ROLE_STEP`]).
+const RUNNER_ROLE: &str = urdr::graph::schema::RUNNER_ROLE_STEP;
+
+/// 24 to 25: the hub's own entities are told apart from the unplaced, and the unplaced are placed
+/// ([`crate::backfill`]): placing asks git and writes through the graph, so the step only leaves the mark. And the
+/// records keep each fact once ([`urdr::graph::schema::SCHEMA_25_STEP`]).
+const SCHEMA_25: &str = urdr::graph::schema::SCHEMA_25_STEP;
+
 /// 21 to 22 (no migration-era data is left to keep): the `imported` flag of `tx` (txs synthesized at a migration) goes,
 /// and so does the `ledger-of` kept as `relates` with `data.was`, which the view `edge` read.
 const DROP_IMPORTED: &str = "
@@ -293,6 +303,16 @@ pub static CHAIN: urdr::Schema = urdr::Schema {
             up: urdr::schema::Up::Sql(META_TABLE_FROM_KV),
             foreign_keys_off: false,
         },
+        urdr::schema::Step {
+            to: 24,
+            up: urdr::schema::Up::Sql(RUNNER_ROLE),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 25,
+            up: urdr::schema::Up::Sql(SCHEMA_25),
+            foreign_keys_off: false,
+        },
     ],
     refill: urdr::schema::Refill::Records,
     commit: None,
@@ -302,9 +322,20 @@ inventory::submit!(urdr::schema::Registered(&CHAIN));
 
 /// The text a refused work.db gives (the writer's `NotReady` text, and `doctor`'s): what was found and the fix.
 fn refused_text(found: u32, why: &urdr::schema::RefuseWhy) -> String {
+    if let urdr::schema::RefuseWhy::Missing(path) = why {
+        return format!(
+            "work.db is missing or empty ({}); it must be there, so it is not made again. Put the file back. When the \
+             last update changed this store, `drgnx update --back` serves its older copy",
+            path.display()
+        );
+    }
+    if matches!(why, urdr::schema::RefuseWhy::NeedsUpdate) {
+        return urdr::schema::needs_update("work.db", found, SCHEMA);
+    }
     format!(
         "work.db is refused (found schema {found}, this binary makes {SCHEMA}: {why:?}); it does not serve. \
-         `ratatoskr update --back` restores the older install; `ratatoskr store reset work.db` backs it up and makes it again"
+         `drgnx update --back` goes back to the version before; `drgnx store reset work.db` backs it up and makes it \
+         again"
     )
 }
 
@@ -315,6 +346,12 @@ pub fn open_rule(b: &saman::Blocking, path: &Path) -> OpenRule {
     open_rule_with(b, path, &urdr::schema::install(path))
 }
 
+/// [`open_rule`] for a `work.db` that MUST_EXIST: a missing or empty file is refused, now and at each open again (the
+/// writer of the file takes the same `WriterOpts::must_exist`).
+pub fn open_rule_of(b: &saman::Blocking, path: &Path, must_exist: bool) -> OpenRule {
+    rule_of(b, path, &urdr::schema::install(path), must_exist)
+}
+
 /// [`open_rule`] under INSTALL (who opens the file, and where the snapshots go): `ratatoskr update` and the tests that
 /// rebuild a source store.
 pub fn open_rule_with(
@@ -322,11 +359,20 @@ pub fn open_rule_with(
     path: &Path,
     install: &urdr::schema::Install,
 ) -> OpenRule {
+    rule_of(b, path, install, false)
+}
+
+fn rule_of(
+    b: &saman::Blocking,
+    path: &Path,
+    install: &urdr::schema::Install,
+    must_exist: bool,
+) -> OpenRule {
     // run now (the refusal is known before the writer opens the file); a file that cannot be opened yet (its folder is
     // not there) is tried again at the next call of the rule
-    let first = manage(b, path, install);
+    let first = manage(b, path, install, must_exist);
     let opened: Arc<std::sync::Mutex<Option<urdr::schema::Opened>>> =
-        Arc::new(std::sync::Mutex::new(first.ok()));
+        Arc::new(std::sync::Mutex::new(first.ok().filter(|o| !missing(o))));
     let (path, install) = (path.to_path_buf(), install.clone());
     let managing = saman::Serial::new();
     Arc::new(
@@ -335,7 +381,13 @@ pub fn open_rule_with(
             // the schema manager's open is one step at a time (`managing`); `opened` is locked to look and to set it
             let pending = saman::lock(&opened).is_none();
             if pending {
-                match manage(b, &path, &install) {
+                match manage(b, &path, &install, must_exist) {
+                    // looked at again at the next call: the file may be put back
+                    Ok(urdr::schema::Opened::Refused { found, why })
+                        if matches!(why, urdr::schema::RefuseWhy::Missing(_)) =>
+                    {
+                        return OpenOutcome::NotReady(refused_text(found, &why));
+                    }
                     Ok(o) => *saman::lock(&opened) = Some(o),
                     Err(e) => {
                         return OpenOutcome::NotReady(format!(
@@ -353,9 +405,20 @@ pub fn open_rule_with(
             };
             match refused {
                 Some(text) => OpenOutcome::NotReady(text),
-                None => open(conn),
+                None => open(b, conn, must_exist),
             }
         },
+    )
+}
+
+/// Whether OPENED is the refusal of a file that must be there and is not.
+fn missing(opened: &urdr::schema::Opened) -> bool {
+    matches!(
+        opened,
+        urdr::schema::Opened::Refused {
+            why: urdr::schema::RefuseWhy::Missing(_),
+            ..
+        }
     )
 }
 
@@ -364,9 +427,11 @@ fn manage(
     b: &saman::Blocking,
     path: &Path,
     install: &urdr::schema::Install,
+    must_exist: bool,
 ) -> Result<urdr::schema::Opened, String> {
     let cfg = urdr::schema::Cfg {
         file_mode: 0o600,
+        must_exist,
         ..urdr::schema::Cfg::default()
     };
     urdr::schema::open_with(b, &CHAIN, path, install, cfg)
@@ -377,11 +442,16 @@ fn manage(
         .map_err(|e| e.to_string())
 }
 
-fn open(conn: &mut Connection) -> OpenOutcome {
+fn open(b: &saman::Blocking, conn: &mut Connection, must_exist: bool) -> OpenOutcome {
     let tables: i64 = match conn.query_row("select count(*) from sqlite_master", [], |r| r.get(0)) {
         Ok(n) => n,
         Err(e) => return OpenOutcome::NotReady(format!("work.db cannot be read: {e}")),
     };
+    if tables == 0 && must_exist {
+        return OpenOutcome::NotReady(
+            "work.db is empty: it must be there, so it is not made again".into(),
+        );
+    }
     if tables == 0 {
         return match make(conn) {
             Ok(()) => OpenOutcome::Ready { schema: SCHEMA },
@@ -393,10 +463,13 @@ fn open(conn: &mut Connection) -> OpenOutcome {
     }
     match schema_of(conn) {
         Err(e) => OpenOutcome::NotReady(format!("work.db cannot be read: {e}")),
-        Ok(SCHEMA) => OpenOutcome::Ready { schema: SCHEMA },
+        Ok(SCHEMA) => match crate::backfill::run(b, conn) {
+            Ok(()) => OpenOutcome::Ready { schema: SCHEMA },
+            Err(e) => OpenOutcome::NotReady(e.to_string()),
+        },
         // only a file put in place after the manager opened the path (another process, another version)
         Ok(s) => OpenOutcome::NotReady(format!(
-            "work.db is schema {s}, not {SCHEMA}: it is refused at the next start (`ratatoskr store reset work.db`)"
+            "work.db is schema {s}, not {SCHEMA}: it is refused at the next start (`drgnx store reset work.db`)"
         )),
     }
 }
@@ -468,10 +541,14 @@ pub(crate) fn make_fresh(conn: &mut Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use urdr::graph::entity::Home;
 
     /// The keys of a fresh file as schema 22 kept them: a table `kv`, and `meta` a read-only view over it. A test puts a
-    /// fresh file back in the shape of an older schema with this and the older shape's other changes.
-    const KEYS_IN_KV: &str = "create table kv (key text primary key, value text);
+    /// fresh file back in the shape of an older schema with this and the older shape's other changes. No file before 25
+    /// has `entity.hub` or the passed tests' tables.
+    const KEYS_IN_KV: &str =
+        "alter table entity drop column hub; drop table run_test; drop table test_name;
+         create table kv (key text primary key, value text);
          insert into kv (key, value) select key, value from meta;
          drop table meta;
          create view meta as select key, value from kv;";
@@ -508,9 +585,269 @@ mod tests {
         );
     }
 
+    /// 24 to 25: an entity without a project takes the one of the repository of its file, of its worktree (a removed
+    /// worktree: its checkout), or of its session; what no fact places stays without and is counted.
+    #[test]
+    fn a_file_of_schema_24_places_its_records_by_their_own_facts() {
+        urdr::schema::testing::as_the_update();
+        use crate::project::tests::repo;
+        use crate::scope::testkit::{user, write};
+        use urdr::graph::entity::{self, EntityNew, Origin};
+
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let base = eitri::fs::canonicalize(b, dir.path()).unwrap();
+            let org = repo(b, &base, "org", Some(1_700_000_000));
+            eitri::fs::create_dir_all(b, org.join("docs")).unwrap();
+            let plain = base.join("plain");
+            eitri::fs::create_dir_all(b, &plain).unwrap();
+            let file = base.join("work.db");
+            make_file(b, &file).unwrap();
+            let mut c = urdr::open_fixture(&file).unwrap();
+            let root = crate::project::resolve(b, &org).unwrap().unwrap();
+            let known = write(&mut c, user(), |tx| crate::project::register(tx, &root)).unwrap();
+            let mut put =
+                |id: &str, kind: &str, data: serde_json::Value, session: Option<&str>, project| {
+                    // a run is the hub's to write
+                    let mut meta =
+                        urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "test");
+                    meta.session = session.map(Into::into);
+                    meta.project = project;
+                    write(&mut c, meta, |tx| {
+                        entity::create(
+                            tx,
+                            EntityNew {
+                                id: id.into(),
+                                kind: kind.into(),
+                                home: Home::found(None, "a fixture"),
+                                title: Some(id.into()),
+                                status: None,
+                                body: None,
+                                priority: None,
+                                assignee: None,
+                                data,
+                                origin: Origin::Recorded,
+                                source: None,
+                            },
+                        )
+                    })
+                    .unwrap();
+                };
+            let of_file = |f: std::path::PathBuf| serde_json::json!({"records": {"file": f}});
+            let none = serde_json::json!({});
+            put(
+                "plan:file",
+                "plan",
+                of_file(org.join("docs/p.md")),
+                None,
+                None,
+            );
+            put(
+                "run:gone-worktree",
+                "run",
+                serde_json::json!({"worktree": org.join(".claude/worktrees/gone")}),
+                None,
+                None,
+            );
+            put(
+                "note:session",
+                "note",
+                none.clone(),
+                Some("s1"),
+                Some(known),
+            );
+            put(
+                "memory:session",
+                "memory",
+                none.clone(),
+                Some("s1"),
+                Some(known),
+            );
+            put("note:nothing", "note", none.clone(), None, None);
+            put(
+                "plan:no-repository",
+                "plan",
+                of_file(plain.join("p.md")),
+                None,
+                None,
+            );
+            c.execute_batch(
+                "alter table entity drop column hub; drop table run_test; drop table test_name; \
+                 update meta set value = '24' where key = 'schema';",
+            )
+            .unwrap();
+            drop(c);
+            let rule = open_rule(b, &file);
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            assert_eq!(
+                rule(b, &mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
+            );
+            let project_of = |id: &str| -> Option<i64> {
+                conn.query_row("select project from entity where id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+            };
+            assert_eq!(project_of("plan:file"), Some(known));
+            assert_eq!(project_of("run:gone-worktree"), Some(known));
+            assert_eq!(project_of("note:session"), Some(known));
+            for id in ["memory:session", "note:nothing", "plan:no-repository"] {
+                assert_eq!(project_of(id), None, "{id}");
+            }
+            assert_eq!(
+                serde_json::json!(crate::backfill::unplaced(&conn).unwrap()).to_string(),
+                r#"{"memory":1,"note":1,"plan":1}"#
+            );
+            assert_eq!(urdr::meta(&conn, "backfill").unwrap(), None);
+        })
+        .unwrap();
+    }
+
+    /// The step to 25 keeps each fact once: the passed tests of a run go to their own table while a task of the run is
+    /// open and are lost otherwise; a research's title is the entity's title only; a memory loses the unused `mirror`.
+    #[test]
+    fn a_file_of_schema_24_keeps_each_fact_once() {
+        urdr::schema::testing::as_the_update();
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make_file(b, &file).unwrap();
+            let c = urdr::open_fixture(&file).unwrap();
+            let stages = r#"{"stages":[{"stage":"fmt"},{"stage":"nextest","rows":[{"name":"a","verdict":"pass"},{"name":"s","verdict":"skip"},{"name":"f","verdict":"fail"}]}]}"#;
+            c.execute_batch(&format!(
+                "insert into entity (n, id, kind, title, status, data, origin, ver, created_tx, updated_tx) values
+                   (1, 'run:held', 'run', 'r', 'done', '{stages}', 'recorded', 1, 1, 1),
+                   (2, 'run:free', 'run', 'r', 'done', '{stages}', 'recorded', 1, 1, 1),
+                   (3, 'task:open', 'task', 't', 'open', '{{}}', 'recorded', 1, 1, 1),
+                   (4, 'task:done', 'task', 't', 'done', '{{}}', 'recorded', 1, 1, 1),
+                   (5, 'memory:m', 'memory', 'm', 'active', '{{\"name\":\"m\",\"description\":\"zebrafish\",\"mirror\":null}}', 'recorded', 1, 1, 1),
+                   (6, 'research:r', 'research', 'R', null, '{{\"title\":\"R\"}}', 'recorded', 1, 1, 1);
+                 insert into link (src, kind, dst, origin, tx_from) values
+                   (1, 'ran_for', 3, 'recorded', 1), (2, 'ran_for', 4, 'recorded', 1);
+                 insert into entity_vec (n, model, bits, vec, scale) values (5, 'm', x'00', x'00', 1.0);
+                 drop table run_test; drop table test_name; alter table entity drop column hub;
+                 update meta set value = '24' where key = 'schema';"
+            ))
+            .unwrap();
+            drop(c);
+            let rule = open_rule(b, &file);
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            assert_eq!(
+                rule(b, &mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
+            );
+            let text = |sql: &str| -> String { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+            for run in [1, 2] {
+                assert_eq!(
+                    text(&format!(
+                        "select json_extract(data, '$.stages[1].rows') from entity where n = {run}"
+                    )),
+                    r#"[{"name":"f","verdict":"fail"}]"#
+                );
+            }
+            assert_eq!(
+                text(
+                    "select group_concat(t.run || ':' || t.stage || ':' || n.name || ':' || t.skipped, ' ' \
+                     order by n.name) from run_test t join test_name n on n.id = t.name"
+                ),
+                "1:1:a:0 1:1:s:1"
+            );
+            // the memory's title gets its description: found by a word of it, and embedded again
+            assert_eq!(
+                text("select title || ' ' || data from entity where n = 5"),
+                r#"m. zebrafish {"name":"m","description":"zebrafish"}"#
+            );
+            assert_eq!(
+                text("select group_concat(rowid) from entity_fts where entity_fts match 'zebrafish'"),
+                "5"
+            );
+            assert!(
+                urdr::graph::search::vec_stale(&conn, "m", 10)
+                    .unwrap()
+                    .contains(&5)
+            );
+            assert_eq!(
+                text("select title || ' ' || data from entity where n = 6"),
+                "R {}"
+            );
+        })
+        .unwrap();
+    }
+
+    /// The step commits before the pass that follows it. A hub that stops in the pass leaves the pass's mark, and the
+    /// next start runs the whole pass again. What the pass writes, the text for the search and the vectors to make
+    /// again, is in the file when it commits, so a stop before the embedder runs loses nothing.
+    #[test]
+    fn a_stop_in_the_pass_after_the_step_is_done_again_at_the_next_start() {
+        urdr::schema::testing::as_the_update();
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make_file(b, &file).unwrap();
+            let c = urdr::open_fixture(&file).unwrap();
+            c.execute_batch(
+                "insert into entity (n, id, kind, title, status, data, origin, ver, created_tx, updated_tx) values
+                   (5, 'memory:m', 'memory', 'm', 'active', '{\"name\":\"m\",\"description\":\"zebrafish\"}', 'recorded', 1, 1, 1);
+                 insert into entity_vec (n, model, bits, vec, scale) values (5, 'm', x'00', x'00', 1.0);
+                 drop table run_test; drop table test_name; alter table entity drop column hub;
+                 update meta set value = '24' where key = 'schema';",
+            )
+            .unwrap();
+            drop(c);
+            let rule = open_rule(b, &file);
+            let title = |conn: &Connection| -> String {
+                conn.query_row("select title from entity where n = 5", [], |r| r.get(0))
+                    .unwrap()
+            };
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            // of this connection only, so the step before the pass does not see it in the schema
+            conn.execute_batch(
+                "create temp trigger stopped before update of title on entity when new.title = 'm. zebrafish'
+                   begin select raise(abort, 'stopped'); end;",
+            )
+            .unwrap();
+            let first = rule(b, &mut conn, &file);
+            assert!(matches!(first, OpenOutcome::NotReady(_)), "{first:?}");
+            assert_eq!(urdr::meta(&conn, "schema").unwrap(), Some(SCHEMA.to_string()));
+            assert!(urdr::meta(&conn, "backfill").unwrap().is_some());
+            assert_eq!(title(&conn), "m");
+            drop(conn);
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            assert_eq!(
+                rule(b, &mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
+            );
+            drop(conn);
+            // another start, before any embedder ran
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            assert_eq!(
+                rule(b, &mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
+            );
+            assert_eq!(urdr::meta(&conn, "backfill").unwrap(), None);
+            assert_eq!(title(&conn), "m. zebrafish");
+            let found: i64 = conn
+                .query_row(
+                    "select count(*) from entity_fts where entity_fts match 'zebrafish'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1);
+            assert!(
+                urdr::graph::search::vec_stale(&conn, "m", 10)
+                    .unwrap()
+                    .contains(&5)
+            );
+        })
+        .unwrap();
+    }
+
     /// A file of schema 20 (before `spend_day`) is moved forward by the schema manager, with its rows kept.
     #[test]
     fn a_file_of_schema_20_is_moved_forward_and_keeps_its_spend() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -546,6 +883,7 @@ mod tests {
     /// the column and the reading away, keeps every tx, and the view still answers.
     #[test]
     fn a_file_of_schema_21_loses_the_imported_flag_and_keeps_its_txs() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
@@ -613,7 +951,13 @@ mod tests {
                 let OpenOutcome::NotReady(text) = rule(b, &mut conn, &file) else {
                     panic!("schema {found}: the store must not be ready");
                 };
-                assert!(text.contains("ratatoskr store reset work.db"), "{text}");
+                // an older one is moved by the update's step; a newer one has no step
+                let fix = if found < SCHEMA {
+                    "drgnx store apply"
+                } else {
+                    "drgnx store reset work.db"
+                };
+                assert!(text.contains(fix), "{text}");
                 drop(conn);
                 assert_eq!(
                     eitri::fs::read(b, &file).unwrap(),
@@ -633,6 +977,46 @@ mod tests {
             );
             assert_eq!(urdr::meta(&conn, "instance").unwrap(), before);
             assert_eq!(urdr::meta(&conn, "rebuilt").unwrap(), None);
+        })
+        .unwrap();
+    }
+
+    /// A `work.db` that must be there: the rule refuses a missing and an empty one and makes nothing, for the writer too; it
+    /// takes the file that is put at the place later.
+    #[test]
+    fn a_work_db_that_must_exist_is_refused_until_it_is_there() {
+        saman::entry(|b| {
+            for empty in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("work.db");
+                if empty {
+                    eitri::fs::write(b, &file, "").unwrap();
+                }
+                let before = eitri::fs::read(b, &file).ok();
+                let rule = open_rule_of(b, &file, true);
+                let opts = urdr::graph::WriterOpts {
+                    must_exist: true,
+                    ..urdr::graph::WriterOpts::default()
+                };
+                let (writer, handle) =
+                    urdr::graph::Writer::spawn(b, &file, opts, rule.clone()).unwrap();
+                let state = handle.state();
+                assert!(matches!(state, urdr::StoreState::NotReady(_)), "{state:?}");
+                writer.shutdown();
+                assert!(eitri::fs::read(b, &file).ok() == before, "nothing is made");
+                let mut conn = urdr::open_memory().unwrap();
+                let OpenOutcome::NotReady(text) = rule(b, &mut conn, &file) else {
+                    panic!("a missing work.db is not ready");
+                };
+                assert!(text.contains("missing or empty"), "{text}");
+                assert!(eitri::fs::read(b, &file).ok() == before, "nothing is made");
+                make_file(b, &file).unwrap();
+                let mut conn = urdr::open_fixture(&file).unwrap();
+                assert_eq!(
+                    rule(b, &mut conn, &file),
+                    OpenOutcome::Ready { schema: SCHEMA }
+                );
+            }
         })
         .unwrap();
     }

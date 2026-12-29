@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false  # tests/main.rs is the one program of every tests/*.rs
 
 [dependencies]
 villa.workspace = true
@@ -17,14 +18,21 @@ serde.workspace = true
 toml.workspace = true
 eitri.workspace = true
 lykill = { path = "../../std/lykill", version = "0.1.0" }
+hlidskjalf = { path = "../../core/hlidskjalf", version = "0.1.0" }
 vefr = { path = "../../core/vefr", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
+stig.workspace = true  # a text with a secret inside is kept nowhere (`secret::content`)
 
 [dev-dependencies]
 raun.workspace = true
 proptest.workspace = true
 draugr.workspace = true
 serde_json.workspace = true
+
+# every tests/*.rs as a module of one program: `cargo nextest run -p skjal --test it -E 'test(/^<file>::/)'`
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [lints]
 workspace = true

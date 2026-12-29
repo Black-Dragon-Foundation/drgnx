@@ -17,11 +17,22 @@ use serde::{Deserialize, Serialize};
 /// The store's name in the outbox.
 pub const STORE: &str = "jobs";
 
+/// The end of a job that its record in the work graph has not taken yet: delivered at least once, until it is answered.
+const WORK_END: &str = "work-end";
+
 /// Who asks, and which request: a duplicate of `(actor, req)` returns the first outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cmd<'a> {
     pub actor: &'a str,
     pub req: &'a str,
+}
+
+/// A request to make a job that may come again (its answer was lost): `req` names it, `what` is the fingerprint of
+/// what it asks, so a name that is used again for something else is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub req: String,
+    pub what: String,
 }
 
 /// What a command did, kept with its `(actor, req)` for a duplicate: the effects it caused and the store's version
@@ -30,7 +41,20 @@ pub struct Cmd<'a> {
 pub struct Outcome {
     pub effects: Vec<(String, Effect)>,
     pub version: u64,
+    /// The job that a [`Request`] made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
 }
+
+/// What a [`Request`] made: the job, and the fingerprint that it came with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Made {
+    pub job: String,
+    pub what: String,
+}
+
+/// The actor of a [`Request`]: the hub starts these jobs.
+pub const HUB: &str = "hub";
 
 /// What a start of the store finds in its outbox ([`Store::replay`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,9 +85,19 @@ impl Changes {
     }
 }
 
-/// The store's version as C sees it.
-pub(super) fn version_of(c: &urdr::Connection) -> u64 {
-    urdr::version::current(c, STORE).unwrap_or(0)
+/// The payload of effect E as a T; one that does not decode is said and not carried out.
+pub(super) fn effect_of<T: for<'de> Deserialize<'de>>(e: &urdr::outbox::Effect) -> Option<T> {
+    decode(&e.payload)
+        .inspect_err(|why| {
+            super::rows::BadRow {
+                table: "outbox",
+                keys: vec![e.kind.clone(), e.id.to_string()],
+                why: why.message().to_string(),
+                then: "the effect is not carried out",
+            }
+            .warn();
+        })
+        .ok()
 }
 
 /// What an effect is called in the outbox.
@@ -72,6 +106,7 @@ fn kind_of(e: &Effect) -> &'static str {
         Effect::Cancel { .. } => "cancel",
         Effect::Kill => "kill",
         Effect::Freeze { .. } => "freeze",
+        Effect::FreezeAsk { .. } => "freeze-ask",
         Effect::Thaw { .. } => "thaw",
         Effect::Ended(_) => "ended",
         Effect::Forget { .. } => "forget",
@@ -195,6 +230,41 @@ impl Store {
         Ok(())
     }
 
+    /// The end of job ID is the work graph's to take, from AT on.
+    pub fn keep_work_end(&mut self, id: &str, at: u64) -> villa::Result<()> {
+        let payload = encode(&id)?;
+        self.stage_op(super::store::row_op(move |tx| {
+            urdr::outbox::put(
+                tx,
+                STORE,
+                WORK_END,
+                &payload,
+                urdr::outbox::Delivery::AtLeastOnce,
+                at,
+            )
+            .map_err(db)?;
+            Ok(())
+        }));
+        Ok(())
+    }
+
+    /// The work graph answered for the end of job ID. A second call changes nothing.
+    pub fn work_end_told(&mut self, id: &str) -> villa::Result<()> {
+        self.settle_row(WORK_END, &encode(&id)?)
+    }
+
+    /// The jobs whose end the work graph has not answered for, oldest first.
+    pub fn work_ends(&mut self) -> super::store::Later<Vec<String>> {
+        self.later(|c| {
+            urdr::outbox::pending(c, STORE)
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| e.kind == WORK_END)
+                .filter_map(effect_of::<String>)
+                .collect()
+        })
+    }
+
     /// The effects written and not yet acknowledged, oldest first.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pending_effects(&self) -> Vec<urdr::outbox::Effect> {
@@ -208,19 +278,25 @@ impl Store {
     }
 
     /// [`Store::started`], read as the job store's own effects: the effects to carry out again (job, effect), and the
-    /// starts that may have run and never run again (job, attempt, site). Taken once.
+    /// starts that may have run and never run again (job, attempt, site). Taken once. The end of a check is no effect of a
+    /// job: the load reads those ([`super::check`]).
     pub fn replay(&mut self) -> Replay {
         let start = self.started();
         let effects = start
             .again
             .iter()
-            .filter_map(|e| decode::<(String, Effect)>(&e.payload).ok())
+            // a check's end, a job's end for the work graph and an owed end are the job layer's to tell, not effects of a
+            // job
+            .filter(|e| {
+                ![super::check::TOLD, WORK_END, super::owed::END_OWED].contains(&e.kind.as_str())
+            })
+            .filter_map(effect_of::<(String, Effect)>)
             .collect();
         let lost = start
             .lost
             .iter()
             .filter(|l| l.effect.kind == "start")
-            .filter_map(|l| decode::<(String, u32, String)>(&l.effect.payload).ok())
+            .filter_map(|l| effect_of::<(String, u32, String)>(&l.effect))
             .collect();
         Replay { effects, lost }
     }

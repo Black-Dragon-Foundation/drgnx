@@ -284,7 +284,17 @@ struct Package {
 }
 
 fn cargo() -> Command {
-    Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+    Command::new(stig::var("CARGO").unwrap_or_else(|| "cargo".into()))
+}
+
+/// `cargo` for a check or a fix of the tree at ROOT: it builds in `ROOT/target`, whatever `CARGO_TARGET_DIR` the caller
+/// has. What a check says (which units compiled, which failed) is a fact of that tree: a target folder that another
+/// workspace shares mixes in the units of a package of the same name and path (cargo names a unit by the package's path
+/// from its workspace), so a package that fails here would read as built from another tree's files.
+fn cargo_in(root: &Path) -> Command {
+    let mut c = cargo();
+    c.env("CARGO_TARGET_DIR", root.join("target"));
+    c
 }
 
 /// The packages of the workspace at ROOT (`cargo metadata --no-deps`).
@@ -461,7 +471,8 @@ fn scope(b: &saman::Blocking, root: &Path, packages: &[String]) -> Vec<String> {
 /// binary of them (all their binaries when `None`).
 const SHIPPED: &[(&[&str], Option<&str>)] = &[
     (&["sleipnir", "ferja"], None),
-    (&["ratatoskr"], Some("ratatoskr")),
+    (&["ratatoskr"], Some("drgnx")),
+    (&["drgnx"], Some("drgnx-editor")),
 ];
 
 /// The cargo calls of the shipped build (`--ship`): the packages the tree has, each call built alone, so with the feature
@@ -543,7 +554,7 @@ fn check(
     let mut diags: Vec<Diag> = Vec::new();
     let mut units = diag::Units::default();
     for call in calls {
-        let out = cargo()
+        let out = cargo_in(root)
             .args(["clippy", "--message-format=json", "--keep-going"])
             .args(call)
             .arg("--")
@@ -638,7 +649,7 @@ fn clippy_fix(
     if own.is_empty() {
         return Ok(());
     }
-    let out = cargo()
+    let out = cargo_in(root)
         .args(["clippy", "--fix", "--allow-dirty", "--allow-no-vcs"])
         .args(scope(b, root, packages))
         .arg("--")
@@ -957,7 +968,7 @@ fn formats(b: &saman::Blocking, root: &Path, pkgs: &[Package], file: &Path) -> v
         .filter(|p| file.starts_with(&p.dir))
         .max_by_key(|p| p.dir.components().count())
         .map_or("2024", |p| p.edition.as_str());
-    let out = Command::new(std::env::var("RUSTFMT").unwrap_or_else(|_| "rustfmt".into()))
+    let out = Command::new(stig::var("RUSTFMT").unwrap_or_else(|| "rustfmt".into()))
         .args(["--edition", edition, "--emit", "stdout"])
         .arg(file)
         .current_dir(root)

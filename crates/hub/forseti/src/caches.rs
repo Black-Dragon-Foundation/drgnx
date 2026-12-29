@@ -73,7 +73,7 @@ pub struct CacheSpec {
 }
 
 /// A cache's `stats`, resolved: the command that prints its counts (an argv, no placeholders) and the name of the
-/// reader of its output (`sleipnir::linux::cachestats::READERS`).
+/// reader of its output (`sleipnir::jobs::cachestats::READERS`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatsSpec {
     pub command: Vec<String>,

@@ -36,6 +36,9 @@ pub struct Stub {
     /// The `hello`s answered so far: the event a test waits on ([`Stub::hello_answered`]).
     hellos: Arc<watch::Sender<usize>>,
     canned: Canned,
+    /// The params of the newest `hello`, and the build commit the stub's `hello` answer names (none: no `runtime`).
+    hello: Arc<Mutex<Option<Value>>>,
+    commit: Arc<Mutex<Option<String>>>,
     _task: saman::Task<()>,
 }
 
@@ -73,6 +76,8 @@ impl Stub {
         let conns = Arc::new(AtomicUsize::new(0));
         let hellos = Arc::new(watch::channel(0).0);
         let canned = Canned::default();
+        let hello = Arc::new(Mutex::new(None));
+        let commit = Arc::new(Mutex::new(None));
         let task = saman::spawn(
             "stub:hub",
             serve(
@@ -84,6 +89,8 @@ impl Stub {
                     conns: conns.clone(),
                     hellos: hellos.clone(),
                     canned: canned.clone(),
+                    hello: hello.clone(),
+                    commit: commit.clone(),
                 },
                 ctl_rx,
             ),
@@ -96,8 +103,20 @@ impl Stub {
             conns,
             hellos,
             canned,
+            hello,
+            commit,
             _task: task,
         }
+    }
+
+    /// From now on the stub's `hello` answer names COMMIT as the build it serves.
+    pub fn set_commit(&self, commit: &str) {
+        *saman::lock(&self.commit) = Some(commit.to_owned());
+    }
+
+    /// The params of the newest `hello` the stub took (none before the first).
+    pub fn hello_params(&self) -> Option<Value> {
+        saman::lock(&self.hello).clone()
     }
 
     /// The socket to open the link at.
@@ -118,14 +137,40 @@ impl Stub {
         seen.wait_for(|c| *c >= n).await.expect("the stub ended");
     }
 
-    /// The next request the stub received (waiting for it).
+    /// The next call of the caller the stub received (waiting for it). The editor channel's own `subscribe` is not one:
+    /// it is skipped here, and [`Stub::next_any`] hands it over.
     pub async fn next(&mut self) -> Value {
+        loop {
+            let v = self.next_any().await;
+            if v["method"] != "subscribe" {
+                return v;
+            }
+        }
+    }
+
+    /// The next request of any kind the stub received (waiting for it), the link's own `subscribe` included.
+    pub async fn next_any(&mut self) -> Value {
         self.seen.recv().await.expect("the stub ended")
     }
 
-    /// The next request if one is here now.
-    pub fn try_next(&mut self) -> Option<Value> {
+    /// The next request of any kind if one is here now.
+    pub fn try_next_any(&mut self) -> Option<Value> {
         self.seen.try_recv().ok()
+    }
+
+    /// The next call of the caller if one is here now (the link's own `subscribe` is skipped, as in [`Stub::next`]).
+    pub fn try_next(&mut self) -> Option<Value> {
+        loop {
+            let v = self.seen.try_recv().ok()?;
+            if v["method"] != "subscribe" {
+                return Some(v);
+            }
+        }
+    }
+
+    /// From now on METHOD gets no answer of the stub's own: the caller answers each request with [`Stub::push`].
+    pub fn hold(&self, method: &str) {
+        saman::lock(&self.canned).insert(method.to_owned(), Value::Null);
     }
 
     /// From now on METHOD is answered with RESULT.
@@ -136,6 +181,16 @@ impl Stub {
     /// V as one line to the current connection.
     pub fn push(&self, v: &Value) {
         saman::delivered(self.ctl.send(Ctl::Push(v.to_string())), "stub: push");
+    }
+
+    /// Each of VS as one line, all in one write: they reach the link together.
+    pub fn push_all(&self, vs: &[Value]) {
+        let text = vs
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        saman::delivered(self.ctl.send(Ctl::Push(text)), "stub: push");
     }
 
     /// Closes the current connection.
@@ -156,6 +211,8 @@ struct Serve {
     conns: Arc<AtomicUsize>,
     hellos: Arc<watch::Sender<usize>>,
     canned: Canned,
+    hello: Arc<Mutex<Option<Value>>>,
+    commit: Arc<Mutex<Option<String>>>,
 }
 
 async fn serve(listener: UnixListener, s: Serve, mut ctl: mpsc::UnboundedReceiver<Ctl>) {
@@ -239,8 +296,14 @@ fn answer(s: &Serve, v: &Value, hub_nonce: &str) -> Option<(Option<&'static [u8]
             key.as_bytes(),
             &format!("drgnx-hub hub {theirs} {hub_nonce}"),
         );
+        *saman::lock(&s.hello) = Some(v["params"].clone());
         let out = if client_ok {
-            json!({"id": id, "result": {"proto": 1, "proto_min": 1, "class": "user", "methods": [], "proof": p}})
+            let mut result =
+                json!({"proto": 1, "proto_min": 1, "class": "user", "methods": [], "proof": p});
+            if let Some(commit) = saman::lock(&s.commit).as_deref() {
+                result["runtime"] = json!({"version": "0.0.0", "commit": commit});
+            }
+            json!({"id": id, "result": result})
         } else {
             json!({"id": id, "error": {"code": "refused", "message": "bad proof"}})
         };
@@ -248,7 +311,8 @@ fn answer(s: &Serve, v: &Value, hub_nonce: &str) -> Option<(Option<&'static [u8]
     }
     saman::delivered(s.seen.send(v.clone()), "stub: seen");
     if let Some(result) = saman::lock(&s.canned).get(method) {
-        return Some((None, json!({"id": id, "result": result})));
+        // a held method (`Stub::hold`)
+        return (!result.is_null()).then(|| (None, json!({"id": id, "result": result})));
     }
     match method {
         "hang" => None,
@@ -256,6 +320,15 @@ fn answer(s: &Serve, v: &Value, hub_nonce: &str) -> Option<(Option<&'static [u8]
             None,
             json!({"id": id, "error": {"code": "not-found", "message": "no such thing"}}),
         )),
+        // a failure whose `data` is the call's `data` param, when it has one
+        "away" => {
+            let mut error = json!({"code": "unavailable", "message": "the service is away"});
+            if let Some(data) = v["params"].get("data") {
+                error["data"] = data.clone();
+            }
+            Some((None, json!({"id": id, "error": error})))
+        }
+        "subscribe" => Some((None, json!({"id": id, "result": true}))),
         "bus/heads" => Some((None, json!({"id": id, "result": {"heads": []}}))),
         "extra" => Some((None, json!({"id": id, "result": {"heads": [], "extra": 1}}))),
         "noisy" => Some((

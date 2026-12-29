@@ -16,9 +16,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use stund::Instant;
 
-/// `open` reads `NIDHOGG_SHELL_FORCE_CSD`; a test that sets it holds this lock, and every open takes it.
-pub static ENV: saman::Serial = saman::Serial::new();
-
 pub struct Recorder {
     child: raun::proc::TestChild,
     pub dir: PathBuf,
@@ -45,7 +42,7 @@ impl Recorder {
         refresh_mhz: u32,
     ) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
-        let bin = std::env::var_os("NH_RECORDER")
+        let bin = stig::var_os("NH_RECORDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")
@@ -93,14 +90,15 @@ impl Recorder {
         CString::new(self.dir.join("wl").as_os_str().as_bytes()).unwrap()
     }
 
+    /// The shell on this recorder, with the compositor's decorations (`force_csd` off, whatever the environment says).
     pub fn open(&self, b: &saman::Blocking) -> WaylandShell {
-        let _env = ENV.enter(b);
-        self.open_locked(b)
+        self.open_forcing_csd(b, false)
     }
 
-    /// `open` for a test that holds `ENV` already.
-    pub fn open_locked(&self, b: &saman::Blocking) -> WaylandShell {
-        WaylandShell::open(b, Some(&self.display())).expect("open the shell on the recorder")
+    /// The same with client-side decorations forced or not (what `NIDHOGG_SHELL_FORCE_CSD` says to `WaylandShell::open`).
+    pub fn open_forcing_csd(&self, b: &saman::Blocking, force_csd: bool) -> WaylandShell {
+        WaylandShell::open_with(b, Some(&self.display()), force_csd)
+            .expect("open the shell on the recorder")
     }
 
     /// One control command; the reply line.
@@ -339,13 +337,37 @@ pub fn mapped_window(shell: &mut WaylandShell, w: i32, h: i32) -> u64 {
 
 /// Present a buffer of `w` x `h` device pixels on window `id`, all of it damaged.
 pub fn draw(shell: &mut WaylandShell, id: u64, w: i32, h: i32) {
-    let b = shell.present_begin(id, w, h).unwrap();
-    // SAFETY: the buffer is `stride * h` writable bytes.
-    unsafe { std::ptr::write_bytes(b.pixels, 0x80, (b.stride * b.h) as usize) };
-    shell
-        .present_commit(id, &[glitnir::geom::Rect::new(Px(0), Px(0), Px(w), Px(h))])
-        .unwrap();
+    let all = glitnir::geom::Rect::new(Px(0), Px(0), Px(w), Px(h));
+    fill(shell, id, (w, h), GREY, &[all]);
+}
+
+/// The colour that [`draw`] fills with.
+pub const GREY: u32 = 0x8080_8080;
+
+/// One picture of `size` device pixels on window `id`: begun, filled with `colour`, committed with `damage`.  The age of
+/// the buffer it went into.
+pub fn fill(
+    shell: &mut WaylandShell,
+    id: u64,
+    (w, h): (i32, i32),
+    colour: u32,
+    damage: &[glitnir::geom::Rect],
+) -> u32 {
+    let mut leases = shell.present_begin(id, w, h).unwrap();
+    assert_eq!(leases.size(), (w, h));
+    let age = leases.age();
+    leases.canvas().target.px.fill(colour);
+    shell.present_commit(id, leases, damage).unwrap();
     shell.flush().unwrap();
+    age
+}
+
+/// How many window and layer buffers this process has mapped (the names of their memfds).
+pub fn mapped_buffers(b: &saman::Blocking) -> usize {
+    let maps = eitri::fs::read_sys_to_string(b, "/proc", "/proc/self/maps").unwrap();
+    maps.lines()
+        .filter(|l| l.contains("memfd:nhshell-buffer"))
+        .count()
 }
 
 /// Every record that arrives within `ms` of quiet.

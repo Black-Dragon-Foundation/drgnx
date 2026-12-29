@@ -30,22 +30,13 @@ const NOT_RUN: u8 = 127;
 const MAX_KEY: usize = 64 << 10;
 
 fn socket() -> OsString {
-    std::env::var_os("DRGNX_KEY_SOCK").unwrap_or_else(|| SOCKET.into())
+    stig::var_os("DRGNX_KEY_SOCK").unwrap_or_else(|| SOCKET.into())
 }
 
 /// Connects to SOCK: `@NAME` is an abstract name (Linux), anything else a path.
 fn connect(b: &saman::Blocking, sock: &OsStr) -> io::Result<UnixStream> {
     match sock.as_bytes().strip_prefix(b"@") {
-        #[cfg(target_os = "linux")]
-        Some(name) => {
-            use std::os::linux::net::SocketAddrExt;
-            UnixStream::connect_addr(&std::os::unix::net::SocketAddr::from_abstract_name(name)?)
-        }
-        #[cfg(not(target_os = "linux"))]
-        Some(_) => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "abstract sockets are Linux's",
-        )),
+        Some(name) => sleipnir::platform::connect_abstract(name),
         None => eitri::socket::connect_unix(b, sock),
     }
 }
@@ -116,7 +107,7 @@ fn exec(b: &saman::Blocking, args: &[String]) -> ExitCode {
     if cmd.is_empty() {
         return usage();
     }
-    let mut env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let mut env: Vec<(OsString, OsString)> = stig::vars();
     for p in pairs {
         let Some((name, var)) = p.split_once('=') else {
             return usage();

@@ -6,13 +6,16 @@
 //! The lanes name rows by filter: `-E 'test(timing::)' --run-ignored only`. Only the fleet files are binaries of their
 //! own (`tests/groups/fleet.rs` and three `[[test]]`s, built with `--features fleet`), also in `APART`.
 
+mod agent_tools;
 mod agents_hook;
 mod agents_setup;
 mod browser_real;
 mod browser_sandboxed;
 mod control;
 mod debug_lsp_command;
+mod drill_fsync;
 mod editor_link;
+mod editor_start;
 mod editor_timing;
 mod embed_serve;
 mod fresh_timing;
@@ -24,44 +27,40 @@ mod hrafn_parse_sandbox;
 mod hub_reads_its_clock;
 mod idle_minute;
 mod idle_restart;
+mod jobs_service;
 mod launch_sandboxed;
 mod mac_runner;
 mod macos;
 mod memory_cli;
 mod memory_hook;
 mod no_old_history;
-mod packs_sync;
 mod pair_timing;
 mod proc_record;
+mod question_time;
 mod runners_orders;
 mod sandbox_check;
 mod sandbox_inner;
 mod sandbox_run;
-mod search_cache;
+mod search_deny;
 mod search_download;
-mod search_engine;
-mod search_engine_pick;
 mod search_eval_sources;
-mod search_extra_gpus;
 mod search_fingerprint;
-mod search_fresh;
-mod search_history;
+mod search_git;
 mod search_index;
-mod search_manage;
-mod search_packs;
 mod search_prefer;
+mod search_process;
 mod search_project_end;
 mod search_query;
-mod search_rerank;
+mod search_settings;
 mod search_sources;
 mod search_state;
-mod search_states;
-mod search_tei_support;
 mod search_tools;
 mod server;
+mod services;
 mod session_life;
 mod skills;
 mod stall_file;
+mod store_numbers;
 mod streams_real_path;
 mod support;
 mod surface_scan;
@@ -75,10 +74,12 @@ const APART: &[&str] = &[
     "fleet_cloud",
     "fleet_drills",
     "fleet_fixtures",
+    "fleet_hub",
     "fleet_keys",
     "fleet_link",
     "fleet_real_path",
     "fleet_registry",
+    "fleet_results",
     "fleet_runners",
     "fleet_sync",
     "term_scope",

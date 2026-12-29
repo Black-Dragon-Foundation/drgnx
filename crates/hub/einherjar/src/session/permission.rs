@@ -7,7 +7,7 @@ impl Session {
     /// Permission request P answered with ANSWER (none: cancelled), and its pending presence settled: refused, the call
     /// will not run and its entry goes; allowed, the call's own updates carry it on (an id the agent has not reported
     /// is the request's own: its entry goes, the call left open).
-    pub(super) fn settle(&self, p: Pending, answer: Option<String>) {
+    pub(super) fn settle(self: &Arc<Self>, p: Pending, answer: Option<String>) {
         let allowed = answer.as_deref().is_some_and(|a| {
             p.options
                 .iter()
@@ -24,7 +24,16 @@ impl Session {
         if !allowed && let Some(id) = &call {
             lock(&self.state).call_refused(id);
         }
-        reply(p.resp, answer);
+        // the tree is taken when the user has answered, not when the card was shown: the user can work meanwhile
+        if allowed {
+            let (s, tool, resp) = (self.clone(), p.public.tool.clone(), p.resp);
+            let turn = lock(&self.state).core().turn();
+            crate::clock::spawn("session:start-tree", async move {
+                s.allow_after_tree(turn, tool.as_ref(), resp, answer).await;
+            });
+        } else {
+            reply(p.resp, answer);
+        }
         let Some(call) = call else { return };
         if !allowed {
             self.presence.close_live(&self.id, &call, None);
@@ -61,6 +70,20 @@ impl Session {
         if id.is_some_and(|id| lock(&self.state).call_refused(id)) {
             self.changed();
         }
+    }
+
+    /// The tree before the call, then the allow ANSWER of a request of TURN. A Stop while the tree was taken wins: the
+    /// request is answered as cancelled, never left without an answer.
+    async fn allow_after_tree(
+        &self,
+        turn: u64,
+        tool: Option<&Value>,
+        resp: hermod::Responder<RequestPermissionResponse>,
+        answer: Option<String>,
+    ) {
+        self.note_start(tool).await;
+        let runs = lock(&self.state).core().asks_in(turn);
+        reply(resp, answer.filter(|_| runs));
     }
 
     pub(super) fn permission_request(
@@ -150,7 +173,8 @@ impl Session {
                 .await
             {
                 SeamHooks::Answer(option) if option.is_some() && option == pick_allow(&options) => {
-                    reply(resp, option);
+                    s.allow_after_tree(turn, req.get("toolCall"), resp, option)
+                        .await;
                     return;
                 }
                 // a deny (or a turn no longer asking): the call is refused
@@ -184,7 +208,8 @@ impl Session {
                     if pick_allow(&options).is_some()
                         && !s.grants.revoked_covers(req.get("toolCall")) =>
                 {
-                    reply(resp, pick_allow(&options))
+                    s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options))
+                        .await
                 }
                 gate => {
                     // held for the user: an edit it asks for is pending meanwhile

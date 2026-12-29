@@ -5,10 +5,13 @@
 //! - [`embed`], [`chain`], [`embed_direct`]: the entity embedder and its chain, and a direct call to a vector server;
 //! - [`embed_serve`]: this machine's vector server (`embed serve`); [`eval_cli`]: `search eval`;
 //! - [`parse_worker`]: Hrafn's parse worker in the sandbox.
+//! - [`workbench`]: the text of a file and the hash of its lines, for the reads by handle;
+//! - [`host`]: what the search service asks of the hub; [`index`]: what the hub asks of its search;
+//!   [`far`]: both when the search is a process of its own; [`process`]: that process.
 //!
-//! The `search/*` and `embed/*` method handlers, the MCP server, `search` and `embed serve`'s calls to the running hub
-//! stay in `ratatoskr` (they read the front or start the hub); it reaches this crate under the old paths. What the
-//! index reads of the edit history comes in through [`search::project::FileVersion`].
+//! The `search/*` and `embed/*` method handlers are here too ([`search::methods`]); the MCP backend and the calls to the
+//! running hub (`search`, `embed serve`) stay in `ratatoskr`. The index reads nothing of the edit history: the project's
+//! own watcher tells it of each change.
 
 // the hub's paths the moved files use
 use dromi as sandbox;
@@ -22,15 +25,17 @@ mod gateway {
     #[cfg(test)]
     pub use vitni::kv::{kv_get, kv_set};
 }
-#[cfg(test)]
-mod server {
-    pub use vitni::coord::SCHEMA_TICK;
-}
 
+pub mod anchored;
 pub mod chain;
 pub mod embed;
 pub mod embed_direct;
 pub mod embed_serve;
 pub mod eval_cli;
+pub mod far;
+pub mod host;
+pub mod index;
 pub mod parse_worker;
+pub mod process;
 pub mod search;
+pub mod workbench;

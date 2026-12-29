@@ -1,26 +1,53 @@
 //! The drgnx editor: the UI thread's loop and its frames (`docs/develop/viewer.md`).
 
+pub mod agent;
 pub mod args;
 pub mod background;
+pub mod chooser;
 pub mod chrome;
+pub mod clipboard;
+pub(crate) mod cursor;
 pub mod displays;
 pub mod drag;
+pub(crate) mod edit;
+pub mod embedder;
+pub mod explorer;
 pub mod folds;
 pub mod fonts;
 pub mod frame;
+pub(crate) mod held;
 pub mod inbox;
 pub mod index;
 pub mod install;
+pub(crate) mod kept;
+pub mod keys;
 pub mod link;
+pub(crate) mod looks;
+pub mod markup;
+pub(crate) mod matches;
 pub mod models;
+pub mod nav;
+pub(crate) mod open;
+#[cfg(test)]
+mod order;
+pub mod palette;
+pub mod pane;
+pub mod paste;
+pub mod private;
 pub mod project;
+pub mod quick;
 pub mod raster;
 pub mod render;
 pub mod run;
 pub mod scene;
 pub mod self_check;
 pub mod settings;
+pub mod start;
+pub(crate) mod strip;
 pub mod trace;
+pub mod turn;
+pub mod unsaved;
+pub mod views;
 pub mod workbench;
 pub mod zoom;
 

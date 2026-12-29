@@ -57,6 +57,13 @@ pub enum State {
     Handshake { attempt: u32 },
     /// Proven: calls go, and the followed stores' changes arrive.
     Ready { hello: Box<HelloReply> },
+    /// Proven, but the hub is another build than the editor (`ours`, `theirs`: the build commits). Only `status`, `ping`
+    /// and `restart` go; every other call is refused, and no event is subscribed. The editor shows why.
+    Mismatch {
+        ours: String,
+        theirs: String,
+        hello: Box<HelloReply>,
+    },
     /// Waiting to dial again.
     Backoff { retry_at: Instant, why: DialFailure },
     /// Waited long enough: no more tries until `Hub::retry`.

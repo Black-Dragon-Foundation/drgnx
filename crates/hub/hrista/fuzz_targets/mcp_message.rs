@@ -7,8 +7,9 @@ use std::sync::{Arc, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
 use mimir::{BoxFuture, Limits, ServerInfo, Tool};
+use norn::identity::Identity;
 use norn::store::CoordDb;
-use norn::tools::{Coord, Ctx, Hub, Identity, SessionRow, tools};
+use verk::{Coord, Ctx, Hub, SessionRow, tools};
 
 /// A hub that answers no `agents/list`, as when none runs.
 struct NoHub;
@@ -37,12 +38,13 @@ static WORLD: OnceLock<World> = OnceLock::new();
 fn make_world() -> World {
     let dir = std::env::temp_dir().join(format!("drgnx-fuzz-mcp-{}", std::process::id()));
     let file = dir.join("work.db");
-    saman::entry(|b| {
+    let db = saman::entry(|b| {
         eitri::fs::create_dir_all(b, &dir).unwrap();
         norn::schema::make_file(b, &file).unwrap();
+        CoordDb::spawn(b, &file)
     })
     .unwrap();
-    let coord = Arc::new(Coord::new(CoordDb::spawn(&file), Arc::new(NoHub)));
+    let coord = Arc::new(Coord::new(db, Arc::new(NoHub)));
     let who = Identity::Session {
         agent: "s-0000000a".into(),
         sid: "s1".into(),

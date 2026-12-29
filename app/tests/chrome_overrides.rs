@@ -152,12 +152,12 @@ fn shipped(b: &saman::Blocking, env: &mut Env) -> String {
 }
 
 /// The notices the chrome said about parts that did not load.
-fn load_notices(n: &Notices) -> Vec<(String, u32, bool)> {
+fn load_notices(n: &Notices) -> Vec<(String, u32)> {
     n.window(0, 50)
         .entries
         .into_iter()
         .filter(|e| e.notice.source == "chrome")
-        .map(|e| (e.notice.text, e.count, e.notice.clear))
+        .map(|e| (e.notice.text, e.count))
         .collect()
 }
 
@@ -193,15 +193,15 @@ fn a_broken_override_keeps_the_last_good_chrome() {
         let said = load_notices(&notices);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].0.contains("last good"), "{said:?}");
-        assert!(!said[0].2);
         // a good edit applies at once and takes the notice away
         write(b, &env, "notices.luau", &part("mine-2"));
-        wait_readable(docs.watch_fd().expect("the watch"));
-        assert!(docs.reload(b, &mut env.e));
+        // a file replaced by a rename says more than once: the first reading may hold only the temporary name
+        assert!(reload_until(b, &mut env, &mut docs, |d| d
+            .errors()
+            .is_empty()));
         assert_eq!(shown(&mut env, &mut docs), "mine-2");
         let said = load_notices(&notices);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].2, "the notice was not taken away: {said:?}");
+        assert!(said.is_empty(), "the notice was not taken away: {said:?}");
         assert_ne!(base, "mine-2");
     })
     .unwrap();
@@ -275,7 +275,8 @@ fn an_unnamed_window_button_is_a_load_error() {
             .overridden()
             .is_empty()));
         assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
-        assert!(load_notices(&notices)[0].2, "the notice was not taken away");
+        let said = load_notices(&notices);
+        assert!(said.is_empty(), "the notice was not taken away: {said:?}");
     })
     .unwrap();
 }

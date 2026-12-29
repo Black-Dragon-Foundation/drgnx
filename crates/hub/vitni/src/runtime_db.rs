@@ -1,11 +1,13 @@
-//! `<state>/hub/runtime.db`: the hub's own recovery state (design 3.3), through urdr (0600, WAL, `synchronous=FULL`).
+//! `<state>/hub/runtime.db`: the hub's own recovery state (design 3.3), through urdr (0600, WAL, `synchronous=NORMAL`:
+//! the store's sync thread flushes).
 //!
 //! One schema, no migrations (the user, 2026-11-29: "wipe all data, reimport till this system becomes stable"): the schema
 //! changes in place, and a file of any other schema, older or newer (left by a newer binary before an `update --back`),
 //! is deleted with its `-wal` and `-shm` and a new one made, never opened and never kept aside (`urdr`'s `open_store`, the
 //! one place that decides it). It loses what the file held (sessions, queued jobs): installs are disposable.
 //!
-//! - `proc`, `msession`, `registration`, `kv`: the processes the hub started, the sessions whose `mcp.sock` it minted
+//! - `proc`, `msession`, `registration`, `kv`: the hub's own children (`purpose = 'child'`; a job's process is jobs.db's
+//!   alone, store batch 6d), the sessions whose `mcp.sock` it minted
 //!   ([`crate::sessions`]), the gateway's registrations by the SHA-256 of their token (never the token), and
 //!   `gateway_port` and `providers` ([`crate::gateway`]).
 //! - `asession`, `wake`, `delegation`: the agent sessions the hub holds, one row each with its life, turn, holds, queue,
@@ -26,6 +28,8 @@
 //! events) were here until step 12; they are in `jobs.db` ([`crate::jobs_db`]) since, with the rows of the general tables
 //! whose store is `jobs`.
 
+use runstav::stores::{Kind, Stores};
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 
 /// The number runtime.db's chain starts at: the tables below, then the general ones (outbox, version, req), made as one
@@ -66,6 +70,10 @@ const STEP_13: &str = hefill::session::CREATE;
 /// writer): `seen_state`, `seen` and `seen_blob`.
 const STEP_14: &str = hefill::seen::CREATE;
 
+/// 14 to 15 (store batch 6d): a job's process is jobs.db's alone (`Job.proc`); the `proc` rows the hub kept of its
+/// jobs' groups (`purpose = 'job'`) go, and only the hub's own children have rows from here.
+const STEP_15: &str = "delete from proc where purpose = 'job';";
+
 /// The whole of runtime.db: its tables, then the general outbox (data-flow design §8.1: the effects the changes of its
 /// stores cause), the version counters (one row per store of the file, §8.5) and the kept outcomes of `(actor, req)`
 /// commands (§8.2). One chain for the file; each step names its store in a comment.
@@ -98,6 +106,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
             up: urdr::schema::Up::Sql(STEP_14),
             foreign_keys_off: false,
         },
+        urdr::schema::Step {
+            to: 15,
+            up: urdr::schema::Up::Sql(STEP_15),
+            foreign_keys_off: false,
+        },
     ],
     refill: urdr::schema::Refill::None,
     commit: None,
@@ -106,17 +119,29 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
+#[cfg(any(test, feature = "test-support"))]
 pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     open_on(b, hub_dir, &urdr::disk::Disks::default())
 }
 
 /// [`open`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_on(
     b: &saman::Blocking,
     hub_dir: &Path,
     disks: &urdr::disk::Disks,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    let path = hub_dir.join("runtime.db");
+    open_at(b, &Stores::under(hub_dir), disks)
+}
+
+/// Open `runtime.db` where STORES has it ([`Stores::to_open`]), on its own store thread, with the store on DISKS
+/// (the hub's: one pressure for each disk of its stores).
+pub fn open_at(
+    b: &saman::Blocking,
+    stores: &Stores,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    let path = stores.to_open(b, Kind::Runtime)?;
     let spec = || urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite {
@@ -124,6 +149,7 @@ pub fn open_on(
             // WAL with NORMAL: a commit makes no flush; the store's sync thread flushes (`urdr::thread`). A power cut may
             // end the last commits of a state that the hub rebuilds; an application crash loses nothing.
         },
+        must_exist: stores.must_exist(Kind::Runtime),
         schema: Some(&SCHEMA),
     };
     let fail = |e: urdr::Error| match e {
@@ -136,9 +162,10 @@ pub fn open_on(
     // a file another connection holds past the open's own wait (`stund`'s clock) is `urdr::Error::Busy` (the store and the
     // wait): the hub lock lets one hub run and an ended process holds no lock, so it is a real fault and the start ends
     // with it
-    let (store, handle) = urdr::Store::spawn_on(b, spec(), disks).map_err(fail)?;
-    // a request of runtime.db that stands still stops the hub's work: the watchdog counts its stall
-    store.beat().set_critical(true);
+    // a request of runtime.db (its open too) that stands still stops the hub's work: the watchdog says `degraded`, it
+    // holds no ping
+    let (store, handle) =
+        urdr::Store::spawn_on(b, spec(), disks, saman::beat::Health::Service).map_err(fail)?;
     Ok((store, handle))
 }
 
@@ -152,6 +179,7 @@ mod tests {
     /// row's columns.
     #[test]
     fn a_runtime_db_below_its_base_or_newer_is_rebuilt_with_a_backup() {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| {
             for found in ["6", "11", "99"] {
                 check_reset(b, found);
@@ -179,14 +207,20 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
+        // the lease's lock file (`<db>.writer`) stays: a lock file is never removed, so its lock is never split
         assert!(
-            names.iter().all(
-                |n| ["runtime.db", "runtime.db-wal", "runtime.db-shm", "backup"]
-                    .contains(&n.as_str())
-            ),
+            names.iter().all(|n| [
+                "runtime.db",
+                "runtime.db-wal",
+                "runtime.db-shm",
+                "runtime.db.writer",
+                "backup"
+            ]
+            .contains(&n.as_str())),
             "schema {found}: only the file and its backup folder: {names:?}"
         );
-        let backup = dir.path().join("backup").join("pre-dev").join("runtime.db");
+        // the file that is replaced is kept where no clean-up removes it
+        let backup = dir.path().join("backup/replaced/runtime.db.1");
         let old = urdr::open_readonly(&backup).unwrap();
         old.prepare("select x from gone").unwrap();
         assert_eq!(
@@ -326,6 +360,41 @@ mod tests {
                     .collect();
                 assert_eq!(got, *cols, "{table}");
             }
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file; store batch 6d): a runtime.db at 14 with the rows of a job's group and of a hub's child steps to
+    // 15: the job's row goes (its process is jobs.db's alone), the child's stays
+    #[test]
+    fn runtime_db_step_deletes_job_rows() {
+        urdr::schema::testing::as_the_update();
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, _h) = open(b, dir.path()).unwrap();
+            store.shutdown();
+            {
+                let c = rusqlite_like(&dir.path().join("runtime.db"));
+                c.execute_batch(
+                    "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('job', 11, 1, 11, 'b', 1.0);
+                     insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('child', 12, 1, 12, 'b', 1.0);
+                     update meta set value = '14' where key = 'schema';",
+                )
+                .unwrap();
+            }
+            let (store, _h) = open(b, dir.path()).unwrap();
+            store.shutdown();
+            let c = urdr::open_readonly(&dir.path().join("runtime.db")).unwrap();
+            assert_eq!(urdr::meta(&c, "schema").unwrap().as_deref(), Some("15"));
+            let mut st = c
+                .prepare("select purpose from proc order by pid")
+                .unwrap();
+            let left: Vec<String> = st
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(left, ["child"], "only the hub's child keeps its row");
         })
         .unwrap();
     }

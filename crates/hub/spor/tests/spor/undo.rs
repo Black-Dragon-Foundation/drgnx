@@ -1,6 +1,6 @@
 //! Task 8: undo by one writer, by the identity of chars.
 
-use super::common::{Author, bus, open, take, text_of, writer};
+use super::common::{Author, bus, on, open, take, text_of, writer};
 use skra::TaskId;
 use spor::UndoScope;
 
@@ -9,7 +9,7 @@ fn per_writer_undo_after_merge() {
     saman::entry(|b2| {
         let dir = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, dir.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
         let mut a = Author::new(wa);
         let (doc, evs) = a.create("u.txt", "base");
@@ -43,7 +43,7 @@ fn undo_after_a_later_delete_restores_only_own_chars() {
     saman::entry(|b2| {
         let dir = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, dir.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
         let mut a = Author::new(wa);
         let (doc, evs) = a.create("u.txt", "0123456789");
@@ -71,7 +71,7 @@ fn a_second_undo_goes_back_one_more_and_a_writer_with_nothing_gets_an_empty_list
     saman::entry(|b| {
         let dir = tempfile::tempdir().expect("a folder");
         let mut st = open(b, dir.path(), &bus());
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut a = Author::new(w);
         let (doc, evs) = a.create("u.txt", "x");

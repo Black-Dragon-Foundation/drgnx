@@ -74,6 +74,17 @@ order, each job gets the class's `&Blocking` token, and the pool's worker never 
 the consumer task, which ends only when the queue is empty. Tests hold the worker with a latch and check that the call returns
 (`app/tests/pool_io.rs`).
 
+## Jump to a group
+
+`Draft::jump_start` shows the letter cards: one `OverlayKind::Jump` overlay, which is modal (a second start replaces it,
+and it takes the focus like a palette). `Draft::jump_letters` gives each group of the window a letter, `a` to `z`, in the
+reading order of `Draft::groups`. `Draft::jump_to(w, letter, origin)` closes the cards and focuses that group; a letter
+no group has is refused, and the cards and the focus stay. The jump is a user intent: a program origin is refused, as
+for every focus change.
+
+`OverlayKind::Sheet` is a modal sheet over the window (the About sheet). It follows the rule of every modal overlay: at
+most one at a time, focus taken, Esc returns to the focus recorded when it opened.
+
 ## Proxies in Luau
 
 A model object, a list and a state reach Luau as proxies. The Luau state keeps a slot for each object a proxy names. A

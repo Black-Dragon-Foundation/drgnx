@@ -22,9 +22,9 @@ use serde_json::{Value, json};
 use urdr::graph::excise::{self, Target};
 use urdr::graph::guard::{self, Guard};
 use urdr::graph::schema::SENTINEL;
-use urdr::graph::{Class, TxMeta, WriteError, WriterHandle, entity, link};
+use urdr::graph::{Class, TxMeta, WriteError, WriterHandle, entity, link, search};
 
-use crate::deny::{self, ALLOW_FILE, DENY_FILE, DenyList, EntryKind, SharedDeny, Source, Verdict};
+use crate::deny::{self, DenyList, EntryKind, SharedDeny, Source, Verdict};
 use crate::store::CoordError;
 use crate::write::event::{self, Event, EventKind};
 
@@ -51,12 +51,15 @@ pub struct PrivacyReport {
     /// Entries the hard tier or the shape rules rejected.
     pub ignored: Vec<String>,
     pub excised: u64,
-    /// The backups and set-aside copies ([`deletable_copies`]) that still hold an excised value: listed, never
-    /// deleted here; the user's revoke command deletes them after asking ([`delete_copies`]).
+    /// The backups and set-aside copies ([`deletable_copies_in`]) that still hold an excised value: listed, never
+    /// deleted here; the user's revoke command deletes them after asking ([`delete_copies_in`]).
     pub backups_holding: Vec<PathBuf>,
     /// The exports that still hold one: the user's own files, only listed.
     #[serde(default)]
     pub exports_holding: Vec<PathBuf>,
+    /// The files of the older folders of the hub's other stores that hold one: only listed ([`OLDER_GOES`]).
+    #[serde(default)]
+    pub older_holding: Vec<PathBuf>,
     /// The user's own deny entries added and removed (`kind:path`).
     #[serde(default)]
     pub denied_added: Vec<String>,
@@ -67,15 +70,12 @@ pub struct PrivacyReport {
     pub notice: Option<String>,
 }
 
-/// The opt-in files as last seen by [`tick`].
+/// What [`tick`] has applied.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Watch {
-    /// `personal-notes-allow.json`'s `(mtime, size)`.
-    pub seen: Option<(SystemTime, u64)>,
-    /// `personal-notes-deny.json`'s `(mtime, size)`.
-    pub deny_seen: Option<(SystemTime, u64)>,
-    /// The first tick has applied (at the hub's start, against the applied state in `meta`).
-    pub started: bool,
+    /// The generation of the list that was applied last ([`SharedDeny::changes`]). None before the first tick has applied
+    /// one (at the hub's start, against the applied state in `meta`).
+    pub applied: Option<u64>,
     /// The last failure said, so a store that stays unready is said once.
     pub failed: Option<String>,
 }
@@ -97,14 +97,18 @@ struct Applied {
 }
 
 impl Applied {
-    /// DENY's state: the opt-ins that open something (an opt-in in the hard tier is ignored), its user entries and
-    /// its warnings.
-    fn of(b: &saman::Blocking, deny: &DenyList) -> Applied {
-        let opt_ins = deny
+    /// DENY's state after OLD: the opt-ins that open something (an opt-in in the hard tier is ignored) and those of OLD
+    /// whose file is not there now, its user entries and its warnings.
+    fn of(b: &saman::Blocking, deny: &DenyList, old: &[String]) -> Applied {
+        let shown = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let open = deny
             .opt_ins()
             .iter()
             .filter(|p| deny.check(b, p) == Verdict::OptedIn)
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(shown);
+        let kept = deny.absent().iter().filter(|p| deny.keeps(b, p));
+        let opt_ins = open
+            .chain(kept.map(shown).filter(|p| old.contains(p)))
             .collect();
         let denied = deny
             .user_entries()
@@ -141,8 +145,9 @@ struct Found {
 }
 
 /// Whether one of the absolute paths the record carries is denied by DENY. A relative path (a `file:` id of a code
-/// file, `~/…`) is not looked at: the doors refuse those, and what a door let in is not removed for its form.
-fn carries_denied(
+/// file, `~/…`) is not looked at: the doors refuse those, and what a door let in is not removed for its form. Nor is an
+/// opted-in file that is not there now ([`DenyList::keeps`]): the user did not take its entry out.
+pub(crate) fn carries_denied(
     b: &saman::Blocking,
     deny: &DenyList,
     source: Option<&str>,
@@ -153,7 +158,12 @@ fn carries_denied(
     deny::paths_of(&source, id, data)
         .iter()
         .filter(|p| p.is_absolute())
-        .any(|p| matches!(deny.check(b, p), Verdict::Denied { .. }))
+        .any(|p| path_denied(b, deny, p))
+}
+
+/// Whether DENY keeps the absolute PATH of a record out.
+pub(crate) fn path_denied(b: &saman::Blocking, deny: &DenyList, path: &Path) -> bool {
+    matches!(deny.check(b, path), Verdict::Denied { .. }) && !deny.keeps(b, path)
 }
 
 /// The applied state in C (none when never applied).
@@ -250,6 +260,8 @@ fn notice_text(r: &PrivacyReport) -> String {
 fn coord(e: CoordError) -> WriteError {
     match e {
         CoordError::Refused(t) => WriteError::Refused(t),
+        CoordError::Missing(t) => WriteError::Missing(t),
+        CoordError::Conflict(t) => WriteError::Refused(t),
         other => WriteError::Sql(other.to_string()),
     }
 }
@@ -289,11 +301,31 @@ pub fn forget_held_copy(tx: &urdr::graph::Tx<'_>, path: &str) -> Result<(), urdr
     Ok(())
 }
 
+/// [`apply_in`] with no hub folder: the older folders of the hub's other stores are not searched.
+pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<PrivacyReport> {
+    apply_in(writer, deny, None).await
+}
+
 /// Apply DENY, the list just loaded (and already in force, so no door lets back in what goes here), against the
 /// applied state in `meta`: what it now denies is retired and excised, then the applied state and the notice are
 /// written in one tx, then the store is scrubbed. Nothing is written when nothing changed. The caller loads DENY;
-/// this reads no file but the store.
-pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<PrivacyReport> {
+/// this reads no file but the store and, after an excise, the copies it searches: with HUB (`<state>/hub`), the older
+/// folders of the hub's other stores too.
+///
+/// A list with a fault ([`DenyList::waits`]) is no decision of the user, and what goes does not come back: it deletes
+/// nothing and leaves the applied state, so the file that is right again is compared with the last list that was.
+pub async fn apply_in(
+    writer: &WriterHandle,
+    deny: Arc<DenyList>,
+    hub: Option<&Path>,
+) -> villa::Result<PrivacyReport> {
+    if let Some(why) = deny.waits() {
+        return Ok(PrivacyReport {
+            ignored: deny.warnings().to_vec(),
+            notice: Some(why),
+            ..PrivacyReport::default()
+        });
+    }
     #[cfg(test)]
     tests::hooks::reads(writer.path());
     // What the list now denies is read, and retired, inside the writer (call 8): every write queued before this one
@@ -329,9 +361,9 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         return Err(villa::Error::internal(e.to_string()));
     }
     // reads the list's opt-in paths: on a blocking class, never on a runtime worker
-    let listed = Arc::clone(&deny);
+    let (listed, before) = (Arc::clone(&deny), old.opt_ins.clone());
     let new = saman::blocking::FS
-        .run("privacy-applied", move |b| Applied::of(b, &listed))
+        .run("privacy-applied", move |b| Applied::of(b, &listed, &before))
         .await?;
     let mut report = PrivacyReport {
         added: minus(&new.opt_ins, &old.opt_ins)
@@ -383,6 +415,8 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         .write(meta(), move |tx| {
             guard::check_key(tx.guard(), tx.meta(), APPLIED_KEY)?;
             crate::write::meta::upsert(tx, APPLIED_KEY, &state)?;
+            // an entity that the old list kept from the embedder may be allowed now
+            search::vec_unskip(tx, search::SKIP_DENIED)?;
             event::event(
                 tx,
                 Event {
@@ -401,18 +435,27 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))?;
+    let mut text = text;
     if !found.is_empty() {
         if let Err(e) = excise::scrub(writer).await {
             tracing::warn!("the scrub after a personal file's excise failed: {e}");
         }
-        // the byte search reads every backup and export: on a blocking class, never on a runtime worker
-        let db = writer.path().to_path_buf();
-        let (deletable, holding) = saman::blocking::FS
+        // the byte search reads every backup, export and older store: on a blocking class, never on a runtime worker
+        let data = writer.data().to_path_buf();
+        let live = writer.path().to_path_buf();
+        let hub = hub.map(Path::to_path_buf);
+        let (deletable, holding, older, note) = saman::blocking::FS
             .run("privacy-copies", move |b| {
                 #[cfg(test)]
-                tests::hooks::copies(&db);
-                let holding = excise::holding(b, &excise::kept_copies(b, &db), &needles);
-                (deletable_copies(b, &db), holding)
+                tests::hooks::copies(&live);
+                let holding = excise::holding(b, &kept_copies(b, &data, &live), &needles);
+                let mut older =
+                    hub.map_or_else(Vec::new, |h| older_holding(b, &data, &h, &needles));
+                let (holding, only): (Vec<PathBuf>, Vec<PathBuf>) =
+                    holding.into_iter().partition(|f| !only_copy(b, &data, f));
+                older.extend(only);
+                let note = way_back_note(b, &data, &holding);
+                (deletable_copies_in(b, &data, &live), holding, older, note)
             })
             .await?;
         for f in holding {
@@ -422,52 +465,189 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
                 report.exports_holding.push(f);
             }
         }
+        report.older_holding = older;
+        // the user may have no other word of it: a change of the files by a plain write has no command that answers
+        let n = in_older_folders(
+            writer.data(),
+            &report.older_holding,
+            &report.backups_holding,
+        );
+        if n > 0 {
+            let files = if n == 1 { "file" } else { "files" };
+            text.push_str(&format!(
+                "; older store folders still hold removed text ({n} {files})"
+            ));
+        }
+        if let Some(note) = note {
+            text.push_str(&format!("; {note}"));
+        }
         // the copies found are the store's (`held_copy`): once the values are excised nothing could find them again,
         // so every later answer, a restart's included, offers them from these rows until they are deleted or gone
-        if !report.backups_holding.is_empty() {
-            let held: Vec<String> = report
-                .backups_holding
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
-            writer
-                .write(meta(), move |tx| {
-                    for p in &held {
-                        tx.sql().execute(
-                            "insert into held_copy (path, at) values (?1, ?2) on conflict (path) do nothing",
-                            (p, now()),
-                        )?;
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(|e| villa::Error::internal(e.to_string()))?;
-        }
+        let held = [&report.backups_holding[..], &report.older_holding[..]].concat();
+        hold(writer, &held).await?;
     }
     report.notice = Some(text);
     Ok(report)
 }
 
-/// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups) without the exports, which are the user's own files.
-pub fn deletable_copies(b: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
-    let export = work_db.parent().unwrap_or(Path::new(".")).join("export");
-    excise::kept_copies(b, work_db)
+/// The copies FOUND holding removed text, kept in `held_copy`.
+pub async fn hold(writer: &WriterHandle, found: &[PathBuf]) -> villa::Result<()> {
+    if found.is_empty() {
+        return Ok(());
+    }
+    let held: Vec<String> = found
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    writer
+        .write(meta(), move |tx| {
+            for p in &held {
+                tx.sql().execute(
+                    "insert into held_copy (path, at) values (?1, ?2) on conflict (path) do nothing",
+                    (p, now()),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .map(|_| ())
+        .map_err(|e| villa::Error::internal(e.to_string()))
+}
+
+/// The files of the older folders of the stores of the hub's folder HUB that hold one of NEEDLES: the one search of them,
+/// for an excise and for a revoke. Nothing in them is ever removed: a way back reads them. A folder that cannot be listed
+/// is HUB itself: not shown to be free of the text.
+pub fn older_holding(
+    b: &saman::Blocking,
+    data: &Path,
+    hub: &Path,
+    needles: &[Vec<u8>],
+) -> Vec<PathBuf> {
+    match runstav::stores::other_hub_files(b, data, hub) {
+        Ok(files) => excise::holding(b, &files, needles),
+        Err(e) => {
+            tracing::warn!("the older store folders were not searched: {e}");
+            vec![hub.to_path_buf()]
+        }
+    }
+}
+
+/// The copies HELD, as an answer names them: first those that no request removes (the files of the older folders of the
+/// hub at HUB, and a `work.db` that can be the only copy of newer days), then the backups. A file of a hub store that is
+/// in use now, as `update --back` can make one, is in neither: nothing there is to be removed.
+pub fn split_held(
+    b: &saman::Blocking,
+    data: &Path,
+    hub: Option<&Path>,
+    held: Vec<PathBuf>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    // a list that cannot be read says nothing about a file, so each row is named as an older one
+    let others = hub.and_then(|hub| runstav::stores::other_hub_files(b, data, hub).ok());
+    let (mut older, mut copies) = (Vec::new(), Vec::new());
+    for f in held {
+        if hub.is_some_and(|hub| f.starts_with(hub)) {
+            // a folder is a search that failed
+            let folder = eitri::fs::symlink_metadata(b, &f).is_ok_and(|m| m.is_dir());
+            if folder || others.as_ref().is_none_or(|o| o.contains(&f)) {
+                older.push(f);
+            }
+        } else if only_copy(b, data, &f) {
+            older.push(f);
+        } else {
+            copies.push(f);
+        }
+    }
+    (older, copies)
+}
+
+/// When a file of an older store folder goes, said with every answer that names one.
+pub const OLDER_GOES: &str = "An older store folder still holds removed text. The next checked `drgnx update` removes \
+     it when no version needs it, and no command removes it before: it can be the only copy of newer days. It stays when \
+     a program wrote to it or has it open, or when the record of the install does not list it: remove it yourself then, \
+     when you do not need it.";
+
+/// How many of the files that hold removed text are in an older store folder: all of OLDER, and the `work.db` files of
+/// other versions among COPIES, in the data folder DATA.
+pub fn in_older_folders(data: &Path, older: &[PathBuf], copies: &[PathBuf]) -> usize {
+    older.len() + copies.iter().filter(|p| of_a_version(data, p)).count()
+}
+
+/// The copies of the content of the file LIVE that the install with the data folder DATA keeps: [`excise::kept_copies_in`]
+/// (the backups and the exports) and `work.db` in the folders of other versions.
+pub fn kept_copies(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<PathBuf> {
+    let mut files = excise::kept_copies_in(b, data);
+    files.extend(runstav::stores::other_work_files(b, data, live));
+    files
+}
+
+/// The copies that a revoke may delete: [`kept_copies`] without the exports, which are the user's own files. A way back
+/// to a version whose `work.db` is deleted is refused from then on.
+pub fn deletable_copies_in(b: &saman::Blocking, data: &Path, live: &Path) -> Vec<PathBuf> {
+    kept_copies(b, data, live)
         .into_iter()
-        .filter(|p| !p.starts_with(&export))
+        .filter(|p| !p.starts_with(data.join("export")) && !only_copy(b, data, p))
         .collect()
 }
 
-/// Delete the copies of WANTED that are [`deletable_copies`] of WORK_DB (anything else is left alone); those
+/// True when FILE is a `work.db` of another version that can be the only copy of newer days: it is named, and never
+/// removed on request.
+pub fn only_copy(b: &saman::Blocking, data: &Path, file: &Path) -> bool {
+    of_a_version(data, file)
+        && runstav::stores::work_copy(b, data, file) == runstav::stores::WorkCopy::OnlyCopy
+}
+
+/// True when FILE is a `work.db`, or a side file of one, in the folder of a version in the data folder DATA.
+fn of_a_version(data: &Path, file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("work.db"))
+        && (file.parent() == Some(data) || file.starts_with(data.join(runstav::stores::NUMBERED)))
+}
+
+/// Said before the `work.db` of the version before is deleted, when FILES has it.
+pub fn way_back_note(b: &saman::Blocking, data: &Path, files: &[PathBuf]) -> Option<&'static str> {
+    files
+        .iter()
+        .any(|f| {
+            of_a_version(data, f)
+                && runstav::stores::work_copy(b, data, f) == runstav::stores::WorkCopy::Before
+        })
+        .then_some(WAY_BACK_LOST)
+}
+
+/// What the deletion of the `work.db` of the version before costs.
+pub const WAY_BACK_LOST: &str = "One of the backups that hold the text is the work.db of the version before. Once it is \
+     deleted, `drgnx update --back` is not possible.";
+
+/// [`deletable_copies_in`] the folder of WORK_DB.
+#[cfg(test)]
+fn deletable_copies(b: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
+    deletable_copies_in(b, work_db.parent().unwrap(), work_db)
+}
+
+/// [`delete_copies_in`] the folder of WORK_DB.
+#[cfg(test)]
+fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
+    let listed: Vec<(PathBuf, String)> = wanted
+        .iter()
+        .map(|p| (p.clone(), mark(b, p).unwrap_or_default()))
+        .collect();
+    delete_copies_in(b, work_db.parent().unwrap(), work_db, &listed)
+}
+
+/// Delete the copies of WANTED that are [`deletable_copies_in`] the data folder DATA (anything else is left alone); those
 /// deleted. Only for the user's own confirmed request (`graph/privacy {delete_copies}`); [`apply`] and [`tick`]
 /// never delete: a change of the opt-in file by anything else must not cost a backup.
 /// A name counts only when it is absolute with no `.` or `..`, is itself a regular file (not a link), resolves
-/// (`canonicalize`) inside WORK_DB's resolved folder, and is one of the copies as listed.
-pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
+/// (`canonicalize`) inside the resolved data folder, is one of the copies as listed, and still has the [`mark`] that
+/// came with it: a file that was written or made again since it was listed is kept.
+pub fn delete_copies_in(
+    b: &saman::Blocking,
+    data: &Path,
+    live: &Path,
+    wanted: &[(PathBuf, String)],
+) -> Vec<PathBuf> {
     use std::path::Component;
-    let Some(data) = work_db
-        .parent()
-        .and_then(|d| eitri::fs::canonicalize(b, d).ok())
-    else {
+    let Ok(real_data) = eitri::fs::canonicalize(b, data) else {
         return Vec::new();
     };
     let safe = |p: &PathBuf| {
@@ -475,12 +655,16 @@ pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) ->
             && p.components()
                 .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
             && eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file())
-            && eitri::fs::canonicalize(b, p).is_ok_and(|real| real.starts_with(&data))
+            && eitri::fs::canonicalize(b, p).is_ok_and(|real| real.starts_with(&real_data))
     };
-    let wanted: Vec<&PathBuf> = wanted.iter().filter(|p| safe(p)).collect();
+    let wanted: Vec<&(PathBuf, String)> = wanted.iter().filter(|(p, _)| safe(p)).collect();
     let mut gone = Vec::new();
-    for f in deletable_copies(b, work_db) {
-        if !wanted.contains(&&f) {
+    for f in deletable_copies_in(b, data, live) {
+        let Some((_, listed)) = wanted.iter().copied().find(|(p, _)| *p == f) else {
+            continue;
+        };
+        if mark(b, &f).as_ref() != Some(listed) {
+            tracing::warn!("{} stays: it is not the file that was listed", f.display());
             continue;
         }
         match eitri::fs::remove_file(b, &f) {
@@ -491,48 +675,57 @@ pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) ->
     gone
 }
 
-/// FILE's `(mtime, size)`; `None` when it is missing or cannot be read.
-fn stamp(b: &saman::Blocking, file: &Path) -> Option<(SystemTime, u64)> {
-    let meta = eitri::fs::metadata(b, file).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+/// FILE's size and change time, as one mark for a list; none when the file cannot be read.
+pub fn mark(b: &saman::Blocking, file: &Path) -> Option<String> {
+    let (_, len, (ino, secs, nanos)) = stamp(b, file).ok()?;
+    Some(format!("{len}.{ino}.{secs}.{nanos}"))
 }
 
-/// The hub's tick: at the first one, and whenever `CONFIG_DIR/personal-notes-allow.json` or
-/// `personal-notes-deny.json` moved (`(mtime, size)`), reload the list into DENY (in force at once) and [`apply`] it.
-/// The report when it changed something; a failure (a store not ready yet) is tried again at the next tick.
-pub async fn tick(
+/// A file's mtime, its size, and its inode with the change time of that: a repair by its permissions alone moves only the
+/// time, and a save that puts another file in the place moves the inode, also in the same tick of the clock.
+pub type Stamp = (SystemTime, u64, (u64, i64, i64));
+
+/// FILE's stamp.
+pub(crate) fn stamp(b: &saman::Blocking, file: &Path) -> std::io::Result<Stamp> {
+    let meta = eitri::fs::metadata(b, file)?;
+    Ok((meta.modified()?, meta.len(), changed(&meta)))
+}
+
+#[cfg(unix)]
+fn changed(meta: &std::fs::Metadata) -> (u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.ino(), meta.ctime(), meta.ctime_nsec())
+}
+
+#[cfg(not(unix))]
+fn changed(_: &std::fs::Metadata) -> (u64, i64, i64) {
+    (0, 0, 0)
+}
+
+/// The hub's tick: at the first one, and whenever another list came in force in DENY, gives the list to APPLY: [`apply`],
+/// after what the hub ends first. The list is in force before this and never waits for it. The report when it changed
+/// something; a failure (a store not ready yet) is tried again at the next tick.
+pub async fn tick<F: Future<Output = villa::Result<PrivacyReport>>>(
     watch: &mut Watch,
-    writer: &WriterHandle,
     deny: &SharedDeny,
-    home: &Path,
-    config_dir: &Path,
+    apply: impl FnOnce(Arc<DenyList>) -> F,
 ) -> Option<PrivacyReport> {
-    let (allow, deny_file) = (config_dir.join(ALLOW_FILE), config_dir.join(DENY_FILE));
-    let now = saman::blocking::FS
-        .run("privacy-stamps", move |b| {
-            (stamp(b, &allow), stamp(b, &deny_file))
-        })
-        .await
-        .ok()?;
-    if watch.started && (watch.seen, watch.deny_seen) == now {
+    let looked = deny.look().await;
+    if watch.applied == Some(looked.generation()) {
         return None;
     }
-    let (h, c) = (home.to_path_buf(), config_dir.to_path_buf());
-    let list = Arc::new(
-        saman::spawn_blocking("deny-list-load", move |b| DenyList::load(b, &h, &c))
-            .await
-            .ok()?,
-    );
-    *deny.write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&list);
-    match apply(writer, list).await {
+    let done = match looked.failed() {
+        // the look that still runs brings its list later, and that is an event
+        Some(why) => Err(why.to_owned()),
+        None => apply(looked.now()).await.map_err(|e| e.to_string()),
+    };
+    match done {
         Ok(r) => {
-            (watch.seen, watch.deny_seen) = now;
-            watch.started = true;
+            watch.applied = Some(looked.generation());
             watch.failed = None;
             r.notice.is_some().then_some(r)
         }
         Err(e) => {
-            let e = e.to_string();
             if watch.failed.as_deref() != Some(e.as_str()) {
                 tracing::warn!("the personal-notes opt-ins are not applied yet: {e}");
                 watch.failed = Some(e);

@@ -16,7 +16,7 @@
 
 use glugg::proto::{In, Out};
 use glugg::registry::{self, Record};
-use ratatoskr::term::{Sink, Spawn, Terms};
+use holl::term::{Sink, Spawn, Terms};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,11 +34,11 @@ impl Sink for Nowhere {
 }
 
 fn worker_bin() -> String {
-    std::env::var("DRGNX_TERM_BIN").unwrap_or_else(|_| "/fleet/share/drgnx-term".into())
+    stig::var("DRGNX_TERM_BIN").unwrap_or_else(|| "/fleet/share/drgnx-term".into())
 }
 
 fn systemctl(b: &saman::Blocking, args: &[&str]) -> bool {
-    ratatoskr::proc::Command::new("systemctl")
+    holl::proc::Command::new("systemctl")
         .arg("--user")
         .args(args)
         .status(b)
@@ -50,7 +50,7 @@ fn systemctl(b: &saman::Blocking, args: &[&str]) -> bool {
 #[ignore = "fleet"]
 fn a_hub_that_opens_one_terminal() {
     saman::block_on_current(async move {
-        let Some(dir) = std::env::var_os("TERM_SCOPE_DIR").map(PathBuf::from) else {
+        let Some(dir) = stig::var_os("TERM_SCOPE_DIR").map(PathBuf::from) else {
             return;
         };
         let terms = Terms::default();
@@ -92,16 +92,16 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             assert!(
-                ratatoskr::exec::unit::systemd_user(b),
+                holl::exec::unit::systemd_user(b),
                 "a user systemd (the fake runner's)"
             );
-            let home = std::env::var(stig::HOME_VAR).unwrap_or_else(|_| "/tmp".into());
+            let home = stig::var(stig::HOME_VAR).unwrap_or_else(|| "/tmp".into());
             let tmp = tempfile::tempdir_in(home).unwrap();
             let dir = tmp.path().to_path_buf();
             let unit = format!("drgnx-term-hub-{}", std::process::id());
             let me = std::env::current_exe().unwrap();
-            let env = |k: &str| format!("{k}={}", std::env::var(k).unwrap_or_default());
-            let ok = ratatoskr::proc::Command::new("systemd-run")
+            let env = |k: &str| format!("{k}={}", stig::var(k).unwrap_or_default());
+            let ok = holl::proc::Command::new("systemd-run")
                 .args([
                     "--user",
                     "--quiet",
@@ -144,7 +144,7 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
                 (!systemctl(b, &["is-active", "--quiet", &unit])).then_some(())
             });
             assert!(
-                ratatoskr::term::adopt::alive(b, &before),
+                holl::term::adopt::alive(b, &before),
                 "the worker outlived the hub's cgroup"
             );
             assert_eq!(
@@ -205,16 +205,16 @@ fn cgroup_memory_limit_reaches_scope() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             assert!(
-                ratatoskr::exec::unit::systemd_user(b),
+                holl::exec::unit::systemd_user(b),
                 "a user systemd (the fake runner's)"
             );
-            let home = std::env::var(stig::HOME_VAR).unwrap_or_else(|_| "/tmp".into());
+            let home = stig::var(stig::HOME_VAR).unwrap_or_else(|| "/tmp".into());
             let tmp = tempfile::tempdir_in(home).unwrap();
             let terms = Terms::default();
             terms
                 .open(tmp.path().join("term"), Arc::new(Nowhere), 1)
                 .await;
-            let env = |k: &str| (k.to_string(), std::env::var(k).unwrap_or_default());
+            let env = |k: &str| (k.to_string(), stig::var(k).unwrap_or_default());
             let spawn = Spawn {
                 cwd: "/".into(),
                 command: vec!["/bin/sh".into()],
@@ -239,7 +239,7 @@ fn cgroup_memory_limit_reaches_scope() {
                 .expect("the terminal starts");
             let scope = format!("drgnx-term-{}.scope", rec.id);
             let shown = skuld::wait_until("the scope's limits", WAIT, || {
-                let out = ratatoskr::proc::Command::new("systemctl")
+                let out = holl::proc::Command::new("systemctl")
                     .args([
                         "--user",
                         "show",

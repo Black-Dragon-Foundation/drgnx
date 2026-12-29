@@ -23,11 +23,16 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 
 /// A repository with one commit in DIR.
 fn repo(b: &saman::Blocking, dir: &Path) {
+    repo_from(b, dir, "one");
+}
+
+/// [`repo`] whose first commit says WHAT: two repositories with one first commit are clones of one project.
+fn repo_from(b: &saman::Blocking, dir: &Path, what: &str) {
     eitri::fs::create_dir_all(b, dir).unwrap();
     git(b, dir, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, dir.join("a.txt"), "a").unwrap();
     git(b, dir, &["add", "."]);
-    git(b, dir, &["commit", "-q", "-m", "one"]);
+    git(b, dir, &["commit", "-q", "-m", what]);
 }
 
 fn project_file(b: &saman::Blocking, worktree: &Path, text: &str) {
@@ -48,12 +53,20 @@ struct Hub {
 }
 
 fn hub(b: &saman::Blocking) -> Hub {
+    hub_with(b, |door| door)
+}
+
+/// [`hub`] whose settings ask the project table through the door that DOOR makes of the plain one.
+fn hub_with(
+    b: &saman::Blocking,
+    door: impl FnOnce(norn::project::Door) -> norn::project::Door,
+) -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
     let (_decisions, kept) = vitni::decisions_db::open(b, dir.path()).unwrap();
     let s = std::sync::Arc::new(Settings::new());
     let work = norn::store::CoordDb::spawn(b, dir.path().join(norn::schema::FILE));
-    s.bind_projects(norn::project::Door::new(work.clone()));
+    s.bind_projects(door(norn::project::Door::new(work.clone())));
     s.open(dir.path().to_path_buf(), db);
     s.keep_overrides(kept.clone());
     let first = s.clone();
@@ -73,6 +86,147 @@ fn hub(b: &saman::Blocking) -> Hub {
         _decisions,
         work,
     }
+}
+
+// the view that a service makes of the data gives what the settings give, value and `seen`, for each runtime setting:
+// with no project, with a served project by its id and by its folder, and with a project that the settings do not know
+#[test]
+fn the_view_of_the_settings_gives_what_the_settings_give() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = h.dir.path().join("p");
+        repo(b, &work);
+        project_file(
+            b,
+            &work,
+            "search.rules = { ignore = [\"a/**\"] }\nsearch.off = true\n",
+        );
+        let (id, _) = h.s.serve(b, &work).unwrap();
+        let moved = h.s.view_changes();
+        let before = *moved.borrow();
+        let set = vec![crate::overrides::Override {
+            name: "search.base".into(),
+            value: serde_json::json!("main"),
+            source: "test".into(),
+        }];
+        saman::block_on_current(async {
+            let owners = saman::tree::Tree::strict("hattr-view", saman::tree::Mode::Together);
+            h.s.start_turns(&owners);
+            h.s.set_overrides(Some(&id), set).await.unwrap();
+            owners.stop(&saman::Cancel::new()).await;
+        });
+        assert!(
+            *moved.borrow() > before,
+            "a change of one project's set moves the view"
+        );
+        let all: Vec<&str> = crate::RUNTIME.iter().map(|s| s.name).collect();
+        let text = serde_json::to_string(&h.s.view_data(&all)).unwrap();
+        let view = crate::View::new(&serde_json::from_str(&text).unwrap()).unwrap();
+        assert_eq!(
+            view.providers().unwrap(),
+            h.s.current().loaded.providers.clone()
+        );
+        let folder = eitri::fs::canonicalize(b, &work).unwrap();
+        let folder = folder.to_string_lossy();
+        let loaded = h.s.current().loaded.values.clone();
+        for s in crate::RUNTIME {
+            assert_eq!(
+                view.effective(s.name, None).ok().map(|(value, _)| value),
+                crate::overrides::to_json(s.name, &loaded),
+                "{}",
+                s.name
+            );
+        }
+        for project in [None, Some(id.as_str()), Some(&*folder), Some("unknown")] {
+            for s in crate::RUNTIME {
+                assert_eq!(
+                    view.effective(s.name, project).ok(),
+                    h.s.effective(s.name, project),
+                    "{} for {project:?}",
+                    s.name
+                );
+                if let Some(p) = project {
+                    assert_eq!(
+                        view.project_value(s.name, p).unwrap(),
+                        h.s.project_value(s.name, p)
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            view.effective("search.base", Some(&folder)).unwrap(),
+            (serde_json::json!("main"), true)
+        );
+    })
+    .unwrap();
+}
+
+// a service gets the settings it declares and no other: the keys and passwords a user wrote in another one do not
+// cross, and the read of a name it did not declare is an error
+#[test]
+fn the_view_holds_only_what_the_service_declares() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let set = |name: &str, value: serde_json::Value| crate::overrides::Override {
+            name: name.into(),
+            value,
+            source: "test".into(),
+        };
+        let providers = serde_json::json!({"mine": {"name": "Mine", "kind": "openai",
+            "url": "https://someone:hunter2@example.invalid/v1", "key_env": "sk-pasted-0123456789"}});
+        let overrides = vec![
+            set("ai.providers", providers),
+            set("search.base", serde_json::json!("main")),
+        ];
+        saman::block_on_current(async {
+            let owners = saman::tree::Tree::strict("hattr-view", saman::tree::Mode::Together);
+            h.s.start_turns(&owners);
+            h.s.set_overrides(None, overrides).await.unwrap();
+            owners.stop(&saman::Cancel::new()).await;
+        });
+        let bytes = |names: &[&str]| serde_json::to_string(&h.s.view_data(names)).unwrap();
+        let has = |text: &str| (text.contains("hunter2"), text.contains("sk-pasted"));
+        assert_eq!(has(&bytes(&["ai.providers"])), (true, true));
+        let text = bytes(&["search.base"]);
+        assert_eq!(has(&text), (false, false), "{text}");
+        let view = crate::View::new(&serde_json::from_str(&text).unwrap()).unwrap();
+        assert_eq!(
+            view.effective("search.base", None).unwrap().0,
+            serde_json::json!("main")
+        );
+        assert!(view.effective("ai.providers", None).is_err());
+        assert!(view.project_value("ai.providers", "p").is_err());
+        assert!(view.providers().is_err());
+    })
+    .unwrap();
+}
+
+// a service that declares a group of settings gets each key under it, and no other
+#[test]
+fn a_declared_group_holds_each_key_under_it() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = h.dir.path().join("p");
+        repo(b, &work);
+        project_file(b, &work, "[disk.kinds.output]\nmax-age = \"2d\"\n");
+        h.s.serve(b, &work).unwrap();
+        on(&h.s, h.s.refresh());
+        let data = h.s.view_data(&["disk.*"]);
+        let view = crate::View::new(&data).unwrap();
+        let keys: Vec<String> = view
+            .stack()
+            .entries()
+            .iter()
+            .filter_map(|e| e["key"].as_str().map(String::from))
+            .collect();
+        assert!(
+            keys.iter().any(|k| k == "disk.kinds.output.max-age"),
+            "{keys:?}"
+        );
+        assert!(keys.iter().all(|k| k.starts_with("disk.")), "{keys:?}");
+        assert!(view.effective("search.off", None).is_err());
+    })
+    .unwrap();
 }
 
 #[test]
@@ -132,6 +286,299 @@ fn a_folder_that_is_not_a_repository_has_its_own_id() {
         assert_ne!(a, b);
         // keyed by its path: the same folder is the same project again
         assert_eq!(h.s.serve(b2, &plain).unwrap().0, b);
+    })
+    .unwrap();
+}
+
+/// The integration branches of the project of FOLDER, or the error's text.
+fn branches_in(b: &saman::Blocking, h: &Hub, folder: &Path) -> Result<Vec<String>, String> {
+    let (s, folder) = (h.s.clone(), folder.to_path_buf());
+    saman::apart(b, "branches-in", async move {
+        s.integration_branches_in(&folder).await
+    })
+    .unwrap()
+    .map_err(|e| e.to_string())
+}
+
+/// Catches: a reader of a project's setting that gets the values of no project (the merge queue, the ref watcher, the
+/// flake proof), and one that needs the project to be served or known before. The question is asked with a folder: the
+/// main checkout, a folder inside it, a linked worktree.
+#[test]
+fn a_folder_reads_the_settings_of_its_own_project() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let at = |name: &str| work.path().join(name);
+        let (shipped, team, mine) = (at("shipped"), at("team"), at("mine"));
+        for (r, what) in [(&shipped, "shipped"), (&team, "team"), (&mine, "mine")] {
+            repo_from(b, r, what);
+        }
+        project_file(
+            b,
+            &team,
+            "work.integration-branches = [\"develop\"]\nwork.flake-proof-runs = 7\n",
+        );
+        h.s.set_project_local_for_root(
+            b,
+            &mine,
+            "work.integration-branches",
+            serde_json::json!(["next"]),
+        )
+        .unwrap();
+        let global = h.s.values_for(None).work_integration_branches;
+        assert_eq!(branches_in(b, &h, &shipped), Ok(global.clone()));
+        assert_eq!(branches_in(b, &h, &team), Ok(vec!["develop".to_string()]));
+        assert_eq!(branches_in(b, &h, &mine), Ok(vec!["next".to_string()]));
+        let inner = team.join("inner");
+        eitri::fs::create_dir_all(b, &inner).unwrap();
+        assert_eq!(branches_in(b, &h, &inner), Ok(vec!["develop".to_string()]));
+        let wt = at("wt");
+        git(
+            b,
+            &team,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "other"],
+        );
+        assert_eq!(branches_in(b, &h, &wt), Ok(vec!["develop".to_string()]));
+        let (s, folder) = (h.s.clone(), wt.clone());
+        let runs = saman::apart(
+            b,
+            "runs-in",
+            async move { s.flake_proof_runs_in(&folder).await },
+        )
+        .unwrap();
+        assert_eq!(runs.unwrap(), 7);
+        // a folder that is no repository and no project of its own
+        let plain = at("plain");
+        eitri::fs::create_dir_all(b, &plain).unwrap();
+        assert_eq!(branches_in(b, &h, &plain), Ok(global));
+    })
+    .unwrap();
+}
+
+/// Catches: a fallback given as if the project had said it. A project's file that does not parse, or whose entry of the
+/// key is refused, is an error that names the file; an entry of another key is not, and a repair ends the error.
+#[test]
+fn a_projects_settings_that_cannot_be_read_are_an_error() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let (a, other) = (work.path().join("a"), work.path().join("other"));
+        repo_from(b, &a, "a");
+        repo_from(b, &other, "other");
+        let write = |text: &str| {
+            project_file(b, &a, text);
+            on(&h.s, h.s.refresh());
+        };
+        let refused = |what: &str| {
+            let got = branches_in(b, &h, &a);
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains("settings.toml")),
+                "{what}: {got:?}"
+            );
+        };
+        // never read before: there is no last good value either
+        write("work.integration-branches = [\"develop\"\n");
+        refused("a file that does not parse");
+        assert!(branches_in(b, &h, &other).is_ok(), "another project");
+        write("work.integration-branches = \"develop\"\n");
+        refused("an entry of another shape");
+        write("work.integration-branches = [\"develop\"]\nsearch.off = \"yes\"\n");
+        assert_eq!(
+            branches_in(b, &h, &a),
+            Ok(vec!["develop".to_string()]),
+            "a bad entry of another key"
+        );
+        write("= 1\n");
+        refused("a good file that broke");
+        write("");
+        assert_eq!(
+            branches_in(b, &h, &a),
+            Ok(h.s.values_for(None).work_integration_branches),
+            "a repaired file that sets nothing"
+        );
+    })
+    .unwrap();
+}
+
+/// The user's settings file with TEXT, read.
+fn user_file(b: &saman::Blocking, h: &Hub, text: &str) {
+    let user = h.dir.path().join("settings.toml");
+    eitri::fs::write(b, &user, text).unwrap();
+    eitri::fs::set_permissions(b, &user, std::fs::Permissions::from_mode(0o600)).unwrap();
+    on(&h.s, h.s.refresh());
+}
+
+/// Catches: a repository that shows what the user keeps out of the search. Its rules and its `search.off` join the user's:
+/// it can keep more out, and each line of the user counts after its own. The user's own value for the project replaces both.
+#[test]
+fn a_repository_keeps_more_out_of_the_search_and_never_takes_in_again() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let a = work.path().join("a");
+        repo(b, &a);
+        user_file(
+            b,
+            &h,
+            "search.off = true\nsearch.rules = { ignore = [\"out/**\"], no-embed = [\"*.json\"] }\n",
+        );
+        project_file(
+            b,
+            &a,
+            "search.off = false\n\
+             search.rules = { include = [\"src/**\"], ignore = [\"gen/**\", \"!out/**\"], no-embed = [\"!*.json\"] }\n",
+        );
+        let (id, notices) = h.s.serve(b, &a).unwrap();
+        assert_eq!(notices, Vec::<serde_json::Value>::new());
+        let v = h.s.values_for(Some(&id));
+        assert!(v.search_off, "the user turned it off");
+        assert_eq!(v.search_rules.include, ["src/**"]);
+        assert_eq!(v.search_rules.ignore, ["gen/**", "!out/**", "out/**"]);
+        assert_eq!(v.search_rules.no_embed, ["!*.json", "*.json"]);
+
+        // `settings get` names each file that the value is from, the repository's first
+        let why = h.s.explain(b, "search.rules", Some(&a)).unwrap();
+        assert_eq!(why.value["ignore"][2], "out/**");
+        let (team, user) = (
+            why.from.find("a/.drgnx/settings.toml:2"),
+            why.from.rfind("settings.toml:2"),
+        );
+        assert!(team.is_some() && user > team, "{}", why.from);
+        assert!(why.from.contains("joined with user"), "{}", why.from);
+
+        // an allowlist of the user's counts alone; a repository's off counts where the user says nothing
+        user_file(b, &h, "search.rules = { include = [\"lib/**\"] }\n");
+        project_file(
+            b,
+            &a,
+            "search.off = true\nsearch.rules = { include = [\"src/**\"] }\n",
+        );
+        on(&h.s, h.s.refresh());
+        let v = h.s.values_for(Some(&id));
+        assert!(v.search_off);
+        assert_eq!(v.search_rules.include, ["lib/**"]);
+        assert!(!h.s.values_for(None).search_off, "for this project only");
+
+        for (key, value) in [
+            ("search.off", serde_json::json!(false)),
+            ("search.rules", serde_json::json!({"ignore": ["mine/**"]})),
+        ] {
+            h.s.set_project_local(b, &id, key, value).unwrap();
+        }
+        let v = h.s.values_for(Some(&id));
+        assert!(!v.search_off, "the user turns it on for the project");
+        assert_eq!(v.search_rules.include, Vec::<String>::new());
+        assert_eq!(v.search_rules.ignore, ["mine/**"]);
+    })
+    .unwrap();
+}
+
+/// Catches: a reader by name that goes on with a fallback for a key where the fallback shows what the user keeps out. The
+/// files of a project count for who reads it first, a broken one is an error for that project alone that says what is wrong,
+/// and the general read keeps the value below.
+#[test]
+fn a_strict_read_has_the_projects_files_and_no_fallback() {
+    use crate::reads::{Reads, Setting};
+    const OFF: Setting<bool> = Setting::new("search.off", |v| v.search_off);
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let (a, other) = (work.path().join("a"), work.path().join("other"));
+        repo_from(b, &a, "a");
+        repo_from(b, &other, "other");
+        project_file(b, &a, "search.off = true\n");
+        // nobody asked for the project before
+        let id_of = |at: &Path| {
+            let (s, at) = (h.s.clone(), at.to_path_buf());
+            let door = norn::project::Door::new(h.work.clone());
+            saman::apart(b, "files-read", async move {
+                s.files_read(door.identify(&at).await.unwrap())
+                    .await
+                    .unwrap()
+            })
+            .unwrap()
+        };
+        let (id, id_other) = (id_of(&a), id_of(&other));
+        let from: &dyn Reads = &*h.s;
+        assert!(OFF.strict_for(from, &id).unwrap());
+        assert!(!OFF.strict_for(from, &id_other).unwrap());
+
+        project_file(b, &a, "search.fresh-ms = 5\nsearch.off = \"yes\"\n");
+        on(&h.s, h.s.refresh());
+        let why = OFF.strict_for(from, &id).unwrap_err().to_string();
+        for part in ["settings.toml:2", "search.off", "boolean"] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(!OFF.strict_for(from, &id_other).unwrap());
+        assert_eq!(
+            h.s.effective("search.off", Some(&id[0])).unwrap().0,
+            serde_json::json!(false),
+            "the general rule: the value below"
+        );
+        // what a client sent for the project replaces what the files say, broken or not, also under its folder's name; a set
+        // that says nothing of the key hides nothing
+        let sent = |project: &str, name: &str, value: serde_json::Value| {
+            let set = vec![o(name, value, "editor")];
+            on(&h.s, h.s.set_overrides(Some(project), set)).unwrap();
+        };
+        assert_eq!(id[1], "a");
+        sent("a", "search.off", true.into());
+        assert!(OFF.strict_for(from, &id).unwrap());
+        let other_key = || serde_json::json!({"ignore": ["out/**"]});
+        sent("a", "search.rules", other_key());
+        assert!(OFF.strict_for(from, &id).is_err());
+        sent(&id[0], "search.off", true.into());
+        assert!(OFF.strict_for(from, &id).unwrap());
+        sent(&id[0], "search.rules", other_key());
+        // the user's own broken file keeps its last good value, for every project alike
+        project_file(b, &a, "");
+        user_file(b, &h, "search.off = \"no\"\n");
+        assert!(!OFF.strict_for(from, &id).unwrap());
+    })
+    .unwrap();
+}
+
+// a refused file of a project crosses as such, so that the service does not go on with a fallback; its text does not
+// cross, since it can quote a line that holds a secret
+#[test]
+fn the_view_refuses_what_a_refused_project_file_may_say() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = h.dir.path().join("p");
+        repo(b, &work);
+        project_file(b, &work, "url = \"https://u:hunter2@h\" = 1\n");
+        let (id, _) = h.s.serve(b, &work).unwrap();
+        on(&h.s, h.s.refresh());
+        let text = serde_json::to_string(&h.s.view_data(&["search.off"])).unwrap();
+        assert!(!text.contains("hunter2"), "{text}");
+        let view = crate::View::new(&serde_json::from_str(&text).unwrap()).unwrap();
+        let why = view.unread_in("search.off", &id).unwrap_or_default();
+        assert!(why.contains("settings.toml"), "{why}");
+        assert!(view.effective("search.off", Some(&id)).is_err());
+        assert!(view.effective("search.off", None).is_ok());
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_view_names_the_place_of_a_refused_value() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = h.dir.path().join("p");
+        repo(b, &work);
+        project_file(b, &work, "[search]\noff = \"hunter2\"\n");
+        let (id, _) = h.s.serve(b, &work).unwrap();
+        on(&h.s, h.s.refresh());
+        let data = h.s.view_data(&["search.off"]);
+        let view = crate::View::new(&data).unwrap();
+        let place = view.unread_place("search.off", &id);
+        assert!(
+            place
+                .as_ref()
+                .is_some_and(|(path, line)| path.ends_with("settings.toml") && *line == Some(2)),
+            "{place:?}"
+        );
+        assert!(!data.to_string().contains("hunter2"), "{data}");
     })
     .unwrap();
 }
@@ -508,11 +955,21 @@ fn a_held_value_is_not_kept_and_an_applied_one_is() {
                 o("search.off", true.into(), "editor"),
             ],
         );
-        // a new Settings over the same runtime.db, as after a restart
-        let (_store, db) = vitni::runtime_db::open(b, h.dir.path()).unwrap();
+        // a new Settings over the same runtime.db, as after a restart: the old store ends first (its lease goes)
+        let Hub {
+            dir,
+            s,
+            _store: old,
+            kept,
+            _decisions,
+            work: _work,
+        } = h;
+        drop(s);
+        old.shutdown();
+        let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
         let s2 = std::sync::Arc::new(Settings::new());
-        s2.open(h.dir.path().to_path_buf(), db);
-        s2.keep_overrides(h.kept.clone());
+        s2.open(dir.path().to_path_buf(), db);
+        s2.keep_overrides(kept.clone());
         on(&s2, s2.refresh());
         assert!(s2.values_for(None).search_off);
         assert_eq!(default_profile(&s2), None);
@@ -552,6 +1009,94 @@ fn a_project_override_beats_the_project_local_file() {
                 .to_string(),
             "override (editor: editor)"
         );
+    })
+    .unwrap();
+}
+
+/// The folder holds another repository: a read of a setting follows it, not the project that was there.
+#[test]
+fn a_folder_with_another_repository_is_not_the_old_project() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let a = work.path().join("a");
+        repo(b, &a);
+        h.s.set_level(b, "search.off", true.into(), "project-local", Some(&a))
+            .unwrap();
+        let off = |b: &saman::Blocking| h.s.explain(b, "search.off", Some(&a)).unwrap().value;
+        assert_eq!(off(b), true);
+        assert_eq!(off(b), true);
+        eitri::fs::remove_dir_all(b, a.join(".git")).unwrap();
+        repo_from(b, &a, "another");
+        assert_eq!(off(b), false);
+    })
+    .unwrap();
+}
+
+/// What identify says while git cannot answer is not kept: the folder is asked about again.
+#[test]
+fn a_project_named_while_git_could_not_answer_is_asked_again() {
+    saman::entry(|b| {
+        let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = broken.clone();
+        let h = hub_with(b, move |door| {
+            door.with_git(std::sync::Arc::new(
+                move |b: &saman::Blocking, dir: &Path, args: &[&str]| match seen
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    true => Err(villa::Error::timeout("no git")),
+                    false => norn::project::git(b, dir, args),
+                },
+            ))
+        });
+        let work = tempfile::tempdir().unwrap();
+        let (a, tree) = (work.path().join("a"), work.path().join("tree"));
+        repo(b, &a);
+        h.s.set_level(b, "search.off", true.into(), "project-local", Some(&a))
+            .unwrap();
+        git(b, &a, &["worktree", "add", "-q", "--detach", "../tree"]);
+        let off = |b: &saman::Blocking| h.s.explain(b, "search.off", Some(&tree)).unwrap().value;
+        broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(off(b), false);
+        broken.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(off(b), true);
+    })
+    .unwrap();
+}
+
+/// A `.git` file that is written over names another repository, though it is the same file made at the same time.
+#[test]
+fn a_git_file_written_over_is_identified_again() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let apart = |name: &str| {
+            let at = work.path().join(name);
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            let kept = work.path().join(format!("{name}.git"));
+            let kept = format!("--separate-git-dir={}", kept.display());
+            git(b, &at, &["init", "-q", "-b", "main", kept.as_str()]);
+            eitri::fs::write(b, at.join("a.txt"), name).unwrap();
+            git(b, &at, &["add", "-A"]);
+            git(b, &at, &["commit", "-q", "-m", name]);
+            at
+        };
+        let (a, other) = (apart("a"), apart("other"));
+        h.s.set_level(b, "search.off", true.into(), "project-local", Some(&a))
+            .unwrap();
+        let off = |b: &saman::Blocking| h.s.explain(b, "search.off", Some(&a)).unwrap().value;
+        assert_eq!(off(b), true);
+        let over = format!(
+            "cat '{}' > '{}'",
+            other.join(".git").display(),
+            a.join(".git").display()
+        );
+        let st = stofn::proc::Command::new("sh")
+            .args(["-c", over.as_str()])
+            .status(b)
+            .unwrap();
+        assert!(st.success());
+        assert_eq!(off(b), false);
     })
     .unwrap();
 }

@@ -12,14 +12,85 @@ use std::sync::Arc;
 pub enum Msg {
     /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
     Model(Box<glitnir::plan::CostModel>),
+    /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.
+    Pane,
     /// The settings changed (a bus change of `settings`, or a write that could not be saved): read them again.
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.
     Index(Box<crate::index::View>),
-    /// A save on the work pool finished (`mynd::Documents::on_save_done`): the next frame lands its result.
+    /// A save on the work pool finished (`mynd::Documents::on_save_done`): the UI thread lands its result.
     Saved,
+    /// A journal cannot be written, or can be again (`skjal::SeqSpace::on_trouble`): the texts say which.
+    Trouble,
+    /// The journals were read when the project at ROOT opened (`app::unsaved`): what they keep of its files.
+    Unsaved {
+        root: std::path::PathBuf,
+        found: skjal::Kept,
+    },
+    /// The hub said which files are private (`app::private`): their journals keep nothing of what is saved.
+    Private(Box<crate::private::Answered>),
+    /// The hub's word on the file of this document, whose text a choice is about to take (`app::strip`).
+    Loses(skra::DocId, Option<runstav::methods::files::Privacy>),
+    /// The file PATH is closed, and its journal, which has more than it needs, is let go.
+    Closed(std::path::PathBuf),
+    /// The journal of an open text was cleaned (`app::private`), and this is what its folder has now.
+    Probed(skra::DocId, Option<skra::Probe>),
+    /// The hub said which files are private whose text was copied (`app::clipboard::copies`).
+    Copied(Box<crate::private::Answered>),
+    /// The read of this number of what another program has on the clipboard ended (`app::clipboard::copies`).
+    Offered(u64),
+    /// The read of the clipboard for the paste of this number ended (`app::paste`): the paste has the text, or why not.
+    Pasted(u64),
+    /// The look of this number through a large file ended (`app::matches`).
+    Matched(u64),
+    /// The log of the clipboard's pieces answered (`app::clipboard`): the list has what it says now.
+    Pieces,
+    /// A thread of a Clipboard view has its rows or its text (`app::clipboard::view`).
+    Clipboard,
+    /// The list of notices changed, on any thread (`tidindi::Notices::waking`): the run loop wakes, and `App::due` says which
+    /// windows draw.
+    Notice,
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
+    /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.
+    Listed(Box<crate::explorer::Told>),
+    /// The bus store `explorer` says these folders changed: each that is listed is listed again.
+    Folders(Vec<String>),
+    /// The bus store `explorer` could not say what changed: every listed folder is listed again.
+    FoldersResync,
+    /// The hub ranked the files of quick open (`app::quick`).
+    Files(Box<crate::quick::Told>),
+    /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
+    Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
+    /// The thread of a look ended (`app::looks`), with or without an answer.
+    LookEnded(u64),
+    /// The look of an open request ended (`app::open`): the project, or why not. The window that waits for it is kept
+    /// under the look's number.
+    Opened {
+        flight: u64,
+        project: Arc<villa::Result<crate::project::Project>>,
+    },
+    /// The recent list was written without ROOT (`project.forget-recent`): the roots it holds now (none when there is
+    /// no list), or why it was not.
+    Forgot {
+        root: std::path::PathBuf,
+        done: Arc<villa::Result<Option<Vec<std::path::PathBuf>>>>,
+    },
+    /// The recent list was written after an open: the roots it holds now.
+    Recent(Vec<std::path::PathBuf>),
+    /// A recent folder was looked at (`App::check_recent`), and whether it is gone.
+    Gone(std::path::PathBuf, bool),
+    /// The desktop's file chooser ended window WINDOW's request NUMBER (`app::chooser`).
+    Chosen {
+        window: u64,
+        number: u64,
+        answer: Box<skel::dialog::Answer>,
+    },
+    /// A new file was made for window WINDOW, and opens in it.
+    Created {
+        window: u64,
+        path: std::path::PathBuf,
+    },
 }
 
 /// The hub, the pool and the way to the UI thread. Cheap to clone.
@@ -46,6 +117,18 @@ impl Link {
     /// The pool the link's tasks run on.
     pub fn pool(&self) -> &saman::Handle {
         &self.pool
+    }
+
+    /// The connection that answers now, by its number; none while the link is not ready.
+    pub fn connection(&self) -> Option<u64> {
+        let hub = self.hub();
+        hub.state().is_ready().then(|| hub.connection())
+    }
+
+    /// The number of the connection that a call queued now goes on: this one when the link is ready, else the next.
+    pub fn connection_of_a_call(&self) -> u64 {
+        let hub = self.hub();
+        hub.connection() + u64::from(!hub.state().is_ready())
     }
 
     /// Tells the UI thread.

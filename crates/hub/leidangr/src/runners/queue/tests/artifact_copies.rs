@@ -8,7 +8,7 @@ use super::disk_pins::frames_heard;
 use super::*;
 use crate::runners::artifact::store as astore;
 use crate::runners::artifact::{CopyId, CopyState, GoneWhy, Variant};
-use sleipnir::proto::{AttemptInfo, AttemptState};
+use hofr::{AttemptInfo, AttemptState};
 
 /// The project of every consumer here.
 const P: &str = "p";
@@ -43,8 +43,8 @@ pub(super) fn held(
     variant: Variant,
     kind: &str,
     digest: &str,
-) -> sleipnir::proto::Held {
-    sleipnir::proto::Held {
+) -> hofr::Held {
+    hofr::Held {
         project: project.into(),
         key: k.into(),
         variant,
@@ -82,7 +82,8 @@ fn consumer(id: &str, c: char, kind: &str, on: Machine) -> Submit {
         key: k.clone(),
         route: None,
         build: Some(Box::new(build_spec(&k, kind))),
-    }];
+    }]
+    .into();
     s
 }
 
@@ -164,6 +165,46 @@ fn build_passes(q: &Queue, runner: &str, c: char, variant: Variant, kind: &str, 
     finished_on(q, runner, &b, "Pass", now);
 }
 
+// [D] pure (F3 of the review, 2026-12-29): the build that a consumer's inputs start in a pass is placed after the others
+// of it, and beside a kept room it is counted like them
+#[test]
+fn a_build_placed_late_is_counted_beside_a_kept_room() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            say_state(&q, "r1", 100, false, None, |s| {
+                s.free_mib = 12_000;
+                s.ceiling_mib = 30_000;
+                s.when_empty = Some(forseti::control::WhenEmpty {
+                    free_mib: 30_000,
+                    settled: false,
+                });
+            });
+            q.submit_on_owner(job("big", Priority::P2, 20_000), 100);
+            q.tick(100);
+            let stage = consumer("x2", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&stage, "command");
+            q.submit_on_owner(stage, 101);
+            q.tick(101);
+            let build = building(&q, 'c', v, "r1");
+            let (kept, beside) = q.core(|st| {
+                let kept = st.rooms["r1"].kept.as_ref().expect("a kept room");
+                let beside: Vec<String> = kept.beside.iter().map(|(j, _)| j.0.clone()).collect();
+                (kept.job.0.clone(), beside)
+            });
+            assert_eq!(kept, "big");
+            assert!(
+                beside.contains(&build),
+                "{build} runs beside {kept}: {beside:?}, {:?}",
+                phase(&q, &build)
+            );
+        })
+    })
+    .unwrap();
+}
+
 // ---- Task 4: the store, its frames, restart and hello
 
 // [D] pure (spec §12, Review Focus 4): a frame read on a link the runner's newer link replaced is old news: it changes
@@ -179,7 +220,7 @@ fn a_stale_session_frame_changes_nothing() {
             let old = link_of(&q, "r1");
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 101);
             assert_ne!(old, link_of(&q, "r1"), "a new link has a new number");
@@ -239,7 +280,7 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
             lost(&q, "r1", 110);
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 111);
             let listed = vec![
@@ -306,6 +347,18 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
 // runner's hello lists the attempt and the build then commits and passes, the consumer runs on r1
 #[test]
 fn a_hub_restart_keeps_held_consumers_and_their_builds() {
+    held_across_a_restart(None);
+}
+
+// [D] pure: the same with the copy's row lost: the hub makes a new row for the wait, which takes the build that goes on.
+// The held job never waits on a copy that nothing makes
+#[test]
+fn a_held_consumer_whose_copy_row_is_lost_waits_on_the_same_build() {
+    held_across_a_restart(Some("update artifact_copy set body = '{'"));
+}
+
+/// Consumer x1 is held on r1 for an input whose build runs there; the hub restarts, after DAMAGE (SQL) of the file.
+fn held_across_a_restart(damage: Option<&'static str>) {
     saman::entry(|b2| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -327,10 +380,22 @@ fn a_hub_restart_keeps_held_consumers_and_their_builds() {
                 q.end(b2).is_some(),
                 "the queue ended and gave its file's end"
             );
+            if let Some(sql) = damage {
+                use super::super::super::job::store::{Store, db, row_op};
+                let mut s = Store::open(b2, &dir.path().join("jobs.db")).unwrap();
+                s.write_rows(row_op(move |c| c.execute_batch(sql).map_err(db)))
+                    .unwrap();
+                assert_eq!(s.failure(), None, "the damage is written");
+            }
             // the hub restarts
             let (q, _rx) = test_queue_unrestored(b2, dir.path(), None, true);
             let alive = ["xbusy".to_string()].into_iter().collect();
-            assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
+            // bounded: a load that fails leaves the queue with no store, and the restore waits for it
+            let restored = q.restore_owned(Kept::default(), alive);
+            stund::real::timeout(std::time::Duration::from_secs(20), restored)
+                .await
+                .expect("the store loads")
+                .unwrap();
             add(&q, "r1", 600);
             frame(
                 &q,
@@ -346,8 +411,10 @@ fn a_hub_restart_keeps_held_consumers_and_their_builds() {
                         r: rb.clone(),
                         state: AttemptState::Running,
                         log_offset: 0,
+                        frozen: None,
                     }],
                     missing: vec![],
+                    ceiling_mib: 0,
                 },
                 120,
             );
@@ -525,7 +592,10 @@ fn a_fetch_with_one_grant_builds_once_and_is_copied() {
             q.set_features_on_owner("r2", vec!["podman".into()]);
             let with_kvm = |mut s: Submit, role| {
                 s.spec.role = role;
-                if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+                if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                    .build
+                    .as_mut()
+                {
                     b.features = vec!["kvm".into()];
                 }
                 s
@@ -573,6 +643,33 @@ fn a_fetch_with_one_grant_builds_once_and_is_copied() {
             for id in ["x1", "x2"] {
                 assert!(phase(&q, id).ended().is_none(), "{id}: {:?}", phase(&q, id));
             }
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (F13): the artifact that a later stage of a check needs is asked when the stage it waits for is placed, on that
+// machine: its build starts then, not when the later stage is placed after the first one ended; the later stage stays held
+// for its job
+#[test]
+fn a_later_stages_artifact_starts_with_the_stage_it_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let mut later = consumer("x2", 'c', "command", Machine::Auto);
+            later.spec.needs = vec![forseti::JobId("x1".into())];
+            let v = variant_of(&later, "command");
+            let mut first = stage_job("x1", Priority::P3, 64);
+            first.place.machine = Machine::Runner("r1".into());
+            first.spec.project = ProjectId::from(P);
+            q.submit_on_owner(first, 100);
+            q.submit_on_owner(later, 100);
+            q.tick(100);
+            let copy = copy_on(&q, 'c', v, "r1");
+            assert!(matches!(copy, Some(CopyState::Building { .. })), "{copy:?}");
+            assert!(matches!(phase(&q, "x2"), Phase::Held(Held::Needs(_))));
         })
     })
     .unwrap();
@@ -642,6 +739,8 @@ fn a_build_goes_with_the_highest_priority_of_the_consumers_that_wait_for_it() {
             // the P3 consumer starts the build; the P2 one joins it a tick later
             q.submit_on_owner(a, 100);
             q.tick(100);
+            // the runner pulled again after the build was admitted
+            pull_now(&q, "r1", 101);
             q.submit_on_owner(high, 101);
             q.tick(101);
             let build = forseti::JobId(building(&q, 'c', v, "r1"));
@@ -836,7 +935,7 @@ fn no_text_says_different_machines() {
             second.name = "lib".into();
             second.key = forseti::ArtifactKey(key('b'));
             second.build = Some(Box::new(build_spec(&second.key, "command")));
-            s.spec.artifacts.push(second);
+            std::sync::Arc::make_mut(&mut s.spec.artifacts).push(second);
             let v = variant_of(&s, "command");
             for (c, on) in [('a', "r1"), ('b', "r2")] {
                 ensure(&q, row(c, v, "command"));
@@ -858,6 +957,35 @@ fn no_text_says_different_machines() {
     .unwrap();
 }
 
+// [D] pure: a consumer held on one machine for an input that another machine has is told the input's way, a copy from that
+// machine, and not that it is made there
+#[test]
+fn a_held_consumer_is_told_the_way_of_its_input() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            let s = consumer("x1", 'a', "command", Machine::Runner("r1".into()));
+            let (name, v) = (s.spec.artifacts[0].name.clone(), variant_of(&s, "command"));
+            ensure(&q, row('a', v, "command"));
+            frame(&q, "r2", committed(P, &key('a'), v, "command"), 100);
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            assert!(
+                matches!(copy_on(&q, 'a', v, "r1"), Some(CopyState::Copying { .. })),
+                "{:?}",
+                copies(&q, 'a', v)
+            );
+            let words = told(&q, "x1");
+            let way = format!("held on r1 until its inputs are there: {name} is copied from r2 (");
+            assert!(words.starts_with(&way), "{words}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (spec §5.3 step 5, §8): an input no machine may make (an image built from the tree needs build-net, which
 // this machine lacks for the project, and there is no other) refuses the stage with a typed reason whose class names
 // the consent; no build job is made
@@ -869,7 +997,9 @@ fn an_input_no_machine_may_make_names_the_consent() {
             let (q, _rx) = test_queue(b2, dir.path(), None, false);
             local_runner(&q, &["podman"]);
             let mut s = consumer("x1", 'i', "image", Machine::Auto);
-            if let Some(b) = s.spec.artifacts[0].build.as_mut()
+            if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                .build
+                .as_mut()
                 && let Some(ab) = b.derived.build.as_mut()
             {
                 ab.steps = vec![];
@@ -882,7 +1012,7 @@ fn an_input_no_machine_may_make_names_the_consent() {
                     allow: vec![],
                 });
             }
-            s.spec.artifacts[0].use_ = "toolchain".into();
+            std::sync::Arc::make_mut(&mut s.spec.artifacts)[0].use_ = "toolchain".into();
             q.submit_on_owner(s, 100);
             q.tick(100);
             // no machine is transient: it ends at once, as any job no machine can take, and its end names the consent
@@ -929,7 +1059,7 @@ fn a_build_that_needs_the_sandbox_is_made_only_where_it_is_granted() {
             let (q, _rx) = test_queue(b2, dir.path(), None, false);
             local_runner(&q, &["podman"]);
             let mut s = consumer("x1", 's', "command", Machine::Auto);
-            if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+            if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0].build.as_mut() {
                 b.features = vec!["sandbox".into()];
             }
             q.submit_on_owner(s, 100);
@@ -956,7 +1086,7 @@ fn a_build_that_needs_the_sandbox_is_made_only_where_it_is_granted() {
             assert_eq!(
                 local.class,
                 Class::NeedsUser(format!(
-                    "ratatoskr runner feature {LOCAL} sandbox on --project p"
+                    "drgnx runner feature {LOCAL} sandbox on --project p"
                 ))
             );
             let builds = q.core(|st| {
@@ -986,7 +1116,7 @@ fn base_consumer(id: &str, on: Machine, bases: Vec<forseti::ArtifactUse>) -> Sub
     let mut s = stage_job(id, Priority::P3, 64);
     s.place.machine = on;
     s.spec.project = ProjectId::from(P);
-    s.spec.artifacts = bases;
+    s.spec.artifacts = bases.into();
     s
 }
 
@@ -1044,6 +1174,57 @@ fn a_base_not_allowed_names_the_allow_command() {
                 "{w}"
             );
             assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
+            // and the second way, after the exact one
+            let any = w.find("`drgnx jobs allow p image any`");
+            assert!(any.is_some() && w.find(&digest) < any, "{w}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the fleet row `an_image_digest_waits_not_allowed_until_the_user_allows_it`): the same for a plain job, which
+// may also run in place on this machine: no machine may take it before the user allows the digest, so it ends at once as
+// infra, each machine's refusal with the command, and nothing is pulled; after the allow the next job enters the pull
+#[test]
+fn a_plain_job_with_a_digest_not_allowed_names_the_allow_command() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let plain = |id: &str| {
+                let mut s = job(id, Priority::P3, 64);
+                s.spec.project = ProjectId::from(P);
+                s.spec.artifacts = base_of('c', &[]).into();
+                s
+            };
+            let v = variant_of(&plain("x1"), "image");
+            q.submit_on_owner(plain("x1"), 101);
+            q.tick(101);
+            let digest = digest_of(&key('c'));
+            let command = format!("drgnx jobs allow p image {digest}");
+            let refusals = match phase(&q, "x1") {
+                Phase::Ended(End {
+                    how: How::NoMachine(each),
+                    ..
+                }) => each,
+                p => panic!("{p:?}"),
+            };
+            let machines: Vec<&str> = refusals.iter().map(|r| r.machine.as_str()).collect();
+            assert_eq!(machines, [LOCAL, "r1"], "{refusals:?}");
+            for r in &refusals {
+                assert_eq!(r.class, Class::NeedsUser(command.clone()), "{r:?}");
+            }
+            assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
+            q.set_allow_on_owner(&P.into(), "image", &digest, true)
+                .unwrap();
+            q.submit_on_owner(plain("x2"), 102);
+            q.tick(102);
+            assert!(
+                matches!(copy_on(&q, 'c', v, "r1"), Some(CopyState::Building { .. })),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
         })
     })
     .unwrap();
@@ -1059,7 +1240,10 @@ fn a_job_waiting_on_a_build_held_for_an_allow_names_the_allow_command() {
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             up(&q, "r1");
             let mut s = consumer("x1", 'n', "fetch", Machine::Runner("r1".into()));
-            if let Some(build) = s.spec.artifacts[0].build.as_mut() {
+            if let Some(build) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                .build
+                .as_mut()
+            {
                 build.derived.hosts = vec!["crates.io:443".into()];
                 build.derived.net_hash = "a".repeat(64);
                 build.derived.net_base = Some("b".repeat(64));
@@ -1092,7 +1276,10 @@ fn a_job_held_for_a_build_that_needs_an_allow_needs_the_user_too() {
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             up(&q, "r1");
             let mut s = consumer("x1", 'n', "fetch", Machine::Runner("r1".into()));
-            if let Some(build) = s.spec.artifacts[0].build.as_mut() {
+            if let Some(build) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+                .build
+                .as_mut()
+            {
                 build.derived.hosts = vec!["crates.io:443".into()];
             }
             let v = variant_of(&s, "fetch");
@@ -1125,7 +1312,10 @@ fn a_job_held_for_a_build_that_needs_an_allow_needs_the_user_too() {
 
 /// S with its input's build marked heavy: a light runner (this machine's) never starts it.
 fn heavy_build(mut s: Submit) -> Submit {
-    if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+    if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+        .build
+        .as_mut()
+    {
         b.weight = forseti::Weight::Heavy;
     }
     s
@@ -1133,7 +1323,10 @@ fn heavy_build(mut s: Submit) -> Submit {
 
 /// S with its input's build needing MIB of memory to start.
 fn build_needs(mut s: Submit, mib: u64) -> Submit {
-    if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+    if let Some(b) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+        .build
+        .as_mut()
+    {
         b.mem_mib = forseti::Range {
             min: mib,
             max: mib * 2,
@@ -1204,11 +1397,12 @@ fn a_build_short_of_memory_here_is_made_on_another_and_copied() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             local_runner(&q, &[]);
-            ready(&q, LOCAL, 300, &[], &[], 100);
+            // room for the consumer (a job with no history counts 1 GiB and the 1 GiB cache margin), not for the build
+            ready(&q, LOCAL, 2100, &[], &[], 100);
             up(&q, "r1");
             let s = build_needs(
                 consumer("x1", 'm', "command", Machine::Runner(LOCAL.into())),
-                512,
+                4000,
             );
             let v = variant_of(&s, "command");
             q.submit_on_owner(s, 100);
@@ -1317,7 +1511,7 @@ fn a_committed_frame_releases_the_consumers_held_for_it_without_a_tick() {
 
 // [D] pure (batch 10, item 3b; proof run ipf5: a 6 GB image copied to `local` on battery, which then refused the job): a
 // plan that adds a copy of an input to a machine first passes that machine's "can take this job now" check; `local` on
-// battery makes no copy, and the job goes to the runner that holds the input
+// battery, with the user's pause for it, makes no copy, and the job goes to the runner that holds the input
 #[test]
 fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
     saman::entry(|b2| {
@@ -1326,6 +1520,7 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
             let (q, _rx) = test_queue(b2, dir.path(), None, true);
             up(&q, "r1");
             local_runner(&q, &["podman"]);
+            q.set_battery_pause_on_owner(LOCAL, true);
             super::canary_hold::ready_battery(&q, LOCAL, true, 100);
             let v = Variant::Any;
             ensure(&q, row('i', v, "fetch"));
@@ -1341,7 +1536,8 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
             let q2 = q.clone();
             let (cands, off) = q.core(move |st| {
                 let qj = st.job("x1").unwrap();
-                q2.candidates(st, &Queue::forseti_job(&qj), &qj, Some(101))
+                let at = Some((101, forseti::Priority::P3));
+                q2.candidates(st, &Queue::forseti_job(&qj), &qj, at)
             });
             assert!(cands.iter().all(|c| c.name != LOCAL), "{cands:?}");
             assert!(
@@ -1354,9 +1550,10 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
     .unwrap();
 }
 
-// [D] pure (C18 of the concurrency audit) A build whose job did not enter the store (a live job of that id is there) is no
-// build under way: the copy stays wanted and the consumer waits for a build that exists, never for a `BuildEnded` of a job
-// that was never made.
+// [D] pure (C18 of the concurrency audit) A build whose job did not enter the store (the last build of that id is still
+// stopping) is no build under way: the copy stays wanted and the consumer waits for a build that exists, never for a
+// `BuildEnded` of a job that was never made. (A build of that id that goes on is taken:
+// `a_held_consumer_whose_copy_row_is_lost_waits_on_the_same_build`.)
 #[test]
 fn a_build_that_did_not_enter_leaves_the_copy_wanted() {
     saman::entry(|b| {
@@ -1366,13 +1563,16 @@ fn a_build_that_did_not_enter_leaves_the_copy_wanted() {
             up(&q, "r1");
             let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
             let v = variant_of(&a, "command");
-            // a job of the build's own id lives: the build's job can't enter beside it
+            // a job of the build's own id stops on r1: the build's job can't enter beside it
             let bid = crate::runners::queue::inputs::build_id(P, &key('c'), v, "r1");
             let mut old = stage_job(&bid, Priority::P3, 64);
             old.place.machine = Machine::Runner("r1".into());
-            q.submit_on_owner(old, 99);
-            q.submit_on_owner(a, 100);
+            q.submit_on_owner(old, 100);
             q.tick(100);
+            let p = q.stop_on_owner(&bid, "you", 101);
+            assert!(matches!(p, Ok(Phase::Stopping { .. })), "{p:?}");
+            q.submit_on_owner(a, 102);
+            q.tick(102);
             assert!(
                 matches!(copy_on(&q, 'c', v, "r1"), Some(CopyState::Wanted { .. })),
                 "the copy has no build: {:?}",
@@ -1414,6 +1614,327 @@ fn a_held_consumer_that_is_moved_lets_go_of_its_inputs_on_the_old_machine() {
                 _ => false,
             };
             assert!(!wanted_on_r1, "{:?}", copy_on(&q, 'c', v, "r1"));
+        })
+    })
+    .unwrap();
+}
+
+// ---- The look-ahead: every input a check needs is asked at once (speed step 1)
+
+/// Runner NAME linked and ready with only FREE_MIB of memory free.
+fn up_small(q: &Arc<Queue>, name: &str, free_mib: i64) {
+    add(q, name, 600);
+    hello(q, name, true, 100);
+    ready(q, name, free_mib, &[], &[], 100);
+}
+
+/// The first stage X1 pinned to RUNNER (it uses no artifact).
+fn first_stage(runner: &str) -> Submit {
+    let mut first = stage_job("x1", Priority::P3, 64);
+    first.place.machine = Machine::Runner(runner.into());
+    first.spec.project = ProjectId::from(P);
+    first
+}
+
+/// Stage ID that waits for job NEEDS and uses the artifact of key C (its build needs MIB of memory to start).
+fn later_stage(id: &str, needs: &str, c: char, mib: u64) -> Submit {
+    let mut s = build_needs(consumer(id, c, "command", Machine::Auto), mib);
+    s.spec.needs = vec![forseti::JobId(needs.into())];
+    s
+}
+
+// [D] pure: the machine of the stage a later stage waits for cannot start the artifact's build now (its memory is short:
+// a heavy `build` holds it). The build is queued there at once, not only when it fits: the later stage is held, the build
+// job exists and waits for its room
+#[test]
+fn an_artifact_that_cannot_start_now_is_queued_at_once() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up_small(&q, "r1", 300);
+            let later = later_stage("x2", "x1", 'm', 512);
+            let v = variant_of(&later, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(later, 100);
+            q.tick(100);
+            let copy = copy_on(&q, 'm', v, "r1");
+            assert!(matches!(copy, Some(CopyState::Building { .. })), "{copy:?}");
+            assert!(matches!(phase(&q, "x2"), Phase::Held(Held::Needs(_))));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: `jobs why` of a stage that is held for its build says what the build waits for, in the words of `jobs --once`
+#[test]
+fn why_of_a_held_stage_says_what_its_build_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // the stage's build (g) waits for an input of its own (d)
+            up(&q, "r1");
+            let mut stage = nested(64);
+            stage.spec.needs = vec![];
+            let v = variant_of(&stage, "command");
+            q.submit_on_owner(stage, 100);
+            q.tick(100);
+            assert!(
+                matches!(phase(&q, "x2"), Phase::Held(Held::Inputs { .. })),
+                "{:?}",
+                phase(&q, "x2")
+            );
+            let build = building(&q, 'g', v, "r1");
+            let row = q.row_on_owner("x2").unwrap().waiting.unwrap_or_default();
+            assert!(row.contains(&format!("its build {build} waits: ")), "{row}");
+            let why = q.why("x2").await.unwrap();
+            assert!(why[0].text.contains(&row), "{why:?} does not say: {row}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a stage two steps behind the placed one (x3 needs x2, x2 needs x1) has its artifact asked at once too, from
+// the machine of the placed stage at the end of the chain
+#[test]
+fn a_stage_two_steps_behind_has_its_artifact_asked_at_once() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let mut mid = stage_job("x2", Priority::P3, 64);
+            mid.spec.project = ProjectId::from(P);
+            mid.spec.needs = vec![forseti::JobId("x1".into())];
+            let last = later_stage("x3", "x2", 'c', 64);
+            let v = variant_of(&last, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(mid, 100);
+            q.submit_on_owner(last, 100);
+            q.tick(100);
+            let copy = copy_on(&q, 'c', v, "r1");
+            assert!(matches!(copy, Some(CopyState::Building { .. })), "{copy:?}");
+        })
+    })
+    .unwrap();
+}
+
+/// A stage X2 that waits for X1 and uses artifact G (key `g`), whose build in turn uses artifact D (key `d`, with its
+/// own build). G's build needs more memory than r1 has free, so its job can't be placed now.
+fn nested(g_mib: u64) -> Submit {
+    let mut s = later_stage("x2", "x1", 'g', g_mib);
+    let kd = forseti::ArtifactKey(key('d'));
+    let dep = forseti::ArtifactUse {
+        name: "dep".into(),
+        kind: "command".into(),
+        use_: "ro".into(),
+        at: None,
+        key: kd.clone(),
+        route: None,
+        build: Some(Box::new(build_spec(&kd, "command"))),
+    };
+    if let Some(g) = std::sync::Arc::make_mut(&mut s.spec.artifacts)[0]
+        .build
+        .as_mut()
+    {
+        g.artifacts = vec![dep].into();
+    }
+    s
+}
+
+// [D] pure: the inputs of an artifact's own build are asked with it, in the same pass (the chain image, deps, grammars is
+// asked at once, each build held only for its own inputs), also when the first build cannot be placed now
+#[test]
+fn the_inputs_of_an_artifacts_build_are_asked_with_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up_small(&q, "r1", 300);
+            let s = nested(512);
+            let v = variant_of(&s, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            let g = copy_on(&q, 'g', v, "r1");
+            assert!(matches!(g, Some(CopyState::Building { .. })), "{g:?}");
+            let d = copy_on(&q, 'd', v, "r1");
+            assert!(matches!(d, Some(CopyState::Building { .. })), "{d:?}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: two checks want one artifact (x2 and x3 wait for x1). The one build is shared; the check that is stopped
+// leaves it to the other; when the last one is stopped the build is unwanted (the existing rule: its copy ends)
+#[test]
+fn a_stopped_check_leaves_a_shared_look_ahead_build_to_the_other() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up_small(&q, "r1", 300);
+            let a = later_stage("x2", "x1", 'm', 512);
+            let v = variant_of(&a, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(a, 100);
+            q.submit_on_owner(later_stage("x3", "x1", 'm', 512), 100);
+            q.tick(100);
+            match copy_on(&q, 'm', v, "r1") {
+                Some(CopyState::Building { by, .. }) => {
+                    assert_eq!(by, ["x2", "x3"].map(String::from).into_iter().collect())
+                }
+                other => panic!("{other:?}"),
+            }
+            q.stop_on_owner("x2", "test", 101).unwrap();
+            match copy_on(&q, 'm', v, "r1") {
+                Some(CopyState::Building { by, .. }) => {
+                    assert_eq!(by, ["x3"].map(String::from).into_iter().collect())
+                }
+                other => panic!("the build of the other check went: {other:?}"),
+            }
+            q.stop_on_owner("x3", "test", 102).unwrap();
+            q.tick(103);
+            let left = copy_on(&q, 'm', v, "r1");
+            assert!(
+                !matches!(
+                    left,
+                    Some(CopyState::Building { .. } | CopyState::Wanted { .. })
+                ),
+                "{left:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// ---- A red build is the answer for the tree it ran on. A build may read files of the tree that its artifact's key does not
+// hold (the script that builds the grammars compiles the hub), so another tree with the same key may pass
+
+/// Consumer ID of the command artifact `c` on r1, from the tree whose inputs have the key TREE.
+fn from_tree(id: &str, tree: &str) -> Submit {
+    let mut s = consumer(id, 'c', "command", Machine::Runner("r1".into()));
+    s.inputs = Some(frozen(tree, 0));
+    s
+}
+
+/// The build that makes `c` for consumers of [`from_tree`].
+fn build_of_c() -> String {
+    let v = variant_of(&from_tree("x", "T"), "command");
+    crate::runners::queue::inputs::build_id(P, &key('c'), v, "r1")
+}
+
+/// The attempt of `c`'s build that r1 has ends red at NOW, ERR the last line of its output.
+fn build_is_red(q: &Queue, err: &str, now: u64) {
+    let r = current(q, &build_of_c());
+    admitted(q, "r1", &r, 256, now);
+    sync_done(q, "r1", &r, now);
+    started(q, "r1", &r, now);
+    let result = json!({
+        "verdict": "Red",
+        "step": { "index": 1, "of": 1, "exit": 101, "signal": null, "tail": [err] },
+    });
+    frame(q, "r1", Frame::Finished { r, result }, now);
+    q.tick(now + 1);
+}
+
+/// Consumer ID from TREE comes at NOW: whether `c`'s build goes on after it.
+fn builds_for(q: &Queue, id: &str, tree: &str, now: u64) -> bool {
+    q.submit_on_owner(from_tree(id, tree), now);
+    q.tick(now);
+    q.tick(now + 1);
+    phase(q, &build_of_c()).ended().is_none()
+}
+
+/// The words that consumer ID is told: why it waits, or its end.
+fn told(q: &Queue, id: &str) -> String {
+    if let Some(end) = phase(q, id).ended() {
+        return format!("{:?}", end.verdict);
+    }
+    let id = id.to_string();
+    q.core(move |st| Queue::wait_words(st, &st.job(&id).expect("a live job")))
+}
+
+// [D] pure: the build ended red on tree A. A consumer from tree B builds it, one from tree A does not (b).
+#[test]
+fn a_red_build_of_one_tree_is_built_again_by_another() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            assert!(builds_for(&q, "x1", "A", 100));
+            build_is_red(&q, "error: A", 110);
+            assert!(builds_for(&q, "x2", "B", 120), "{}", told(&q, "x2"));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: new consumers from the tree the build was red on do not start it again, and are told the build, its last error
+// and that it is this tree's.
+#[test]
+fn a_red_build_is_not_built_again_by_its_own_tree() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            assert!(builds_for(&q, "x1", "A", 100));
+            build_is_red(&q, "error: A", 110);
+            for (id, now) in [("x2", 120), ("x3", 130)] {
+                assert!(!builds_for(&q, id, "A", now), "{id} started it again");
+                let words = told(&q, id);
+                for word in [build_of_c().as_str(), "error: A", "for this tree"] {
+                    assert!(words.contains(word), "{word}: {words}");
+                }
+            }
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: each tree's red end is kept, not only the last one: after A and B, neither builds it a second time, and each
+// is told its own error.
+#[test]
+fn a_build_keeps_the_red_end_of_each_tree() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            assert!(builds_for(&q, "x1", "A", 100));
+            build_is_red(&q, "error: A", 110);
+            assert!(builds_for(&q, "x2", "B", 120), "{}", told(&q, "x2"));
+            build_is_red(&q, "error: B", 130);
+            for (id, tree, now) in [("x3", "A", 140), ("x4", "B", 150)] {
+                assert!(!builds_for(&q, id, tree, now), "{tree} built it again");
+                let words = told(&q, id);
+                assert!(words.contains(&format!("error: {tree}")), "{words}");
+            }
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: consumers from two trees wait on one build, which runs on the first one's tree. Its red ends the consumers of
+// that tree only: the other one builds it on its own.
+#[test]
+fn a_red_build_ends_the_waiting_consumers_of_its_tree_only() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            assert!(builds_for(&q, "x1", "A", 100));
+            assert!(builds_for(&q, "x2", "B", 102));
+            build_is_red(&q, "error: A", 110);
+            q.tick(112);
+            assert!(phase(&q, "x1").ended().is_some(), "the build was its own");
+            let other = phase(&q, "x2");
+            assert!(other.ended().is_none(), "{other:?}");
+            assert!(phase(&q, &build_of_c()).ended().is_none(), "no new build");
         })
     })
     .unwrap();

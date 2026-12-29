@@ -32,7 +32,7 @@
 {"do": "connect", "conn": "w", "hub": "h2", "socket": "path:$SOCKET_DIR/s/$wsid/mcp.sock", "as": "raw"}
 {"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "worker-task"}}}}}
+{"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_create", "args": {"title": "worker-task"}}}}}
 {"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "result": "$any"}, "within_ms": 30000}
 {"do": "sql_expect", "sql": "select a.title, t.title from link l join entity a on a.n = l.src join entity t on t.n = l.dst where l.kind = 'asked' and t.title = 'worker-task'", "rows": [["plan the cache", "worker-task"]]}
 {"do": "sql_expect", "sql": "select count(*) from entity where kind = 'ask'", "rows": [[1]]}

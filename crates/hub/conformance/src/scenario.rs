@@ -62,8 +62,9 @@ pub struct Scenario {
     /// `"pending": REASON`: a known red until REASON's task lands (a failure counts as expected, a pass fails the run
     /// so the mark goes).
     pub pending: Option<String>,
-    /// `"bound_s": N`: the whole row's time, `DEFAULT_BOUND_S` without it.  Past it the row fails at its next step
-    /// (or `measure` repeat) with what it had done, so one slow row does not hold up the run.
+    /// `"bound_s": N`: the whole row's time, `DEFAULT_BOUND_S` without it.  Its steps have [`waits_s`] of it; then the
+    /// row fails with what it had done, so one slow row does not hold up the run.  A step that still waits at the whole
+    /// bound ends the run with the row's named FAIL ([`crate::watchdog`]).
     pub bound_s: u64,
     /// `"on_failure": [{"conn": NAME, "json": REQUEST}, …]`: what a failure asks the hub, its answers in the failure
     /// (a row whose red comes only on another machine names what the next run must show).
@@ -101,8 +102,15 @@ fn err(line: usize, msg: impl Into<String>) -> ParseError {
     }
 }
 
-/// A row's time when its header gives no `bound_s`.
-pub const DEFAULT_BOUND_S: u64 = 600;
+/// A row's time when its header gives no `bound_s`: six times the slowest row of a gate (about 20 s), and under the
+/// shortest window of a stage's progress guard (3 min), so a row that hangs is named before a guard stops its shard.
+pub const DEFAULT_BOUND_S: u64 = 120;
+
+/// How long the steps of a row with BOUND_S may wait: the last 10 s (a quarter of a short bound) are left, so that a step
+/// which fails late still has its `on_failure` answers taken and its hub's log read.
+pub fn waits_s(bound_s: u64) -> u64 {
+    bound_s - (bound_s / 4).min(10)
+}
 
 /// One scenario file: line 1 is the header, every other non-blank line a step.
 pub fn parse(text: &str) -> Result<Scenario, ParseError> {
@@ -194,6 +202,7 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
         steps.push(Step { line, verb, obj });
     }
     no_wall_time(&steps)?;
+    waits_end_before(bound_s, &steps)?;
     Ok(Scenario {
         name: name.to_string(),
         requires,
@@ -203,6 +212,38 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
         on_failure,
         steps,
     })
+}
+
+/// Every wait of a row ends before its bound of BOUND_S: a step that outlasts it is cut by the row's end, which says only
+/// that the row was too slow, and never what the step waited for.
+fn waits_end_before(bound_s: u64, steps: &[Step]) -> Result<(), ParseError> {
+    for s in steps {
+        let within = longest_wait(&Value::Object(s.obj.clone()));
+        if within > waits_s(bound_s) * 1000 {
+            return Err(err(
+                s.line,
+                format!(
+                    "{} waits up to {within} ms, but the row ends after {bound_s} s: a wait of it may take {} s, so that \
+                     its failure says what it waited for (a smaller \"within_ms\", or a larger \"bound_s\")",
+                    s.verb,
+                    waits_s(bound_s)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The longest `within_ms` in V, also in the steps of a `measure`.
+fn longest_wait(v: &Value) -> u64 {
+    match v {
+        Value::Object(o) => {
+            let own = o.get("within_ms").and_then(Value::as_u64).unwrap_or(0);
+            o.values().map(longest_wait).fold(own, u64::max)
+        }
+        Value::Array(a) => a.iter().map(longest_wait).max().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// A row never judges by wall time (docs/develop/runtime.md, "No wall-time waits"):
@@ -522,8 +563,7 @@ pub fn probe_sudo(b: &saman::Blocking, cmd: &str) -> bool {
 
 /// Is `podman` on the PATH?
 pub fn podman_available(b: &saman::Blocking) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, d.join("podman"))))
+    stig::Env::process().find_program(b, "podman").is_some()
 }
 
 /// Why podman here is not rootless (`podman info`'s `host.security.rootless`), or `None` when it is.
@@ -543,7 +583,7 @@ pub fn no_rootless(b: &saman::Blocking) -> Option<String> {
 /// May another uid be used?  Root can; otherwise passwordless sudo (the command is $SUDO, default `sudo`).
 pub fn sudo_available(b: &saman::Blocking) -> bool {
     (unsafe { libc::geteuid() } == 0)
-        || probe_sudo(b, &std::env::var("SUDO").unwrap_or_else(|_| "sudo".into()))
+        || probe_sudo(b, &stig::var("SUDO").unwrap_or_else(|| "sudo".into()))
 }
 
 #[cfg(test)]
@@ -880,6 +920,24 @@ mod tests {
                 "on_failure {bad} is an error"
             );
         }
+    }
+
+    #[test]
+    fn a_wait_that_outlasts_the_row_is_refused() {
+        let with =
+            |bound: &str, step: &str| parse(&format!("{{\"scenario\": \"t/b\"{bound}}}\n{step}\n"));
+        let poll = |ms: u64| {
+            format!(
+                "{{\"do\": \"poll\", \"conn\": \"c\", \"json\": {{\"id\": 1}}, \"expect\": {{}}, \"within_ms\": {ms}}}"
+            )
+        };
+        assert!(with("", &poll(110_000)).is_ok());
+        let e = with("", &poll(110_001)).unwrap_err();
+        assert!(e.line == 2 && e.msg.contains("bound_s"), "{e:?}");
+        assert!(with(", \"bound_s\": 200", &poll(180_000)).is_ok());
+        assert!(with(", \"bound_s\": 30", &poll(30_000)).is_err());
+        let nested = format!("{{\"do\": \"measure\", \"steps\": [{}]}}", poll(180_000));
+        assert!(with("", &nested).is_err());
     }
 
     #[test]

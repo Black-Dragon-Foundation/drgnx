@@ -72,6 +72,7 @@ async fn check(f: &Fix, p: &Path, bytes: Option<&str>, seed: u64, at: usize) {
     assert!(s.is_some(), "a mirror has its row: {ctx}");
     let s = s.unwrap_or(State::Detached {
         why: DetachWhy::Forgot,
+        renders: Vec::new(),
     });
     if let State::Held { edit, .. } = &s {
         assert!(s.reason().is_some(), "a held mirror has its reason: {ctx}");
@@ -124,6 +125,7 @@ fn random_sequences_keep_the_mirror_promises() {
                         Step::RenderingCommitted,
                         Step::BeforeSwap,
                         Step::Swapped,
+                        Step::Taken,
                         Step::EditStored,
                     ];
                     on_step(
@@ -191,6 +193,7 @@ fn random_sequences_keep_the_mirror_promises() {
                         .await
                         .map(|_| State::Detached {
                             why: DetachWhy::Forgot,
+                            renders: Vec::new(),
                         }),
                 };
                 // a crash planned at a step this move never reached did not happen: it must not fire in the restart

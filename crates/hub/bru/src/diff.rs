@@ -1,6 +1,11 @@
 //! The edits that turn one text into another: a line diff, then the differing chars of each changed block.
 
-use similar::{Algorithm, DiffTag, capture_diff_slices};
+use similar::{Algorithm, DiffTag, TextDiff};
+use std::time::Duration;
+
+/// The most that one text's differences take. When it ends, the rest comes out coarser (a whole stretch goes and another
+/// comes) and still turns the old text into the new one. The thread of the store waits for it.
+const DIFF_LIMIT: Duration = Duration::from_millis(100);
 
 /// One edit: at char `pos`, `del` goes and `ins` comes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,27 +40,39 @@ pub(crate) fn char_edits(old: &[char], new: &[char]) -> Vec<Edit> {
     let (ol, os) = lines(old);
     let (nl, ns) = lines(new);
     let mut out = Vec::new();
-    for op in capture_diff_slices(Algorithm::Myers, &ol, &nl) {
+    let started = stund::Instant::now();
+    let left = || DIFF_LIMIT.saturating_sub(started.elapsed());
+    let owned = |l: &[&[char]]| {
+        l.iter()
+            .map(|l| l.iter().collect())
+            .collect::<Vec<String>>()
+    };
+    let (os_text, ns_text) = (owned(&ol), owned(&nl));
+    let os_lines: Vec<&str> = os_text.iter().map(String::as_str).collect();
+    let ns_lines: Vec<&str> = ns_text.iter().map(String::as_str).collect();
+    let mut by = TextDiff::configure();
+    by.algorithm(Algorithm::Myers).timeout(left());
+    for op in by.diff_slices(&os_lines, &ns_lines).ops() {
         let (tag, o, n) = op.as_tag_tuple();
         if tag == DiffTag::Equal {
             continue;
         }
         let (a, b) = (&old[os[o.start]..os[o.end]], &new[ns[n.start]..ns[n.end]]);
-        refine(os[o.start], a, b, &mut out);
+        refine(os[o.start], a, b, left(), &mut out);
     }
     out.reverse();
     out
 }
 
 /// The most chars (both sides) of a changed block that get a char diff; a larger block is cut to its differing middle.
-const REFINE_MAX: usize = 50_000;
+const REFINE_MAX: usize = 10_000;
 
 /// The char edits inside one changed block `a` to `b` (which starts at char `at` of the old text), first first.
 ///
 /// A char diff, not only the block's common start and end: when every line of a stretch changes (a formatter's
 /// semicolons), the block is the whole stretch, and an edit that spans it would also remove what another writer typed
 /// in the middle.
-fn refine(at: usize, a: &[char], b: &[char], out: &mut Vec<Edit>) {
+fn refine(at: usize, a: &[char], b: &[char], left: Duration, out: &mut Vec<Edit>) {
     if a.len() + b.len() > REFINE_MAX {
         let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
         let suf = a[pre..]
@@ -74,7 +91,10 @@ fn refine(at: usize, a: &[char], b: &[char], out: &mut Vec<Edit>) {
         }
         return;
     }
-    for op in capture_diff_slices(Algorithm::Myers, a, b) {
+    let (old, new): (String, String) = (a.iter().collect(), b.iter().collect());
+    let mut by = TextDiff::configure();
+    by.algorithm(Algorithm::Myers).timeout(left);
+    for op in by.diff_chars(&old, &new).ops() {
         let (tag, o, n) = op.as_tag_tuple();
         if tag != DiffTag::Equal {
             out.push(Edit {

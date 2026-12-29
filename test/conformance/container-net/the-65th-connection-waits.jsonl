@@ -9,7 +9,7 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "podman run -d --rm --network=host --name cn-fixture-hold docker.io/library/busybox:1.36 nc -lk -p 18081 -s 127.0.0.1 -e sh -c 'sleep 3; echo held' >/dev/null"], "expect_code": 0}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["sh", "-c", "for i in $(seq 100); do (printf 'CONNECT fixture.drgnx.test:18081 HTTP/1.1\\r\\n\\r\\n'; sleep 20) | nc 127.0.0.1 3128 > /tmp/c$i 2>&1 & done; wait; echo ok=$(grep -l ' 200 ' /tmp/c* | wc -l) held=$(grep -l held /tmp/c* | wc -l) denied=$(grep -l ' 403 ' /tmp/c* | wc -l)"], "cwd": "$ROOT/work", "kind": "container", "image": "busybox", "network": true}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 120000}
-{"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"id": "$job", "status": "done", "summary": {"exit": 0, "lines": {"$contains": ["ok=100 held=100 denied=0"]}}}}, "within_ms": 120000}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 100000}
+{"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"id": "$job", "status": "done", "summary": {"exit": 0, "lines": {"$contains": ["ok=100 held=100 denied=0"]}}}}, "within_ms": 100000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "podman rm -f cn-fixture-hold >/dev/null 2>&1; true"], "expect_code": 0}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test -z \"$(podman ps -a -q --filter label=drgnx.job=$job)\"; podman rm -f cn-fixture-http >/dev/null 2>&1; true"], "expect_code": 0}

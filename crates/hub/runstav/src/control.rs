@@ -1,13 +1,13 @@
 //! The control plane's wire (docs/develop/hub.md, "The control plane"): the hub's second socket, `hub-HASH.ctl.sock`,
-//! served by a thread of its own, so that `ping`, `status`, `stop`, `restart` and `stacks` answer while the main
+//! served by a thread of its own, so that `ping`, `memory`, `status`, `stop`, `restart` and `stacks` answer while the main
 //! socket's runtime is blocked.
 //!
 //! These are not the hub's methods: the main socket never serves them, and the registry ([`crate::registry`]) lists
-//! the main socket's methods only. This table is the control plane's own: the six methods, and the two MCP tools
+//! the main socket's methods only. This table is the control plane's own: the eight methods, and the two MCP tools
 //! (`hub_status`, `hub_stacks`) that an outside agent's bridge answers itself, from this socket.
 //!
-//! One request per line, `{"id": N, "method": M}`, and one answer per line, `{"id": N, "result": …}` or
-//! `{"id": N, "error": {"code": …, "message": …}}`. A line is at most [`MAX_LINE`] bytes. No `hello`: the socket is
+//! One request per line, `{"id": N, "method": M}` (`"params"` too, for a method that has some), and one answer per line,
+//! `{"id": N, "result": …}` or `{"id": N, "error": {"code": …, "message": …}}`. A line is at most [`MAX_LINE`] bytes. No `hello`: the socket is
 //! 0600 in the private folder, and the peer's uid is checked.
 
 use std::time::Duration;
@@ -21,7 +21,7 @@ pub const MAX_LINE: usize = 4096;
 /// The most clients served at once.
 pub const MAX_CLIENTS: usize = 8;
 
-/// How long a client has to send a whole line before it is closed.
+/// How long a client has to send a whole line before its place goes to another client that needs one.
 pub const LINE_WITHIN: Duration = Duration::from_secs(2);
 
 /// What a row is.
@@ -50,9 +50,23 @@ pub const ROWS: &[Row] = &[
     Row {
         name: "health",
         kind: Kind::Method,
-        doc: "Whether every critical beat is live: `ok`, and the beats that are late or dead.",
+        doc: "Whether every `process` beat is live: `ok`, and the beats that are late or dead.",
         params: "{}",
         result: "{ok: boolean, late: string[]}",
+    },
+    Row {
+        name: "memory",
+        kind: Kind::Method,
+        doc: "The memory of the process: what is its own, what its allocator has given out, and the large owners by name, with their sizes. One report at a time, counted on a thread of its own.",
+        params: "{}",
+        result: "{pid: integer, private: integer, swap: integer, peak: integer, in_use: integer|null, owners: {name: string, bytes: integer|null}[], not_named: integer|null, outside: integer|null}",
+    },
+    Row {
+        name: "note",
+        kind: Kind::Method,
+        doc: "Lines of a client for the hub's log, which only the hub writes: `ensure` says here what its waits were for and how each ended. The lines that are text are kept; `noted` counts them.",
+        params: "{lines: string[]}",
+        result: "{noted: integer}",
     },
     Row {
         name: "ping",
@@ -78,9 +92,9 @@ pub const ROWS: &[Row] = &[
     Row {
         name: "status",
         kind: Kind::Method,
-        doc: "What the owners publish: pid, uptime, build, each beat's age, label and state, the queue length, the session count, the open fds and the fd limit.",
+        doc: "What the owners publish: pid, uptime, build, each beat's age, label and state, the length of its runners queue (null in a process that has none: the jobs service has it), the session count, the open fds and the fd limit. A beat row has a `health` (`process`, `service` or `shown`); `degraded` names the `service` beats that stand still now.",
         params: "{}",
-        result: "{pid: integer, uptime_ms: integer, build: string, beats: Beat[], runners_queue: integer, sessions: integer, fds: integer, fd_limit: integer}",
+        result: "{pid: integer, uptime_ms: integer, build: string, beats: Beat[], runners_queue: integer|null, sessions: integer, fds: integer, fd_limit: integer, degraded: string[]}",
     },
     Row {
         name: "stop",
@@ -126,6 +140,11 @@ pub fn tool_names() -> Vec<&'static str> {
 /// The request line for METHOD as ID (no newline).
 pub fn request_line(id: u64, method: &str) -> String {
     json!({"id": id, "method": method}).to_string()
+}
+
+/// The request line for the method `note` as ID, with LINES (no newline).
+pub fn note_line(id: u64, lines: &[String]) -> String {
+    json!({"id": id, "method": "note", "params": {"lines": lines}}).to_string()
 }
 
 /// The answer line for ID: RESULT, or the refusal `(code, message)` (no newline).  The control rows have text params
@@ -186,9 +205,9 @@ pub fn markdown_table() -> String {
 mod tests {
     use super::*;
 
-    // the table is the contract: six methods and two tools, sorted inside each group, no name twice
+    // the table is the contract: eight methods and two tools, sorted inside each group, no name twice
     #[test]
-    fn the_table_holds_six_methods_and_two_tools() {
+    fn the_table_holds_eight_methods_and_two_tools() {
         let methods: Vec<&str> = ROWS
             .iter()
             .filter(|r| r.kind == Kind::Method)
@@ -196,7 +215,9 @@ mod tests {
             .collect();
         assert_eq!(
             methods,
-            ["health", "ping", "restart", "stacks", "status", "stop"]
+            [
+                "health", "memory", "note", "ping", "restart", "stacks", "status", "stop"
+            ]
         );
         assert_eq!(tool_names(), ["hub_stacks", "hub_status"]);
         assert!(is_method("ping") && !is_method("hub_status") && !is_method("shutdown"));

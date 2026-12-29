@@ -1,0 +1,11 @@
+{"scenario": "bus/an-open-project-is-a-change-of-the-list", "requires": ["v1"], "doc": "The hub's list of open projects is a store of its own on the bus, `projects`, with the delta kind `projects`, which names the projects whose entry changed. A new subscriber gets one resync to the head. The first question about a project opens it, in three changes of its entry: it is asked for, it is opened, it is open. Each change is one version."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'alpha\\n' > a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "projects", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "projects", "reason": "instance_changed", "head": {"store": "projects", "instance_id": "$capture:instance", "version": 0}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/change", "data": {"store": "projects", "instance_id": "$instance", "version": 1, "delta": {"kind": "projects", "ids": ["$capture:id"]}}}, "within_ms": 20000}
+{"do": "expect", "conn": "c", "json": {"event": "bus/change", "data": {"store": "projects", "instance_id": "$instance", "version": 3, "delta": {"kind": "projects", "ids": ["$id"]}}}, "within_ms": 20000}

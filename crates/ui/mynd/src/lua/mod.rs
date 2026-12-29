@@ -307,6 +307,8 @@ impl Lua {
                         Some(b) => b.clone(),
                         None => docs.pres.by_type.get(t.name).cloned(),
                     };
+                    // what agents may not see stays so in another form too
+                    let user_only = before.as_ref().is_some_and(|e| e.user_only);
                     m.saved.insert(t.name, before);
                     let ctx = self.ctx.clone();
                     let form = Rc::new(
@@ -323,6 +325,7 @@ impl Lua {
                             form,
                             menu: menu.iter().map(|c| CommandId::from(c.as_str())).collect(),
                             default: default.as_deref().map(CommandId::from),
+                            user_only,
                         },
                     );
                 }
@@ -423,6 +426,22 @@ impl Lua {
             changed,
             _watcher: held,
         })
+    }
+
+    /// The module that defines document NAME (its file, or the name of a part a program ships inside itself).
+    pub fn module_of_document(&self, name: &str) -> Option<&Path> {
+        self.modules
+            .iter()
+            .find(|(_, m)| m.docs.iter().any(|d| d == name))
+            .map(|(p, _)| p.as_path())
+    }
+
+    /// The module that presents type TY.
+    pub fn module_of_type(&self, ty: &str) -> Option<&Path> {
+        self.modules
+            .iter()
+            .find(|(_, m)| m.saved.contains_key(ty))
+            .map(|(p, _)| p.as_path())
     }
 
     /// The load errors, each beside its module's path.

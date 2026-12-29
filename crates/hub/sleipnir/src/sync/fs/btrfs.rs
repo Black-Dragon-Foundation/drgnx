@@ -8,16 +8,18 @@ use forseti::disk::{Btrfs, FsReading};
 
 use super::{Ctx, Mount};
 
-/// The allocation of the btrfs whose device is DEV (a name under `/sys/class/block`), read under SYS_BTRFS
-/// (`/sys/fs/btrfs`). None when no btrfs there lists the device. A file the kernel lacks reads as unknown.
-pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Btrfs> {
-    let fs = eitri::fs::read_dir(b, sys_btrfs)
+/// The allocation of the btrfs whose device is DEV (a name under `/sys/class/block`), read under SYS
+/// (`/sys`). None when no btrfs there lists the device, or when a device's size does not read. A file the kernel lacks
+/// reads as unknown.
+pub fn allocation(b: &saman::Blocking, sys: &Path, dev: &str) -> Option<Btrfs> {
+    let fs = eitri::fs::read_dir(b, sys.join("fs/btrfs"))
         .ok()?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .find(|p| eitri::fs::present(b, p.join("devices").join(dev)))?;
     let num = |p: PathBuf| -> Option<u64> {
-        eitri::read_string(b, std::path::Path::new(&p), eitri::SMALL_FILE)
+        // a device in `devices/` is a link into `/sys/devices`
+        eitri::fs::read_sys_to_string(b, sys, p)
             .ok()?
             .trim()
             .parse()
@@ -27,8 +29,8 @@ pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Bt
     let devices: u64 = eitri::fs::read_dir(b, fs.join("devices"))
         .ok()?
         .filter_map(|e| e.ok())
-        .filter_map(|e| num(e.path().join("size")))
-        .sum::<u64>()
+        .map(|e| num(e.path().join("size")))
+        .sum::<Option<u64>>()?
         * 512;
     let class = |c: &str, file: &str| num(fs.join("allocation").join(c).join(file));
     let held: u64 = ["data", "metadata", "system"]
@@ -59,7 +61,7 @@ pub fn read(b2: &saman::Blocking, m: &Mount, _path: &Path, ctx: &Ctx, r: &mut Fs
     }) else {
         return;
     };
-    let Some(b) = allocation(b2, &ctx.roots.sys.join("fs/btrfs"), &dev) else {
+    let Some(b) = allocation(b2, &ctx.roots.sys, &dev) else {
         return;
     };
     if let Some(note) = forseti::disk::btrfs_notice(&b, &m.point, 0) {
@@ -74,16 +76,22 @@ mod tests {
     use super::*;
     use forseti::disk::{FsLevel, GIB};
 
+    /// Where the fixture's `dm-0` has its size.
+    const SIZE: &str = "sys/devices/virtual/block/dm-0/size";
+
     /// A fixture btrfs on `dm-0`: a 1000 GiB device, 600 GiB of data chunks (200 used), 8 GiB of metadata (7 used),
     /// one GiB of system.
     fn tree(b: &saman::Blocking, dir: &Path, reclaim: bool) {
         let fsd = "sys/fs/btrfs/0f1e-uuid";
-        put(
+        put(b, dir, SIZE, &format!("{}\n", 1000 * GIB / 512));
+        // the kernel's shape: a device of the file system is a link into `/sys/devices`
+        eitri::fs::create_dir_all(b, dir.join(fsd).join("devices")).unwrap();
+        eitri::fs::symlink(
             b,
-            dir,
-            &format!("{fsd}/devices/dm-0/size"),
-            &format!("{}\n", 1000 * GIB / 512),
-        );
+            "../../../../devices/virtual/block/dm-0",
+            dir.join(fsd).join("devices/dm-0"),
+        )
+        .unwrap();
         for (class, total, used, disk) in [
             ("data", 600, 200, 600),
             ("metadata", 8, 7, 16),
@@ -124,8 +132,7 @@ mod tests {
         saman::entry(|b2| {
             let d = tempfile::tempdir().unwrap();
             tree(b2, d.path(), true);
-            let b =
-                allocation(b2, &d.path().join("sys/fs/btrfs"), "dm-0").expect("the btrfs on dm-0");
+            let b = allocation(b2, &d.path().join("sys"), "dm-0").expect("the btrfs on dm-0");
             assert_eq!(b.uuid, "0f1e-uuid");
             assert_eq!(b.unallocated, (1000 - 600 - 16 - 2) * GIB);
             assert_eq!((b.data_total, b.data_used), (600 * GIB, 200 * GIB));
@@ -134,7 +141,7 @@ mod tests {
                 (b.reclaim_count, b.reclaim_bytes, b.dynamic_reclaim),
                 (Some(12), Some(4096), Some(false))
             );
-            assert!(allocation(b2, &d.path().join("sys/fs/btrfs"), "sdb").is_none());
+            assert!(allocation(b2, &d.path().join("sys"), "sdb").is_none());
         })
         .unwrap();
     }
@@ -145,12 +152,24 @@ mod tests {
         saman::entry(|b2| {
             let d = tempfile::tempdir().unwrap();
             tree(b2, d.path(), false);
-            let b = allocation(b2, &d.path().join("sys/fs/btrfs"), "dm-0").unwrap();
+            let b = allocation(b2, &d.path().join("sys"), "dm-0").unwrap();
             assert_eq!(
                 (b.reclaim_count, b.reclaim_bytes, b.dynamic_reclaim),
                 (None, None, None)
             );
             assert_eq!(b.data_total, 600 * GIB);
+        })
+        .unwrap();
+    }
+
+    /// [D] a device whose size does not read gives no btrfs reading: 0 bytes unallocated would be a false alarm.
+    #[test]
+    fn a_device_with_no_size_is_no_reading() {
+        saman::entry(|b2| {
+            let d = tempfile::tempdir().unwrap();
+            tree(b2, d.path(), false);
+            eitri::fs::remove_file(b2, d.path().join(SIZE)).unwrap();
+            assert_eq!(allocation(b2, &d.path().join("sys"), "dm-0"), None);
         })
         .unwrap();
     }
@@ -178,12 +197,7 @@ mod tests {
                 );
             });
             // shrink the device: 6 GiB unallocated
-            put(
-                b,
-                d.path(),
-                "sys/fs/btrfs/0f1e-uuid/devices/dm-0/size",
-                &format!("{}\n", 624 * GIB / 512),
-            );
+            put(b, d.path(), SIZE, &format!("{}\n", 624 * GIB / 512));
             m.ctx(&roots, |ctx| {
                 let r = super::super::read(b, Path::new("/srv/runner"), &mounts, ctx).unwrap();
                 let n = r

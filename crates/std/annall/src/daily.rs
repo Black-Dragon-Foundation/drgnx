@@ -2,7 +2,7 @@
 //! kept), written by tracing-appender's non-blocking worker; warnings and errors also to stderr, with `<4>` / `<3>`
 //! priority prefixes when `JOURNAL_STREAM` says stderr is the journal, through a worker of their own too (a stderr that
 //! does not drain holds no hub thread; lines a full queue drops are counted and told, [`to_stderr`]).  The level comes from
-//! `DRGNX_RATATOSKR_LOG` (a `Targets` string such as `info` or `warn,ratatoskr::conn=debug`; default `info`, Loro's crates
+//! `DRGNX_RATATOSKR_LOG` (a `Targets` string such as `info` or `warn,holl::conn=debug`; default `info`, Loro's crates
 //! `warn`).  Never logged: the cap, keys, params.  The one other place a subscriber is set up is [`crate::init`].
 
 use std::fs::File;
@@ -217,8 +217,8 @@ pub fn init_named(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<Gua
     drop(tally.dropped.set(file.error_counter()));
     let file = Queue(file, tally.clone());
     *saman::lock(&CURRENT) = Some(tally);
-    let targets = targets(&std::env::var("DRGNX_RATATOSKR_LOG").unwrap_or_default())?;
-    let journal = std::env::var_os("JOURNAL_STREAM").is_some();
+    let targets = targets(&stig::var("DRGNX_RATATOSKR_LOG").unwrap_or_default())?;
+    let journal = stig::var_os("JOURNAL_STREAM").is_some();
     let (stderr, stderr_flush) = to_stderr(crate::raw_err(), journal, STDERR_LINES);
     tracing_subscriber::registry()
         .with(
@@ -313,7 +313,7 @@ impl ToStderr {
             }
             line.extend_from_slice(
                 format!(
-                    "ratatoskr: {} log lines dropped (stderr was full)\n",
+                    "drgnx: {} log lines dropped (stderr was full)\n",
                     dropped - told
                 )
                 .as_bytes(),
@@ -470,16 +470,42 @@ struct ThreadLog;
 #[cfg(any(test, feature = "test-support"))]
 impl io::Write for ThreadLog {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        CAPTURE.with(|c| {
+        let own = CAPTURE.with(|c| {
             if let Some(buf) = &*c.borrow() {
                 saman::lock(buf).extend_from_slice(b);
+                true
+            } else {
+                false
             }
         });
+        // a thread that captures nothing of its own writes to the shared buffer, when a test asked for it
+        if !own && let Some(all) = ALL.get() {
+            saman::lock(all).extend_from_slice(b);
+        }
         Ok(b.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// The log lines of every thread that captures nothing of its own, once [`capture_all`] was called.
+#[cfg(any(test, feature = "test-support"))]
+static ALL: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "test-support"))]
+fn init_test_subscriber() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::TRACE)
+            .with_thread_names(true)
+            .with_writer(|| ThreadLog)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
+    });
 }
 
 /// Tests only: capture this thread's log lines (TRACE and up, JSON).  The subscriber is the global one, for every
@@ -488,18 +514,20 @@ impl io::Write for ThreadLog {
 /// log test use it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn capture() -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(|| ThreadLog)
-            .finish();
-        tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
-    });
+    init_test_subscriber();
     let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     CAPTURE.with(|c| *c.borrow_mut() = Some(buf.clone()));
     buf
+}
+
+/// Tests only: capture the log lines of every thread that does not call [`capture`] itself (the threads that a library
+/// starts for the test), in the order they were written, with the thread's name.  One buffer for the process: for a
+/// test that runs alone in its process (nextest does so), to show what its helper threads logged when it fails.
+#[cfg(any(test, feature = "test-support"))]
+pub fn capture_all() -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
+    init_test_subscriber();
+    ALL.get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+        .clone()
 }
 
 /// Tests only: a subscriber that writes every event (TRACE and up) to the writer MAKE gives, as JSON lines when JSON. A
@@ -538,7 +566,7 @@ mod tests {
         assert!(!t.would_enable("loro_internal::oplog::change_store::block_encode", &info));
         assert!(!t.would_enable("loro::doc", &info));
         assert!(t.would_enable("loro_internal::oplog", &tracing::Level::WARN));
-        assert!(t.would_enable("ratatoskr::conn", &info));
+        assert!(t.would_enable("holl::conn", &info));
         // a level asked for is taken as it is
         assert!(
             targets("info")
@@ -722,7 +750,7 @@ mod tests {
             assert!(text.contains("line 0 x"), "the first lines written");
             let told: usize = text
                 .lines()
-                .filter_map(|l| l.strip_prefix("ratatoskr: "))
+                .filter_map(|l| l.strip_prefix("drgnx: "))
                 .filter_map(|l| l.strip_suffix(" log lines dropped (stderr was full)"))
                 .map(|n| n.parse::<usize>().unwrap())
                 .sum();

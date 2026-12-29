@@ -47,8 +47,8 @@ impl Launch for Refuses {
 
 fn lock_paths() -> (PathBuf, PathBuf) {
     (
-        PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK")),
-        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS")),
+        PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK")),
+        PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS")),
     )
 }
 
@@ -62,9 +62,9 @@ fn csharp_lib(b: &saman::Blocking) -> (PathBuf, String) {
     let e = skald::registry::from_lock(&eitri::fs::read(b, lock).unwrap(), &grammars)
         .unwrap()
         .into_iter()
-        .find(|e| e.name == "c-sharp")
+        .find(|e| e.name() == "c-sharp")
         .expect("c-sharp is in the lock");
-    (e.lib, e.sha256)
+    (e.lib().to_path_buf(), e.sha256().to_owned())
 }
 
 fn fetched(b: &saman::Blocking) -> Fetched {

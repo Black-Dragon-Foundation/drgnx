@@ -7,12 +7,12 @@ use super::engine::{DocKind, Spec};
 use super::ts::Kind;
 use skald::manifest::DocMember;
 
-/// (pack.eld, queries/chunks.scm) of each kind's pack.
+/// (pack.toml, queries/chunks.scm) of each kind's pack.
 pub(super) fn source(kind: Kind) -> (&'static str, &'static str) {
     macro_rules! pack {
         ($p:literal) => {
             (
-                include_str!(concat!("../../../../../packs/", $p, "/pack.eld")),
+                include_str!(concat!("../../../../../packs/", $p, "/pack.toml")),
                 include_str!(concat!("../../../../../packs/", $p, "/queries/chunks.scm")),
             )
         };
@@ -29,6 +29,7 @@ pub(super) fn source(kind: Kind) -> (&'static str, &'static str) {
         Kind::Go => pack!("go"),
         Kind::Java => pack!("java"),
         Kind::Csharp => pack!("csharp"),
+        Kind::Elisp => pack!("elisp"),
     }
 }
 
@@ -82,6 +83,7 @@ pub(super) fn grammar_name(kind: Kind) -> &'static str {
         Kind::Go => "go",
         Kind::Java => "java",
         Kind::Csharp => "c-sharp",
+        Kind::Elisp => "elisp",
     }
 }
 
@@ -98,6 +100,7 @@ pub(super) fn pack_name(kind: Kind) -> &'static str {
         Kind::Go => "go",
         Kind::Java => "java",
         Kind::Csharp => "csharp",
+        Kind::Elisp => "elisp",
     }
 }
 

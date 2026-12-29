@@ -4,18 +4,21 @@
 
 use crate::background::Background;
 use crate::chrome::{ChromeDocs, Mode};
+use crate::clipboard::owner::{Act, Pieces};
 use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox, Post};
 use crate::index::{self, Index, Missing};
+use crate::keys::{Composing, Input};
 use crate::link::{Link, Msg};
 use crate::models;
-use crate::project::{Open, Project, Recent};
+use crate::project::{Open, Project, Recent, Wanted};
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
-use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind};
-use kvardi::{Level, Lp, Scale};
+use glitnir::geom::Rect;
+use glitnir::layer::{Frame, LayerCommit, LayerKind};
+use kvardi::{Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
     NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_MAXIMIZED,
@@ -28,16 +31,12 @@ const BTN_LEFT: u32 = 0x110;
 /// How long the engine's own frame may take before a frame draws what it has (it always does at least one root).
 const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 use skipan::{THEME_KEY, ThemeSwitch};
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use tafl::Engine;
 use tidindi::Notices;
-
-/// The root layer of every window.
-pub const ROOT: LayerId = LayerId(0);
-
 /// The title of a window with no project open.
 pub const UNTITLED: &str = "drgnx";
 
@@ -46,12 +45,34 @@ pub const UNTITLED: &str = "drgnx";
 pub enum Changed {
     /// Nothing that shows.
     Nothing,
-    /// A window needs a new frame.
-    Redraw,
+    /// A window needs a new frame: it was marked ([`Marked`]).
+    Redraw(Marked),
     /// The last window closed, or the display went: the editor ends.
     Quit,
     /// A click on a window button: the run loop asks the shell ([`App::take_shell_acts`] has them).
     Shell,
+}
+
+/// The proof that a window was marked for a frame: only this module makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marked(());
+
+impl Changed {
+    /// Whether a window needs a new frame.
+    pub fn redraws(self) -> bool {
+        matches!(self, Changed::Redraw(_))
+    }
+}
+
+/// Where a window's last frame is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flight {
+    /// Done with: the window may draw.
+    Free,
+    /// Handed to the raster, not committed yet.
+    Composing,
+    /// Committed; its frame callback has not come.
+    Shown,
 }
 
 /// One window as the UI thread knows it.
@@ -61,20 +82,30 @@ pub struct Win {
     pub size: (i32, i32),
     /// The configure the next frame acks.
     pub ack: Option<u32>,
+    /// The configure that the frame drawn last answers, until its picture is presented ([`App::take_ack`]).
+    pub drawn_ack: Option<u32>,
     /// Hidden (minimised, or the compositor suspended it): no frame until it shows again.
     pub suspended: bool,
     /// What it shows changed since its last frame.
     pub dirty: bool,
-    /// A frame is with the compositor and has not been shown yet.
-    pub in_flight: bool,
+    /// Where its last frame is: it draws the next one only when it is [`Flight::Free`].
+    pub flight: Flight,
+    /// How many of its frames were given to the compositor: what an ask says only after one of them was shown counts
+    /// from here ([`App::unsaid`]).
+    pub commits: u64,
     /// The compositor configured it: it may draw.
     pub configured: bool,
     /// The compositor says it is maximised.
     pub maximised: bool,
+    /// The start page's recent folders in the frame that was given to the compositor last, and in the frame that is on
+    /// the screen: a number opens only what a shown frame has at that place.
+    pub(crate) recent_drawn: Vec<std::path::PathBuf>,
+    pub(crate) recent_seen: Vec<std::path::PathBuf>,
 }
 
 impl Win {
-    /// Its size in device pixels at its display's scale OUTPUT (the window's zoom changes the layout, not the buffer).
+    /// Its size in device pixels at its output scale OUTPUT, the one that the compositor prefers for it (the window's
+    /// zoom changes the layout, not the buffer).
     pub fn size_px(&self, output: f32) -> (i32, i32) {
         let s = Scale {
             output,
@@ -90,6 +121,11 @@ pub struct App {
     pub(crate) windows: BTreeMap<u64, Win>,
     /// Frames committed since the start.
     pub commits: u64,
+    /// A picture was given to the compositor ([`App::committed`] is its writer).
+    given: bool,
+    /// The next frame fails after its layers are made: no input makes a frame fail, so a test asks for it.
+    #[cfg(test)]
+    fail_next: bool,
     /// The first frame was shown.
     pub presented: bool,
     /// The displays and each window's scale: the one writer of the windows' scale cells.
@@ -106,23 +142,25 @@ pub struct App {
     pub(crate) notices: Arc<Notices>,
     /// What the hub link's tasks post, read by [`App::poll_hub`].
     inbox: Inbox<Msg>,
-    /// The open project (none until one is opened); `open_path` is its one writer.
+    /// The open project (none until one is opened); `opened` is its one writer.
     pub(crate) project: Option<Project>,
-    /// The recent projects: it is their one writer. Its write runs on the work pool ([`App::open_path`]).
-    recent: Arc<Recent>,
+    /// The recent projects: it is their one writer. Its writes run on the work pool.
+    pub(crate) recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
-    io: Background,
+    pub(crate) io: Background,
     /// The sending end of the inbox, for the jobs the app starts itself.
-    post: Post<Msg>,
+    pub(crate) post: Post<Msg>,
     /// The render plan's cost model, once read or calibrated: [`App::take_cost_model`] hands it on.
     model: Option<glitnir::plan::CostModel>,
     /// A drag in progress ([`App::pointer_press`] makes it, [`App::pointer_release`] ends it).
     pub(crate) active_drag: Option<crate::drag::Active>,
+    /// The last press on a file's text in each window ([`crate::drag`]).
+    pub(crate) presses: BTreeMap<u64, crate::drag::Press>,
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
     ask: Option<spurn::Ask>,
-    /// The task that reads the open project's index; `open_path` replaces it.
+    /// The task that reads the open project's index; `opened` replaces it.
     _index: Index,
     /// The UI's one engine: the models below are its cells and lists, and `App` is their one writer.
     pub(crate) engine: Engine,
@@ -132,6 +170,12 @@ pub struct App {
     pub(crate) hub_state: models::hub::Link,
     /// The window of the notices that the chrome shows (`tidindi::Notices` stays the one store).
     pub(crate) rows: models::notices::Rows,
+    /// The errors and warnings that the status bar counts. No source writes them yet (language servers will); a made
+    /// state does ([`App::made_counts`]).
+    pub(crate) counts: (u64, u64),
+    /// The file words that each window's status bar showed last: the room that a file that is read keeps.
+    /// [`App::status_of`] is its writer.
+    pub(crate) status_words: BTreeMap<u64, crate::nav::FileStatus>,
     /// The workbench's models (their one writer is the app's intents).
     pub(crate) workbench: models::workbench::Models,
     /// The chrome's view objects (title row, status bar, breadcrumb, dock headers): [`models::chrome::Chrome::sync`] writes.
@@ -142,23 +186,100 @@ pub struct App {
     pub(crate) wins: BTreeMap<u64, smidja::WinId>,
     /// The documents of the windows: the Luau parts and the frame (docs/guide/customising.md).
     pub(crate) docs: ChromeDocs,
+    /// The agents that called the UI's agent API, in the order they first called: an agent's number is its place here
+    /// (what tafl writes as the origin of its commands).
+    pub(crate) agents: Vec<String>,
+    /// The Luau line that built the block under the pointer (the hover link of show markup), as the last pointer move
+    /// found it.
+    pub(crate) hover: Option<mynd::Site>,
     /// Window actions that wait for the run loop (it owns the shell): closed, minimised, maximised.
     pub(crate) shell_acts: Vec<(u64, WindowAct)>,
     /// What tells the UI thread that the hub link's state changed.
     _hub_watch: Option<saman::Task<()>>,
+    /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
+    pub(crate) explorer: Option<crate::explorer::Explorer>,
+    pub(crate) _explorer_watch: Option<saman::Task<()>>,
+    /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
+    pub(crate) file_intents: Vec<crate::explorer::Intent>,
+    /// The open request of the desktop's file chooser ([`crate::chooser`]).
+    pub(crate) chooser: crate::chooser::Chooser,
+    /// The windows' open requests: [`crate::open`] writes them.
+    pub(crate) opens: crate::open::Opens,
+    /// The threads of the opens and the file reads.
+    pub(crate) asks: crate::looks::Looks,
+    /// The start page's models: [`crate::start::Welcome::sync`] writes them.
+    pub(crate) welcome: crate::start::Welcome,
+    /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
+    pub(crate) palette: crate::palette::Models,
+    /// Quick open's request and answer: [`crate::quick`] writes it.
+    pub(crate) quick: crate::quick::Quick,
+    /// Where the pointer is, per window: a wheel step says no place of its own.
+    pub(crate) pointer: BTreeMap<u64, kvardi::WindowPos>,
+    /// The modifier keys that are held, as the shell said last: a press of the pointer says none of its own.
+    pub(crate) mods: u32,
+    /// The block the primary button went down on, and its window: a release elsewhere is no click.
+    pub(crate) pressed: Option<(u64, Option<mynd::BlockId>)>,
+    /// The embedder the hub last said, while the link is ready ([`crate::embedder`]); [`App::poll_hub_told`] is its one
+    /// writer, and the start page's line is made from it.
+    pub(crate) embedder: Option<runstav::methods::hub::EmbedderStatus>,
+    /// The keymap the chords resolve through (the profile `vscode`).
+    pub(crate) keymap: lykill::Keymap,
+    /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
+    pub(crate) keys_in: Vec<(u64, Input)>,
+    /// The first keys of a chord of two or more, and the window that got them: the next key ends it or goes on with it.
+    pub(crate) chord: (u64, lykill::Session),
+    /// Per window where an input method may compose: the field, and what the desktop was last told about it
+    /// ([`App::sync_text_input`]).
+    pub(crate) text_inputs: BTreeMap<u64, Composing>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
     pub(crate) lines: stafr::LineCache,
+    /// The files the tabs show, and each tab's place (`app::pane`).
+    pub(crate) panes: crate::pane::Panes,
+    /// What the editor knows of texts that are not saved, beside the ones that are open (`app::unsaved`).
+    pub(crate) unsaved: crate::unsaved::Unsaved,
+    /// What the user was told of files that changed on disk (`app::strip`).
+    pub(crate) changed: crate::strip::Told,
+    /// Per window what its last key or command could not do; the next one takes it away ([`App::hush`]).
+    pub(crate) said: BTreeMap<u64, &'static str>,
+    /// The texts that the open list of kept texts shows (`app::kept`).
+    pub(crate) kept: crate::kept::Kept,
+    /// The files whose journals wait for the hub's word what they may keep (`app::private`).
+    pub(crate) private: crate::private::Private,
+    /// The window and the view whose paste is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
+    pub(crate) paste: Option<(u64, tafl::Obj<mynd::view::ViewModel>)>,
+    /// The pastes whose text another program has not given yet (`app::paste`).
+    pub(crate) pastes: crate::paste::Pastes,
+    /// The keys that wait for a paste before them (`app::held`).
+    pub(crate) later: crate::held::Held,
+    /// The look through a large file that runs (`app::matches`).
+    pub(crate) matches: crate::matches::Matches,
+    /// The clipboard's pieces (`app::clipboard`).
+    pub(crate) pieces: Pieces,
+    /// The Clipboard views, and the text that each window works in (`app::clipboard::view`).
+    pub(crate) clip: crate::clipboard::view::Views,
+    /// How copies and kills reach the pieces, and what the next paste takes (`app::clipboard::copies`).
+    pub(crate) copies: crate::clipboard::copies::Copies,
 }
 
-/// What a click on the window's own buttons asks of the shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowAct {
     Close,
     Minimise,
     /// Maximise (true) or restore (false).
     Maximise(bool),
+    /// Put this text, a path, on the clipboard.
+    Copy(String),
+    /// Put the text that the user selected in a file's view, or a piece, on the clipboard; a `secret` one with the mark that
+    /// tells other programs not to keep it. A failure has the name of `edit.copy`.
+    CopyText {
+        text: Arc<str>,
+        secret: bool,
+    },
+    /// The clipboard has nothing, if it has what this editor put there.
+    Uncopy,
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -173,11 +294,17 @@ pub struct Models<'a> {
 /// How many shaped lines the windows' text keeps.
 const LINES: usize = 256;
 
+/// The app's list of notices: a notice of any thread wakes the UI thread through POST.
+fn waking_notices(post: &Post<Msg>) -> Arc<Notices> {
+    let post = post.clone();
+    Arc::new(Notices::waking(move || post.send(Msg::Notice)))
+}
+
 impl App {
     /// An app with no hub and no settings file: the shipped defaults, and every change in memory.
     pub fn new(b: &saman::Blocking) -> villa::Result<App> {
-        let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
         App::with(
             b,
             Settings::in_memory(notices.clone())?,
@@ -185,7 +312,34 @@ impl App {
             (inbox, post),
             Recent::none(),
             None,
+            None,
         )
+    }
+
+    /// [`App::new`] with a link to HUB, which POOL runs: the editor whose hub is not there, for a scene that must say the
+    /// same about the hub as the live window does.
+    pub fn with_hub(
+        b: &saman::Blocking,
+        hub: erindi::Hub,
+        pool: saman::Handle,
+    ) -> villa::Result<App> {
+        let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
+        let link = Link::new(hub, pool, post.clone());
+        App::with(
+            b,
+            Settings::in_memory(notices.clone())?,
+            notices,
+            (inbox, post),
+            Recent::none(),
+            Some(link),
+            None,
+        )
+    }
+
+    /// The hub link's state now (none: the app has no link).
+    pub fn hub_state(&self) -> Option<erindi::State> {
+        self.link.as_ref().map(|l| l.hub().state())
     }
 
     /// An app that reads its settings from FILES and talks to the hub through the link that POOL runs: HUB is opened by
@@ -196,17 +350,20 @@ impl App {
         hub: erindi::Hub,
         pool: saman::Handle,
     ) -> villa::Result<App> {
-        let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
         let link = Link::new(hub, pool, post.clone());
-        App::with(
+        let mut app = App::with(
             b,
             Settings::open(b, files, link.clone(), notices.clone())?,
             notices,
             (inbox, post),
             Recent::at(files.recent.clone()),
             Some(link),
-        )
+            files.pieces.clone(),
+        )?;
+        app.keep_texts_in(&files.streams);
+        Ok(app)
     }
 
     fn with(
@@ -216,9 +373,16 @@ impl App {
         (inbox, post): (Inbox<Msg>, Post<Msg>),
         recent: Recent,
         link: Option<Link>,
+        pieces: Option<PathBuf>,
     ) -> villa::Result<App> {
-        let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
+        // the watch comes before the first read, so that no change falls between them
         let changes = settings.skipan().watch();
+        let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
+        #[cfg(test)]
+        crate::order::reached(crate::order::Point::FontsRead, b);
+        // the saved zoom counts from the first layout of the first window
+        let mut displays = Displays::new()?;
+        displays.set_app_zoom(settings.skipan().get::<f64>(SETTING)? as f32);
         let theme = ThemeSwitch::new(settings.shared(), mot::Theme::builtin())?;
         if let Ok(asked) = settings.skipan().get::<String>(THEME_KEY)
             && asked != theme.current().name()
@@ -231,51 +395,108 @@ impl App {
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
         let io = Background::new(pool.clone(), notices.clone());
-        let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
+        let clock = Arc::new(crate::displays::UiClock(pool.handle()));
+        let mut engine = Engine::new(pool, clock);
         let held = index::Held::new(&mut engine);
-        let hub_state = models::hub::Link::new(
-            &mut engine,
+        let mut welcome = crate::start::Welcome::new(&mut engine);
+        welcome.set_home(stig::Env::process().home().map(PathBuf::from));
+        // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page
+        let roots = recent.list(b).unwrap_or_else(|e| {
+            tracing::warn!("the recent projects were not read: {e}");
+            Vec::new()
+        });
+        // which folders are gone is looked at off the UI thread (`check_recent`); until then none is
+        let gone = vec![false; roots.len()];
+        welcome.set_recent(roots, gone);
+        // the receiver comes before the first read and is the one the watch task waits on, so that no change falls between
+        // them, and the state that is read here is not told again
+        let mut states = link.as_ref().map(|l| l.hub().watch_state());
+        let first = states.as_mut().map_or(
             // an app with no link has no hub to wait for: its link is closed
-            link.as_ref().map_or(
-                erindi::State::Closed {
-                    why: erindi::CloseReason::ByUser,
-                },
-                |l| l.hub().state(),
-            ),
+            erindi::State::Closed {
+                why: erindi::CloseReason::ByUser,
+            },
+            |rx| rx.borrow_and_update().clone(),
         );
+        let ready = first.is_ready();
+        let hub_state = models::hub::Link::new(&mut engine, first);
         let rows = models::notices::Rows::new(&mut engine);
         let workbench = models::workbench::Models::new(&mut engine);
         let chrome = models::chrome::Chrome::new(&mut engine);
         // the shipped parts only, until the run loop gives the overrides' folder (`App::start_chrome`)
         let mut docs = ChromeDocs::new(b, &mut engine, Mode::Shipped, notices.clone())?;
+        // this run's own writer: its edits' numbers are no other process's
+        docs.documents()
+            .set_user_writer(skra::WriterId::new_run(b)?);
+        docs.documents()
+            .set_disk_writer(skra::WriterId::new_run(b)?);
         // a save that finished wakes the loop, so the next frame lands it without other input
         let saved = post.clone();
         docs.documents()
             .on_save_done(move || saved.send(Msg::Saved));
-        let _hub_watch = link.as_ref().map(|l| {
-            let (link, mut rx) = (l.clone(), l.hub().watch_state());
+        let palette = crate::palette::Models::new(&mut engine);
+        crate::workbench::install_documents(docs.documents(), &welcome, &palette);
+        #[cfg(test)]
+        crate::order::reached(crate::order::Point::LinkRead, b);
+        let _hub_watch = link.as_ref().zip(states).map(|(l, mut rx)| {
+            let link = l.clone();
             l.pool().spawn("app:hub-state-watch", async move {
                 while rx.changed().await.is_ok() {
                     link.tell(Msg::Hub);
                 }
             })
         });
-        Ok(App {
+        // a link that was ready at the first read gets no message for it: the embedder is read now. One that is ready since
+        // then gets its message, which reads the embedder (`App::poll_hub_told`)
+        if let Some(l) = link.as_ref().filter(|_| ready) {
+            crate::embedder::read(l);
+        }
+        let pieces = Pieces::start(
+            b,
+            pieces,
+            crate::clipboard::owner::limits(settings.skipan())?,
+            post.clone(),
+        )?;
+        let mut app = App {
             engine,
             held,
             hub_state,
             rows,
+            counts: (0, 0),
+            status_words: BTreeMap::new(),
             workbench,
             chrome,
             views: models::view::Views::default(),
             wins: BTreeMap::new(),
             docs,
+            agents: Vec::new(),
+            hover: None,
             shell_acts: Vec::new(),
             _hub_watch,
+            explorer: None,
+            _explorer_watch: None,
+            file_intents: Vec::new(),
+            chooser: crate::chooser::Chooser::default(),
+            opens: Default::default(),
+            asks: Default::default(),
+            welcome,
+            palette,
+            quick: Default::default(),
+            pointer: BTreeMap::new(),
+            mods: 0,
+            pressed: None,
+            embedder: None,
+            keymap: crate::keys::default_keymap(),
+            keys_in: Vec::new(),
+            chord: (0, lykill::Session::new(crate::keys::CHORD_WAIT)),
+            text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
+            given: false,
+            #[cfg(test)]
+            fail_next: false,
             presented: false,
-            displays: Displays::new()?,
+            displays,
             settings,
             changes,
             registry: bod::Registry::linked()?,
@@ -288,12 +509,28 @@ impl App {
             post,
             model: None,
             active_drag: None,
+            presses: BTreeMap::new(),
             link,
             ask: None,
             _index: Index::none(),
             theme,
             lines: stafr::LineCache::new(LINES),
-        })
+            panes: crate::pane::Panes::new(),
+            unsaved: Default::default(),
+            said: Default::default(),
+            changed: Default::default(),
+            kept: Default::default(),
+            private: Default::default(),
+            paste: None,
+            pastes: Default::default(),
+            later: Default::default(),
+            matches: Default::default(),
+            pieces,
+            clip: Default::default(),
+            copies: Default::default(),
+        };
+        app.check_recent();
+        Ok(app)
     }
 
     /// The way the app asks the user a question (the UI's modal, or a headless one that answers the default).
@@ -345,7 +582,7 @@ impl App {
         self.project.as_ref()
     }
 
-    /// The recent projects (read only: `open_path` is their one writer).
+    /// The recent projects, read from their file now (a test or a tool).
     pub fn recent(&self, b: &saman::Blocking) -> villa::Result<Vec<std::path::PathBuf>> {
         self.recent.list(b)
     }
@@ -357,43 +594,85 @@ impl App {
             .map_or_else(|| UNTITLED.into(), Project::name)
     }
 
-    /// Open PATH, a folder or a file (a file opens its project). It reads the file system only: it never waits for the
-    /// hub. The root is the newest recent project, and every window shows the new project.
-    pub fn open_path(&mut self, b2: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
-        let project = Project::open(b2, path)?;
+    /// Ask to open PATH, a folder or a file (a file opens its project), for window WINDOW. It reads no file: the file
+    /// system is read off this thread, and the project opens when the answer comes ([`Msg::Opened`], taken by
+    /// [`App::poll_hub`]). A newer request of the window ends an older one. A path that cannot be opened is a notice. It
+    /// never waits for the hub.
+    pub fn open_path(&mut self, window: u64, path: &Path) -> Changed {
+        self.ask_open(window, "project.open", Wanted::Path(path.to_path_buf()))
+    }
+
+    /// [`App::open_path`] for a caller that may wait, with the project open when it returns: the editor's start, before
+    /// its first window (the window's title is the project's, and a path that cannot be opened ends the start), and a
+    /// test. Never in the run loop's turn.
+    pub fn open_now(&mut self, b: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
+        let project = Project::open(b, path)?;
+        Ok(self.opened(project))
+    }
+
+    /// PROJECT is the open one: its root is the newest recent project, and every window shows it.
+    pub(crate) fn opened(&mut self, project: Project) -> Changed {
         // the list's file is read and written on the work pool: a failure is one notice
+        // the page follows the file: each write tells what the file holds, in the writes' order
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
-        self.io
-            .run("app:recent", move |b| recent.remember(b, &root));
+        let post = self.post.clone();
+        self.io.run("app:recent", move |b| {
+            if let Some(roots) = recent.remember_canonical(b, &root)? {
+                post.send(Msg::Recent(roots));
+            }
+            Ok(())
+        });
+        self.end_pick();
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.held.clear(&mut self.engine);
         self._index = match &self.link {
             Some(link) => Index::open(link, project.root().to_string_lossy().into_owned()),
             None => Index::none(),
         };
+        // the start page lists the root first (the file's own rule, [`crate::start::after`])
+        self.welcome
+            .remember(project.root(), crate::project::MAX_RECENT);
+        self.check_recent();
         self.project = Some(project);
+        self.scan_unsaved();
+        self.open_explorer();
         self.sync_chrome();
-        Ok(self.all_dirty())
+        self.all_dirty()
     }
 
-    /// Run the opening command ID (`project.open`, `project.open-recent`, `file.open`) with ARGS, as the user.
+    /// Take ROOT out of the recent list, off this thread; the page follows when the file is written ([`Msg::Forgot`]).
+    fn forget_recent(&mut self, root: std::path::PathBuf) -> Changed {
+        let (recent, post) = (self.recent.clone(), self.post.clone());
+        self.io.run("app:forget-recent", move |b| {
+            let done = Arc::new(recent.forget(b, &root));
+            post.send(Msg::Forgot { root, done });
+            Ok(())
+        });
+        Changed::Nothing
+    }
+
+    /// Run the opening command ID (`project.open`, `project.open-recent`, `project.forget-recent`, `file.open`) with
+    /// ARGS, as the user in window WINDOW. It reads and writes no file: what it asks for shows when its answer comes ([`App::poll_hub`]).
     pub fn open_command(
         &mut self,
-        b: &saman::Blocking,
+        window: u64,
         id: &str,
         args: serde_json::Value,
     ) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
-        match Open::parse(&v)? {
-            Open::Path(p) => self.open_path(b, &p),
+        Ok(match Open::parse(&v)? {
+            Open::Path(p) => self.ask_open(window, id, Wanted::Path(p)),
+            // the folder at that place now: the list moves when a folder opens, and the wait is for the folder
             Open::Recent(i) => {
-                let list = self.recent.list(b)?;
-                let root = list.get(i).ok_or_else(|| {
-                    villa::Error::not_found(format!("There is no recent project at {i}."))
-                })?;
-                self.open_path(b, root)
+                let wanted = match self.welcome.roots().get(i) {
+                    Some(root) => Wanted::Path(root.clone()),
+                    // a place that the page does not have: the file says what is there, or that nothing is
+                    None => Wanted::Recent(i),
+                };
+                self.ask_open(window, id, wanted)
             }
-        }
+            Open::Forget(root) => self.forget_recent(root),
+        })
     }
 
     /// Start reading the render plan's cost model kept in STATE (or calibrating it, at the first start) on its own thread:
@@ -426,11 +705,6 @@ impl App {
         });
     }
 
-    /// Wait until the UI thread's file jobs sent so far are done (a test or a tool; never the UI thread).
-    pub fn flush_io(&self) {
-        self.io.flush();
-    }
-
     /// Every window needs a frame.
     pub(crate) fn all_dirty(&mut self) -> Changed {
         for w in self.windows.values_mut() {
@@ -439,7 +713,19 @@ impl App {
         if self.windows.is_empty() {
             Changed::Nothing
         } else {
-            Changed::Redraw
+            Changed::Redraw(Marked(()))
+        }
+    }
+
+    /// Window ID needs a frame. [`Changed::Redraw`] is made only where a window is marked, so it cannot say that one
+    /// draws again when none does.
+    pub(crate) fn dirty(&mut self, id: u64) -> Changed {
+        match self.windows.get_mut(&id) {
+            Some(w) => {
+                w.dirty = true;
+                Changed::Redraw(Marked(()))
+            }
+            None => Changed::Nothing,
         }
     }
 
@@ -467,6 +753,11 @@ impl App {
         }
     }
 
+    /// The writer of the edits of this run.
+    pub fn writer(&mut self) -> skra::WriterId {
+        self.docs.documents().user_writer()
+    }
+
     /// Open DOC as a text view in the app's documents.
     pub fn open_text_view(
         &mut self,
@@ -477,8 +768,8 @@ impl App {
         docs.open_view(&mut self.engine, id)
     }
 
-    /// Run `file.save` for view V: the file is written on the work pool and its receipt lands at a later frame
-    /// ([`App::frame_layers`] calls `land_saves`, so a failed write is a notice then); a refusal is a notice at once.
+    /// Run `file.save` for view V: the file is written on the work pool and its receipt lands when the loop hears of it
+    /// ([`App::poll_hub`]), so a failed write is a notice then; a refusal is a notice at once.
     pub fn save_view(&mut self, v: tafl::Obj<mynd::view::ViewModel>) -> villa::Result<()> {
         mynd::save::run(
             &self.registry,
@@ -494,6 +785,12 @@ impl App {
         self.docs.documents().saves_pending()
     }
 
+    /// The state of the text DOC, for a test.
+    #[doc(hidden)]
+    pub fn state_of(&self, doc: skra::DocId) -> villa::Result<skjal::DocState> {
+        self.docs.docs().store().doc_state(doc)
+    }
+
     /// Turns readable while an override of a chrome part changed on disk (none: nothing is watched).
     pub fn chrome_watch_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         self.docs.watch_fd()
@@ -502,6 +799,16 @@ impl App {
     /// Turns readable while the hub link has something for the UI thread.
     pub fn inbox_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.inbox.wake_fd()
+    }
+
+    /// Wait until the hub link has something for the UI thread, at most BOUND; whether it has. For a scene, which has no run
+    /// loop.
+    pub(crate) fn wait_told(
+        &self,
+        b: &saman::Blocking,
+        bound: std::time::Duration,
+    ) -> villa::Result<bool> {
+        self.inbox.wait(b, bound)
     }
 
     /// Take what the hub link posted (never waits): the settings it read again show at once.
@@ -519,9 +826,57 @@ impl App {
         let mut shown = self.docs.reload(b, &mut self.engine);
         for m in &told {
             match m {
-                Msg::Settings => {}
-                // the next frame lands the finished save (`frame_layers`), so a frame is due
-                Msg::Saved => shown = true,
+                // the settings' own watch says what changed, and `App::due` looks at the notices
+                Msg::Settings | Msg::Notice => {}
+                Msg::Saved => {
+                    self.save_ended();
+                    shown = true;
+                }
+                // the chrome says it (`App::say_trouble`)
+                Msg::Trouble => shown = true,
+                Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
+                Msg::Private(told) => self.private_told(told),
+                Msg::Loses(doc, word) => shown |= self.loses_told(*doc, *word),
+                Msg::Copied(told) => self.copies_told(told),
+                Msg::Offered(number) => self.offer_came(*number),
+                Msg::Closed(path) => self.journals_left([path.clone()]),
+                Msg::Probed(doc, probe) => self.docs.documents().probed(*doc, *probe),
+                Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
+                Msg::Matched(number) => shown |= self.matches_came(*number) != Changed::Nothing,
+                Msg::Pieces => self.pieces.answers(),
+                Msg::Clipboard => shown |= self.take_clip_finds(),
+                Msg::LookEnded(look) => {
+                    shown |= self.look_ended(*look);
+                }
+                Msg::Opened { flight, project } => {
+                    shown |= self.open_answered(*flight, project) != Changed::Nothing;
+                }
+                Msg::Recent(roots) => {
+                    self.welcome.relist(roots.clone());
+                    shown = true;
+                }
+                Msg::Forgot { root, done } => match done.as_ref() {
+                    Ok(roots) => {
+                        match roots {
+                            Some(roots) => self.welcome.relist(roots.clone()),
+                            None => self.welcome.forget(root),
+                        }
+                        shown = true;
+                    }
+                    Err(e) => {
+                        shown |=
+                            self.command_failed("project.forget-recent", e) != Changed::Nothing;
+                    }
+                },
+                Msg::Pane => {
+                    self.take_read();
+                    self.ask_for_read_files();
+                    shown = true;
+                }
+                Msg::Gone(root, gone) => {
+                    self.folder_looked(root, *gone);
+                    shown = true;
+                }
                 Msg::Model(m) => self.model = Some(**m),
                 Msg::Index(read) => {
                     // a read of a project that is closed now is dropped
@@ -532,16 +887,58 @@ impl App {
                 }
                 Msg::Hub => {
                     if let Some(l) = &self.link {
-                        shown |= self.hub_state.set(&mut self.engine, l.hub().state());
+                        let state = l.hub().state();
+                        // the embedder is read each time the link becomes ready, and is not known while it is not
+                        if state.is_ready() {
+                            crate::embedder::read(l);
+                        } else if self.embedder.take().is_some() {
+                            shown = true;
+                        }
+                        shown |= self.hub_state.set(&mut self.engine, state);
                     }
+                    shown |= self.explorer_away();
+                    shown |= self.explorer_hub();
+                    self.quick_hub();
+                    self.ask_private();
+                    self.ask_copies();
+                }
+                Msg::Embedder(read) => {
+                    // the answer of a link that is down again is dropped: the line is only for a hub that answers
+                    let up = self
+                        .link
+                        .as_ref()
+                        .is_some_and(|l| l.hub().state().is_ready());
+                    if up && self.embedder != **read {
+                        self.embedder = (**read).clone();
+                        shown = true;
+                    }
+                }
+                Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
+                Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
+                    shown |= self.explorer_told(m);
+                    // the files that quick open shows from the Explorer are these
+                    self.quick.listed();
+                    self.quick_sync();
+                }
+                Msg::Chosen {
+                    window,
+                    number,
+                    answer,
+                } => shown |= self.chosen(*window, *number, answer) != Changed::Nothing,
+                // the file is made; a window that closed meanwhile opens nothing
+                Msg::Created { window, .. } if !self.windows.contains_key(window) => {}
+                Msg::Created { window, path } => {
+                    let got = self.open_for_user(*window, path, smidja::How::Pin);
+                    shown |= got.unwrap_or_else(|e| self.command_failed("file.new", &e))
+                        != Changed::Nothing;
                 }
             }
         }
         // the index's and the hub's state show in the status bar: its window draws again
         if shown {
             self.sync_chrome();
-            if self.all_dirty() == Changed::Redraw {
-                return Ok((Changed::Redraw, told));
+            if self.all_dirty().redraws() {
+                return Ok((Changed::Redraw(Marked(())), told));
             }
         }
         Ok((settings, told))
@@ -562,7 +959,7 @@ impl App {
         self.settings.skipan()
     }
 
-    /// Window ID's size in device pixels, at the scale of its display.
+    /// Window ID's size in device pixels, at the output scale that the compositor prefers for it.
     pub fn size_px(&self, id: u64) -> Option<(i32, i32)> {
         let w = self.windows.get(&id)?;
         Some(w.size_px(self.displays.scale(id).map_or(1.0, |s| s.output)))
@@ -575,7 +972,7 @@ impl App {
             if let Some(w) = self.windows.get_mut(&c.window) {
                 trace(Trace::Scaled);
                 w.dirty = true;
-                out = Changed::Redraw;
+                out = Changed::Redraw(Marked(()));
             }
         }
         out
@@ -594,23 +991,38 @@ impl App {
         if a.level == Level::App {
             let cur: f64 = self.settings.skipan().get(SETTING)?;
             let new = f64::from(a.next(cur as f32));
-            return match self.settings.change(b, SETTING, serde_json::json!(new))? {
-                // the hub writes it and announces it: it shows when the bus says so
-                Applied::Sent => Ok(Changed::Nothing),
-                Applied::InMemory => self.poll_settings(),
-            };
+            return self.change_setting(b, SETTING, serde_json::json!(new));
         }
         let changes = self.displays.zoom(window, a);
         Ok(self.scaled(&changes))
     }
 
+    /// The setting KEY gets VALUE.
+    pub(crate) fn change_setting(
+        &mut self,
+        b: &saman::Blocking,
+        key: &str,
+        value: serde_json::Value,
+    ) -> villa::Result<Changed> {
+        match self.settings.change(b, key, value)? {
+            // the hub writes it and announces it: it shows when the bus says so
+            Applied::Sent => Ok(Changed::Nothing),
+            Applied::InMemory => self.poll_settings(),
+        }
+    }
+
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
-        let (mut zoomed, mut font_changed) = (false, false);
+        let (mut zoomed, mut font_changed, mut limited) = (false, false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
+            limited |= c.key.starts_with(crate::clipboard::owner::PREFIX);
             font_changed |=
                 c.key.starts_with(fonts::PREFIX) || c.key.starts_with(fonts::TEXT_PREFIX);
+        }
+        if limited {
+            let limits = crate::clipboard::owner::limits(self.settings.skipan())?;
+            self.pieces.take(Act::Limits(limits));
         }
         let mut out = Changed::Nothing;
         if zoomed {
@@ -625,12 +1037,12 @@ impl App {
                 for w in self.windows.values_mut() {
                     w.dirty = true;
                 }
-                out = Changed::Redraw;
+                out = Changed::Redraw(Marked(()));
             }
         }
         // a new theme draws every window again at once; a name that is no theme keeps the current one
         match self.theme.poll() {
-            Ok(true) if self.all_dirty() == Changed::Redraw => out = Changed::Redraw,
+            Ok(true) if self.all_dirty().redraws() => out = Changed::Redraw(Marked(())),
             Ok(_) => {}
             Err(e) => tracing::warn!("ui.theme: {e}"),
         }
@@ -651,9 +1063,13 @@ impl App {
             Win {
                 size,
                 ack: None,
+                drawn_ack: None,
                 suspended: false,
                 dirty: false,
-                in_flight: false,
+                flight: Flight::Free,
+                recent_drawn: Vec::new(),
+                recent_seen: Vec::new(),
+                commits: 0,
                 configured: false,
                 maximised: false,
             },
@@ -662,20 +1078,51 @@ impl App {
         if let Err(e) = self.open_window_docs(id, size) {
             tracing::error!("window {id} has no chrome: {e}");
         }
+        // the title rows of the others have a number now
+        for (_, w) in self.windows.iter_mut().filter(|(other, _)| **other != id) {
+            w.dirty = true;
+        }
+        self.show_unsaved();
     }
 
     pub fn window(&self, id: u64) -> Option<&Win> {
         self.windows.get(&id)
     }
 
-    /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one.
+    /// The open windows: what the raster keeps scenes for ([`crate::raster::Raster::windows`]).
+    pub fn window_ids(&self) -> BTreeSet<u64> {
+        self.windows.keys().copied().collect()
+    }
+
+    /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one. Nothing asks the user: text
+    /// that is not saved is kept, and another window says so.
     pub fn window_closed(&mut self, id: u64) -> Changed {
+        let unsaved = self.unsaved_only_in(id);
+        if self.pick_window() == Some(id) {
+            self.end_pick();
+        }
+        self.end_chooser(id);
+        self.end_open(id);
+        self.end_composition(id);
+        self.close_clipboards(id);
+        self.end_view_drag(id);
+        self.presses.remove(&id);
+        if self.palette.at == Some(id) {
+            self.palette.at = None;
+        }
         self.windows.remove(&id);
+        self.status_words.remove(&id);
+        self.said.remove(&id);
         self.close_window_docs(id);
+        self.abandon_closed_reads();
+        self.say_held();
         if self.windows.is_empty() {
             Changed::Quit
         } else {
-            Changed::Nothing
+            // the title row of the window that is left says no number
+            self.sync_chrome();
+            self.say_window_unsaved(id, unsaved);
+            self.all_dirty()
         }
     }
 
@@ -683,6 +1130,36 @@ impl App {
     pub fn step(&mut self, ev: Record) -> villa::Result<Changed> {
         if matches!(ev.event, ShellEvent::Disconnected) {
             return Ok(Changed::Quit);
+        }
+        // the keys that wait for a paste go in first: the turn closes the window after them
+        if matches!(ev.event, ShellEvent::Close) && self.holds_in(ev.window) {
+            self.shell_acts.push((ev.window, WindowAct::Close));
+            return Ok(self.all_dirty());
+        }
+        // the desktop asks for the close; a window that stays keeps its scale
+        if matches!(ev.event, ShellEvent::Close) && self.stays_open(ev.window) {
+            return Ok(self.all_dirty());
+        }
+        // the keys that are held are the keyboard's, whichever window has it
+        if let ShellEvent::Modifiers { mods } = ev.event {
+            self.mods = mods;
+        }
+        // windows made again on a new connection: the old compositor's frame callbacks never come, and its configures
+        // are no longer to be acked (the editor does not get here today: `Disconnected` ends it)
+        if matches!(ev.event, ShellEvent::Reconnected) {
+            for w in self.windows.values_mut() {
+                if w.flight == Flight::Shown {
+                    w.flight = Flight::Free;
+                }
+                w.ack = None;
+                w.drawn_ack = None;
+            }
+        }
+        // the clipboard is no window's: the turn asks the desktop what it has now
+        if let ShellEvent::Selection(s) = ev.event
+            && s.kind == skel::api::NHSHELL_SEL_CLIPBOARD
+        {
+            self.copies.moved = true;
         }
         // outputs are no window's: the displays hear every record
         let changes = self.displays.on_event(&ev);
@@ -712,37 +1189,136 @@ impl App {
                 }
                 true
             }
-            ShellEvent::PointerMotion(p) => {
-                let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
+            // the shell's device px become the window's place here, and nowhere else. The place is kept, because the
+            // wheel says none of its own.
+            ShellEvent::PointerEnter(p) | ShellEvent::PointerMotion(p) => {
+                let at = self.window_pos(ev.window, p.at());
+                self.pointer.insert(ev.window, at);
+                let got = self.pointer_move(ev.window, at);
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Button(p) => {
-                let at = (p.x as f32, p.y as f32);
+                let at = self.window_pos(ev.window, p.at());
+                self.pointer.insert(ev.window, at);
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    // a press ends what the status bar said of the last key
+                    let scaled = if self.hush(ev.window) {
+                        self.dirty(ev.window)
+                    } else {
+                        scaled
+                    };
+                    self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
+                    let got = self.view_press(ev.window, at, ev.time_ns);
+                    return Ok(match got {
+                        Some(got) if got != Changed::Nothing => got,
+                        _ => scaled,
+                    });
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
                     let got = match self.pointer_release(ev.window, at) {
                         Some(dropped) => dropped,
-                        None => self.click(ev.window, at),
+                        // a press on one block and a release on another is no click
+                        None => match self.pressed.take() {
+                            Some((os, on)) if os == ev.window && on != self.block_at(os, at) => {
+                                Changed::Nothing
+                            }
+                            _ => self.click(ev.window, at),
+                        },
+                    };
+                    // a drop asks for a file command too
+                    let got = match self.do_intents(ev.window) {
+                        Changed::Nothing => got,
+                        done => done,
                     };
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 false
             }
+            // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]. It can move what is under the
+            // pointer (a list scrolls), so the hover surface goes until the pointer moves again
+            ShellEvent::Key(k) => {
+                w.dirty |= self.docs.documents().hover(ev.window, None);
+                // a held Enter activates nothing: each press of a row or a button is a press of the key
+                if let Some(key) = lykill::KeyEvent::from_skel(&k)
+                    && !(k.repeat != 0 && key.key == lykill::KeyCode::Named(lykill::Named::Enter))
+                {
+                    self.queue_key(ev.window, key);
+                }
+                return Ok(scaled);
+            }
+            // an input method's text waits for the turn as a key does: the turn reads it from the shell
+            ShellEvent::Preedit(t) => {
+                self.keys_in.push((
+                    ev.window,
+                    Input::Composed {
+                        id: t.id,
+                        commit: false,
+                        cursor: (t.cursor_begin, t.cursor_end),
+                        enable: t.enable,
+                    },
+                ));
+                return Ok(scaled);
+            }
+            ShellEvent::CommitText(t) => {
+                self.keys_in.push((
+                    ev.window,
+                    Input::Composed {
+                        id: t.id,
+                        commit: true,
+                        cursor: (t.cursor_begin, t.cursor_end),
+                        enable: t.enable,
+                    },
+                ));
+                return Ok(scaled);
+            }
+            ShellEvent::DeleteSurrounding(t) => {
+                let delete = Input::Delete {
+                    before: t.before,
+                    enable: t.enable,
+                };
+                self.keys_in.push((ev.window, delete));
+                return Ok(scaled);
+            }
+            ShellEvent::Scroll(s) => {
+                let got = self.scroll(ev.window, &s);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::PointerLeave(_) => {
+                let gone = self.docs.documents().hover(ev.window, None);
+                w.dirty |= gone;
+                self.end_view_drag(ev.window);
+                gone
+            }
+            // the run loop passes on only one that lets the window draw: its frame callback came, so its frame is on the
+            // screen (presentation feedback is no such event: a compositor may discard it or send none)
+            ShellEvent::FrameReady => {
+                let dirty = w.dirty;
+                if w.flight == Flight::Shown {
+                    w.flight = Flight::Free;
+                    let shown = w.commits;
+                    w.recent_seen.clone_from(&w.recent_drawn);
+                    self.docs.documents().shown(ev.window);
+                    let due = self.say_waits(ev.window, shown) || dirty;
+                    // a drag beyond a view's edge goes one step for each frame callback
+                    self.drag_tick(ev.window).redraws() || due
+                } else {
+                    w.flight == Flight::Free && dirty
+                }
+            }
+            // presentation feedback: statistics only, a compositor may discard it or send none
             ShellEvent::FrameDone(_) => {
-                w.in_flight = false;
                 if !self.presented {
                     self.presented = true;
                     trace(Trace::FirstPresented);
                 }
-                w.dirty
+                false
             }
             ShellEvent::Close => {
                 return Ok(match self.window_closed(ev.window) {
-                    Changed::Quit => Changed::Quit,
-                    _ => scaled,
+                    Changed::Nothing => scaled,
+                    got => got,
                 });
             }
             _ => false,
@@ -751,66 +1327,186 @@ impl App {
             // the workbench's window is the size of the OS window: its docks fold and unfold by the one rule
             self.resize_workbench(ev.window, size);
         }
-        Ok(if redraw || scaled == Changed::Redraw {
-            Changed::Redraw
+        Ok(if redraw || scaled.redraws() {
+            Changed::Redraw(Marked(()))
         } else {
             Changed::Nothing
         })
     }
 
-    /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame;
-    /// `None`: nothing to draw. The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene`
-    /// draws too): the content layer, one floating layer per notice card, each with its scene and exact damage when it
-    /// changed. A change that draws the same scene is no frame, unless a configure waits for its ack.
-    pub fn commit(&mut self, b: &saman::Blocking) -> Option<Frame> {
+    /// Whether window OS has no frame on its way and none to draw.
+    pub(crate) fn idle(&self, os: u64) -> bool {
+        self.windows
+            .get(&os)
+            .is_some_and(|w| w.flight == Flight::Free && !w.dirty)
+    }
+
+    /// The scale of window OS: the output scale that the compositor prefers for it, and its zooms.
+    pub(crate) fn scale_of(&self, os: u64) -> kvardi::Scale {
+        self.displays.scale(os).unwrap_or_default()
+    }
+
+    /// The shell's pointer place AT of window OS, as the window keeps it.
+    fn window_pos(&self, os: u64, at: kvardi::DevicePos) -> kvardi::WindowPos {
+        self.scale_of(os).window_pos(at)
+    }
+
+    /// The documents' logical place of the pointer AT in window OS.
+    pub(crate) fn lp_at(&self, os: u64, at: kvardi::WindowPos) -> (kvardi::Lp, kvardi::Lp) {
+        self.scale_of(os).lp_at(at)
+    }
+
+    /// The block that a click at AT in window OS acts on.
+    fn block_at(&self, os: u64, at: kvardi::WindowPos) -> Option<mynd::BlockId> {
+        self.docs.docs().acts_at(os, self.lp_at(os, at))
+    }
+
+    /// The wheel turned over window OS: the list under the pointer moves. A wheel's notch is three rows.
+    fn scroll(&mut self, os: u64, s: &skel::event::ScrollEv) -> Changed {
+        let Some(at) = self.pointer.get(&os).map(|p| self.lp_at(os, *p)) else {
+            return Changed::Nothing;
+        };
+        let by = if s.v120y != 0 {
+            mynd::Wheel::Rows(s.v120y as f32 / 120.0 * 3.0)
+        } else {
+            mynd::Wheel::Px(self.scale_of(os).lp_len(s.dy).0)
+        };
+        if !self.docs.documents().wheel(&mut self.engine, os, at, by) {
+            return Changed::Nothing;
+        }
+        // what is under the pointer moved
+        self.docs.documents().hover(os, None);
+        self.dirty(os)
+    }
+
+    /// The windows with a frame to draw: each one that changed, is configured and shown, and is not waiting for its last
+    /// frame (from its submit until it is committed, and then until its frame callback when the commit asked for one,
+    /// [`App::committed`]).
+    pub fn due(&mut self) -> Vec<u64> {
         // a chrome build's problem since the last frame is a notice, which shows in this one
         self.docs.report_problems();
         // a notice posted since the last frame (from any thread) shows in this one
         if self.rows.sync(&mut self.engine, &self.notices) {
             self.all_dirty();
         }
-        let ready: Vec<u64> = self
-            .windows
+        self.windows
             .iter()
-            .filter(|(_, w)| w.dirty && w.configured && !w.suspended && !w.in_flight)
+            .filter(|(_, w)| w.dirty && w.configured && !w.suspended && w.flight == Flight::Free)
             .map(|(&id, _)| id)
-            .collect();
-        ready.into_iter().find_map(|id| self.draw(b, id))
+            .collect()
     }
 
-    /// Window ID's frame, when its scene changed (or a configure waits for its ack).
-    fn draw(&mut self, b: &saman::Blocking, id: u64) -> Option<Frame> {
+    /// The next window's frame ([`App::due`], [`App::draw`]); `None`: nothing to draw. A frame that failed is in the log.
+    pub fn commit(&mut self, b: &saman::Blocking) -> Option<Frame> {
+        self.due().into_iter().find_map(|id| {
+            self.draw(b, id).unwrap_or_else(|e| {
+                annall::log_error(&e);
+                None
+            })
+        })
+    }
+
+    /// Window ID asked for something after its frame COMMITS, and no frame since was given to the compositor.
+    fn unsaid(&self, id: u64, commits: u64) -> bool {
+        self.opens.unsaid(id, commits) || self.panes_unsaid(id, commits)
+    }
+
+    /// Window ID showed its frame SHOWN: what it asked before that frame and has no answer yet is said now ("Opening",
+    /// "Waiting for"). A fast answer is never preceded by the words. Whether anything is said now.
+    fn say_waits(&mut self, id: u64, shown: u64) -> bool {
+        let opens = self.opens.say(id, shown);
+        let tabs = self.say_tabs(id, shown);
+        if opens || tabs {
+            self.sync_chrome();
+            self.all_dirty();
+        }
+        opens || tabs
+    }
+
+    /// Window ID has a frame that is not committed, or one whose frame callback has not come ([`App::committed`] and
+    /// `FRAME_READY` clear it): [`App::commit`] draws no frame of it until then, whatever changed.
+    pub fn frame_in_flight(&self, id: u64) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|w| w.flight != Flight::Free)
+    }
+
+    /// Window ID's frame, when its scene changed (or a configure waits for its ack), for a window that is due
+    /// ([`App::due`]). The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene` draws too): the
+    /// content layer, one floating layer per notice card, each with its scene and exact damage when it changed. A change
+    /// that draws the same scene is no frame, unless a configure waits for its ack.
+    ///
+    /// An error: the frame could not be made. It is not asked for again by itself (it would fail each time), but it is not
+    /// forgotten: what changed is drawn with the window's next change, which draws all of the window.
+    pub fn draw(&mut self, b: &saman::Blocking, id: u64) -> villa::Result<Option<Frame>> {
         let scale = self.displays.scale(id).unwrap_or_default();
-        let w = self.windows.get_mut(&id)?;
+        // a frame that an ask waits for must be shown, though nothing of the picture changed
+        let waited = self
+            .windows
+            .get(&id)
+            .is_some_and(|w| self.unsaid(id, w.commits));
+        let Some(w) = self.windows.get_mut(&id) else {
+            return Ok(None);
+        };
         w.dirty = false;
         let size = w.size_px(scale.output);
         let acked = w.ack.is_some();
-        let commits = match self.frame_layers(b, id, size, scale, None) {
+        let mut commits = match self.frame_layers(b, id, size, scale, None) {
             Ok(c) => c,
             Err(e) => {
-                tracing::error!("window {id} could not be drawn: {e}");
-                return None;
+                // the layers took a part of the changes already
+                self.docs.documents().repaint(id);
+                return Err(e);
             }
         };
+        self.count_again(id);
+        // the frame callback comes only for a frame with damage, and Enter waits for the frame that shows a given focus on
+        // its new block
+        if (waited || self.docs.docs().focus_unseen(id))
+            && commits.iter().all(|c| c.damage.is_empty())
+            && let Some(content) = commits.iter_mut().find(|c| c.kind == LayerKind::Content)
+        {
+            content.damage.push(Rect::new(Px(0), Px(0), Px(1), Px(1)));
+        }
         // a floating layer commits its place each time (it is cheap, and a move has no scene)
         let idle = commits
             .iter()
             .all(|c| c.damage.is_empty() && c.scene.is_none() && c.kind != LayerKind::Floating);
         if idle && !acked {
-            return None;
+            return Ok(None);
         }
         if let Some(w) = self.windows.get_mut(&id) {
-            w.in_flight = true;
+            w.commits += 1;
+            w.recent_drawn = self.welcome.roots().to_vec();
+            w.flight = Flight::Composing;
+            // the picture answers the configure that it is drawn for; a later one is the next frame's
+            w.drawn_ack = w.ack.take().or(w.drawn_ack);
         }
         self.commits += 1;
         if self.commits == 1 {
             trace(Trace::FirstCommit);
         }
-        Some(Frame {
+        Ok(Some(Frame {
             window: id,
             scale_gen: self.displays.generation(id),
             layers: commits,
-        })
+        }))
+    }
+
+    /// The frame of window ID was made, so its text may show other rows (a wheel, another size): the status bar's count of
+    /// the cursors outside the view is made again, for the next frame.
+    fn count_again(&mut self, id: u64) {
+        let Some(said) = self.status_words.get(&id).filter(|w| !w.cursors.is_empty()) else {
+            return;
+        };
+        let said = said.outside.clone();
+        let Some((_, view)) = self.shown_view(id) else {
+            return;
+        };
+        if crate::nav::cursor_words(self.docs.documents().count_cursors(view)).1 != said {
+            self.sync_chrome();
+            self.dirty(id);
+        }
     }
 
     /// Window ID's layer commits at SIZE (device px) and SCALE: the engine's own frame first (landed jobs, the clock),
@@ -825,9 +1521,15 @@ impl App {
     ) -> villa::Result<Vec<LayerCommit>> {
         self.engine.frame(&[], FRAME_BUDGET);
         let eff = scale.effective();
-        let toasts = self.rows.toast_rows(&mut self.engine).len();
-        self.docs
-            .place(id, (size.0 as f32 / eff, size.1 as f32 / eff), toasts);
+        let rows = self.rows.toast_rows(&mut self.engine);
+        let toasts = crate::chrome::toasts_height(b, &self.fonts, &scale, &rows);
+        let right = self.views.right_of_editor(id);
+        self.docs.place(
+            id,
+            (size.0 as f32 / eff, size.1 as f32 / eff),
+            toasts,
+            right,
+        );
         let roots = self.docs.roots(id);
         let App {
             engine,
@@ -835,7 +1537,6 @@ impl App {
             fonts,
             lines,
             theme,
-            notices,
             ..
         } = self;
         let theme = theme_over.unwrap_or_else(|| theme.current());
@@ -855,7 +1556,10 @@ impl App {
                 &roots,
             )
         })?;
-        docs.land_saves(notices);
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next) {
+            return Err(villa::Error::internal("The test's frame failed."));
+        }
         Ok(commits)
     }
 
@@ -867,6 +1571,10 @@ impl App {
         id: u64,
         theme: &mot::Theme,
     ) -> villa::Result<Vec<LayerCommit>> {
+        // as `commit` does: a notice posted since the last frame shows in this one
+        if self.rows.sync(&mut self.engine, &self.notices) {
+            self.all_dirty();
+        }
         let scale = self.displays.scale(id).unwrap_or_default();
         let size = self
             .windows
@@ -876,12 +1584,33 @@ impl App {
         self.frame_layers(b, id, size, scale, Some(theme))
     }
 
-    /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance, all of it (the
-    /// compositor never saw that frame's damage).
+    /// Window `id`'s submitted frame is committed; ASKED: the commit asked the compositor for a frame callback, and the
+    /// window waits for it ([`skel::shell::Window::commit`]). Without one, the window waits for nothing.
+    pub fn committed(&mut self, id: u64, asked: bool) {
+        if let Some(w) = self.windows.get_mut(&id)
+            && w.flight == Flight::Composing
+        {
+            w.flight = if asked { Flight::Shown } else { Flight::Free };
+            if !std::mem::replace(&mut self.given, true) {
+                tracing::info!("the start: the compositor has the first picture");
+            }
+            if !asked {
+                // nothing of the picture changed, so what it holds is on the screen already
+                w.recent_seen.clone_from(&w.recent_drawn);
+            }
+        }
+    }
+
+    /// Whether a picture was given to the compositor: before it, the user can see nothing of the editor.
+    pub fn has_shown(&self) -> bool {
+        self.given
+    }
+    /// Window `id`'s frame is not shown (it was dropped, or its connection went): it is drawn again at the next chance, all
+    /// of it (the compositor never saw that frame's damage).
     pub fn uncommitted(&mut self, id: u64) {
         if let Some(w) = self.windows.get_mut(&id) {
             w.dirty = true;
-            w.in_flight = false;
+            w.flight = Flight::Free;
         }
         // what the layers drew last is forgotten: the next frame's damage is the whole window
         self.docs.documents().repaint(id);
@@ -892,8 +1621,11 @@ impl App {
         std::mem::take(&mut self.shell_acts)
     }
 
-    /// The configure the next frame of window `id` acks, taken.
+    /// The configure that the picture drawn last for window `id` acks, taken.
     pub fn take_ack(&mut self, id: u64) -> Option<u32> {
-        self.windows.get_mut(&id).and_then(|w| w.ack.take())
+        self.windows.get_mut(&id).and_then(|w| w.drawn_ack.take())
     }
 }
+
+#[cfg(test)]
+mod tests;

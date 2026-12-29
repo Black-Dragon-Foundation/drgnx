@@ -6,9 +6,11 @@
 //! state (the dirty set, the pass, fresh, the skipped keys), `fresh` a query's diff of a project with no watches, and
 //! `watch` the file watcher behind a trait.
 
+pub mod aside;
 pub mod cache;
 pub mod chunk;
 pub mod coverage;
+pub mod current;
 pub mod door;
 pub mod eval;
 pub mod exact;
@@ -16,6 +18,7 @@ pub mod files;
 pub mod fresh;
 pub mod freshness;
 pub mod graph;
+pub mod held;
 pub mod index;
 pub mod inline_scan;
 pub mod live;
@@ -31,6 +34,7 @@ pub mod rank;
 mod reads;
 pub mod refs;
 pub mod rerank;
+pub mod resolve;
 pub mod rules;
 pub mod save;
 pub mod schema;
@@ -42,9 +46,10 @@ pub mod structural;
 pub mod symbols;
 pub mod tokens;
 pub mod tree;
+pub mod unread;
 pub mod vector_pack;
 pub mod watch;
-
+pub mod work;
 pub use cache::{QuantRow, VectorCache};
 pub use coverage::{CoverageError, class_counts, coverage};
 pub use door::{Blob, DoorKind, Head, Obj, Status, TreeChange, TreeEntry, TreeGit};
@@ -55,10 +60,11 @@ pub use files::{Change, Class, Commit, Config, Git, Lang, Listed, classify, list
 pub use files::{GitCli, ignored_dirs, is_ignored_dir};
 pub use freshness::{Freshness, LagWhy, Lagging};
 pub use index::{
-    Lag, ReadFile, Refresh, Window, hold, lag, missing, missing_first, missing_of, missing_ordered,
-    missing_window, missing_with, read_with, refresh, reset,
+    Lag, ReadFile, Refresh, Window, forget, hold, lag, missing, missing_first, missing_of,
+    missing_ordered, missing_window, missing_with, read_with, refresh, reset, rows_lag,
 };
 pub use ngram::merge::maintain;
+pub use proc::GIT_CONFIG_VARS;
 pub use query::{
     Answer, Hit, NoModelWhy, NoticeKind, NowText, Part, Query, RerankWhy, Scope, VectorsWhy,
     now_with, search,
@@ -71,12 +77,14 @@ pub use watch::{Adder, HostWatch, Walker};
 
 pub use schema::{SCHEMA_CHAIN, encode_symbol};
 pub use snapshot::{Applied, Content, Entry, Outcome, Snapshot};
+pub use snapshot::{revive_keys as revive_key_rows, skip_key as skip_key_row};
 pub use store::{
     ChunkIn, Closer, CodeStore, CodeStores, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError,
-    SymbolIn, chunk_key, path_key, path_text,
+    SymbolIn, attach_vc, chunk_key, path_key, path_text,
 };
 pub use tokens::TokenCount;
-pub use tree::{SeedWhy, StaleWhy, TreeId, TreeRow, TreeState, UnwatchedWhy, View};
+pub use tree::{SeedWhy, TreeId, TreeRow, TreeStage, View};
+pub use unread::{Found, Unread};
 pub use vector_pack::{
     ExportScope, PACK_FORMAT, PackHeader, PackReader, export_keys, read_pack, write_pack,
     write_pack_with_history,

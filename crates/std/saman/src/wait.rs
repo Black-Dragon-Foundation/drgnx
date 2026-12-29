@@ -39,9 +39,10 @@ pub(crate) fn leave() {
     }
 }
 
-/// The hook's guard for one wait (none without a hook), at the caller's line.
+/// The hook's guard for one wait (none without a hook), at the caller's line. For a task that waits for a blocking thread
+/// that another task started; [`crate::spawn_blocking`] does it for its own caller.
 #[track_caller]
-pub(crate) fn begin() -> Option<Box<dyn Any + Send>> {
+pub fn begin() -> Option<Box<dyn Any + Send>> {
     let at = Location::caller();
     HOOK.get().map(|h| h(at))
 }

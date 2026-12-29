@@ -54,6 +54,7 @@ impl State {
             causes: Default::default(),
             closed: Vec::new(),
             before: None,
+            before_mark: None,
             edits: Vec::new(),
             seq: 0,
             entries: Vec::new(),
@@ -214,6 +215,12 @@ impl State {
                 .as_deref()
                 .map(|id| self.tool_diffs(id))
                 .unwrap_or_default();
+            let earlier = open
+                .tool_id
+                .as_deref()
+                .and_then(|id| self.tool_meta.get(id))
+                .map(|m| m.earlier.clone())
+                .unwrap_or_default();
             let cell = open.is_edit().then(|| {
                 let c = crate::timeline::EditCell::default();
                 self.edits.retain(|e| !e.is_done());
@@ -226,6 +233,7 @@ impl State {
                 command,
                 call_end,
                 diffs,
+                earlier,
                 open,
                 end,
                 turn_id: u.turn_id,
@@ -236,6 +244,7 @@ impl State {
                 cost: u.cost,
                 context,
                 before: self.before.take(),
+                mark: self.before_mark.take(),
             });
         }
     }
@@ -382,14 +391,14 @@ impl State {
     /// and the step the user waited in ends; the shell replies to them ([`Session::perform`]).  A turn that starts
     /// gets its entry and its first step here too.
     pub(super) fn turn_step(&mut self, row: &mut life::Row, ev: TurnEvent) -> Stepped {
-        self.life_step(row, life::Event::Turn(ev))
+        self.take_step(row, life::Event::Turn(ev))
     }
 
     /// EV, something this process did (its answer, a tool call's end, its prompt on its way), stamped with its epoch:
     /// the row takes it only while it runs this process ([`life::Event::Proc`]).
     pub(super) fn proc_step(&mut self, row: &mut life::Row, ev: TurnEvent) -> Stepped {
         let epoch = self.epoch;
-        self.life_step(row, life::Event::Proc { epoch, ev })
+        self.take_step(row, life::Event::Proc { epoch, ev })
     }
 
     /// EV applied to ROW (the cell's, locked before this `State`: [`Session::locked`]) by the session's one writer
@@ -397,7 +406,17 @@ impl State {
     /// [`State::turn_step`]'s, the rest for the shell.  An ended session refuses as an exited one does.  The step of a
     /// process that is not the one the row runs now (an older launch's) changes nothing: its own events (its exit, its
     /// close) need the row to run it, and the others never reach a newer process through an older object.
-    pub(super) fn life_step(&mut self, row: &mut life::Row, ev: life::Event) -> Stepped {
+    pub(super) fn life_step(
+        &mut self,
+        _: super::cell::ByCell,
+        row: &mut life::Row,
+        ev: life::Event,
+    ) -> Stepped {
+        self.take_step(row, ev)
+    }
+
+    /// The step of [`State::life_step`], for it and the turn's own.
+    fn take_step(&mut self, row: &mut life::Row, ev: life::Event) -> Stepped {
         let running = life::process(&row.life);
         let own = matches!(
             ev,
@@ -822,6 +841,17 @@ impl State {
                             v = super::super::wire::capped_tool_input(&v).0;
                         }
                         if k == "content" {
+                            let replaced = crate::work::edit_lines::diffs(e.rest.get("content"));
+                            if !replaced.is_empty()
+                                && replaced != crate::work::edit_lines::diffs(Some(&v))
+                            {
+                                let id = u.get("toolCallId").and_then(Value::as_str);
+                                let m = self.tool_meta.entry(id.unwrap_or("").into()).or_default();
+                                // a streamed input gives a few parts of one report; more is no report
+                                if m.earlier.len() < 8 {
+                                    m.earlier.push(replaced);
+                                }
+                            }
                             // a huge output keeps its head and tail and the whole size
                             match super::super::tool_output::fold(
                                 &mut v,

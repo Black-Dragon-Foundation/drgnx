@@ -2,12 +2,12 @@
 
 An agent CLI (Claude Code, opencode, Zed's agent) finds code faster with drgnx's search (Hrafn) than with grep, sed and
 `cat | grep`: one `symbols` call answers what took several greps, and `outline` lists a file's sections in one turn.
-`ratatoskr agents setup` gives an agent CLI the search tools, the rules for using them and a hook that enforces them.
+`drgnx agents setup` gives an agent CLI the search tools, the rules for using them and a hook that enforces them.
 
 ## Set up your agent
 
 ```sh
-ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]
+drgnx agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]
 ```
 
 - With no `--project` or `--user`, setup writes to the folder you run it in. `--user` writes to your own files, which
@@ -16,19 +16,23 @@ ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--
   terminal, setup needs it.
 - A second run changes nothing. `--check` only says whether the kit is current, and exits 1 when it is not (for
   example after the binary moved). `--remove` takes drgnx's entries out again.
-- The MCP server and every hook command run the install's stable path, `<data folder>/bin/ratatoskr` (by default
-  `~/.local/share/drgnx/bin/ratatoskr`), never the path of one version: `ratatoskr update` deletes old versions. An
-  entry that names a version's path is out of date, and `ratatoskr agents setup` rewrites it.
+- The MCP server and every hook command run the install's stable path, `<data folder>/bin/drgnx` (by default
+  `~/.local/share/drgnx/bin/drgnx`), never the path of one version: `drgnx update` deletes old versions. An
+  entry that names a version's path is out of date, and `drgnx agents setup` rewrites it.
 - The server entry runs `mcp-bridge --outside --kind KIND`. The bridge serves the `process` tier of tools by default.
   `agents setup --tier core|process|full` writes that tier into the entry (`full` serves every tool your role gets).
   Without the flag, setup keeps the tier that is already on the entry (also one you added by hand) each time it
   rewrites the entry, and `--check` does not count it as a difference. `--check --tier T` calls an entry with another
   tier out of date.
-- Only drgnx's own entries are touched: the `drgnx-*` MCP servers, the hook whose command runs `ratatoskr agents hook`,
+- Only drgnx's own entries are touched: the `drgnx-*` MCP servers, the hook whose command runs `drgnx agents hook`,
   the `drgnx-*` skills and the block between `<!-- drgnx:begin … -->` and `<!-- drgnx:end -->`. Your own servers,
   hooks, skills and text stay as they are. A file that held only drgnx's entries is removed.
-- If a file does not read (JSON with comments, say), setup stops before it writes anything and names the file. Add
-  the entries by hand, or remove the comments.
+- A settings file with comments or trailing commas (JSONC, as Zed's `settings.json` often is) reads, and `--check`
+  says what differs. Setup never rewrites such a file, because a rewrite would lose your comments: it writes nothing at
+  all, names the file and the entries, and you add them by hand (the plan line says so). After that, the plan has
+  nothing to do for that file.
+- If a file does not read at all, setup stops before it writes anything and names the file. Fix it, or add the entries
+  by hand.
 
 What each CLI gets:
 
@@ -41,16 +45,16 @@ What each CLI gets:
 | Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
 | Zed, `--user` | `~/.config/zed/settings.json` | none | `~/.agents/skills/` | none (Zed keeps your rules in its Rules Library) |
 
-- **One server.** Setup writes one MCP server, `drgnx` (`ratatoskr mcp-bridge --outside`). Its tool `code` answers about
+- **One server.** Setup writes one MCP server, `drgnx` (`drgnx mcp-bridge --outside`). Its tool `code` answers about
   the code of the folder the agent works in (a linked worktree asks its project's index; a repository nested in the
   folder, which the hub indexes, is asked with its root or a worktree as `worktree`, an absolute path): the `op` is `search`,
   `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases` or
   `searches`, and `args` are the arguments of that question. The tool's description lists each op with its main
   arguments and the rules of use, and the server sends the same rules as its `instructions` in the MCP `initialize`
   answer, so a client that defers its tools still tells the model when to use `code`. A setup that finds the servers of an older one
-  (`drgnx-search`, `drgnx-code`, `drgnx-work`) takes them out. There is no `ratatoskr search mcp`.
+  (`drgnx-search`, `drgnx-code`, `drgnx-work`) takes them out. There is no `drgnx search mcp`.
 - **After a hub update the server keeps working.** Your agent starts each MCP server once and never starts it again,
-  so a server of the old build runs after `ratatoskr update`. It is a relay: `drgnx` hands every line to the hub, and
+  so a server of the old build runs after `drgnx update`. It is a relay: `drgnx` hands every line to the hub, and
   the hub runs the tools. The relay decodes no answer, so a hub of a newer build changes nothing for it. While the hub
   restarts, a call waits a few seconds, then answers "drgnx hub restarting; retry". You do not run `/mcp` or restart
   the agent.
@@ -60,24 +64,39 @@ What each CLI gets:
   `drgnx-debug`, `drgnx-review`, `drgnx-finish` and `drgnx-remember`. Each is a folder in the open skill format
   (`SKILL.md`, and for `drgnx-build` and `drgnx-review` the briefs for the agents they dispatch). The block lists every
   skill by name and description; it never pastes a body. The session-start hook puts a short bootstrap (call
-  `work op=next`, read the skill it names) and the memory index into the agent's context.
+  `work op=next`, read the skill it names) and a short memory brief (a pointer, and a few of your rules in short form,
+under a byte budget) into the agent's context. There is no full memory index.
 - opencode and Zed both read `AGENTS.md` and `.agents/skills`, so they share one block and one set of skill files
   (`<!-- drgnx:begin agents, for opencode and Zed … -->`) with the same text from either setup. Setting up the second
   changes nothing in them, and `--remove` for one leaves them while the other is still set up.
 
 ```sh
-ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind claude|opencode|zed]… [--yes]
+drgnx setups apply drgnx-process --outside [--project DIR | --user] [--kind claude|opencode|zed]… [--yes]
 ```
 
 `setups apply` is the same setup for the kinds already set up in the scope (or the kinds you name): it prints the plan
 for each, asks once, and writes the process skills, the block and the hook entries. A second run plans nothing.
 
-`ratatoskr doctor` says, for each CLI set up in your user files or in the folder you run it in, whether its kit is
-current, and names `ratatoskr agents setup` when none is.
+The session-start bootstrap (the line about `work op=next`) goes in only for an agent whose files hold drgnx's MCP
+server, in your user files or in the project's. Turning the tools back on after a pause is these steps, never a copy
+of a saved settings file (a saved file may lack an entry that a newer setup writes, such as the `Grep|Glob|Read` hook):
+
+1. Move the memory files into the records, once: `drgnx records adopt` with the files of `kb/memory/` (the report
+   names every refused file). The records replace Claude's auto-memory (see [Memory and research](memory.md)).
+2. Turn off Claude's own auto-memory: remove the `autoMemoryDirectory` setting from your Claude settings. It is your
+   file; drgnx does not change it.
+3. Set up the agent:
+
+```sh
+drgnx agents setup --kind claude --user --tier full
+```
+
+`drgnx doctor` says, for each CLI set up in your user files or in the folder you run it in, whether its kit is
+current, and names `drgnx agents setup` when none is.
 
 ## The hook
 
-`ratatoskr agents hook EVENT` is the one command the agent CLI calls at each of its hook points, with its hook JSON on
+`drgnx agents hook EVENT` is the one command the agent CLI calls at each of its hook points, with its hook JSON on
 stdin (`tool_input.command`, `cwd`, `session_id`, `agent_type`, …). `agents setup` writes an entry for every event below
 into Claude Code's settings, and the four tool events into opencode's plugin; `agents setup --check` reports a missing or
 changed entry as drift.
@@ -86,15 +105,49 @@ changed entry as drift.
 |---|---|---|
 | `pre-bash` | before a shell command | judges it by the rules below; a refusal names the call to make instead |
 | `pre-monitor` | before a Monitor | the wait rule only (a Monitor already runs in the background) |
-| `pre-grep` | before a Grep or Glob | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`) |
-| `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file that is a mirror of the hub's records, and takes the claim on it |
+| `pre-grep` | before a Grep, Glob or Read | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`); a Read of a file that Hrafn holds is refused (`deny-read-file`) and names the `code op=read` call with the same lines (a file Hrafn does not hold is allowed) |
+| `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file of the agent's overlay (`deny-overlay`), a mirror of the hub's records, and a file that Hrafn holds (`deny-edit-file`) |
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
 | `stop` | when the agent stops | asks the agents `agents.hook-stop-decisions` names, once after each of the user's messages, to record what the user decided |
 | `session-end` | when the session ends | releases the session's claims (`records/release`) and ends the hook session's link to the agent (see [the workbench](workbench.md)) |
-| `session-start` | when the session starts | joins the hook session to the agent's bridge (`agents/hook-session`), and prints the memory brief into the agent's context (see [memory](memory.md)) |
+| `session-start` | when the session starts | joins the hook session to the agent's bridge (`agents/hook-session`), has the hub open the search project of its folder (with no wait), and prints the memory brief into the agent's context (see [memory](memory.md)) |
 | `prompt` | when the user sends a prompt | prints what memory recalls for it |
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
+| `pre-mcp` | before a call of a drgnx tool | counts the call for `hook stats`; it judges nothing and asks the hub nothing |
+
+**A hook refuses only when the named call can answer.** Before a refusal that names a call of the hub, the hook asks the
+hub (`agents/can-answer`) about these files. For an edit, the answer is yes when the agent's `change` and `tx commit`
+reach the file: its server is attached, its project is bound, and the file is in a checkout that `change` can write. The
+refusal then names the `worktree` and the path. With no, or a hub that does not know the
+question, the command runs and the log says `unanswerable`. For a search or a read, the
+search itself judges: the project is open, its pass has ended, and the grammar of the language is installed.
+
+A search or an edit of a file that the open index does not have is not refused (`search/why` with `held`). After a
+start of the hub no project is open. The `session-start` hook has the hub open the project of its folder: only a project
+that has an index which you did not stop. A paused project opens too, and the pause still holds its vectors. Until a
+project is open, or the view of a worktree is ready, the hub does not know what the index has. An edit is then refused
+when `change` and `tx commit` reach the file, and a search or a read runs, because the search cannot answer it yet.
+
+The hook waits 100 milliseconds for that answer. A later answer does not count: the command runs (`allow-late`), and the
+next calls of the session ask nothing and run, until the hub's late answer is ready. A new or compacted session, and a
+new start of the hub, also ask again.
+
+**No call of the hook waits without a bound.** Each call of a tool step has 100 milliseconds, and each call of an event
+that comes once in a turn or a session (`session-start`, `prompt`, `pre-compact`, `stop`) has 1 second. After one late
+call the hook asks nothing more for that event and lets it go (`allow-late`). Three kinds of call guard text, so they
+have 1 second and are made even then:
+
+- **The record write of a memory or research file.** A late answer does not mean that nothing was written, so the edit
+  is refused (`deny-memory-late`). Send the same write again: if it is written, the answer says so.
+- **Which files are mirrors of records, for Edit and Write.** A markdown file of a served project is refused once
+  (`deny-mirror-late`); if the next answer is late too, the edit goes on, and the mirror's writer keeps it beside the
+  file.
+- **The same list and the claim for a shell command.** The command runs, and the log says so.
+
+With no hub at all (no connection), nothing was asked and nothing was written: the edit or the command goes on, and the
+log says `unrouted-memory-write` for a memory or research file, `allow-error` for any other call.
+
 
 A write of a memory or research file with Edit or Write is not refused: the hub makes it a record write, and the hook
 tells the agent so (`route-memory`): a memory file as "memories are records; use `memory op=write` next time", a file
@@ -109,22 +162,30 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 | The command | Refused as | The refusal names |
 |---|---|---|
-| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `code op=usages` and `code op=symbols` for a name, `code op=search` for a string; a count or a file list (`grep -c`, `-l`) is allowed |
+| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `code op=usages` and `code op=symbols` for a name, `code op=search` for a string; a count or a file list (`grep -c`, `-l`) is allowed. Code is a repository inside the project, or the project's own folder when the hub serves no repository inside it (then only Markdown keeps its grep) |
 | a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `code op=symbols args={name: "dial", match: "exact"}`, or `args={names: ["A","B"]}` |
 | a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `code op=symbols` or `code op=outline`, then a Read with offset and limit |
 | a regex search over the project's files | `deny-regex` | `code op=search` with a question |
 | the listing of a markdown file's headings (`grep '^#' x.md`, `'^## '`, `'^#{1,3} '`) | `deny-headings` | `code op=outline` with the file's path; a search for one heading by its words (`grep '^## Lane 2' x.md`) is an exact string and is allowed |
 | a project file read through a pipe (`cat F \| grep`, `git show REV:F \| …`) | `deny-pipe` | Read, `code op=outline` |
 | sed, awk or perl reading a project file | `deny-read` | Read |
-| sed or perl editing one in place | `deny-edit` | Read, then Edit |
-| a heredoc written into one | `deny-heredoc` | Edit or Write |
+| sed or perl editing one in place | `deny-edit` | the write call (below) |
+| a heredoc written into one (a redirect or `tee` outside the heredoc's body, quotes and comments) | `deny-heredoc` | the write call (below) |
 | a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
-| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_write`, `work op=records_write` or `work op=plan_write` |
+| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_update`, `work op=records_write` or `work op=plan_write` |
+| an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit args={changes: [{handle, lines: "A-B", new}]}` and the `code op=read` that gives the handle; one call changes many places and files; then `tx op=check` and `tx op=commit` |
+| an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` first; this outranks every other verdict |
 
+- **The write call.** A refusal of a shell write names what the edit hook does with an edit of the files that the rule
+  guards, for this agent: `change op=edit` for the first file that the edit hook refuses; else Edit and Write (a file
+  that Hrafn does not hold, a memory or research file, `change` does not answer, `agents.hook-search` is `relaxed`).
+  A shell write of a file in the agent's overlay is refused as `deny-overlay`, and one of a record's mirror as
+  `deny-mirror`, as an edit of it is.
 - **Files Hrafn does not hold.** Before the hook refuses a search of a file, it asks the hub (`search/why`) whether the
   index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
-  (a local note, a build log). A folder counts as held, and a hub that does not answer leaves the refusal in place.
+  (a local note, a build log). This needs an open index: without it, the rules of `agents/can-answer` alone decide. A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
+  allows the search (there is no Hrafn to call instead).
 - **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git
   worktrees) count.
@@ -133,8 +194,9 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   wait or build; neither is `cargo fmt`. Prose is not read: a heredoc's body and a commit's `-m` text may say
   "while … do", and a `while read` loop reads a stream.
 - **The relax switch.** `agents.hook-search = "relaxed"` lets the search refusals (`deny-name`, `deny-def`, `deny-body`,
-  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`) through for a session that needs grep: the command runs, and the
-  log names the rule as `relaxed-RULE`. The edit, wait, build and mirror refusals stay. Default `enforce`.
+  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`, `deny-read-file`, `deny-edit-file`) through for a session that needs grep: the command runs, and the
+  log names the rule as `relaxed-RULE`. The refusals of a shell edit, of an overlay file and of a mirror, and the wait
+  and build rules, stay. Default `enforce`.
 - **Mirrors and claims.** A shell command that names a mirror of the hub's records (a plan or a spec) takes a claim on it
   for the session; a claim is a lease held until `session-end` releases it, with no time window. When the hub ended it
   first (a restart), the release says so and the log records `claim-expired`; otherwise `claim-released`. The claim lets
@@ -165,16 +227,49 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | `agents.hook-generators` | the repository's own generators | commands whose changes to source are not reported as hand edits |
 | `agents.hook-stop-decisions` | none | the agents (`main`, or an agent type) the `stop` event asks to record decisions |
 
-`ratatoskr agents hook EVENT --record DIR` also writes the event's payload, scrubbed, into DIR (for the recordings of
+`drgnx agents hook EVENT --record DIR` also writes the event's payload, scrubbed, into DIR (for the recordings of
 `docs/develop/recordings.md`); a write that fails never stops the hook.
 
-The log is `<state>/hub/agents-hook.jsonl`, one line per judged event (`event`, the answering `rule` and every rule that
-`fired`). `ratatoskr agents hook stats [--since 2d |
-24h | 2026-11-28] [--json]` counts the refusals by rule, by agent (a subagent by its type) and by session.
+The log is `<state>/hub/agents-hook.jsonl`, one line per judged event: the time, the `event`, the answering `rule`,
+every rule that `fired`, the agent CLI, a subagent's type, the session id, the folder, the first 400 characters of the
+shell command (or the file) that was judged, the agent's tool name, and the error of an allow that came from a failure.
+A secret that the hub can see in a command is replaced by `[redacted: KIND]`; other text is kept as typed, so the
+file is as private as your shell history. A `pre-mcp` line counts
+a call of a drgnx tool. This log and the bridge's keep at most 16 MiB each: at 8 MiB a file moves to `NAME.1`, in place
+of the one before. `drgnx agents hook stats
+[--since 2d | 24h | 2026-11-28] [--json]` shows:
+
+- the refusals by rule, by agent (a subagent by its type) and by session, and the calls that ran because the hook
+  failed or because the hub answered late;
+- for each agent, the calls of drgnx's tools and of the built-in ones (search, read, edit and shell), and the share of
+  drgnx's. A built-in call that a hook refused counts too: the agent reached for it;
+- for each drgnx tool and op, the calls and the errors. The outside agent's bridge writes them to
+  `<state>/hub/agents-bridge.jsonl`, with the names only: no argument and no text. A session inside the hub is not
+  counted there.
+
+The counts are of what the two halves of each log hold. They start with the entries that `agents setup` writes for `pre-mcp`: run it again after an update. opencode's
+plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are only in the bridge's counts.
+
+## Trusted folders
+
+Git runs what a repository's own config names (`core.fsmonitor`, `diff.external`, the pager). So a chat's `git status`
+and its kin count as reads only inside a folder that you trusted; outside one, they ask like any other command. The
+list is `<state>/trusted-folders.toml`, and only you change it, from a terminal:
+
+```sh
+drgnx trust add PATH      # trust PATH and every folder in it
+drgnx trust remove PATH   # stop trusting PATH (inside a trusted folder: mark it untrusted)
+drgnx trust list [--json] # the file and its folders
+```
+
+A relative PATH is taken from the current folder. `/`, your home folder, a temp folder and a folder that holds one of
+them are never trusted as a whole. The change counts at once. An agent cannot call it: the hub refuses the method
+`agents/trust-folder` to every connection but yours. A file that the hub cannot read stays as it is, and the change is
+refused with the reason.
 
 ## Running a scripted session
 
-`ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` plays a turns file through
+`drgnx agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` plays a turns file through
 a running hub, as you would by hand: it starts one session of the profile, sends each turn's message, answers each
 permission request with the word the turn lists (`allow`, `allow-always`, `reject`, `reject-always`; a request after a
 cancel is always rejected), stops a turn at `cancel_after_s`, asks the agent to compact for a `compact` turn, and ends
@@ -183,6 +278,6 @@ yours. The exit is 0 when every turn ended and every `expect` held, 1 when a tur
 or the agent exited, and 2 when the session did not start. `--json` prints one object (`exit`, `session`,
 `turn_count`, `turns`).
 
-A provider key goes in only through a pipe: `printf 'openrouter=%s\n' "$KEY" | ratatoskr agents run … --keys-fd 0`.
+A provider key goes in only through a pipe: `printf 'openrouter=%s\n' "$KEY" | drgnx agents run … --keys-fd 0`.
 The command refuses a terminal or a regular file on that descriptor, sends the key once to the hub's gateway and never
 writes it anywhere.

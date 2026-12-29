@@ -9,15 +9,15 @@
 //!
 //! test-pattern: process (P). The waits are the worker's deadlines, set to what a failing grammar needs, never more.
 
+use holl::proc::{Command, Io};
 use hrafn::Lang;
 use hrafn::chunk::worker::{Init, Launch, Started, Worker, WorkerError, WorkerSpec};
 use hrafn::chunk::{BUDGET, chunk_file_refs};
-use ratatoskr::proc::{Command, Io};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const BIN: &str = env!("CARGO_BIN_EXE_drgnx");
 
 /// Starts the worker plainly, in a process group of its own; the pids it started are kept.
 struct Plain {
@@ -74,9 +74,8 @@ fn alive(pid: i32) -> bool {
 
 /// (library path, sha256) of the grammar NAME the pack job built, or of FILE in its `fixtures`.
 fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
-    let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
-    let grammars =
-        PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
+    let lock = PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
+    let grammars = PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
     let path = if let Some(fx) = name.strip_prefix("fixture:") {
         lock.parent()
             .unwrap()
@@ -87,9 +86,10 @@ fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
             skald::registry::from_lock(&eitri::fs::read(b, &lock).unwrap(), &grammars).unwrap();
         entries
             .into_iter()
-            .find(|e| e.name == name)
+            .find(|e| e.name() == name)
             .unwrap_or_else(|| panic!("{name} is not in the lock"))
-            .lib
+            .lib()
+            .to_path_buf()
     };
     let sha =
         skald::job::file_sha256(b, &path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -147,7 +147,7 @@ fn the_worker_chunks_a_file_exactly_as_the_in_process_chunker_does() {
         let (chunks, symbols, refs) = w.chunk(b, "Cache.cs", false, &text, BUDGET).unwrap();
         let (c2, s2, r2) = chunk_file_refs(
             b,
-            &ratatoskr::parse_worker::test_set(b),
+            &holl::parse_worker::test_set(b),
             "Cache.cs",
             Lang::Csharp,
             false,
@@ -241,12 +241,12 @@ fn a_grammar_that_spins_is_cut_at_the_deadline_and_killed() {
     .unwrap();
 }
 
-/// The hub reads the fetched packs from `active.eld` and the lock: a pack the built-in set does not have, with `:hrafn`
-/// queries and a built, hashed library; the built-in ones, and one whose library is missing, are left out.
+/// The hub reads the fetched packs from their records: a pack the built-in set does not have, with `hrafn` queries and a
+/// built, hashed library; the built-in ones, one with no record and one whose library is missing are left out.
 #[test]
-fn the_hub_finds_the_fetched_packs_in_active_eld() {
+fn the_hub_finds_the_fetched_packs_by_their_records() {
     saman::entry(|b2| {
-        use runstav::paths::{Env, config_dir, data_dir, state_dir};
+        use runstav::paths::{Env, data_dir};
         let dir = tempfile::tempdir().unwrap();
         let b = dir.path().to_str().unwrap().to_owned();
         let env = Env::new(
@@ -260,27 +260,33 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
             rustix::process::geteuid().as_raw(),
         );
         let (real_lib, sha) = lib_of(b2, "c-sharp");
-        let libdir = data_dir(&env).join("grammars/c-sharp/abc123");
-        // the platform's library name, as the lock's reader builds it (`.dylib` on macOS)
+        // the platform's library name (`.dylib` on macOS)
         let lib_name = format!("libtree-sitter-c-sharp.{}", skald::job::LIB_EXT);
-        eitri::fs::create_dir_all(b2, &libdir).unwrap();
-        eitri::fs::copy(b2, &real_lib, libdir.join(&lib_name)).unwrap();
-        eitri::fs::create_dir_all(b2, config_dir(&env)).unwrap();
-        eitri::fs::write(
-            b2,
-            config_dir(&env).join("drgnx.lock.eld"),
-            format!("(:grammars ((c-sharp :commit \"abc123\" :lib-sha256 \"{sha}\")))"),
-        )
-        .unwrap();
-        // the fetched pack's folder: the csharp pack under another name and extension
-        let pack = dir.path().join("packs/csx");
+        let packs = data_dir(&env).join("packs");
+        let record = skald::installed::Record::new(
+            "v1".to_owned(),
+            skald::installed::Origin::Folder {
+                path: dir.path().join("sources"),
+            },
+            vec![skald::installed::Built {
+                name: "c-sharp".to_owned(),
+                commit: "abc123".to_owned(),
+                tree_sha256: "0".repeat(64),
+                lib_sha256: sha.clone(),
+                abi: 15,
+            }],
+        );
+        // the fetched pack's version folder: the csharp pack under another name and extension
+        let pack = packs.join("csx/v1");
         eitri::fs::create_dir_all(b2, pack.join("queries")).unwrap();
+        let libdir = pack.clone();
+        eitri::fs::copy(b2, &real_lib, libdir.join(&lib_name)).unwrap();
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
-        let manifest = eitri::fs::read_to_string(b2, src.join("pack.eld"))
+        let manifest = eitri::fs::read_to_string(b2, src.join("pack.toml"))
             .unwrap()
-            .replace(":pack \"csharp\"", ":pack \"csx\"")
-            .replace(":extensions (\"cs\")", ":extensions (\"xcs\")");
-        eitri::fs::write(b2, pack.join("pack.eld"), manifest).unwrap();
+            .replace("pack = \"csharp\"", "pack = \"csx\"")
+            .replace("extensions = [\"cs\"]", "extensions = [\"xcs\"]");
+        eitri::fs::write(b2, pack.join("pack.toml"), manifest).unwrap();
         for f in ["chunks.scm", "tags.scm"] {
             eitri::fs::copy(
                 b2,
@@ -289,20 +295,15 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
             )
             .unwrap();
         }
-        let active = format!(
-            "(:version 1 :packs ((csx :manifest \"{m}\" :grammars ((c-sharp . \"{l}\")))
-           (csharp :manifest \"{src}/pack.eld\" :grammars ((c-sharp . \"{l}\")))
-           (gone :manifest \"{dir}/packs/gone/pack.eld\" :grammars nil)))",
-            m = pack.join("pack.eld").display(),
-            l = libdir.display(),
-            src = src.display(),
-            dir = dir.path().display(),
-        );
-        eitri::fs::create_dir_all(b2, state_dir(&env).join("packs")).unwrap();
-        eitri::fs::write(b2, state_dir(&env).join("packs/active.eld"), active).unwrap();
+        // a built-in pack's name is left out whatever its record says; a folder with no record is no pack
+        for name in ["csharp", "gone"] {
+            eitri::fs::create_dir_all(b2, packs.join(name).join("v1")).unwrap();
+        }
+        skald::installed::write(b2, &packs, "csharp", &record).unwrap();
+        skald::installed::write(b2, &packs, "csx", &record).unwrap();
 
-        let got = ratatoskr::parse_worker::fetched(b2, &env);
-        assert_eq!(got.len(), 1, "csharp is built in and gone has no folder");
+        let got = holl::parse_worker::fetched(b2, &env);
+        assert_eq!(got.len(), 1, "csharp is built in and gone has no record");
         let f = &got[0];
         assert_eq!(f.spec.pack, "csx");
         assert_eq!(f.spec.grammar, "c-sharp");
@@ -318,7 +319,7 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
         );
         // no library, no pack
         eitri::fs::remove_file(b2, libdir.join(&lib_name)).unwrap();
-        assert!(ratatoskr::parse_worker::fetched(b2, &env).is_empty());
+        assert!(holl::parse_worker::fetched(b2, &env).is_empty());
     })
     .unwrap();
 }
@@ -367,7 +368,7 @@ fn the_worker_finds_and_scans_exactly_as_the_built_in_c_sharp_does() {
         let (mut w, _) = worker("csharp", "c-sharp", lib, sha, csharp_init(b));
         let found = w.find(b, "Foo($A)", PROBE_TEXT).unwrap();
         let own = hrafn::structural::Pattern::new(
-            &ratatoskr::parse_worker::test_set(b),
+            &holl::parse_worker::test_set(b),
             Lang::Csharp,
             "Foo($A)",
             None,
@@ -392,8 +393,8 @@ fn the_worker_finds_and_scans_exactly_as_the_built_in_c_sharp_does() {
             names: i.names.clone(),
         };
         let mut parser = tree_sitter::Parser::new();
-        let lock = std::path::PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").unwrap());
-        let grammars = std::path::PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").unwrap());
+        let lock = std::path::PathBuf::from(stig::var_os("DRGNX_PACK_LOCK").unwrap());
+        let grammars = std::path::PathBuf::from(stig::var_os("DRGNX_PACK_GRAMMARS").unwrap());
         let loaded = skald::registry::Grammars::load_lock(b, &lock, &grammars)
             .unwrap()
             .get("c-sharp")

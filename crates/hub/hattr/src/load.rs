@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use runstav::methods::gateway::ProviderConfig;
 use serde_json::Value;
-use skipan::{Kind, Level, Merge, Options, Scope, SettingsSnapshot};
+use skipan::{Kind, Level, Options, Scope, SettingsSnapshot};
 
 use super::{OnError, RUNTIME, RuntimeValues, STYLE_KEY, defaults, overrides, providers};
 
@@ -199,7 +199,7 @@ pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
                 Kind::Value,
                 default,
                 Options {
-                    merge: Merge::Replace,
+                    merge: s.merge,
                     on_error: match s.on_error {
                         OnError::Strict => skipan::OnError::Strict,
                         OnError::LastGood => skipan::OnError::LastGood,
@@ -335,6 +335,7 @@ pub(crate) fn assemble(stack: &skipan::Settings, read: &LastRead) -> Loaded {
     let (providers, skipped) = providers::table(&d.presets, &values.ai_providers);
     let mut problems: Vec<Problem> = read.problems.iter().map(|t| problem(t)).collect();
     problems.extend(skipped_problems(skipped));
+    problems.extend(old_keys(&snap, &values));
     let mut kept = Kv::default();
     for s in RUNTIME.iter().filter(|s| s.on_error == OnError::LastGood) {
         if snap
@@ -354,6 +355,41 @@ pub(crate) fn assemble(stack: &skipan::Settings, read: &LastRead) -> Loaded {
     }
 }
 
+/// One problem for each key that an earlier version had and that does nothing now, where SNAP's files or VALUES have it.
+fn old_keys(snap: &SettingsSnapshot, values: &RuntimeValues) -> Vec<Problem> {
+    let mut out = vec![];
+    if let Some(key) = overrides::old_sizing_key(&values.jobs_sizing) {
+        out.push(old_key(snap, "jobs.sizing", &format!("jobs.sizing.{key}")));
+    }
+    let folders = crate::disk::OLD_MAX_FOLDERS;
+    if snap
+        .provenance(folders)
+        .is_ok_and(|p| p.level != Level::BuiltIn)
+    {
+        out.push(old_key(snap, folders, folders));
+    }
+    out
+}
+
+/// The problem of the old key KEY, which the value of SETTING holds.
+fn old_key(snap: &SettingsSnapshot, setting: &str, key: &str) -> Problem {
+    let source = snap.provenance(setting).ok().map(|p| p.source);
+    let (at, line) = match source {
+        Some(skipan::Source::File { path, line }) => {
+            (format!("{}:{line}: ", path.display()), Some(line))
+        }
+        _ => (String::new(), None),
+    };
+    Problem {
+        setting: RUNTIME.iter().map(|s| s.name).find(|n| *n == setting),
+        line,
+        text: format!(
+            "{at}`{key}` is an old key that does nothing now (the runners keep the results of builds): remove it; the next \
+             version does not know it"
+        ),
+    }
+}
+
 /// SNAP's runtime values for SCOPE: each setting's value in effect, decoded.  A value that does not decode (only a
 /// seeded one can not) leaves the shipped default.
 pub(crate) fn values_in(snap: &SettingsSnapshot, scope: &Scope) -> RuntimeValues {
@@ -364,6 +400,14 @@ pub(crate) fn values_in(snap: &SettingsSnapshot, scope: &Scope) -> RuntimeValues
         {
             tracing::warn!("the value of {} is not used: {}", s.name, e.message);
         }
+    }
+    // a user who set only `search.battery-gpu = "pause"` holds every local source on battery: the shipped `battery-engine`
+    // does not start the built-in model there. A `battery-engine` that is set is taken as it is
+    let shipped = snap
+        .provenance_in("search.battery-engine", scope)
+        .is_ok_and(|p| p.level == Level::BuiltIn);
+    if shipped && values.search_battery_gpu.as_deref().map(str::trim) == Some("pause") {
+        values.search_battery_engine = false;
     }
     values
 }

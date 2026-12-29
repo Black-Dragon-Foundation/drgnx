@@ -1,6 +1,7 @@
 //! Hubs under test (a process in its own temporary root) and the connections to them.
 
 use crate::matcher::{self, Captures};
+use draugr::StdChild as Child;
 use hmac::{Hmac, KeyInit, Mac};
 use runstav::paths::{self, Env};
 use serde_json::Value;
@@ -10,7 +11,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -60,11 +60,11 @@ pub struct Root {
 /// A scenario hub's log level when the caller sets none: info, and a session's turn stages at debug (sending, the
 /// snapshot before it, the prompt written, each update read and applied), and the stages of the long request paths
 /// (`ratatoskr::stages`: a fork, a session's launch, a tool call), so a failure's log tail names the stage.
-pub const HUB_LOG: &str = "info,ratatoskr::agents::session=debug,ratatoskr::stages=debug";
+pub const HUB_LOG: &str = "info,einherjar::session=debug,ratatoskr::stages=debug";
 
 impl Root {
     pub(crate) fn new(b: &saman::Blocking) -> Result<Arc<Root>, String> {
-        let roots = std::env::var_os("DRGNX_CONFORMANCE_ROOTS").map(PathBuf::from);
+        let roots = stig::var_os("DRGNX_CONFORMANCE_ROOTS").map(PathBuf::from);
         let (parent, prefix) = match &roots {
             Some(r) => (
                 r.parent().unwrap_or(Path::new("/")),
@@ -106,7 +106,7 @@ impl Root {
         b: &saman::Blocking,
         extra: Vec<(String, String)>,
     ) -> BTreeMap<String, String> {
-        self.base_env_from(b, extra, |k| std::env::var(k).ok())
+        self.base_env_from(b, extra, stig::var)
     }
 
     /// [`Root::base_env`] with the caller's environment read through GET: the stand-in machine's files written, then
@@ -162,8 +162,7 @@ impl Root {
         // a failure) names the stage a session stopped at
         vars.insert(
             "DRGNX_RATATOSKR_LOG".into(),
-            std::env::var("DRGNX_RATATOSKR_LOG")
-                .ok()
+            stig::var("DRGNX_RATATOSKR_LOG")
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| HUB_LOG.into()),
         );
@@ -203,7 +202,7 @@ impl Root {
             eitri::fs::write(
                 b,
                 exec.join("test-machine.json"),
-                r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+                r#"{
 "disk_free_gb": 1000, "disk_total_gb": 2000, "mem_available_mib": 65536}"#,
             ),
             "write the hub's quiet machine facts",
@@ -228,7 +227,7 @@ pub fn root_vars(b: &saman::Blocking, root: &Root) -> BTreeMap<&'static str, Str
         b,
         root,
         &Env {
-            vars: root.env_vars(vec![], |k| std::env::var(k).ok()),
+            vars: root.env_vars(vec![], stig::var),
             uid: unsafe { libc::geteuid() },
         },
     )
@@ -613,60 +612,161 @@ fn starved_since(before: &BTreeMap<u32, u64>, now: &BTreeMap<u32, u64>) -> Durat
     Duration::from_nanos(most)
 }
 
+/// The processes a wait depends on, once each and in the order given: the HUB (when there is one) and then the OTHERS (a
+/// bridge or helper that a connection talks to, a child the row spawned). The one rule for the set; the window of every
+/// wait is the own time of all of them, because a wait that looks at the hub alone charges the time that the host kept
+/// a bridge, or a child it waits for, from running (gate c26b, 2026-12-18: load average 59, a bridge that had just
+/// started was charged 5 s in which the hub was idle).
+pub fn watched(hub: Option<u32>, others: impl IntoIterator<Item = Option<u32>>) -> Vec<u32> {
+    let mut set: Vec<u32> = Vec::new();
+    for pid in hub.into_iter().chain(others.into_iter().flatten()) {
+        if !set.contains(&pid) {
+            set.push(pid);
+        }
+    }
+    set
+}
+
 /// How often a wait looks at what the hub is doing.
 pub const SLICE: Duration = Duration::from_millis(100);
 
 /// A wait's deadline that does not run while the hub is blocked on the disk, nor while the host did not run this
 /// process.  A hub on a loaded machine answers late because the disk made it wait, not because it hangs or is slow in
-/// its own work; that time is not charged, so the limit still ends a hub that has stopped answering while it is idle or
+/// its own work; that time is not charged, for [`DISK_WINDOWS`] windows at most (a hub that stays on its disk longer is
+/// charged, so the limit still ends it), and the limit still ends a hub that has stopped answering while it is idle or
 /// running.  A host that freezes the whole run (a paused VM) spends one step of the window per look, not the freeze
 /// ([`stund::Budget`]); a wait the host never runs ends at six windows and says so ([`Deadline::ended`]).
 pub struct Deadline {
     budget: stund::Budget,
-    pid: Option<u32>,
-    /// The hub's threads' run-queue delays at the last look.
+    /// The processes the wait depends on: the hub, and the helper or the children that the row waits for. The one set
+    /// that a wait's window is the own time of (thread ids are machine-wide, so one map of delays serves all of them).
+    pids: Vec<u32>,
+    /// The watched threads' run-queue delays at the last look.
     delays: BTreeMap<u32, u64>,
     /// The time of the last look, and what the window did not charge so far: the hub waited on its disk, or was kept
     /// from running. A failure names both (the window is the hub's own time; the machine's part is said, not hidden).
     last: Option<stund::real::Instant>,
     on_disk: Duration,
     not_run: Duration,
+    /// The most disk time the window does not charge: [`DISK_WINDOWS`] windows.
+    disk_cap: Duration,
+    /// When the row's waits end in real time, whatever a window did not charge ([`row_waits_until`]).
+    row_end: Option<stund::real::Instant>,
+    /// The row's end, and not the window, ended this wait.
+    cut: bool,
 }
+
+thread_local! {
+    static ROW_END: std::cell::Cell<Option<stund::real::Instant>> = const { std::cell::Cell::new(None) };
+    /// A test's hold on the row's clock ([`row_ends_when`]).
+    #[cfg(test)]
+    static ROW_HELD: std::cell::Cell<Option<&'static dyn Fn() -> bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The waits of the row that this thread runs end at END, shortly before the row's bound: the run's watchdog ends a row at
+/// its bound with no word of what it waited for, so a wait that fails before it can still ask the hub.
+pub fn row_waits_until(end: stund::real::Instant) {
+    ROW_END.with(|e| e.set(Some(end)));
+    #[cfg(test)]
+    ROW_HELD.set(None);
+}
+
+/// A test holds the row's clock: the row's time is also over once OVER says so (an event of the row's own steps), until
+/// [`row_waits_until`] sets an end again. OVER is kept for the test process's life.
+#[cfg(test)]
+pub fn row_ends_when(over: impl Fn() -> bool + 'static) {
+    ROW_HELD.set(Some(Box::leak(Box::new(over))));
+}
+
+fn held_over() -> bool {
+    #[cfg(test)]
+    return ROW_HELD.get().is_some_and(|over| over());
+    #[cfg(not(test))]
+    false
+}
+
+/// Whether the time of the row that this thread runs is over. The one clock of a row: its waits end by it, and it says
+/// whether another step or repeat starts.
+pub fn row_is_over() -> bool {
+    held_over()
+        || ROW_END
+            .with(std::cell::Cell::get)
+            .is_some_and(|end| stund::real::instant() >= end)
+}
+
+/// How many windows of a hub's disk time a wait does not charge. Past them the disk time is charged: a thread of the hub
+/// that stays in `D` (c51-all2: a 30 s wait ran 3 min, until the stage's guard stopped the shard) ends the wait with a
+/// failure that names the disk, never a hang.
+pub const DISK_WINDOWS: u32 = 2;
 
 impl Deadline {
     pub fn new(within: Duration, pid: Option<u32>) -> Deadline {
         Deadline {
             budget: stund::Budget::new(within, SLICE),
-            pid,
+            pids: pid.into_iter().collect(),
             delays: BTreeMap::new(),
             last: None,
             on_disk: Duration::ZERO,
             not_run: Duration::ZERO,
+            disk_cap: within * DISK_WINDOWS,
+            row_end: ROW_END.with(std::cell::Cell::get),
+            cut: false,
         }
     }
 
-    /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk, nor
-    /// the CREDIT of it: the time the hub wanted to run and the host did not let it ([`starved_since`]).
+    /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk (while
+    /// its disk time is under the cap), nor the CREDIT of it: the time the hub wanted to run and the host did not let it
+    /// ([`starved_since`]).
     fn left_credited(
         &mut self,
         now: stund::real::Instant,
         blocked: bool,
         credit: Duration,
     ) -> Duration {
+        let excused = blocked && self.on_disk < self.disk_cap;
         // one look never gives back more than a slice of disk time: a freeze of the host is the budget's own rule
         if let Some(last) = self.last.replace(now)
-            && blocked
+            && excused
         {
             self.on_disk += now.saturating_duration_since(last).min(SLICE);
         }
         self.not_run += credit;
-        self.budget.look_credited(now, !blocked, credit)
+        let left = self.budget.look_credited(now, !excused, credit);
+        if held_over() {
+            self.cut = !left.is_zero();
+            return Duration::ZERO;
+        }
+        let Some(end) = self.row_end else {
+            return left;
+        };
+        let of_row = end.saturating_duration_since(now);
+        self.cut = of_row.is_zero() && !left.is_zero();
+        left.min(of_row)
     }
 
-    /// The time left now (zero: the wait is over), looking at the hub: blocked on its disk, or kept from running.
+    /// A window that is the own time of every process of PIDS (see [`watched`]).
+    pub fn watching(within: Duration, pids: Vec<u32>) -> Deadline {
+        let mut d = Deadline::new(within, None);
+        d.pids = pids;
+        d
+    }
+
+    /// The processes the window is the own time of (read by the tests of the set).
+    #[cfg(test)]
+    pub fn pids(&self) -> &[u32] {
+        &self.pids
+    }
+
+    /// The time left now (zero: the wait is over), looking at the watched processes: one blocked on its disk, or kept
+    /// from running.
     pub fn left(&mut self, b: &saman::Blocking) -> Duration {
-        let blocked = self.pid.is_some_and(|pid| blocked_on_disk(b, pid));
-        let delays = self.pid.map(|pid| run_delays(b, pid));
+        let blocked = self.pids.iter().any(|&pid| blocked_on_disk(b, pid));
+        let delays = (!self.pids.is_empty()).then(|| {
+            self.pids
+                .iter()
+                .flat_map(|&pid| run_delays(b, pid))
+                .collect::<BTreeMap<_, _>>()
+        });
         self.left_seen(stund::real::instant(), blocked, delays)
     }
 
@@ -701,6 +801,7 @@ impl Deadline {
                 "because the host did not run the wait for {} s",
                 wall.as_secs()
             ),
+            _ if self.cut => "before the row's bound".to_string(),
             _ => format!("within {} ms", within.as_millis()),
         };
         // the machine's part of the wait: the window counts the hub's own time, and the failure says how much was not
@@ -827,6 +928,23 @@ fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<Pause>) -> Receiver<Ms
     rx
 }
 
+/// A connect to PATH, given up after WITHIN. A listener whose accept queue is full holds a connect with no bound of its
+/// own, so it has a thread: one that is given up ends when that listener closes.
+fn connect_within(
+    b: &saman::Blocking,
+    path: &Path,
+    within: Duration,
+) -> std::io::Result<UnixStream> {
+    let (tx, rx) = channel();
+    let path = path.to_path_buf();
+    saman::spawn_thread("domr-connect", move |b| {
+        saman::delivered(tx.send(eitri::socket::connect_unix(b, &path)), "a connect")
+    })
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
+    // timer: deadline — the row's end: a connect into a full queue sends no event
+    saman::recv_timeout(b, &rx, within).map_err(std::io::Error::other)?
+}
+
 fn as_json(line: &str) -> Value {
     serde_json::from_str(line).unwrap_or_else(|_| Value::String(line.to_string()))
 }
@@ -837,16 +955,25 @@ impl Conn {
         self.pause.hold();
     }
 
-    /// Connect to a Unix socket, retrying for up to `retry` (agent sockets appear a moment after the hub).
+    /// Connect to a Unix socket, retrying for up to `retry` (agent sockets appear a moment after the hub). The row's end
+    /// ([`row_waits_until`]) cuts the retry and each connect, as it cuts every wait of the row.
     pub(crate) fn open(b: &saman::Blocking, path: &Path, retry: Duration) -> Result<Conn, String> {
         let begun = Instant::now();
+        let end = ROW_END.with(std::cell::Cell::get);
+        let of_row = |most: Duration| {
+            end.map_or(most, |end| {
+                most.min(end.saturating_duration_since(stund::real::instant()))
+            })
+        };
         let stream = loop {
             // the folder's word ends each wait: its watch is made before the try, so a bind in between is never missed
             let folder = crate::exec::watch_near(b, path)?;
-            match eitri::socket::connect_unix(b, path) {
+            // a connect waits for as long as the listener's queue is full: it has the row's time, not the retry's
+            let within = end.map_or(retry, |_| of_row(Duration::MAX));
+            match connect_within(b, path, within.max(SLICE)) {
                 Ok(s) => break s,
                 Err(e) => {
-                    let left = retry.saturating_sub(begun.elapsed());
+                    let left = of_row(retry.saturating_sub(begun.elapsed()));
                     if left.is_zero() {
                         return Err(format!("cannot connect to {}: {e}", path.display()));
                     }
@@ -906,7 +1033,7 @@ impl Conn {
             c.args(["--reuid", "65534", "--regid", "65534", "--clear-groups"]);
             c
         } else {
-            let mut c = Command::new(std::env::var("SUDO").unwrap_or_else(|_| "sudo".into()));
+            let mut c = Command::new(stig::var("SUDO").unwrap_or_else(|| "sudo".into()));
             c.args(["-n", "-u", "nobody"]);
             c
         };
@@ -950,6 +1077,11 @@ impl Conn {
         })
     }
 
+    /// The window of a wait on this connection: the own time of the hub it works with and of the child it talks to.
+    pub(crate) fn deadline(&self, within: Duration) -> Deadline {
+        Deadline::watching(within, watched(self.hub_pid, [self.child_pid()]))
+    }
+
     /// The pid of the child this connection talks to (none: a socket's connection).
     pub(crate) fn child_pid(&self) -> Option<u32> {
         self.helper.as_ref().map(Child::id)
@@ -965,7 +1097,9 @@ impl Conn {
             .helper
             .as_mut()
             .ok_or("the connection is not a child process")?;
-        let mut deadline = Deadline::new(within, None);
+        // the window is the child's own time, as a hub's is: what the host's disk or run queue kept from it is not
+        // charged (a bridge that gave up still read as running after 3 s on a machine of load 17: c24b, 2026-12-18)
+        let mut deadline = Deadline::new(within, Some(child.id()));
         loop {
             if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
                 return Ok(s);
@@ -1084,7 +1218,7 @@ impl Conn {
             }
             i += 1;
         }
-        let mut deadline = Deadline::new(within, self.hub_pid);
+        let mut deadline = self.deadline(within);
         let mut seen: Vec<String> = Vec::new();
         loop {
             let left = deadline.left(b);
@@ -1171,7 +1305,7 @@ impl Conn {
         within: Duration,
         held: &mut Vec<String>,
     ) -> Result<Value, String> {
-        let mut deadline = Deadline::new(within, self.hub_pid);
+        let mut deadline = self.deadline(within);
         loop {
             let left = deadline.left(b);
             match self.fetch(b, left.min(SLICE)) {
@@ -1238,7 +1372,7 @@ impl Conn {
             *caps = trial;
             None
         };
-        let mut deadline = Deadline::new(within, self.hub_pid);
+        let mut deadline = self.deadline(within);
         loop {
             let Some(w) = missing(&entries, caps) else {
                 return Ok(());
@@ -1268,15 +1402,27 @@ impl Conn {
         }
     }
 
-    /// The very next line must match.
+    /// The very next line must match. PAST: a line of this pattern can come at any time (a link's `ping`), so it is taken
+    /// off the connection and the line after it counts; all of it within WITHIN.
     pub(crate) fn expect_next(
         &mut self,
         b: &saman::Blocking,
         pattern: &Value,
+        past: Option<&Value>,
         within: Duration,
         caps: &mut Captures,
     ) -> Result<Value, String> {
-        match self.pull(b, within) {
+        let deadline = Instant::now() + within;
+        let next = loop {
+            let next = self.pull(b, deadline.saturating_duration_since(Instant::now()));
+            let passed = past.is_some_and(|p| {
+                matches!(&next, Ok(Some(line)) if matcher::matches(p, &as_json(line), &mut caps.clone()).is_ok())
+            });
+            if !passed {
+                break next;
+            }
+        };
+        match next {
             Ok(Some(line)) => {
                 let v = as_json(&line);
                 matcher::matches(pattern, &v, caps)
@@ -1422,10 +1568,12 @@ mod tests {
         }
     }
 
-    /// GOT is WANT, to a millisecond (the deadline began a moment before the test read its own clock).
-    fn near(got: Duration, want: Duration) {
-        let off = got.abs_diff(want);
-        assert!(off < Duration::from_millis(1), "{got:?} is not {want:?}");
+    /// The time that D's window begins at. D read the clock when it was made, and a loaded machine may run the test some
+    /// milliseconds later: a first look that charges nothing takes that stretch out, so every value after it is exact.
+    fn begins(d: &mut Deadline) -> stund::real::Instant {
+        let at = stund::real::instant();
+        d.left_at(at, true);
+        at
     }
 
     /// A connection that a step ends is closed at once for the hub, though its reader thread still holds the socket.
@@ -1449,18 +1597,18 @@ mod tests {
     fn a_deadline_does_not_run_while_the_hub_is_blocked_on_the_disk() {
         let mut d = Deadline::new(Duration::from_secs(5), None);
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         // looks every 100 ms (a slice) with the hub free: charged
         for _ in 0..30 {
             at += ms(100);
             d.left_at(at, false);
         }
-        near(d.left_at(at + ms(100), false), ms(1900));
+        assert_eq!(d.left_at(at + ms(100), false), ms(1900));
         at += ms(100);
         // 4 s with the hub blocked (in slices): not charged, the 1.9 s are still left
         for _ in 0..40 {
             at += ms(100);
-            near(d.left_at(at, true), ms(1900));
+            assert_eq!(d.left_at(at, true), ms(1900));
         }
         // 1.9 s more with the hub free: over
         for _ in 0..19 {
@@ -1475,11 +1623,11 @@ mod tests {
     #[test]
     fn a_deadline_does_not_run_while_the_host_does_not_run_the_wait() {
         let mut d = Deadline::new(Duration::from_secs(10), None);
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         at += Duration::from_millis(100);
-        near(d.left_at(at, false), Duration::from_millis(9900));
+        assert_eq!(d.left_at(at, false), Duration::from_millis(9900));
         at += Duration::from_secs(13);
-        near(d.left_at(at, false), Duration::from_millis(9800));
+        assert_eq!(d.left_at(at, false), Duration::from_millis(9800));
         assert_eq!(d.ended(Duration::from_secs(10)), "within 10000 ms");
         for _ in 0..5 {
             at += Duration::from_secs(13);
@@ -1488,6 +1636,55 @@ mod tests {
         assert!(d.left_at(at + Duration::from_secs(13), false).is_zero());
         let said = d.ended(Duration::from_secs(10));
         assert!(said.contains("the host did not run the wait for"), "{said}");
+    }
+
+    /// A hub that stays on its disk is not waited for without end (c51-all2: a 30 s wait ran 3 min while a thread of the
+    /// hub stayed in `D`, until the stage's guard stopped the shard): its disk time is not charged for two windows, then it
+    /// is, and the failure names it.
+    #[test]
+    fn a_hub_that_stays_on_its_disk_ends_the_wait_after_two_windows_of_disk_time() {
+        let ms = Duration::from_millis;
+        let mut held = Deadline::new(Duration::from_secs(1), Some(1));
+        let mut at = stund::real::instant();
+        let mut ended_after = None;
+        for n in 1..=40u64 {
+            at += ms(100);
+            if held.left_credited(at, true, Duration::ZERO).is_zero() {
+                ended_after = Some(n * 100);
+                break;
+            }
+        }
+        let after = ended_after.expect("the wait ended");
+        assert!(
+            (3000..=3200).contains(&after),
+            "two windows of disk time, then the window: ended after {after} ms"
+        );
+        let said = held.ended(Duration::from_secs(1));
+        assert!(said.contains("the hub waited on its disk"), "{said}");
+    }
+
+    /// A wait whose window is not charged (the hub on its disk) still ends before the row's bound, and says so: the watchdog
+    /// would end the row with no answer to its `on_failure`.
+    #[test]
+    fn a_wait_ends_before_the_rows_bound_whatever_is_not_charged() {
+        let s = Duration::from_secs;
+        let start = stund::real::instant();
+        row_waits_until(start + s(110));
+        let mut d = Deadline::new(s(100), Some(1));
+        let mut at = start;
+        for _ in 0..1099 {
+            at += Duration::from_millis(100);
+            assert!(!d.left_credited(at, true, Duration::ZERO).is_zero());
+        }
+        assert!(
+            d.left_credited(start + s(110), true, Duration::ZERO)
+                .is_zero()
+        );
+        assert!(
+            d.ended(s(100)).starts_with("before the row's bound"),
+            "{}",
+            d.ended(s(100))
+        );
     }
 
     /// A hub that is slow by itself (free to run, not on its disk) ends the window at its limit, and the failure names no
@@ -1524,6 +1721,38 @@ mod tests {
                 && said.contains("50 ms the host kept it from running"),
             "{said}"
         );
+    }
+
+    /// The set of a wait's processes holds each once, in order, and skips what is not there.
+    #[test]
+    fn the_watched_set_is_the_hub_and_the_others_once_each() {
+        assert_eq!(
+            watched(Some(5), [Some(7), None, Some(5), Some(9), Some(7)]),
+            vec![5, 7, 9]
+        );
+        assert_eq!(watched(None, [Some(3), None]), vec![3]);
+        assert!(watched(None, [None, None]).is_empty());
+    }
+
+    /// A window is the own time of the processes it is given, so a wait on a bridge looks at the bridge too, and a
+    /// window with no process to look at is not made for a wait that has one.
+    #[test]
+    fn a_connections_window_watches_its_hub_and_its_child() {
+        saman::entry(|b| {
+            let child = Command::new("cat")
+                .spawn(b, Io::Pipe, Io::Pipe, Io::Null)
+                .unwrap();
+            let child_pid = child.id();
+            let mut conn = Conn::from_child(child).unwrap();
+            // a pid that is not the hub's here: the set is read, no process is looked at
+            conn.hub_pid = Some(1);
+            let d = conn.deadline(Duration::from_secs(5));
+            assert_eq!(d.pids(), [1, child_pid]);
+            // no hub (a row with none): the child alone
+            conn.hub_pid = None;
+            assert_eq!(conn.deadline(Duration::from_secs(5)).pids(), [child_pid]);
+        })
+        .unwrap();
     }
 
     /// The entries a row wants come in one event or in two: the step holds in both, takes the events of its session
@@ -1607,13 +1836,13 @@ mod tests {
     fn a_deadline_does_not_run_while_the_hub_is_kept_from_running() {
         let mut d = Deadline::new(Duration::from_secs(5), None);
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         at += ms(100);
-        near(d.left_credited(at, false, ms(60)), ms(4960));
+        assert_eq!(d.left_credited(at, false, ms(60)), ms(4960));
         at += ms(100);
-        near(d.left_credited(at, false, ms(100)), ms(4960));
+        assert_eq!(d.left_credited(at, false, ms(100)), ms(4960));
         at += ms(100);
-        near(d.left_credited(at, false, Duration::ZERO), ms(4860));
+        assert_eq!(d.left_credited(at, false, Duration::ZERO), ms(4860));
     }
 
     /// A hub's own look: the first one is the baseline (nothing credited), the next credits what its busiest thread was
@@ -1622,19 +1851,19 @@ mod tests {
     fn a_looked_at_hub_credits_what_its_busiest_thread_was_kept_from_running() {
         let mut d = Deadline::new(Duration::from_secs(5), Some(1));
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         let delay = |tid: u32, ms: u64| -> Option<BTreeMap<u32, u64>> {
             Some([(tid, ms * 1_000_000), (tid + 1, 0)].into())
         };
         at += ms(100);
         // a thread already 900 ms behind at the first look: the baseline, not this wait's
-        near(d.left_seen(at, false, delay(1, 900)), ms(4900));
+        assert_eq!(d.left_seen(at, false, delay(1, 900)), ms(4900));
         at += ms(100);
         // 60 ms more behind over a 100 ms stretch: 40 ms charged
-        near(d.left_seen(at, false, delay(1, 960)), ms(4860));
+        assert_eq!(d.left_seen(at, false, delay(1, 960)), ms(4860));
         // a hub nobody looked at (no pid) credits nothing
         at += ms(100);
-        near(d.left_seen(at, false, None), ms(4760));
+        assert_eq!(d.left_seen(at, false, None), ms(4760));
     }
 
     #[test]
@@ -1657,7 +1886,7 @@ mod tests {
             // "no grammar for rust" (the macOS conformance run's search/run-pattern)
             let root = Root::new(b).unwrap();
             let caller = |k: &str| match k {
-                "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.eld".to_owned()),
+                "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.toml".to_owned()),
                 "DRGNX_PACK_GRAMMARS" => Some("/packs/grammars".to_owned()),
                 _ => None,
             };
@@ -1665,7 +1894,7 @@ mod tests {
             assert_eq!(
                 (env.get("DRGNX_PACK_LOCK"), env.get("DRGNX_PACK_GRAMMARS")),
                 (
-                    Some(&"/packs/drgnx.lock.eld".to_owned()),
+                    Some(&"/packs/drgnx.lock.toml".to_owned()),
                     Some(&"/packs/grammars".to_owned())
                 )
             );
@@ -1707,8 +1936,7 @@ mod tests {
         saman::entry(|b| {
             let root = Root::new(b).unwrap();
             let env = root.base_env(b, vec![]);
-            let want = std::env::var("DRGNX_RATATOSKR_LOG")
-                .ok()
+            let want = stig::var("DRGNX_RATATOSKR_LOG")
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| HUB_LOG.into());
             assert_eq!(env.get("DRGNX_RATATOSKR_LOG"), Some(&want));
@@ -1718,6 +1946,25 @@ mod tests {
                 env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
                 Some("warn")
             );
+        })
+        .unwrap();
+    }
+
+    /// Catches: a target of the filter that names no module any more, so the lines it asks for are never in a failure's log
+    /// (the sessions moved to a crate of their own, and a red run did not say where its turn stopped).
+    #[test]
+    fn each_target_of_the_hubs_log_is_one_that_logs() {
+        saman::entry(|b| {
+            let hub = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            let stages = eitri::fs::read_to_string(b, hub.join("eykt/src/stages.rs")).unwrap();
+            let targets = HUB_LOG.split(',').filter_map(|d| d.split_once('='));
+            for (target, _) in targets {
+                let (krate, module) = target.split_once("::").unwrap();
+                let at = hub.join(krate).join("src").join(module.replace("::", "/"));
+                let is_module = eitri::fs::present(b, at.with_extension("rs"));
+                let named = stages.contains(&format!("target: \"{target}\""));
+                assert!(is_module || named, "nothing logs as {target}");
+            }
         })
         .unwrap();
     }
@@ -1737,19 +1984,18 @@ mod tests {
     }
 
     #[test]
-    fn a_scenario_hub_reads_a_quiet_machine_whatever_the_hosts_pressure() {
+    fn a_scenario_hub_reads_a_machine_of_room_whatever_the_hosts_disk_and_memory() {
         saman::entry(|b| {
-            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
-            // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
+            // the local runner's probe (`jord::linux::probe::Probe::machine`) reads the host's memory and disk for
+            // admission, unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`);
+            // the pressure is the look's, never this file's
             let root = Root::new(b).unwrap();
             root.base_env(b, vec![]);
             let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
             let text = eitri::read_string(b, &file, eitri::SMALL_FILE)
                 .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-            for k in ["mem_some10", "cpu_some10", "io_full10"] {
-                assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
-            }
+            assert!(v.get("psi").is_none(), "{v}");
             assert!(v["mem_available_mib"].as_u64() >= Some(32768));
             assert!(v["disk_free_gb"].as_u64() >= Some(100));
         })

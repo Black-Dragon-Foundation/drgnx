@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use forseti::JobTrust;
 use forseti::disk::{DiskItem, ItemKind};
+use jord::gitro::{GIT_OBJECTS_INSIDE, GitRo};
 use rustix::fs::FlockOperation;
 use sha2::{Digest, Sha256};
 
@@ -277,7 +278,21 @@ pub fn lease(
             Register::open(b, root)
                 .and_then(|mut r| register(b, &mut r, &paths, key, n, super::register::epoch_s()))
                 .map_err(|e| SyncError::Io(io::Error::other(e.to_string())))?;
-            let Some(held) = hold(b, &paths, inputs, || move_to(&paths))? else {
+            let mut wrote = false;
+            let held = hold(b, &paths, inputs, || {
+                wrote = true;
+                move_to(&paths)
+            });
+            // a read of its size that met the checkout, also one that failed on the way, does not stay
+            let noted = if wrote {
+                let id = format!("slot:{}", key.instance_id(n));
+                Register::open(b, root).and_then(|mut r| r.wrote(b, &[id]))
+            } else {
+                Ok(())
+            };
+            let held = held?;
+            noted.map_err(|e| SyncError::Io(io::Error::other(e.to_string())))?;
+            let Some(held) = held else {
                 return Ok(None);
             };
             if let Some(w) = worktree {
@@ -533,6 +548,15 @@ fn remove_dot_git(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
 /// Every file of slot P with its blob id, as the slot's index holds it after `update` (what the output pool compares
 /// with a folder's manifest). Paths that are not UTF-8 are left out.
 pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, String)>> {
+    Ok(tree_files(b2, p)?
+        .into_iter()
+        .map(|t| (t.path, t.blob))
+        .collect())
+}
+
+/// [`tree_blobs`] with each file's git mode: the slot's listing that a runner compares with the hub's (a gitlink is no
+/// file and is left out).
+pub fn tree_files(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<forseti::passkey::TreeFile>> {
     let git = Git {
         git_dir: p.git_dir.clone(),
         work_tree: Some(p.slot.clone()),
@@ -549,9 +573,11 @@ pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, St
         .filter_map(|rec| {
             let tab = rec.iter().position(|&b| b == b'\t')?;
             let head = std::str::from_utf8(&rec[..tab]).ok()?;
-            let blob = head.split(' ').nth(1)?;
+            let mut w = head.split(' ');
+            let mode = u32::from_str_radix(w.next()?, 8).ok()?;
+            let blob = w.next()?;
             let path = std::str::from_utf8(&rec[tab + 1..]).ok()?;
-            Some((path.to_string(), blob.to_string()))
+            (mode != 0o160000).then(|| forseti::passkey::TreeFile::new(path, mode, blob))
         })
         .collect())
 }
@@ -587,6 +613,22 @@ pub fn clone_tree(
     })
 }
 
+/// A copy of the folder SRC at DST for one attempt to write: cloned file by file where the file system does, else copied.
+/// It is complete or not there (made beside DST, then renamed), and one that is there stays as it is. SRC is only read.
+pub fn own_copy(b: &saman::Blocking, src: &Path, dst: &Path) -> Result<()> {
+    if eitri::fs::present(b, dst) {
+        return Ok(());
+    }
+    let part = dst.with_extension("part");
+    if eitri::fs::present(b, &part) {
+        eitri::fs::remove_dir_all(b, &part)?;
+    }
+    eitri::fs::create_dir_all(b, &part)?;
+    clone_tree(b, src, &part, false)?;
+    eitri::fs::rename(b, &part, dst)?;
+    Ok(())
+}
+
 fn copy_tree(
     b: &saman::Blocking,
     src: &Path,
@@ -607,11 +649,11 @@ fn copy_tree(
             let mut r = eitri::fs::open(b, &from)?;
             let meta = r.metadata()?;
             // a Mac clones by name (APFS `fclonefileat` makes the file), elsewhere into an open file (FICLONE)
-            let w = if clone_new(&r, &to) {
+            let w = if crate::platform::clone_new(&r, &to) {
                 eitri::open_existing(b, std::path::Path::new(&to))?
             } else {
                 let mut w = eitri::create_exclusive(b, &to, 0o600)?;
-                if !clone(b, &w, &r) {
+                if !crate::platform::clone_file(b, &w, &r) {
                     if reflink_only {
                         return Err(refused(
                             from.as_os_str().as_bytes(),
@@ -639,38 +681,28 @@ fn copy_tree(
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn clone(_b: &saman::Blocking, to: &fs::File, from: &fs::File) -> bool {
-    rustix::fs::ioctl_ficlone(to, from).is_ok()
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn clone(_: &fs::File, _: &fs::File) -> bool {
-    false
-}
-
-/// Makes TO a clone of FROM (APFS): false where the file system can't, and TO isn't made.
-#[cfg(target_os = "macos")]
-fn clone_new(from: &fs::File, to: &Path) -> bool {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn fclonefileat(
-            srcfd: libc::c_int,
-            dst_dirfd: libc::c_int,
-            dst: *const libc::c_char,
-            flags: u32,
-        ) -> libc::c_int;
+/// Whether the file system of DIR clones a file: a real clone of a small file made in DIR (and removed).
+pub fn can_clone(b: &saman::Blocking, dir: &Path) -> bool {
+    let (from, to) = (dir.join("clone-from"), dir.join("clone-to"));
+    let ok = (|| -> Result<bool> {
+        let mut w = eitri::create_exclusive(b, &from, 0o600)?;
+        io::Write::write_all(&mut w, &[1u8; 4096])?;
+        let r = eitri::fs::open(b, &from)?;
+        if crate::platform::clone_new(&r, &to) {
+            return Ok(true);
+        }
+        let w = eitri::create_exclusive(b, &to, 0o600)?;
+        Ok(crate::platform::clone_file(b, &w, &r))
+    })()
+    .unwrap_or(false);
+    for f in [&from, &to] {
+        if let Err(e) = eitri::fs::remove_file(b, f)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            annall::eline!("sleipnir: clone probe: {}: {e}", f.display());
+        }
     }
-    let Ok(name) = std::ffi::CString::new(to.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: an open file, the current directory and a NUL-terminated path; no flags
-    unsafe { fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, name.as_ptr(), 0) == 0 }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn clone_new(_: &fs::File, _: &Path) -> bool {
-    false
+    ok
 }
 
 /// The slot's locks: `flock`s on files in its git dir, so they hold across processes and go with a process that dies.
@@ -681,9 +713,10 @@ pub struct Locks {
     git_dir: PathBuf,
 }
 
-/// A held lock, released when dropped.
+/// A held lock, let go when dropped ([`eitri::LockFile`] unlocks: a copy that a child has does not keep it). Nothing keeps
+/// a slot by such a copy: a job's job-exec takes a lock on a descriptor of its own ([`hold_for_job`]).
 pub struct Held {
-    _file: fs::File,
+    _file: eitri::LockFile,
 }
 
 impl Locks {
@@ -956,8 +989,6 @@ pub fn git_ro(
     })
 }
 
-pub use crate::gitro::{GIT_OBJECTS_INSIDE, GitRo};
-
 fn touch(b: &saman::Blocking, path: &Path) -> io::Result<()> {
     let f = eitri::open_lock(b, std::path::Path::new(&path), 0o666)?;
     f.set_modified(stund::wall())
@@ -1098,10 +1129,13 @@ mod tests {
         .unwrap();
     }
 
-    // [D] a Mac's private copy is an APFS clone (the CI host's volume): every file shares its blocks
-    #[cfg(target_os = "macos")]
+    // [D] where the platform clones by making the copy (a Mac: an APFS clone on the CI host's volume) a private copy is a
+    // clone: every file shares its blocks; a platform that does not says so, and the test has nothing to ask
     #[test]
-    fn darwin_private_copies_are_clones() {
+    fn a_private_copy_is_a_clone_where_the_platform_clones() {
+        if !crate::platform::CLONES_BY_COPY {
+            return;
+        }
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
@@ -1113,7 +1147,7 @@ mod tests {
                 private_copy(b, &p, &dest).unwrap(),
                 CopyKind::Reflink
             ));
-            assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
+            assert_eq!(testutil::tree(b, &dest), testutil::tree(b, &p.slot));
         })
         .unwrap();
     }
@@ -1553,6 +1587,30 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] (the fourth review of the flat folder, 2026-12-28) A read of the slot's size meets its checkout: the size is that of a
+    /// half slot, so it does not stay, also when the checkout fails.
+    #[test]
+    fn a_slot_is_read_again_after_its_checkout() {
+        saman::entry(|b| {
+            for fails in [false, true] {
+                let t = tempfile::tempdir().unwrap();
+                let r = lease(b, t.path(), &key("p"), "in", None, 4, |_| {
+                    let mut reg = Register::open(b, t.path()).unwrap();
+                    assert!(reg.measure(b, Duration::from_secs(60)) > 0, "the setup");
+                    assert!(reg.unread().is_empty(), "the setup");
+                    if fails {
+                        return Err(SyncError::Io(io::Error::other("the disk is full")));
+                    }
+                    Ok(())
+                });
+                assert_eq!(r.is_err(), fails);
+                let reg = Register::open(b, t.path()).unwrap();
+                assert_eq!(reg.unread().len(), 1, "fails: {fails}");
+            }
+        })
+        .unwrap();
+    }
+
     fn lease_at(
         b: &saman::Blocking,
         root: &Path,
@@ -1573,6 +1631,47 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
+    }
+
+    // [D] (the desktop, 2026-12-22: "every slot of its family is in use by jobs at other inputs" ended attempts; one way
+    // to it): a child that another thread starts has a copy of the lock's descriptor until its `exec`. A read lock that
+    // `serve` let go in that time holds the slot from no move. The copy here is that child's, held as long as the test needs
+    #[test]
+    fn a_lock_let_go_is_free_while_a_child_still_has_its_descriptor() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let locks = Locks::of(&paths(t.path(), &key("w"), 0));
+            let read = locks.read(b).unwrap();
+            let childs = read._file.try_clone().unwrap();
+            drop(read);
+            assert!(
+                locks.try_update(b).unwrap().is_some(),
+                "a lock that was let go still holds the slot"
+            );
+            drop(childs);
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a folder): the job's own lock is on a descriptor of its own, so it stays when `serve` lets its lock go
+    #[test]
+    fn the_jobs_lock_stays_when_serve_lets_its_own_go() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let dir = t.path().join("a.1");
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let serves = lease_at(b, t.path(), &key("w"), "i1", None, 4).unwrap();
+            write_job_hold(b, &dir, &serves.paths, "i1").unwrap();
+            let jobs = hold_for_job(b, &dir).unwrap().expect("the slot is at i1");
+            let locks = Locks::of(&serves.paths);
+            drop(serves);
+            assert!(
+                locks.try_update(b).unwrap().is_none(),
+                "the end of serve's lock freed the slot under its job"
+            );
+            drop(jobs);
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): jobs at one tree's inputs share one instance, each with its own read lock

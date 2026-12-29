@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::Finding;
 use super::schema;
-use super::stores::{self, RawGraph, Store};
+use super::stores::{self, RawGraph, Store, StorePaths};
 
 /// The rule ids the scanner implements (`scan.rs`).
 pub const SCAN_RULES: &[&str] = &[
@@ -50,10 +50,26 @@ pub const SCAN_RULES: &[&str] = &[
     "publish-in-transition",
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
+    "no-raw-connection",
+    "no-pragma",
+    // the store's dependency rule (`deps.rs`): enforced on a crate marked `state`, as the store rules are
+    "no-sqlite-dep",
     "no-content-length-framing",
+    "no-listener-outside-owner",
+    // the state types' rule (`state_types.rs`): the `[[state_type]]` rows, always enforced
+    "state-owner",
+    "act-then-record",
+    // the control plane's rule (`plane.rs`): the `[control_plane]` entries, always enforced
+    "no-blocking-on-plane",
+    // the one-caller rule (`one_caller.rs`): the `[[one_caller]]` rows, enforced in every crate
+    "one-caller",
+    // the safe write's rule (`project_writes.rs`): the `[project_writes]` modules, enforced in every crate
+    "project-write-past-safe-write",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -70,9 +86,67 @@ pub struct Table {
     pub store: Vec<Store>,
     #[serde(default)]
     pub raw_graph: RawGraph,
+    /// The one owner of the stores' paths (`stores.rs`, rule `store-path`).
+    #[serde(default)]
+    pub store_paths: StorePaths,
+    /// The state types with one owner module (`state_types.rs`, rule `state-owner`).
+    #[serde(default)]
+    pub state_type: Vec<super::state_types::StateType>,
+    /// The control plane's threads and the calls that wait (`plane.rs`, rule `no-blocking-on-plane`).
+    #[serde(default)]
+    pub control_plane: super::plane::ControlPlane,
+    /// The APIs that one function only may call (`one_caller.rs`, rule `one-caller`).
+    #[serde(default)]
+    pub one_caller: Vec<super::one_caller::OneCaller>,
+    /// The modules that write files of a project (`project_writes.rs`, rule `project-write-past-safe-write`).
+    #[serde(default)]
+    pub project_writes: ProjectWrites,
+    /// The hub's connections to its crates (`ports.rs`, rule `host-port`).
+    #[serde(default)]
+    pub ports: super::ports::Ports,
     /// The concurrency standard's tables.
     #[serde(default)]
     pub concurrency: Concurrency,
+    /// The control loops (`loops.rs`, rules `loop-*`).
+    #[serde(default)]
+    pub control_loop: Vec<super::loops::ControlLoop>,
+    /// The machine signals and their one reader (`loops.rs`, rule `one-signal-reader`).
+    #[serde(default)]
+    pub signal: Vec<super::loops::Signal>,
+    /// The control-loops rules' tree-wide entries (`loops.rs`, rule `one-backoff`).
+    #[serde(default)]
+    pub control_loops: super::loops::LoopsTable,
+}
+
+/// `[project_writes]`: the modules that write files of a project, and the writes that do not compare.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectWrites {
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Paths as a call is written (`eitri::replace_file`).
+    #[serde(default)]
+    pub apis: Vec<String>,
+    /// The files that hold texts, where a file is removed in one function only.
+    #[serde(default)]
+    pub removal: Removal,
+}
+
+/// `[project_writes.removal]`: in FILES, a call of one of APIS is a finding outside the functions FNS, and a call of
+/// one of MOVES (a rename, an exchange or a write, each of which can end a text) outside the functions MOVERS.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub apis: Vec<String>,
+    #[serde(default)]
+    pub fns: Vec<String>,
+    #[serde(default)]
+    pub moves: Vec<String>,
+    #[serde(default)]
+    pub movers: Vec<String>,
 }
 
 /// `[concurrency]`: the concurrency standard's tables.
@@ -123,6 +197,15 @@ pub struct Mark {
     /// findings listed, with a count, and the audit's task fixes them (docs/develop/standards/places.md).
     #[serde(default)]
     pub places: bool,
+    /// The `clippy-lean` stage builds the crate with its features off (`cargo clippy -p P --all-targets
+    /// --no-default-features`): the crate may have `cfg(not(feature = ..))` code, the rule `feature-off-built` refuses it
+    /// in any other crate.
+    #[serde(default)]
+    pub lean: bool,
+    /// The crate keeps every condition on the operating system in its platform modules (the rule `platform-boundary`,
+    /// docs/develop/standards/platform.md): enforced on it. A crate not marked is not read by the rule.
+    #[serde(default)]
+    pub platform: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -203,6 +286,16 @@ impl Table {
         self.crates.get(krate).is_some_and(|m| m.places)
     }
 
+    /// Whether the platform-boundary rule is enforced on KRATE.
+    pub fn is_platform(&self, krate: &str) -> bool {
+        self.crates.get(krate).is_some_and(|m| m.platform)
+    }
+
+    /// Whether the `clippy-lean` stage builds KRATE with its features off.
+    pub fn is_lean(&self, krate: &str) -> bool {
+        self.crates.get(krate).is_some_and(|m| m.lean)
+    }
+
     /// Every clippy lint the table denies: the rows' `lints`, and the disallowed-* lints when any row feeds them.
     pub fn all_lints(&self) -> BTreeSet<String> {
         let mut all: BTreeSet<String> =
@@ -234,7 +327,7 @@ impl Table {
 }
 
 /// A workspace member, from `cargo metadata`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Member {
     pub name: String,
     pub dir: PathBuf,
@@ -242,6 +335,10 @@ pub struct Member {
     pub deps: Vec<String>,
     /// Its dev-dependencies, by package name.
     pub dev_deps: Vec<String>,
+    /// The features that its normal and build dependencies turn on: (package name, kind: none or `build`, features).
+    pub dep_features: Vec<(String, Option<String>, Vec<String>)>,
+    /// Its own `[features]`: name and what each turns on.
+    pub features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -254,17 +351,21 @@ struct Package {
     name: String,
     manifest_path: PathBuf,
     dependencies: Vec<Dep>,
+    #[serde(default)]
+    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct Dep {
     name: String,
     kind: Option<String>,
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 /// The workspace's members (`cargo metadata --no-deps`: no resolution, no network, no lock written).
 pub fn members(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Member>> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".into());
     let out = Command::new(cargo)
         .args([
             "metadata",
@@ -307,6 +408,13 @@ pub fn members(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Member>> {
                 .filter(|d| d.kind.as_deref() == Some("dev"))
                 .map(|d| d.name.clone())
                 .collect(),
+            dep_features: p
+                .dependencies
+                .iter()
+                .filter(|d| d.kind.as_deref() != Some("dev") && !d.features.is_empty())
+                .map(|d| (d.name.clone(), d.kind.clone(), d.features.clone()))
+                .collect(),
+            features: p.features,
         })
         .collect())
 }
@@ -424,6 +532,7 @@ pub fn check(
         root,
         &table.store,
         &table.raw_graph,
+        &table.store_paths,
         &names,
     ));
     out.extend(schema::check(b, root, &table.store));
@@ -462,8 +571,7 @@ fn manifests_under(b: &saman::Blocking, dir: &Path, out: &mut Vec<Member>) {
         out.push(Member {
             name,
             dir: dir.to_path_buf(),
-            deps: Vec::new(),
-            dev_deps: Vec::new(),
+            ..Member::default()
         });
         return;
     }

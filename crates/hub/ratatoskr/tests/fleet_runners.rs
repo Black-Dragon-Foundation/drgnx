@@ -3,27 +3,25 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet --test fleet --no-run
-//! cargo build -p sleipnir --features test-hooks        # the bundle each row installs (fleet.sh test shares it)
+//! # the bundle each row installs, in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 fleet_runners::
 //! ```
 //!
-//! Each row installs the shared `sleipnir` (a `test-hooks` build) into a runner root of its own and writes the quiet
+//! Each row installs the shared bundle (a `test-hooks` build) into a runner root of its own and writes the quiet
 //! machine's figures there (`test-machine.json`), so admission reads the fake runner, not the desktop's load and
 //! disk. Every row is [C]: a real `serve`, and the jobs it starts, announce their state in frames or files, and the
 //! row waits on that state; a job that must stay running parks on a FIFO in its container until the row writes to it.
 #![cfg(target_os = "linux")]
 
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
-use ratatoskr::proc::Command;
-use ratatoskr::runners::link::{LinkEvent, Route, Session};
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{
-    Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit,
-};
-use ratatoskr::runners::transport::{Channel, Channels};
+use hofr::{AttemptState, Frame, JobRef, Nonce, PROTO_VERSION};
+use holl::proc::Command;
+use holl::runners::link::{LinkEvent, Route, Session};
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit};
+use holl::runners::transport::{Channel, Channels};
 use serde_json::json;
-use sleipnir::proto::{AttemptState, Frame, JobRef, Nonce, PROTO_VERSION};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -32,11 +30,11 @@ use tokio::sync::mpsc::UnboundedReceiver;
 const WAIT: u64 = 120;
 
 /// The machine the rows' runners report to admission: idle, with room.
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 fn ssh_config() -> String {
-    format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
+    format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
 fn ssh(runner: &str) -> Command {
@@ -62,25 +60,9 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
         .to_string()
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
+/// A fresh runner root NAME on RUNNER, with the quiet machine.
 fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
-    let share =
-        std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    assert!(
-        eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
-        "fleet.sh test puts sleipnir in the share"
-    );
-    let home = sh(b, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
-    sh(
-        b,
-        runner,
-        &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
-             && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
-        ),
-    );
-    root
+    crate::fleet_root::install(b, name, QUIET_MACHINE, |script| sh(b, runner, script))
 }
 
 /// The fake runner's base image, by digest.
@@ -113,7 +95,6 @@ fn spec(script: &str) -> JobSpec {
         timeout_s: 600,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),
@@ -130,7 +111,7 @@ fn spec(script: &str) -> JobSpec {
         local_only: false,
         writes: vec![],
         derived: Default::default(),
-        artifacts: vec![],
+        artifacts: Default::default(),
         os: Default::default(),
     }
 }
@@ -151,7 +132,7 @@ impl Route for OneLog {
 struct Link {
     session: Session,
     events: UnboundedReceiver<LinkEvent>,
-    child: ratatoskr::proc::Piped,
+    child: holl::proc::Piped,
 }
 
 impl Link {
@@ -166,7 +147,7 @@ impl Link {
         let (channels, child) = serve(b, runner, root, prefix, hub);
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
         Link {
-            session: Session::start(runner, channels, route, tx),
+            session: Session::start(runner, Default::default(), channels, route, tx),
             events,
             child,
         }
@@ -180,7 +161,7 @@ fn serve(
     root: &str,
     prefix: &str,
     hub: &str,
-) -> (Channels, ratatoskr::proc::Piped) {
+) -> (Channels, holl::proc::Piped) {
     serve_with(b, runner, root, prefix, hub, "")
 }
 
@@ -192,14 +173,14 @@ fn serve_with(
     prefix: &str,
     hub: &str,
     extra: &str,
-) -> (Channels, ratatoskr::proc::Piped) {
-    let mut child = ratatoskr::proc::Command::new("ssh")
-            .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
-            .arg(format!(
-                "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated {extra}"
-            ))
-            .spawn_piped(b)
-            .expect("ssh");
+) -> (Channels, holl::proc::Piped) {
+    let mut child = holl::proc::Command::new("ssh")
+        .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
+        .arg(format!(
+            "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} {extra}"
+        ))
+        .spawn_piped(b)
+        .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
         Box::new(child.stdout.take().unwrap()),
@@ -244,7 +225,11 @@ impl Link {
         .await
     }
 
-    async fn hello(&mut self, hub: &str) -> Vec<sleipnir::proto::AttemptInfo> {
+    async fn hello(&mut self, hub: &str) -> Vec<hofr::AttemptInfo> {
+        self.send(Frame::Machine {
+            role: forseti::MachineRole::Dedicated,
+            sizing: Box::default(),
+        });
         self.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: hub.into(),
@@ -324,22 +309,33 @@ fn queue_with_r1(
     hub: &str,
     img: &str,
 ) -> (
-    ratatoskr::runners::queue::TestQueue,
+    holl::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
-    ratatoskr::proc::Piped,
+    holl::proc::Piped,
 ) {
+    // this machine takes light jobs only, but while its heavy mode is on: the rows may place a heavy job here
+    let local = LocalRunner::new(b, Admission::Fixed(1), dir);
+    local.set_heavy_until(Some(now() + 3600));
     let (q, events) = Queue::for_test(
         b,
         QueueCfg {
             hub_id: hub.into(),
             exec_root: dir.to_path_buf(),
-            local: LocalRunner::new(b, Admission::Fixed(1), dir),
+            local,
             store: dir.join("runtime.db"),
+            store_must_exist: false,
+            disks: urdr::disk::Disks::default(),
         },
     );
     q.adopt_on_owner("xbusy", Priority::P1, now());
     let (channels, child) = serve(b, "r1", root, prefix, hub);
-    let session = Session::start("r1", channels, q.route(), q.link_events());
+    let session = Session::start(
+        "r1",
+        Default::default(),
+        channels,
+        q.route(),
+        q.link_events(),
+    );
     q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
@@ -349,6 +345,8 @@ fn queue_with_r1(
             accept: forseti::Accept::All,
             grace_s: 600,
             image: Some(img.into()),
+            role: forseti::MachineRole::Dedicated,
+            enabled: Default::default(),
         },
         session,
     );
@@ -370,47 +368,45 @@ fn heavy_job(id: &str, image: Option<&str>) -> Submit {
             image: image.map(String::from),
             ..Placement::default()
         },
-        pending: serde_json::Value::Null,
+        pending: None,
         inputs: None,
     }
 }
 
-/// Benches r1: two jobs it can't start (`infra: setup`, its strikes); waits for both verdicts.
+/// Benches r1, which is ready: one program of its bundle in ROOT is moved away, so two health checks fail, a strike each.
 async fn bench_r1(
+    b: &saman::Blocking,
     q: &Queue,
     events: &mut UnboundedReceiver<LinkEvent>,
     outcomes: &mut Vec<Outcome>,
+    root: &str,
 ) {
-    for id in ["xbad1", "xbad2"] {
-        q.submit_on_owner(heavy_job(id, None), now());
-    }
-    drive(q, events, outcomes, "both jobs' verdicts", |_, o| {
-        let done = o
-            .iter()
-            .filter(|o| matches!(o, Outcome::Done { id, .. } if id.starts_with("xbad")))
-            .count();
-        (done == 2).then_some(())
+    drive(q, events, outcomes, "r1 ready", |q, _| {
+        q.runner_on_owner("r1").filter(|r| r.state.is_ready())
     })
     .await;
-    for o in outcomes.iter() {
-        if let Outcome::Done { id, result, .. } = o {
-            assert_eq!(
-                result["verdict"],
-                json!({"Infra": "setup"}),
-                "{id}: {result}"
-            );
-        }
+    sh(
+        b,
+        "r1",
+        &format!("mv {root}/bin/test/drgnx-view {root}/drgnx-view.away"),
+    );
+    for n in 1..=2 {
+        q.check_now_on_owner("r1");
+        drive(q, events, outcomes, &format!("strike {n}"), |q, _| {
+            q.runner_on_owner("r1").filter(|r| r.strikes >= n)
+        })
+        .await;
     }
 }
 
 mod health {
     use super::*;
 
-    /// [C] Two jobs r1 can't start (no image to run them in: `infra: setup`, a strike each) bench it; with this machine
-    /// free again the next heavy job runs here, never on the benched runner.
+    /// [C] Two jobs with no image to run them in end `infra: setup`, each after its counted tries, and bench no healthy
+    /// runner: the health check that each such end makes due passes and clears the strike.
     #[test]
     #[ignore = "fleet"]
-    fn a_broken_image_twice_benches_and_jobs_run_elsewhere() {
+    fn a_broken_image_ends_its_jobs_and_benches_no_healthy_runner() {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let (prefix, hub) = ("flbench", "hubbench");
@@ -420,31 +416,45 @@ mod health {
                 let (q, mut events, _child) =
                     queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
-                bench_r1(&q, &mut events, &mut outcomes).await;
-                let r1 = q.runner_on_owner("r1").expect("r1");
-                assert!(
-                    r1.state.text().starts_with("benched: infra: setup ("),
-                    "{r1:?}"
-                );
-                assert_eq!(r1.strikes, 2);
-                q.release_on_owner("xbusy");
-                q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
-                let row = drive(
+                for id in ["xbad1", "xbad2"] {
+                    q.submit_on_owner(heavy_job(id, None), now());
+                }
+                drive(
                     &q,
                     &mut events,
                     &mut outcomes,
-                    "the next job placed",
-                    |q, _| q.row_on_owner("xgood").filter(|r| r.machine.is_some()),
+                    "both jobs ended and r1 in rotation with no strike",
+                    |q, o| {
+                        let r1 = q.runner_on_owner("r1")?;
+                        assert!(!r1.state.text().starts_with("benched"), "{r1:?}");
+                        let done = o
+                            .iter()
+                            .filter(
+                                |o| matches!(o, Outcome::Done { id, .. } if id.starts_with("xbad")),
+                            )
+                            .count();
+                        (done == 2 && r1.state.is_ready() && r1.strikes == 0).then_some(())
+                    },
                 )
                 .await;
-                assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
+                for o in &outcomes {
+                    if let Outcome::Done { id, result, .. } = o {
+                        assert_eq!(
+                            result["verdict"],
+                            json!({"Infra": "setup"}),
+                            "{id}: {result}"
+                        );
+                    }
+                }
             })
         })
         .unwrap()
     }
 
-    /// [C] A benched runner whose health check passes (the probe and the contract, the canary `true` in its image under
-    /// the caps, disk above the guard, its clock within 2 s) is back in rotation with no strikes.
+    /// [C] Two failed health checks (a program of its bundle is gone) bench a runner, and the next heavy job runs on this
+    /// machine, never there. Once the program is back, a health check that passes (the probe and the contract, the canary
+    /// `true` in its image under the caps, its clock within 2 s) returns it to rotation with no
+    /// strikes.
     #[test]
     #[ignore = "fleet"]
     fn a_passing_check_returns_with_zero_strikes() {
@@ -457,13 +467,33 @@ mod health {
                 let (q, mut events, _child) =
                     queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
-                bench_r1(&q, &mut events, &mut outcomes).await;
-                assert!(
-                    q.runner_on_owner("r1")
-                        .unwrap()
-                        .state
-                        .text()
-                        .starts_with("benched")
+                bench_r1(b, &q, &mut events, &mut outcomes, &root).await;
+                let r1 = q.runner_on_owner("r1").expect("r1");
+                let state = r1.state.text();
+                assert!(state.starts_with("benched: health check: "), "{r1:?}");
+                assert!(state.contains("lacks `drgnx-view`"), "{r1:?}");
+                assert_eq!(r1.strikes, 2);
+                q.release_on_owner("xbusy");
+                q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
+                // placed, or still waiting after many looks: the row then says why it waits
+                let mut looks = 0;
+                let row = drive(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "the next job placed",
+                    |q, _| {
+                        looks += 1;
+                        q.row_on_owner("xgood")
+                            .filter(|r| r.machine.is_some() || looks > 1000)
+                    },
+                )
+                .await;
+                assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
+                sh(
+                    b,
+                    "r1",
+                    &format!("mv {root}/drgnx-view.away {root}/bin/test/drgnx-view"),
                 );
                 q.check_now_on_owner("r1");
                 // judged: back in rotation, or a third strike naming what failed
@@ -485,7 +515,8 @@ mod health {
         .unwrap()
     }
 
-    /// [C] A runner whose clock is more than 2 s off the hub's fails its health check: a strike, saying so.
+    /// [C] A runner whose clock is more than 2 s off the hub's fails its first health check, so it takes no job, and its
+    /// state says why. No strike: it was in no rotation yet.
     #[test]
     #[ignore = "fleet"]
     fn clock_skew_over_2s_fails_the_check() {
@@ -498,7 +529,6 @@ mod health {
                 let (q, mut events, _child) =
                     queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
-                q.check_now_on_owner("r1");
                 // the hub's clock 5 s ahead of the runner's
                 let r1 = drive_at(
                     &q,
@@ -506,12 +536,21 @@ mod health {
                     &mut outcomes,
                     "r1's check judged",
                     5,
-                    |q, _| q.runner_on_owner("r1").filter(|r| r.strikes > 0),
+                    |q, _| {
+                        q.runner_on_owner("r1").filter(|r| {
+                            r.state.is_ready() || r.state.text().contains("health check failed")
+                        })
+                    },
                 )
                 .await;
-                assert_eq!(r1.strikes, 1, "{r1:?}");
-                let last = r1.last.unwrap_or_default();
-                assert!(last.contains("clock is -5.0 s off the hub's"), "{last}");
+                let state = r1.state.text();
+                // the reading has the link's own error in it, so it is about 5 s
+                let off = state
+                    .split_once("clock is ")
+                    .and_then(|(_, t)| t.split_once(" s off the hub's"))
+                    .and_then(|(n, _)| n.parse::<f64>().ok());
+                assert!(off.is_some_and(|s| (-5.5..=-4.5).contains(&s)), "{state}");
+                assert_eq!(r1.strikes, 0, "{r1:?}");
             })
         })
         .unwrap()
@@ -548,11 +587,14 @@ mod queue {
                         exec_root: dir.path().to_path_buf(),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        store_must_exist: false,
+                        disks: urdr::disk::Disks::default(),
                     },
                 );
                 q.adopt_on_owner("xbusy", Priority::P1, now());
                 let (channels, _child) = serve(b, r1, &root, prefix, hub);
-                let session = Session::start(r1, channels, q.route(), q.link_events());
+                let session =
+                    Session::start(r1, Default::default(), channels, q.route(), q.link_events());
                 q.add_runner_on_owner(
                     RemoteRunner {
                         os: Default::default(),
@@ -562,6 +604,8 @@ mod queue {
                         accept: forseti::Accept::All,
                         grace_s: 600,
                         image: Some(img.clone()),
+                        role: forseti::MachineRole::Dedicated,
+                        enabled: Default::default(),
                     },
                     session,
                 );
@@ -584,7 +628,7 @@ mod queue {
                             own: Priority::P3,
                             spec,
                             place: place(heavy),
-                            pending: serde_json::Value::Null,
+                            pending: None,
                             inputs: None,
                         },
                         now(),
@@ -644,7 +688,7 @@ mod queue {
 
 mod drill {
     use super::*;
-    use ratatoskr::runners::queue::{ROWS, Suite};
+    use holl::runners::queue::{ROWS, Suite};
 
     /// [`drive`], with a lost link handed to the queue as the hub's own loop does.
     async fn drive_through_losses<T>(
@@ -686,9 +730,15 @@ mod drill {
                         exec_root: dir.path().to_path_buf(),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        store_must_exist: false,
+                        disks: urdr::disk::Disks::default(),
                     },
                 );
                 q.adopt_on_owner("xbusy", Priority::P1, now());
+                // restored, as the hub's queue is: the owner takes the end of its file work (the rows of attempt 1) only then
+                q.restore_owned(Default::default(), ["xbusy".to_string()].into())
+                    .await
+                    .unwrap();
                 let runner = |name: &str, grace_s: u64| RemoteRunner {
                     os: Default::default(),
                     name: name.into(),
@@ -697,11 +747,19 @@ mod drill {
                     accept: forseti::Accept::All,
                     grace_s,
                     image: Some(img.clone()),
+                    role: forseti::MachineRole::Dedicated,
+                    enabled: Default::default(),
                 };
                 let (channels, mut child1) = serve(b, "r1", &root1, prefix, hub);
                 q.add_runner_on_owner(
                     runner("r1", 0),
-                    Session::start("r1", channels, q.route(), q.link_events()),
+                    Session::start(
+                        "r1",
+                        Default::default(),
+                        channels,
+                        q.route(),
+                        q.link_events(),
+                    ),
                 );
                 // the selector's items follow the script as its arguments: `t1 t2 …`; each row is a TAP line
                 let script = "for n in \"$@\"; do echo \"ok 1 - $n\"; \
@@ -727,7 +785,7 @@ mod drill {
                             }),
                             ..Placement::default()
                         },
-                        pending: serde_json::Value::Null,
+                        pending: None,
                         inputs: None,
                     },
                     now(),
@@ -750,7 +808,13 @@ mod drill {
                 let (channels, _child2) = serve(b, "r2", &root2, prefix, hub);
                 q.add_runner_on_owner(
                     runner("r2", 600),
-                    Session::start("r2", channels, q.route(), q.link_events()),
+                    Session::start(
+                        "r2",
+                        Default::default(),
+                        channels,
+                        q.route(),
+                        q.link_events(),
+                    ),
                 );
                 // the cut: r1's link is lost, and with no grace attempt 1 ends at once
                 annall::done(child1.kill().await, "fleet_runners");
@@ -808,7 +872,13 @@ mod drill {
                 let (channels, _child1) = serve(b, "r1", &root1, prefix, hub);
                 assert!(q.set_session_on_owner(
                     "r1",
-                    Session::start("r1", channels, q.route(), q.link_events())
+                    Session::start(
+                        "r1",
+                        Default::default(),
+                        channels,
+                        q.route(),
+                        q.link_events()
+                    )
                 ));
                 let late = drive_through_losses(
                     &q,
@@ -864,14 +934,13 @@ mod link {
             // 3 MiB and more of log, then a line, then it parks until released
             let script = "head -c 3500000 /dev/zero | tr '\\0' x; echo; echo started; mkfifo /tmp/gate; \
                       read x < /tmp/gate; echo released";
-            a.send(Frame::Offer {
+            a.send(Frame::Job {
                 r: r.clone(),
                 spec: Box::new(spec(script)),
                 priority: Priority::P3,
                 input_key: String::new(),
-                grant_hint: None,
                 expected: None,
-                sizing: None,
+                est: Default::default(),
             });
             let admitted = a
                 .frame("admit or refuse", |f| match f {
@@ -922,7 +991,7 @@ mod link {
             sh(
                 b,
                 r1,
-                &format!("podman exec {prefix}-j1 sh -c 'echo go > /tmp/gate'"),
+                &format!("podman exec {prefix}-j1_1 sh -c 'echo go > /tmp/gate'"),
             );
             let result = again
                 .frame("finished", |f| match f {
@@ -941,7 +1010,7 @@ mod link {
                 theirs.len()
             );
             again.send(Frame::Done { r });
-            again.send(Frame::Bye { why: "test".into() });
+            again.send(Frame::bye("test"));
             again
                 .next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
                 .await;
@@ -956,7 +1025,7 @@ mod watchdog {
 
     /// `POST /__mock/NAME` with BODY to the fleet's mock cloud (`fleet.sh up --cloud`).
     fn knob(b: &saman::Blocking, name: &str, body: &str) {
-        let base = std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
+        let base = stig::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
             .expect("a fleet up with --cloud: fleet.sh test passes the mock's endpoint");
         let addr = base.trim_start_matches("http://").trim_end_matches('/');
         let mut s = eitri::socket::connect_tcp(b, addr).unwrap();
@@ -982,7 +1051,7 @@ mod watchdog {
             let (r1, prefix, hub) = ("r1", "flspot", "hubspot");
             let root = root(b, r1,"fl-spot");
             let img = image(b, r1);
-            let endpoint = std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
+            let endpoint = stig::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
                 .expect("a fleet up with --cloud: fleet.sh test passes the mock's endpoint");
             let id = format!("i-spot{}", std::process::id());
             knob(b, "seed", &format!(r#"{{"provider": "aws", "id": "{id}"}}"#));
@@ -1003,12 +1072,14 @@ mod watchdog {
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
+                store_must_exist: false,
+                disks: urdr::disk::Disks::default(),
             });
             // this machine's one slot is taken, so the requeued job has nowhere to go
             q.adopt_on_owner("xbusy", Priority::P1, now());
             let (channels, _child) =
                 serve_with(b, r1, &root, prefix, hub, &format!("--watchdog {wd}"));
-            let session = Session::start(r1, channels, q.route(), q.link_events());
+            let session = Session::start(r1, Default::default(), channels, q.route(), q.link_events());
             q.add_runner_on_owner(
                 RemoteRunner {
                     os: Default::default(),
@@ -1018,6 +1089,8 @@ mod watchdog {
                     accept: forseti::Accept::All,
                     grace_s: 600,
                     image: Some(img.clone()),
+                    role: forseti::MachineRole::Dedicated,
+                    enabled: Default::default(),
                 },
                 session,
             );
@@ -1156,14 +1229,13 @@ mod cache_stats {
                     reader: "cache-json".into(),
                 }),
             }];
-            a.send(Frame::Offer {
+            a.send(Frame::Job {
                 r: r.clone(),
                 spec: Box::new(s),
                 priority: Priority::P3,
                 input_key: String::new(),
-                grant_hint: None,
                 expected: None,
-                sizing: None,
+                est: Default::default(),
             });
             a.frame("admit", |f| {
                 matches!(f, Frame::Admit { r: x, .. } if *x == r).then_some(())
@@ -1191,7 +1263,7 @@ mod cache_stats {
                 "{result}"
             );
             a.send(Frame::Done { r });
-            a.send(Frame::Bye { why: "test".into() });
+            a.send(Frame::bye("test"));
             a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
                 .await;
         }))
@@ -1233,14 +1305,13 @@ mod progress {
                 echo '        PASS [   0.119s] (4/4) b t::four'";
                 let mut s = spec(script);
                 s.derived.progress = Some("nextest".into());
-                a.send(Frame::Offer {
+                a.send(Frame::Job {
                     r: r.clone(),
                     spec: Box::new(s),
                     priority: Priority::P3,
                     input_key: String::new(),
-                    grant_hint: None,
                     expected: None,
-                    sizing: None,
+                    est: Default::default(),
                 });
                 a.frame("admit", |f| {
                     matches!(f, Frame::Admit { r: x, .. } if *x == r).then_some(())
@@ -1270,7 +1341,7 @@ mod progress {
                 sh(
                     b,
                     r1,
-                    &format!("podman exec {prefix}-j1 sh -c 'echo go > /tmp/gate'"),
+                    &format!("podman exec {prefix}-j1_1 sh -c 'echo go > /tmp/gate'"),
                 );
                 let last = a
                     .frame("the last tests frame", |f| match f {
@@ -1282,7 +1353,7 @@ mod progress {
                     .await;
                 assert!(last.running.is_empty(), "{last:?}");
                 a.send(Frame::Done { r });
-                a.send(Frame::Bye { why: "test".into() });
+                a.send(Frame::bye("test"));
                 a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
                     .await;
             })

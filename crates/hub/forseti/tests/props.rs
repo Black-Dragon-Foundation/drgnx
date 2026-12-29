@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use forseti::safety::{MAX_ABOVE_HIGH_MIB, STEP_MIB};
 use forseti::*;
 use proptest::prelude::*;
 
@@ -31,7 +30,6 @@ fn spec(name: &str) -> JobSpec {
         timeout_s: 1200,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),
@@ -48,7 +46,7 @@ fn spec(name: &str) -> JobSpec {
         local_only: false,
         writes: vec![],
         derived: Default::default(),
-        artifacts: vec![],
+        artifacts: Default::default(),
     }
 }
 
@@ -63,56 +61,6 @@ fn job(name: &str, own: Priority, submitted: u64) -> Job {
         evicted_once: false,
         disturbed: false,
         blocked_caller: false,
-    }
-}
-
-fn machine(profile: Profile, avail: u64, now: u64) -> MachineState {
-    MachineState {
-        name: "m".into(),
-        profile,
-        now,
-        boot_id: "boot-a".into(),
-        mem_total_mib: avail + 8192,
-        mem_available_mib: avail,
-        psi: Psi::default(),
-        disk_free_gb: 500,
-        disk_total_gb: 1000,
-        disk_unused_gib: 0,
-        disk_health: Default::default(),
-        on_ac: true,
-        last_start: None,
-        last_start_small: false,
-        running: vec![],
-        features: vec![],
-        reachable: true,
-        others: vec![],
-        island: None,
-    }
-}
-
-fn running(
-    name: &str,
-    priority: Priority,
-    started: u64,
-    grant: &Grant,
-    minutes: f64,
-) -> RunningJob {
-    RunningJob {
-        id: JobId(name.into()),
-        priority,
-        started,
-        reserve_mib: grant.reserve_mib,
-        current_mib: 0,
-        cores: grant.cores,
-        expected: Expected {
-            minutes,
-            cpu: 0.0,
-            mem_p95_mib: Some(0),
-            io_p95_mbps: None,
-        },
-        restartable: true,
-        evicted_once: false,
-        long_build: false,
     }
 }
 
@@ -263,239 +211,6 @@ proptest! {
     }
 }
 
-/// Two schedulers on one machine, each admitting under the shared admission lock: each sees the other's jobs only as
-/// reservations (`MachineState.others`), counted by `count_others`. `worst` is the most both have reserved at once.
-#[derive(Clone, Debug)]
-struct Two {
-    profile: Profile,
-    avail: u64,
-    now: u64,
-    ours: [Vec<RunningJob>; 2],
-    worst: i64,
-}
-
-const NAMES: [&str; 2] = ["hub", "jobq"];
-
-impl Two {
-    fn new(profile: Profile, avail: u64) -> Self {
-        Two {
-            profile,
-            avail,
-            now: 100_000,
-            ours: [vec![], vec![]],
-            worst: 0,
-        }
-    }
-
-    fn limits(&self) -> Limits {
-        Limits::for_profile(self.profile, self.avail + 8192, 64)
-    }
-
-    /// What may be reserved in all: `MemAvailable − floor − reserve_user` (nothing is in use yet).
-    fn limit(&self) -> i64 {
-        let l = self.limits();
-        self.avail as i64 - l.floor_mib as i64 - l.reserve_user_mib as i64
-    }
-
-    fn view(&self, s: usize) -> MachineState {
-        let mut m = machine(self.profile, self.avail, self.now);
-        m.running = self.ours[s].clone();
-        m.others = self.ours[1 - s]
-            .iter()
-            .map(|r| Reservation {
-                scheduler: NAMES[1 - s].into(),
-                pid: 100 + s as u32,
-                boot_id: "boot-a".into(),
-                start_time: 1,
-                job: r.id.0.clone(),
-                reserve_mib: r.reserve_mib,
-                current_mib: r.current_mib,
-                expires: self.now + 3600,
-            })
-            .collect();
-        m
-    }
-
-    fn try_admit(&mut self, s: usize, name: &str, mem: Range<u64>, p95: Option<u64>) -> bool {
-        let lim = self.limits();
-        let m = self.view(s);
-        let b = budget(&m, &lim);
-        let mut j = job(name, Priority::P3, self.now);
-        j.spec.mem_mib = mem;
-        j.spec.cores = Range { min: 1, max: 1 };
-        let exp = Expected {
-            minutes: 10.0,
-            cpu: 0.1,
-            mem_p95_mib: p95,
-            io_p95_mbps: None,
-        };
-        if admit_with_need(&j, Priority::P3, &exp, &m, &b, &lim, 0).is_err() {
-            return false;
-        }
-        // the grant holds the job's need: it waits when the budget has no room for it
-        let Ok(sized) = size_for(None, name, &j.spec, &m, &lim, &b, 0) else {
-            return false;
-        };
-        let g = sized.grant;
-        self.ours[s].push(running(name, Priority::P3, self.now, &g, 10.0));
-        let total: i64 = self
-            .ours
-            .iter()
-            .flatten()
-            .map(|r| r.reserve_mib as i64)
-            .sum();
-        self.worst = self.worst.max(total);
-        true
-    }
-}
-
-proptest! {
-    #[test]
-    fn admitted_reservations_never_exceed_the_budget(
-        dedicated in any::<bool>(),
-        avail in 4000u64..64_000,
-        jobs in prop::collection::vec((0usize..2, 256u64..8192, 0u64..8192, prop::option::of(0u64..12_000)), 1..24),
-    ) {
-        let profile = if dedicated { Profile::Dedicated } else { Profile::Workstation };
-        let mut two = Two::new(profile, avail);
-        for (i, (s, min, extra, p95)) in jobs.into_iter().enumerate() {
-            two.try_admit(s, &format!("j{i}"), Range { min, max: min + extra }, p95);
-        }
-        prop_assert!(two.worst <= two.limit().max(0), "reserved {} of {}", two.worst, two.limit());
-    }
-}
-
-#[derive(Clone, Debug)]
-enum Ev {
-    Admit(usize, &'static str),
-    Finish(usize, &'static str),
-}
-skuld::events!(Ev { Admit, Finish });
-
-impl skuld::Core for Two {
-    type Event = Ev;
-    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
-        let mem = |name: &str| match name {
-            "a" | "b" => (
-                Range {
-                    min: 4000,
-                    max: 6000,
-                },
-                Some(3000),
-            ),
-            _ => (
-                Range {
-                    min: 3000,
-                    max: 3000,
-                },
-                None,
-            ),
-        };
-        match ev {
-            Ev::Admit(s, name) => {
-                let (range, p95) = mem(name);
-                self.try_admit(s, name, range, p95);
-            }
-            Ev::Finish(s, name) => self.ours[s].retain(|r| r.id.0 != name),
-        }
-        vec![]
-    }
-}
-
-/// [A] every order: the hub admits a and b and finishes a while jobq admits x and y, each admission under the lock,
-/// in every interleaving. An admission counts from the admission, with its whole reserve and no use yet, as the runner
-/// counts an attempt that has not launched (`work::running_of`). However they fall, what both reserve stays within one
-/// machine's budget.
-#[test]
-fn admissions_in_every_order_stay_in_the_budget() {
-    let mut p = skuld::Partial::new();
-    p.source(
-        "hub",
-        vec![Ev::Admit(0, "a"), Ev::Admit(0, "b"), Ev::Finish(0, "a")],
-    );
-    p.source("jobq", vec![Ev::Admit(1, "x"), Ev::Admit(1, "y")]);
-    let report = saman::entry(|b| {
-        skuld::every_order(
-            b,
-            &p,
-            skuld::Bound::default(),
-            || Two::new(Profile::Dedicated, 12_000),
-            |two, order| {
-                if two.worst > two.limit() {
-                    return Err(format!(
-                        "{order:?}: reserved {} of {}",
-                        two.worst,
-                        two.limit()
-                    ));
-                }
-                Ok(())
-            },
-        )
-    })
-    .expect("the test thread takes the token");
-    assert_eq!(report.mode, skuld::Mode::Exhaustive);
-}
-
-proptest! {
-    /// Tick after tick from the ceiling, whatever the machine does: `MemoryHigh` never passes the static ceiling,
-    /// `MemoryMax` never passes it by more than 512 MiB, and `MemoryHigh ≤ MemoryMax` at every write.
-    #[test]
-    fn cap_never_exceeds_the_static_ceiling(
-        dedicated in any::<bool>(),
-        total in 8192u64..131_072,
-        ticks in prop::collection::vec((0u64..131_072, 0u64..131_072), 1..40),
-    ) {
-        let profile = if dedicated { Profile::Dedicated } else { Profile::Workstation };
-        let lim = Limits::for_profile(profile, total, 16);
-        let ceiling = static_ceiling(profile, total);
-        let (mut high, mut max) = (ceiling, ceiling);
-        for (ours, avail) in ticks {
-            let target = cap_target(ours, avail, lim.reserve_user_mib, lim.floor_mib, ceiling);
-            prop_assert!(target <= ceiling);
-            let w = cap_step(high, max, target, STEP_MIB);
-            prop_assert!(w.high <= ceiling, "high {} over {ceiling}", w.high);
-            prop_assert!(w.max <= ceiling + MAX_ABOVE_HIGH_MIB, "max {} over {ceiling} + 512", w.max);
-            prop_assert!(w.high <= w.max);
-            prop_assert!(w.max + STEP_MIB >= max, "max came down more than one step");
-            (high, max) = (w.high, w.max);
-        }
-    }
-
-    #[test]
-    fn a_job_is_evicted_at_most_once(
-        jobs in prop::collection::vec((1u8..=5, 0u64..1200, 1u32..30, any::<bool>(), prop::bool::weighted(0.2), 256u64..4096), 1..12),
-        rounds in prop::collection::vec((0u64..600, 100u64..20_000), 1..6),
-    ) {
-        let mut m = machine(Profile::Dedicated, 32_000, 100_000);
-        let mut evicted = std::collections::HashSet::new();
-        m.running = jobs
-            .iter()
-            .enumerate()
-            .map(|(i, &(p, age, minutes, restartable, once, mib))| {
-                let g = Grant { cores: 1, mem_cap_mib: mib, reserve_mib: mib };
-                let mut r = running(&id(i).0, Priority::from_number(p), m.now - age, &g, f64::from(minutes));
-                r.current_mib = mib / 2;
-                r.restartable = restartable;
-                r.evicted_once = once;
-                if once {
-                    evicted.insert(r.id.clone());
-                }
-                r
-            })
-            .collect();
-        for (dt, need) in rounds {
-            m.now += dt;
-            for v in preempt_victims(Priority::P1, &m, need, m.now, true) {
-                prop_assert!(evicted.insert(v.clone()), "{v} evicted twice");
-                let r = m.running.iter_mut().find(|r| r.id == v).unwrap();
-                // Requeued and started again: it remembers the eviction.
-                r.evicted_once = true;
-                r.started = m.now;
-            }
-        }
-    }
-}
-
 const KEYS: [&str; 3] = ["K1", "K2", "K3"];
 
 fn pick_keys(mask: u8) -> Vec<String> {
@@ -542,6 +257,7 @@ proptest! {
             wait_s: 0.0,
             speed: 1.0,
             history: vec![],
+            counts: Default::default(),
             cloud: None,
         };
         let mut cands = Vec::new();
@@ -578,175 +294,6 @@ proptest! {
     }
 }
 
-/// Generated machines for backfill: per machine its available memory and running jobs `(reserve, current, end in s,
-/// CPU in half cores)`; and a queue of `(priority, memory, CPU in half cores, expected s)`.
-type Fleet = Vec<(u64, Vec<(u64, u64, u64, u8)>)>;
-type Queue = Vec<(u8, u64, u8, u32)>;
-
-const NOW: u64 = 1_000_000;
-
-fn fleet() -> impl Strategy<Value = Fleet> {
-    prop::collection::vec(
-        (
-            2000u64..40_000,
-            prop::collection::vec((0u64..8000, 0u64..8000, 0u64..3600, 0u8..8), 0..5),
-        ),
-        1..4,
-    )
-}
-
-fn queue() -> impl Strategy<Value = Queue> {
-    prop::collection::vec((1u8..=5, 256u64..20_000, 1u8..16, 0u32..7200), 1..10)
-}
-
-struct Built2 {
-    machines: Vec<MachineState>,
-    ends: HashMap<JobId, u64>,
-    order: Vec<(JobId, Need)>,
-    eff: HashMap<JobId, Priority>,
-    expected_s: HashMap<JobId, f64>,
-}
-
-fn limits16() -> Limits {
-    Limits::for_profile(Profile::Dedicated, 65536, 16)
-}
-
-fn run_job(id: JobId, reserve: u64, current: u64, cpu: f64, minutes: f64) -> RunningJob {
-    RunningJob {
-        id,
-        priority: Priority::P4,
-        started: NOW - 1000,
-        reserve_mib: reserve,
-        current_mib: current,
-        cores: 1,
-        expected: Expected {
-            minutes,
-            cpu,
-            mem_p95_mib: Some(reserve),
-            io_p95_mbps: None,
-        },
-        restartable: true,
-        evicted_once: false,
-        long_build: false,
-    }
-}
-
-fn build_fleet(f: &Fleet, q: &Queue) -> Built2 {
-    let mut ends = HashMap::new();
-    let machines = f
-        .iter()
-        .enumerate()
-        .map(|(i, (avail, running))| {
-            let mut m = machine(Profile::Dedicated, *avail, NOW);
-            m.name = format!("m{i}");
-            m.running = running
-                .iter()
-                .enumerate()
-                .map(|(k, &(reserve, current, end, cpu))| {
-                    let id = JobId(format!("m{i}r{k}"));
-                    ends.insert(id.clone(), NOW + end);
-                    run_job(id, reserve, current, f64::from(cpu) / 2.0, 10.0)
-                })
-                .collect();
-            m
-        })
-        .collect();
-    let mut eff = HashMap::new();
-    let mut expected_s = HashMap::new();
-    let order = q
-        .iter()
-        .enumerate()
-        .map(|(i, &(p, mem, cpu, secs))| {
-            let id = JobId(format!("q{i}"));
-            eff.insert(id.clone(), Priority::from_number(p));
-            expected_s.insert(id.clone(), f64::from(secs));
-            (
-                id,
-                Need {
-                    mem_mib: mem,
-                    cpu: f64::from(cpu) / 2.0,
-                },
-            )
-        })
-        .collect();
-    Built2 {
-        machines,
-        ends,
-        order,
-        eff,
-        expected_s,
-    }
-}
-
-fn with_budgets(ms: &[MachineState]) -> Vec<(&MachineState, Budget)> {
-    ms.iter().map(|m| (m, budget(m, &limits16()))).collect()
-}
-
-proptest! {
-    /// Only the first job of the highest waiting priority reserves, so a reservation never holds a job of a higher
-    /// priority than its own: a P1–P3 job is never held by P4 or P5 work. The same inputs, in any machine order,
-    /// give the same reservation.
-    #[test]
-    fn no_priority_le_3_job_delayed_by_a_reservation(f in fleet(), q in queue()) {
-        let b = build_fleet(&f, &q);
-        let ms = with_budgets(&b.machines);
-        let r = reservation(&b.order, &b.eff, &ms, &b.ends);
-        let mut reversed = ms.clone();
-        reversed.reverse();
-        prop_assert_eq!(&reservation(&b.order, &b.eff, &reversed, &b.ends), &r);
-        prop_assert_eq!(&reservation(&b.order, &b.eff, &ms, &b.ends), &r);
-        let highest = b.order.iter().map(|(j, _)| b.eff[j]).max().unwrap();
-        let head = b.order.iter().find(|(j, _)| b.eff[j] == highest).unwrap();
-        let Some(r) = r else {
-            // No reservation only when the head fits nowhere, even once every running job has ended.
-            for (m, now_b) in &ms {
-                let last = budget_at(m, now_b, &b.ends, u64::MAX);
-                prop_assert!(last.mem_mib < head.1.mem_mib as i64 || last.cpu < head.1.cpu, "{} fits on {}", head.0, m.name);
-            }
-            return Ok(());
-        };
-        prop_assert_eq!(&r.job, &head.0);
-        prop_assert_eq!(r.priority, highest);
-        for (j, _) in &b.order {
-            let p = b.eff[j];
-            for m in &b.machines {
-                let held = !backfill_ok(j, p, &m.name, b.expected_s[j], &r, NOW);
-                prop_assert!(!held || p <= r.priority, "{j} ({p:?}) held by {:?}", r);
-                prop_assert!(!held || p.number() > 3 || r.priority.number() <= 3);
-            }
-        }
-    }
-
-    /// What backfill starts on the reserved machine never moves the head's start: start every job it allows that
-    /// fits now, and the head's reservation is unchanged.
-    #[test]
-    fn backfill_never_delays_the_heads_start(f in fleet(), q in queue()) {
-        let mut b = build_fleet(&f, &q);
-        let Some(r) = reservation(&b.order, &b.eff, &with_budgets(&b.machines), &b.ends) else {
-            return Ok(());
-        };
-        let at = b.machines.iter().position(|m| m.name == r.machine).unwrap();
-        let mut started = Vec::new();
-        for (j, need) in &b.order {
-            let secs = b.expected_s[j];
-            let room = budget(&b.machines[at], &limits16());
-            let fits = room.mem_mib >= need.mem_mib as i64 && room.cpu >= need.cpu;
-            if *j == r.job || !fits || !backfill_ok(j, b.eff[j], &r.machine, secs, &r, NOW) {
-                continue;
-            }
-            let mut rj = run_job(j.clone(), need.mem_mib, 0, need.cpu, secs / 60.0);
-            rj.started = NOW;
-            b.machines[at].running.push(rj);
-            b.ends.insert(j.clone(), expected_end(NOW, secs));
-            started.push(j.clone());
-        }
-        let left: Vec<(JobId, Need)> =
-            b.order.iter().filter(|(j, _)| !started.contains(j)).cloned().collect();
-        let again = reservation(&left, &b.eff, &with_budgets(&b.machines), &b.ends);
-        prop_assert_eq!(again, Some(r), "after backfilling {:?}", started);
-    }
-}
-
 fn cand(name: String, local: bool, trust: RunnerTrust) -> Candidate {
     Candidate {
         name,
@@ -763,6 +310,7 @@ fn cand(name: String, local: bool, trust: RunnerTrust) -> Candidate {
         wait_s: 0.0,
         speed: 1.0,
         history: vec![],
+        counts: Default::default(),
         cloud: None,
     }
 }
@@ -782,7 +330,7 @@ fn hist(machine: &str, wall_s: f64, warm: bool, at: u64, disturbed: bool) -> His
         verdict: Verdict::Pass,
         disturbed,
         at,
-        warm,
+        in_place: warm,
         disk_gib: None,
         io_mib: 0,
         sz: Default::default(),
@@ -976,30 +524,6 @@ proptest! {
 }
 
 proptest! {
-    /// A running job is counted once: `MemAvailable` has lost what it uses, and the budget holds at most the rest of its
-    /// reservation, at any age (design §0.3 R1; slots-v2 failure #3 was a young job counted twice).
-    #[test]
-    fn budget_never_counts_a_job_twice(
-        reserve in 256u64..16_384,
-        used_pct in 0u64..=150,
-        age in 0u64..1_000,
-    ) {
-        let now = 100_000;
-        let current = reserve * used_pct / 100;
-        let avail = 40_000u64;
-        let mut m = machine(Profile::Dedicated, avail - current.min(avail), now);
-        let g = Grant { cores: 2, mem_cap_mib: reserve * 2, reserve_mib: reserve };
-        let mut r = running("r", Priority::P3, now - age, &g, 10.0);
-        r.current_mib = current;
-        m.running = vec![r];
-        let lim = Limits::for_profile(Profile::Dedicated, 65_536, 16);
-        let b = budget(&m, &lim);
-        let bound = avail as i64 - lim.floor_mib as i64 - lim.reserve_user_mib as i64 - reserve.max(current) as i64;
-        prop_assert!(b.mem_mib >= bound, "budget {} below {} (reserve {}, current {}, age {})", b.mem_mib, bound, reserve, current, age);
-    }
-}
-
-proptest! {
     /// §4.8: whatever its kind, age, pins and the rules, an item in use is never evictable (active beats pinned beats
     /// age).
     #[test]
@@ -1011,7 +535,8 @@ proptest! {
         build_idle_s in 0u64..200_000,
         other_idle_s in 0u64..400_000,
     ) {
-        use forseti::disk::{DiskItem, DiskRules, ItemKind, ItemState, state_of};
+        use forseti::disk::policy::{DiskPolicy, KindPolicy, defaults_kind};
+        use forseti::disk::{DiskItem, ItemKind, ItemState, state_of};
         use std::collections::BTreeSet;
         let item = DiskItem {
             id: "x".into(),
@@ -1028,7 +553,16 @@ proptest! {
             sizing: Default::default(),
             trust: JobTrust::Private,
         };
-        let r = DiskRules { build_idle_s, other_idle_s, recording_idle_s: 0, ..DiskRules::standard() };
+        let idle_s = if matches!(item.kind, ItemKind::BuildDir | ItemKind::Output) {
+            build_idle_s
+        } else {
+            other_idle_s
+        };
+        let mut r = DiskPolicy::default();
+        r.kinds.insert(
+            item.kind,
+            KindPolicy { idle_s: Some(idle_s), ..defaults_kind(item.kind) },
+        );
         let active: BTreeSet<String> = ["x".to_string()].into();
         let pins: BTreeSet<String> = if pinned { active.clone() } else { BTreeSet::new() };
         prop_assert_eq!(state_of(&item, now, &active, &pins, &r), ItemState::Active);
@@ -1085,100 +619,6 @@ proptest! {
         };
         for pair in order.windows(2) {
             prop_assert!(prio(&pair[0]) >= prio(&pair[1]), "{} is ahead of {}", pair[0], pair[1]);
-        }
-    }
-}
-
-// One tick on one machine, as the hub's `place` runs it: the queue in order, the head's reservation, then each job in
-// order starts when it fits what is left and the reservation lets it ([`head_protection`]). A job of higher priority
-// that fits and is not held for the head always starts before a lower one takes the room; and a job that starts while
-// the head waits ends by the head's reserved start, so the head's start never moves.
-proptest! {
-    #[test]
-    fn a_higher_priority_that_fits_is_never_held_behind_a_lower_one(
-        avail in 4000u64..40_000,
-        running_jobs in prop::collection::vec((500u64..4000, 60u64..3600), 0..4),
-        queued in prop::collection::vec((1u8..=5, 128u64..9000, 1u32..120, 0u64..7200), 1..10),
-    ) {
-        let now = 100_000u64;
-        let limits = Limits::for_profile(Profile::Dedicated, avail + 8192, 64);
-        let mut m = machine(Profile::Dedicated, avail, now);
-        let mut ends: HashMap<JobId, u64> = HashMap::new();
-        for (i, (mem, end_in)) in running_jobs.iter().enumerate() {
-            let name = format!("run{i}");
-            let g = Grant { cores: 1, mem_cap_mib: *mem, reserve_mib: *mem };
-            m.running.push(running(&name, Priority::P4, now - 100, &g, 10.0));
-            ends.insert(JobId(name), now + end_in);
-        }
-        let b0 = budget(&m, &limits);
-        let jobs: Vec<Job> = queued
-            .iter()
-            .enumerate()
-            .map(|(i, (p, mem, _, w))| {
-                let mut j = job(&format!("q{i}"), Priority::from_number(*p), now - w);
-                j.spec.mem_mib = Range { min: *mem, max: *mem };
-                j.spec.cores = Range { min: 1, max: 1 };
-                j
-            })
-            .collect();
-        let minutes = |id: &JobId| {
-            let i: usize = id.0[1..].parse().unwrap();
-            f64::from(queued[i].2)
-        };
-        let exp = |id: &JobId| Expected { minutes: minutes(id), cpu: 1.0, mem_p95_mib: None, io_p95_mbps: None };
-        let eff = effective_priorities(&jobs, &[], &[], &[]);
-        let order = queue_order(&jobs, &eff, &exp, now);
-        let need_of = |id: &JobId| {
-            let j = jobs.iter().find(|j| &j.id == id).unwrap();
-            Need { mem_mib: j.spec.mem_mib.min, cpu: 1.0 }
-        };
-        let needs: Vec<(JobId, Need)> = order.iter().map(|id| (id.clone(), need_of(id))).collect();
-        let prio = |id: &JobId| {
-            let j = jobs.iter().find(|j| &j.id == id).unwrap();
-            ordered_priority(j, &eff, now)
-        };
-        let ordered: HashMap<JobId, Priority> = order.iter().map(|id| (id.clone(), prio(id))).collect();
-        let r = reservation(&needs, &ordered, &[(&m, b0)], &ends).filter(|r| r.at > now);
-        let mut left = b0;
-        let mut started: Vec<JobId> = vec![];
-        // (job, fits what is left at its turn, held for the head)
-        let mut turns: Vec<(JobId, bool, bool)> = vec![];
-        for id in &order {
-            let need = need_of(id);
-            let fits = left.mem_mib >= need.mem_mib as i64 && left.cpu >= need.cpu;
-            let held = fits
-                && head_protection(id, ordered[id], "m", minutes(id) * 60.0, r.as_ref(), now).is_err();
-            if fits && !held {
-                left.mem_mib -= need.mem_mib as i64;
-                left.cpu -= need.cpu;
-                started.push(id.clone());
-            }
-            turns.push((id.clone(), fits, held));
-        }
-        // a job that fits and is not held for the head starts, whatever follows it
-        for (id, fits, held) in &turns {
-            prop_assert_eq!(started.contains(id), *fits && !*held);
-        }
-        // no job started ahead of a higher one that fit and was held for something else than the head
-        for (j, fits, held) in &turns {
-            if started.contains(j) || !fits {
-                continue;
-            }
-            prop_assert!(*held, "{j} fits and is not held, and did not start");
-        }
-        if let Some(r) = &r {
-            // the head's start never moves: whatever starts beside it is over by then (it is of lower priority, or it
-            // is the head itself)
-            for id in &started {
-                if *id == r.job {
-                    continue;
-                }
-                prop_assert!(
-                    expected_end(now, minutes(id) * 60.0) <= r.at || ordered[id] > r.priority,
-                    "{id} starts beside the head {} and ends after its start",
-                    r.job
-                );
-            }
         }
     }
 }

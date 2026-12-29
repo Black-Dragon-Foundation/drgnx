@@ -7,7 +7,7 @@ const DRGNX_COMMANDS: &[&str] = &[
     "pkg", "sync", "upgrade", "rollback", "lock", "bisect", "update",
 ];
 
-/// The Lisp an Emacs would run to change packages: Emacs's package functions and drgnx's package layer.
+/// The Lisp an Emacs would run to change packages: Emacs's package functions.
 const LISP: &[&str] = &[
     "package-install",
     "package-install-file",
@@ -19,7 +19,6 @@ const LISP: &[&str] = &[
     "package-vc-install",
     "package-vc-upgrade",
     "package-vc-upgrade-all",
-    "drgnx-pkg",
 ];
 
 /// Where one shell command ends inside an argument (`sh -c "a; b && c"`).
@@ -62,10 +61,9 @@ fn commands(argv: &[String]) -> Vec<Vec<&str>> {
     out
 }
 
-/// Why ARGV changes the user's packages, or `None`: a drgnx package command (`drgnx upgrade`, `bin/drgnx pkg`), the
-/// package layer run as a program or loaded into an Emacs (`drgnx-pkg …`, `-l drgnx-pkg`), or an Emacs whose Lisp
-/// calls a package function (`emacs --batch -eval "(package-install 'x)"`), in ARGV or in a shell string it holds.
-/// Text that only names them (`grep drgnx-pkg core/`) is not refused.
+/// Why ARGV changes the user's packages, or `None`: a drgnx package command (`drgnx upgrade`, `bin/drgnx pkg`), or an
+/// Emacs whose Lisp calls a package function (`emacs --batch -eval "(package-install 'x)"`), in ARGV or in a shell
+/// string it holds. Text that only names them (`rg package-install lisp/`) is not refused.
 pub fn changes_packages(argv: &[String]) -> Option<String> {
     let cmds = commands(argv);
     for words in &cmds {
@@ -73,11 +71,6 @@ pub fn changes_packages(argv: &[String]) -> Option<String> {
             let next = words.get(i + 1).copied().unwrap_or("");
             if basename(w) == "drgnx" && DRGNX_COMMANDS.contains(&next) {
                 return Some(format!("drgnx {next}"));
-            }
-            let stem = basename(w).trim_end_matches(".elc").trim_end_matches(".el");
-            let loaded = i > 0 && matches!(words[i - 1], "-l" | "--load");
-            if stem == "drgnx-pkg" && (i == 0 || loaded) {
-                return Some("drgnx-pkg".into());
             }
         }
     }
@@ -89,10 +82,7 @@ pub fn changes_packages(argv: &[String]) -> Option<String> {
         .collect();
     if words.iter().any(|w| basename(w).starts_with("emacs")) {
         for w in &words {
-            if let Some(f) = LISP
-                .iter()
-                .find(|f| *w == **f || (**f == "drgnx-pkg" && w.starts_with("drgnx-pkg-")))
-            {
+            if let Some(f) = LISP.iter().find(|f| *w == **f) {
                 return Some(format!("an Emacs that runs {f}"));
             }
         }
@@ -108,8 +98,8 @@ mod tests {
         a.iter().map(|s| s.to_string()).collect()
     }
 
-    /// Pure (D): the package commands of drgnx, its Lisp package layer and Emacs's own, as argv or inside a shell
-    /// command, are refused.
+    /// Pure (D): the package commands of drgnx and Emacs's own package functions, as argv or inside a shell command,
+    /// are refused.
     #[test]
     fn package_commands_are_refused() {
         for a in [
@@ -117,17 +107,6 @@ mod tests {
             &["/opt/drgnx/bin/drgnx", "upgrade", "--only", "magit"],
             &["drgnx", "sync"],
             &["drgnx", "rollback", "3"],
-            &["drgnx-pkg", "install", "magit"],
-            &[
-                "emacs",
-                "--batch",
-                "-l",
-                "drgnx-pkg",
-                "-f",
-                "drgnx-pkg-cli",
-                "--",
-                "sync",
-            ],
             &["emacs", "--batch", "-eval", "(package-install 'magit)"],
             &[
                 "emacs-31.1",
@@ -146,11 +125,14 @@ mod tests {
         }
     }
 
-    /// Pure (D): ordinary jobs, drgnx's other commands and text that only names the package layer run.
+    /// Pure (D): ordinary jobs, drgnx's other commands, text that only names a package function, and the retired
+    /// `drgnx-pkg` program (no such command is left) run.
     #[test]
     fn other_jobs_run() {
         for a in [
             &["make", "test"][..],
+            &["drgnx-pkg", "install", "magit"],
+            &["emacs", "--batch", "-l", "drgnx-pkg", "-f", "drgnx-pkg-cli"],
             &["bin/drgnx", "test"],
             &["bin/drgnx", "doctor"],
             &["grep", "-rn", "drgnx-pkg", "core/"],

@@ -1,6 +1,6 @@
 //! A job's log read as rows: each test's name, its verdict and, for a failure, its class.
 //!
-//! The readers are portable: every line is offered to the cargo test, ERT and domr readers whatever the job's kind
+//! The readers are portable: every line is offered to the cargo test and ERT readers whatever the job's kind
 //! (a container job or a script runs any of them), and their shapes don't overlap:
 //!
 //! - cargo test: `test NAME ... ok|FAILED|ignored`; a failed test panicked, class `assert`.  A compile error
@@ -9,7 +9,6 @@
 //! - ERT (batch): `   FAILED  2/4  NAME (… sec) at FILE:LINE`; the `Test NAME condition:` block before it gives the
 //!   class: `(ert-test-failed …` is `assert`, `(void-function S)` or `(void-variable S)` a `build` row naming S,
 //!   anything else `error`.  The harness's `FAILED  load FILE` is a `build` row.
-//! - domr: `PASS GROUP/NAME`, `FAIL GROUP/NAME: why` (class `assert`), `SKIP GROUP/NAME …`.
 //!
 //! [`close`] adds the row that stands for the job itself ([`JOB_ROW`]) when the job ran out of time (`timeout`),
 //! failed for the machine's sake (`infra`) or failed without a failing row (`error`).
@@ -40,6 +39,8 @@ pub enum Class {
     Timeout,
     /// The machine, not the test (a lost job, a relay that ended).
     Infra,
+    /// Somebody stopped the job: it has no result, and no test failed by it.
+    Stopped,
 }
 
 /// One row of a job.
@@ -128,7 +129,6 @@ impl Reader {
         if let Some(row) = cargo_row(line)
             .or_else(|| self.compile(line))
             .or_else(|| self.ert_row(line))
-            .or_else(|| domr_row(line))
         {
             self.push(row);
         }
@@ -233,21 +233,6 @@ fn cargo_row(line: &str) -> Option<Row> {
     }
 }
 
-fn domr_row(line: &str) -> Option<Row> {
-    let named = |s: &str| {
-        let n = s.split([':', ' ']).next().unwrap_or("").trim();
-        (n.contains('/') && !n.starts_with('/')).then(|| n.to_string())
-    };
-    if let Some(rest) = line.strip_prefix("PASS ") {
-        return named(rest).map(|n| Row::pass(&n));
-    }
-    if let Some(rest) = line.strip_prefix("SKIP ") {
-        return named(rest).map(|n| Row::skip(&n));
-    }
-    let rest = line.strip_prefix("FAIL ")?;
-    named(rest).map(|n| Row::fail(&n, Class::Assert, Vec::new()))
-}
-
 /// An ERT condition's first line as a class.
 fn ert_condition(t: &str) -> (Class, Vec<String>) {
     if t.starts_with("(ert-test-failed") {
@@ -289,7 +274,7 @@ pub fn close(rows: &mut Vec<Row>, status: &str, exit: Option<i32>) {
     let class = match status {
         "timed-out" => Class::Timeout,
         "infra" | "lost" => Class::Infra,
-        "stopped" => Class::Error,
+        "stopped" => Class::Stopped,
         _ if exit == Some(0) => return,
         _ if rows.iter().any(|r| r.verdict == Verdict::Fail) => return,
         _ => Class::Error,
@@ -381,21 +366,10 @@ mod tests {
     }
 
     #[test]
-    fn domr_rows() {
-        let log = "PASS a/b\nFAIL launch/x: expected y within 50 ms\nSKIP c/d (no bwrap)\nFAIL k/z: bad\nPASS nothing\n";
-        let rows = parse(log);
-        assert_eq!(
-            rows.iter()
-                .map(|r| (r.name.as_str(), r.verdict))
-                .collect::<Vec<_>>(),
-            vec![
-                ("a/b", Verdict::Pass),
-                ("launch/x", Verdict::Fail),
-                ("c/d", Verdict::Skip),
-                ("k/z", Verdict::Fail)
-            ]
-        );
-        assert_eq!(failing(&rows).collect::<Vec<_>>(), vec!["launch/x", "k/z"]);
+    fn a_project_runners_row_lines_are_no_rows_here() {
+        // a project's own runner is read by a pack's `regex:` parser, never by a reader of this layer
+        let log = "PASS a/b\nFAIL launch/x: expected y within 50 ms\nSKIP c/d (no bwrap)\n";
+        assert!(parse(log).is_empty());
     }
 
     #[test]
@@ -409,6 +383,7 @@ mod tests {
         };
         assert_eq!(close_of("timed-out", None, vec![]), Some(Class::Timeout));
         assert_eq!(close_of("lost", None, vec![]), Some(Class::Infra));
+        assert_eq!(close_of("stopped", None, vec![]), Some(Class::Stopped));
         assert_eq!(close_of("infra", Some(1), vec![]), Some(Class::Infra));
         assert_eq!(close_of("done", Some(2), vec![]), Some(Class::Error));
         assert_eq!(close_of("done", Some(0), vec![]), None);

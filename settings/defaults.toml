@@ -256,10 +256,13 @@ wait-refusals = 3
 close-idle-after = 1800
 after-exit = "wait"
 relaunch-limit = 3
+outside-manager = true
+clear-trigger = 60000
+clear-keep = 4
+clear-at-least = 10000
 ended-days = 7
 checkpoint-cap = 2147483648
 job-memory = "4G"
-job-cpus = 2
 net-hosts = { packages = ["crates.io:443", "index.crates.io:443", "static.crates.io:443", "registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"] }
 container-images = {}
 silent-after = { task = 600, brainstorm = 1800 }
@@ -347,6 +350,8 @@ wait-limit = 3600
 quiet-minutes = 10
 # how many ended checks `jobs checks` and the jobs panel list besides the open ones (1 to 200)
 checks-shown = 20
+# how many manifests of one recorded unit (recorded keys, compare mode) the job store keeps for one fixed part of its key
+manifests-per-key = 4
 # days an ended job is kept, with its history
 ended-days = 7
 # how the runners size a job (job-sizing design §5.9); empty: every default of `forseti::SizingSettings`
@@ -354,6 +359,12 @@ sizing = {}
 
 [records]
 adopt = true
+
+[store]
+# at most this many writes in one commit of a hub store: the first write and the writes queued behind it (1 to 4096)
+group-limit = 64
+# at most this many writes in one commit of work.db (1 to 4096)
+work-db-group-limit = 256
 
 [work]
 only-user-closes = false
@@ -396,7 +407,9 @@ proxy-pinned-addresses = {}
 builtin = true
 rules = {}
 off = false
-battery-engine = false
+history-vectors = true
+battery-engine = true
+battery-gpu = "dgpu"
 rerank = false
 ignore-rules = "index"
 
@@ -417,6 +430,36 @@ name = "ui.theme"
 kind = "str"
 default = "dark"
 doc = "The theme: dark, light or high-contrast. A change shows at once."
+
+[[setting]]
+name = "clipboard.pieces"
+kind = "int"
+default = 1000
+min = 1
+max = 10000
+doc = "How many pieces the Clipboard keeps. The oldest go first; a pinned one stays."
+
+[[setting]]
+name = "clipboard.days"
+kind = "int"
+default = 30
+min = 1
+max = 3650
+doc = "How many days the Clipboard keeps a piece after its last use. A pinned one has no end."
+
+[[setting]]
+name = "clipboard.limit-mib"
+kind = "int"
+default = 64
+min = 1
+max = 1024
+doc = "How much text the Clipboard keeps in all, in MiB. One piece has at most 16 MiB."
+
+[[setting]]
+name = "clipboard.outside"
+kind = "bool"
+default = false
+doc = "Also keep the newest copy of other programs when you come back to drgnx. Without this drgnx reads their copies only when you paste, and when the Clipboard opens."
 
 [[setting]]
 name = "font.ui.family"
@@ -599,6 +642,78 @@ max = 400.0
 doc = "The height of a line of small code, in logical pixels."
 
 [[setting]]
+name = "font.list-code.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of code in the row of a list."
+
+[[setting]]
+name = "font.list-code.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of code in the row of a list, in logical pixels."
+
+[[setting]]
+name = "font.list-code.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of code in the row of a list, 100 to 900."
+
+[[setting]]
+name = "font.list-code.italic"
+kind = "bool"
+default = false
+doc = "Whether code in the row of a list is italic."
+
+[[setting]]
+name = "font.list-code.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of code in the row of a list, in logical pixels."
+
+[[setting]]
+name = "font.compare.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of the lines in a compare view."
+
+[[setting]]
+name = "font.compare.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of the lines in a compare view, in logical pixels."
+
+[[setting]]
+name = "font.compare.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of the lines in a compare view, 100 to 900."
+
+[[setting]]
+name = "font.compare.italic"
+kind = "bool"
+default = false
+doc = "Whether the lines in a compare view are italic."
+
+[[setting]]
+name = "font.compare.line-height"
+kind = "float"
+default = 21.0
+min = 4.0
+max = 400.0
+doc = "The height of a line in a compare view, in logical pixels."
+
+[[setting]]
 name = "font.heading.family"
 kind = "str"
 default = "Adwaita Sans"
@@ -705,6 +820,438 @@ default = 18.0
 min = 4.0
 max = 400.0
 doc = "The height of a line of a window title, in logical pixels."
+
+[[setting]]
+name = "font.display.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of page titles."
+
+[[setting]]
+name = "font.display.size"
+kind = "float"
+default = 20.0
+min = 4.0
+max = 200.0
+doc = "The size of page titles, in logical pixels."
+
+[[setting]]
+name = "font.display.weight"
+kind = "int"
+default = 650
+min = 100
+max = 900
+doc = "The weight of page titles, 100 to 900."
+
+[[setting]]
+name = "font.display.italic"
+kind = "bool"
+default = false
+doc = "Whether page titles are italic."
+
+[[setting]]
+name = "font.display.line-height"
+kind = "float"
+default = 28.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a page title, in logical pixels."
+
+[[setting]]
+name = "font.label.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of rows and notices."
+
+[[setting]]
+name = "font.label.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of rows and notices, in logical pixels."
+
+[[setting]]
+name = "font.label.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of rows and notices, 100 to 900."
+
+[[setting]]
+name = "font.label.italic"
+kind = "bool"
+default = false
+doc = "Whether rows and notices are italic."
+
+[[setting]]
+name = "font.label.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a row or a notice, in logical pixels."
+
+[[setting]]
+name = "font.label-strong.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of a row's name."
+
+[[setting]]
+name = "font.label-strong.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of a row's name, in logical pixels."
+
+[[setting]]
+name = "font.label-strong.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of a row's name, 100 to 900."
+
+[[setting]]
+name = "font.label-strong.italic"
+kind = "bool"
+default = false
+doc = "Whether a row's name is italic."
+
+[[setting]]
+name = "font.label-strong.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a row's name, in logical pixels."
+
+[[setting]]
+name = "font.button.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of buttons."
+
+[[setting]]
+name = "font.button.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of button text, in logical pixels."
+
+[[setting]]
+name = "font.button.weight"
+kind = "int"
+default = 500
+min = 100
+max = 900
+doc = "The weight of button text, 100 to 900."
+
+[[setting]]
+name = "font.button.italic"
+kind = "bool"
+default = false
+doc = "Whether button text is italic."
+
+[[setting]]
+name = "font.button.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of button text, in logical pixels."
+
+[[setting]]
+name = "font.button-small.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of small buttons, as in a notice."
+
+[[setting]]
+name = "font.button-small.size"
+kind = "float"
+default = 12.0
+min = 4.0
+max = 200.0
+doc = "The size of small button text, in logical pixels."
+
+[[setting]]
+name = "font.button-small.weight"
+kind = "int"
+default = 500
+min = 100
+max = 900
+doc = "The weight of small button text, 100 to 900."
+
+[[setting]]
+name = "font.button-small.italic"
+kind = "bool"
+default = false
+doc = "Whether small button text is italic."
+
+[[setting]]
+name = "font.button-small.line-height"
+kind = "float"
+default = 16.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of small button text, in logical pixels."
+
+[[setting]]
+name = "font.small.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of paths and the status bar."
+
+[[setting]]
+name = "font.small.size"
+kind = "float"
+default = 12.0
+min = 4.0
+max = 200.0
+doc = "The size of paths and the status bar, in logical pixels."
+
+[[setting]]
+name = "font.small.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of paths and the status bar, 100 to 900."
+
+[[setting]]
+name = "font.small.italic"
+kind = "bool"
+default = false
+doc = "Whether paths and the status bar are italic."
+
+[[setting]]
+name = "font.small.line-height"
+kind = "float"
+default = 16.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a path or the status bar, in logical pixels."
+
+[[setting]]
+name = "font.section.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of section titles."
+
+[[setting]]
+name = "font.section.size"
+kind = "float"
+default = 11.5
+min = 4.0
+max = 200.0
+doc = "The size of section titles, in logical pixels."
+
+[[setting]]
+name = "font.section.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of section titles, 100 to 900."
+
+[[setting]]
+name = "font.section.italic"
+kind = "bool"
+default = false
+doc = "Whether section titles are italic."
+
+[[setting]]
+name = "font.section.line-height"
+kind = "float"
+default = 16.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a section title, in logical pixels."
+
+[[setting]]
+name = "font.mark.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of git letters."
+
+[[setting]]
+name = "font.mark.size"
+kind = "float"
+default = 11.0
+min = 4.0
+max = 200.0
+doc = "The size of git letters, in logical pixels."
+
+[[setting]]
+name = "font.mark.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of git letters, 100 to 900."
+
+[[setting]]
+name = "font.mark.italic"
+kind = "bool"
+default = false
+doc = "Whether git letters are italic."
+
+[[setting]]
+name = "font.mark.line-height"
+kind = "float"
+default = 15.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a git letter, in logical pixels."
+
+[[setting]]
+name = "font.group.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the headings between the rows of a list."
+
+[[setting]]
+name = "font.group.size"
+kind = "float"
+default = 12.0
+min = 4.0
+max = 200.0
+doc = "The size of the headings between the rows of a list, in logical pixels."
+
+[[setting]]
+name = "font.group.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of the headings between the rows of a list, 100 to 900."
+
+[[setting]]
+name = "font.group.italic"
+kind = "bool"
+default = false
+doc = "Whether the headings between the rows of a list are italic."
+
+[[setting]]
+name = "font.group.line-height"
+kind = "float"
+default = 16.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a heading between the rows of a list, in logical pixels."
+
+[[setting]]
+name = "font.tag.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the word on a tag in a text, such as Preview."
+
+[[setting]]
+name = "font.tag.size"
+kind = "float"
+default = 10.5
+min = 4.0
+max = 200.0
+doc = "The size of the word on a tag in a text, in logical pixels."
+
+[[setting]]
+name = "font.tag.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of the word on a tag in a text, 100 to 900."
+
+[[setting]]
+name = "font.tag.italic"
+kind = "bool"
+default = false
+doc = "Whether the word on a tag in a text is italic."
+
+[[setting]]
+name = "font.tag.line-height"
+kind = "float"
+default = 16.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of the word on a tag in a text, in logical pixels."
+
+[[setting]]
+name = "font.state.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the title of a page that has nothing to show."
+
+[[setting]]
+name = "font.state.size"
+kind = "float"
+default = 14.0
+min = 4.0
+max = 200.0
+doc = "The size of the title of a page that has nothing to show, in logical pixels."
+
+[[setting]]
+name = "font.state.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of the title of a page that has nothing to show, 100 to 900."
+
+[[setting]]
+name = "font.state.italic"
+kind = "bool"
+default = false
+doc = "Whether the title of a page that has nothing to show is italic."
+
+[[setting]]
+name = "font.state.line-height"
+kind = "float"
+default = 20.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of the title of a page that has nothing to show, in logical pixels."
+
+[[setting]]
+name = "font.ui-medium.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the words of a setting in a page."
+
+[[setting]]
+name = "font.ui-medium.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of the words of a setting in a page, in logical pixels."
+
+[[setting]]
+name = "font.ui-medium.weight"
+kind = "int"
+default = 500
+min = 100
+max = 900
+doc = "The weight of the words of a setting in a page, 100 to 900."
+
+[[setting]]
+name = "font.ui-medium.italic"
+kind = "bool"
+default = false
+doc = "Whether the words of a setting in a page are italic."
+
+[[setting]]
+name = "font.ui-medium.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of the words of a setting in a page, in logical pixels."
 
 [[setting]]
 name = "text.antialias"

@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::DiskItem;
+use super::{DiskItem, ItemKind};
 
 /// How an item's bytes were read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,7 +174,15 @@ pub fn freed(items: &[DiskItem], going: &BTreeSet<&str>) -> u64 {
         .sum()
 }
 
-/// What drgnx holds that a removal of everything would free ([`freed`] of every item).
+/// What drgnx holds that a removal of everything would free: every item but an unknown folder, which no pass takes. The
+/// limits read it of items with their real sizes ([`super::real`]).
 pub fn ours(items: &[DiskItem]) -> u64 {
-    Freeing::new(items).total()
+    Freeing::new(items.iter().filter(|i| i.kind != ItemKind::Unknown)).total()
+}
+
+/// Whether the size of each item that [`ours`] counts is read. While one is not, that total is not known, and nothing may be
+/// judged by it.
+pub fn all_read<'a>(items: impl IntoIterator<Item = &'a DiskItem>) -> bool {
+    let mut counted = items.into_iter().filter(|i| i.kind != ItemKind::Unknown);
+    counted.all(|i| i.sizing.settled())
 }

@@ -1,5 +1,5 @@
 //! A stream's life as one state type and one writer: [`transition`] is the only code that changes `streams`, `seals`,
-//! `causes`, `journal_pos`, `quarantine`, `doc_index`, `seq_floor`, `stream_setting`, `stream_worktree` and `reverts`, in the transaction the caller
+//! `causes`, `journal_pos`, `quarantine`, `doc_index`, `writer_top`, `seq_folded`, `stream_setting`, `stream_worktree` and `reverts`, in the transaction the caller
 //! gives it. It bumps
 //! the store's version and writes the effects to the outbox in that same transaction.
 
@@ -7,19 +7,26 @@ use serde_json::{Value, json};
 use skra::{
     BadRecord, BadWhy, DocId, EventId, JournalPos, Seal, StreamId, TaskId, Version, WriterId,
 };
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use urdr::outbox::Delivery;
 use urdr::{Connection, Transaction};
 
+use crate::anchor_rows::OnDisk;
 use crate::db;
 use crate::revert::{RevertCmd, RevertEvent, RevertState, read_row, revert_next, state_to_json};
+use crate::types::RepoBranch;
 use crate::types::{Cause, CloseWhy, Stream, StreamState, WorktreeState, WtEvent};
 
 /// The store's name in the outbox, the version counter and the request table.
-pub(crate) const STORE: &str = "streams";
+pub(crate) const STORE: &str = straumr::STREAMS;
 
 /// What a take wrote to the segment, for the transaction that makes it count.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TakeWrite {
+    /// The versions of documents whose text is on disk, written with the batch.
+    pub disk: Vec<(DocId, OnDisk)>,
     /// The seal of the batch (`count` events from `first`); none when the batch had no new event.
     pub seal: Option<Seal>,
     pub cause: Cause,
@@ -27,6 +34,10 @@ pub struct TakeWrite {
     pub journal: Option<(String, DocId, JournalPos)>,
     /// For each document the batch changed: the events added, and where its first one is in the segment.
     pub docs: Vec<(DocId, u32, u32, u64)>,
+    /// For each writer of the batch, the number above its highest one: the writer's top for the whole store.
+    pub tops: Vec<(WriterId, u64)>,
+    /// The editor writers that this batch of a journal brought first: a row each, in this transaction.
+    pub editors: Vec<WriterId>,
     /// The segment number and the length the stream's log has after the batch: what a restart keeps.
     pub committed: (u32, u64),
     /// Notices the batch causes: `(dedup key, text)`.
@@ -35,19 +46,54 @@ pub struct TakeWrite {
     pub quarantined: Vec<BadRecord>,
 }
 
-/// A skipped record's reason, as the `quarantine` table holds it.
-pub(crate) fn why_text(why: &BadWhy) -> String {
+/// A skipped record's reason, as the `quarantine` table holds it: the word of `why`, and in the `event` column the whole
+/// event of a reason that has one (as a journal record holds it), or the payload of a record that does not decode.
+pub(crate) fn why_text(why: &BadWhy) -> (String, Option<Vec<u8>>) {
+    let kept = |word: &str, event: &skra::Event| {
+        let mut out = Vec::new();
+        skra::encode(&skra::Record::Event(event.clone()), &mut out);
+        (format!("{word}:{}", id_str(&event.id)), Some(out))
+    };
     match why {
-        BadWhy::Undecodable(m) => format!("undecodable:{m}"),
-        BadWhy::MissingParent(id) => format!("missing-parent:{}", id_str(id)),
+        BadWhy::Undecodable { why, bytes } => (
+            format!("undecodable:{why}"),
+            (!bytes.is_empty()).then(|| bytes.clone()),
+        ),
+        BadWhy::MissingParent { parent, event } => (
+            format!("missing-parent:{}", id_str(parent)),
+            event.as_ref().and_then(|e| kept("", e).1),
+        ),
+        BadWhy::Clash { event } => kept("clash", event),
+        BadWhy::Unanchored { event } => kept("unanchored", event),
+        BadWhy::Diverged => (DIVERGED.to_owned(), None),
+        BadWhy::Private { why } => (format!("private:{why}"), None),
     }
 }
 
+/// The `why` of a quarantine row that says a document's text is not known ([`skra::BadWhy::Diverged`]).
+pub(crate) const DIVERGED: &str = "diverged:";
+
 /// The reason that [`why_text`] wrote.
-pub(crate) fn parse_why(s: &str) -> Option<BadWhy> {
+pub(crate) fn parse_why(s: &str, event: Option<&[u8]>) -> Option<BadWhy> {
+    let kept = || match skra::decode(event?).ok()? {
+        skra::Record::Event(ev) => Some(ev),
+        _ => None,
+    };
     match s.split_once(':')? {
-        ("undecodable", m) => Some(BadWhy::Undecodable(m.to_owned())),
-        ("missing-parent", id) => parse_id(id).map(BadWhy::MissingParent),
+        ("undecodable", m) => Some(BadWhy::Undecodable {
+            why: m.to_owned(),
+            bytes: event.unwrap_or_default().to_vec(),
+        }),
+        ("missing-parent", id) => parse_id(id).map(|parent| BadWhy::MissingParent {
+            parent,
+            event: kept(),
+        }),
+        ("diverged", _) => Some(BadWhy::Diverged),
+        ("private", why) => Some(BadWhy::Private {
+            why: why.to_owned(),
+        }),
+        ("clash", _) => kept().map(|event| BadWhy::Clash { event }),
+        ("unanchored", _) => kept().map(|event| BadWhy::Unanchored { event }),
         _ => None,
     }
 }
@@ -56,7 +102,8 @@ pub(crate) fn parse_why(s: &str) -> Option<BadWhy> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RewriteWrite {
     pub seals: Vec<Seal>,
-    pub floors: Vec<(WriterId, u64)>,
+    /// The numbers folded away: `(writer, first, last)`, both ends included, with no number between them that was not.
+    pub folded: Vec<(WriterId, u64, u64)>,
     pub docs: Vec<(DocId, u32, u32, u64)>,
     pub committed: (u32, u64),
 }
@@ -72,7 +119,7 @@ pub enum StreamEvent {
     },
     /// A new stream `s` for a git branch.
     Trunk {
-        branch: String,
+        branch: RepoBranch,
     },
     /// A batch of events was written to the stream's log.
     Take(TakeWrite),
@@ -110,6 +157,8 @@ pub enum StreamEvent {
     Worktree(WtEvent),
     /// A revert of the stream was planned, or something happened to one ([`crate::RevertState`]).
     Revert(RevertCmd),
+    /// A session's overlay was made, or something happened to one ([`crate::OverlayState`]).
+    Overlay(crate::overlay::OverlayCmd),
 }
 
 /// What a transition asks the outside to do, after its commit.
@@ -236,7 +285,7 @@ pub(crate) fn parse_state(s: &str) -> villa::Result<StreamState> {
 /// A stream's row.
 pub(crate) fn read_stream(c: &Connection, id: StreamId) -> villa::Result<Option<Stream>> {
     let mut st = c
-        .prepare("select task, parent, branch, state_json from streams where id = ?1")
+        .prepare("select task, parent, branch, state_json, repo from streams where id = ?1")
         .map_err(db)?;
     let mut rows = st.query([id.0 as i64]).map_err(db)?;
     let Some(r) = rows.next().map_err(db)? else {
@@ -250,6 +299,10 @@ pub(crate) fn read_stream(c: &Connection, id: StreamId) -> villa::Result<Option<
         task: task.map(|t| TaskId(t as u64)),
         parent: parent.map(|p| StreamId(p as u64)),
         branch: r.get(2).map_err(db)?,
+        repo: r
+            .get::<_, Option<Vec<u8>>>(4)
+            .map_err(db)?
+            .map(|p| PathBuf::from(OsString::from_vec(p))),
         state: parse_state(&state)?,
     }))
 }
@@ -269,7 +322,7 @@ pub(crate) fn read_base(c: &Connection, id: StreamId) -> villa::Result<Version> 
         .ok_or_else(|| villa::Error::invalid("a stream's base version in streams.db does not read"))
 }
 
-fn state_of(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
+pub(crate) fn state_of(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
     read_stream(c, id)?
         .map(|s| s.state)
         .ok_or_else(|| villa::Error::not_found(format!("there is no stream {}", id.0)))
@@ -289,6 +342,30 @@ fn require_open(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
 
 fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Result<()> {
     let sid = s.0 as i64;
+    for (doc, row) in &tw.disk {
+        tx.execute(
+            "insert into on_disk(stream, doc, n, hash, version) values (?1, ?2, \
+             (select coalesce(max(n), 0) + 1 from on_disk where stream = ?1 and doc = ?2), ?3, ?4)",
+            (
+                sid,
+                doc.0 as i64,
+                row.hash,
+                version_json(&row.version).to_string(),
+            ),
+        )
+        .map_err(db)?;
+    }
+    for w in &tw.editors {
+        crate::writers::register_editor(tx, *w)?;
+    }
+    for (w, next) in &tw.tops {
+        tx.execute(
+            "insert into writer_top(writer, next) values (?1, ?2) \
+             on conflict(writer) do update set next = max(next, excluded.next)",
+            (&w.0[..], *next as i64),
+        )
+        .map_err(db)?;
+    }
     if let Some(seal) = &tw.seal {
         tx.execute(
             "insert into seals(stream, first_writer, first_seq, count, hash, sig) values (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -323,16 +400,26 @@ fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Resul
         )
         .map_err(db)?;
         // a record the read skipped: kept with the position that moves past it (a repeat of the take writes the same row)
-        for bad in &tw.quarantined {
+        if tw.quarantined.iter().any(|b| b.why == BadWhy::Diverged) {
             tx.execute(
-                "insert or ignore into quarantine(root, doc, segment, offset, why, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
+                "insert or replace into unknown(root, doc, why) values (?1, ?2, ?3)",
+                (root, doc.0 as i64, crate::read::CHANGED_OUTSIDE),
+            )
+            .map_err(db)?;
+        }
+        for bad in &tw.quarantined {
+            let (why, event) = why_text(&bad.why);
+            tx.execute(
+                "insert or ignore into quarantine(root, doc, segment, offset, why, at, event) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 (
                     root,
                     doc.0 as i64,
                     bad.segment,
                     bad.offset as i64,
-                    why_text(&bad.why),
+                    why,
                     now_ms() as i64,
+                    event,
                 ),
             )
             .map_err(db)?;
@@ -358,7 +445,7 @@ fn set_committed(tx: &Transaction<'_>, s: StreamId, committed: (u32, u64)) -> vi
     Ok(())
 }
 
-fn set_state(tx: &Transaction<'_>, s: StreamId, st: &StreamState) -> villa::Result<()> {
+pub(crate) fn set_state(tx: &Transaction<'_>, s: StreamId, st: &StreamState) -> villa::Result<()> {
     tx.execute(
         "update streams set state_json = ?2 where id = ?1",
         (s.0 as i64, state_json(st)),
@@ -417,8 +504,13 @@ pub fn transition(
                 base: Version::default(),
             };
             tx.execute(
-                "insert into streams(id, branch, state_json) values (?1, ?2, ?3)",
-                (s.0 as i64, branch, state_json(&st)),
+                "insert into streams(id, branch, repo, state_json) values (?1, ?2, ?3, ?4)",
+                (
+                    s.0 as i64,
+                    &branch.name,
+                    branch.repo.as_os_str().as_bytes(),
+                    state_json(&st),
+                ),
             )
             .map_err(db)?;
             effects.push(Effect::Materialise { stream: s });
@@ -531,6 +623,7 @@ pub fn transition(
             write_revert(tx, s, cmd)?;
             st
         }
+        StreamEvent::Overlay(cmd) => write_overlay(tx, s, cmd)?,
     };
     urdr::version::bump(tx, STORE).map_err(db)?;
     let now = now_ms();
@@ -630,6 +723,68 @@ fn write_revert(tx: &Transaction<'_>, s: StreamId, cmd: &RevertCmd) -> villa::Re
     Ok(())
 }
 
+/// A session's overlay made, or an event of one ([`crate::overlay::step`] is the table): the stream row and the state row. An
+/// overlay that ended closes its stream.
+fn write_overlay(
+    tx: &Transaction<'_>,
+    s: StreamId,
+    cmd: &crate::overlay::OverlayCmd,
+) -> villa::Result<StreamState> {
+    use crate::overlay::{OverlayCmd, OverlayState, read_state, step, to_json};
+    match cmd {
+        OverlayCmd::Open {
+            key,
+            worktree,
+            parent,
+            base,
+        } => {
+            require_open(tx, *parent)?;
+            let st = StreamState::Open { base: base.clone() };
+            tx.execute(
+                "insert into streams(id, parent, base_version, state_json) values (?1, ?2, ?3, ?4)",
+                (
+                    s.0 as i64,
+                    parent.0 as i64,
+                    version_json(base).to_string(),
+                    state_json(&st),
+                ),
+            )
+            .map_err(db)?;
+            tx.execute(
+                "insert into overlay(stream, key, worktree, state, data) values (?1, ?2, ?3, ?4, ?5)",
+                (
+                    s.0 as i64,
+                    key,
+                    worktree,
+                    OverlayState::Empty.word(),
+                    to_json(&OverlayState::Empty).to_string(),
+                ),
+            )
+            .map_err(db)?;
+            Ok(st)
+        }
+        OverlayCmd::Event(ev) => {
+            let st = state_of(tx, s)?;
+            let now = read_state(tx, s)?
+                .ok_or_else(|| villa::Error::conflict(format!("stream {} is no overlay", s.0)))?;
+            let next = step(&now, ev).map_err(|r| villa::Error::conflict(r.to_string()))?;
+            tx.execute(
+                "update overlay set state = ?2, data = ?3 where stream = ?1",
+                (s.0 as i64, next.word(), to_json(&next).to_string()),
+            )
+            .map_err(db)?;
+            if matches!(next, OverlayState::Ended { .. }) {
+                let closed = StreamState::Closed {
+                    why: CloseWhy::User,
+                };
+                set_state(tx, s, &closed)?;
+                return Ok(closed);
+            }
+            Ok(st)
+        }
+    }
+}
+
 fn write_worktree(tx: &Transaction<'_>, s: StreamId, w: &WorktreeState) -> villa::Result<()> {
     if matches!(w, WorktreeState::Absent) {
         tx.execute(
@@ -673,13 +828,8 @@ fn rewrite(tx: &Transaction<'_>, s: StreamId, rw: &RewriteWrite) -> villa::Resul
         [sid],
     )
     .map_err(db)?;
-    for (w, seq) in &rw.floors {
-        tx.execute(
-            "insert into seq_floor(stream, writer, seq) values (?1, ?2, ?3) \
-             on conflict(stream, writer) do update set seq = max(seq, excluded.seq)",
-            (sid, &w.0[..], *seq as i64),
-        )
-        .map_err(db)?;
+    for (w, first, last) in &rw.folded {
+        add_folded(tx, sid, *w, *first, *last)?;
     }
     tx.execute("delete from doc_index where stream = ?1", [sid])
         .map_err(db)?;
@@ -693,11 +843,42 @@ fn rewrite(tx: &Transaction<'_>, s: StreamId, rw: &RewriteWrite) -> villa::Resul
     set_committed(tx, s, rw.committed)
 }
 
+/// Adds the folded range `first..=last` of `w`, joined with the exact ranges that touch it.
+fn add_folded(
+    tx: &Transaction<'_>,
+    sid: i64,
+    w: WriterId,
+    first: u64,
+    last: u64,
+) -> villa::Result<()> {
+    let touching =
+        "stream = ?1 and writer = ?2 and exact = 1 and first <= ?4 + 1 and last >= ?3 - 1";
+    let at = (sid, &w.0[..], first as i64, last as i64);
+    let (first, last): (i64, i64) = tx
+        .query_row(
+            &format!(
+                "select min(?3, coalesce(min(first), ?3)), max(?4, coalesce(max(last), ?4)) from seq_folded \
+                 where {touching}"
+            ),
+            at,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(db)?;
+    tx.execute(&format!("delete from seq_folded where {touching}"), at)
+        .map_err(db)?;
+    tx.execute(
+        "insert or replace into seq_folded(stream, writer, first, last, exact) values (?1, ?2, ?3, ?4, 1)",
+        (sid, &w.0[..], first, last),
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
 /// The ids a query of one integer column gives (ids of streams).
 pub(crate) fn query_ids(
     conn: &Connection,
     sql: &str,
-    p: impl rusqlite::Params,
+    p: impl urdr::sql::Params,
 ) -> villa::Result<Vec<u64>> {
     let mut st = conn.prepare(sql).map_err(db)?;
     let rows = st
@@ -706,4 +887,26 @@ pub(crate) fn query_ids(
         .collect::<Result<Vec<_>, _>>()
         .map_err(db)?;
     Ok(rows.into_iter().map(|i| i as u64).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BadWhy, parse_why};
+
+    #[test]
+    fn a_row_that_an_older_version_wrote_still_reads() {
+        let parent = "07070707070707070707070707070707:3";
+        let got = parse_why(&format!("missing-parent:{parent}"), None);
+        assert!(
+            matches!(got, Some(BadWhy::MissingParent { event: None, .. })),
+            "{got:?}"
+        );
+        assert_eq!(
+            parse_why("undecodable:x", None),
+            Some(BadWhy::Undecodable {
+                why: "x".to_owned(),
+                bytes: Vec::new()
+            })
+        );
+    }
 }

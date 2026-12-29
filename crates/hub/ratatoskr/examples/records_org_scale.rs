@@ -6,9 +6,9 @@
 //! on a fresh store, times the cold import, the second (idempotent) import, `sync_all` and `records/status`. OUT gets
 //! the medians in milliseconds, the peak RSS and the tree's size, as one JSON object. TREE is removed at the end.
 
-use norn::deny::DenyList;
+use holl::records::{Ears, Mirrors, Pick, ViewEvent, import_core, status_core};
+use norn::deny::SharedDeny;
 use norn::store::CoordDb;
-use ratatoskr::records::{Ears, Mirrors, Pick, ViewEvent, import_core, status_core};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -153,13 +153,14 @@ fn peak_rss_kib(b: &saman::Blocking) -> f64 {
 /// One rep on a fresh store under STATE: the four timings, ms.
 async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let fail = |e: runstav::wire::Error| villa::Error::internal(e.message);
-    let file = state.join(urdr::graph::WORK_DB);
-    let db = ratatoskr::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
+    let file = state.join("records.db");
+    let db = holl::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
     let mirrors = Mirrors::default();
+    // the hub's own start does this: no read and no mirror move runs before its owner
+    let owners = saman::tree::Tree::new("records-rep", saman::tree::Mode::InOrder);
     let (home, config) = (state.join("home"), state.join("config"));
-    let deny =
-        ratatoskr::clock::blocking(move |b| std::sync::Arc::new(DenyList::load(b, &home, &config)))
-            .await?;
+    let deny = holl::clock::blocking(move |b| SharedDeny::load(b, &home, &config)).await?;
+    mirrors.start(&owners, deny.clone());
     let hub = state.join("hub");
     let quiet = |_e: ViewEvent| {};
     let ears = Ears {
@@ -183,11 +184,17 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
         .map_err(fail)?;
     let again_ms = ms(t);
     let t = stund::Instant::now();
-    mirrors.sync_all(&db).await.map_err(fail)?;
+    mirrors.sync_all(&db, &deny).await.map_err(fail)?;
     let sync_ms = ms(t);
     let t = stund::Instant::now();
     status_core(&db, &mirrors, None).await.map_err(fail)?;
     let status_ms = ms(t);
+    let ends = owners.stop(&saman::Cancel::new()).await;
+    if !ends.iter().all(|(_, end)| end.is_clean()) {
+        return Err(villa::Error::internal(format!(
+            "the records' owners did not end: {ends:?}"
+        )));
+    }
     Ok([cold_ms, again_ms, sync_ms, status_ms])
 }
 

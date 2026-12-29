@@ -85,6 +85,7 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry]) {
             Canon::Str(script),
             Canon::Str("bash".into()),
         ];
+        s.wrapped += wrapped.len();
         wrapped.append(run);
         *run = wrapped;
     }

@@ -8,16 +8,16 @@
 #![cfg(feature = "test-hooks")]
 
 use crate::search_prefer::{Server, gate, ollama, tei, tei_chain};
+use holl::settings::providers::ChainStep;
 use hrafn_embed::fingerprint::{Fingerprint, Pooling};
-use ratatoskr::embed::{record_from_ollama, record_from_tei};
-use ratatoskr::search::DocEmbedder;
-use ratatoskr::search::project::{Project, ProjectSpec, Tier2};
-use ratatoskr::settings::providers::ChainStep;
+use muninn::embed::{record_from_ollama, record_from_tei};
+use muninn::search::DocEmbedder;
+use muninn::search::project::{Project, ProjectSpec, Tier2};
+use norn::deny::SharedDeny;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
-use urdr::graph::search::Embedder;
 
 /// What TEI's `GET /info` says of a model.
 fn tei_info(model: &str) -> Value {
@@ -98,7 +98,7 @@ fn ollama_fingerprint_from_show() {
 /// A git repository of three small files.
 fn repo(b: &saman::Blocking, dir: &Path) {
     let git = |args: &[&str]| {
-        let st = ratatoskr::proc::Command::new("git")
+        let st = holl::proc::Command::new("git")
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -162,13 +162,12 @@ async fn project_judged(
     repo(b, &root);
     let project = Arc::new(
         Project::open(ProjectSpec {
-            door: norn::project::Door::in_dir(b, state.path()),
+            door: Arc::new(norn::project::Door::in_dir(b, state.path())),
             root: root.clone(),
-            caches: ratatoskr::search::caches::Caches::new(state.path()),
+            caches: muninn::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
-            parsers: ratatoskr::parse_worker::test_parsers(b),
+            deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
+            parsers: holl::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders,
             power_root: PathBuf::from("/nonexistent"),
@@ -483,7 +482,7 @@ fn ollama_requests_set_truncate_false_and_num_ctx() {
             let e = g.embedders(&chain).unwrap().remove(0);
             let id = e.probe().await.unwrap();
             assert_eq!(id.record.max_tokens, 4096, "the mock's context length");
-            e.embed(&["(defun f ())".to_string()]).await.unwrap();
+            e.embed_query("(defun f ())", None).await.unwrap();
             let embeds: Vec<_> = server
                 .requests(b)
                 .into_iter()

@@ -35,7 +35,7 @@ fn an_export_queues_no_more_than_its_credit_and_goes_on_when_the_writer_takes_a_
         let (mut s, _calls) = start_on(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |_| {},

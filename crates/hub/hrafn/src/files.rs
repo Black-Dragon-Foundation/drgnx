@@ -4,6 +4,7 @@
 //! fds, bounded, never following a link), and the hub's deny-list check is the `allow` closure.
 
 use crate::rules::{Admit, Allow, Decision, Layer, List, RuleSet, Rules, Verdict, builtin_rules};
+use crate::unread::{Found, Unread, read_or_why};
 use std::collections::HashSet;
 use std::io;
 use std::os::fd::AsFd;
@@ -105,7 +106,7 @@ impl Lang {
 
 /// The project's user layer (`search.rules`) and `search.off`, as the hub resolved them. The repo's layer is
 /// `.drgnx/search.toml`, read at every listing ([`read_repo`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub user: RuleSet,
     pub off: bool,
@@ -711,7 +712,7 @@ pub(crate) const NAME_DOT: u8 = 2;
 
 /// The bits of PATH's name that [`visible_name`] reads (a snapshot keeps them per file, so a scan does not look at names).
 pub(crate) fn name_flags(path: &str) -> u8 {
-    u8::from(sensitive_name(path)) * NAME_SENSITIVE + u8::from(dot_path(path)) * NAME_DOT
+    u8::from(stig::secret::named(path)) * NAME_SENSITIVE + u8::from(dot_path(path)) * NAME_DOT
 }
 
 /// [`visible_name`] from a name's [`name_flags`].
@@ -722,71 +723,8 @@ pub(crate) fn visible_flags(flags: u8, include_ignored: bool, caller: Caller) ->
     include_ignored || flags & NAME_DOT == 0
 }
 
-const CREDENTIAL_CODE_EXTS: [&str; 12] = [
-    ".el", ".elc", ".py", ".js", ".ts", ".rb", ".rs", ".go", ".c", ".h", ".md", ".org",
-];
-
-/// The name of a file that is a secret by what it is, never indexed whatever the configuration says: the user's own deny
-/// list (`.env` in every form, `*.env`, `*.pem`, `*.key`, a private key's name, `.ssh/`, `.aws/credentials`) and the
-/// key-store types. The word "secret" or "credential" in a name hides nothing: `secrets.rs` is code ([`secret_content`]
-/// hides a file by what it holds).
-pub(crate) fn sensitive_name(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    const SUFFIXES: [&str; 10] = [
-        ".pem",
-        ".key",
-        ".p12",
-        ".pfx",
-        ".kdbx",
-        ".keystore",
-        ".jks",
-        ".asc",
-        ".gpg",
-        ".env",
-    ];
-    let lower = path.to_lowercase();
-    if SUFFIXES.iter().any(|s| name.ends_with(s))
-        || name.starts_with(".env.")
-        // a private key's own name; the public half (`.pub`) is no secret
-        || (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
-            .iter()
-            .any(|p| name.starts_with(p))
-            && !name.ends_with(".pub"))
-        || lower.split('/').any(|c| c == ".ssh")
-        || lower == ".aws/credentials"
-        || lower.ends_with("/.aws/credentials")
-    {
-        return true;
-    }
-    for word in ["netrc", "authinfo"] {
-        for (p, _) in name.match_indices(word) {
-            let before_ok = p == 0 || matches!(name.as_bytes()[p - 1], b'.' | b'_' | b'-');
-            let rest = &name[p + word.len()..];
-            let rest_ok = rest.is_empty() || rest.starts_with('.') || rest.starts_with('~');
-            if before_ok && rest_ok && !CREDENTIAL_CODE_EXTS.contains(&rest) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// What a secret looks like inside a file: a private key block with the start of its body (a header alone, in prose, is
-/// none), a cloud key id, a GitHub token, a Slack token.
-static SECRET_CONTENT: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
-    regex::RegexSet::new([
-        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\r?\n[A-Za-z0-9+/=]{16,}",
-        r"\bAKIA[0-9A-Z]{16}\b",
-        r"\bgh[pousr]_[A-Za-z0-9]{36,}",
-        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-    ])
-    .expect("fixed patterns")
-});
-
-/// Whether BYTES hold a secret ([`SECRET_CONTENT`]): the file is not listed, whatever its name.
-pub fn secret_content(bytes: &[u8]) -> bool {
-    SECRET_CONTENT.is_match(&String::from_utf8_lossy(bytes))
-}
+/// Whether BYTES hold a secret: the file is not listed, whatever its name. The rule is [`stig::secret::content`].
+pub use stig::secret::content as secret_content;
 
 fn is_test(path: &str) -> bool {
     let mut comps: Vec<&str> = path.split('/').collect();
@@ -996,6 +934,9 @@ pub(crate) fn read_repo_fd(b2: &saman::Blocking, root_fd: &eitri::Pinned) -> io:
     crate::rules::parse_toml(&text).map_err(|e| bad(e.to_string()))
 }
 
+/// The repository's own rules, a file of its base checkout.
+pub const REPO_FILE: &str = ".drgnx/search.toml";
+
 /// [`read_repo_fd`] for the checkout at ROOT.
 pub fn read_repo(b: &saman::Blocking, root: &Path) -> io::Result<RuleSet> {
     let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
@@ -1045,8 +986,11 @@ pub fn why(
         Probe::Secret => Ok(refusal(
             "its content is a secret (a private key, a token): never indexed",
         )),
-        Probe::Unparsed | Probe::Unreadable => Ok(refusal(
+        Probe::Unparsed | Probe::Gone => Ok(refusal(
             "not a regular file of at most 1 MiB without NUL bytes",
+        )),
+        Probe::Unread(_) => Ok(refusal(
+            "it cannot be read now: its last text stays in the index",
         )),
     }
 }
@@ -1069,7 +1013,7 @@ pub(crate) fn read_admitted(
 ) -> Option<Vec<u8>> {
     match probe(b, root_fd, path) {
         Probe::Text(bytes) => Some(bytes),
-        Probe::Unparsed | Probe::Unreadable | Probe::Secret => None,
+        Probe::Unparsed | Probe::Gone | Probe::Unread(_) | Probe::Secret => None,
     }
 }
 
@@ -1079,20 +1023,23 @@ pub(crate) enum Probe {
     Text(Vec<u8>),
     /// A regular file that is binary (a NUL among its first bytes) or larger: listed unparsed.
     Unparsed,
-    /// A link, a FIFO, a missing or unreadable file: not listed.
-    Unreadable,
+    /// No regular file is there (a link, a FIFO, nothing): not listed.
+    Gone,
+    /// It is there and cannot be read: not listed, and not a deletion ([`Found::unread`]).
+    Unread(Unread),
     /// A text file whose content is a secret ([`secret_content`]): not listed, not read again.
     Secret,
 }
 
 /// PATH read as [`read_admitted`] reads it, saying why when it gives no bytes.
 pub(crate) fn probe(b: &saman::Blocking, root_fd: &eitri::Pinned, path: &str) -> Probe {
-    match eitri::read_regular(b, root_fd.fd.as_fd(), Path::new(path), MAX_FILE_BYTES) {
+    let read = || eitri::read_regular(b, root_fd.fd.as_fd(), Path::new(path), MAX_FILE_BYTES);
+    match read_or_why(b, root_fd, path, read) {
         Ok(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => Probe::Unparsed,
         Ok(bytes) if secret_content(&bytes) => Probe::Secret,
         Ok(bytes) => Probe::Text(bytes),
-        Err(eitri::FsError::TooLarge { .. }) => Probe::Unparsed,
-        Err(_) => Probe::Unreadable,
+        Err((eitri::FsError::TooLarge { .. }, _)) => Probe::Unparsed,
+        Err((_, why)) => why.map_or(Probe::Gone, Probe::Unread),
     }
 }
 
@@ -1250,7 +1197,7 @@ pub fn ignored_admitted(
 /// unparsed for the exact modes (`Listed::parsed`: a dot path, a secret-looking name, a file `.gitattributes` marks
 /// generated or vendored, a binary one or one over [`MAX_FILE_BYTES`]). `allow` is the hub's deny-list check on a path
 /// relative to `root`; the rules (`crate::rules`: the built-in defaults, the checkout's `.drgnx/search.toml` and
-/// `config`'s user layer) decide the rest ([`Rules::admit`]).
+/// `config`'s user layer) decide the rest ([`Rules::admit`]). A file that cannot be read is left out: [`list_with`] names it.
 pub fn list(
     b: &saman::Blocking,
     root: &Path,
@@ -1258,13 +1205,13 @@ pub fn list(
     config: &Config,
     allow: &Allow<'_>,
 ) -> io::Result<Vec<Listed>> {
-    list_with(b, root, git, config, allow, &mut Snapshot::default())
+    list_with(b, root, git, config, allow, &mut Snapshot::default()).map(|found| found.files)
 }
 
 /// [`list`], reusing what SNAP holds of an earlier listing of the same `root` and leaving this one's there: a file
 /// whose status (device, inode, size, both times) is what it was, and was modified at least [`RACY`] before that
 /// listing began, is neither read nor hashed again. The paths, the rules, `.gitattributes`' marks and the nested
-/// repositories are asked anew every time.
+/// repositories are asked anew every time. With the files, those that are there and cannot be read.
 pub fn list_with(
     b2: &saman::Blocking,
     root: &Path,
@@ -1272,7 +1219,7 @@ pub fn list_with(
     config: &Config,
     allow: &Allow<'_>,
     snap: &mut Snapshot,
-) -> io::Result<Vec<Listed>> {
+) -> io::Result<Found> {
     let began = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1282,7 +1229,7 @@ pub fn list_with(
         .map_err(|e| io::Error::other(format!("project root: {e}")))?;
     let repo = read_repo_fd(b2, &root_fd)?;
     if config.off {
-        return Ok(vec![]);
+        return Ok(Found::default());
     }
     let rules = Rules::new(
         &builtin_rules(),
@@ -1292,26 +1239,33 @@ pub fn list_with(
     );
     let paths = git.ls_files(b2, root)?;
     // a file's status: its directory pinned once for the files in it (ls-files lists them together), then one
-    // `fstatat` each
-    let mut dir: Option<(String, Option<eitri::Pinned>)> = None;
-    let mut stat = |p: &str| -> Option<eitri::Meta> {
-        let (parent, name) = p.rsplit_once('/').unwrap_or(("", p));
-        if parent.is_empty() {
-            return eitri::stat_in(b2, root_fd.fd.as_fd(), Path::new(name)).ok();
-        }
+    // `fstatat` each. With no status, why the file cannot be reached (none: it is not there)
+    let mut dir: Option<(String, Result<eitri::Pinned, Option<Unread>>)> = None;
+    let mut stat = |p: &str| -> Result<eitri::Meta, Option<Unread>> {
+        let of = |fd: std::os::fd::BorrowedFd<'_>, name: &str| {
+            eitri::stat_in(b2, fd, Path::new(name)).map_err(|e| Unread::of(&e))
+        };
+        let Some((parent, name)) = p.rsplit_once('/') else {
+            return of(root_fd.fd.as_fd(), p);
+        };
         if dir.as_ref().is_none_or(|d| d.0 != parent) {
+            dir = None;
+        }
+        let (_, pinned) = dir.get_or_insert_with(|| {
             let pinned =
                 eitri::open_beneath(b2, root_fd.fd.as_fd(), Path::new(parent), eitri::Kind::Dir)
-                    .ok();
-            dir = Some((parent.to_string(), pinned));
+                    .map_err(|e| Unread::of(&e));
+            (parent.to_string(), pinned)
+        });
+        match pinned {
+            Ok(pinned) => of(pinned.fd.as_fd(), name),
+            Err(why) => Err(*why),
         }
-        let fd = dir.as_ref()?.1.as_ref()?.fd.as_fd();
-        eitri::stat_in(b2, fd, Path::new(name)).ok()
     };
     let attributes: Vec<(String, Option<eitri::Meta>)> = paths
         .iter()
         .filter(|p| p.rsplit('/').next() == Some(".gitattributes"))
-        .map(|p| (p.clone(), stat(p)))
+        .map(|p| (p.clone(), stat(p).ok()))
         .collect();
     let mut was = std::mem::take(&mut snap.files);
     if attributes != snap.attributes {
@@ -1341,6 +1295,7 @@ pub fn list_with(
         .collect();
     let attr: HashSet<String> = git.generated(b2, root, &names)?.into_iter().collect();
     let mut embedded: HashSet<String> = HashSet::new();
+    let mut unread: Vec<(String, Unread)> = Vec::new();
     for (path, admit) in admitted {
         let parse = match admit {
             Admit::Parse { embed } if !attr.contains(&path) => Some(embed),
@@ -1349,9 +1304,14 @@ pub fn list_with(
         if parse == Some(true) {
             embedded.insert(path.clone());
         }
-        // a link, a FIFO or a missing file is neither read nor listed
-        let Some(m) = stat(&path).filter(|m| m.regular) else {
-            continue;
+        let m = match stat(&path) {
+            Ok(m) if m.regular => m,
+            Err(Some(why)) => {
+                unread.push((path, why));
+                continue;
+            }
+            // a link, a FIFO or a missing file is neither read nor listed
+            Ok(_) | Err(None) => continue,
         };
         let kept = match was.remove(&path) {
             Some((old, read)) if m == old => Some(read),
@@ -1361,7 +1321,11 @@ pub fn list_with(
             Some(read) => Ok(read),
             // a text file of at most the parse cap is parsed; any other readable one is listed by its blob alone
             None => Err(match (parse, probe(b2, &root_fd, &path)) {
-                (_, Probe::Unreadable | Probe::Secret) => continue,
+                (_, Probe::Gone | Probe::Secret) => continue,
+                (_, Probe::Unread(why)) => {
+                    unread.push((path, why));
+                    continue;
+                }
                 (Some(_), Probe::Text(bytes)) => Fresh::Bytes(bytes),
                 _ => Fresh::Unparsed(m.size),
             }),
@@ -1395,7 +1359,7 @@ pub fn list_with(
         out.push(read.row(path, embed));
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
+    Ok(Found { files: out, unread })
 }
 
 /// The listings of one project: the one [`Snapshot`] they reuse and leave, and one listing at a time on it. The snapshot
@@ -1417,7 +1381,7 @@ impl Listing {
         git: &dyn Git,
         config: &Config,
         allow: &Allow<'_>,
-    ) -> io::Result<Vec<Listed>> {
+    ) -> io::Result<Found> {
         let _turn = self.step.enter(b);
         let mut snap = std::mem::take(&mut *saman::lock(&self.snap));
         let listed = list_with(b, root, git, config, allow, &mut snap);

@@ -12,10 +12,12 @@ mod folds;
 pub mod highlight;
 mod layout;
 mod lines;
+pub mod minimap;
 pub mod tabs;
 pub mod wrap;
 
-pub use layout::{Highlights, NoHighlights, Visible, Window, layout_visible};
+pub use layout::{Highlights, NoHighlights, Visible, Window, coloured, layout_visible};
 pub use lines::{
     DisplayCfg, DisplayLine, DisplayMap, DisplayPoint, FoldSummary, LONG_LINE, SLICE_MARGIN,
+    shown_lines,
 };

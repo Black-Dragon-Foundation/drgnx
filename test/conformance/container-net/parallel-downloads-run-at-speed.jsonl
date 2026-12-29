@@ -8,6 +8,6 @@
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["sh", "-c", "t0=$(date +%s); for i in 1 2 3 4 5 6 7 8; do (printf 'CONNECT fixture.drgnx.test:18080 HTTP/1.1\\r\\n\\r\\nGET /big HTTP/1.0\\r\\n\\r\\n'; sleep 60) | nc 127.0.0.1 3128 | wc -c > /tmp/b$i & done; wait; t1=$(date +%s); n=0; for i in 1 2 3 4 5 6 7 8; do b=$(cat /tmp/b$i); [ \"$b\" -ge 8388608 ] && n=$((n+1)); done; [ $((t1-t0)) -le 30 ] && [ $n -eq 8 ] && echo bulk=ok || echo bulk=slow secs=$((t1-t0)) full=$n"], "cwd": "$ROOT/work", "kind": "container", "image": "busybox", "network": true}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 120000}
-{"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"id": "$job", "status": "done", "summary": {"exit": 0, "lines": {"$contains": ["bulk=ok"]}}}}, "within_ms": 120000}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 100000}
+{"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"id": "$job", "status": "done", "summary": {"exit": 0, "lines": {"$contains": ["bulk=ok"]}}}}, "within_ms": 100000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test -z \"$(podman ps -a -q --filter label=drgnx.job=$job)\"; podman rm -f cn-fixture-bulk >/dev/null 2>&1; true"], "expect_code": 0}

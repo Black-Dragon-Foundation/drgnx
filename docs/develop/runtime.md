@@ -1,8 +1,7 @@
 # The runtime workspace and the conformance harness
 
-`runtime/` is drgnx's Rust workspace: Ratatoskr, the agent runtime, and the crates it is built from. Everything else in
-drgnx is Emacs Lisp; Rust lives only here. Until prebuilt binaries exist, install.sh and `drgnx update` build it from
-source.
+`runtime/` is drgnx's Rust workspace: Ratatoskr, the agent runtime, and the crates it is built from. 
+drgnx is Rust. Until prebuilt binaries exist, install.sh and `drgnx update` build it from source.
 
 ## The workspace
 
@@ -45,11 +44,11 @@ runtime/
 | `bifrost` | the gateway: admission, tokens, chain fallback, the SSE usage scanner, budget, the HTTP/1.1 upstream client over rustls; self-contained (certificate checks behind its default feature `platform-verifier`). Rust but for `ring`'s C and assembly, so its cross-checks stub the C compiler as urdr's do (below) |
 | `hrafn` | search and the indexer |
 | `hrafn-embed` | Hrafn's embedding side: the pinned model table, the model cache's checks and the built-in embedder; pure Rust, no C, builds for Android ("Hrafn" below) |
-| `huginn` | a reader for the data subset of Emacs Lisp: literal values with byte spans, never evaluated, every reader macro refused; settings files and a serde deserializer (feature `serde`); generic ([settings.md](settings.md#the-data-subset)). `ratatoskr` reads `settings.el` and the shipped `runtime-defaults.el` with it ([hub.md](hub.md#settings)) |
 | `hermod` | an ACP client on `agent-client-protocol-schema`'s types and runstav's line codec (no SDK role framework): stamped updates, message ids, fork at a message, exactly-once exit; generic (agent system part 1, Task 1) |
 | `saga` | the org folder's record formats (plans, ledgers, DEFERRED, the build board, `board.org`) parsed and rendered back byte-exact, turned into graph operations; pure, `pulldown-cmark` for Markdown (agent system part 1, Tasks 5, 6, 14) |
-| `forseti` | the scheduler core: the job model, priority, admission, the memory cap and ladder, kill classes, expected times, placement and fairness; pure, `serde` only, shared by the hub, the runners and jobq ([forseti.md](forseti.md)) |
-| `sleipnir` | the runner: the Linux machine probe and runner contract, the reservation files two schedulers share, the executor; its `linux` and `sync` features are blocking, never tokio, so jobq takes them ([sleipnir.md](sleipnir.md)) |
+| `forseti` | the scheduler core: the job model, priority, admission, the memory cap, the machine controller, kill classes, expected times, placement and fairness; pure, `serde` only, shared by the hub, the runners and jobq ([forseti.md](forseti.md)) |
+| `hofr` | the protocol between the hub and its runners: the frames, their wire and `PROTO_VERSION`; pure ([sleipnir.md](sleipnir.md#the-protocol)) |
+| `sleipnir` | the runner: the Linux machine probe and runner contract, process start times, the executor; its `linux` and `sync` features are blocking, never tokio, so jobq takes them ([sleipnir.md](sleipnir.md)) |
 | `vegvisir` | the Work space's map core: its model (items in six layers, edges, chains, overlaps, needs-you) and its layout, stepped by typed events with effects out; pure, `serde` only ([work-space.md](work-space.md)) |
 | `vor` | a Debug Adapter Protocol client: framing, requests matched to answers, events and reverse requests, types generated from the protocol's schema; generic, used by the hub's debug sessions ([debugging.md](debugging.md)) |
 | `vordr` | the orchestration gates' pure core: a job's log as rows with failure classes, facts, evidence, the rule pack; pure, `serde` only ([orchestration.md](orchestration.md)) |
@@ -108,11 +107,20 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   owner of every agent session and the gateway.
 - **The login shell's environment** reaches it as `env/set` (`shell_env.rs`): an overlay in the hub's memory that every
   process it starts next takes.
+- **The user's git commands** (`stofn/src/git.rs`, `As::User`) do not wait for an editor. `stofn/src/user_env.rs` reads
+  `$SHELL -l -i -c` once for each command of the user (no cache): no terminal, a session of its own, killed as a group at
+  10 s or on a stop. It takes only the `env -0` output between two marks, with the filter of `env/set`. When the read
+  fails, git runs with the hub's environment and a git error says why. Two things that `env/set` keeps out reach the
+  user's git: the shell's `SSH_AUTH_SOCK`, and its `GIT_CONFIG_COUNT` group, whole or not at all (git stops every
+  command at half a group). What a startup file leaves in the shell's group is killed after the read; an agent that
+  detaches itself is not reached. Both commits (`tx commit` with a message, `git/commit`) read the shell before they
+  change anything: a shell that did not start or did not answer refuses them, one that ended without its variables lets
+  them run and puts a notice in the answer. `tx commit` asks for the editor's unsaved text after that read.
 - **The editor's background jobs** (grammars, mermaid, the browser, local AI servers, onboarding installs) are the hub's
-  `exec/*` jobs (`core/drgnx-exec.el` is the client); a server that stays up for days starts with `no_timebox`
+  `exec/*` jobs; a server that stays up for days starts with `no_timebox`
   ([hub.md](hub.md#jobs-exec)).
 - **At start** the hub reaps the process groups `runtime.db` recorded.
-- **The doctor** reads the job sandbox's state from `ratatoskr doctor --json`.
+- **The doctor** reads the job sandbox's state from `drgnx doctor --json`.
 
 ## runstav: the contract
 
@@ -126,15 +134,15 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   and the connection is closed); a hub line is at most `MAX_HUB_LINE` (16 MiB). `parse_strict` refuses a duplicate key at
   any depth, nesting deeper than 64 (the top object is depth 1) and anything but an object at the top. Its `LineError`
   carries the path (`params.env[1].k`) and the line's `id` when it can be read: the top-level `id` of a line that is JSON
-  (duplicates and depth aside), else the Lisp hub's rule (the first `"id": <digits>` followed by `,` or `}`), so the
+  (duplicates and depth aside), else the first `"id": <digits>` followed by `,` or `}`, so the
   sender gets an `invalid-params` answer instead of waiting.
 - **`jsonrpc`**: the one JSON-RPC 2.0 module for ACP and MCP (not the hub protocol). `parse(line)` gives a `Message`
   (`Request`, `Notification`, `Result`, `Error`); invalid JSON is `-32700`, and a batch (removed in MCP 2025-06-18), a
   duplicate key (through `line::parse_strict`), a wrong `jsonrpc` or any other shape is `-32600`. `Pending<T>` holds
   outstanding client requests by id with deadlines; `resolve` and `expire` each remove an entry, so it ends once.
-- **`text`**: the one sanitizer for user-visible text. `CONTROL` is the Lisp `drgnx-coord-control-chars`; `one_line`
+- **`text`**: the one sanitizer for user-visible text. `CONTROL` is the set of control characters it replaces; `one_line`
   (runs of control characters and `\n\r\t` become one space, cut at N characters with `…`, `header` also drops `]` and
-  `#`), `coord_line` (event summaries and card titles as the Lisp writer stores them: each control character a
+  `#`), `coord_line` (event summaries and card titles as the store keeps them: each control character a
   space, cut at N characters, no `…`), `cut` (the MCP tool-text rule; says whether it cut) and `agent_label` (`ext:KIND:…` is "outside agent
   (unverified) KIND").
 - **`url`**: `check(url, schemes)` refuses `NAME::` transports, schemes outside the list (`user@host:path` is `ssh`, an
@@ -147,7 +155,7 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   `Cap::read` refuses a file over 256 bytes or one that is not exactly 64 lowercase hex. `nonce()` is 16 random bytes as
   32 hex. The client proves `HMAC-SHA256(cap, "drgnx-hub client " + hub_nonce + " " + client_nonce)` and the hub
   `HMAC-SHA256(cap, "drgnx-hub hub " + client_nonce + " " + hub_nonce)`, keyed with the cap's 64 hex characters as ASCII
-  (as the Lisp `drgnx-hub-hmac`). `verify` decodes both proofs to 32 bytes (a malformed one, uppercase included, is never
+  `verify` decodes both proofs to 32 bytes (a malformed one, uppercase included, is never
   valid) and compares the bytes in constant time (`subtle`).
 - **`paths`**: `data_dir`, `socket_path`, `cap_path` (`hub-HASH.cap`) and `lock_path` (`hub-HASH.sock.lock`).
   `session_dir(env, socket, SID)` is one agent session's directory, `<socket dir>/s/SID/` (design §4.2): it holds
@@ -157,10 +165,10 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   `PathError::BadName`. `make_session_dir` makes the socket dir (or that `<tmp>` one), `s/` and `s/SID/` with
   `private_dir` and checks each with `trusted_dir`. `private_dir` makes a directory 0700 (parents too) when it is not
   there, refuses one that is a link, not a directory or another user's, and chmods it 0700 through the descriptor it
-  checked (opened with `O_NOFOLLOW`), as the Lisp `drgnx-hub--private-dir` does.
+  checked (opened with `O_NOFOLLOW`).
 - **`registry`**, **`methods`**, **`types`**, **`events`**: every method with its classes, typed params and result,
   `writes` flag and doc; the named input types; the event types. The registry in code is the one source: the hub prints
-  its JSON and its method table (`ratatoskr methods --json|--markdown`), and no copy is kept in git. See
+  its JSON and its method table (`drgnx methods --json|--markdown`), and no copy is kept in git. See
   [hub.md, "The registry"](hub.md#the-registry-protocol-v1).
 
 `cargo test -p runstav` runs the unit tests (RFC 4231 case 2 for the HMAC, the socket fixture below), a
@@ -310,7 +318,9 @@ history (git writes a linked worktree's `gitdir:` resolved, so the main tree and
 Links inside an agent's tree or a plugin's source stay refused. The explorer's watcher may report a watched folder
 by its true name (macOS's FSEvents), so a reported path is put back under the folder's listed name. On macOS the
 runners' ssh socket folder goes under `/tmp` when `$TMPDIR` (`/var/folders/…/T/`) is too long for a socket path.
-`TMPDIR` set to a folder behind a link reproduces the class on Linux.
+`TMPDIR` set to a folder behind a link reproduces the class on Linux. A test that puts its files under `TMPDIR` meets the
+same rule: on a Mac, run the tests with the folder's true name, `TMPDIR="$(cd "$TMPDIR" && pwd -P)"`, or the file steps
+refuse the link `/var`.
 
 `cargo test -p eitri` runs the unit tests (links in every component, `..` refused with no syscall made, a FIFO
 refused within 100 ms, the cap, a write over a link, no temporary file left, `ENOSYS`/`EINVAL` from `openat2`
@@ -326,6 +336,15 @@ passes descriptors at fixed numbers, forks sandboxes from one pinned thread, and
 
 **Passed descriptors.** `spawn::Spec` has `pass_fds: Vec<PassFd>`, each `PassFd { fd: Arc<OwnedFd>, target }`. The
 child gets exactly 0–2 and the targets, in this order:
+
+On Linux a start is `posix_spawn` called by draugr (`native.rs`), with no fork of the hub and no code of ours in the
+child. Steps 1 and 3 become file actions: the targets are checked and every source (the pass-fds and the stdio sources)
+is copied close-on-exec to a number above the highest target; the child gets `adddup2(copy, target)` for each (the `dup2`
+clears close-on-exec on the target, in the child only) and then `addclosefrom_np(highest target + 1)` and an `addclose`
+for each descriptor from 3 to the highest target that is open without close-on-exec and is no target, so nothing else
+reaches the program, also a descriptor the hub inherited without close-on-exec. The parent never holds a descriptor
+without close-on-exec. A failed exec is the error of `posix_spawn`, so there is no report socket and no filler (step 2).
+Steps 2 and 3 below are the forking start (`Opts::deny_syscall`, other systems, Linux on musl).
 
 1. The targets are checked: each 3 or more, each once (else `InvalidInput`). In the parent, every source is copied
    with `fcntl(F_DUPFD_CLOEXEC, highest target + 1)`, so no `dup2` in the child overwrites a source it still needs.
@@ -351,7 +370,10 @@ end it waits on for EOF. Never keep a clone of a `Spec` that has `pass_fds`.
 that forked them exits. A spawn from a tokio blocking-pool thread would kill the sandbox when that thread retires.
 `spawn_pinned` hands the spec to one thread, `draugr-spawner`, which is started on first use and lives as long as
 the process. That thread enters the caller's runtime and spawns. If the caller stopped waiting, the thread kills the
-child's group. Every sandboxed spawn goes through it; other spawns keep `spawn`.
+child's group. Every sandboxed spawn goes through it; other spawns keep `spawn`. A spawn with `Opts::nice` goes to the
+kept spawner thread of that niceness (`draugr-nice<N>`, which sets its own niceness first): on Linux a child has the
+niceness of the thread that creates it, so there is no instant at which it runs at the hub's. The wait on a spawner
+thread's queue has a deadline (`START_DEADLINE`) like every wait of a start.
 
 **`new_session`.** A `Spec` with `new_session` starts its child with `setsid()` before exec instead of a process
 group of its own (std's `setpgid` runs before `pre_exec`, and a group leader cannot `setsid`). Gleipnir's reduced
@@ -473,7 +495,8 @@ Ratatoskr gives it a connection.
     (`Unknown tool: NAME`) are `-32602`;
   - arguments that fail the tool's `check` are a result, `{content: [{type: "text", text: "PATH: what is wrong"}],
     isError: true, _meta: {"dev.drgnx/error": {code: "invalid-arguments", path: PATH}}}`, and the tool never runs;
-  - `ToolResult::Err(text)` is `{content: [text], isError: true}`; `Ok` is `{content: [text]}`, with
+  - `ToolResult::Err(Fail)` is `{content: [text], isError: true, _meta: {"dev.drgnx/error": {code, path, message}}}`
+    (`path` only when the error is about an argument); `Ok` is `{content: [text]}`, with
     `structuredContent` only when the tool declares an `outputSchema`;
   - a tool runs on its own task, so a panic is `-32603` (logged) and the connection goes on;
   - in a `test-hooks` build, `DRGNX_TEST_DIE_AT=mcp-call` makes the hub exit (code 9) when a call arrives, before
@@ -511,8 +534,7 @@ stdin's end, and a line over the limit.
 
 `crates/bifrost` is the gateway's library: what an agent's or the editor's request must show to be forwarded, and
 what reaches the provider. It names no drgnx path: provider ids, URLs, listener ids and the token registry come from
-the caller. The port keeps what the old Lisp gateway did, with the changes listed in the
-Ratatoskr phase-3 plan (chunked request bodies, keep-alive, a drained refusal, a header-read timeout).
+the caller. The changes of the Ratatoskr phase-3 plan are in it (chunked request bodies, keep-alive, a drained refusal, a header-read timeout).
 
 **The caller's types** (crate root):
 - `Provider { id, kind, base, auth, messages, caps, price }`. `kind` is `Openai`, `Ollama`, `Llamacpp`, `Tei` or
@@ -546,7 +568,7 @@ Ratatoskr phase-3 plan (chunked request bodies, keep-alive, a drained refusal, a
    - either way no `..`, no control, space or `#` character, and only the origin form (`/…`);
 4. a `Content-Length` over 32 MiB (`admit::MAX_BODY`) is 413.
 
-A `Refusal { status, kind, message }` answers with the Lisp's body, `{"type":"error","error":{"type":…,"message":…}}`.
+A `Refusal { status, kind, message }` answers with the body `{"type":"error","error":{"type":…,"message":…}}`.
 
 **What reaches a provider** (`rewrite`):
 - `body`: an agent step's `model` replaces the top-level `"model"`; on OpenRouter's `/v1/messages` and
@@ -604,8 +626,7 @@ ListenerId::Session(SID))` for a session's socket; the caller binds them. hyper'
 connections on the TCP listener and 8 on a session's socket; one more is accepted, closed at once and logged.
 
 `cargo test -p bifrost` runs `admit::tests` (each refusal and its order, a token of another listener, both path
-classes, the proptest `admit_never_panics` over random targets and headers), `rewrite::tests` (the Lisp's
-`gateway-test.el` and `gateway-openrouter-test.el` cases by name), `keys::tests` and `tests/engine.rs`: a client over
+classes, the proptest `admit_never_panics` over random targets and headers), `rewrite::tests`, `keys::tests` and `tests/engine.rs`: a client over
 TCP or a session socket, the gateway on its listener and `ratatoskr-mock llm` as the provider (fallback, the literal
 last step, streaming first chunk first, spend once, the budget, a hang-up, need-keys, keep-alive, the drained
 refusal, the connection cap, the editor's pass-through, the tap's lines and a hang-up's `client-left`). It finds the mock at `RATATOSKR_MOCK`, else beside its own
@@ -613,7 +634,7 @@ binary, so build it first: `cargo build -p domr --bin ratatoskr-mock` (a workspa
 
 ## Every order: skuld
 
-`crates/skuld` is the Rust half of the `orders` test pattern (the Lisp half is `drgnx-test-every-order`). Code whose
+`crates/skuld` is the `orders` test pattern. Code whose
 correctness depends on the order of its inputs is split into a **pure core** (no I/O, clock or threads) and a thin
 shell that does the I/O; a test runs the core in every order its inputs can arrive in, so an ordering bug fails at
 write time instead of flaking later. Crates name `skuld` under `[dev-dependencies]` only.
@@ -656,7 +677,10 @@ skuld::every_order(&p, skuld::Bound::default(), Conn::new, |conn, order| conn.ch
   events the test did not declare, or about the shell beyond its edges.
 
 `skuld::wait_until(what, secs, f)` is the one real-time wait Rust tests may use: it polls `f` every 10 ms and panics
-naming `what` after `secs`. The deadline only bounds a failure, so a test never widens it to pass.
+naming `what` after `secs`. The deadline only bounds a failure, so a test never widens it to pass. `wait_until_async` is
+the same for a look that awaits. Both count by `stund::Budget`: a look that takes longer than two steps (a command on
+another machine, a stalled host) counts as one step, and the wall clock ends the wait at six times `secs`. A test whose
+look is slow and that needs a shorter bound measures the time itself, inside the look.
 
 `skuld::while_running(what, &mut task, fut)` is how a test waits beside a spawned call: a panic in a spawned task only
 ends the task, so a test waiting for what the call would have done (a card, a watch, a channel whose sender it also
@@ -695,7 +719,7 @@ What a test does instead:
   one. It says what may not happen.
 
 Exempt: `#[ignore = "timing…"]` tests and `tests/timing.rs`, `skuld/src/wait.rs` (where these functions live) and the
-hub clock's module (`ratatoskr/src/clock*`).
+hub clock's module (`holl/src/clock*`).
 
 ## Files written and then run: hlaup
 
@@ -708,7 +732,7 @@ file table (`unshare(CLONE_FILES)`), which no other fork copies. That table star
 descriptor but 0, 1 and 2 first (a pipe another thread closes meanwhile still ends at once); the closure opens what it
 uses itself. Elsewhere than Linux the closure runs in place. Where `unshare` is refused (Docker's default seccomp profile answers
 EPERM; devcontainers and CI containers run under it) the crate falls back to a process-wide lock instead
-(`hlaup::mode()` says which: `private-table`, `lock` or `direct`; `ratatoskr doctor` prints it as `exe_mode`; `DRGNX_EXE_MODE=lock` forces the lock where `unshare` works, to run a suite as Docker's default profile would): every
+(`hlaup::mode()` says which: `private-table`, `lock` or `direct`; `drgnx doctor` prints it as `exe_mode`; `DRGNX_EXE_MODE=lock` forces the lock where `unshare` works, to run a suite as Docker's default profile would): every
 write holds it shared while its descriptor is open, and every spawn wrapped in `hlaup::spawn(|| cmd.spawn())` holds
 it exclusively from fork to exec, so no such child holds a write descriptor. draugr's spawn, which starts every job, is
 wrapped; a raw `Command::spawn` elsewhere is outside the lock, so in lock mode `write` and `copy` also wait, once their own descriptor is closed, until no process holds the file open for writing (`/proc/PID/fd` and `fdinfo`: a fork's copy, until its `exec`), at most 5 s: a file made here is never busy, whoever forked.
@@ -720,10 +744,11 @@ and scripts its scenarios run, the escape harness for its probe's copy, and the 
 
 A timer in a crate (a kill's grace, a deadline, a debounce) waits through `stund::sleep` and `stund::timeout`,
 not through tokio or `std::thread`. With nothing installed they are tokio's own. A test installs a `Provider`: the hub's
-virtual clock (`ratatoskr::clock`, moved by `__test_advance`) installs itself with `serve --test-clock`, and with the
+virtual clock (`holl::clock`, moved by `__test_advance`) installs itself with `serve --test-clock`, and with the
 `test-hooks` feature `stund::Manual` gives a crate's own test a clock it moves by hand (`advance`, `sleepers`) and
 `Manual::scope(future)` runs the code under test on it: only that future's timers read it, so no other test of the process
-sees it (a task it spawns is wrapped in `scope` too). The test waits for the timer
+sees it (a task it spawns is wrapped in `scope` too). A clock that the test moved and that nothing read or waited on panics
+at its end: the code under test has another clock. The test waits for the timer
 it expects (`skuld::wait_until_async` on `sleepers()`), then advances (draugr's kill grace is the exception for real
 processes: `RealSignaller::pause` waits in real time, so a hub on the test clock never parks a kill on a clock that stands
 still; a test's own signaller reads the installed clock): nothing in it depends on how fast the machine is. What a
@@ -750,7 +775,8 @@ must stay within 103 bytes.
 
 ```
 domr --hub-bin PATH --scenarios DIR
-     [--only GLOB] [--only-tag TAG] [--require-all] [--perf OUT.json] [--shard K/N]
+     [--only GLOB] [--only-tag TAG] [--require-all] [--perf OUT.json] [--shard K/N] [--timings FILE.json]
+     [--rows-at-once N]
 domr connect-as --socket PATH
 ```
 
@@ -761,6 +787,23 @@ domr connect-as --socket PATH
   not read such a run as a pass (a wrong group name in `conformance=GROUP/*`).
 - `--shard K/N` (1 <= K <= N): of the rows the other filters select, in path order, the Kth of every N, so N runs
   (macOS CI's conformance jobs) split the suite evenly and together run every row once.
+- `--timings FILE.json` (with `--shard`): the shards are balanced by the time of each row in FILE, a `--perf` file of an
+  earlier run (`cases`, one `name` and `ms` each): the rows go, the longest first, each to the shard with the least
+  time so far, and a row with no time weighs the median of the known ones. It is a balance hint and nothing else: a
+  missing, unreadable or stale file only changes which shard runs a row, and every row is in exactly one shard for any
+  file (no file, or no time for any selected row: the Kth of every N, as before). `test/conformance/timings.json` is
+  the repository's hint, and `tooling/drgnx-check.sh` gives it to every shard. Write it again with `domr --perf OUT.json`
+  over the whole suite (one file for each shard, or one run with no `--shard`): the `cases` of the files joined are the
+  file (`jq -s '{cases: ([.[].cases[]] | sort_by(.name) | map({name, ms: (.ms | round)}))}' domr-perf-*.json > test/conformance/timings.json`); `DOMR_PERF=1` makes the
+  script's shards write theirs into the evidence folder that comes back with the logs. The pack's three group shards
+  (`conformance-1` to `-3`) are by group name and do not read it.
+- `--rows-at-once N` (default 1): N rows run at the same time, each on a thread with a row watchdog of its own. A row
+  has its own hub, roots and ports, and it waits most of its time. The rows that require `perf`, `podman` or `sudo` run
+  after the others, one at a time: they measure time or use the machine's own state. The result lines come in the order
+  in which the rows end. `test/jobs/conformance.sh` gives each shard a twelfth of the machine's
+  processors: the unit tests run beside the shards and take longer.
+- After the summary line a run prints `domr: shard K/N: R rows, T s` and the 20 slowest rows it ran (`domr: slowest I:
+  S s name`), so a shard that is too long names its rows.
 - Output: one `PASS name`, `SKIP name (reason)` or `FAIL name: step N (VERB): what` line per scenario, then
   `N passed, N skipped, N failed`. A FAIL of a row that is not `pending` goes on with when each step ran and how long
   it took, and the last 60 lines of each hub's stderr and of its own log, kept before the root is removed: a red that
@@ -787,10 +830,20 @@ A scenario is one file, `test/conformance/<group>/<name>.jsonl`. Line 1 is the h
 
 Every other line is a step `{"do": VERB, ...}`. Steps are numbered from 1 in failure messages.
 
-**The row's bound** (`"bound_s": N` in the header, 600 without it): once N seconds have passed since the row started,
-its next step, or the next repeat of a `measure`, fails the row with "the scenario's bound of N s ran out" (for a
-`measure`, how many repeats it did and their mean), and the run goes on with the next row. A step in flight is not cut
-short: it stops at its own `within_ms`.
+**The row's bound** (`"bound_s": N` in the header, 120 without it): the steps have the bound without its last 10 s (a
+quarter of a bound under 40 s). That one moment ends everything a row does in its steps: a wait ends there in real time,
+also when its window does not charge the hub's disk time, and no step and no repeat of a `measure` starts after it. The row
+then fails with "the scenario's bound of N s ran out" and what the step says. For a `measure` the failure always has how
+many repeats it did and their mean, whether the bound ended a repeat's step or came between two repeats. A `run` with
+`retry_ms` and a `poll` that end in a later try say why the try before it was not good. The last part of the bound is for
+the failure: the row's `on_failure` is asked and the hub's log is read. Then the run goes on with the next row. A row with a
+`within_ms` longer than its steps have is refused when it is loaded. A step that still waits when the whole bound ends (a
+wait with no deadline of its own) is caught by the run's watchdog: it prints `FAIL <row>: the row ran past its bound of N s
+… in step S (VERB)` and ends the run with exit 1, so no stage guard stops a shard with no row named. The default is
+under the shortest window of a stage's progress guard (3 min).
+
+**What a failure shows of the sessions**: each live hub's answer to `agents/list` on a new connection (no answer within
+3 s, or half of what is left of the row's bound, is said).
 
 **What a failure asks** (`"on_failure": [{"conn": NAME, "json": REQUEST}, …]` in the header, each request with an
 `id`): when a row that is not `pending` fails, after the steps' timing and the hubs' log tails (loro's block
@@ -802,6 +855,15 @@ another machine (the macOS lane) names there what the next run must show; the ga
 tail holds `job proposed`: each stage of `job/propose` (plan, pack, id, project, forecast, say, write, after) in
 milliseconds of the hub's clock and `commit_ms`, the last batch's COMMIT, beside the write's whole wait. Unit test
 `scenario::tests::on_failure_is_requests_with_ids`.
+
+**What a failure keeps of a hub and its services:** first the hubs' threads and log tails, then the row's own
+`on_failure` answers. What is left of the row's bound is for the rest, asked of each hub that still lives: for each
+service that the hub runs as a process, what its threads wait on (the question takes at most 2 s and half of what is
+left); and the hub's dump (`debug stacks`, at most 5 s and half of what is left), which holds what the jobs service says
+of its queue. The service writes its own dump after the hub's, so the failure waits for that file too, inside the same
+time, and says so when it did not come. The evidence folder keeps the log files and dumps of the hub and of each
+service. A connect to a hub ends with the row's wait too, also into a full accept queue. Unit tests
+`harness::a_failed_row_*`, `harness::each_ask_for_a_dump_*` and `harness::a_row_whose_hub_takes_no_connection_*`.
 
 **Tags** (`requires`): `v1` (hello v1: every row), `sudo` (euid 0, or `sudo -n true` succeeds), `test-hooks` (the
 binary's `version --json` says `"test_hooks": true`), `linux`, `macos`, `perf`, `agent-locks`, `podman` (`podman` is on
@@ -837,7 +899,7 @@ while marked fails the run, so the mark goes as soon as its task lands. A row is
 | `send` | `conn`, one of `json`, `raw`, `bytes` | write one line. `raw` is the text as is, plus `\n` unless `"no_newline": true`; `bytes` is `{fill, n, newline}`. In `json`, `{"$repeat": TEXT, "times": N}` is TEXT N times (a long string without a long row). `"eof": true` then closes the sending side (a client that vanished mid-line). `"confirm": true` on a `config/settings` send makes the user's connection allow, with `config/settings-confirm`, every override the hub holds for it (a trust key): the answer then counts them as applied and has no `pending`. A write the hub closed meanwhile is no error: the next `expect_closed` says so |
 | `pause` | `conn` | stop reading the connection (what arrives stays in the socket): a client that stopped reading. The next step that reads it reads again |
 | `expect` | `conn`, `json` (pattern), `within_ms` (5000), `label` | the first buffered or arriving line that matches; earlier non-matching lines stay buffered. `label` names it as the proof a later quiet step names (below) |
-| `expect_next` | as `expect` | the very next line must match |
+| `expect_next` | as `expect`, `past` (pattern) | the very next line must match. `past` names the lines that can come at any time (a runner link's `ping`): they are taken off the connection, and the first line that is none of them must match |
 | `expect_entries` | `conn`, `id` (a session), `contains` (patterns), `within_ms` (5000), `label` | the `agent-entries` events of the session, gathered over as many events as the hub sends, hold an entry for each pattern (an entry is `[index, {…}]`; a pattern names the pair or the object). How many events carry the entries is the hub's timing, so a row never asks one event for two entries. The events of the session are taken off the connection; other lines stay buffered |
 | `poll` | `conn`, `json` (a request with an `id`), `expect` (pattern), `within_ms` (5000), `every_ms` (200), `advance_ms`, `label` | send the request and take its reply (by id) again until one matches: for state the hub reaches in the background (sessions resumed after a restart), read back instead of an event that may have gone before the row subscribed. `advance_ms`: the hub runs on its test clock, and between tries the clock moves that much too (`__test_advance`, its answer awaited) |
 | `expect_closed` | `conn`, `within_ms`, `silent` | the hub closed the connection; with `"silent": true`, without sending a line first (a refusal answers nothing) |
@@ -847,18 +909,18 @@ while marked fails the run, so the mark goes as soon as its task lands. A row is
 | `expect_exit` | `hub`, `pid` or `conn`, `code`, `signal`, `within_ms` (10000) | the process ended with this status (a `pid` must be one the scenario spawned; a `conn` one a `spawn_conn` started) |
 | `file` | `path`, `exists`, `mode`, `owner` (`"user"` or a uid), `json`, `contains`, `count` (1), `at_most`, `lacks`, `within_ms` (5000) | inspect a file the contract names. A `*` or `?` in the last component picks the first matching name (`hub-*.jsonl`). `contains` waits up to `within_ms` until the file's text holds the string `count` times (a log is written a moment later), and then no more than `at_most` times when given (a line logged once); `lacks` is a string the text must not hold |
 | `proc` | `pid` (a number, `$PID(hub)` or a capture), `part` (`"argv"`, `"environ"` or `"launch_env"`), `contains`, `lacks`, `except_var`, `refused`, `drop_ptrace` | a process's arguments, or the environment it started with, as the system shows them to the same user: `/proc/PID/cmdline` and `/proc/PID/environ` on Linux, `sysctl kern.procargs2` on macOS (which has no `/proc`). `launch_env` is the environment the harness gave a hub it started at exec (exactly those variables, nothing inherited): a non-dumpable hub's own `/proc/PID/environ` is not readable. An empty read fails (it would pass any `lacks`); `contains` is a string one of the entries holds, `lacks` one none may hold, except the entry `NAME=…` that `except_var` names. `refused: true` (with `environ` and `drop_ptrace`) checks the opposite: the read is refused (EACCES) to a process of the same user without `CAP_SYS_PTRACE` (`cat` under `setpriv` where the harness has it), which is how a non-dumpable process looks; on macOS (`PT_DENY_ATTACH`, which only an attach would show) it checks nothing |
-| `write_file` | `path`, `text` or `json` (a JSON value; `{"$repeat": TEXT, "times": N}` expands, as in `send`), `mode` (octal string) | set up an input |
-| `journal` | `conn`, `id` (the request id), `root` (the project), `path`, `base` (the text of a file on disk the editor opens: the first insert of a document the stream has not got), `at` (a char position), `deleted`, `inserted` | the user types into `path` as the editor does: it asks `streams/journal` for the user's writer, the file's document and its text events, then appends the change to the editor's own journal (a file the stream has not got starts with a create); the hub takes the journal by itself, so a later `poll` reads the result |
-| `sqlite` | `path`, `sql_file`, `sql: [...]`, `query`, `expect` | set up a database (bundled SQLite): the statements of `sql_file` (a schema such as `$SCENARIOS/../fixtures/work-db-6.sql`), then `sql`; `query`'s rows, as `[[value…]…]`, must match the pattern `expect` |
+| `write_file` | `path`, `text` or `json` (a JSON value; `{"$repeat": TEXT, "times": N}` expands, as in `send`), `mode` (octal string), `replace` | set up an input. An existing file is written in place, so a hub that watches it can read it empty; `"replace": true` puts a new file there in one step |
+| `journal` | `conn`, `id` (the request id), `root` (the project), `path`, `base` (the text of a file on disk the editor opens: the first insert of a document the stream has not got), `at` (a char position), `deleted`, `inserted` | the user types into `path` as the editor does: it asks `streams/journal` for the file's document and its text events, then appends the change, as a writer it made for this run, to the editor's own journal (a file the stream has not got starts with a create); the hub takes the journal by itself, so a later `poll` reads the result |
+| `sqlite` | `path`, `sql_file`, `sql: [...]`, `query`, `expect` | write a database (bundled SQLite): the statements of `sql_file` (a schema such as `$SCENARIOS/../fixtures/work-db-6.sql`), then `sql`; `query`'s rows (read on a read-only probe), as `[[value…]…]`, must match the pattern `expect`. The write never comes from a second writer of a live store: while a hub of the case runs on the file, the hub's store owner makes it (`__test_sql`, test-hooks: `work.db` and `search.db`); else a new file is made (`urdr::seed`), and an existing file that no writer holds is written under its writer lease (`urdr::seed_into`, refused while a store holds it) |
 | `runner_listen` | `runner`, `record` (a runner registry record, JSON) | play a runner the hub links: bind `$ROOT/link/RUNNER.sock` and write the record beside it. After `root`, before `start`; the hub starts with `env` `{"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}` (a test-hooks build), seeds the record and dials the socket instead of ssh. `sh -c` commands of the registry all pass |
 | `runner_accept` | `runner`, `conn` (default: the runner), `within_ms` (10000) | the hub's dial to the played runner becomes connection `conn`: its lines are the hub's frames, and `send` writes the runner's (`hello-ok`, `disk`, …). `expect` reads the hub's frames |
-| `spawn_conn` | `conn`, `argv`, `env`, `cwd` | start a child (for example `ratatoskr mcp-bridge …`) whose stdin and stdout are connection `conn` for `send` / `expect`. `env` is its whole environment (`{}` is empty, never the harness's). Its stderr is kept in `spawn-conn-CONN.err` in the root, and a failed row's report shows its last lines and what the child waits on; it is killed at the scenario's end. `expect_closed` means its stdout closed; `expect_exit` with `conn` reads its status |
+| `spawn_conn` | `conn`, `argv`, `env`, `cwd` | start a child (for example `drgnx mcp-bridge …`) whose stdin and stdout are connection `conn` for `send` / `expect`. `env` is its whole environment (`{}` is empty, never the harness's). Its stderr is kept in `spawn-conn-CONN.err` in the root, and a failed row's report shows its last lines and what the child waits on; it is killed at the scenario's end. `expect_closed` means its stdout closed; `expect_exit` with `conn` reads its status |
 | `sql_expect` | `path` (`$DATA/work.db`), `sql`, `rows`, `within_ms` (0) | run a read-only query and match its rows (`[[value…]…]`) against the pattern `rows`; with `within_ms` the query is asked again until they match (a state the hub reaches in the background) |
 | `db_digest` | `path` (`$DATA/work.db`), `capture` or `same_as`, `except` (tables, each with a reason in the row) | a digest of every table (row count and sha256 of its rows); `same_as` fails when any table appeared, went or changed since the capture |
 | `capture_file` | `path`, `capture`, `json_path`, `within_ms` (5000) | read a JSON file (waiting for it to exist) and capture the value at `json_path` (dot-separated keys and array indexes, `$` or absent: the whole file), for example a socket path a helper wrote |
 | `pid` | `capture`, `alive` (true), `within_ms` (5000), `stays_for_ms` | a captured pid is (or is no longer) running; a reused pid does not count. With `stays_for_ms` a pid that is running must stay so that long (a signal sent a moment ago has landed by then) |
 | `class_matrix` | `table`, `args`, `env`, `agent`, `last`, `within_ms` | every method of `table` (`{method: [classes]}`, `class-matrix.json`) gets `{}` from `user` (a valid hello), `service` (no hello) and, with `agent: SID`, `agent` (that session's socket, which `args` such as `["--agent-socket", "s1:j1"]` makes the hub serve). A listed class must not get `not-allowed`; any other must. The step starts its own hubs with `args` and `env`: one for the table, and for each method of `last` (default `restart`, `shutdown`, which a user call runs) one per class |
-| `bad_params` | `conn`, `registry` (a file; none: the registry in code, as `ratatoskr methods --json` prints it), `within_ms` | every method of the registry with required params gets `{}` and a wrong type for its first required key (`true` where a list belongs, else `[]`) on `conn`; each must be `invalid-params` with a `path` (one of the required keys, then that key). `hello`, and a method whose classes leave out `user` (`mcp/attach`), go on a fresh connection (service class) each time |
+| `bad_params` | `conn`, `registry` (a file; none: the registry in code, as `drgnx methods --json` prints it), `within_ms` | every method of the registry with required params gets `{}` and a wrong type for its first required key (`true` where a list belongs, else `[]`) on `conn`; each must be `invalid-params` with a `path` (one of the required keys, then that key). `hello`, and a method whose classes leave out `user` (`mcp/attach`), go on a fresh connection (service class) each time |
 | `measure` | `name`, `repeat`, `steps` | times the steps, `repeat` times, and records the milliseconds for `--perf` (nothing when the row's bound runs out first) |
 
 **No wall-time waits.** The loader (`scenario::parse`) refuses a row that judges by wall time, with the line and what to
@@ -924,7 +986,7 @@ proves passes while the hub is merely slow.
   `browser_navigate` and `browser_snapshot` and prints `TITLE <the page's title>` or `ERROR <url>: <why>`; it exits 1
   when any failed.
 - `llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID]` prints `MOCK-LLM-PORT N` and serves a scripted
-  provider on 127.0.0.1 (a port of `test/fixtures/mock-llm.el`). With `--tls` it makes a certificate authority and a
+  provider on 127.0.0.1. With `--tls` it makes a certificate authority and a
   leaf for `localhost` and 127.0.0.1 at start (`rcgen`), writes the CA's certificate (no key) to CA_FILE, prints
   `MOCK-LLM-CA CA_FILE` before the port line and serves TLS; the keys never leave its memory, so no test key is
   committed. Without it, plain HTTP. FILE is a JSON array
@@ -950,7 +1012,7 @@ proves passes while the hub is merely slow.
   `{server, path, range, credentials}` per request.
 
 **Variables** in strings: `$HUB_BIN` (the hub under test), `$MOCK $ROOT $HOME $RUN $STATE $DATA $CONFIG $SOCKET $SOCKET_DIR $BACKEND_SOCKET $CAP $LOCK $PID(hub)
-$HARNESS_PID` (of the step's `hub`, else the latest started; `$BACKEND_SOCKET` is where an older hub's Emacs child
+$HARNESS_PID` (of the step's `hub`, else the latest started; `$BACKEND_SOCKET` is where an older hub's backend child
 kept its socket, for a row that plants its leftovers), `$SCENARIOS` (the scenarios' directory, absolute: its
 `fixtures/`), and `$NAME` for a capture. The root's variables (`$ROOT $HOME $RUN $STATE $DATA $CONFIG $SOCKET $SOCKET_DIR
 $BACKEND_SOCKET $CAP $LOCK`) exist once a `root` or `start` step made the root: a step before one that names them fails the row
@@ -959,7 +1021,9 @@ $BACKEND_SOCKET $CAP $LOCK`) exist once a `root` or `start` step made the root: 
 `$SOCKET_DIR/s/SID/hub.sock` (`paths::session_dir`).
 
 **Patterns** are JSON. An object matches when it has every key of the pattern (extra keys are fine). Arrays match element
-by element and in length, unless the pattern is `{"$contains": [...]}` (every listed pattern matches some element).
+by element and in length, unless the pattern is `{"$contains": [...]}` (every listed pattern matches some element) or `{"$each": PATTERN}` (every
+element matches PATTERN; an empty array does: `runners/disk-user-only` says every machine is the hub's own, whose row
+comes when its disk pass finds an item).
 Special strings: `"$any"`, `"$string"`, `"$number"`, `"$hex64"`, `"$absent"` (the key must be missing), `"$capture:NAME"`
 (matches anything, remembers it) and `"$NAME"` (equal to the value captured earlier); `"$NAME#1"` (a captured string
 followed by more text, such as a task id `JOB#1`) is the capture with that text appended. `{"$text": "needle"}` matches any value with a string inside it, at any depth, that holds the needle: a `view-patch`'s rows by what they say, whatever the ops around them. Numbers match by value, however they are spelled (`0` and `0.0`).
@@ -969,20 +1033,19 @@ followed by more text, such as a task id `JOB#1`) is the capture with that text 
 `HMAC(cap, "drgnx-hub hub " + client_nonce + " " + hub_nonce)`, both as lowercase hex. The cap is read from
 `hub-HASH.cap`, beside the socket.
 
-### Where the socket is: one fixture for Lisp and Rust
+### Where the socket is: one fixture
 
-The data directory and the socket path follow Lisp's `drgnx-paths-dir 'data` and `drgnx-hub-socket` exactly
-(`crates/runstav/src/paths.rs` is the Rust side, for the hub and the harness alike): only an absolute environment value counts; names are normalised as Emacs's
-`expand-file-name` does it, oddities kept (`/a/../../b` is `/../b`, `//a` stays `//a`); `sha1` of the data directory
+The data directory and the socket path are computed in one place (`crates/runstav/src/paths.rs`, for the hub and the
+harness alike): only an absolute environment value counts; names are normalised as `expand-file-name` does it, oddities kept (`/a/../../b` is `/../b`, `//a` stays `//a`); `sha1` of the data directory
 (with its trailing `/`), cut to 8 hex digits, names `hub-HASH.sock`; it is under `$XDG_RUNTIME_DIR/drgnx/` when that is a
 directory, else under `<state>/hub/`; a path over 103 bytes goes to `<tmp>/drgnx-hub-UID/`, where `<tmp>` is the first
-of `TMPDIR`, `TMP`, `TEMP` that is set, else `/tmp`. Lisp reads those variables itself, not Emacs's
-`temporary-file-directory`: on macOS that starts as `getconf DARWIN_USER_TEMP_DIR` when none of the three is set, and a
-user can change it, so only the environment gives one answer on both sides. A relative value is out of scope.
+of `TMPDIR`, `TMP`, `TEMP` that is set, else `/tmp`. The code reads those variables itself, not a platform temp-directory call:
+on macOS that starts as `getconf DARWIN_USER_TEMP_DIR` when none of the three is set, and a user can change it, so only
+the environment gives one answer. A relative value is out of scope.
 
-`test/fixtures/hub-socket-cases.json` holds cases `{env, data_dir, socket}` (`$UID` stands for the uid); the Lisp test
-`drgnx-hub-socket-cases/lisp-agrees-with-the-fixture` and the Rust tests `paths::tests::socket_cases_fixture` (in the
-harness and in `runstav`) all read it. To add a case, run the Lisp side to measure it and put the result in; never write an expected value by hand.
+`test/fixtures/hub-socket-cases.json` holds cases `{env, data_dir, socket}` (`$UID` stands for the uid); the Rust tests
+`paths::tests::socket_cases_fixture` (in the harness and in `runstav`) read it. To add a case, measure it from the
+code's output and put the result in; never write an expected value by hand.
 
 ### Testing the harness
 
@@ -1001,8 +1064,6 @@ done for them.
 | `basics/` | `ping`, `agents-list-empty`, `shutdown-ends-the-hub`, `a-second-hub-exits-3` (a second hub on the same data dir exits 3); `status-shape` is `status-shape-v1`'s |
 | `events/` | `since-shape`, `subscribe-relays-events` (a proposed then stopped job: its event's `data` is a JSON object, from `events/since` and as an `events` event) |
 
-(The rows once ran against the Lisp hub too, tagged `v0`; where a `v1` row of the same behaviour existed, the `v0`
-one was deleted, the others became `v1`.)
 
 ### Ratatoskr's server-core rows
 
@@ -1012,21 +1073,20 @@ one was deleted, the others became `v1`.)
 |---|---|
 | `framing/` | `a-partial-line-then-eof-closes-only-that-connection` |
 | `basics/` | `two-hundred-connections-each-get-an-answer` |
-| `lifecycle/` | `socket-dir-0700-cap-0600`, `sigterm-removes-socket-and-cap`, `parent-pid-gone-ends-the-hub`, `a-runtime-db-of-another-schema-is-deleted`; the leftovers of an older Lisp hub, planted by the row (no Lisp process): `a-stale-lisp-lock-directory-is-taken-over`, `a-lisp-lock-naming-another-program-is-taken-over`, `a-stale-backend-lock-is-removed` (no obstacle) |
+| `lifecycle/` | `socket-dir-0700-cap-0600`, `sigterm-removes-socket-and-cap`, `parent-pid-gone-ends-the-hub`, `a-runtime-db-of-another-schema-is-deleted`; a leftover planted by the row: `a-stale-backend-lock-is-removed` (no obstacle) |
 | `security/` | `another-uid-is-refused` (`sudo`: as root in the Fedora 45 test image, or through passwordless sudo on macOS) |
 
 ```
 cargo build --locked --manifest-path Cargo.toml -p ratatoskr -p domr --features ratatoskr/test-hooks
 cargo test  --locked --manifest-path Cargo.toml -p ratatoskr --features test-hooks
-target/debug/domr --hub-bin target/debug/ratatoskr --scenarios test/conformance --only 'lifecycle/*'
+target/debug/domr --hub-bin target/debug/drgnx --scenarios test/conformance --only 'lifecycle/*'
 ```
 
 `tests/server.rs` starts the real binary in roots under `$TMPDIR`. It covers two hubs on one lock (the second exits
 3), the cap (64 hex, 0600, gone after SIGTERM, never in the log) and the lock file's `PID START_TIME`. With
 `test-hooks` it also covers a reader that stops while a `__test_flood` of 32 MiB comes. That reader is dropped past
 16 MiB while another reader gets every line. In CI the `conformance` step runs every row in the Linux job
-(Nidhogg from `test/container/nidhogg.sh fedora-45`) and the macOS job (`nidhogg.sh macos`, which sets `DRGNX_EMACS`);
-the Emacs is for the canary row's editor CLIs.
+and the macOS job.
 
 ### The v1 rows
 
@@ -1036,7 +1096,7 @@ Rows with `"requires": ["v1"]` (all of them) run against Ratatoskr:
 |---|---|
 | `params/` | `bad-params-are-refused-with-a-path` (`bad_params` over the registry in code), `named-types-refuse` (ids, absolute local paths, a 17-item `env/set`, an uppercase nonce: each `invalid-params` with its path), `duplicate-key-refused`, `unknown-keys-dropped-and-listed` |
 | `hello/` | `challenge-on-accept`, `valid-proof-makes-user-and-hub-proves`, `wrong-proof-refused-and-logged`, `replayed-hello-is-refused` (SB-T12-6), `no-hello-is-service`, `newer-proto-refused`, `a-second-hello-is-refused`; with `test-hooks`: `an-agent-socket-is-agent-class` |
-| `debug/` (`test-hooks`) | `start-select-stop` (trust first, then launch.json's `pickString` input, a wrong answer refused at `inputs`; the mock adapter `ratatoskr debug-mock` started over stdio from the user's `adapters`; a stop's `debug-frame` with `open: true` and `debug-state`; `debug/select` of the caller's frame; `last`; `debug/control stop` and `debug-ended`) |
+| `debug/` (`test-hooks`) | `start-select-stop` (trust first, then launch.json's `pickString` input, a wrong answer refused at `inputs`; the mock adapter `drgnx debug-mock` started over stdio from the user's `adapters`; a stop's `debug-frame` with `open: true` and `debug-state`; `debug/select` of the caller's frame; `last`; `debug/control stop` and `debug-ended`) |
 | `class/` | `matrix` (`test-hooks`: `class_matrix` over `class-matrix.json`, the agent class through `--agent-socket s1:j1`) |
 | `agents/` (`test-hooks`, probe) | `probe-answers` (a mock ACP agent answers `agents/probe` with its name and version; no session; an unknown profile and `wait_s` over 60 are `invalid-params`), `probe-times-out` (an agent that never answers: `ok: false`, "did not answer within 1 seconds"), `probe-bad-command` (a missing program, and one that exits 7 with a line on stderr: `ok: false`, the status and the stderr tail), `send-if-free-never-interrupts` (`agents/send` with `if_free` on a busy steer-mode session: false, nothing queued, steered or cancelled; on a free one: a turn) |
 | `hub/` | `env-set-served-by-the-front` (no backend: the front answers, a `PATH` that is no list of absolute directories is `invalid-params`), `env-set-applies-path` (the next job's `PATH` has the sent directory), `env-set-refuses-key-names` (a secret-looking name and a provider's key variable are left out of `applied` and out of the job's environment), `env-set-refuses-path-rule-names` (`HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `DRGNX_DIR`, `SSH_AUTH_SOCK` are left out of `applied` and out of the job's environment; a plain name is kept) |
@@ -1049,16 +1109,16 @@ Rows with `"requires": ["v1"]` (all of them) run against Ratatoskr:
 | `settings/` ([hub.md](hub.md#settings)) | `the-hub-reads-settings-el` (a profile and a provider of the user's join the built-in ones: `status.settings`), `no-editor-still-has-presets-and-profiles` (16 and 7 with no file), `a-package-entry-never-stops-the-hub` (entries of any shape the hub does not know: no problem), `a-broken-file-gives-strict-agents-and-last-good-providers` (the file breaks; the next `mcp/session` reads it again: a `notice`, the profile gone, the provider kept from `kv`, and the same after a restart) |
 | `lifecycle/` (Task 16) | `ensure-starts-once` (two `ensure`s at once with no supervisor: one hub), `stop-ends-it`, `kill-9-then-ensure-restarts`, `stop-ends-a-non-dumpable-hub` (`test-hooks`: `--test-ignore-shutdown`, so `stop` reaches its SIGTERM through the listener's pidfd; `drop_ptrace`), `stop-never-signals-a-forged-argv0` (`test-hooks`, `linux`: the lock's text rewritten to name a `sleep` started as `exec -a ratatoskr`, with its true start time; `stop` exits 1 and both live), `stop-with-a-stale-lock-signals-nothing` (a lock file naming a live `sleep` that nobody holds: not running, no signal) |
 | `restart/` | `the-restart-method-exits-75`, `a-self-detached-hub-re-execs`; with `test-hooks` (a running turn of a mock agent is what keeps the hub): `a-changed-binary-sends-the-notice`, `a-busy-session-delays-it`, `a-missing-or-broken-new-binary-never-restarts` |
-| `reaper/` | `a-recorded-orphan-is-killed-at-start` (`linux`: the row plants a `runtime.db` record for a live process of its own group, as an older hub's Emacs child left one; the next hub kills it within 4 s and logs it), `a-row-without-a-pid-is-dropped-and-kills-nothing` (NULL rows in `runtime.db`: removed, nothing signalled) |
+| `reaper/` | `a-recorded-orphan-is-killed-at-start` (`linux`: the row plants a `runtime.db` record for a live process of its own group, as an older hub's backend child left one; the next hub kills it within 4 s and logs it), `a-row-without-a-pid-is-dropped-and-kills-nothing` (NULL rows in `runtime.db`: removed, nothing signalled) |
 | `mcp/` | the coordination tools on session sockets and outside bridges ([hub.md](hub.md#sessions-and-their-sockets)): `the-session-directory-is-private`, `a-gone-owners-sessions-are-closed` (a `spawn`ed owner killed), `a-closed-session-is-gone`, `an-unknown-tool-is-32602`, `a-fifth-connection-is-closed`, `a-session-socket-is-its-identity` (an `agent` argument changes nothing), `an-outside-bridge-is-ext-and-unverified`, `sessions-come-back-after-a-restart`, `bad-argument-is-a-tool-error-with-its-path`, `modern-and-legacy-handshakes`, `tool-writes-are-broadcast-as-events`, `drgnx-agent-in-the-environment-is-ignored`, `search-tools-read-the-index-only` (a session's `search.sock`: fourteen tools, `code op=index` and `code op=status` answer, a pause or delete tool is unknown), `search-files-answers-rows` (the `files` tool and `search/files` with no view answer the ranked paths; a `view` argument is refused); with `test-hooks`: `attach-needs-service-or-gets-not-allowed` |
-| `bridge/` | `ratatoskr mcp-bridge` ([hub.md](hub.md#the-mcp-bridge)), a copy of the hub under test (`install_bin`) run by `spawn_conn`: `outside-refuses-an-untrusted-directory` (the socket's directory at 0755: exit 1, the reason on stderr); more: `survives-a-hub-restart` and `survives-a-hub-restart-modern` (the gate rows: a TERM, a start on the same root, the next call works; both eras), `an-in-flight-call-is-an-error-never-a-retry` (a call to a STOPped hub, then KILL: the went-away tool error, one event after the restart), `a-call-while-away-waits-then-errors`, `tools-list-from-the-cache-while-away`, `drgnx-agent-in-the-environment-is-ignored`, `outside-is-service-class-and-ext`, `stdin-eof-ends-it`; with `test-hooks` (`--bridge-backoff-ms`, `--bridge-give-up-ms`): `gives-up` |
+| `bridge/` | `drgnx mcp-bridge` ([hub.md](hub.md#the-mcp-bridge)), a copy of the hub under test (`install_bin`) run by `spawn_conn`: `outside-refuses-an-untrusted-directory` (the socket's directory at 0755: exit 1, the reason on stderr); more: `survives-a-hub-restart` and `survives-a-hub-restart-modern` (the gate rows: a TERM, a start on the same root, the next call works; both eras), `an-in-flight-call-is-an-error-never-a-retry` (a call to a STOPped hub, then KILL: the went-away tool error, one event after the restart), `a-call-while-away-waits-then-errors`, `tools-list-from-the-cache-while-away`, `drgnx-agent-in-the-environment-is-ignored`, `outside-is-service-class-and-ext`, `stdin-eof-ends-it`; with `test-hooks` (`--bridge-backoff-ms`, `--bridge-give-up-ms`): `gives-up` |
 | `panel/` | what the agent panel reads from the hub: `tool-output-pages` (a 600000-byte output reaches the editor as head, tail and `outputBytes`; `agents/tool-output` pages it, 256 KiB at most, `truncated` only when the answer is short) |
 
 All rows run with one command:
 
 ```
 cargo build --locked --manifest-path Cargo.toml -p ratatoskr -p domr --features ratatoskr/test-hooks
-target/debug/domr --hub-bin target/debug/ratatoskr --scenarios test/conformance
+target/debug/domr --hub-bin target/debug/drgnx --scenarios test/conformance
 ```
 
 Run it as a child of a shell (`bash -c '…; exit $?'`) in a container: the outside-agent rows need the harness to have
@@ -1074,7 +1134,7 @@ registry's test and the `class_matrix` step read.
 
 A test-hooks hub starts every agent session unsandboxed (`spawn_spec`'s test launch), so no other row runs the launch a
 user gets. `real-start/*` rows (`requires` `real-sandbox`) run against a **release** hub on a host whose sandbox starts:
-`cargo build --release -p ratatoskr -p domr`, then `domr --hub-bin target/release/ratatoskr --scenarios
+`cargo build --release -p ratatoskr -p domr`, then `domr --hub-bin target/release/drgnx --scenarios
 test/conformance --only 'real-start/*' --require-all` (a Linux host with bwrap and user namespaces, a VM, or a podman
 container with `--security-opt unmask=ALL`). Against a test-hooks hub, or where `sandbox check` fails, they are
 excused skips that name the reason.
@@ -1094,7 +1154,7 @@ user namespaces, a kernel below ABI 9), the browser rows are excused skips. The 
 ### The real browser tests
 
 `ratatoskr/tests/browser_real.rs` (`test-hooks`) runs the CDP broker against real browsers, one test per kind:
-Fedora's `chromium-headless` (the headless shell) and the full `chromium`. Each starts `ratatoskr browser-host
+Fedora's `chromium-headless` (the headless shell) and the full `chromium`. Each starts `drgnx browser-host
 --unconfined` with the real program, a broker over it, and `ratatoskr-mock cdp-drive` as the agent, which navigates a
 `data:` page and an `http-serve` page; a raw CDP client of the test then checks that `Target.exposeDevToolsProtocol` is
 refused, that a download lands in the browser's own `downloads/` with its `Browser.downloadProgress` event and the
@@ -1146,7 +1206,7 @@ The writer-level group-commit number, with `secure_delete` on and off, is `urdr`
 
 ```
 cargo build --locked --release --manifest-path Cargo.toml -p ratatoskr -p domr
-target/release/domr --hub-bin target/release/ratatoskr --scenarios test/conformance \
+target/release/domr --hub-bin target/release/drgnx --scenarios test/conformance \
     --only 'perf/*' --perf perf.json
 ```
 
@@ -1221,12 +1281,12 @@ paths. Its git and file-watcher doors sit behind the traits `Git` and `Watch` un
 0600, migrations as data). urdr's open is the one rule for a reset, as for every store (`urdr::reset_unless_schema`): a
 file whose schema reads as another number is deleted and made again, and the next pass rebuilds it from the tree; a file
 whose schema cannot be read fails the open and stays, so a read that fails (a store still closing in this process, a
-disk error) never deletes the index. Schema v12 (the store keeps keys only: the vectors are in the machine-wide cache,
+disk error) never deletes the index. Schema v16 (the store keeps keys only: the vectors are in the machine-wide cache,
 below):
 
 | Table | Holds |
 |---|---|
-| `tree` | the worktrees with an overlay: `key` (history's worktree id), root, git dir, branch, head, `seeded_from`, git `door` (`cli`/`gix`), `state` (`seeding`, `live`, `stale`, `unwatched`), `last_used`, `index_stat` (the status of the tree's index file when its rows were made: with `head`, the stamp the gate compares) |
+| `tree` | the worktrees with an overlay: `key` (history's worktree id), root, git dir, branch, head, `seeded_from`, git `door` (`cli`/`gix`), `state` (`seeding` with its reason in `why`, or `seeded`; how new the rows are is the hub's record, below, and never in the store), `last_used`, `index_stat` (the status of the tree's index file when its rows were made: with `head`, the stamp the gate compares) |
 | `file` | one row per `(tree, path)`: git blob, class, language, generated flag, size, indexed time. `tree = 0` is the base checkout; a worktree has rows only where its blob differs from the base's, a NULL blob marking a path it does not have. The only per-tree table |
 | `chunk` | `parse` (the parse key of the content it was cut from, below; no path), byte and line span, symbol, content `key`, `embed` flag, and `embed_text` (the only copy of a chunk's text, because `chunk_fts` is contentless) |
 | `chunk_fts` | FTS5 over `symbols, doc, body`, contentless with `contentless_delete=1`; rowid = `chunk.id`; a trigger removes the row, and the chunk's symbols, with the chunk |
@@ -1299,7 +1359,7 @@ the first chunk of a key the view sees. A tombstone hides the base's file; a tre
 `now` reads the view's root (the caller builds it), so a hit is found again in T's file. The lag is the view's: the
 base's counts the base's content only, and a tree's adds its rows' chunks and takes away the base chunks it
 shadows, read through `chunk_parse (parse, embed, key)`; the answer's view line (`QueryView::line()`) says "worktree
-KEY at HEAD: N files differ from the base at BASE" and then `exact` or what lags. `tests/view_query.rs` holds the plan rows: no route scans `chunk`, `symbol` or `file`.
+KEY at HEAD: N files differ from the base at BASE (main checkout, with uncommitted files)" and then `exact` or what lags. `tests/view_query.rs` holds the plan rows: no route scans `chunk`, `symbol` or `file`.
 
 **Worktrees in the hub** (`search::project`). `Project::view_for(root, touched)` resolves a query's root: the main
 checkout (or a folder in it) is the base; a linked worktree is registered under history's `WorktreeId` (the same key
@@ -1309,41 +1369,94 @@ and is seeded on first use, on the blocking pool under tier 1's lock. The answer
 rows; the least recently used goes first (`tree.last_used` is strictly increasing); an evicted tree is seeded again at
 its next query, and never answers from the base as if it were its own. On `ENOSPC`, or past the budget
 (half of `max_user_watches`), the least recently used other tree gives its watch up and is checked at query time;
-doctor names it. Watcher events of a tree re-check its paths, its git events re-diff it, and an overflow marks every
-tree stale and re-diffs it. The history feed (`Project::feed`, attached when history first watches a tree of the
-project) re-checks each version's path; a lagged receiver marks the trees stale and re-diffs them. The hourly sweep
+doctor names it. Watcher events of a tree re-check its paths, its git events re-diff it, and an overflow is a doubt of
+every tree and re-diffs it. The history feed (`Project::feed`, attached when history first watches a tree of the
+project) re-checks each version's path; a lagged receiver is a doubt of every worktree and re-diffs them. The hourly sweep
 drops the overlay of a worktree `git worktree list` no longer shows, or whose folder is gone, and of one unused for
-14 days, but never a `locked` one. Opening the store marks every tree that is not seeding `stale`. `search/query`
+14 days, but never a `locked` one. A worktree is registered with its use in one write, and a drop (the cap's or the
+sweep's) names the last use that it judged: the store refuses it when the worktree was used since. `search/query`
 answers from the root's view (`base: true` asks for the base) with `view: {worktree?, differing_files, state, at?,
 base?, lags}`, and `search/status` lists `trees` and the `watch` budget.
 
+**The record of each tree** (`search::project::track`). One value, `Tracks`, says whether the rows of a tree are as new as
+its files, for the main checkout and for each worktree, and nothing else does. It is in memory only: a restart begins with
+a doubt of every tree. It owns the queue of the watcher's events, so an event and what it means for a tree are one step
+under one lock, and it numbers what happens with one count that only grows. A tree has:
+- its watch: not asked for, joining, on, or off with the reason (`not-watched`, `evicted`, `lost`). A tree asks again only
+  after a loss, or when the query that asked went away;
+- its last doubt: a moment from which the events do not tell all (`Doubt`: the open, a join, an overflow, a loss, new
+  rules, a failed job). Only a listing that began after it ends it;
+- its last event, and what a step has written or handed to a job of the tree.
+
+A listing carries the ticket that was taken before it began (`Ticket`), and the two stay together until its rows are
+written. So a listing that waited behind another pass never counts as newer than it is, and never undoes a save.
+
+A query's **need** (`Need`) is a value: the last doubt and the last event at the moment it asked, or, with no proof, a
+listing from now on. The state that the user sees (`TreeState`: `seeding`, `live`, `stale`, `unwatched`) is computed from
+the record and the stage in the store.
+
 **The gate** (`search::project::gate`; the cache rule of `AGENTS.md`: an answer is keyed by a version read at query
-time, or says that it lags). Every query, for the base and for the tree, reads the stamp now: the commit HEAD names and
-the status of the index file (`hrafn::stamp`, two small reads and one `stat`), and the watcher's proof that it has sent
-every event up to now (`Watch::cookie`: Watchman's cookie, a file made in the tree's gitdir whose own event comes back
-after every earlier one; the project keeps the cookies that came back apart from the event queue, so no pass can lose
-one). The watcher is an accelerator, never the only way: with no proof, the tree is checked itself.
-- The base: what the store says is due runs now (a query has no quiet period); `index.lock` held, or a failed or
-  unfinished pass, leaves the last pass answering and the lag says so; without a proof, or when HEAD is not
-  `built_from`, the listing is diffed (stat-bound) and a pass runs when a file differs.
-- A tree: `seeding` is seeded; `stale` and `unwatched` are re-diffed; `live` and watched is re-diffed when its stamp
-  (`tree.head`, `tree.index_stat`) differs from the stamp now or there is no proof. The gate waits for the tree's jobs
-  (seed, re-diff, re-checks) at most `GATE_WAIT` (2 s). A seed that has not ended leaves the base answering (lag
-  `seeding`); a check that has not ended leaves the stored rows (lag `checking`).
+time, or says that it lags). Every query asks the watcher for its proof that it has sent every event up to now
+(`Watch::cookie`: Watchman's cookie, a file made in the tree's gitdir whose own event comes back after every earlier one;
+the project keeps the cookies that came back apart from the event queue, so no step can lose one), then reads its need,
+takes the events of every tree in one step, and brings in what is still missing. For a worktree the main checkout and the
+tree are proved together, before that step. The watcher is an accelerator, never the only way: with no proof, the tree is
+listed. The gate also reads the stamp now: the commit HEAD names and the status of the index file (`hrafn::stamp`, two
+small reads and one `stat`).
+- The base: `index.lock` held, or a failed or unfinished pass, leaves the last pass answering and the lag says so. When
+  something is due (a query has no quiet period), HEAD is not `built_from`, or the record says that the rows do not have
+  the need, the files are listed and diffed (stat-bound), and a pass runs when a file differs or something was due. After
+  it the gate asks the store again what waits: a file that changed under its pass, or a change that came meanwhile, is a
+  lag (`base-pass`, with the files).
+- A tree: `seeding` is seeded; one whose stamp (`tree.head`, `tree.index_stat`) differs from the stamp now, or whose rows do
+  not have the need, is re-diffed. A seed that has not ended leaves the base answering (lag `seeding`); a check that has not
+  ended leaves the stored rows (lag `checking`). A job of the tree that failed is a doubt, so each query checks the tree
+  again until a seed or a check ends well.
+- **A question does not wait for long work.** `GATE_WAIT` (150 ms) is the most that one question waits in all, for its
+  proofs and for small edits, and the event that they are written ends the wait. A pass runs as a job of its own: the
+  question that started it does not hold it, and a question that finds one at work waits for nothing. What is complete
+  answers, and the lag says what is not. When only files changed since the rows were current, the record knows which
+  (`Tracks::lacks`, up to 64), and the lag names them.
+- **A worktree opens in the background.** The first question about it starts the opening (its row, its watch, its seed). When
+  that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree. The main
+  checkout proves its events during that wait, so such an answer does not say that the base lags too.
+- **A project that opens for long** (after an update its index is changed to the new form and checked whole) answers a
+  question after 1 s (`OPEN_WAIT`) with an error that says so and for how long the opening has run. The open goes on; a
+  later question finds the project open.
+- **A proof that does not come** costs one question. Its cookie file is removed, the log says it once with the cause, and the
+  tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again. The making
+  and the removal of the file are jobs: a disk that makes it only after the question's time costs one question too, and once
+  the file is there it is removed and the next question asks for a proof again.
+- **An answer that asked for no vectors counts no chunks** (`hrafn::rows_lag`; `lag.chunks_total` is 0): the count goes over
+  the whole store after each write, which was seconds of a question on a cold disk.
+- **A question that took 1 s or more is in the log** (`search/parts.rs`), with its kind and the time of each part from 10 ms
+  up: the folder, the settings and the sandbox's record, the gate (`view`, with `checkout`, `events`, `proof-file`, `proof`,
+  `opening`, `pass` and `owed` in it), the exact matches, the lag, the engine, the newer vectors and the lists. Some parts are
+  inside others or run at the same time, so they do not add up. The line has no word of the question and no path.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
-  router, and the project marks the tree `unwatched` with the reason `lost` and clears its `watched` flag in the same
-  step, checks it, and asks for its watch again at its next use. A loss is kept apart from the event queue, so a full
-  queue (one `Overflow`) cannot drop it.
+  router, and the record has the loss before the event is in the queue, so a full queue (one `Overflow`) cannot drop it.
+  The tree is `unwatched` with the reason `lost`, and it asks for its watch again at its next use, the main checkout too.
+- A file that is there and cannot be read (`hrafn::unread`: its permissions, the disk) is not a deleted one. Its rows keep the
+  text of the last read, and each answer of its checkout has the lag `unreadable` with its path. No event tells that it can
+  be read again, so a query looks at these files, and at no others, before it answers; when one of them changed, the
+  checkout is listed (or the tree checked) as after any change. The look has a bound: the status (`ctime`, mode, owner) of
+  a file that was refused, with no open, and the first 64 files by path (`hrafn::unread::LOOKED`). A file past them stays
+  in the lag's count until a save of it or the next listing.
+- A change of the rules that say which files count (`.gitignore`, `.drgnx/search.toml`, `info/exclude`, git's own
+  config) can let in a folder that has no watch. The tree joins the watcher again, which adds the missing watches and keeps
+  the others, and its record has a doubt until a listing after that.
 - `Freshness` (`hrafn::freshness`) is the value every answer carries: `at` (the tree's commit), `base` (the base's
-  commit), and `lags`: typed (`LagWhy`: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed`, `budget`) with the first
-  8 paths and how many more. `QueryView::line()` (runstav) is the one text of it; every tool prints that line, and no
-  text says "current" without having looked. No lag: exact.
+  commit), and `lags`: typed (`LagWhy`: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`,
+  `owed`, `budget`, `unreadable`, `no-grammar`, `editor-unread`, `text-not-known`) with the first 8 paths and how many more.
+  `QueryView::line()` (runstav) is the one text of it; every tool prints that line, and no text says "current" without
+  having looked. No lag: exact. `unplaced` counts the editor's journals that cannot be read and name no file, and is no lag.
 - The exact modes read a file that changed after the snapshot in its newer bytes, up to `newer_max` (64) files; its hits
   carry the blob of those bytes. The rest are `moved` and the answer is incomplete.
 
 **The base checkout** is the main checkout unless the project's `drgnx-search-base` names another checkout of it
-(a folder that is not one is warned about and ignored). Tier 1 lists, reads and diffs that checkout, `.drgnx/search.toml`
+(a folder that is not one is warned about and ignored; when the project table cannot say it, the project does not open and
+the next question asks again). Tier 1 lists, reads and diffs that checkout, `.drgnx/search.toml`
 is read there at every listing, and it is the watcher's main tree; the main checkout is then a worktree like any other. The store keeps
 the base's folder in `meta.base_root`: a different one at open resets the index (the trees with it), so the base is
 built again and every tree re-seeds against it. The setting is part of the project's signature, so changing it opens
@@ -1389,13 +1502,13 @@ so one vector serves every repo, clone, branch and worktree that has the text.
   quantizes; `put_quantized` writes rows already in the stored form (a vector pack's). `has` and `get` read by key.
 - **`last_used` is a logical clock**: one more than the largest in the file, set by a write and by a holder's taking
   or dropping the key (see the collection, below).
-- **Read through the repo store.** `CodeStore::attach_cache(path, f)` runs F on the store's connection with the cache
+- **Read through the repo store.** `CodeStore::attach_cache(path, f)` runs F on a reader's connection of the store with the cache
   attached read-only as `vc` (`file:…?mode=ro`; an attach is outside any transaction, so only reads attach), and
   `missing`, `lag` and the vector route attach the cache they are given themselves. The scan
   (`query::NEAREST_SQL`, `select key, vec from vc.chunk_vec`) reads the whole cache's sign bits and keeps the keys
   that are this store's own (`REPO_KEYS_SQL`), so another repo's vector is never a hit and never takes a place in
-  the best `SCAN`; a vector of other dims has another length and is left out. The query memo's generation includes
-  the attached file and its `data_version`, so a commit of the cache's writer ends what a query keeps (the reference
+  the best `SCAN`; a vector of other dims has another length and is left out. The query memo's key includes
+  the cache's version (`VectorCache::version`), so a commit of the cache's writer ends what a query keeps (the reference
   graphs, which read no vector, stay).
 - **In the hub** (`search::caches`), `Caches::shared(state)` is the state's one set of caches in the process: `get(id)`
   opens a fingerprint's writer on first use, and the projects' tier 2 fills it (`missing(store, &cache, n)`, then
@@ -1417,7 +1530,7 @@ so one vector serves every repo, clone, branch and worktree that has the text.
 
 ### Vector packs
 
-A **vector pack** (`hrafn::vector_pack`, written by `ratatoskr search export`, read by `search import`) is an index's
+A **vector pack** (`hrafn::vector_pack`, written by `drgnx search export`, read by `search import`) is an index's
 vectors as one file, for a machine that has the code and not the GPU hours: build on the desktop, import on the laptop.
 (Not a language pack: those are `packs.md`.)
 
@@ -1464,21 +1577,22 @@ skipped), and `allow` is the hub's deny-list check on the relative path. A path 
 - a component starts with a dot, or the basename looks like a key, certificate, secret or credential file;
 - it is inside a nested repository (an untracked clone or a submodule);
 - it has a NUL byte in its first 8,000 bytes or is over 1 MiB;
-- the rules leave it out (below), or `drgnx-search-off` is set;
+- the rules leave it out (below), or `search.off` is set;
 - `.gitattributes` marks it `linguist-generated` or `linguist-vendored` (an ignore by default, not a mark).
 
 **Three layers of rules** (`hrafn::rules`), later wins:
 
 1. the built-in defaults;
 2. the repo's committed `.drgnx/search.toml`, so the team and CI index the same set;
-3. the user's own override for the project, `drgnx-search-rules` (settings.md).
+3. `search.rules`: the lines of the repository's `.drgnx/settings.toml`, then the user's
+   ([a repository's file](standards/settings.md#a-repositorys-file)).
 
 Each layer has three lists in gitignore syntax: `include` (when a layer has one, only matching paths are indexed; the
 latest layer with one decides), `ignore` (not indexed at all) and `no-embed` (listed, in keyword and symbol search, with
 its chunks written `embed = 0`, so `missing()` never offers them). A `!` line takes a path back; within a layer the last
 matching line wins; `#` starts a comment; a leading or inner `/` anchors a line to the root, otherwise it matches at
 any depth; a trailing `/` names a directory. The fixed refusals (dot paths, secret-looking names, nested
-repositories, the hub's deny-list) are no layer's to lift. `ratatoskr search why ROOT PATH` (`search/why`) names the
+repositories, the hub's deny-list) are no layer's to lift. `drgnx search why ROOT PATH` (`search/why`) names the
 layer, list and rule that decided a file.
 
 The defaults' `ignore` list, verbatim (`builtin_rules`):
@@ -1523,6 +1637,8 @@ cost of `ls-files`, a `stat` per file and `check-attr` (at 25,000 files 266 ms, 
 through `hash-object`).
 
 `coverage(listed, chunks_per_file)` reports a class with files but no chunks, and any non-empty file with no chunk.
+`search/status` has these lines in `coverage_errors`. When the files cannot be listed, its one line says that the coverage
+is not known: the status still answers, and an empty list always means that the coverage is complete.
 
 ### The git door per tree
 
@@ -1564,8 +1680,8 @@ file changed; a chunk is embedded again only when its text changed (the key is o
 from the same parse, which tier 1 and the overlay write to `ref`. Tree-sitter languages run a tags query and keep the
 `@reference.*` matches' `@name`: the grammar crate's own query for Rust, Python, JavaScript, Go and Java (calls, macros,
 `impl` targets, `new`, types where the query has them), TypeScript's with calls added, and our own for C (calls) and
-shell (commands). Emacs Lisp takes each top-level form's symbol atoms, without the name it defines, keywords, `&`
-markers, `t`, `nil`, definers and the special forms. Org, Markdown and text have none; one-character names are dropped.
+shell (commands), and Emacs Lisp's pack takes every symbol but keywords, `&` markers, `nil` and the special forms.
+Org, Markdown and text have none; one-character names are dropped.
 `hrafn::refs::references(store, view, name)` reads a name's users in a view.
 
 `PARSE_VERSION` covers what a parse derives besides the chunks (a symbol's lines and signature, the languages parsed;
@@ -1583,17 +1699,21 @@ kind, path glob and scope, code before docs before tests. `symbols::outline(stor
 definitions in order with their nesting depth. Both read the index only, through the view's visibility, so an excluded
 file is never in an answer; a file the view does not hold is `NotIndexed`.
 
-**The reference graph** (`graph.rs`) is Aider's repo map, by name. Its nodes are a view's files; an edge runs from a file
-to each file that defines a name it references (`ref` joined with `symbol` on the name, both through the view), one
-per name, weighted `sqrt(n)` × 10 for a name the request gives, × 10 for a compound name (snake, kebab or camel case)
-of 8 characters or more, × 0.1 for a `_`-private name and × 0.1 for a name defined in more than 5 files; a file's
-references to its own names are dropped. PageRank runs with damping 0.85 until the L1 change is under 1e-6 (at most
-100 iterations); the teleport and the dangling files' mass go by the personalisation vector, uniform or the focus
-files. Scope `code` masks tests and docs out of the walk. The graph and its unpersonalised ranks are kept in the memo
-until the store changes, within 64 MB (by an estimate of each graph's size; the least recently used view's graph goes
-first, and the one just built stays even alone over it); it is built in one pass over `file`, `symbol` and `ref`.
+**The reference graph** (`graph.rs`) is Aider's repo map, by name. Its nodes are a view's files. A file passes its rank
+to each other file that defines a name it references (`ref` joined with `symbol` on the name, both through the view),
+weighted `sqrt(n)` × 10 for a name the request gives, × 10 for a compound name (snake, kebab or camel case) of 8
+characters or more, × 0.1 for a `_`-private name and × 0.1 for a name defined in more than 5 files; a file's own names
+pass nothing to itself. The graph is file → name → file: a file holds its names with their weights, and a name holds its
+defining files, so a name that `u` files use and `d` files define costs `u + d` entries, not `u × d`. PageRank runs with
+damping 0.85 until the L1 change is under 1e-6 (at most 100 iterations); the teleport and the dangling files' mass go by
+the personalisation vector, uniform or the focus files. Two ranks are compared as whole numbers of 1e-12 steps, then by
+path. Scope `code` masks tests and docs out of the walk. The graph and its unpersonalised ranks are kept in the memo
+until the store changes: each commit frees them (`urdr::Handle::on_commit`). They stay within 16 MiB (by an estimate of
+each graph's size; the least recently used view's graph goes first). A graph larger than that is for the question that
+built it and is not kept, so a repository of that size builds it for each question. It is built in one pass over `file`,
+`symbol` and `ref`.
 
-`map::repo_map(store, view, MapAsk)` ranks definitions `(file, name)` by splitting each file's rank over its edges
+`map::repo_map(store, view, MapAsk)` ranks definitions `(file, name)` by splitting each file's rank over its references
 (a name the request gives × 10), leaves the focus files out, groups the rest by file in rank order and renders each
 definition's signature with its line (`  12│ fn …`), nested members indented and `⋮` between rows that are not
 neighbours in the file. It keeps the most definitions whose text fits the budget, by binary search on the estimate
@@ -1604,24 +1724,21 @@ code. The ranking reads the name's `(path, blob, n)` on `ref_name` alone and kee
 holds (no join of `file`); the lines are read for the files that define the name and for the K kept only (a name used
 in 22,000 files: 6.4 ms, from 64 ms). It is by name only: same-named things in other scopes show up too.
 
-For Emacs Lisp (`tree-sitter` 0.27, which loads grammar ABI 13–15, with `tree-sitter-elisp` 1.7; moved from 0.25 for
-`ast-grep-core`, below, with the chunker's goldens and the eval unchanged) the units are the top-level forms, each with the comments right above it, and the stretches between
-them. Adjacent units merge greedily up to the budget and never across a section heading (a `;;;` line with text, at
-column 0). A form over the budget splits at its child forms; every part's header repeats the signature, the first
-docstring line and "part i/n". A `defconst`, `defvar` or `defcustom` whose value is a literal list or vector and
-which is over the budget is one chunk that embeds only its first line and docstring (the FTS body keeps all of it).
-The header (title line, section, defined symbols and kinds) is in `embed_text` and the FTS `symbols` column, never in
-`body`; the path is only in the FTS `path` column (it has a vector of its own, below), and a chunk with no header lines
-embeds a newline and its body. The title is the first `;;;` line's text after `---`; without `---` a first word that is
-a file name (`name.el`, `name.el:`) is dropped, so no title carries the file's name. A generated file gets
+Every chunker below, Emacs Lisp's too, runs on its pack's grammar and `queries/chunks.scm` (`chunk/engine.rs`; the
+pack is `packs/elisp`). The units are the top-level forms, each with the comments right above it, and the stretches
+between them. Adjacent units merge greedily up to the budget. A form over the budget is cut into windows; every part's
+header repeats the signature, the first docstring line and "part i/n". The header (defined symbols and kinds) is in
+`embed_text` and the FTS `symbols` column, never in `body`; the path is only in the FTS `path` column (it has a vector
+of its own, below), and a chunk with no header lines embeds a newline and its body. A generated file gets
 `embed = false`.
 
-The definer table (`chunk/definers.rs`) is closed: it names `defun`, `defvar`, `defcustom`, `defmacro`, `cl-defun`,
-`defconst`, `defvar-local`, `defface`, `defgroup`, `defsubst`, `cl-defmacro`, `defvar-keymap`, `defalias`,
-`define-obsolete-function-alias`, `define-error`, `cl-defgeneric`, `cl-defmethod`, `cl-defstruct` (type, constructors,
-predicate, accessors), `define-minor-mode` and `define-derived-mode` (mode, `-hook`, `-map`), and drgnx's
-`drgnx-defsetting`, `drgnx-memo-define`, `drgnx-module-define`, `drgnx-doctor-define`, `drgnx-config-define` and
-`drgnx-command-define`. Project code is read, never evaluated.
+The pack's `chunks.scm` names what a top-level form defines: `defun`, `defsubst`, `defmacro`, `defvar` and `defconst`
+(the grammar reads them as nodes of their own), and by the first symbol of a list `defcustom`, `cl-defun`, `cl-defmacro`,
+`defvar-local`, `defface`, `defgroup`, `defvar-keymap`, `defalias`, `define-obsolete-function-alias`, `define-error`,
+`cl-defgeneric`, `cl-defmethod`, `cl-defstruct`, `define-minor-mode` and `define-derived-mode`. A symbol that a form
+makes only by convention (a struct's constructor and accessors, a mode's `-hook` and `-map`) is not one; a name another
+project's macro defines is not either. The grammar loads from the pack job's build (`drgnx packs install elisp`);
+without it an `.el` file reads as text. Project code is read, never evaluated.
 
 Rust, C and shell (`tree-sitter-rust` 0.24, `tree-sitter-c` 0.24, `tree-sitter-bash` 0.25, all ABI 15) use the same
 pipeline over their top-level items. Definitions are `function_item`, `impl_item`, `struct_item`, `enum_item`,
@@ -1661,8 +1778,8 @@ rows with its header rows repeated in `embed_text`. Plain text is line windows u
 (`chunk/text.rs`); a line over the budget is cut inside.
 
 The test fixtures' form spans come from the Emacs reader: `tests/fixtures/elisp/gen.el` writes `NAME.forms.json` for
-each `NAME.el` next to it (run it once in a Nidhogg 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
-the grammar's top-level spans to them.
+each `NAME.el` next to it (run it once in an Emacs 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
+the pack's symbol spans to them.
 
 ### The snapshot, the one admission and exact search
 
@@ -1675,8 +1792,9 @@ One engine for every mode, over one snapshot:
   is the view's `path → blob` map at one epoch, and `symbols`, `outline` and the exact scan name the epoch and blob
   they read. The meta row `instance` is a UUID made with the store and again by a reset: a reader's cursor is
   `(store, instance, epoch)`.
-- **No migrations before the launch.** The schema (`hrafn::schema`) changes in place and `SCHEMA_VERSION` moves up;
-  `CodeStore::open` removes a store of another version and the next pass rebuilds it from the tree.
+- **A change of the schema** (`hrafn::schema`) moves `SCHEMA_VERSION` up. A small one is a step of `SCHEMA_CHAIN`, so the store
+  stays. A store that no step reaches, or that a newer program made, is made again empty, and the next pass fills it from the
+  tree; the vectors are in a file of their own and stay.
 - **The one admission** (`Rules::admit`, `files::visible_name`). The listing keeps a row for every readable file the
   rules do not leave out, parsed or not: a dot path, a secret-looking name, a file `.gitattributes` marks generated
   or vendored, a binary one (a NUL in its first 8000 bytes) and one over 1 MiB are listed by their blob alone
@@ -1775,10 +1893,18 @@ that its row draws as `+N lines` and a hover.
 - **Symbols** (`symbols.rs`): for each changed file of a commit that is not a merge, the file chunker's definitions of
   its text before (the old path's, for a rename) and after; a name is `added`, `removed`, or `changed` when an added line
   falls in its new range or a removed one in its old.
-- **Tier 2**: after a file pass that filled nothing and was not held, `History::backfill` asks the same slots (the same
-  chains, backoffs and gates: battery and load hold the local sources, the disk floor and the user's pause hold all) for
-  the missing history keys, newest commit first; a wake looks for missing history keys too. With no source,
+- **Vector work** (`hrafn::work`): one piece of code for the files and the history. An owner (`Needs`) says which keys a
+  cache lacks, counts them, and keeps the refused ones (`key_state`); a `Cursor` walks it a window at a time and `end`
+  proves that nothing is left. Missing work is calculated (needed keys, minus vectors, minus refusals) and never stored.
+  The history's needed keys are its messages only; a hunk gets no new vector, and one that exists stays held.
+- **Tier 2**: after a file pass that filled nothing and was not held, `history_pass` steps each of the same slots (the
+  same chains, backoffs and gates: battery and load hold the local sources, the disk floor and the user's pause hold
+  all) over the messages, newest commit first, with the slot's history cursor; a wake looks for missing messages too.
+  A project whose history file exists opens it when tier 2 starts, so the fill goes on after a restart. With no source,
   `history_status` says why with the file index's own words (`RootState::why`).
+  With `search.history-vectors` off (`Project::set_history_vectors`, read for each project with no reopen),
+  `history_pass` and the look that ends `index now` leave the history out. `search/status` has `history`
+  (`on`, `done`, `needed`, `refused`) for a project with a history file.
 - **Questions** (`query.rs`): `search/commits` fuses by RRF (k = 60) a keyword route (FTS5 over messages and hunk rows),
   a vector route (the question's vector, from the first model that answers, against every message and the keyword route's
   hunks) and a path route (a word of four or more letters in a changed path), then narrows by `path` (through renames),
@@ -1862,11 +1988,11 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   `Search::builtin_ready`/`engine_ready` (`Installs::ready`) give a model only when its row is `Installed` and every
   file the row describes is there at its size; a missing one moves the row to `NotInstalled{FileGone}` through the
   same transition. `resolve` takes the row's installed engine assets, and the engine's key holds the row's version, so
-  another install is another engine. `search/model-import {model, from}` (`ratatoskr search model import MODEL FROM`)
+  another install is another engine. `search/model-import {model, from}` (`drgnx search model import MODEL FROM`)
   goes through the same transition (`By::Import`): `install::place` checks each file's size and sum, then hard-links it
   (same filesystem) or copies and checks it again, and renames it whole; the engine's archives are placed and unpacked
   (`engine_install::import`). The download's progress (`have`, `total`) is the only state kept beside the row.
-  `ratatoskr doctor` runs without the hub and still reads the engine's marker. The target of `resolve/` is a
+  `drgnx doctor` runs without the hub and still reads the engine's marker. The target of `resolve/` is a
   signed URL on another host, so redirects are followed by hand: at most 3, to https only (plain http only between loopback
   addresses, for a local mirror and the test host), with no credentials in the URL. Each file is written to `<file>.part`,
   verified and renamed. A failed run keeps its parts, and the next one asks `resolve/` again and resumes with `Range`. Nothing
@@ -1883,7 +2009,7 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   "qwen3-embedding-0.6b-q8_0"}` takes one consent whose bytes are the sum of the GGUF and every asset's archive and runtime
   archive, keeps it in `search.db` (the `engine` consent) and fetches them: the GGUF from the model host (or the mirror),
   the assets from their pinned URLs by the same redirect rules. A consent with another number is refused with each
-  file's bytes, the total and the exact command (`ratatoskr search download MODEL --consent-bytes N`); the CLI without
+  file's bytes, the total and the exact command (`drgnx search download MODEL --consent-bytes N`); the CLI without
   `--consent-bytes` asks for that list. A wrong sum of an asset keeps its `.part` and says where (the next install
   fetches it over); the GGUF's is removed as a model file's is. The archives are unpacked into `<cache>/engines/<asset
   id>/bin.new` by the hub's own unpackers (zip, or tar with flate2; a CUDA runtime is a second folder beside the
@@ -1909,9 +2035,10 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   list, the driver and the engine tag: another key measures again.
 - **Never the CPU, silently.** No usable GPU (a software rasteriser is none) gives `Plan::Wait`: the engine does not
   start, bulk indexing waits and `doctor` offers a pack or remote GPU, the CPU within a limit, or the CPU when idle
-  (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides: in `pause` the power moves no plan (the
+  (`drgnx-search-no-gpu`). On battery `search.battery-gpu` decides (`dgpu` by default): in `pause` the power moves no plan (the
   resolve plans as on AC) and only `Access` for `Purpose::Bulk` waits (`Snapshot.bulk_hold`, cause `OnBattery`; the
-  charger moves the snapshot's version, no resolve); `igpu` and `dgpu` re-resolve on a power move. Background embeds ask
+  charger moves the snapshot's version, no resolve); in `dgpu` the plan on battery is the plan on AC, so a power move resolves nothing; `igpu` re-resolves on a
+  power move (`power_moves_plan`). Background embeds ask
   `Hub::engine_bulk`, queries `Hub::engine`.
 - **Pool.** `engine_pool::EnginePool` holds one `LocalEngine` per member, hands each a share of a batch by its rate
   (`split_weighted`, a moving average of vectors per second), and moves a failed member's share to the others. A
@@ -2034,16 +2161,31 @@ hub's clock) without one, and started again, once, when it dies inside a request
     which gives the callback its thread's token. The search's `now` (`hrafn::NowText`, the files as they are now, for
     re-anchoring) has the same shape: the re-anchored files are read in one `FS` hop.
   - **The dirty set** is the `dirty` table (path, cause, time, an edit stamp): a save marks its path at once, a pass
-    that writes the path removes its row in its last transaction, and a pass that fails leaves it.
-  - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a
-    `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s), and the catch-up
-    (`state::catch_up`) marks what changed while the hub was down; a second catch-up marks nothing.
+    that writes the path removes its row in its last transaction, and a pass that fails leaves it. A
+    batch reads the newest stamp once, at its first mark, and then counts up, so the first open of a large folder does
+    the same work for each file.
+  - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since, failures} | Failed{failure, retry_at}`. At open a
+    `Building` pass (one a kill cut) runs again at once. Each open makes a pass over everything due, because no event
+    tells of what changed while the hub was down. The open itself lists nothing.
+  - **A failed pass** is tried again 30 s after its first failure and twice as long after each next one in a row, up to 10
+    minutes (`state::RETRIES`, a `styri::Backoff`), because an error that passes by itself sends no event. What can repair
+    the cause does not wait for that time: a save that the failed listing did not see (its stamp is above the pass's
+    ticket) brings the pass forward to the end of the save's quiet period, a change of git, of the rules or of the deny
+    list makes a pass due, and `search/index` runs one at once. The one writer counts the failures
+    (`snapshot/tier1.rs`, `pass_failed`): `Building` carries the count, and a pass that succeeds or a new `Due` ends it.
+    `search/status` has the kind of the failure (`list` or `store`), the count and the seconds until the next try in
+    `failed_pass`. An agent can ask for the status, and git's text can name a file outside the checkout or one that the user
+    keeps out, so the text of the error goes to the hub's log only, for `failed_pass` and for `coverage_errors`.
   - **The bytes read are the bytes hashed** (F8): a file whose bytes changed between the listing and the read is left as
     it was and stays dirty.
   - **When it runs** is the due query (`state::due`): a git change or an overflow is due once `index.lock` is gone
     (read at need) and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
-    (`SAVE_DEBOUNCE`; a burst of saves is one pass, of the last text). Besides the hub's driver tick, idle tier 2 takes a
-    watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
+    (`SAVE_DEBOUNCE`; a burst of saves is one pass, of the last text). The project's driver
+    (`Project::start_driver`) runs it: an event of the watcher wakes it, or a deadline. Tier 2 takes no events; a pass that
+    left keys missing wakes it.
+  - **The driver's pace** (`search::project::pace`): git changes that keep coming put its pass off for at most 30 s from the
+    first one, and after a listing it waits for as long as that listing took, so listings take at most half of the time. A
+    query does not wait for this pace.
 - **Fresh (H3, `state::fresh_of`).** The files an edit wrote within `FRESH_WINDOW` (15 minutes; `file.edit_at`: an
   edit's pass, or a worktree's re-checked saves) whose keys a cache lacks, a query per cache, so one fingerprint filled
   leaves the others' fresh; the cause decides, never a count (a first build or a branch switch is the backlog's).
@@ -2063,35 +2205,45 @@ hub's clock) without one, and started again, once, when it dies inside a request
   pass over it): a text over the model's tokens (`engine::TOO_LONG`) never comes back for that fingerprint, one the
   source broke on comes back after 1 h, doubled after each next failure up to 24 h (`state::revive_keys`, when nothing
   else is missing). Both halves of a cut failing before the source answered anything is the source's failure: it is
-  marked down, as before.
-- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
-  first request until the hub stops, holding `vram_need_mib` of its context (about 1.9 GB for the 0.6B model at
-  8,192 tokens), and the engine's label says `kept warm`;
-  `on-demand` ends it after five idle minutes. `doctor` prints which.
-- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
+  marked down, as before. A text is recorded as the model's fault only after the source answers a short fixed text
+  (`control`) and the text, sent alone once more, fails again; at most one control text for a batch. A source that does
+  not answer it records nothing. A failure that the source knows to be no text's (`sources::Failed`: no connection, 401,
+  403, 429) is marked at once, with no cut and no control text. The control text and the text that is sent again are
+  requests as any other: each looks at the deny list first (`sources::Sends`). A message with no text gets no vector.
+- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine is started when the hub
+  chooses it (`LocalEngine::warm`, a self-check job) and stays up until the hub stops, holding `vram_need_mib` of its
+  context (about 1.9 GB for the 0.6B model at 8,192 tokens). The engine's label (`EnginePool::identity`) names what its
+  process does now (`starting`, `kept warm`, `up`, `stopping`, `refused`, `stopped`), read from the engine's state and
+  never from the setting;
+  `on-demand` ends it after five idle minutes. On battery `always` is the same as `on-demand`, in each mode of
+  `search.battery-gpu`: the engine's owner says `Effect::Rest` when a pool is ready on battery or the power goes to
+  battery (`LocalEngine::rest`), and `Effect::Warm` when the charger comes. `doctor` prints which.
+- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store, in the background when tier 2 first knows
+  the project's model (`query::read_signs`), so that the first question by meaning after a start does not read every
+  vector; after that a change is followed: a store
   write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
   commit appends the vectors past the highest `last_used` read (`NEWER_SQL`, by the `last_used` index). A vector the
   cache collected stays until the next whole read; the re-rank finds no row and skips it.
   One watcher instance per project (`hrafn::HostWatch`, feature `host`) feeds it and serves the main checkout and its
   worktrees: the process's one OS watch (`eitri::watch`, the watch standard): on Linux and Android a mask without open
-  and modify, on macOS FSEvents. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Lock{tree, held}`, `Overflow`; the longest
+  and modify, on macOS FSEvents. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Rules{tree}`, `Lock{tree, held}`, `Overflow`; the longest
   registered root wins, a ref change wakes only the trees on that branch or whose HEAD moved); only the main checkout's
-  own events mark its dirty set, and a queue overflow marks every tree stale. It watches only what can be indexed: one non-recursive
+  own events mark its dirty set, and a queue overflow is a doubt of every tree. It watches only what can be indexed: one non-recursive
   watch per directory git does not ignore (one `ls-files --others --ignored --directory` at open; `target/` and
   `.claude/worktrees/` get none), a directory created later is checked with `check-ignore` and added with the files
-  already in it, and of the gitdir only itself and `refs/`, never `objects/`. When the user's inotify budget is spent
+  already in it, and of the gitdir only itself, `info/` and `refs/`, never `objects/`. When the user's inotify budget is spent
   (`ENOSPC`) the watches already added are dropped and the project runs unwatched, never silently: the state is in
   `status.watch` (`{max_user_watches, projects: [{root, watched, error?}]}`), the hub logs it, and `doctor` prints a
   `watch:` line per unwatched project. A project without watches diffs the blobs at query time
   (`fresh::diff`, at most 2,000 differences named).
 - **The device (`hrafn_embed::device`).** A cached choice whose key (model, `ENGINE_VERSION`, each adapter's name and
-  driver) matches; on battery the CPU path with nothing measured or cached; otherwise the first adapter of `order`
+  driver) matches, one with the mark `battery` (measured there) only on battery; otherwise the first adapter of `order`
   (software adapters dropped, discrete and Metal before integrated) that passes its self-check and the CPU path are
   probed on the model's `data/<model>.selfcheck.json`, and the faster wins. A cosine under 0.999 puts a device out; when
   the CPU path misses too, nothing embeds and only keyword and symbol results remain.
 - **Pacing (`hrafn_embed::pace`).** A batch's worst submit over 8 ms halves the token budget, under 4 ms doubles it, up to
   `TOKEN_CAP`; it starts at 2,048 and never stays below the chunk that leads the next batch.
-- **The embed worker (`ratatoskr embed-worker`, `muninn/src/search/worker.rs`).** A child process, the only one
+- **The embed worker (`drgnx embed-worker`, `muninn/src/search/worker.rs`).** A child process, the only one
   that opens a GPU, started by `WorkerEmbedder` on demand: JSON lines in (`{"id", "kind": "doc"|"query", "texts"}`) and
   out (`{"id", "vectors"}` or `{"id", "error"}`), first `{"ready": {"device", "name", "why"}}`, and `{"fallback": {"from",
   "reason"}}` when a lost GPU sends the batch again on the CPU path. A query that arrives during a request is answered
@@ -2134,21 +2286,35 @@ hub's clock) without one, and started again, once, when it dies inside a request
   access changes kind, cause or device set (`Access::sig`), with no new open; written together and one
   transition: a change of embedders or of the engine never reopens the project (its sig is its base alone), and tier 2
   with no source waits for one. `Project::add_sources` adds sources in tests.
-  **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `ratatoskr embed serve`,
+  **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `drgnx embed serve`,
   [vector-protocol.md](vector-protocol.md)) is a `RemoteVectors` source: `Lookup` (source 2: keys only) unless its
   entry says `trusted`, then `Embed` (source 3: its `embed` asks `/v1/lookup` for the batch first and sends only the
   misses as texts). Its identity is the first fingerprint of its `/v1/info`; its certificate is pinned on first use.
+  A server that repeats the token in its answer has it taken out of the error, the source's reason and the log.
   Entity vectors build no chain (MP-17).
   **The user's state (§11A, `search/manage.rs`).** `Project::pause` writes `index_state = paused` to the store's meta
   and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
   `stop` writes `stopped` and aborts tier 2, and the next refresh that changed files (or `search/index`) resumes it.
   `index now` is the user's too, kept in the same row (`on now`, `paused now`): a restart, a stop or a resume keep it
-  until a pass finds nothing missing. The user's pause is checked before any automatic gate, so the battery's end
+  until the index is complete. Only a look (`Inner::look`, `search/project/run.rs`) that says `Complete` ends it: there is a
+  source, each source answered, each cache opened, tier 1 has no work (`hrafn::state::tier1_waits`: the base is built and no
+  file is dirty), and no key of the files or of the history is missing. A source that is down, or in its backoff, is
+  `Unknown`, and `index now` stays on. The next look comes from an event (`set_sources`, the engine's snapshot, a file, the
+  user), or at the probe deadline of a remote source, which sends no event (`PROBE_BACKOFF`, 30 s and more). A deadline
+  that passes in the middle of a round is over at the round's end, so the next round asks that source at once, also when
+  the look found its work. Each ask counts
+  `Inner::now_asks` up, in memory; the look reads the number before it begins and the end names it, so an ask that is newer
+  than the look stays. The two parts have one writer (`Inner::change_user`, `search/project/user.rs`): the
+  changes take turns in an ordered owner, and each reads the value, computes the new one from it, writes the store and
+  then the memory, so a `stop` that comes while tier 2 ends an `index now` keeps its part, and the store and the memory
+  end the same. A closed root's row is written by `manage::set_closed`, in a turn of the project's slot (the hub's
+  `search/methods/user.rs`), so no project is open or opens meanwhile: the row has one writer at each time.
+  The user's pause is checked before any automatic gate, so the battery's end
   never lifts it. **Tier 2's state is one value** (`Inner::tier2_state`): the user's state first (`Waiting(User)`),
   then no source (`Waiting(NoSource(engine's reason))`), then what the loop's last pass did (`Idle`, `Running`,
   `Waiting(Typing | Battery | Load | DiskFloor | NoSource)`, `Failed{reason: Store | Cache | Down, retry_at}`). The
   loop writes only its pass; each input's writer restates the value under the watch's lock. A failure says when it is
-  tried again (a down source's due time, else `hrafn::state::RETRY`, 30 s) and tier 2 tries it then by itself.
+  tried again (a down source's due time, else `tier2::RETRY_BACKOFF`, 30 s and more) and tier 2 tries it then by itself.
   `Project::state()` is `RootState` (`Idle`, `Running`, `Paused(PauseWhy)`, `Stopped`) read from that value, the
   user's reason first; a failure is `Paused(Failed(reason))`.
   `manage::delete_root` removes a closed root's store files and packs and drops its holds in every cache
@@ -2157,7 +2323,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   files from `Project::order_hint`, files the history feed names as edited, then the paths of the newest 300 commits,
   at most 500 paths), then the rest in chunk order. **The built-in model's chain** (its own fingerprint, its own
   vectors) steps only in a pass where no main chain filled anything (MP-15). **Battery:** the local sources (built-in,
-  local engine) wait unless `index now` or `drgnx-search-battery-engine` is on; remote sources are never held, and
+  local engine) wait unless `index now` or `search.battery-engine` is on (it is by default); remote sources are never held, and
   `Waiting(Battery)` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
   chain's entries (`cache`, then each source with `answering`, `down` and why, `held` or `no text`).
 - **The query (`hrafn::query`).** Lists from the routes, fused by RRF (k = 60): an exact one-identifier query pins its
@@ -2177,15 +2343,18 @@ hub's clock) without one, and started again, once, when it dies inside a request
   by a primary-key probe of the cache's `chunk_vec` or `path_vec`, `VEC_SQL` and `PATH_VEC_SQL`). A test or generated
   file keeps half
   its score. Hits in files changed since indexing are looked for again by their first line, else their symbol (20 files,
-  50 ms). The scope (`code`, which holds tests below it, `tests`, `docs`, `all`) filters by file class. Every answer has
-  the lag line.
+  50 ms). The scope (`code`, which holds tests below it, `tests`, `docs`, `all`) filters by file class. `auto`, the
+  agents' `search` with no scope, ranks the lists once and cuts two groups out of them, code (as `code`, byte for
+  byte) and docs; `hrafn::query::mix` keeps the first k code hits, then 3 docs, or as many as fill k. A path, glob or
+  git scope cuts each group of the top 100 before `mix`; the reranker orders the code group only. Every answer has the
+  lag line.
   A query reads indexes and small tables, never the `chunk` table (its rows hold their text): the lag's counts run on
   `chunk_embed`, name prefixes on `symbol_name_nc` (`like` ignores case, so the index has the same collation), path
   tokens on `file`, and the vector scan reads the cache's `chunk_vec` alone, looking a key's chunks up only for a
   vector that can enter the best 200. Each is a plan test in `hrafn/tests/query.rs`. The lag's counts and the vectors'
-  sign bits are kept between two changes of the store or the cache (`hrafn/src/memo.rs`: the store thread's own
-  changes, SQLite's `data_version` for another connection's commits, and the attached cache's file and
-  `data_version`), so a query between two index writes reads neither again: at 100,000 chunks they were 38 and
+  sign bits are kept between two changes of the store or the cache (`hrafn/src/memo.rs`: the key is the version
+  of each file, `urdr::Handle::version`, which the file's one writer raises with each commit; a query takes the versions
+  before its read begins, so a kept value is never older than its key), so a query between two index writes reads neither again: at 100,000 chunks they were 38 and
   28 ms of each query. `what_a_query_keeps_ends_at_the_next_write` pins that a write ends them. Store schema 2 adds the two indexes; schema 3 widens `chunk_embed` to `(embed, key, path, blob)` and the path list reads the base's `file` rows by primary key.
 - **The methods (`search/methods.rs`).** `Hub` (`Front::search`) opens a project on first use of its root and runs its
   driver (`Project::tick` when the watcher pushes an event, and when the quiet period of a save or git change taken is
@@ -2238,7 +2407,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   - **The eval switches** `eval run … --no-centre` (sign bits around zero: `VectorCache::set_centring(false)`) and
     `--rerank-port N` (a running reranking server, proved first) measure the two policies, so each default is set by a
     number; the run's text names the policy it was taken with.
-- **The eval (`hrafn::eval`, `ratatoskr search eval`).** `eval gen ROOT` makes questions from the project's own history
+- **The eval (`hrafn::eval`, `drgnx search eval`).** `eval gen ROOT` makes questions from the project's own history
   (commit subjects without ticket ids, dropping those that name an identifier; the answer is the top-level forms the
   commit changed, found again at HEAD by name) into `crates/hub/hrafn/eval/<project>/{dev,test}.jsonl`, which are
   frozen once written. `eval run ROOT --model ID --device cpu|gpu:ADAPTER` indexes the project into a scratch store,
@@ -2267,7 +2436,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   embedder (TEI on the CPU) shows life. `eval run ROOT --dump-chunks N --out FILE` only indexes and writes N of the project's chunk
   texts (evenly spread; documents plain, as tier 2 embeds them) to FILE as `{"texts": [...]}`, opening no model: the
   engine's parity check and its self-check reference come from such a dump.
-- **The MCP tools (`search/mcp.rs`).** A session whose `mcp/session` came while `drgnx-agents-mcp` holds `search` gets
+- **The MCP tools (`ratatoskr`'s `search_mcp.rs`).** A session whose `mcp/session` came while `drgnx-agents-mcp` holds `search` gets
   `search.sock` beside `mcp.sock` (recorded in the session's row, so it is bound again at a restart and closed with the
   session): the tools `search` (`query`, `scope`, `k`), `symbols` (`name`, `match`, `kind`, `path`, `scope`, `k`) and
   `outline` (`path`, `docs`), pinned to the session's `cwd`; the paths a tool takes are relative and stay inside it.
@@ -2284,7 +2453,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   from the base`. Without it the tool answers as before.
   An agent outside drgnx asks the same questions through the `code` tool of the one server `drgnx` (its `op` names the
   tool above: `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`,
-  `bases`, `searches`, `search`); `ratatoskr search mcp` and `mcp/search-attach` are gone. `ratatoskr search
+  `bases`, `searches`, `search`); `drgnx search mcp` and `mcp/search-attach` are gone. `drgnx search
   index|query|symbols|outline` are
   terminal clients of the `search/*` methods, and `search list|status|pause|resume|stop|delete` manage every root's
   index (`delete` asks first unless `--yes`). The tools `code op=index` and `code op=status` (no arguments) read every
@@ -2324,10 +2493,18 @@ hub's clock) without one, and started again, once, when it dies inside a request
   answers. A failing embedder backs off on the hub's clock (`embed::backoff`, `BACKOFF`): 1 minute after its first
   failure in a row, 5 after the second, 30 after the third, then every 6 hours. When the wait is over it is asked again
   with one text (`Chain::probes_due`), and an answer (`Chain::answered`) resets the backoff, so the preferred embedder
-  takes over again. While every embedder is down a round does no record work. A change of state is one log line, and
+  takes over again. While every embedder is down a round does no record work. The embedder has one owner task
+  (`server::embed_step`), and it waits on events: the store that became ready (`WriterHandle::state_watch`), a text
+  written by the hub or perhaps by another process (`texts_watch`: it only starts the quiet minute over), and a chain that may be another one or Retry now
+  (`Shared::moved`, `retry_now`: the settings, a model's install row, the engine's snapshots). Its one clock is the
+  driver's deadline (`Driver::next_in`): the end of the quiet minute of a round that is owed, or a down embedder's wait.
+  A round is owed at the start, after a text, when the chain has another model or one answers again, and after a round
+  that stopped or reached `ROUND_MAX`; with nothing owed an idle hub runs none. While the user's deny file has a problem,
+  bypassed or not, no entity is sent (`Looked::vectors` has no list): the round stays owed, a running one ends before
+  its next batch, and the next list wakes the owner (`SharedDeny::changes`). A change of state is one log line, and
   the Notices row `embed-chain` follows the chain (`embed::notice_text`: which embedder is not answering and what takes
   its place, or that search falls back to text). It is cleared when everything answers. `search/embed-retry` (Retry now)
-  probes every backing-off embedder at the hub's next tick (`Chain::retry_now`), and `search/embedders` lists the chain
+  probes every backing-off embedder at once (`Chain::retry_now`), and `search/embedders` lists the chain
   as `chain` (`ChainEntry`: model, label, `answering` or `backing-off`, when it is asked again, why it failed). The hub
   never starts a provider, in any of this.
 
@@ -2354,21 +2531,22 @@ Users get the binary from install.sh and `drgnx update`; both call `drgnx runtim
   Cargo.toml -p ratatoskr`, with **no** `test-hooks` feature. The cargo is the one in `<data>/cargo`
   (install.sh records it, with `RUSTUP_HOME`/`CARGO_HOME` lines for a private rustup), else `cargo` on `PATH`; neither:
   exit 1, "no Rust toolchain: run install.sh again". `CARGO_TARGET_DIR` is `<cache>/ratatoskr-target`, `CARGO_HOME`
-  `<cache>/cargo` unless the record sets it, `DRGNX_BUILD_COMMIT` is the checkout's HEAD (plus `-dirty`) and
-  `DRGNX_CHECKOUT` the checkout, so `ratatoskr version --json` says what it was built from. On Linux with a user systemd
+  `<cache>/cargo` unless the record sets it, the binary's commit and checkout are no longer compiled in: they are
+  the stamp that `drgnx version --stamp` writes after the build (the install stage does it), and a binary nobody
+  stamped says `unknown` (`hub.md`, "The stamp"). On Linux with a user systemd
   the build runs in `systemd-run --user --scope` with `MemoryMax` min(jobs x 1536 MiB + 1 GiB, available - 1 GiB) and
   `MemorySwapMax=0`; without one, `-j` alone and a note. macOS has no cap. It then builds `drgnx-key` the same way
   (`-p sleipnir --no-default-features --features std-owners --bin drgnx-key`; a failure fails the build), and the relay sidecar and a static
   `drgnx-key` for `<arch>-unknown-linux-musl` into `<cache>/ratatoskr-px-target` (a failure there only warns).
 - `drgnx runtime install [--prefix DIR]`: refuses a binary whose `version --json` says `"test_hooks": true` (or says
-  nothing), copies it to `<data>/bin/ratatoskr.new` and renames it to `ratatoskr` (a running hub sees a new inode at
-  its resolved path); with `--prefix` links `DIR/bin/ratatoskr` and `DIR/bin/rtsk`. Beside it, the same way: `drgnx-key`
+  nothing), copies it to `<data>/bin/drgnx.new` and renames it to `drgnx` (a running hub sees a new inode at
+  its resolved path); with `--prefix` links `DIR/bin/drgnx` and `DIR/bin/rtsk`. Beside it, the same way: `drgnx-key`
   (a keyed command job here runs behind it), `drgnx-px-<arch>-linux-musl` and `drgnx-key-<arch>-linux-musl` (a
   container job's relay sidecar and a keyed one's entrypoint); one not built is named and skipped.
 - `drgnx update` runs `runtime build --install` as its third step; a failure rolls the update back
   (`DRGNX_UPDATE_RUNTIME_CMD` replaces the step in tests). The doctor's `ratatoskr` check (group Agents) reads
-  `ratatoskr doctor --json`: no binary, test hooks or a bad socket directory fail; a failed runtime update, a binary or
-  hub older than the checkout, or an Emacs SQLite in 3.7.0 to 3.51.2 (WAL bug) warn.
+  `drgnx doctor --json`: no binary, test hooks or a bad socket directory fail; a failed runtime update, a binary or
+  hub older than the checkout, or a SQLite in 3.7.0 to 3.51.2 (WAL bug) warn.
 
 Tests set `DRGNX_INSTALL_RUNTIME=none` so install.sh runs no toolchain probe or build; `bin/drgnx test --install` builds
 for real.
@@ -2399,14 +2577,13 @@ runs each binary as `cargo fuzz run` does (`-artifact_prefix=crates/hub/hrista/a
 | `jsonrpc_parse` | a line through `jsonrpc::parse` and mimir's `lenient_id`: an error is `-32700` (only for non-JSON) or `-32600`; a parsed request or result has the id `lenient_id` reads |
 | `text_one_line` | text (and a length limit and the `header` flag from the first two bytes) through `text::one_line`, `coord_line` and `cut`: no `CONTROL` character (`one_line`: no newline, tab or CR either), never over the limit |
 | `put_parsed` | bytes as `graph/put-parsed` params: the registry's decode, then `parsed::dirs` and `put` on an in-memory schema 7 in a tx that is dropped; nothing may panic |
-| `task_write_args` | JSON (`@T` is a seeded task's id) as `work op=task_write`'s arguments over a schema-7 store: check, typed decode and run of every op; a refusal is an answer |
-| `graph_read_args` | the same for `work op=graph` (neighbors, path, history, who_touched) |
+| `task_write_args` | JSON (`@T` is a seeded task's id) as the arguments of the `work` task ops that write, over a schema-7 store: check, typed decode and run of every op; a refusal is an answer |
+| `graph_read_args` | the same for `work` ops `graph_neighbors`, `graph_path`, `graph_history`, `graph_who_touched` |
 | `trust_fence` | text, author and project (split at NUL) through `trust::fence`: exactly one opening tag at the start and one closing tag at the end, ASCII case ignored |
 | `sqlro_sql` | SQL through `graph/sql`'s runner on a WAL store with a pending WAL: the database file and the WAL stay byte for byte as they were (no write, no checkpoint), and the answer comes within the 50 ms deadline plus 100 ms |
 | `sse_usage` | bytes through `bifrost::usage::Scanner`, whole, byte by byte and in pieces of sizes the first two bytes pick: the same `Usage` every way, no panic |
 | `provider_merge` | a body and OpenRouter restrictions (flags, `only` and `ignore` lines, then the body) through `rewrite::body`: when the restrictions apply, the answer is a JSON object whose `provider` carries all of them; with nothing to apply the bytes stay |
 | `gateway_admit` | a request head (token class, listener, header style from the first byte; target and headers as lines) through `admit::head`: an admission belongs to its listener, takes a path of its class and stays under the body cap; a refusal is a 4xx with a JSON body |
-| `huginn_read` | bytes through `huginn::read::read_all` under the default limits and under tight ones (512 bytes, depth 6): no panic; a refusal's span inside the input; every node's span inside its parent's, on character boundaries; nesting within the limit; the source of each top-level datum reads alone to the same datum |
 | `bridge_line` | bytes (the first picks a line limit) through the bridge's `read_bounded`; every kept line is within the limit and has no newline; `classify` on each text line and `id_in_prefix` on the line cut at every position: no panic |
 | `acp_update` | JSON (an object, or an array of them) as an agent's `session/update`s through the session reducer (`agents::session::fuzz_apply`, feature `fuzzing`): each update counts once in `seq`, no panic |
 | `report_submit` | JSON as `report_submit`'s arguments over a schema-7 store (as `task_write_args`) |
@@ -2423,8 +2600,7 @@ runs each binary as `cargo fuzz run` does (`-artifact_prefix=crates/hub/hrista/a
 
 The seed corpus in `fuzz/corpus/<target>/` is the request lines of the conformance rows (phase 1; for `mcp_message` and
 `jsonrpc_parse` the JSON-RPC lines the `mcp/*` and `bridge/*` rows send), the unit tables (gleipnir's targets) and, for
-the gateway's targets, the SSE fixtures (`test/fixtures/sse`) and a few hand-made heads and bodies; for `huginn_read`
-it is huginn's hand corpus (`test/fixtures/huginn/corpus/`, copied as `accept-NAME` and `refuse-NAME`); for
+the gateway's targets, the SSE fixtures (`test/fixtures/sse`) and a few hand-made heads and bodies; for
 `cdp_envelope` it is heimdall's transcripts (`crates/heimdall/tests/data/*.jsonl`, one seed each: `0` agent, `1`
 browser, `2` close before each message, NUL after). The
 bridge's `classify`, `id_in_prefix` and `read_bounded` are private to `mimir::bridge`; mimir's `fuzzing` feature

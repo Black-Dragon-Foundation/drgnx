@@ -36,7 +36,7 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                 100,
             );
             hello(&q, "r1", true, 200);
-            ready(&q, "r1", 8000, &[], &[], 250);
+            ready(&q, "r1", 9000, &[], &[], 250);
             assert_eq!(
                 link_of(&q, "r1"),
                 Some(LinkHealth {
@@ -44,7 +44,8 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                     skew_ms: -350,
                     skew_within_ms: 12,
                     heard_at: 250,
-                    ready_at_ms: None,
+                    // a state has no read time: the hub's arrival time stands for it
+                    ready_at_ms: Some(250_000),
                     slow: None,
                     watch: None,
                 })
@@ -90,28 +91,108 @@ fn a_ready_carries_its_sample_time_to_the_list() {
                 100,
             );
             hello(&q, "r1", true, 200);
-            let f = Frame::Ready {
-                mem_available_mib: 7000,
-                free_cpu: 8.0,
-                psi: Default::default(),
-                running: vec![],
-                slots: vec![],
-                images: vec![],
-                on_battery: false,
-                sampled_ms: 1_700_000_000_000,
-                ours_mib: 0,
-                others_mib: 0,
-            };
-            settle_room(&q, "r1", 8000, 250);
-            frame(&q, "r1", f, 250);
+            settle_room(&q, "r1", 9000, 250);
             assert_eq!(
                 link_of(&q, "r1").and_then(|l| l.ready_at_ms),
-                Some(1_700_000_000_350),
-                "the runner's clock is 350 ms behind the hub's"
+                Some(250_000),
+                "a state has no read time: the hub's arrival time stands for it"
             );
         })
     })
     .unwrap();
+}
+
+// [D] virtual clock (the desktop, December 2026: a new `serve` waits for the old one, or reads its disk register for
+// minutes): the steps that a starting `serve` says keep its link past the bound of a silent one, the hub names the last one
+// when it stops waiting for the `hello-ok`, and the `hello-ok` that comes after them all settles the same link
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_steps_of_a_start_keep_the_link_and_are_named() {
+    saman::entry(|b| {
+        crate::clock::on_virtual(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, links) = test_queue(b, dir.path(), None, true);
+            let (_heard, mut answer) = add_heard(&q, "r1");
+            let _pump = q.feed_links(links, 100);
+            let log = annall::daily::capture_all();
+            let settled = crate::clock::spawn("test:settle", {
+                let q = q.clone();
+                async move { q.settled("r1", HELLO_SETTLE).await }
+            });
+            let step = |s: &str| Frame::Starting { step: s.into() };
+            for s in ["waits for the old serve (process 7, ending)", "the images"] {
+                crate::clock::advance(Duration::from_secs(25)).await;
+                say(&mut answer, &step(s)).await;
+                crate::clock::barrier().await;
+            }
+            crate::clock::advance(Duration::from_secs(40)).await;
+            settled.await.unwrap();
+            let logged = String::from_utf8(saman::lock(&log).clone()).unwrap();
+            assert!(
+                logged.contains("no hello-ok within 30s") && logged.contains("process 7, ending"),
+                "the hub does not name the step: {logged}"
+            );
+            assert!(
+                q.core(|st| !st.runners["r1"].session.ended()),
+                "90 s of a start that speaks lost the link"
+            );
+            assert_eq!(
+                q.core(|st| st.runners["r1"].link.start_step().map(String::from)),
+                Some("the images".into())
+            );
+            hello(&q, "r1", true, 190);
+            ready(&q, "r1", 8000, &[], &[], 190);
+            assert_eq!(
+                q.core(|st| st.runners["r1"].link.start_step().map(String::from)),
+                None,
+                "the start is over"
+            );
+            assert_eq!(q.runner_on_owner("r1").unwrap().state.text(), "ready");
+        })
+    })
+    .unwrap();
+}
+
+// the owner's output keeps the wait marks of the messages it follows until the job layer drops it (the row above hung for
+// 300 s, December 2026): a barrier waits for the task that asked while nobody takes the output, and returns once the
+// links' feed takes it
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_barrier_returns_once_the_owners_output_is_taken() {
+    saman::entry(|b| {
+        crate::clock::on_virtual(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, links) = test_queue(b, dir.path(), None, true);
+            let asker = q.clone();
+            let (answered, has_answer) = tokio::sync::oneshot::channel();
+            let _asks = crate::clock::spawn("test:asks", async move {
+                asker.setup_ask(|_, _, _| ()).await.unwrap();
+                saman::delivered(answered.send(()), "the test waits for it");
+                std::future::pending::<()>().await
+            });
+            has_answer.await.unwrap();
+            // the ask is over and its task is parked: only the output that nobody takes holds it now
+            skuld::wait_until_async("the ask waits for its output", 30, || async {
+                let left = crate::clock::settle_real(Duration::ZERO, &[]).await;
+                (left.waiting == ["test:asks"] && left.busy.is_empty()).then_some(())
+            })
+            .await;
+            let _pump = q.feed_links(links, 100);
+            let left = stund::real::timeout(Duration::from_secs(10), crate::clock::barrier()).await;
+            assert_eq!(left, Ok(vec![]), "the output is not taken");
+        })
+    })
+    .unwrap();
+}
+
+/// F written to a link as its runner writes it.
+#[cfg(feature = "test-hooks")]
+async fn say(to: &mut tokio::io::DuplexStream, f: &Frame) {
+    let mut w = hofr::FrameWriter::new(Vec::new());
+    w.write(f).unwrap();
+    tokio::io::AsyncWriteExt::write_all(to, &w.into_inner())
+        .await
+        .unwrap();
 }
 
 // [D] pure (serve frame loop design, item 5): a runner whose `serve` has had a call in flight past `SLOW_CALL_S` names it
@@ -132,10 +213,11 @@ fn a_slow_call_past_the_bound_is_one_warn_and_shown() {
                     ms: 0,
                     within_ms: 5,
                 },
-                slow: age_ms.map(|age_ms| sleipnir::proto::SlowCall {
+                slow: age_ms.map(|age_ms| hofr::SlowCall {
                     label: "disk-report".into(),
                     attempt: None,
                     age_ms,
+                    queued_ms: 0,
                     call: 7,
                 }),
                 watch: None,

@@ -11,7 +11,10 @@ mod hub;
 mod matcher;
 mod report;
 mod scenario;
+mod shard;
+mod turns;
 mod wait;
+mod watchdog;
 
 use annall::{err_line, out_line};
 use report::{Outcome, Report};
@@ -22,7 +25,7 @@ use std::process::ExitCode;
 use stofn::proc::Command;
 
 const USAGE: &str = "usage: domr --hub-bin PATH --scenarios DIR [--only GLOB] [--only-tag TAG] [--require-all]\n\
-    \x20      [--perf OUT.json] [--shard K/N]\n\
+    \x20      [--perf OUT.json] [--shard K/N] [--timings FILE.json] [--rows-at-once N]\n\
     \x20      domr connect-as --socket PATH";
 
 struct Args {
@@ -35,6 +38,10 @@ struct Args {
     perf: Option<PathBuf>,
     /// `--shard K/N`: of the rows the other filters select, in path order, the Kth of every N (1-based K).
     shard: Option<(usize, usize)>,
+    /// `--timings FILE`: a `--perf` file of an earlier run; with `--shard` the shards are balanced by its row times.
+    timings: Option<PathBuf>,
+    /// `--rows-at-once N`: how many rows run at the same time ([`turns`]).
+    rows_at_once: usize,
 }
 
 /// `K/N` with 1 <= K <= N.
@@ -53,6 +60,8 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
     let mut only: Vec<String> = Vec::new();
     let mut require_all = false;
     let mut shard = None;
+    let mut timings = None;
+    let mut rows_at_once = 1;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| {
@@ -68,6 +77,15 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
             "--perf" => perf = Some(PathBuf::from(value("--perf")?)),
             "--require-all" => require_all = true,
             "--shard" => shard = Some(parse_shard(&value("--shard")?)?),
+            "--timings" => timings = Some(PathBuf::from(value("--timings")?)),
+            "--rows-at-once" => {
+                let v = value("--rows-at-once")?;
+                rows_at_once = v
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("--rows-at-once {v}: a number from 1"))?;
+            }
             other => match other.strip_prefix("--only=") {
                 Some(glob) => only.push(glob.to_owned()),
                 None => return Err(format!("unknown argument {other}")),
@@ -84,6 +102,8 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
         require_all,
         perf,
         shard,
+        timings,
+        rows_at_once,
     })
 }
 
@@ -159,8 +179,7 @@ fn no_browser(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
 /// Why `ratatoskr-mock cdp-drive` cannot run Playwright MCP here: no `node` on the PATH, or no Playwright MCP in
 /// `/opt/pw-mcp` (the browser test image's).  `None`: it can.
 fn no_playwright(b: &saman::Blocking) -> Option<String> {
-    let node = std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, d.join("node"))));
+    let node = stig::Env::process().find_program(b, "node").is_some();
     let cli = std::path::Path::new("/opt/pw-mcp/node_modules/@playwright/mcp/cli.js");
     match (node, eitri::fs::is_file(b, cli)) {
         (false, _) => Some("needs node on the PATH (the browser test image)".into()),
@@ -212,18 +231,33 @@ fn selected_by(only: &[String], name: &str) -> bool {
     only.is_empty() || only.iter().any(|g| scenario::glob(g, name))
 }
 
-/// A run whose filters (`--only`, `--only-tag`) select no row proves nothing, and a gate that reads its exit code must
-/// not take it for a pass: the reason to refuse it, or None when a row was selected or no filter was given.
-fn empty_selection(only: &[String], only_tag: Option<&str>, selected: usize) -> Option<String> {
-    if selected > 0 || (only.is_empty() && only_tag.is_none()) {
+/// A run that selected no row.
+#[derive(Debug, PartialEq, Eq)]
+enum Empty {
+    /// A selector was given and no row matches it: a note and exit 0. A check gives the same selector to every shard, and
+    /// most shards own no row of it; the check judges the sum over its shards (a selector that no shard matches fails
+    /// there, with "no row matches GLOB"), never one shard (proof ipf13, F14).
+    NoMatch(String),
+    /// No selector, and no row at all: refused, exit 2. A gate that ran 0 rows proves nothing (2026-12-08).
+    Refused(String),
+}
+
+/// What a run that selected `selected` rows is when that is none (None: it selected a row).
+fn empty_selection(only: &[String], only_tag: Option<&str>, selected: usize) -> Option<Empty> {
+    if selected > 0 {
         return None;
+    }
+    if only.is_empty() && only_tag.is_none() {
+        return Some(Empty::Refused(
+            "no scenario found: a run of 0 rows proves nothing (check the scenarios folder)".into(),
+        ));
     }
     let mut filters: Vec<String> = only.iter().map(|g| format!("--only {g}")).collect();
     filters.extend(only_tag.map(|t| format!("--only-tag {t}")));
-    Some(format!(
-        "{} selects no row: a run of 0 rows proves nothing (check the group's name under the scenarios folder)",
+    Some(Empty::NoMatch(format!(
+        "no row matches {}",
         filters.join(" ")
-    ))
+    )))
 }
 
 fn main() -> ExitCode {
@@ -286,7 +320,7 @@ fn run(b: &saman::Blocking) -> ExitCode {
             .filter(|s| selected_by(&args.only, &s.name))
             .any(|s| s.requires.iter().any(|t| t == tag))
     };
-    let on = |name: &str| std::env::var(name).as_deref() == Ok("1");
+    let on = |name: &str| stig::var(name).as_deref() == Some("1");
     let host = Host {
         sudo: scenarios
             .iter()
@@ -318,42 +352,73 @@ fn run(b: &saman::Blocking) -> ExitCode {
         hub_bin: args.hub_bin.clone(),
         scenarios: eitri::fs::canonicalize(b, &args.scenarios)
             .unwrap_or_else(|_| args.scenarios.clone()),
-        evidence: std::env::var_os("DRGNX_CONFORMANCE_EVIDENCE").map_or_else(
+        evidence: stig::var_os("DRGNX_CONFORMANCE_EVIDENCE").map_or_else(
             || PathBuf::from("target/conformance-evidence"),
             PathBuf::from,
         ),
+        // each thread that runs rows has a watchdog of its own (`turns`)
+        watch: None,
     };
     let mut report = Report::default();
-    let mut selected = 0usize;
-    for s in &scenarios {
-        if !selected_by(&args.only, &s.name)
-            || args
-                .only_tag
-                .as_deref()
-                .is_some_and(|t| !s.requires.iter().any(|r| r == t))
-        {
+    let chosen: Vec<scenario::Scenario> = scenarios
+        .into_iter()
+        .filter(|s| {
+            selected_by(&args.only, &s.name)
+                && !args
+                    .only_tag
+                    .as_deref()
+                    .is_some_and(|t| !s.requires.iter().any(|r| r == t))
+        })
+        .collect();
+    let selected = chosen.len();
+    // a timings file is a balance hint: one that cannot be read gives no times, and the shards are the old ones
+    let times = args
+        .timings
+        .as_ref()
+        .and_then(|p| eitri::fs::read_to_string(b, p).ok())
+        .map(|t| shard::parse_times(&t))
+        .unwrap_or_default();
+    let mine: Option<std::collections::BTreeSet<usize>> = args.shard.map(|(k, n)| {
+        let names: Vec<&str> = chosen.iter().map(|s| s.name.as_str()).collect();
+        shard::rows_of(&names, &times, k, n)
+    });
+    let mut to_run = Vec::new();
+    for (i, s) in chosen.into_iter().enumerate() {
+        if mine.as_ref().is_some_and(|m| !m.contains(&i)) {
             continue;
         }
-        selected += 1;
-        if let Some((k, n)) = args.shard
-            && (selected - 1) % n != k - 1
-        {
-            continue;
-        }
-        let outcome = match scenario::gate(s, &host) {
-            Gate::Skip { reason, excused } => Outcome::Skip { reason, excused },
-            Gate::Run => {
-                let ran = exec::run_scenario(b, &cfg, s, &mut report.perf);
-                report::judge(ran, s.pending.as_deref())
+        match scenario::gate(&s, &host) {
+            Gate::Skip { reason, excused } => {
+                report.add(&s.name, &Outcome::Skip { reason, excused });
             }
-        };
-        report.add(&s.name, &outcome);
+            Gate::Run => to_run.push(s),
+        }
+    }
+    let ended = turns::run(b, &cfg, to_run, args.rows_at_once, |row| {
+        report.perf.extend(row.perf);
+        report.timed.push((row.name.clone(), row.ms));
         // out_line flushes each line already
+        report.add(&row.name, &report::judge(row.ran, row.pending.as_deref()));
+    });
+    if let Err(e) = ended {
+        err_line(&format!("domr: {e}"));
+        return ExitCode::from(2);
     }
     out_line(&report.summary());
-    if let Some(why) = empty_selection(&args.only, args.only_tag.as_deref(), selected) {
-        err_line(&format!("domr: {why}"));
-        return ExitCode::from(2);
+    let label = args
+        .shard
+        .map_or_else(|| "all".to_string(), |(k, n)| format!("{k}/{n}"));
+    out_line(&report.shard_line(&label));
+    for line in report.slowest_lines(20) {
+        out_line(&line);
+    }
+    match empty_selection(&args.only, args.only_tag.as_deref(), selected) {
+        Some(Empty::Refused(why)) => {
+            err_line(&format!("domr: {why}"));
+            return ExitCode::from(2);
+        }
+        Some(Empty::NoMatch(note)) => out_line(&format!("domr: {note}")),
+        None => {}
     }
     if let Some(path) = &args.perf
         && let Err(e) = report.write_perf(b, path)
@@ -399,18 +464,29 @@ mod tests {
         .unwrap();
     }
 
-    /// A filter that selects no row is refused with the filter named (a gate's `conformance=GROUP/*` with a wrong
-    /// group ran 0 cases and passed, 2026-12-08); a filter that selects a row, or no filter, is not.
+    /// [D] A filter that selects no row is a note that names it, and the run ends 0: a check gives one selector to every
+    /// shard, and the shards that own no row of it have nothing to run (the check fails when no shard has, F14). A run
+    /// with no filter that finds no row at all is still refused (a gate that ran 0 rows proved nothing, 2026-12-08).
     #[test]
-    fn a_filter_that_selects_no_row_is_refused() {
-        let why = empty_selection(&words(&["runners-artifacts/*"]), None, 0)
-            .unwrap_or_else(|| panic!("an --only that selects no row is refused"));
-        assert!(why.contains("runners-artifacts/*"), "{why}");
-        let why = empty_selection(&[], Some("sudo"), 0)
-            .unwrap_or_else(|| panic!("an --only-tag that selects no row is refused"));
-        assert!(why.contains("sudo"), "{why}");
+    fn a_filter_that_selects_no_row_is_a_note_and_no_filter_with_no_row_is_refused() {
+        let Some(Empty::NoMatch(note)) = empty_selection(&words(&["runners-artifacts/*"]), None, 0)
+        else {
+            panic!("an --only that selects no row is a note");
+        };
+        assert!(
+            note.contains("no row matches") && note.contains("runners-artifacts/*"),
+            "{note}"
+        );
+        let Some(Empty::NoMatch(note)) = empty_selection(&[], Some("sudo"), 0) else {
+            panic!("an --only-tag that selects no row is a note");
+        };
+        assert!(note.contains("sudo"), "{note}");
         assert_eq!(empty_selection(&words(&["mcp/*"]), None, 3), None);
-        assert_eq!(empty_selection(&[], None, 0), None);
+        assert!(matches!(
+            empty_selection(&[], None, 0),
+            Some(Empty::Refused(_))
+        ));
+        assert_eq!(empty_selection(&[], None, 5), None);
     }
 
     #[test]

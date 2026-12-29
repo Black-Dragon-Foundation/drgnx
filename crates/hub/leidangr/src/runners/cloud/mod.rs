@@ -169,7 +169,7 @@ pub const MAX_BODY: usize = 8 << 20;
 /// The endpoint for PROVIDER (`AWS`, `GCP`): DEFAULT, or in a test build `DRGNX_TEST_CLOUD_ENDPOINT_<PROVIDER>`.
 pub fn endpoint(provider: &str, default: String) -> String {
     #[cfg(feature = "test-hooks")]
-    if let Ok(v) = std::env::var(format!("DRGNX_TEST_CLOUD_ENDPOINT_{provider}"))
+    if let Some(v) = stig::var(&format!("DRGNX_TEST_CLOUD_ENDPOINT_{provider}"))
         && !v.is_empty()
     {
         return v;

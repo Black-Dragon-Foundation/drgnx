@@ -237,7 +237,7 @@ fn turn_of(b2: &saman::Blocking, queue: &Queue, dir: &Path, e: Entry<'_>) -> vil
                 "Your branch and job/{job} both changed the shared files {} since they parted. Merge job/{job} into \
                  your branch, check both sides' intent in each, and add to the merge commit's message one line per \
                  file: Merge-note: PATH ours=COMMIT theirs=COMMIT resolution=ours|theirs|both|new | why. Commit, \
-                 then call complete_task.",
+                 then call work op=job_complete.",
                 n.files.join(", ")
             )));
         }

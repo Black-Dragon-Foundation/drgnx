@@ -6,7 +6,7 @@
 
 use super::life::{AgentExit, EndReason, Hold, Life, Row, Source, TurnMark, WheelHold};
 use super::store;
-use crate::queue::{Origin, Queued};
+use crate::queue::{Origin, Out, Queued};
 
 fn db(b: &saman::Blocking) -> (tempfile::TempDir, urdr::Store, urdr::Handle) {
     let dir = tempfile::tempdir().unwrap();
@@ -46,7 +46,7 @@ fn exited_row() -> Row {
             base: Some("tree".into()),
         },
     });
-    r.queue.push("later".into(), Origin::User, false);
+    r.queue.push(Out::user("later".into()), Origin::User, false);
     r.relaunches = vec![3, 5];
     r.rev = 4;
     r
@@ -135,20 +135,11 @@ fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
         })
         .await
         .unwrap();
-        let item = Queued {
-            text: "[job x1 finished]".into(),
-            origin: Origin::Hub,
-            steer: false,
-            key: Some("wake:x1".into()),
-        };
+        let item = Queued::new(Out::user("[job x1 finished]".into()), Origin::Hub)
+            .keyed(Some("wake:x1".into()));
         let mut r = Row::new();
         r.rev = 1;
-        r.queue.push_keyed(
-            item.text.clone(),
-            item.origin.clone(),
-            item.steer,
-            item.key.clone(),
-        );
+        r.queue.put(item.clone());
         assert!(store::write(&h, "s1", &r, Some("x1")).await.unwrap());
         assert_eq!(wakes(&h).await, ["x2"], "the delivered wake's row is gone");
         let row = store::read(&h, "s1").await.unwrap().expect("the row");
@@ -214,5 +205,49 @@ fn ended_rows_are_pruned_after_their_days() {
         assert_eq!(store::read(&h, "old").await.unwrap(), None);
         assert!(store::read(&h, "new").await.unwrap().is_some());
         assert!(store::read(&h, "live").await.unwrap().is_some());
+    })
+}
+
+/// That a prompt reached the agent survives a restart, also where the turn's mark does not say it.
+#[test]
+fn a_row_keeps_that_its_agent_was_told() {
+    saman::block_on_current(async move {
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
+        session(&h, "s1").await;
+        let mut r = Row::new();
+        for (rev, turn, told, read_back) in [
+            (1, TurnMark::Idle, false, false),
+            (2, TurnMark::Unsent, false, false),
+            (3, TurnMark::Idle, true, true),
+            (4, TurnMark::Unsent, true, true),
+            (5, TurnMark::Sent, false, true),
+        ] {
+            (r.rev, r.turn, r.told) = (rev, turn, told);
+            assert!(store::write(&h, "s1", &r, None).await.unwrap());
+            let row = store::read(&h, "s1").await.unwrap().expect("the row");
+            assert_eq!((row.turn, row.told), (turn, read_back), "rev {rev}");
+        }
+    })
+}
+
+/// The columns as the version before this one writes them for an idle session: it says nothing of what reached the
+/// agent, so the session counts as told and a held text does not end it.
+#[test]
+fn a_row_of_the_version_before_counts_as_told() {
+    saman::block_on_current(async move {
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
+        session(&h, "s1").await;
+        h.write(|c| {
+            Ok(c.execute(
+                r#"update asession set life = '{"state":"live","epoch":1}', since = 1, turn = '"idle"',
+                   holds = '[]', queue = '{"items":[]}', relaunches = '[]', rev = 7 where sid = 's1'"#,
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
+        let row = store::read(&h, "s1").await.unwrap().expect("the row");
+        assert_eq!(row.life, Life::Live { epoch: 1 });
+        assert!(row.told);
     })
 }

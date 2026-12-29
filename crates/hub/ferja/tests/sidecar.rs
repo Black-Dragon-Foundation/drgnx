@@ -645,9 +645,15 @@ fn the_sidecar_has_no_core_dump() {
 #[cfg(not(feature = "test-hooks"))]
 #[test]
 fn without_test_hooks_their_flags_are_refused() {
-    for flag in ["--test-log-frames", "--test-panic-on-beat"] {
-        let out = run_px(&["--listen", "127.0.0.2:0", "--job-ip", "127.0.0.3", flag]);
-        assert_eq!(out.status.code(), Some(1), "{flag}");
-        assert!(out.stderr_text().contains("unknown argument"), "{flag}");
-    }
+    saman::entry(|b| {
+        for flag in ["--test-log-frames", "--test-panic-on-beat"] {
+            let out = run_px(
+                b,
+                &["--listen", "127.0.0.2:0", "--job-ip", "127.0.0.3", flag],
+            );
+            assert_eq!(out.status.code(), Some(1), "{flag}");
+            assert!(out.stderr_text().contains("unknown argument"), "{flag}");
+        }
+    })
+    .unwrap();
 }

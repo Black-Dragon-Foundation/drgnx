@@ -1,23 +1,25 @@
 //! The hub's side of a runner's resource telemetry (Task 38; `docs/develop/hub.md`, "Resource telemetry"): who watches
 //! which runner's stream, and who waits for which runner's history. A runner sends `telemetry` and `telemetry-ranged`
-//! frames ([`sleipnir::proto::Frame`]); the relay hands each to the viewer it belongs to as the wire's events and
+//! frames ([`hofr::Frame`]); the relay hands each to the viewer it belongs to as the wire's events and
 //! answers. It holds no samples: the runner keeps its history.
 
 use std::collections::BTreeMap;
 
+use hofr::Frame;
+use hofr::telemetry::{Marker, Place, Ranged, Sample};
 use runstav::methods::runners::{
     TelemetryBatch, TelemetryHistory, TelemetryMarker, TelemetryPoint, TelemetrySample,
     TelemetrySeries, TelemetryValue,
 };
 use serde_json::Value;
-use sleipnir::proto::Frame;
-use sleipnir::proto::telemetry::{Marker, Ranged, Sample};
 use tokio::sync::oneshot;
 
 /// Where a watch's batches go: the `runners-telemetry` event's data; false when the viewer is gone.
 pub type Sink = Box<dyn FnMut(Value) -> bool + Send>;
 
 struct Watch {
+    /// The viewer's connection.
+    conn: u64,
     runner: String,
     sink: Sink,
 }
@@ -27,16 +29,17 @@ struct Watch {
 pub struct Relay {
     next: u64,
     watches: BTreeMap<u64, Watch>,
-    waiting: BTreeMap<u64, (String, oneshot::Sender<TelemetryHistory>)>,
+    waiting: BTreeMap<u64, (String, oneshot::Sender<Answered>)>,
 }
 
 impl Relay {
-    /// A new watch of RUNNER's stream into SINK; its id.
-    pub fn watch(&mut self, runner: &str, sink: Sink) -> u64 {
+    /// A new watch of RUNNER's stream by connection CONN, into SINK; its id.
+    pub fn watch(&mut self, conn: u64, runner: &str, sink: Sink) -> u64 {
         self.next += 1;
         self.watches.insert(
             self.next,
             Watch {
+                conn,
                 runner: runner.to_string(),
                 sink,
             },
@@ -54,8 +57,16 @@ impl Relay {
         self.watches.remove(&id).map(|w| w.runner)
     }
 
+    /// The watches of connection CONN, which has closed: removed, each with the runner to tell.
+    pub fn closed(&mut self, conn: u64) -> Vec<(u64, String)> {
+        self.watches
+            .extract_if(.., |_, w| w.conn == conn)
+            .map(|(id, w)| (id, w.runner))
+            .collect()
+    }
+
     /// A range asked of RUNNER: the id to send and the receiver of its answer.
-    pub fn range(&mut self, runner: &str) -> (u64, oneshot::Receiver<TelemetryHistory>) {
+    pub fn range(&mut self, runner: &str) -> (u64, oneshot::Receiver<Answered>) {
         self.next += 1;
         let (tx, rx) = oneshot::channel();
         self.waiting.insert(self.next, (runner.to_string(), tx));
@@ -157,9 +168,38 @@ fn marker_of(m: Marker) -> TelemetryMarker {
     }
 }
 
+/// Where the next page of a history starts: the time, and the place in the runner's files when it is known.
+pub type Onward = (u64, Option<Place>);
+
+/// What a runner answered to a range: its history, and where it stopped, when one line of the wire did not hold the rest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answered {
+    pub history: TelemetryHistory,
+    pub next: Option<u64>,
+    /// [`Ranged::place`].
+    pub place: Option<Place>,
+}
+
+impl Answered {
+    /// The history as one page of at most LIMIT points in a series and BUDGET bytes, and where the next page starts: what this
+    /// one left out, else where the runner stopped, else END, the end of the window that was asked for (none: it is the last
+    /// one). The place in the runner's files is for its own stop only: the hub does not know the one of a cut that it made.
+    pub fn page(
+        self,
+        limit: usize,
+        budget: usize,
+        end: Option<u64>,
+    ) -> (TelemetryHistory, Option<Onward>) {
+        let (page, cut) = self.history.cut_window(limit, budget);
+        let place = self.place;
+        let runners = || self.next.or(end).map(|t| (t, place));
+        (page, cut.map(|t| (t, None)).or_else(runners))
+    }
+}
+
 /// The wire's history for what a runner stored.
-pub fn history_of(r: Ranged) -> TelemetryHistory {
-    TelemetryHistory {
+pub fn history_of(r: Ranged) -> Answered {
+    let history = TelemetryHistory {
         series: r
             .series
             .into_iter()
@@ -182,13 +222,19 @@ pub fn history_of(r: Ranged) -> TelemetryHistory {
             .collect(),
         markers: r.markers.into_iter().map(marker_of).collect(),
         next: None,
+        missing: r.missing,
+    };
+    Answered {
+        history,
+        next: r.next,
+        place: r.place,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::telemetry::{Level, Point, Series};
+    use hofr::telemetry::{Level, Point, Series};
     use std::sync::{Arc, Mutex};
 
     type Heard = Arc<Mutex<Vec<Value>>>;
@@ -230,8 +276,8 @@ mod tests {
         let mut r = Relay::default();
         let (s1, h1) = sink(true);
         let (s2, h2) = sink(true);
-        let w1 = r.watch("r1", s1);
-        let w2 = r.watch("r1", s2);
+        let w1 = r.watch(1, "r1", s1);
+        let w2 = r.watch(2, "r1", s2);
         assert!(r.heard("r1", frame(w1, 7)).is_empty());
         assert_eq!(saman::lock(&h2).len(), 0, "the other watch heard nothing");
         let got = saman::lock(&h1);
@@ -258,9 +304,31 @@ mod tests {
     fn a_watch_hears_only_its_own_runner() {
         let mut r = Relay::default();
         let (s, h) = sink(true);
-        let w = r.watch("r1", s);
+        let w = r.watch(1, "r1", s);
         r.heard("r2", frame(w, 1));
         assert!(saman::lock(&h).is_empty());
+    }
+
+    /// [D] pure: a connection that closed watches nothing any more, each of its runners is named to be told, and another
+    /// connection's watch stays.
+    #[test]
+    fn a_closed_connection_ends_its_own_watches_only() {
+        let mut r = Relay::default();
+        let (s1, h1) = sink(true);
+        let (s2, _) = sink(true);
+        let (s3, h3) = sink(true);
+        let w1 = r.watch(1, "r1", s1);
+        let w2 = r.watch(1, "r2", s2);
+        let w3 = r.watch(2, "r1", s3);
+        assert_eq!(
+            r.closed(1),
+            [(w1, "r1".to_string()), (w2, "r2".to_string())]
+        );
+        r.heard("r1", frame(w1, 1));
+        r.heard("r1", frame(w3, 1));
+        assert!(saman::lock(&h1).is_empty(), "the closed one heard more");
+        assert_eq!(saman::lock(&h3).len(), 1, "the other one hears on");
+        assert!(r.closed(1).is_empty());
     }
 
     /// [D] pure: a viewer that is gone is unwatched, and its runner is named to be told.
@@ -268,7 +336,7 @@ mod tests {
     fn a_viewer_that_is_gone_is_unwatched() {
         let mut r = Relay::default();
         let (s, h) = sink(false);
-        let w = r.watch("r1", s);
+        let w = r.watch(1, "r1", s);
         assert_eq!(r.heard("r1", frame(w, 1)), [(w, "r1".to_string())]);
         assert!(r.heard("r1", frame(w, 2)).is_empty());
         assert_eq!(saman::lock(&h).len(), 1, "nothing after it went");
@@ -298,11 +366,11 @@ mod tests {
                             last: 2.0,
                         }],
                     }],
-                    markers: vec![],
+                    ..Default::default()
                 },
             },
         );
-        let h = rx.try_recv().unwrap();
+        let h = rx.try_recv().unwrap().history;
         assert_eq!(h.series[0].level, "runner");
         assert_eq!(
             h.series[0].points,
@@ -316,14 +384,53 @@ mod tests {
         );
     }
 
+    /// [D] pure (review of 2026-12-28: a long history was over one line of the wire) A runner that stopped says where, in time
+    /// and in its files: the next page starts there. A page that the hub cuts itself starts the next one at its own cut, which
+    /// is before, so the place of the runner is not for it.
+    #[test]
+    fn a_page_goes_on_where_the_runner_stopped() {
+        let place = Some(Place { day: 3, offset: 96 });
+        let points = |n: u64| Ranged {
+            series: vec![Series {
+                level: Level::Runner,
+                id: "runner".into(),
+                metric: "cpu".into(),
+                points: (1..=n)
+                    .map(|t| Point {
+                        t,
+                        min: 0.5,
+                        max: 3.0,
+                        mean: 1.0,
+                        last: 2.0,
+                    })
+                    .collect(),
+            }],
+            next: Some(9),
+            place,
+            missing: vec!["2026-12-27.bin".into()],
+            ..Default::default()
+        };
+        let page = |n: u64, limit: usize| history_of(points(n)).page(limit, 1 << 19, Some(50));
+        let (h, next) = page(4, 4);
+        assert_eq!((h.series[0].points.len(), next), (4, Some((9, place))));
+        assert_eq!(h.missing, ["2026-12-27.bin"]);
+        assert_eq!(page(4, 2).1, Some((3, None)), "the hub's own cut");
+        let whole = history_of(Ranged {
+            place,
+            ..Default::default()
+        });
+        let end = whole.page(4, 1 << 19, Some(50)).1;
+        assert_eq!(end, Some((50, place)), "the end");
+    }
+
     /// [D] pure: a lost link ends its runner's watches and drops its waiters, and no other runner's.
     #[test]
     fn a_lost_runner_ends_its_watches_and_waiters() {
         let mut r = Relay::default();
         let (s1, _) = sink(true);
         let (s2, h2) = sink(true);
-        let w1 = r.watch("r1", s1);
-        let w2 = r.watch("r2", s2);
+        let w1 = r.watch(1, "r1", s1);
+        let w2 = r.watch(1, "r2", s2);
         let (_, mut rx1) = r.range("r1");
         let (id2, mut rx2) = r.range("r2");
         let ended = r.lost("r1");

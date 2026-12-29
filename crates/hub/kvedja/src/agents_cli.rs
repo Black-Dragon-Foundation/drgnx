@@ -14,21 +14,23 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::mcp::ToolTier;
+use runstav::methods::workbench::{AnswerOp, CanAnswer};
 use runstav::paths::Env;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::agents_kit::events;
 use crate::agents_kit::hook::{self, Context, Exempt, Served};
+use crate::agents_kit::late;
 use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
 use crate::client::{Client, Wait};
 
-pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|pre-grep|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
-    \x20      ratatoskr agents hook record-only --kind kimi|codex --record DIR\n\
-    \x20      ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
-    \x20      ratatoskr agents hook stats [--since DAY|Nh|Nd] [--json]\n\
-    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--tier core|process|full] [--check] [--remove] [--yes]";
+pub const USAGE: &str = "usage: drgnx agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|pre-grep|pre-mcp|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
+    \x20      drgnx agents hook record-only --kind kimi|codex --record DIR\n\
+    \x20      drgnx agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
+    \x20      drgnx agents hook stats [--since DAY|Nh|Nd] [--json]\n\
+    \x20      drgnx agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--tier core|process|full] [--check] [--remove] [--yes]";
 
 /// How long the hook waits to connect to the hub's socket (a connect that cannot be made is no hub).
 const HOOK_WAIT: Duration = Duration::from_secs(1);
@@ -56,13 +58,15 @@ pub enum HookEvent {
     Prompt,
     /// The agent is about to compact: the transcript's end is the boundary of the next recap.
     PreCompact,
+    /// Before a call of a drgnx tool: it is counted for `hook stats`, never judged.
+    PreMcp,
     /// Any event of a recording hub's Kimi or Codex: the payload is written to the run (`--record DIR`) and nothing
     /// is judged. It is not in [`HookEvent::ALL`]: no setup writes it.
     RecordOnly,
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 11] = [
+    pub const ALL: [HookEvent; 12] = [
         HookEvent::PreBash,
         HookEvent::PostBash,
         HookEvent::PreEdit,
@@ -74,6 +78,7 @@ impl HookEvent {
         HookEvent::SessionStart,
         HookEvent::Prompt,
         HookEvent::PreCompact,
+        HookEvent::PreMcp,
     ];
 
     pub fn word(self) -> &'static str {
@@ -89,6 +94,7 @@ impl HookEvent {
             HookEvent::SessionStart => "session-start",
             HookEvent::Prompt => "prompt",
             HookEvent::PreCompact => "pre-compact",
+            HookEvent::PreMcp => log::PRE_MCP,
             HookEvent::RecordOnly => "record-only",
         }
     }
@@ -300,7 +306,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: AgentsCommand) -> i32 {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -342,6 +348,15 @@ impl Done {
     }
 }
 
+/// The folder of the agent's project: what its CLI says, since a shell that moved to a subfolder leaves the project
+/// where it was; else CWD.
+fn project_of(env: &Env, kind: &str, cwd: &str) -> PathBuf {
+    env.vars
+        .get("CLAUDE_PROJECT_DIR")
+        .filter(|dir| kind == "claude" && !dir.is_empty())
+        .map_or_else(|| PathBuf::from(cwd), PathBuf::from)
+}
+
 /// `hook EVENT`: always exit 0 (a hook that fails must not block the agent); a refusal is printed.
 fn hook_call(
     b: &saman::Blocking,
@@ -370,13 +385,13 @@ fn hook_call(
     if event == HookEvent::RecordOnly {
         return 0;
     }
-    // a native Grep call has no command: its pattern is what the log shows
-    let cmd = input["tool_input"][if event == HookEvent::PreGrep {
-        "pattern"
+    // a native Grep call has no command: its pattern is what the log shows (a native Read's: its file)
+    let cmd = if event == HookEvent::PreGrep {
+        let ti = &input["tool_input"];
+        ti["pattern"].as_str().or(ti["file_path"].as_str())
     } else {
-        "command"
-    }]
-    .as_str()
+        input["tool_input"]["command"].as_str()
+    }
     .unwrap_or_default()
     .to_owned();
     let cwd = input["cwd"].as_str().unwrap_or_default().to_owned();
@@ -388,8 +403,18 @@ fn hook_call(
         session: input["session_id"].as_str().map(str::to_owned),
         cwd: cwd.clone(),
         cmd: cmd.clone(),
+        tool: input["tool_name"].as_str().map(str::to_owned),
         ..Entry::default()
     };
+    // a drgnx call is counted by its name: nothing is judged and the hub is not asked
+    if event == HookEvent::PreMcp {
+        entry.rule = "allow".into();
+        annall::done(
+            log::append(b, &log::path(&runstav::paths::state_dir(env)), &entry),
+            "the hook's log line",
+        );
+        return 0;
+    }
     let shell_event = matches!(
         event,
         HookEvent::PreBash | HookEvent::PostBash | HookEvent::PreMonitor
@@ -397,9 +422,7 @@ fn hook_call(
     if shell_event && cmd.is_empty() {
         return 0;
     }
-    let project = project
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(&cwd));
+    let project = project.map_or_else(|| project_of(env, kind, &cwd), Path::to_path_buf);
     match handle(b, env, event, kind, &project, &input) {
         Ok(d) => {
             entry.rule = d.rule;
@@ -412,13 +435,17 @@ fn hook_call(
             // the hub could not be asked: a write of a memory or research file goes through and is logged by its name
             let unrouted = event == HookEvent::PreEdit
                 && events::edited_path(&input).is_some_and(|f| events::looks_like_memory(&f));
+            let late = e.kind() == villa::Kind::Timeout;
             entry.rule = if unrouted {
                 "unrouted-memory-write"
+            } else if late {
+                log::LATE
             } else {
                 "allow-error"
             }
             .into();
-            entry.error = Some(e.to_string());
+            // a late answer is counted as late, not as a failure of the hook
+            entry.error = (!late).then(|| e.to_string());
         }
     }
     annall::done(
@@ -432,6 +459,17 @@ fn hook_call(
 /// one implementation; the wiring tests hold a hub that records what it was asked.
 trait Calls {
     fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value>;
+
+    /// A call that guards text: a write of a record, or a question of which files others hold. It has its own longer
+    /// deadline, and it is made after another call was late too.
+    fn guard(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        self.call(method, params, HOOK_SLICE)
+    }
+
+    /// One call with WITHIN as its whole time: no answer by then is an error.
+    fn ask(&mut self, method: &str, params: Value, within: Duration) -> villa::Result<Value> {
+        self.call(method, params, within)
+    }
 }
 
 /// The user's `setup`, which asks for the served roots once: the call is bounded by SLICE, and a wait that ran out is a
@@ -442,20 +480,303 @@ impl Calls for Client {
     }
 }
 
-/// The running hub's client, which waits for each answer for as long as the hub's watchdog holds the hub alive.
-struct Patient<'a> {
+/// The running hub's client as one hook call uses it. A call has WITHIN to answer (a deadline and no event: a busy hub
+/// is alive and answers late, and the hook holds the agent's step until then); after one miss the hub is asked nothing
+/// more, except by [`Calls::guard`], which has GUARD to answer each time.
+struct Patient {
     client: Client,
-    alive: &'a mut dyn FnMut() -> bool,
+    within: Duration,
+    guard: Duration,
+    missed: bool,
 }
 
-impl Calls for Patient<'_> {
-    fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value> {
-        let mut wait = Wait::While {
-            slice,
-            alive: &mut *self.alive,
-        };
-        self.client
-            .call_waiting(method, params, &mut wait, &mut |_, _| {})
+impl Calls for Patient {
+    fn call(&mut self, method: &str, params: Value, _slice: Duration) -> villa::Result<Value> {
+        if self.missed {
+            return Err(villa::Error::timeout(
+                "the hub answered late before, so it is not asked again",
+            ));
+        }
+        let said = self.client.call(method, params, self.within);
+        self.missed = said
+            .as_ref()
+            .is_err_and(|e| e.kind() == villa::Kind::Timeout);
+        said
+    }
+
+    fn guard(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        self.client.call(method, params, self.guard)
+    }
+
+    fn ask(&mut self, method: &str, params: Value, within: Duration) -> villa::Result<Value> {
+        // not a timeout: this question is never put, so no late mark stands for it
+        if self.missed {
+            return Err(villa::Error::unavailable("the hub answered late before"));
+        }
+        self.client.call(method, params, within)
+    }
+}
+
+/// The most one call of a tool step's hook waits for the hub. A hub that misses it for the question before a refusal is
+/// asked nothing more by the session until its late answer is ready ([`late`]).
+const ANSWER_WITHIN: Duration = Duration::from_millis(100);
+
+/// The same for the events that come once in a turn or a session, where the hub may only now open the project.
+const TURN_WITHIN: Duration = Duration::from_secs(1);
+
+/// The deadline of the calls that guard text ([`Calls::guard`]): a write takes longer than a question.
+const GUARD_WITHIN: Duration = Duration::from_secs(1);
+
+/// DEADLINE, or what `DRGNX_HOOK_ANSWER_MS` says: a test of the rules on a loaded machine sets it.
+fn deadline(env: &Env, deadline: Duration) -> Duration {
+    env.vars
+        .get("DRGNX_HOOK_ANSWER_MS")
+        .and_then(|v| v.parse().ok())
+        .map_or(deadline, Duration::from_millis)
+}
+
+/// The deadline of EVENT's calls.
+fn within(env: &Env, event: HookEvent) -> Duration {
+    deadline(
+        env,
+        match event {
+            HookEvent::SessionStart
+            | HookEvent::Prompt
+            | HookEvent::PreCompact
+            | HookEvent::Stop => TURN_WITHIN,
+            _ => ANSWER_WITHIN,
+        },
+    )
+}
+
+/// The call that a refusal of RULE names; none for a refusal that names no call of the hub.
+fn call_of(rule: &str) -> Option<AnswerOp> {
+    Some(match rule {
+        "deny-def" => AnswerOp::Symbols,
+        "deny-name" => AnswerOp::Usages,
+        "deny-regex" => AnswerOp::Search,
+        "deny-body" | "deny-headings" | "deny-pipe" => AnswerOp::Outline,
+        "deny-read-file" => AnswerOp::Read,
+        "deny-edit-file" => AnswerOp::Edit,
+        _ => return None,
+    })
+}
+
+/// Why a refusal does not stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unanswered {
+    /// The hub says no, or cannot be asked.
+    No,
+    /// The hub did not answer by the deadline.
+    Late,
+    /// The hub still owes the session an answer, so it was not asked.
+    NotAsked,
+}
+
+/// Where the hook keeps what one session is owed, and the clock's thread.
+struct Owed<'a> {
+    b: &'a saman::Blocking,
+    state: &'a Path,
+    session: &'a str,
+    within: Duration,
+}
+
+/// Whether the hub says that the call which the refusal V names answers now. A refusal that names no call needs no word
+/// of the hub.
+fn answered(
+    owed: &Owed,
+    c: &mut dyn Calls,
+    kind: &str,
+    v: &hook::Verdict,
+) -> Result<Option<CanAnswer>, Unanswered> {
+    let Some(op) = call_of(&v.rule) else {
+        return Ok(None);
+    };
+    let Owed {
+        b,
+        state,
+        session,
+        within,
+    } = *owed;
+    let marked = !session.is_empty();
+    if marked {
+        if late::is_late(b, state, session) {
+            return Err(Unanswered::NotAsked);
+        }
+        annall::done(late::asking(b, state, session), "the hook's question mark");
+    }
+    let params = json!({
+        "kind": kind, "session": session, "pids": events::agent_pids(), "op": op,
+        "paths": v.paths, "names": v.names,
+    });
+    let said = c.ask("agents/can-answer", params, within).map_err(|e| {
+        if e.kind() != villa::Kind::Timeout {
+            return Unanswered::No;
+        }
+        if marked {
+            annall::done(late::missed(b, state, session), "the hook's late mark");
+        }
+        Unanswered::Late
+    })?;
+    match serde_json::from_value::<CanAnswer>(said) {
+        Ok(answer) if answer.answers => Ok(Some(answer)),
+        _ => Err(Unanswered::No),
+    }
+}
+
+/// Whether FILE is in the overlay of this agent.
+fn held(c: &mut dyn Calls, kind: &str, file: &str) -> bool {
+    let asked = json!({"path": file, "kind": kind, "pids": events::agent_pids()});
+    c.call("tx/holds", asked, HOOK_SLICE)
+        .is_ok_and(|v| v["held"] == true)
+}
+
+/// The `worktree` and the path that `change` takes for the file of the answer A.
+fn written_as(a: CanAnswer) -> Option<(Option<String>, String)> {
+    let path = a.paths.into_iter().next()?;
+    Some((a.worktree, path))
+}
+
+/// The kind of the record whose mirror PATH is, as the hub says; none for no record or no answer.
+fn record_kind(c: &mut dyn Calls, path: &str) -> Option<String> {
+    c.call("records/mirror-kind", json!({"path": path}), HOOK_SLICE)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+}
+
+/// `pre-edit` of a file that is no record's mirror: refused when Hrafn holds it and `change` answers for it. CX then has
+/// the names that `change` takes. The last value says why the hub did not answer: the edit is then allowed.
+fn index_edit(
+    owed: &Owed,
+    c: &mut dyn Calls,
+    kind: &str,
+    cx: &mut Context,
+    input: &Value,
+) -> (hook::Verdict, Option<String>, Option<Unanswered>) {
+    let (mut v, mut out) = hook::decide_edit(input, cx);
+    if out.is_some()
+        && let Some(file) =
+            events::edited_path(input).map(|f| cx.norm(input["cwd"].as_str().unwrap_or("/"), &f))
+    {
+        cx.unheld = unheld_of(owed.b, c, cx, &[file]);
+        if !cx.unheld.is_empty() {
+            (v, out) = hook::decide_edit(input, cx);
+        }
+    }
+    if out.is_some() {
+        match answered(owed, c, kind, &v) {
+            Ok(found) => {
+                cx.writes = found.and_then(written_as);
+                (v, out) = hook::decide_edit(input, cx);
+            }
+            Err(why) => return (v, out, Some(why)),
+        }
+    }
+    (v, out, None)
+}
+
+/// The words of a refused shell write say what the edit hook does with an edit of each of FILES, those that the rule
+/// guards. A file in the overlay or a record's mirror refuses a write as it refuses an edit: that refusal is returned.
+/// Else the first file that the edit hook refuses names the `change` call, and when there is none the agent's own tools
+/// write. CWD is the command's folder; WRITES is false for a read, which is refused as it was.
+fn by_edit_hook(
+    owed: &Owed,
+    c: &mut dyn Calls,
+    kind: &str,
+    cx: &mut Context,
+    cwd: &str,
+    files: &[PathBuf],
+    writes: bool,
+) -> Option<Done> {
+    let files: Vec<String> = files
+        .iter()
+        .map(|f| f.to_string_lossy().into_owned())
+        .collect();
+    if writes && let Some(file) = files.iter().find(|f| held(c, kind, f)) {
+        let (v, out) = hook::overlay_refusal(file, cx);
+        return Some(Done::of(v, out));
+    }
+    // a hub that gives no mirrors leaves the question to `change`, which refuses a mirror itself
+    let mirrors = live_mirrors(c).unwrap_or_default();
+    let unheld = std::mem::take(&mut cx.unheld);
+    cx.edit_free = true;
+    for file in &files {
+        if matches!(record_kind(c, file).as_deref(), Some("memory" | "research")) {
+            continue;
+        }
+        let edit = json!({"tool_name": "Edit", "cwd": cwd, "tool_input": {"file_path": file}});
+        let (verdict, refusal) = events::guard(&edit, cx, &mirrors);
+        if refusal.is_some() {
+            if writes {
+                return Some(Done::of(verdict, refusal));
+            }
+            cx.mirror = Some(file.clone());
+            break;
+        }
+        let (_, refusal, why) = index_edit(owed, c, kind, cx, &edit);
+        if refusal.is_some() && why.is_none() {
+            cx.edit_free = false;
+            // a hub that names no path: the words are about this file, not about the command's first
+            if cx.writes.is_none() {
+                cx.writes = cx.root_of(file).and_then(|s| {
+                    let rel = Path::new(file).strip_prefix(&s.root).ok()?;
+                    Some((None, rel.display().to_string()))
+                });
+            }
+            break;
+        }
+    }
+    cx.unheld = unheld;
+    None
+}
+
+/// The refusal DONE, or an allow that names why.
+fn unanswerable(mut done: Done, why: Unanswered) -> Done {
+    let (rule, fired) = match why {
+        Unanswered::No => ("allow-unanswerable", "unanswerable"),
+        Unanswered::Late => (log::LATE, "late"),
+        Unanswered::NotAsked => (log::LATE, "late-not-asked"),
+    };
+    done.rule = rule.into();
+    done.fired.push(fired.into());
+    done.out = None;
+    done
+}
+
+/// An Edit or Write while the hub is late to say which files are mirrors of its records. A markdown file of a served
+/// project may be one that another agent holds: it is refused once, and a second late answer lets it go, since the
+/// mirror's writer keeps a hand edit beside the file.
+fn mirrors_late(
+    b: &saman::Blocking,
+    c: &mut dyn Calls,
+    state: &Path,
+    session: &str,
+    input: &Value,
+    cx: &Context,
+) -> Done {
+    let cwd = input["cwd"].as_str().unwrap_or("/");
+    let file = events::edited_path(input).map(|f| PathBuf::from(cx.norm(cwd, &f)));
+    let may_be_one = file.as_ref().is_some_and(|f| {
+        f.extension().is_some_and(|x| x == "md")
+            // no list of the served projects either: taken as served, since the refusal comes once
+            && roots(c.guard("search/list", json!({"counts": false})))
+                .is_none_or(|roots| roots.iter().any(|r| f.starts_with(r)))
+    });
+    let fired = |rule: &str, out| Done {
+        rule: rule.into(),
+        fired: vec![rule.into()],
+        out,
+    };
+    match file {
+        Some(f) if may_be_one && late::first_late(b, state, session) => fired(
+            "deny-mirror-late",
+            Some(hook::deny_output(&format!(
+                "Refused: drgnx's hub is late, and {} may be the mirror of a record that another agent holds. Try \
+                 again. Rule: the search-and-edit hook (docs/guide/agents.md).",
+                f.display()
+            ))),
+        ),
+        _ => fired(log::LATE, None),
     }
 }
 
@@ -473,7 +794,7 @@ fn setting<T: DeserializeOwned>(c: &mut dyn Calls, key: &str, project: &Path) ->
 
 /// The mirrors of the hub's records that are not detached (`records/mirrors`).
 fn live_mirrors(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
-    let v = c.call("records/mirrors", json!({}), HOOK_SLICE)?;
+    let v = c.guard("records/mirrors", json!({}))?;
     Ok(v["mirrors"]
         .as_array()
         .map(|a| {
@@ -522,9 +843,17 @@ fn handle(
     };
     let mut c = Patient {
         client,
-        alive: &mut alive,
+        within: within(env, event),
+        guard: deadline(env, GUARD_WITHIN),
+        missed: false,
     };
-    handle_with(b, &mut c, env, event, kind, project, input)
+    let mut done = handle_with(b, &mut c, env, event, kind, project, input)?;
+    // a late call that the event did without
+    if c.missed && done.out.is_none() {
+        done.rule = log::LATE.into();
+        done.fired.push("late".into());
+    }
+    Ok(done)
 }
 
 /// `agents/hook-session`: tells the hub that the hook session SESSION of an agent of KIND started (SOURCE is the CLI's own
@@ -565,6 +894,15 @@ fn handle_with(
     let cwd = input["cwd"].as_str().unwrap_or("/");
     let session = input["session_id"].as_str().unwrap_or_default();
     let agent = events::agent_id(kind, input);
+    let owed = Owed {
+        b,
+        state: &state,
+        session,
+        within: within(env, event),
+    };
+    if matches!(event, HookEvent::SessionStart | HookEvent::PreCompact) {
+        annall::done(late::clear(b, &state, session), "the hook's late mark");
+    }
     match event {
         HookEvent::PreBash => {
             let mut cx = context(b, c, env, kind, project)?;
@@ -577,19 +915,32 @@ fn handle_with(
                     (v, out) = hook::decide(input, &cx);
                 }
             }
+            // the words of a refused shell write are the edit hook's decision for its files
+            if out.is_some()
+                && matches!(v.rule.as_str(), "deny-heredoc" | "deny-edit" | "deny-read")
+            {
+                let writes = v.rule != "deny-read";
+                if let Some(done) = by_edit_hook(&owed, c, kind, &mut cx, cwd, &v.paths, writes) {
+                    return Ok(done);
+                }
+                (v, out) = hook::decide(input, &cx);
+            }
+            let why = out
+                .is_some()
+                .then(|| answered(&owed, c, kind, &v).err())
+                .flatten();
             let mut done = Done::of(v, out);
+            if let Some(why) = why {
+                done = unanswerable(done, why);
+            }
             // the command will run: the mirrors it names are claimed before it does
             if done.out.is_none()
                 && let Some(a) = &agent
             {
                 let named = events::named_mirrors(cmd, project, &live_mirrors(c)?);
                 if !named.is_empty()
-                    && c.call(
-                        "records/claim",
-                        json!({"paths": named, "agent": a}),
-                        HOOK_SLICE,
-                    )
-                    .is_err()
+                    && c.guard("records/claim", json!({"paths": named, "agent": a}))
+                        .is_err()
                 {
                     done.fired.push("claim-dropped".into());
                 }
@@ -639,18 +990,19 @@ fn handle_with(
         HookEvent::PreEdit => {
             let cx = Context {
                 home: home_of(env),
+                kind: kind.to_owned(),
                 ..Context::default()
             };
+            // a file in the agent's overlay is written by `tx commit`: this outranks every other verdict
+            if let Some(file) = events::edited_path(input).map(|f| cx.norm(cwd, &f))
+                && held(c, kind, &file)
+            {
+                let (v, out) = hook::overlay_refusal(&file, &cx);
+                return Ok(Done::of(v, out));
+            }
             // a write of a memory or research file becomes a record write, made by the hub as this agent
             if let Some(route) = events::route_of(input, &cx) {
-                let kind = c
-                    .call(
-                        "records/mirror-kind",
-                        json!({"path": route.path}),
-                        HOOK_SLICE,
-                    )
-                    .ok()
-                    .and_then(|v| v["kind"].as_str().map(str::to_owned));
+                let kind = record_kind(c, &route.path);
                 if matches!(kind.as_deref(), Some("memory" | "research")) {
                     let mut params = json!({
                         "op": "hook-write", "path": route.path, "content": route.content,
@@ -659,13 +1011,22 @@ fn handle_with(
                     if let Some(a) = &agent {
                         params["agent"] = json!(a);
                     }
-                    return Ok(match c.call("memory/write", params, HOOK_SLICE) {
+                    return Ok(match c.guard("memory/write", params) {
                         Ok(v) => Done {
                             rule: "route-memory".into(),
                             fired: vec!["route-memory".into()],
                             out: Some(events::routed_output(
                                 v["saved"].as_str().unwrap_or("saved as a record"),
                                 kind.as_deref().unwrap_or("memory"),
+                            )),
+                        },
+                        // late is not "not written": the file must not be written over the record's mirror
+                        Err(e) if e.kind() == villa::Kind::Timeout => Done {
+                            rule: "deny-memory-late".into(),
+                            fired: vec!["deny-memory-late".into()],
+                            out: Some(events::route_refused_output(
+                                "the hub did not answer in time, and the record write may still be under way. \
+                                 Send the same write again: if it is written, you are told",
                             )),
                         },
                         Err(e) => Done {
@@ -676,8 +1037,28 @@ fn handle_with(
                     });
                 }
             }
-            let (v, out) = events::guard(input, &cx, &live_mirrors(c)?);
-            Ok(Done::of(v, out))
+            let mirrors = match live_mirrors(c) {
+                Ok(mirrors) => {
+                    annall::done(late::in_time(b, &state, session), "the hook's mirror mark");
+                    mirrors
+                }
+                Err(e) if e.kind() == villa::Kind::Timeout => {
+                    return Ok(mirrors_late(b, c, &state, session, input, &cx));
+                }
+                Err(e) => return Err(e),
+            };
+            let (v, out) = events::guard(input, &cx, &mirrors);
+            if out.is_some() {
+                return Ok(Done::of(v, out));
+            }
+            // a file that the index holds is changed with `change`
+            let mut full = context(b, c, env, kind, project)?;
+            let (v, out, why) = index_edit(&owed, c, kind, &mut full, input);
+            let done = Done::of(v, out);
+            Ok(match why {
+                Some(why) => unanswerable(done, why),
+                None => done,
+            })
         }
         HookEvent::SessionStart => {
             // the agent session joins its bridge first; a hub that cannot join changes nothing for the brief
@@ -687,11 +1068,23 @@ fn handle_with(
                 json!({"op": "brief", "home": cwd}),
                 HOOK_SLICE,
             )?;
-            // the process bootstrap first, then the memory index (the brief)
-            let text = match v["text"].as_str().filter(|t| !t.is_empty()) {
-                Some(index) => format!("{}\n\n{index}", events::BOOTSTRAP),
-                None => events::BOOTSTRAP.to_owned(),
+            // the process bootstrap first, then the memory index (the brief). The bootstrap names the `work` tool, so it
+            // goes in only for an agent that has drgnx's server (the setup's own record of what it wrote).
+            let bootstrap = setup::serves_kind(b, &home_of(env), project, kind);
+            let index = v["text"].as_str().filter(|t| !t.is_empty());
+            let text = match (bootstrap, index) {
+                (true, Some(index)) => format!("{}\n\n{index}", events::BOOTSTRAP),
+                (true, None) => events::BOOTSTRAP.to_owned(),
+                (false, Some(index)) => index.to_owned(),
+                (false, None) => String::new(),
             };
+            if text.is_empty() {
+                return Ok(Done {
+                    rule: "session-brief".into(),
+                    fired: vec!["session-brief".into(), joined.into()],
+                    out: None,
+                });
+            }
             Ok(Done {
                 rule: "session-brief".into(),
                 fired: vec!["session-brief".into(), joined.into()],
@@ -708,7 +1101,13 @@ fn handle_with(
                 json!({"op": "recall", "home": cwd, "query": prompt, "k": 3}),
                 HOOK_SLICE,
             )?;
-            let text = events::recalled_text(&v["rows"][0]["hits"]);
+            let mut text = events::recalled_text(&v["rows"][0]["hits"]);
+            if let Some(note) = v["rows"][0]["kept_out"].as_str() {
+                text = Some(match text {
+                    Some(t) => format!("{t}\n{note}"),
+                    None => note.to_owned(),
+                });
+            }
             Ok(Done {
                 rule: "prompt-recall".into(),
                 fired: vec!["prompt-recall".into()],
@@ -774,6 +1173,11 @@ fn handle_with(
                     (v, out) = hook::decide_grep(input, &cx);
                 }
             }
+            if out.is_some()
+                && let Err(why) = answered(&owed, c, kind, &v)
+            {
+                return Ok(unanswerable(Done::of(v, out), why));
+            }
             Ok(Done::of(v, out))
         }
         HookEvent::Stop => {
@@ -833,7 +1237,7 @@ fn handle_with(
             Ok(done)
         }
         // written by the caller before it asks anything; nothing to judge
-        HookEvent::RecordOnly => Ok(Done::allow()),
+        HookEvent::RecordOnly | HookEvent::PreMcp => Ok(Done::allow()),
     }
 }
 
@@ -915,6 +1319,9 @@ fn context(
         served,
         exempt: Exempt::new(&globs)?,
         unheld: Vec::new(),
+        writes: None,
+        edit_free: false,
+        mirror: None,
         kind: kind.to_owned(),
         search_relaxed: relaxed == "relaxed",
         local_builds_denied: builds == "deny",
@@ -923,9 +1330,10 @@ fn context(
     })
 }
 
-/// The files of FILES that Hrafn does not hold, by its own answer (`search/why`: the verdict `ignored`). A folder is
-/// held (the index serves the tree), and a hub that does not answer, or answers with something else, holds the file too:
-/// the refusal then stands, as it did before the question.
+/// The files of FILES that Hrafn does not hold, by its open index (`search/why` with `held`: the verdict `ignored`; an
+/// index that is not ready says `unknown`, and `agents/can-answer` then judges the refusal). A folder is
+/// held (the index serves the tree), and a hub that answers with something else holds the file too: the refusal then
+/// stands. A hub that fails the question is no Hrafn to call, so the file counts as not held and the call is allowed.
 fn unheld_of(
     b: &saman::Blocking,
     c: &mut dyn Calls,
@@ -943,11 +1351,12 @@ fn unheld_of(
         if eitri::fs::is_dir(b, f) {
             continue;
         }
-        let params = json!({"root": root, "path": rel});
-        if let Ok(v) = c.call("search/why", params, HOOK_SLICE)
-            && v["verdict"] == "ignored"
-        {
-            out.push(f.clone());
+        let params = json!({"root": root, "path": rel, "held": true});
+        match c.call("search/why", params, HOOK_SLICE) {
+            Ok(v) if v["verdict"] == "ignored" => out.push(f.clone()),
+            Ok(_) => {}
+            // Hrafn cannot be asked: the search rules fail open (the refusal names a call that cannot be served)
+            Err(_) => out.push(f.clone()),
         }
     }
     out
@@ -955,16 +1364,24 @@ fn unheld_of(
 
 /// The roots the hub serves (`search/list`).
 fn roots_of(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
-    let list = c.call("search/list", json!({}), HOOK_SLICE)?;
-    Ok(list["roots"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|r| r["root"].as_str())
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default())
+    let list = c.call("search/list", json!({"counts": false}), HOOK_SLICE)?;
+    Ok(roots(Ok(list)).unwrap_or_default())
+}
+
+/// The roots in an answer of `search/list`; none for no answer.
+fn roots(said: villa::Result<Value>) -> Option<Vec<PathBuf>> {
+    let list = said.ok()?;
+    Some(
+        list["roots"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| r["root"].as_str())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
 }
 
 /// `hook stats`.
@@ -972,20 +1389,27 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
     let since_ms = match since.map(|s| log::since(s, now_ms())).transpose() {
         Ok(t) => t,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr agents: {e}"));
+            annall::err_line(&format!("drgnx agents: {e}"));
             return 2;
         }
     };
     let path = log::path(&runstav::paths::state_dir(env));
-    let text = match eitri::fs::read_to_string(b, &path) {
+    let text = match log::read(b, &path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
-            annall::err_line(&format!("ratatoskr agents: {}: {e}", path.display()));
+            annall::err_line(&format!("drgnx agents: {}: {e}", path.display()));
             return 1;
         }
     };
-    let s = log::stats(&text, since_ms);
+    let mut s = log::stats(&text, since_ms);
+    let calls = log::calls_path(&runstav::paths::state_dir(env));
+    match log::read(b, &calls) {
+        Ok(t) => log::add_calls(&mut s, &t, since_ms),
+        Err(e) => {
+            annall::err_line(&format!("drgnx agents: {}: {e}", calls.display()));
+            return 1;
+        }
+    }
     if as_json {
         annall::out_line(&json!(s).to_string());
     } else {
@@ -1019,14 +1443,14 @@ pub(crate) fn run_setup(
         tier,
     } = opts;
     let fail = |e: &dyn std::fmt::Display| {
-        annall::err_line(&format!("ratatoskr agents setup: {e}"));
+        annall::err_line(&format!("drgnx agents setup: {e}"));
         1
     };
     let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
         return fail(&"HOME is not set to an absolute folder");
     };
     // the install's stable path, never the running version's (`update` deletes old versions)
-    let bin = crate::update::links::layout_of(env).stable();
+    let bin = crate::update::links::layout_of(env).stable_of(b2);
     let (scope, code) = match project {
         None => (Scope::User, Vec::new()),
         Some(p) => {
@@ -1065,16 +1489,14 @@ pub(crate) fn run_setup(
     }
     annall::out_text(&setup::render(&changes));
     if check {
-        annall::out_line("out of date: run `ratatoskr agents setup` to write it");
+        annall::out_line("out of date: run `drgnx agents setup` to write it");
         return 1;
     }
     let stdin = std::io::stdin();
     match spurn::terminal::confirm(yes, stdin.is_terminal()) {
         spurn::terminal::Confirm::Go => {}
         spurn::terminal::Confirm::Refuse => {
-            annall::err_line(
-                "ratatoskr agents setup: run it in a terminal to confirm, or pass --yes",
-            );
+            annall::err_line("drgnx agents setup: run it in a terminal to confirm, or pass --yes");
             return 2;
         }
         spurn::terminal::Confirm::Ask => {
@@ -1089,7 +1511,10 @@ pub(crate) fn run_setup(
         }
     }
     match setup::apply(b2, &changes) {
-        Ok(()) => {
+        Ok(kept) => {
+            for note in kept {
+                annall::out_line(&note);
+            }
             annall::out_line("done");
             0
         }
@@ -1111,7 +1536,7 @@ fn code_roots(b: &saman::Blocking, env: &Env, project: &Path) -> Vec<Served> {
             .collect(),
         Err(e) => {
             annall::err_line(&format!(
-                "ratatoskr agents setup: no code servers: the hub's roots are not known ({e})"
+                "drgnx agents setup: no code servers: the hub's roots are not known ({e})"
             ));
             Vec::new()
         }

@@ -1,11 +1,9 @@
 //! The keyboard.  T0 tests drive `Xkb` and `RepeatState` directly (they need xkeyboard-config and the X11 locale
 //! data, which the check container installs); the T1 test runs against nh-recorder (harness: `common/mod.rs`).
 
-mod common;
-
 #[allow(clippy::module_inception)]
 mod keyboard {
-    use super::common::*;
+    use crate::common::*;
     use skel::api::ShellBackend;
     use skel::event::*;
     use skel::wayland::keyboard::{RepeatState, Xkb};

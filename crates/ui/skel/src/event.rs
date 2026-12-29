@@ -254,17 +254,32 @@ pub struct KeyEv {
     pub utf8: [u8; 16],
 }
 
+/// The pointer on a window. `x`, `y` are its place in device pixels: where it entered (`PointerEnter`), where it moved to
+/// (`PointerMotion`), and where it is at a press or a release (`Button`, the latest place). `PointerLeave` has no place.
+/// A `Scroll` record has none either: it is at the latest place that these records gave.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PointerEv {
     pub x: f64,
     pub y: f64,
-    /// An evdev button code (`BTN_LEFT` = 0x110).
+    /// `Button` only: an evdev button code (`BTN_LEFT` = 0x110).
     pub button: u32,
+    /// `Button` only: `NHSHELL_BUTTON_*`.
     pub state: u32,
+}
+
+impl PointerEv {
+    /// The place, with its unit in the type: a host converts it with `kvardi::Scale`.
+    pub fn at(&self) -> kvardi::DevicePos {
+        kvardi::DevicePos {
+            x: self.x,
+            y: self.y,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScrollEv {
+    /// A touchpad's distance, in the window's logical px (not device px).
     pub dx: f64,
     pub dy: f64,
     /// High-resolution wheel steps (120 per notch), 0 when the source reports none.
@@ -327,6 +342,8 @@ pub struct TextEv {
     pub cursor_end: i32,
     pub before: u32,
     pub after: u32,
+    /// The number of the field's `ShellBackend::text_input_enable` that the record was posted under.
+    pub enable: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

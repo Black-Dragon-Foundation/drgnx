@@ -1,0 +1,4 @@
+# The packages a `use-package :ensure` recorded (test fixture; was packages-wanted.eld, the same names). Kept for the
+# extensions system: no code reads it now.
+schema = 1
+wanted = ["forge", "magit"]

@@ -1,7 +1,6 @@
 //! T0 tests of the recorder's selections and surface additions: selections, primary selection, runtime outputs, xdg-activation, the surface
 //! tree, popup dismissal and the alpha multiplier.
-mod common;
-use common::{send, Env};
+use crate::common::{send, Env};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::os::fd::AsFd;

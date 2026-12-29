@@ -11,7 +11,6 @@ use super::{Fault, Tier2, Wait};
 use crate::search::manage::{UserSet, UserState};
 use std::time::Duration;
 use stund::Instant;
-use urdr::pressure::Reading;
 
 /// The backoff of a wait that has no event: the first wait, doubling for each failure, up to the cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +46,8 @@ pub const FLOOR_BACKOFF: Backoff = Backoff {
 };
 /// The battery of a host that has no power event.
 pub const UNWATCHED_POWER: Duration = Duration::from_secs(60);
-/// The load average has no event.
+/// The load average has no event, and a PSI trigger is none for its end: the kernel tells a poller when the stall went
+/// above the trigger's threshold (with 20 ms in a 2 s window, three wakes in 6 s of load), never when it fell below.
 pub const LOAD_RECHECK: Duration = Duration::from_secs(30);
 
 /// The host's three facts, read when a host event or a wake asks for them.
@@ -62,6 +62,8 @@ pub struct Host {
 #[derive(Clone, Debug)]
 pub struct Facts {
     pub user: UserSet,
+    /// The user bypasses a problem of the deny-list: no new vectors until the file is right.
+    pub deny_bypassed: bool,
     /// The typing hold's end, while one runs.
     pub typing_until: Option<Instant>,
     /// An edit's dirty set waits: tier 2 goes on past typing and the hold of the local sources.
@@ -69,8 +71,8 @@ pub struct Facts {
     pub host: Host,
     /// `search.battery-engine`: the local sources run on battery.
     pub battery_engine: bool,
-    /// The readings of the stores the pass writes to.
-    pub readings: Vec<Reading>,
+    /// The disks of the stores the pass writes to, each once.
+    pub disks: Vec<pressure::Disk>,
 }
 
 /// What the facts say at one instant.
@@ -98,6 +100,10 @@ pub fn decide(f: &Facts, now: Instant) -> Decision {
     if f.user.state != UserState::On {
         return block(Wait::User, None);
     }
+    // even for `index now`; the project is opened again when the bypass ends, so the wait needs no event of its own
+    if f.deny_bypassed {
+        return block(Wait::DenyList, None);
+    }
     // typing holds the backlog only: an edit's dirty set goes on
     if let Some(until) = f.typing_until
         && until > now
@@ -109,10 +115,9 @@ pub fn decide(f: &Facts, now: Instant) -> Decision {
     if f.host.below_floor {
         return block(Wait::DiskFloor, None);
     }
-    // a store whose disk is slow holds every source; the reading goes stale at the time urdr names
-    if let Some(why) = pressure::holds(&f.readings, overriding, now) {
-        let stale = pressure::recheck_in(&f.readings, overriding, now).map(|d| now + d);
-        return block(Wait::StoreSlow(why), stale);
+    // a slow disk holds every source; the reading goes stale at the time urdr names
+    if let Some((slow, stale)) = pressure::held(&f.disks, overriding, now) {
+        return block(Wait::StoreSlow(slow), stale);
     }
     // the battery, then the load: they hold the local sources only, and not for `index now`
     let hold = if overriding {
@@ -191,7 +196,7 @@ impl Core {
         match d.hold {
             // timer: a host with no power event cannot say that the charger came
             Some(Wait::Battery) if !watched => arm(UNWATCHED_POWER),
-            // timer: the load average has no event
+            // timer: the load average has no event, and a PSI trigger tells of a rise only, never of the fall
             Some(Wait::Load) => arm(LOAD_RECHECK),
             _ => {}
         }
@@ -239,7 +244,7 @@ mod tests {
     //! test, and checks the four properties of `AGENTS.md` ("State: one owner, one writer").
     use super::*;
     use crate::search::manage::UserState;
-    use urdr::pressure::{Pressure, PressureWhy};
+    use urdr::pressure::{Pressure, PressureWhy, Reading};
 
     fn at(s: u64) -> Instant {
         Instant::ORIGIN + Duration::from_secs(s)
@@ -255,19 +260,23 @@ mod tests {
     fn clear() -> Facts {
         Facts {
             user: on(),
+            deny_bypassed: false,
             typing_until: None,
             fresh: false,
             host: Host::default(),
             battery_engine: false,
-            readings: Vec::new(),
+            disks: Vec::new(),
         }
     }
 
-    fn reading(p: Pressure, seen: Instant) -> Reading {
-        Reading {
-            pressure: p,
-            seen_at: Some(seen),
-            settle_at: None,
+    /// The disk of the vectors, which a store of it holds at P.
+    fn disk(p: Pressure, seen: Instant) -> pressure::Disk {
+        pressure::Disk {
+            reading: Reading {
+                pressure: p,
+                seen_at: Some(seen),
+            },
+            held_by: Some("vectors/x.db".into()),
         }
     }
 
@@ -275,8 +284,16 @@ mod tests {
         PressureWhy::CommitSlow { ms: 400 }
     }
 
-    fn elevated(seen: Instant) -> Reading {
-        reading(
+    /// What [`disk`] holds tier 2 with.
+    fn slow() -> Wait {
+        Wait::StoreSlow(pressure::Slow {
+            why: why(),
+            held_by: Some("vectors/x.db".into()),
+        })
+    }
+
+    fn elevated(seen: Instant) -> pressure::Disk {
+        disk(
             Pressure::Elevated {
                 since: seen,
                 why: why(),
@@ -285,8 +302,8 @@ mod tests {
         )
     }
 
-    fn saturated(seen: Instant) -> Reading {
-        reading(
+    fn saturated(seen: Instant) -> pressure::Disk {
+        disk(
             Pressure::Saturated {
                 since: seen,
                 why: why(),
@@ -301,7 +318,7 @@ mod tests {
         let mut f = clear();
         f.typing_until = Some(at(3));
         f.host.below_floor = true;
-        f.readings = vec![saturated(at(0))];
+        f.disks = vec![saturated(at(0))];
         for state in [UserState::Paused, UserState::Stopped] {
             f.user = UserSet { state, now: true };
             let d = decide(&f, at(0));
@@ -325,6 +342,22 @@ mod tests {
     }
 
     #[test]
+    fn a_bypass_of_the_deny_list_blocks_even_index_now_and_fresh_edits() {
+        let mut f = clear();
+        f.user.now = true;
+        f.fresh = true;
+        f.deny_bypassed = true;
+        let d = decide(&f, at(0));
+        assert_eq!((d.block, d.wake_at), (Some(Wait::DenyList), None));
+        f.user.state = UserState::Paused;
+        assert_eq!(
+            decide(&f, at(0)).block,
+            Some(Wait::User),
+            "the user's own word is first"
+        );
+    }
+
+    #[test]
     fn the_floor_blocks_even_index_now_and_the_pressure_by_its_rule() {
         let _clock = stund::Manual::default();
         let mut f = clear();
@@ -335,23 +368,23 @@ mod tests {
         f.host.below_floor = true;
         assert_eq!(decide(&f, at(0)).block, Some(Wait::DiskFloor));
         f.host.below_floor = false;
-        f.readings = vec![elevated(at(0))];
+        f.disks = vec![elevated(at(0))];
         assert_eq!(
             decide(&f, at(1)).block,
             None,
             "index now goes through elevated"
         );
-        f.readings = vec![saturated(at(0))];
+        f.disks = vec![saturated(at(0))];
         let d = decide(&f, at(1));
-        assert_eq!(d.block, Some(Wait::StoreSlow(why())));
+        assert_eq!(d.block, Some(slow()));
         assert_eq!(
             d.wake_at,
             Some(at(0) + urdr::pressure::STALE),
             "the reading goes stale: urdr's one named deadline"
         );
         f.user.now = false;
-        f.readings = vec![elevated(at(0))];
-        assert_eq!(decide(&f, at(1)).block, Some(Wait::StoreSlow(why())));
+        f.disks = vec![elevated(at(0))];
+        assert_eq!(decide(&f, at(1)).block, Some(slow()));
         assert_eq!(
             decide(&f, at(0) + urdr::pressure::STALE).block,
             None,
@@ -521,6 +554,8 @@ mod tests {
     fn first_block(f: &Facts, now: Instant) -> Option<&'static str> {
         if f.user.state != UserState::On {
             Some("user")
+        } else if f.deny_bypassed {
+            Some("deny")
         } else if f.typing_until.is_some_and(|t| t > now) && !f.fresh {
             Some("typing")
         } else if f.host.below_floor {
@@ -554,7 +589,7 @@ mod tests {
                     8 => f.host.busy = !f.host.busy,
                     9 => f.battery_engine = !f.battery_engine,
                     10 => {
-                        f.readings = match rng.pick(3) {
+                        f.disks = match rng.pick(3) {
                             0 => Vec::new(),
                             1 => vec![elevated(now)],
                             _ => vec![saturated(now)],
@@ -580,6 +615,7 @@ mod tests {
                         assert_eq!(core, again, "a restart twice is a restart once");
                         assert_eq!(core, Core::new(), "a restart keeps nothing (seed {seed})");
                     }
+                    14 => f.deny_bypassed = !f.deny_bypassed,
                     _ => {
                         let d = decide(&f, now);
                         let w = core.wake_at(now, &d, watched);
@@ -590,6 +626,7 @@ mod tests {
                 // 1. every block has a reason, in the order of the design
                 match first_block(&f, now) {
                     Some("user") => assert_eq!(d.block, Some(Wait::User), "seed {seed}"),
+                    Some("deny") => assert_eq!(d.block, Some(Wait::DenyList), "seed {seed}"),
                     Some("typing") => assert_eq!(d.block, Some(Wait::Typing), "seed {seed}"),
                     Some("floor") => assert_eq!(d.block, Some(Wait::DiskFloor), "seed {seed}"),
                     _ => {}
@@ -625,9 +662,10 @@ mod tests {
             }
             // everything reaches an end: with every hold lifted tier 2 may run, with no clock
             f.user = on();
+            f.deny_bypassed = false;
             f.typing_until = None;
             f.host = Host::default();
-            f.readings = Vec::new();
+            f.disks = Vec::new();
             let d = decide(&f, now);
             assert_eq!(
                 (d.block, d.hold, d.wake_at),

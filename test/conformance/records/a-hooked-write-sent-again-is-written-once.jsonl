@@ -1,0 +1,11 @@
+{"scenario": "records/a-hooked-write-sent-again-is-written-once", "requires": ["v1"], "doc": "An agent's hook that got no answer in time sends the same edit again (memory/write hook-write): the second answer tells the first one's outcome, although the file no longer holds the old text."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/research/drgnx/a.md", "text": "# A short survey\n\n## Lessons\n\n1. **Keep memory small** [S1]. Retrieve it on demand.\n\n## Sources\n\n- S1 https://example.org/paper\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/research/drgnx/a.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"adopted": [{"path": "$ROOT/org/docs/research/drgnx/a.md"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "memory/write", "params": {"op": "hook-write", "path": "$ROOT/org/docs/research/drgnx/a.md", "old": "Keep memory small", "new": "Keep the memory small", "agent": "claude:s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"saved": "saved as research A short survey"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "memory/write", "params": {"op": "hook-write", "path": "$ROOT/org/docs/research/drgnx/a.md", "old": "Keep memory small", "new": "Keep the memory small", "agent": "claude:s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"saved": "saved as research A short survey; it is written"}}, "within_ms": 15000}

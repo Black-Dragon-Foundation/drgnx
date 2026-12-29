@@ -4,8 +4,54 @@
 //! test-pattern: [D] pure: a runner over a temporary folder; the store's end is made by hand, the job layer's record is not.
 
 use super::*;
+use crate::runners::attempts::{Attempt, AttemptState};
 use crate::runners::job::{Failure, Phase};
 use runstav::methods::runners::EndReason;
+
+/// A task's job that did not run because its tree does not compile is no evidence: it is no red of its own. A job that a
+/// person stopped is still the task's `red`.
+#[test]
+fn a_job_not_run_because_the_tree_does_not_compile_is_no_evidence() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            use crate::runners::job::phase::By;
+            let d = tempfile::tempdir().unwrap();
+            let w = d.path().join("w");
+            repo_with_a_commit(b2, &w);
+            let r = open(b2, d.path());
+            let first = spec(Starter::User, &w, "sleep 60", Duration::from_secs(60));
+            let first = r.start(first).await.unwrap();
+            let mut kinds = vec![];
+            for person in [true, false] {
+                // it waits for the first job, so its stop ends it at once
+                let mut s = spec(Starter::User, &w, "true", Duration::from_secs(30));
+                s.place.needs = vec![first.clone()];
+                let id = r.start(s).await.unwrap();
+                if person {
+                    r.stop(&id).await.unwrap();
+                } else {
+                    let inner = r.inner.get().unwrap();
+                    let by = By::DoesNotCompile {
+                        stage: "clippy".into(),
+                        job: "x1".into(),
+                    };
+                    let now = crate::clock::wall_secs() as u64;
+                    inner.queue.stop_by_hub_on_owner(&id, by, now).unwrap();
+                    // the owner's next pass gives the end to the job layer, which records it
+                    inner.pump();
+                }
+                assert_eq!(ended(&r, &id).await.status, ExecStatus::Stopped);
+                let ev = crate::exec::ends::of_job(&r, &id, "task:J#1")
+                    .await
+                    .unwrap();
+                kinds.push(ev.map(|e| e.kind));
+            }
+            assert_eq!(kinds, [Some("red".to_string()), None]);
+            r.stop(&first).await.unwrap();
+        })
+    })
+    .unwrap();
+}
 
 /// A job that runs `sleep` for the test, ended in the store with VERDICT and its record not written (the job layer's
 /// `finish` is held off): what a hub that stopped between the store's end and its record leaves.
@@ -43,7 +89,7 @@ fn ghost_rows_do_not_survive_a_hub_restart() {
                 running.iter().all(|row| row.id != id),
                 "the ended job is no running row: {running:?}"
             );
-            let row = r.get(&id).await.expect("the job");
+            let row = r.get(&id).await.unwrap().expect("the job");
             assert!(
                 !matches!(row.status, ExecStatus::Running | ExecStatus::Queued),
                 "{row:?}"
@@ -116,6 +162,86 @@ fn a_list_the_store_cannot_give_is_an_error_not_no_jobs() {
     .unwrap();
 }
 
+/// Every way to ask R's runners is refused with a text that holds each of WORDS.
+async fn each_refusal_says(r: &Runner, words: &[&str]) {
+    let to = crate::runners::queue::Machine::Local;
+    let said = [
+        ("down", r.down().unwrap_or("nothing").to_string()),
+        (
+            "inner",
+            r.inner().err().expect("inner is refused").message.clone(),
+        ),
+        (
+            "list",
+            r.list(None, false).await.expect_err("list").message.clone(),
+        ),
+        (
+            "stop",
+            r.stop("x1").await.expect_err("stop").message.clone(),
+        ),
+        ("pause", text(r.pause_job("x1", "user").await)),
+        ("resume", text(r.resume_job("x1").await)),
+        ("force", text(r.force_job("x1", "user").await)),
+        ("move", text(r.move_job("x1", to.clone(), "user").await)),
+        ("prefer", text(r.prefer("s1", to).await)),
+    ];
+    for (what, text) in &said {
+        for word in words {
+            assert!(text.contains(word), "{what}: {word:?} is not in {text:?}");
+        }
+    }
+}
+
+/// The words of the error R must be.
+fn text<T>(r: villa::Result<T>) -> String {
+    r.err().map_or("no error".into(), |e| e.message().into())
+}
+
+/// [D] (a dead part shows a state) A store that does not open: every call says why, none says only "not open yet".
+#[test]
+fn each_call_says_why_the_store_did_not_open() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_async(d.path().join("jobs.db"))
+                .await
+                .unwrap();
+            let r = open(b, d.path());
+            each_refusal_says(&r, &["the job store at"]).await;
+        })
+    })
+    .unwrap();
+}
+
+/// [D] (a dead part shows a state) The store's file is moved away while the runners are open: the write that finds it is
+/// refused with the reason and the commands that help, and so is every call after it.
+#[test]
+fn each_call_says_why_the_store_ended() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let q = r.queue().expect("the runners are open");
+            stund::real::timeout(Duration::from_secs(10), r.restored())
+                .await
+                .expect("the restore ends");
+            eitri::rename_file(b, &d.path().join("jobs.db"), &d.path().join("moved.db")).unwrap();
+            let project = forseti::ProjectId::from("p");
+            let asked = q.set_allow(&project, "host", "make-docs", true);
+            let e = stund::real::timeout(Duration::from_secs(10), asked)
+                .await
+                .expect("the write is answered")
+                .expect_err("nothing is written");
+            let words = ["jobs.db", "moved", "drgnx stop", "drgnx ensure"];
+            for word in words {
+                assert!(e.message().contains(word), "{word:?} is not in {e:?}");
+            }
+            each_refusal_says(&r, &words).await;
+        })
+    })
+    .unwrap();
+}
+
 /// [D] (a dead part shows a state) The queue's owner is gone while the runners are open: the list is an error naming
 /// the store, not an empty list.
 #[test]
@@ -162,7 +288,7 @@ fn ended_jobs_never_list_as_running_after_a_restart() {
                 "the job layer recorded the end"
             );
             assert_eq!(inner.finish_unrecorded().await, 0, "a second call");
-            let row = r.get(&id).await.expect("the job");
+            let row = r.get(&id).await.unwrap().expect("the job");
             assert_eq!(row.status, ExecStatus::Done, "{row:?}");
             assert!(row.summary.is_some(), "the record gave its summary");
         })
@@ -189,13 +315,19 @@ fn a_job_whose_end_is_being_recorded_is_not_a_dead_wait() {
                 .await
                 .unwrap();
             let inner = r.inner.get().unwrap().clone();
-            let pid = inner.meta(&id).await.unwrap().pid.expect("a process");
-            assert!(!r.process_gone(&id).await, "its process runs");
+            let pid = inner
+                .meta(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .pid
+                .expect("a process");
+            assert!(!r.process_gone(&id).await.unwrap(), "its process runs");
             // the end is being recorded (the job layer's `finish` holds the id), then the process ends
             saman::lock(&inner.finishing).insert(id.clone());
             draugr::kill_group(pid, Duration::from_secs(5), &draugr::RealSignaller).await;
             assert!(
-                !r.process_gone(&id).await,
+                !r.process_gone(&id).await.unwrap(),
                 "its end is being recorded: the process is gone, the job is not lost"
             );
             // the job's own watch sees the process end and returns (its record is held off by the mark): the order is the
@@ -205,7 +337,10 @@ fn a_job_whose_end_is_being_recorded_is_not_a_dead_wait() {
                 .expect("the watch returned");
             // nothing records it and nothing watches it: lost
             saman::lock(&inner.finishing).remove(&id);
-            assert!(r.process_gone(&id).await, "nothing records its end");
+            assert!(
+                r.process_gone(&id).await.unwrap(),
+                "nothing records its end"
+            );
         })
     })
     .unwrap();
@@ -237,7 +372,7 @@ fn an_input_job_is_readable_after_it_failed() {
                     own: forseti::Priority::P3,
                     spec,
                     place: Default::default(),
-                    pending: serde_json::Value::Null,
+                    pending: None,
                     inputs: None,
                 },
                 now() as u64,
@@ -261,7 +396,11 @@ fn an_input_job_is_readable_after_it_failed() {
                 Some(failure),
                 now() as u64,
             );
-            let row = r.get("xin1").await.expect("an input job has a row");
+            let row = r
+                .get("xin1")
+                .await
+                .unwrap()
+                .expect("an input job has a row");
             assert_eq!(row.kind, ExecKind::Input, "{row:?}");
             assert_eq!(row.artifact.as_deref(), Some("deny-data"), "{row:?}");
             assert!(
@@ -303,8 +442,8 @@ fn a_detached_job_row_says_its_runner_is_unreachable() {
     j.phase = Phase::Detached {
         runner: "r1".into(),
         attempt: 1,
-        grace_until: 900,
         since: 300,
+        kept: None,
     };
     assert_eq!(
         queued::unreachable_of(&j),
@@ -340,18 +479,29 @@ fn the_row_of_a_detached_job_carries_the_unreachable_mark() {
                     &testkit::ctx(101),
                 )
                 .unwrap();
-                // the link is lost at 300 with a grace far past any clock the test sees
-                s.apply(
-                    "xin",
-                    Event::LinkLost {
-                        grace_until: Some(4_000_000_000),
+                // the link is lost at 300, and the grace of the attempt goes on
+                s.apply("xin", Event::LinkLost { runs_on: true }, &testkit::ctx(300))
+                    .unwrap();
+                let attempt = Attempt {
+                    runner: "r1".into(),
+                    nonce: hofr::Nonce([1; 16]),
+                    state: AttemptState::Detached {
+                        since: 300,
+                        grace_until: 900,
                     },
-                    &testkit::ctx(300),
-                )
-                .unwrap();
+                    grace_s: 600,
+                    log_offset: 0,
+                    box_s: 0,
+                    held: false,
+                    why: None,
+                    heard: 0,
+                    asked: None,
+                    stop: None,
+                };
+                s.put_attempts("xin", &[(1, attempt)]).unwrap();
             }
             let r = open(b, d.path());
-            let row = r.get("xin").await.expect("the job");
+            let row = r.get("xin").await.unwrap().expect("the job");
             assert_eq!(row.status, ExecStatus::Running, "{row:?}");
             assert_eq!(
                 row.unreachable,

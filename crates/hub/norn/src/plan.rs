@@ -9,7 +9,7 @@
 
 use serde_json::Value;
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
 use urdr::graph::{Tx, WriteError};
 
 use crate::scope::Caller;
@@ -19,7 +19,7 @@ use crate::scope::Caller;
 pub struct PlanNew {
     /// Its id; none: a new one in its project (`tracker::new_id`).
     pub id: Option<String>,
-    pub project: Option<i64>,
+    pub home: Home,
     pub title: Option<String>,
     pub body: Option<String>,
     /// The word its tasks give it (a record file's head, from the importer); none: `open`.  Not a state of its own.
@@ -62,14 +62,14 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
         PlanOp::Create(p) => {
             let id = match p.id {
                 Some(id) => id,
-                None => crate::tracker::new_id(tx, "plan", p.project)?,
+                None => crate::tracker::new_id(tx, "plan", p.home.project_n())?,
             };
             entity::create(
                 tx,
                 EntityNew {
                     id,
                     kind: "plan".into(),
-                    project: p.project,
+                    home: p.home,
                     title: p.title,
                     status: Some(p.status.unwrap_or_else(|| "open".into())),
                     body: p.body,
@@ -99,7 +99,7 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
                 },
             )?;
             entity::by_n(tx.sql(), plan.n)?
-                .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
+                .ok_or_else(|| WriteError::Missing(format!("no such plan: {}", plan.id)))
         }
         PlanOp::Mutations { plan, rows } => {
             crate::tracker::ops::piece_writable(&plan)?;
@@ -121,7 +121,7 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
                 )?;
             }
             entity::by_n(tx.sql(), plan.n)?
-                .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
+                .ok_or_else(|| WriteError::Missing(format!("no such plan: {}", plan.id)))
         }
         PlanOp::Status { plan, word } => {
             if plan.status.as_deref() != Some(word.as_str()) {
@@ -136,7 +136,7 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
                 )?;
             }
             entity::by_n(tx.sql(), plan.n)?
-                .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
+                .ok_or_else(|| WriteError::Missing(format!("no such plan: {}", plan.id)))
         }
     }
 }

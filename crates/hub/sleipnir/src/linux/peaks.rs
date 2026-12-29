@@ -23,7 +23,7 @@ pub struct Proc {
     pub hwm_kib: u64,
 }
 
-pub use super::result::Peak;
+pub use crate::jobs::result::Peak;
 
 /// The unit of a process with ARGV: the captures of PATTERN joined with `:` (an optional group that did not match is
 /// left out); without a pattern, or when it does not match, the first argument that is a path (it has a `/`, and is

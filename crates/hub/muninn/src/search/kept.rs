@@ -7,14 +7,18 @@
 //! - `consent`: the user's consent to download (`model`: the built-in model's, `engine`: the local engine's GGUF and
 //!   asset); the body is the consent as JSON ([`super::download::Consent`]);
 //! - `install`: a model's install row (`name` is the model), as JSON ([`super::install::Install`]);
-//! - `pin`: a vector server's pinned certificate (`name` is the provider), its sha256.
+//! - `pin`: a vector server's pinned certificate (`name` is the provider), its sha256;
+//! - `serving`: this machine's vector server runs; the body is the address that it was asked for. The row is there after
+//!   the end of a process that had the server on, so the next process can tell the user that it is off.
 //!
 //! The one writer of each kind: consent by [`put_consent`] (the consent calls of `search/mod.rs`), the install row by
 //! [`super::install::Installs::apply`] through [`put_install`], the pin by [`put_pin`] and [`del_pin`] (the pin on first
-//! use, and `search/forget-pin`). Every write goes through this module.
+//! use, and `search/forget-pin`), the server's row by [`put_serving`] and [`take_serving`]. Every write goes through this module.
 //!
-//! The first hub that opens the file takes over the rows an older hub kept in `runtime.db`'s `kv` ([`open`]).
+//! The first hub that opens the file takes over the rows an older hub kept in `runtime.db`'s `kv` ([`take_over_at`]).
 
+use runstav::stores::{Kind, Stores};
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 
 /// The one table.
@@ -41,37 +45,60 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `search.db` in HUB_DIR on its own store thread, then take over what an older hub kept in RUNTIME's
 /// `kv` (once: only a file that holds no row takes it).
+#[cfg(any(test, feature = "test-support"))]
 pub async fn open(
     hub_dir: &Path,
     runtime: &urdr::Handle,
     disks: &urdr::disk::Disks,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    let dir = hub_dir.to_owned();
-    let disks = disks.clone();
-    let (store, kept) = crate::clock::blocking(move |b| spawn_on(b, &dir, &disks)).await??;
+    open_at(&Stores::under(hub_dir), runtime, disks).await
+}
+
+/// Open (or make) `search.db` where STORES has it, then take over what an older hub kept in RUNTIME's `kv` (once: only a
+/// file that holds no row takes it).
+async fn open_at(
+    stores: &Stores,
+    runtime: &urdr::Handle,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    let (stores, disks) = (stores.clone(), disks.clone());
+    let (store, kept) = crate::clock::blocking(move |b| spawn_at(b, &stores, &disks)).await??;
     carry_over(runtime, &kept).await?;
     Ok((store, kept))
 }
 
 /// `search.db` in HUB_DIR on its own store thread (0600, WAL, every commit synced: a user's decision), made or moved
-/// forward by its schema; nothing moved in from `runtime.db` ([`open`] does that).
+/// forward by its schema; nothing moved in from `runtime.db` (`open` does that).
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     spawn_on(b, hub_dir, &urdr::disk::Disks::default())
 }
 
 /// [`spawn`] with the store on DISKS (the hub's: one pressure for each disk of its stores).
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_on(
     b: &saman::Blocking,
     hub_dir: &Path,
     disks: &urdr::disk::Disks,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    let path = hub_dir.join("search.db");
+    spawn_at(b, &Stores::under(hub_dir), disks)
+}
+
+/// `search.db` where STORES has it ([`Stores::to_open`]), on its own store thread, with the store on DISKS (0600, WAL, every
+/// commit synced: a user's decision). Nothing moves in from `runtime.db` ([`take_over_at`] does that).
+pub fn spawn_at(
+    b: &saman::Blocking,
+    stores: &Stores,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    let path = stores.to_open(b, Kind::Search)?;
     let spec = urdr::StoreSpec {
         path: path.clone(),
         mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+        must_exist: stores.must_exist(Kind::Search),
         schema: Some(&SCHEMA),
     };
-    urdr::Store::spawn_on(b, spec, disks).map_err(|e| match e {
+    urdr::Store::spawn_on(b, spec, disks, saman::beat::Health::Shown).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }
@@ -83,13 +110,18 @@ pub fn spawn_on(
 #[cfg(test)]
 pub(crate) async fn open_test(dir: &Path) -> (urdr::Store, urdr::Handle) {
     let at = dir.to_owned();
-    let (_runtime, handle) = crate::clock::blocking(move |b| crate::runtime_db::open(b, &at))
+    let (runtime, handle) = crate::clock::blocking(move |b| crate::runtime_db::open(b, &at))
         .await
         .unwrap()
         .unwrap();
-    open(dir, &handle, &urdr::disk::Disks::default())
+    let opened = open(dir, &handle, &urdr::disk::Disks::default())
         .await
-        .unwrap()
+        .unwrap();
+    // `runtime.db` was only read for what to move: it ends here, joined, so the next open of it in this process (a
+    // test's restart) finds its lease free. A drop on the runtime only asks its thread to end.
+    drop(handle);
+    end_test(runtime).await;
+    opened
 }
 
 /// A test's end for STORE: its thread stopped and joined, on a blocking thread (never a blocking stop on the runtime), so
@@ -128,19 +160,7 @@ async fn carry_over(runtime: &urdr::Handle, kept: &urdr::Handle) -> villa::Resul
     if held > 0 {
         return Ok(());
     }
-    let old: Vec<(String, String)> = runtime
-        .read(|c| {
-            let mut st = c.prepare(
-                "select key, value from kv where key in ('search.consent', 'search.consent.engine') \
-                 or key like 'search.install.%' or key like 'vectors.pin.%'",
-            )?;
-            let rows = st
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .map_err(io("runtime.db's kv does not read"))?;
+    let old = old_rows(runtime).await?;
     if old.is_empty() {
         return Ok(());
     }
@@ -164,6 +184,49 @@ async fn carry_over(runtime: &urdr::Handle, kept: &urdr::Handle) -> villa::Resul
         crate::gateway::kv_del(runtime, key).await;
     }
     Ok(())
+}
+
+/// The rows of `runtime.db`'s `kv` that an older hub kept there, by key.
+async fn old_rows(runtime: &urdr::Handle) -> villa::Result<Vec<(String, String)>> {
+    runtime
+        .read(|c| {
+            let mut st = c.prepare(
+                "select key, value from kv where key in ('search.consent', 'search.consent.engine') \
+                 or key like 'search.install.%' or key like 'vectors.pin.%'",
+            )?;
+            let rows = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .map_err(|e| villa::Error::io(format!("runtime.db's kv does not read: {e}")))
+}
+
+/// [`take_over_at`] with the file in HUB_DIR.
+#[cfg(test)]
+async fn take_over(
+    hub_dir: &Path,
+    runtime: &urdr::Handle,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<()> {
+    take_over_at(&Stores::under(hub_dir), runtime, disks).await
+}
+
+/// In the hub, before the process of the search opens the file: what an older hub kept in RUNTIME's `kv` goes into
+/// the `search.db` of STORES, and the file is closed again. With no such row the file is not opened: the process of a hub that
+/// was killed can have it for a moment still.
+pub async fn take_over_at(
+    stores: &Stores,
+    runtime: &urdr::Handle,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<()> {
+    if old_rows(runtime).await?.is_empty() {
+        return Ok(());
+    }
+    let (store, kept) = open_at(stores, runtime, disks).await?;
+    drop(kept);
+    crate::clock::blocking(move |_b| store.shutdown()).await
 }
 
 async fn get(db: &urdr::Handle, kind: &'static str, name: &str) -> Option<String> {
@@ -264,6 +327,23 @@ pub async fn change_install<T: Send + 'static>(
     }
 }
 
+/// The vector server runs, asked for at LISTEN.
+pub async fn put_serving(db: &urdr::Handle, listen: &str) {
+    put(db, "serving", "", listen).await
+}
+
+/// The address of the vector server that was on, taken away: it is off now.
+pub async fn take_serving(db: &urdr::Handle) -> Option<String> {
+    let listen = get(db, "serving", "").await?;
+    let gone = db
+        .write(|c| Ok(c.execute("delete from kept where kind = 'serving'", [])?))
+        .await;
+    if let Err(e) = gone {
+        tracing::warn!("cannot write search.db: {e}");
+    }
+    Some(listen)
+}
+
 /// PROVIDER's pinned certificate sha256.
 pub async fn pin(db: &urdr::Handle, provider: &str) -> Option<String> {
     get(db, "pin", provider).await
@@ -303,18 +383,60 @@ mod tests {
     use crate::search::{
         store_consent, store_engine_consent, stored_consent, stored_engine_consent,
     };
+    use runstav::stores::Numbers;
 
     fn run(f: impl std::future::Future<Output = ()>) {
         saman::block_on_current(f)
     }
 
+    /// The search's process opens the file in the folder of its number, and none at number 0.
+    #[test]
+    fn the_file_is_in_the_folder_of_its_number() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let numbers = Numbers::WITHOUT_STATE_FILE.with(Kind::Search, 2);
+            let stores = Stores::at(d.path(), d.path(), numbers);
+            eitri::fs::create_dir_all(b, stores.folder(Kind::Search)).unwrap();
+            let disks = urdr::disk::Disks::default();
+            let missing = spawn_at(b, &stores, &disks).map(drop).unwrap_err();
+            let file = stores.file(Kind::Search);
+            assert!(
+                missing.message().contains(&*file.to_string_lossy()),
+                "{missing}"
+            );
+            assert!(!eitri::fs::present(b, &file), "none is made");
+            // as an update makes it, in its own folder
+            spawn(b, &stores.folder(Kind::Search)).unwrap().0.shutdown();
+            let (store, _h) = spawn_at(b, &stores, &disks).unwrap();
+            assert!(!eitri::fs::present(
+                b,
+                Stores::under(d.path()).file(Kind::Search)
+            ));
+            store.shutdown();
+        })
+        .unwrap();
+    }
+
     /// A schema change of runtime.db: the file is left at a number below the chain's base (as an older binary leaves
-    /// it), so the next open, through the schema manager, backs it up and makes it again, empty (what every update that
-    /// changes runtime.db's schema does).
-    fn rebuild_runtime_db(hub: &Path) {
-        let c = urdr::open_fixture(&hub.join("runtime.db")).unwrap();
-        c.execute("update meta set value = '6' where key = 'schema'", [])
-            .unwrap();
+    /// it), and the update, which alone may do it, makes it again, empty (what every update that changes runtime.db's
+    /// schema does). The hub's start after it changes nothing.
+    async fn rebuild_runtime_db(hub: &Path) {
+        let at = hub.join("runtime.db");
+        crate::clock::blocking(move |b| {
+            let c = urdr::open_fixture(&at).unwrap();
+            c.execute("update meta set value = '6' where key = 'schema'", [])
+                .unwrap();
+            drop(c);
+            let update = urdr::schema::Install {
+                commit: "dev",
+                backup_root: at.with_file_name("backup"),
+                by: urdr::schema::By::Update { accept_loss: true },
+                log: urdr::schema::Log::default(),
+            };
+            drop(urdr::schema::open(b, &crate::runtime_db::SCHEMA, &at, &update).unwrap());
+        })
+        .await
+        .unwrap();
     }
 
     fn consent_of(model: &str, bytes: u64) -> Consent {
@@ -381,7 +503,7 @@ mod tests {
                     .unwrap();
                 stop(runtime, store).await;
             }
-            rebuild_runtime_db(hub);
+            rebuild_runtime_db(hub).await;
             let (_runtime, (_store, kept)) = start(hub).await;
             assert_eq!(stored_engine_consent(&kept).await, Some(consent));
             let ready = Installs::new(kept)
@@ -406,7 +528,7 @@ mod tests {
                 store_consent(&kept, &consent).await;
                 stop(runtime, store).await;
             }
-            rebuild_runtime_db(dir.path());
+            rebuild_runtime_db(dir.path()).await;
             let (_runtime, (_store, kept)) = start(dir.path()).await;
             assert_eq!(stored_consent(&kept).await, Some(consent));
         })
@@ -423,7 +545,7 @@ mod tests {
                 put_pin(&kept, "team", "cd34").await;
                 stop(runtime, store).await;
             }
-            rebuild_runtime_db(dir.path());
+            rebuild_runtime_db(dir.path()).await;
             let (_runtime, (_store, kept)) = start(dir.path()).await;
             assert_eq!(pin(&kept, "desk").await.as_deref(), Some("ab12"));
             assert!(del_pin(&kept, "desk").await);
@@ -504,10 +626,12 @@ mod tests {
                 }
             };
             {
-                let (_store, kept) = open(hub, &runtime.1, &urdr::disk::Disks::default())
+                let (store, kept) = open(hub, &runtime.1, &urdr::disk::Disks::default())
                     .await
                     .unwrap();
                 check(kept).await;
+                // ended, joined: the next open finds the file's lease free
+                end_test(store).await;
             }
             // a row that comes to `kv` after the move is not taken: the store holds rows
             kv_set(&runtime.1, "search.install.z", row).await;
@@ -521,6 +645,26 @@ mod tests {
                 Some(row),
                 "and left alone"
             );
+        })
+    }
+
+    /// The hub's start before the process of the search: the old rows are in the store, which the process can open at once;
+    /// and with no old row the hub does not open the store, which a process that still ends can have.
+    #[test]
+    fn the_hub_takes_the_old_rows_over_and_leaves_the_file_to_its_search() {
+        run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, disks) = (dir.path(), urdr::disk::Disks::default());
+            let runtime = runtime_at(hub).await;
+            kv_set(&runtime.1, "vectors.pin.desk", "ab12").await;
+            take_over(hub, &runtime.1, &disks).await.unwrap();
+            let at = hub.to_owned();
+            let opened = crate::clock::blocking(move |b| spawn(b, &at)).await;
+            let (store, kept) = opened.unwrap().unwrap();
+            assert_eq!(pin(&kept, "desk").await.as_deref(), Some("ab12"));
+
+            take_over(hub, &runtime.1, &disks).await.unwrap();
+            end_test(store).await;
         })
     }
 }

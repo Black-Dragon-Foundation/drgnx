@@ -76,6 +76,8 @@ pub fn stage(
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(b, &new, &dest)?;
+    // the record may name this version next: its files and its name are on the disk first
+    super::folders::flush(b, &dest)?;
     Ok(Staged {
         bytes: size_of(b, &manifest, &dest),
         commit: manifest.commit.clone(),
@@ -95,7 +97,7 @@ pub fn adopt_flat(
     layout: &Layout,
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<Option<String>> {
-    let bin = layout.stable();
+    let bin = layout.root.join("bin").join(super::swap::OLD_PROGRAM);
     if layout.current_id(b).is_some()
         || !eitri::fs::symlink_metadata(b, &bin).is_ok_and(|m| m.is_file())
     {
@@ -120,6 +122,8 @@ pub fn adopt_flat(
     let copied = copy_flat(b, layout, &bin, &new).and_then(|()| {
         let mut m = Manifest::compute(b, &new, &build_id)?;
         m.commit = commit;
+        // a build from before `versions/` reads no record of the store folders
+        m.state_form = 0;
         if let Some(p) = said.get("runner_proto").and_then(Value::as_u64) {
             m.runner_proto = u32::try_from(p).unwrap_or(m.runner_proto);
         }
@@ -134,14 +138,16 @@ pub fn adopt_flat(
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(b, &new, &dest)?;
+    super::folders::flush(b, &dest)?;
     super::swap::swap(b, layout, &id)?;
     Ok(Some(id))
 }
 
 /// The flat install's binary BIN and its `bundle/` copied into NEW (a version folder being made).
 fn copy_flat(b: &saman::Blocking, layout: &Layout, bin: &Path, new: &Path) -> villa::Result<()> {
-    hlaup::copy(b, bin, &new.join("bin").join("ratatoskr"))
-        .map_err(|e| villa::Error::io(format!("bin/ratatoskr: {e}")))?;
+    let program = Path::new("bin").join(super::swap::OLD_PROGRAM);
+    hlaup::copy(b, bin, &new.join(&program))
+        .map_err(|e| villa::Error::io(format!("{}: {e}", program.display())))?;
     copy_tree(b, &layout.root.join("bundle"), &new.join("bundle"))
 }
 
@@ -200,7 +206,7 @@ fn judged(
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<()> {
     manifest.verify(b, dir)?;
-    let said = ask(&dir.join("bin").join("ratatoskr"))?;
+    let said = ask(&dir.join("bin").join(super::swap::program_in(manifest)))?;
     let text = |k: &str| said.get(k).and_then(Value::as_str).unwrap_or("");
     if text("commit") != manifest.commit || text("build_id") != manifest.build_id {
         return Err(villa::Error::invalid(format!(

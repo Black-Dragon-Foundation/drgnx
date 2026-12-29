@@ -31,15 +31,38 @@ pub struct ScaleChange {
     pub scale: Scale,
 }
 
-/// The real clock, through `stund`, for the engine's clock cells (the app has none yet).
+/// The real time, for those that only ask `now()` (the frame plan, the GPU). Its sleep never ends: a direct sleep on
+/// the UI thread, which has no runtime, ends the editor. An engine whose clock cells must tick takes [`UiClock`].
 pub(crate) struct Clock;
 
 impl stund::Provider for Clock {
     fn sleep(
         &self,
+        _: Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn now(&self) -> Duration {
+        stund::now()
+    }
+}
+
+/// The clock of an engine that the UI thread drives. That thread has no runtime, so a sleep runs on the engine's
+/// pool, and the thread only polls its end.
+pub(crate) struct UiClock(pub saman::Handle);
+
+impl stund::Provider for UiClock {
+    fn sleep(
+        &self,
         d: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        Box::pin(stund::sleep(d))
+        let slept = self.0.spawn("app:ui-clock", stund::sleep(d));
+        Box::pin(async move {
+            if let Err(e) = slept.await {
+                tracing::debug!("a clock's sleep ended early: {e}");
+            }
+        })
     }
 
     fn now(&self) -> Duration {
@@ -70,23 +93,23 @@ fn display_id(o: &OutputEv) -> Option<DisplayId> {
     u32::try_from(o.id).ok().map(DisplayId)
 }
 
-/// The scale of window WIN: the model's, with the compositor's own scale PREFERRED120 (times 120) as the output's while
-/// the window is on no known display.
+/// The scale of window WIN: the model's zooms, with the compositor's own scale for the window, PREFERRED120 (times
+/// 120), as the output's. A display's own record says only an integer on Wayland (1.25 is 2 there), and the shell draws
+/// and measures the pointer at PREFERRED120.
 fn scale_of(screens: &Screens, win: &Window, preferred120: u32) -> Scale {
-    let mut s = screens.scale(win, Some(FOCUSED_PANE), None);
-    let known = win.display().is_some_and(|d| screens.display(d).is_some());
-    if !known && preferred120 > 0 {
-        s.output = preferred120 as f32 / 120.0;
+    Scale {
+        output: preferred120 as f32 / 120.0,
+        ..screens.scale(win, Some(FOCUSED_PANE), None)
     }
-    s
 }
 
 impl Displays {
     pub fn new() -> villa::Result<Displays> {
         let pool = Arc::new(saman::Executor::new(1)?);
+        let clock = Arc::new(UiClock(pool.handle()));
         Ok(Displays {
             screens: Screens::new(),
-            engine: Engine::new(pool, Arc::new(Clock)),
+            engine: Engine::new(pool, clock),
             slots: BTreeMap::new(),
         })
     }
@@ -256,5 +279,25 @@ impl Displays {
             generation: slot.generation,
             scale: now,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Waker};
+
+    /// The thread that draws has no runtime: the sleep of its clock must be polled there without one.
+    #[test]
+    fn the_sleep_of_a_ui_clock_is_polled_on_a_thread_with_no_runtime() {
+        let pool = saman::Executor::new(1).expect("a pool");
+        let clock = UiClock(pool.handle());
+        let mut sleep = stund::Provider::sleep(&clock, Duration::from_secs(3600));
+        assert!(
+            saman::Handle::current().is_err(),
+            "this thread has a runtime"
+        );
+        let cx = &mut Context::from_waker(Waker::noop());
+        assert!(sleep.as_mut().poll(cx).is_pending());
     }
 }

@@ -8,7 +8,7 @@
 //! A model holds each datum once: a field a document reads is a plain field (`Tab.title`, `Window.left_visible`), and
 //! the rest of the data is kept whole in a [`Keep`] field. The tab strip's membership is the group's `tabs` list.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use smidja::model::{Bottom, Center, Left, Parked, Right, SavedLayout};
@@ -30,6 +30,8 @@ tafl::model! {
         pub title: String,
         pub icon: String,
         pub marks: Keep<Vec<String>>,
+        /// The tab's file was deleted while it showed (read from `marks`, for the tab strip).
+        pub gone: bool,
         pub dirty: bool,
         pub changed: bool,
         pub placeholder: bool,
@@ -46,6 +48,9 @@ tafl::model! {
         pub preview: Option<u64>,
         pub mru: Keep<Vec<TabId>>,
         pub temp: Keep<Option<TempLayout>>,
+        /// The group its window was worked in last, when the window has two groups or more ([`Models::write`] derives it
+        /// from the window's `active_group`): its current tab has a line.
+        pub marked: bool,
     }
 }
 
@@ -122,6 +127,7 @@ fn tab_model(t: &smidja::Tab) -> Tab {
         title: t.title.clone(),
         icon: t.icon.clone(),
         marks: Keep(t.marks.clone()),
+        gone: t.marks.iter().any(|m| m == crate::pane::GONE),
         dirty: t.dirty,
         changed: t.changed,
         placeholder: t.placeholder,
@@ -145,9 +151,19 @@ fn tab_data(m: &Tab) -> smidja::Tab {
     }
 }
 
+/// The groups of WINDOWS that carry the sign of the group worked in last: each window's `active_group`, when the
+/// window has two groups or more.
+fn marked_groups<'a>(windows: impl Iterator<Item = &'a OsWindow>) -> BTreeSet<u64> {
+    windows
+        .filter(|w| w.center.tree.leaves().len() > 1)
+        .map(|w| w.center.active_group.0)
+        .collect()
+}
+
 /// A group's scalars as the model has them (its `tabs` list is the caller's).
-fn group_model(g: &smidja::Group, tabs: List<Tab>) -> Group {
+fn group_model(g: &smidja::Group, tabs: List<Tab>, marked: bool) -> Group {
     Group {
+        marked,
         id: g.id.0,
         tabs,
         active: g.active.map(|t| t.0),
@@ -467,6 +483,15 @@ impl Models {
                 lists.insert(g.id.0, e.list::<Tab>());
             }
         }
+        let before = marked_groups(snap.parts.windows.iter());
+        let mut windows: BTreeMap<u64, &OsWindow> =
+            snap.parts.windows.iter().map(|w| (w.id.0, w)).collect();
+        for c in changes {
+            if let Change::Window(win) = c {
+                windows.insert(win.id.0, win);
+            }
+        }
+        let marked = marked_groups(windows.into_values());
         let this = *self;
         e.write(Origin::Model, |w| {
             // tabs: their fields, then the root's list
@@ -493,15 +518,26 @@ impl Models {
                     match snap.groups.iter().find(|x| x.id == g.id.0) {
                         Some(have) => {
                             order(w, have.list, &have.members, &want);
-                            let m = group_model(g, have.list);
+                            let m = group_model(g, have.list, marked.contains(&g.id.0));
                             have.obj.update(w, |x| *x = m);
                         }
                         None => {
                             let list = lists[&g.id.0];
                             order(w, list, &[], &want);
-                            groups.push((g.id.0, w.insert(group_model(g, list))));
+                            let m = group_model(g, list, marked.contains(&g.id.0));
+                            groups.push((g.id.0, w.insert(m)));
                         }
                     }
+                }
+            }
+            // the sign of the group worked in last: of a group whose window changed it, and of no other
+            for (id, o) in &groups {
+                let written = changes
+                    .iter()
+                    .any(|c| matches!(c, Change::Group(g) if g.id.0 == *id));
+                let now = marked.contains(id);
+                if !written && now != before.contains(id) {
+                    o.update(w, |x| x.marked = now);
                 }
             }
             // windows: their fields; a new one is an object not yet in the list

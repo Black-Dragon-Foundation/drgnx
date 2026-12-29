@@ -1,65 +1,252 @@
-//! Buffer pool policy for a shell that presents through shared-memory buffers.
+//! The buffers of a window whose pictures are painted straight into the memory that the compositor reads.
 //!
-//! Wayland-free: the pool decides which buffer a frame is drawn into, how old its contents are (the host repairs from
-//! the age), and which buffers may go; the shell owns the memory and the protocol objects.  One buffer is enough
-//! when idle and two are used in motion (a third only if a measurement says it helps); buffers idle for more than
-//! `IDLE_NS` are released, keeping one.
+//! [`Pool`] is the one owner of a buffer's state: who may write into it, what its pixels are, and what it lacks. It knows no
+//! Wayland: the shell makes the memory and the protocol objects, and tells the pool what the compositor said. Three names:
 //!
-//! Ages follow the usual convention: after `submitted` has run G times, a buffer last submitted as submission g has
-//! age `G - g + 1` (1 is the previous frame); 0 is a buffer that was never written.
+//! - the **source** is the buffer that was committed last: the next picture is made from it;
+//! - the **target** is the buffer that the next picture is painted into. It is never the source, also when the compositor gave
+//!   the source back early ([`crate::slots`] has the rule of the choice);
+//! - the **leases** ([`Leases`]) are a counted hold on the memory of both, for the whole paint. The memory goes when the last
+//!   hold on it ends, whatever happens to the buffer meanwhile.
+//!
+//! | State | Pixels | Who writes them | Goes to |
+//! |---|---|---|---|
+//! | free | known or not | nobody | begun |
+//! | begun: the target | not known from the first write on | who has the leases | held by [`Pool::commit`]; free by [`Pool::give_back`] |
+//! | held | known; an older one owes the damage of the commits since | nobody | free by [`Pool::released`] |
+//! | gone | - | who still has a lease | the memory goes with the last lease |
+//!
+//! A picture that was begun and not committed leaves pixels that no commit describes: the buffer owes everything then, so it
+//! can never look right by its age. One target is open at a time. Nothing here waits: with no buffer free there is no picture,
+//! and the next release is the moment for one. Buffers that were idle for more than [`IDLE_NS`] go, all but the newest.
 
 use crate::geom::Rect;
+use crate::prim::Target;
+use crate::slots::{Rules, Slots};
 use kvardi::Px;
+use std::ptr::NonNull;
+use std::sync::{Arc, Weak};
 
 /// A quiet period after which idle buffers are released (2 s).
 pub const IDLE_NS: u64 = 2_000_000_000;
-/// The most buffers in use at once.
-pub const MAX_BUFFERS: usize = 2;
-/// The most buffers when the pacer is idle and every buffer is busy (the compositor holds them).
-pub const GROWN_BUFFERS: usize = 3;
+/// The most buffers of a window: the source, one that the compositor still holds, and the target.
+pub const MAX_BUFFERS: usize = 3;
 /// The damage of more rectangles than this becomes its bounding box (as the damage tracker's merge).
 pub const MAX_RECTS: usize = 32;
 
-/// A buffer the pool handed out.
+/// The pixels of one buffer: premultiplied ARGB words, `stride` words from one row to the next. Whoever made the memory
+/// frees it when the value is dropped.
+pub struct Memory {
+    px: NonNull<u32>,
+    stride: usize,
+    w: i32,
+    h: i32,
+    _owner: Box<dyn Send + Sync>,
+}
+
+// SAFETY: the words are plain memory that OWNER keeps for as long as the value lives. They are reached only through
+// `Leases`, of which there is one for a buffer that may be written ([`Pool::begin`]).
+unsafe impl Send for Memory {}
+// SAFETY: as above: a shared `Memory` gives out no pixels.
+unsafe impl Sync for Memory {}
+
+impl Memory {
+    /// The `h` rows of `stride` words at PX, which OWNER keeps and frees when it is dropped.
+    ///
+    /// # Safety
+    /// PX must be valid for reads and writes of `stride * h` words until OWNER is dropped, and nothing else in this process
+    /// may write there or hold a reference to it.
+    pub unsafe fn new(
+        px: NonNull<u32>,
+        stride: usize,
+        (w, h): (i32, i32),
+        owner: impl Send + Sync + 'static,
+    ) -> Memory {
+        Memory {
+            px,
+            stride,
+            w: w.max(0),
+            h: h.max(0),
+            _owner: Box::new(owner),
+        }
+    }
+
+    /// A buffer of plain memory, for a picture that no compositor reads.
+    pub fn plain(w: i32, h: i32) -> Memory {
+        let (w, h) = (w.max(1), h.max(1));
+        let mut words = vec![0u32; w as usize * h as usize];
+        let px = NonNull::from(words.as_mut_slice()).cast();
+        // SAFETY: the vector has `w * h` words and is never touched again but to free it.
+        unsafe { Memory::new(px, w as usize, (w, h), words) }
+    }
+
+    fn words(&self) -> usize {
+        self.stride * self.h as usize
+    }
+}
+
+impl std::fmt::Debug for Memory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Memory({}x{}, stride {})", self.w, self.h, self.stride)
+    }
+}
+
+/// The picture that is on the screen, to read from: rows of `stride` words, as large as the target.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub px: &'a [u32],
+    pub stride: usize,
+}
+
+/// What a paint works with.
+pub struct Canvas<'a> {
+    pub target: Target<'a>,
+    /// `None`: there is no picture of this size, so the new one is painted whole.
+    pub source: Option<Source<'a>>,
+    /// What the target lacks of the source; `None`: everything.
+    pub owed: Option<&'a [Rect]>,
+}
+
+/// The hold on the memory of one picture: its target, to write, and the source, to read. It can go to another thread and
+/// come back. Dropped, it frees nothing that somebody else still holds, and the pool keeps the target open: the holder gives
+/// it back ([`Pool::commit`], [`Pool::give_back`]).
+#[derive(Debug)]
+pub struct Leases {
+    target: Arc<Memory>,
+    source: Option<Arc<Memory>>,
+    age: u32,
+    owed: Option<Vec<Rect>>,
+    /// Something may have been written into the target.
+    written: bool,
+}
+
+impl Leases {
+    /// The size of the picture, device px.
+    pub fn size(&self) -> (i32, i32) {
+        (self.target.w, self.target.h)
+    }
+
+    /// How many commits ago the target's pixels were the window's; 0: they are not known.
+    pub fn age(&self) -> u32 {
+        self.age
+    }
+
+    /// What the target lacks of the source; `None`: everything.
+    pub fn owed(&self) -> Option<&[Rect]> {
+        self.owed.as_deref()
+    }
+
+    /// The target and the source, to paint with. From here on the target's old pixels count as gone.
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        self.written = true;
+        let t = &self.target;
+        // SAFETY: the pool gave out this one lease for the target and gives out no other before this one ends, so the
+        // slice is the only reference to the words; `&mut self` keeps it the only one of this lease.
+        let px = unsafe { std::slice::from_raw_parts_mut(t.px.as_ptr(), t.words()) };
+        Canvas {
+            target: Target {
+                px,
+                w: t.w,
+                h: t.h,
+                stride: t.stride,
+                origin: (0, 0),
+            },
+            source: self.source.as_deref().map(|s| Source {
+                px: read(s),
+                stride: s.stride,
+            }),
+            owed: self.owed.as_deref(),
+        }
+    }
+
+    /// A copy of the target's pixels, rows packed (a test, a picture for a file).
+    pub fn pixels(&self) -> Vec<u32> {
+        packed(&self.target)
+    }
+
+    /// A copy of the source's pixels, rows packed.
+    pub fn source_pixels(&self) -> Option<Vec<u32>> {
+        self.source.as_deref().map(packed)
+    }
+
+    /// The target's memory, to see when it goes.
+    pub fn memory(&self) -> Weak<Memory> {
+        Arc::downgrade(&self.target)
+    }
+
+    /// The source's memory, to see when it goes.
+    pub fn source_memory(&self) -> Option<Weak<Memory>> {
+        self.source.as_ref().map(Arc::downgrade)
+    }
+}
+
+/// The words of M, which nobody writes while its lease lives.
+fn read(m: &Memory) -> &[u32] {
+    // SAFETY: a target is written through `&mut Leases` only, and a source is no target while a lease on it lives.
+    unsafe { std::slice::from_raw_parts(m.px.as_ptr(), m.words()) }
+}
+
+fn packed(m: &Memory) -> Vec<u32> {
+    let w = m.w as usize;
+    let rows = read(m).chunks(m.stride.max(1));
+    rows.flat_map(|r| &r[..w]).copied().collect()
+}
+
+/// Why there is no target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BufferSlot {
+pub enum Refused<E> {
+    /// A target is open already: its picture is on its way.
+    Open,
+    /// No buffer may be written into: a release is needed first.
+    Busy,
+    /// The memory of a new buffer could not be made.
+    Memory(E),
+}
+
+/// A picture that [`Pool::commit`] took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// The buffer's number.
     pub id: usize,
-    /// 0 = never written (a new buffer); 1 = holds the previous frame, and so on.
-    pub age: u32,
-    pub w: i32,
-    pub h: i32,
+    /// Nothing of the picture is on the screen yet: all of it is new.
+    pub whole: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Free,
-    /// Handed out by `begin`, not yet submitted.
+    /// The target: [`Pool::begin`] gave out its leases.
     Begun,
-    /// Submitted; the compositor owns it until `released`.
+    /// Committed; the compositor has it until [`Pool::released`].
     Held,
 }
 
 #[derive(Debug)]
-struct Slot {
+struct Buffer {
+    /// Never used again for another buffer of the pool.
     id: usize,
-    w: i32,
-    h: i32,
+    memory: Arc<Memory>,
     state: State,
-    /// The submission this buffer's contents come from (0 = never written).
-    written: u64,
 }
 
-#[derive(Debug, Default)]
+impl Buffer {
+    fn size(&self) -> (i32, i32) {
+        (self.memory.w, self.memory.h)
+    }
+}
+
+/// The buffers of one window.
+#[derive(Debug)]
 pub struct Pool {
-    slots: Vec<Slot>,
+    buffers: Vec<Buffer>,
+    /// The ages of `buffers` and what they owe, in the same order.
+    slots: Slots,
     next_id: usize,
-    /// Submissions so far.
-    seq: u64,
-    /// Buffers the pool dropped on its own (wrong size); `trim` reports them.
-    retired: Vec<BufferSlot>,
+    /// Buffers that the pool dropped on its own; `trim` reports them.
+    gone: Vec<usize>,
     /// The size of the latest `begin`.
     size: (i32, i32),
-    /// The time of the latest `begin` or `submitted`.
+    /// The time of the latest `begin`.
     active_ns: u64,
 }
 
@@ -78,145 +265,189 @@ pub fn merged(damage: &[Rect]) -> Vec<Rect> {
     v
 }
 
+impl Default for Pool {
+    fn default() -> Pool {
+        Pool {
+            buffers: Vec::new(),
+            slots: Slots::new(Rules {
+                size: MAX_BUFFERS,
+                into_held: false,
+                into_newest: false,
+            }),
+            next_id: 0,
+            gone: Vec::new(),
+            size: (0, 0),
+            active_ns: 0,
+        }
+    }
+}
+
 impl Pool {
     pub fn new() -> Pool {
         Pool::default()
     }
 
-    fn info(s: &Slot, seq: u64) -> BufferSlot {
-        BufferSlot {
-            id: s.id,
-            age: if s.written == 0 {
-                0
-            } else {
-                (seq - s.written + 1) as u32
+    fn drop_buffer(&mut self, at: usize) {
+        self.gone.push(self.buffers.remove(at).id);
+        self.slots.remove(at);
+    }
+
+    /// The place of the open target.
+    fn begun(&self) -> Option<usize> {
+        self.buffers.iter().position(|b| b.state == State::Begun)
+    }
+
+    /// The place of the target of LEASES, while it is open.
+    fn target_of(&self, leases: &Leases) -> Option<usize> {
+        self.begun()
+            .filter(|&at| Arc::ptr_eq(&self.buffers[at].memory, &leases.target))
+    }
+
+    /// The leases for a picture of `size` at `now_ns`. MAKE makes the memory of a new buffer with that number. Free
+    /// buffers of another size go (`trim` reports them).
+    pub fn begin<E>(
+        &mut self,
+        size: (i32, i32),
+        now_ns: u64,
+        make: impl FnOnce(usize) -> Result<Memory, E>,
+    ) -> Result<Leases, Refused<E>> {
+        if self.begun().is_some() {
+            return Err(Refused::Open);
+        }
+        (self.size, self.active_ns) = (size, now_ns);
+        while let Some(at) = self
+            .buffers
+            .iter()
+            .position(|b| b.state == State::Free && b.size() != size)
+        {
+            self.drop_buffer(at);
+        }
+        let held = |at: usize| self.buffers[at].state != State::Free;
+        let at = self.slots.pick(held).ok_or(Refused::Busy)?.slot;
+        if at == self.buffers.len() {
+            let memory = Arc::new(make(self.next_id).map_err(Refused::Memory)?);
+            self.buffers.push(Buffer {
+                id: self.next_id,
+                memory,
+                state: State::Free,
+            });
+            self.slots.add();
+            self.next_id += 1;
+        }
+        self.buffers[at].state = State::Begun;
+        let newest = self.slots.newest().map(|n| &self.buffers[n]);
+        let source = newest
+            .filter(|b| b.size() == size)
+            .map(|b| Arc::clone(&b.memory));
+        Ok(Leases {
+            target: Arc::clone(&self.buffers[at].memory),
+            age: self.slots.age(at),
+            owed: match source {
+                Some(_) => self.slots.owed(at).map(<[Rect]>::to_vec),
+                None => None,
             },
-            w: s.w,
-            h: s.h,
-        }
+            source,
+            written: false,
+        })
     }
 
-    fn retire(&mut self, index: usize) {
-        let s = self.slots.remove(index);
-        self.retired.push(Self::info(&s, self.seq));
+    /// Whether LEASES are of the target that is open now.
+    pub fn is_open(&self, leases: &Leases) -> bool {
+        self.target_of(leases).is_some()
     }
 
-    /// A free slot of `w` x `h`, with its age; `None` when every buffer is busy.  A slot with `age == 0` is new: the
-    /// shell makes its memory.  Free buffers of another size are retired (`trim` reports them).
-    pub fn begin(&mut self, w: i32, h: i32, now_ns: u64) -> Option<BufferSlot> {
-        self.begin_with(w, h, now_ns, MAX_BUFFERS)
-    }
-
-    /// `begin` with room for `max` buffers (`GROWN_BUFFERS` when the host is idle and every buffer is busy).
-    pub fn begin_with(&mut self, w: i32, h: i32, now_ns: u64, max: usize) -> Option<BufferSlot> {
-        self.size = (w, h);
-        self.active_ns = now_ns;
-        while let Some(i) = self
-            .slots
-            .iter()
-            .position(|s| s.state == State::Free && (s.w, s.h) != (w, h))
-        {
-            self.retire(i);
-        }
-        let pick = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.state == State::Free)
-            .max_by_key(|(_, s)| s.written)
-            .map(|(i, _)| i);
-        let i = match pick {
-            Some(i) => i,
-            None if self.slots.len() < max => {
-                let id = self.next_id;
-                self.next_id += 1;
-                self.slots.push(Slot {
-                    id,
-                    w,
-                    h,
-                    state: State::Free,
-                    written: 0,
-                });
-                self.slots.len() - 1
+    /// The picture of LEASES goes to the compositor; DAMAGE is what differs in it from the source. Its buffer is the source
+    /// now, and each other one owes the damage. `None`: the target is not open any more (its connection or its window went),
+    /// so there is nothing to show.
+    pub fn commit(&mut self, leases: Leases, damage: &[Rect]) -> Option<Shown> {
+        let at = self.target_of(&leases)?;
+        let (w, h) = leases.size();
+        let all = Rect::new(Px(0), Px(0), Px(w), Px(h));
+        let whole = leases.source.is_none();
+        // a picture of another size says nothing about them
+        for other in 0..self.buffers.len() {
+            if self.buffers[other].size() != (w, h) {
+                self.slots.forget(other);
             }
-            None => return None,
-        };
-        self.slots[i].state = State::Begun;
-        Some(Self::info(&self.slots[i], self.seq))
-    }
-
-    fn find(&mut self, slot: BufferSlot) -> Option<&mut Slot> {
-        self.slots.iter_mut().find(|s| s.id == slot.id)
-    }
-
-    /// The begun slot goes to the compositor; its contents are now the newest frame.
-    pub fn submitted(&mut self, slot: BufferSlot) {
-        self.seq += 1;
-        let seq = self.seq;
-        if let Some(s) = self.find(slot) {
-            s.state = State::Held;
-            s.written = seq;
         }
-    }
-
-    /// The compositor is done with the slot.  A buffer of an outdated size is retired instead of reused.
-    pub fn released(&mut self, slot: BufferSlot) {
-        let size = self.size;
-        let Some(i) = self.slots.iter().position(|s| s.id == slot.id) else {
-            return;
-        };
-        if self.slots[i].state != State::Held {
-            return;
-        }
-        if (self.slots[i].w, self.slots[i].h) != size && size != (0, 0) {
-            self.retire(i);
+        let changed: Vec<Rect> = if whole {
+            vec![all]
         } else {
-            self.slots[i].state = State::Free;
+            damage.iter().map(|d| d.intersect(&all)).collect()
+        };
+        self.slots.commit(at, &changed);
+        self.buffers[at].state = State::Held;
+        Some(Shown {
+            id: self.buffers[at].id,
+            whole,
+        })
+    }
+
+    /// The picture of LEASES is not shown (it was dropped, or there was none to paint). What was written into the target is
+    /// described by no commit: its pixels are not known any more. Whether the target was open.
+    pub fn give_back(&mut self, leases: Leases) -> bool {
+        let Some(at) = self.target_of(&leases) else {
+            return false;
+        };
+        if leases.written {
+            self.slots.forget(at);
+        }
+        self.buffers[at].state = State::Free;
+        true
+    }
+
+    /// The compositor is done with buffer ID. One of an outdated size goes; a number that the pool does not have, or one
+    /// that nobody held, is ignored (a release can come late).
+    pub fn released(&mut self, id: usize) {
+        let held = |b: &Buffer| b.id == id && b.state == State::Held;
+        let Some(at) = self.buffers.iter().position(held) else {
+            return;
+        };
+        if self.buffers[at].size() == self.size {
+            self.buffers[at].state = State::Free;
+        } else {
+            self.drop_buffer(at);
         }
     }
 
-    /// A begun slot that is not submitted after all (its frame was dropped).
-    pub fn abandon(&mut self, slot: BufferSlot) {
-        if let Some(s) = self.find(slot)
-            && s.state == State::Begun
-        {
-            s.state = State::Free;
+    /// The compositor went, and with it all that it held and showed. The buffers of an open picture go, its target and its
+    /// source: its paint may still run, and what it answers is for nobody. The others are free, with pixels that are on no
+    /// screen: the next picture is a whole one.
+    pub fn lost(&mut self) {
+        for at in (0..self.buffers.len()).rev() {
+            let b = &mut self.buffers[at];
+            // a lease beside the pool's own hold: somebody writes or reads there
+            if Arc::strong_count(&b.memory) > 1 {
+                self.drop_buffer(at);
+            } else {
+                b.state = State::Free;
+                self.slots.forget(at);
+            }
         }
     }
 
-    /// The buffers to free: the retired ones, and, when nothing was begun or submitted for more than `IDLE_NS`, every
-    /// free buffer but the newest (one stays, whatever its state).
-    pub fn trim(&mut self, now_ns: u64) -> Vec<BufferSlot> {
-        let mut out = std::mem::take(&mut self.retired);
+    /// The numbers of the buffers that went since the last call; after [`IDLE_NS`] without a `begin`, every free buffer but
+    /// the newest goes too (one stays, whatever its state).
+    pub fn trim(&mut self, now_ns: u64) -> Vec<usize> {
         if now_ns.saturating_sub(self.active_ns) > IDLE_NS {
-            while self.slots.len() > 1 {
-                let Some(i) = self
-                    .slots
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.state == State::Free)
-                    .min_by_key(|(_, s)| s.written)
-                    .map(|(i, _)| i)
+            while self.buffers.len() > 1 {
+                let newest = self.slots.newest();
+                let free = |&at: &usize| self.buffers[at].state == State::Free;
+                let Some(at) = (0..self.buffers.len())
+                    .filter(free)
+                    .find(|at| Some(*at) != newest)
                 else {
                     break;
                 };
-                let s = self.slots.remove(i);
-                out.push(Self::info(&s, self.seq));
+                self.drop_buffer(at);
             }
         }
-        out
+        std::mem::take(&mut self.gone)
     }
 
     /// The number of buffers the pool keeps.
     pub fn live(&self) -> usize {
-        self.slots.len()
-    }
-
-    /// Whether slot `id` is the pool's and free: neither begun nor held by the compositor.
-    pub fn is_free(&self, id: usize) -> bool {
-        self.slots
-            .iter()
-            .any(|s| s.id == id && s.state == State::Free)
+        self.buffers.len()
     }
 }
 
@@ -289,76 +520,11 @@ mod tests {
     use super::*;
     use kvardi::Px;
 
-    const S: u64 = 1_000_000_000;
-
     #[test]
     fn stride_is_256_aligned() {
         assert_eq!(stride_for(1), 256);
         assert_eq!(stride_for(64), 256);
         assert_eq!(stride_for(65), 512);
-    }
-
-    #[test]
-    fn ages() {
-        let mut p = Pool::new();
-        let a = p.begin(100, 50, 0).unwrap();
-        assert_eq!(a.age, 0);
-        p.submitted(a);
-        let b = p.begin(100, 50, 0).unwrap();
-        assert_ne!(a.id, b.id);
-        assert_eq!(b.age, 0);
-        p.submitted(b);
-        p.released(a);
-        let a2 = p.begin(100, 50, 0).unwrap();
-        assert_eq!((a2.id, a2.age), (a.id, 2));
-        p.submitted(a2);
-        p.released(b);
-        let b2 = p.begin(100, 50, 0).unwrap();
-        assert_eq!((b2.id, b2.age), (b.id, 2));
-    }
-
-    #[test]
-    fn idle_trims_to_one_after_2s() {
-        let mut p = Pool::new();
-        let a = p.begin(8, 8, 0).unwrap();
-        p.submitted(a);
-        let b = p.begin(8, 8, 0).unwrap();
-        p.submitted(b);
-        p.released(a);
-        assert!(p.trim(S).is_empty(), "not idle yet");
-        assert!(p.trim(2 * S).is_empty(), "exactly 2 s is not more than 2 s");
-        let freed = p.trim(2 * S + 1);
-        assert_eq!(freed.len(), 1);
-        assert_eq!(freed[0].id, a.id);
-        assert_eq!(p.live(), 1);
-        assert!(p.trim(10 * S).is_empty(), "one buffer stays");
-    }
-
-    #[test]
-    fn never_hands_out_a_held_buffer() {
-        let mut p = Pool::new();
-        let a = p.begin(8, 8, 0).unwrap();
-        p.submitted(a);
-        let b = p.begin(8, 8, 0).unwrap();
-        p.submitted(b);
-        assert!(p.begin(8, 8, 0).is_none(), "both are held");
-        p.released(b);
-        let c = p.begin(8, 8, 0).unwrap();
-        assert_eq!(c.id, b.id);
-        assert!(p.begin(8, 8, 0).is_none(), "one held, one begun");
-    }
-
-    #[test]
-    fn a_new_size_retires_free_buffers() {
-        let mut p = Pool::new();
-        let a = p.begin(8, 8, 0).unwrap();
-        p.submitted(a);
-        p.released(a);
-        let b = p.begin(16, 8, 0).unwrap();
-        assert_eq!((b.age, b.w), (0, 16));
-        let freed = p.trim(0);
-        assert_eq!(freed.len(), 1);
-        assert_eq!(freed[0].id, a.id);
     }
 
     #[test]

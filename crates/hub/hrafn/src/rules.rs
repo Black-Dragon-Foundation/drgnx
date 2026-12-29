@@ -10,7 +10,7 @@
 //! root (otherwise it matches at any depth), a trailing `/` names a directory (everything below it), `*` and `?` stay
 //! within one path component, `**` crosses them. A pattern that names a directory matches everything below it.
 
-use crate::files::{Tok, dot_path, sensitive_name, tok_match, tokens};
+use crate::files::{Tok, dot_path, tok_match, tokens};
 
 /// The hub's deny-list as Hrafn gets it: whether PATH may be listed at all. It runs on a blocking thread (the token),
 /// because the deny-list reads files.
@@ -136,29 +136,45 @@ pub fn builtin_rules() -> RuleSet {
 }
 
 /// `.drgnx/search.toml`'s text as a layer: `include`, `ignore` and `no-embed`, each a list of strings. Any other key,
-/// or a value that is no list of strings, is an error.
+/// or a value that is no list of strings, is an error. It names the line and what belongs there, and quotes nothing of the
+/// file, whose lines can hold a secret.
 pub fn parse_toml(text: &str) -> villa::Result<RuleSet> {
-    let doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e| villa::Error::invalid(format!("not TOML: {e}")))?;
+    let bad = |at: Option<std::ops::Range<usize>>, why: &str| {
+        let start = at.map_or(0, |at| at.start).min(text.len());
+        let line = text.as_bytes()[..start]
+            .iter()
+            .filter(|&&c| c == b'\n')
+            .count()
+            + 1;
+        villa::Error::invalid(format!("line {line}: {why}"))
+    };
+    let doc = toml_edit::Document::parse(text)
+        .map_err(|e| bad(e.span(), "this is not TOML; repair the line"))?;
     let mut out = RuleSet::default();
     for (key, item) in doc.iter() {
         let slot = match key {
             "include" => &mut out.include,
             "ignore" => &mut out.ignore,
             "no-embed" => &mut out.no_embed,
-            other => {
-                return Err(villa::Error::invalid(format!(
-                    "{other:?} is not include, ignore or no-embed"
-                )));
+            _ => {
+                return Err(bad(
+                    item.span(),
+                    "only `include`, `ignore` and `no-embed` belong in this file; take the other key out",
+                ));
             }
         };
-        let list = item
-            .as_array()
-            .ok_or_else(|| villa::Error::invalid(format!("{key} is not a list of strings")))?;
+        let list = item.as_array().ok_or_else(|| {
+            bad(
+                item.span(),
+                &format!("`{key}` must be a list of strings, as in `{key} = [\"docs/**\"]`"),
+            )
+        })?;
         for v in list {
             let s = v.as_str().ok_or_else(|| {
-                villa::Error::invalid(format!("{key} holds what is not a string"))
+                bad(
+                    v.span(),
+                    &format!("each entry of `{key}` must be a string in quotes"),
+                )
             })?;
             slot.push(s.to_string());
         }
@@ -280,18 +296,21 @@ impl Rules {
     }
 
     /// The refusal no layer can lift, as the rule text `why` shows.
-    fn refused(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> Option<&'static str> {
+    fn refused(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> Option<String> {
+        let secret = stig::secret::pattern(path);
         if path.contains('\n') {
             // `hash-object --stdin-paths` is line-based
-            Some("a newline in the name")
-        } else if dot_path(path) {
-            Some("a dot path")
-        } else if sensitive_name(path) {
-            Some("the name of a key or secret")
+            Some("a newline in the name".into())
+        } else if dot_path(path) && secret.is_none() {
+            Some("a dot path".into())
+        } else if let Some(pattern) = secret {
+            Some(format!(
+                "the list of the names of secret files: `{pattern}`"
+            ))
         } else if self.nested.iter().any(|p| path.starts_with(p)) {
-            Some("inside a nested repository")
+            Some("inside a nested repository".into())
         } else if !allow(b, path) {
-            Some("the deny-list")
+            Some("the deny-list".into())
         } else {
             None
         }
@@ -312,7 +331,7 @@ impl Rules {
         if self.out_whatever(b, path, allow) {
             return Admit::Out;
         }
-        if dot_path(path) || sensitive_name(path) {
+        if dot_path(path) || stig::secret::named(path) {
             return Admit::Unparsed;
         }
         match self.decide(b, path, allow).verdict {
@@ -328,7 +347,7 @@ impl Rules {
             return Decision {
                 verdict: Verdict::Ignored,
                 layer: Layer::Builtin,
-                rule: Some(why.to_string()),
+                rule: Some(why),
                 list: List::Default,
             };
         }

@@ -24,6 +24,8 @@ pub mod blocks;
 mod cell_tests;
 pub mod life;
 #[cfg(test)]
+mod life_order_tests;
+#[cfg(test)]
 mod life_tests;
 pub mod panel;
 pub mod store;
@@ -43,7 +45,7 @@ mod turn;
 
 pub use cleanup::Going;
 mod cell;
-pub use cell::SessionCell;
+pub use cell::{SessionCell, Woke};
 pub use files::*;
 pub use permission::*;
 pub use resume::*;
@@ -83,8 +85,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use stjorn::cleared::Out;
 use tool::ToolState;
 use turn_core::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
+use urdr::graph::entity::Home;
 
 /// Events about one session come at most this often.
 const EMIT_EVERY: Duration = Duration::from_millis(50);
@@ -92,6 +96,10 @@ const EMIT_EVERY: Duration = Duration::from_millis(50);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// A Stop that the agent has not answered by then ends its process.
 const STOP_ANSWER: Duration = Duration::from_secs(2);
+/// A turn whose snapshot is not taken by then goes on without it: the turn has no checkpoint.
+pub const SNAPSHOT_WITHIN: Duration = Duration::from_secs(60);
+/// A turn whose transcript and row are not on the disk by then ends, and its prompt waits in the queue.
+pub const DISK_WITHIN: Duration = Duration::from_secs(30);
 // a session's network, its budget scope and a new id: in `stjorn::runner` (the plan runner and the hook points read
 // them too)
 pub use stjorn::runner::{SESSION_NET, new_sid, scope_of};
@@ -220,6 +228,8 @@ struct State {
     closed: Vec<ClosedStep>,
     /// The tree taken before the running turn's prompt went: the next step that closes (the turn's first) carries it.
     before: Option<String>,
+    /// [`ClosedStep::mark`] of the running turn, not yet carried by its first step.
+    before_mark: Option<i64>,
     /// The checkpoints of the edit steps closed since the agent's last served write, which their step's writer may
     /// not have taken yet: the next write takes them first ([`crate::timeline::Snap::before_write`]).
     edits: Vec<crate::timeline::EditCell>,
@@ -305,6 +315,32 @@ fn wheel_answer(stepped: &Stepped) -> Option<life::WheelAnswer> {
     })
 }
 
+/// CARDS leave the open cards (and so the needs-you lists): every request that waited on them was answered cancelled.
+/// A card the user settled first stays settled.
+async fn withdraw_cards(writer: &crate::coord::Writer, sid: &str, cards: Vec<i64>) {
+    if cards.is_empty() {
+        return;
+    }
+    let hub = Caller {
+        class: Class::Service,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    let at = now();
+    let r = writer
+        .write(&hub, "cards/withdraw", move |tx| {
+            for card in &cards {
+                norn::write::cards::card_withdraw(tx, *card, at)?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(e) = r {
+        tracing::warn!(session = sid, "matrix cards not withdrawn: {e:?}");
+    }
+}
+
 /// What a turn core step decided, with the permission requests it took out of the snapshot.
 #[derive(Default)]
 struct Stepped {
@@ -374,11 +410,19 @@ pub struct ClosedStep {
     pub context: Option<i64>,
     /// On a turn's first step: the tree the worktree held before the prompt went to the agent, its checkpoint.
     pub before: Option<String>,
+    /// On a turn's first step: the history's place before that tree was taken ([`TreeHistory::mark`]), for the trees
+    /// of this turn's steps.
+    ///
+    /// [`TreeHistory::mark`]: crate::history::TreeHistory::mark
+    pub mark: Option<i64>,
     /// A tool step's call had ended when the step closed (completed or failed); none: the step was cut (a wait, the
     /// next call) while the call runs on, and its live presence entry still stands for it.
     pub call_end: Option<crate::work::presence::CallStatus>,
     /// A tool step's `diff` content items: where an edit's lines are found when the step is written.
     pub diffs: Diffs,
+    /// The diffs the call reported before `diffs`: an adapter can give the exact old and new text first and lines made
+    /// for the eye at the end.
+    pub earlier: Vec<Diffs>,
     /// On an edit step: its checkpoint, taken by the writer or before the agent's next write, whichever is first.
     pub cell: Option<crate::timeline::EditCell>,
 }
@@ -388,6 +432,8 @@ pub struct ClosedStep {
 struct ToolMeta {
     name: Option<String>,
     parent: Option<String>,
+    /// The diffs that later ones replaced.
+    earlier: Vec<Diffs>,
 }
 
 /// What a turn used (the last step carries it).
@@ -401,13 +447,18 @@ struct TurnUse {
     cost: Option<f64>,
 }
 
+/// The jobs session SID started that wait or run, by id, as JOBS reads them from the job store: the one derivation of
+/// what a session waits on (a session keeps no list of its own).
+pub(crate) fn running_ids(jobs: &dyn stjorn::host::Jobs, sid: &str) -> Vec<String> {
+    jobs.running(sid).into_iter().map(|j| j.id).collect()
+}
+
 /// A session the hub holds.
 pub struct Session {
     pub id: String,
     pub started: f64,
     name: String,
     profile: String,
-    role: Role,
     cwd: PathBuf,
     task: Option<String>,
     job: Option<String>,
@@ -458,8 +509,6 @@ pub struct Session {
     next_request: AtomicU64,
     /// The Always grants the user gave this session ([`super::grants`]).
     grants: super::grants::Ledger,
-    /// The hub's running jobs: a session whose turn ends while one of its own runs waits for it.
-    live: Arc<crate::exec::Live>,
     /// Waits refused since the turn began (a running job's `job_result`/`job_log`, a sleep loop).
     wait_refusals: AtomicU32,
     /// The session's cell: its row, its watch, the process serving it ([`cell`]).  This object is a process of it.
@@ -508,8 +557,38 @@ pub struct Session {
     identities: Arc<super::identity::Pool>,
 }
 
-/// What `Conn::prompt` answered for a turn.
-struct TurnEnd(u64, Result<hermod::PromptOutcome, hermod::Error>);
+/// How a turn's task ended.
+struct TurnEnd(u64, Sent);
+
+/// What became of a turn's prompt.
+enum Sent {
+    /// It went to the agent, which answered this.
+    Answered(Result<hermod::PromptOutcome, hermod::Error>),
+    /// The hub did not send it: the session was not on the disk when [`DISK_WITHIN`] was over.
+    Late(crate::clock::Elapsed),
+    /// The hub did not send it: the store refused the session's row, which still has the prompt.
+    NotKept(urdr::Error),
+    /// The hub could not send it: the agent's connection takes no lines.
+    Refused(hermod::Error),
+}
+
+impl Sent {
+    /// Why the prompt did not go, as the user reads it (none: it went).
+    fn why_not(&self) -> Option<String> {
+        let why = match self {
+            Sent::Answered(_) => return None,
+            Sent::Late(_) => format!(
+                "the disk gave no answer within {} s, and the prompt goes only when the session is written",
+                DISK_WITHIN.as_secs()
+            ),
+            Sent::NotKept(e) => format!("the hub cannot write the session ({e})"),
+            Sent::Refused(e) => format!("the agent takes no prompts ({e})"),
+        };
+        Some(format!(
+            "the prompt was not sent: {why}. The prompt is the first in the queue. Deliver the queue to send it"
+        ))
+    }
+}
 
 /// Where a session's steps are written and announced.
 #[derive(Clone)]
@@ -522,7 +601,7 @@ pub struct StepSink {
     /// The plan and project a plan run's session works under (none: not a plan run, or a test).
     pub scopes: Option<crate::runner::Scopes>,
     /// The graph store a spec an edit step wrote is stored in (none: a test).
-    pub tools: Option<Arc<norn::tools::Coord>>,
+    pub tools: Option<Arc<verk::Coord>>,
     /// Where a spec it wrote is linked to the session's current ask (none: a test).
     pub asks: Option<crate::work::asks::AskTx>,
     /// The conclusions' stamps: a conclusion's tool step written, a turn ended (none: a test).
@@ -611,7 +690,7 @@ async fn insert_row(db: &urdr::Handle, s: &Session) {
             sid: s.id.clone(),
             name: s.name.clone(),
             profile: s.profile.clone(),
-            role: format!("{:?}", s.role).to_lowercase(),
+            role: format!("{:?}", s.role()).to_lowercase(),
             cwd: s.cwd.to_string_lossy().into_owned(),
             task: s.task.clone(),
             job: s.job.clone(),
@@ -628,7 +707,7 @@ async fn insert_row(db: &urdr::Handle, s: &Session) {
 }
 
 /// The rows of session SID, which never started (a worker's or a move's start that failed), gone.  A session that ran
-/// keeps its row when it ends: the tombstone ([`Session::clean_up`]).
+/// keeps its row when it ends: the tombstone ([`cell::Leaving::clean_up`]).
 pub async fn delete_row(db: &urdr::Handle, sid: &str) {
     if let Err(e) = store::delete_session(db, sid).await {
         tracing::warn!(sid, "cannot remove a session from runtime.db: {e}");
@@ -649,13 +728,13 @@ async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
     // the session's `start` event, for `events/since`
     let (job, started_name) = (s.job.clone(), name.clone());
     let data = json!({
-        "profile": s.profile, "role": format!("{:?}", s.role).to_lowercase(), "cwd": s.cwd,
+        "profile": s.profile, "role": format!("{:?}", s.role()).to_lowercase(), "cwd": s.cwd,
         "job": s.job, "about": s.about, "brainstorm": s.document.is_some(),
     });
-    let new = |id: String, kind: &str, title: String, data: Value| Record {
+    let new = |id: String, kind: &str, title: String, data: Value, home: Home| Record {
         id,
         kind: kind.into(),
-        project: None,
+        home,
         title: Some(title),
         status: None,
         body: None,
@@ -687,13 +766,17 @@ async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
             {
                 Some(a) => a.n,
                 None => {
-                    recorded::create(tx, new(agent_id, "agent", profile.clone(), json!({})))
-                        .map_err(refused)?
-                        .n
+                    // a profile is of no one project
+                    let agent = new(agent_id, "agent", profile.clone(), json!({}), Home::HUB);
+                    recorded::create(tx, agent).map_err(refused)?.n
                 }
             };
-            let ses = recorded::create(tx, new(format!("session:{sid}"), "session", name, data))
-                .map_err(refused)?;
+            let home = norn::project::home_of_writer(tx);
+            let ses = recorded::create(
+                tx,
+                new(format!("session:{sid}"), "session", name, data, home),
+            )
+            .map_err(refused)?;
             recorded::link(tx, ses.n, "run_by", agent, Origin::Recorded, None).map_err(refused)?;
             if let Some(t) = task
                 && let Some(te) = entity::by_id(
@@ -721,7 +804,7 @@ impl Session {
     }
 
     pub fn scope(&self) -> runstav::methods::timeline::BudgetScope {
-        scope_of(self.role, &self.id)
+        scope_of(self.role(), &self.id)
     }
 
     /// AMOUNTS spent by this session, in their units.
@@ -756,7 +839,7 @@ impl Session {
     /// Who this session is, for the matrix's columns.
     pub fn who(&self) -> Who {
         Who {
-            role: Some(self.role),
+            role: Some(self.role()),
             agent: Some(self.profile.clone()),
             provider: self.provider.clone(),
         }
@@ -824,15 +907,22 @@ impl Session {
 
     /// [`Session::commit`], with WAKE's `wake` row gone in the same transaction (the row holds its prompt now).
     pub(super) async fn commit_wake(&self, wake: Option<&str>) {
+        if let Err(e) = self.keep_row(wake).await {
+            tracing::warn!(sid = self.id, "the session's row not kept: {e}");
+        }
+    }
+
+    /// [`Session::commit_wake`] for a caller that goes on only when the row is on the disk: the store's refusal is its
+    /// answer. A newer row there is as good: it was taken after.
+    async fn keep_row(&self, wake: Option<&str>) -> Result<(), urdr::Error> {
         let Some(db) = self.db.clone() else {
-            return;
+            return Ok(());
         };
         let row = self.cell.sealed();
-        match store::write(&db, &self.id, &row, wake).await {
-            Ok(true) => {}
-            Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
-            Err(e) => tracing::warn!(sid = self.id, "the session's row not kept: {e}"),
+        if !store::write(&db, &self.id, &row, wake).await? {
+            tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept");
         }
+        Ok(())
     }
 
     /// [`Session::commit`] in a task of its own, for a step taken where nothing waits.
@@ -845,17 +935,6 @@ impl Session {
     /// publish never moves the row's version, and goes out with a process or without one).
     fn schedule(&self) {
         self.cell.changed();
-    }
-
-    /// The turns the core started while no process served the cell, started by this process now it does.
-    fn start_unstarted(self: &Arc<Self>) {
-        let fx = self.cell.take_unstarted();
-        if !fx.is_empty() {
-            self.perform(Stepped {
-                fx,
-                ..Stepped::default()
-            });
-        }
     }
 
     /// What a turn core step decided, done: the requests it took answered cancelled, then each effect the shell
@@ -906,31 +985,9 @@ impl Session {
             .collect()
     }
 
-    /// CARDS leave the open cards (and so the needs-you lists): every request that waited on them was answered
-    /// cancelled.  A card the user settled first stays settled.
+    /// [`withdraw_cards`] of this session's.
     async fn withdraw_cards(&self, cards: Vec<i64>) {
-        if cards.is_empty() {
-            return;
-        }
-        let hub = Caller {
-            class: Class::Service,
-            sid: None,
-            job: None,
-            conn_id: 0,
-        };
-        let at = now();
-        let r = self
-            .writer
-            .write(&hub, "cards/withdraw", move |tx| {
-                for card in &cards {
-                    norn::write::cards::card_withdraw(tx, *card, at)?;
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(e) = r {
-            tracing::warn!(session = %self.id, "matrix cards not withdrawn: {e:?}");
-        }
+        withdraw_cards(&self.writer, &self.id, cards).await;
     }
 
     /// [`Session::withdraw_cards`] in a task of its own, for a step taken where nothing waits.
@@ -1058,12 +1115,11 @@ impl Session {
 
     /// The jobs the session itself started (`exec/start`), as items of its background list.
     fn own_jobs(&self) -> Vec<runstav::methods::agents::BackgroundItem> {
-        self.live
-            .jobs(&self.id)
+        self.front()
+            .map(|f| f.jobs().running(&self.id))
+            .unwrap_or_default()
             .into_iter()
-            .map(|(id, label, started)| {
-                background::job_item(&id, &label, (started * 1000.0) as u64)
-            })
+            .map(|j| background::job_item(&j.id, &j.label, (j.started * 1000.0) as u64))
             .collect()
     }
 
@@ -1072,7 +1128,7 @@ impl Session {
     /// nothing is sent.
     pub async fn background_cancel(&self, front: &dyn Host, item: &str) -> Result<(), Error> {
         use background::Route;
-        let own = self.live.ids(&self.id).iter().any(|j| j == item);
+        let own = self.job_ids().iter().any(|j| j == item);
         let found = if own {
             self.own_jobs().into_iter().find(|i| i.id == item)
         } else {
@@ -1091,7 +1147,7 @@ impl Session {
             Route::ToolCall(id) => self.conn.cancel_tool_call(&self.acp, &id).await,
             Route::Subagent(id) => self.conn.cancel_child(&SessionId::new(id)),
             Route::Job(id) => {
-                return front.exec().stop(&id).await.map(drop);
+                return front.jobs().stop(&id).await.map(drop);
             }
         };
         sent.map_err(|e| match e {
@@ -1104,6 +1160,8 @@ impl Session {
 
     pub fn snapshot(&self) -> Snapshot {
         let identity = self.identities.get(&self.id);
+        // the jobs it started, read from the hub before any lock of the session is taken
+        let jobs = self.job_ids();
         // the row first, then the State (the lock order)
         let row = self.cell.row();
         let st = lock(&self.state);
@@ -1145,11 +1203,11 @@ impl Session {
             enforced_why: self.enforced_why.clone(),
             browser_why: self.browser_why.clone(),
             plugins_changed: self.plugins_changed.load(Ordering::SeqCst),
-            role: Some(self.role),
+            role: Some(self.role()),
             provider: self.provider.clone(),
             parent: self.parent.clone(),
             about: self.about.clone(),
-            waiting_on: Some(self.live.ids(&self.id).join(","))
+            waiting_on: Some(jobs.join(","))
                 .filter(|j| status == SessionStatus::Waiting && !j.is_empty()),
             hooked: self.hooked.clone(),
             panel: self.panel.snapshot(),
@@ -1191,16 +1249,13 @@ impl Session {
         Fence {
             cwd: self.cwd.clone(),
             document: self.document.clone(),
-            read_only: self.role == Role::Chat
+            read_only: self.role() == Role::Chat
                 && self.cwd != launch::scratch_path(&runstav::paths::Env::process(), &self.id),
             held: Fence::held(self),
         }
     }
 
     pub fn do_op(self: &Arc<Self>, p: DoParams) -> Result<bool, Error> {
-        if let Some(newer) = self.newer() {
-            return newer.do_op(p);
-        }
         let nth = |what: &str| {
             p.n.ok_or_else(|| invalid("n", format!("{what} needs n, the queued message's place")))
         };
@@ -1235,15 +1290,14 @@ impl Session {
         Ok(true)
     }
 
-    /// EV through the turn core, and what it decided done ([`Session::perform`]); its effects, for the caller's own.
+    /// EV, a door's turn event, through the process serving the session ([`SessionCell::step`]: this one, or the one
+    /// that replaced it), and what it decided done; its effects, for the caller's own.
     fn turn_event(self: &Arc<Self>, ev: TurnEvent) -> Vec<TurnEffect> {
-        let policy = self.policy();
-        let stepped = {
-            let mut l = self.locked();
-            l.policy = policy;
-            l.turn_step(ev)
-        };
-        self.after_turn_event(stepped)
+        let done = self.cell.step(life::Event::Turn(ev), cell::By::Door);
+        let fx = done.out.fx.clone();
+        // a turn event takes no process out of the slot
+        let (_, _leaving) = self.cell.performed(done);
+        fx
     }
 
     /// [`Session::turn_event`] for what this process did, stamped with its epoch ([`life::Event::Proc`]).
@@ -1269,70 +1323,28 @@ impl Session {
         cell::policy_of(&self.settings)
     }
 
-    /// EV applied to the session's row by its one writer ([`life::transition`]): the core's effects and the timers
-    /// done here; what else it asks (a launch, a join, an install, a close) returned for the caller.  The row is
-    /// written by the caller's [`Session::commit`] (write-ahead: before a launch leaves the hub).
+    /// EV applied to the session by its one writer ([`SessionCell::step`]): the core's effects and the timers done
+    /// there; what else it asks (a launch, a join, an end) returned for the caller.  The row is written by the caller's
+    /// [`Session::commit`] (write-ahead: before a launch leaves the hub).  For an event that takes the process out of
+    /// the slot, use [`Session::end_by`].
     pub fn apply(self: &Arc<Self>, ev: life::Event) -> Vec<life::Effect> {
-        // the user's and the hub's events follow the session to its newest launch; a process's own stay with it
-        let follows = matches!(
+        if matches!(
             ev,
-            life::Event::Prompt { .. }
-                | life::Event::Wake { .. }
-                | life::Event::Resume
-                | life::Event::Stop
-                | life::Event::Kill
-        );
-        if follows && let Some(newer) = self.newer() {
-            return newer.apply(ev);
+            life::Event::Exited(_)
+                | life::Event::Close(_)
+                | life::Event::JobsRunning
+                | life::Event::LockBroken(_)
+                | life::Event::Detach(_)
+                | life::Event::Due(_)
+        ) {
+            return self.cell.apply_by(ev, cell::By::Process(self));
         }
-        // a prompt is steered when the profile's mode is `steer`
-        let ev = match ev {
-            life::Event::Prompt { mut item, if_free } => {
-                item.steer = self.mode == Some(Mode::Steer);
-                life::Event::Prompt { item, if_free }
-            }
-            ev => ev,
-        };
-        let policy = self.policy();
-        let mut stepped = {
-            let mut l = self.locked();
-            // a keyed wake the session holds already (in its queue, its transcript) is not taken twice
-            if let life::Event::Wake { item, .. } = &ev
-                && item.key.as_deref().is_some_and(|k| l.holds(k))
-            {
-                return Vec::new();
-            }
-            l.policy = policy;
-            l.life_step(ev)
-        };
-        let rest: Vec<life::Effect> = stepped
-            .life
-            .iter()
-            .filter(|e| !matches!(e, life::Effect::Arm { .. }))
-            .cloned()
-            .collect();
-        stepped
-            .life
-            .retain(|e| matches!(e, life::Effect::Arm { .. }));
-        self.perform(stepped);
-        self.life_changed();
-        rest
+        self.cell.apply(ev)
     }
 
     /// The row as it stands now.
     pub fn row(&self) -> life::Row {
         self.cell.row()
-    }
-
-    /// The process serving the session's newer launch, when this one's is an older one: what reaches an old handle (a
-    /// late join, a stop, a send) goes there.  Its process's own events stay with it (they change nothing).
-    fn newer(&self) -> Option<Arc<Session>> {
-        let mine = self.epoch();
-        let running = life::process(&self.cell.life())?;
-        if running == mine {
-            return None;
-        }
-        self.cell.process().filter(|s| s.epoch() > mine)
     }
 
     /// Whoever waits on this session's life looks again ([`Session::watch`]).
@@ -1350,28 +1362,25 @@ impl Session {
         lock(&self.state).epoch
     }
 
-    /// The process of EPOCH's launch has landed on the session's cell (a new session's, a resume's): this object
-    /// serves it, and the core is made from the row
-    /// (`Launched`).  What it decided (the first queued turn) is the caller's to do once the session is in the hub's
-    /// table; none when the row no longer waits on this launch (a stop or kill came first: the caller ends the process).
-    /// TOLD goes first in its queue, held when HOLD ([`life::Event::Told`]).
+    /// The process of EPOCH's launch has landed on the session's cell (a new session's, a resume's): it takes the slot,
+    /// and the core is made from the row (`Launched`), in one step.  What that decided (the first queued turn) is the
+    /// caller's to do once the row has landed; none when the row no longer waits on this launch (a stop or kill came
+    /// first: the caller ends the process).  TOLD goes first in its queue, held when HOLD ([`life::Event::Told`]).
     fn landed(self: &Arc<Self>, epoch: u64, told: Option<Queued>, hold: bool) -> Option<Stepped> {
-        let policy = self.policy();
-        // both steps under one lock (the cell's row, then the State): nothing lands between them
-        let mut l = self.locked();
-        l.epoch = epoch;
-        l.policy = policy;
-        if told.is_some() || hold {
-            l.life_step(life::Event::Told { item: told, hold });
-        }
-        let mut stepped = l.life_step(life::Event::Launched { epoch });
-        if !stepped.life.contains(&life::Effect::Install { epoch }) {
+        let by = cell::By::Landing {
+            process: self,
+            epoch,
+            told,
+            hold,
+        };
+        let mut done = self.cell.step(life::Event::Launched { epoch }, by);
+        if !done.out.life.contains(&life::Effect::Install { epoch }) {
             return None;
         }
-        stepped
+        done.out
             .life
             .retain(|e| matches!(e, life::Effect::Arm { .. }));
-        Some(stepped)
+        Some(done.out)
     }
 
     /// TIMER is due at AT: the cell's ([`SessionCell::arm`]).
@@ -1390,9 +1399,6 @@ impl Session {
     /// instead: the prompt waits at the front of the held queue, and nothing is sent.  A closed session runs no turn
     /// (false), nor does one whose agent exited.
     pub fn stop_turn(self: &Arc<Self>) -> bool {
-        if let Some(newer) = self.newer() {
-            return newer.stop_turn();
-        }
         if life::process(&self.cell.life()).is_none() {
             return false;
         }
@@ -1433,7 +1439,7 @@ impl Session {
     }
 
     /// The budget's raise lifts the budget's hold on the queue ([`TurnEvent::Lift`] as its owner): with RESUME,
-    /// "Continue." goes first, labelled "resumed by you" ([`wheel::give_text`] of no change); the next turn starts
+    /// "Continue." goes first, labelled "resumed by you" ([`wheel::resumed`]); the next turn starts
     /// unless another source holds the queue.  Whether the budget held it.
     pub fn lift_budget(self: &Arc<Self>, resume: bool) -> bool {
         if self.status() == SessionStatus::Exited {
@@ -1442,7 +1448,7 @@ impl Session {
         let fx = self.turn_event(TurnEvent::Lift {
             source: life::Source::Budget,
             by: life::Source::Budget,
-            first: resume.then(|| wheel::give_text("")),
+            first: resume.then(wheel::resumed),
         });
         fx.contains(&TurnEffect::Persist)
     }
@@ -1452,12 +1458,12 @@ impl Session {
     /// in the session's row (a hub killed right after the answer still holds the wheel when it starts again).
     pub async fn wheel_take(self: &Arc<Self>) -> Result<(), Error> {
         let stepped = {
-            let mut l = self.locked();
-            l.policy = self.policy();
-            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Take));
-            match wheel_answer(&stepped) {
+            let done = self
+                .cell
+                .step(life::Event::Wheel(life::WheelOp::Take), cell::By::Door);
+            match wheel_answer(&done.out) {
                 Some(life::WheelAnswer::Already) => return Ok(()),
-                Some(life::WheelAnswer::Taken) => stepped,
+                Some(life::WheelAnswer::Taken) => done,
                 Some(life::WheelAnswer::Refused(why)) => return Err(invalid("id", why)),
                 _ => return Err(invalid("id", "the session has ended")),
             }
@@ -1465,8 +1471,8 @@ impl Session {
         // a paired chat's door closes at the take: its writes still queued in an editor are dropped
         self.pair.hold(&self.id, true);
         self.commit().await;
-        self.perform(stepped);
-        self.changed();
+        // a wheel step takes no process out of the slot
+        let (_, _leaving) = self.cell.performed(stepped);
         Ok(())
     }
 
@@ -1481,15 +1487,14 @@ impl Session {
                 None => None,
             };
             let op = me.history_boundary().await;
-            {
-                let mut l = me.locked();
-                l.policy = me.policy();
-                l.life_step(life::Event::Wheel(life::WheelOp::Base(
-                    wheel::HeldAt { tree, op }.to_store(),
-                )));
-            }
+            // the process may have left meanwhile: the step reaches the row without it
+            let base = wheel::HeldAt { tree, op }.to_store();
+            let done = me.cell.step(
+                life::Event::Wheel(life::WheelOp::Base(base)),
+                cell::By::Door,
+            );
             me.commit().await;
-            me.changed();
+            let (_, _leaving) = me.cell.performed(done);
             me.editors.broadcast(
                 "agent-wheel",
                 json!(AgentWheel {
@@ -1502,14 +1507,14 @@ impl Session {
 
     /// The user gives the wheel back: refused until held.  A session in a worktree of its own has the editor save
     /// its buffers there first (refused while one stays unsaved); then the user's changes since the hold go to the
-    /// agent first ([`wheel::give_text`]), its queue after, and `agent-wheel free`.
+    /// agent first ([`wheel::give_allowed`]), its queue after, and `agent-wheel free`.
     pub async fn wheel_give(self: &Arc<Self>) -> Result<(), Error> {
         let base = match lock(&self.state).core().wheel() {
             Some(WheelHold::Held { base }) => wheel::HeldAt::from_store(base.as_deref()),
             Some(WheelHold::Taking) => return Err(refuse(wheel::NOT_YET)),
             None => return Err(refuse(wheel::NOT_HELD)),
         };
-        let snapshot = if wheel::saves_on_give(self.role) {
+        let snapshot = if wheel::saves_on_give(self.role()) {
             let cwd = self.cwd.to_string_lossy().into_owned();
             let unsaved = self
                 .editors
@@ -1538,22 +1543,23 @@ impl Session {
             Some(op) => self.history_changes(op).await,
             None => (String::new(), Vec::new()),
         };
-        let diff = format!("{history}{}", wheel::untracked_only(&snapshot, &tracked));
+        let front = self.front();
+        let first =
+            wheel::give_allowed(front.as_deref(), &self.cwd, &history, &tracked, &snapshot).await;
         let stepped = {
-            let mut l = self.locked();
-            l.policy = self.policy();
-            let stepped = l.life_step(life::Event::Wheel(life::WheelOp::Give(wheel::give_text(
-                &diff,
-            ))));
-            match wheel_answer(&stepped) {
-                Some(life::WheelAnswer::Given) => stepped,
+            let done = self.cell.step(
+                life::Event::Wheel(life::WheelOp::Give(first)),
+                cell::By::Door,
+            );
+            match wheel_answer(&done.out) {
+                Some(life::WheelAnswer::Given) => done,
                 Some(life::WheelAnswer::Refused(why)) => return Err(refuse(&why)),
                 _ => return Err(refuse("the session has ended")),
             }
         };
         self.pair.hold(&self.id, false);
         self.commit().await;
-        self.perform(stepped);
+        let (_, _leaving) = self.cell.performed(stepped);
         self.editors.broadcast(
             "agent-wheel",
             json!(AgentWheel {
@@ -1599,13 +1605,15 @@ impl Session {
 
     /// What the supervisor reads of this session.
     pub fn observe(&self) -> crate::supervisor::Obs {
+        // the jobs it started, read from the hub before any lock of the session is taken
+        let jobs = self.job_ids();
         let row = self.cell.row();
         let st = lock(&self.state);
         let core = st.core();
         crate::supervisor::Obs {
             sid: self.id.clone(),
             task: self.task.clone(),
-            role: self.role,
+            role: self.role(),
             cwd: self.cwd.clone(),
             status: self.status_of(&row, &core),
             last_update: st.last_update,
@@ -1618,7 +1626,7 @@ impl Session {
                 .as_ref()
                 .and_then(|u| Some(u.used? / u.size.filter(|s| *s > 0.0)?)),
             context_tokens: st.usage.as_ref().and_then(|u| u.used),
-            jobs: self.live.ids(&self.id),
+            jobs,
             held: core.wheel().is_some(),
         }
     }
@@ -1676,7 +1684,7 @@ impl Session {
     pub fn is_free(&self) -> bool {
         life::process(&self.cell.life()).is_some()
             && lock(&self.state).core().is_free()
-            && !self.has_jobs()
+            && !self.front().is_some_and(|f| f.jobs().has_jobs(&self.id))
     }
 
     /// Does the prompt the hub keyed KEY (`message:ID`, `wake:JOB`) wait in the queue or stand in the transcript?  (A
@@ -1688,8 +1696,19 @@ impl Session {
 
     /// TEXT goes ahead of the ordinary queued prompts (the freshness gate's notice: the agent reads it at its next
     /// turn; hermod cannot inject into a running one).
-    pub fn steer_in(self: &Arc<Self>, text: String) {
+    pub fn steer_in(self: &Arc<Self>, text: Out) {
         self.turn_event(TurnEvent::QueueEdited(QueueEdit::SteerIn(text)));
+    }
+
+    /// The provider cleared old tool results out of this session's context: a new clear cycle begins.
+    pub fn tool_results_cleared(self: &Arc<Self>) {
+        self.turn_event(TurnEvent::Cleared);
+    }
+
+    /// A request of this session carried TOKENS of input while the clearing trigger is TRIGGER tokens: near it, the
+    /// agent is told once for each clear cycle to write down what it learned.
+    pub fn context_input(self: &Arc<Self>, tokens: u64, trigger: u32) {
+        self.turn_event(TurnEvent::ContextInput { tokens, trigger });
     }
 
     /// The hub, once bound and while it lives (the hooks before a tool call reach the plugins through it).
@@ -1710,7 +1729,7 @@ impl Session {
                 let p = match ActionCtx::of_session(&self.scopes, &self.id).project {
                     Some(p) => Some(p),
                     None => match self.front() {
-                        Some(f) => eykt::project::project_of(f.tools().db(), &self.cwd)
+                        Some(f) => norn::project::folder::project_of(f.tools().db(), &self.cwd)
                             .await
                             .map_err(|e| e.to_string())?
                             .map(|r| r.id),
@@ -1726,7 +1745,7 @@ impl Session {
             session: self.id.clone(),
             project,
             root: Some(self.cwd.clone()),
-            role: serde_json::to_value(self.role)
+            role: serde_json::to_value(self.role())
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned)),
             profile: Some(self.profile.clone()),
@@ -1856,7 +1875,7 @@ impl Session {
             Ok(site) => site,
             Err(e) => {
                 let why = self.hooks_unread(call.step_name(), &e);
-                self.steer_in(why);
+                self.steer_in(Out::relayed(why));
                 return SeamHooks::Answer(pick_reject(options));
             }
         };
@@ -1905,7 +1924,15 @@ impl Session {
 
     /// A job this session started runs: when its turn ends the session waits for it (no model request).
     pub fn has_jobs(&self) -> bool {
-        !self.live.ids(&self.id).is_empty()
+        !self.job_ids().is_empty()
+    }
+
+    /// The jobs this session started that wait or run, by id: the hub's job store as the jobs port reads it (none
+    /// before the hub is bound).
+    fn job_ids(&self) -> Vec<String> {
+        self.front()
+            .map(|f| running_ids(f.jobs(), &self.id))
+            .unwrap_or_default()
     }
 
     /// Closed on purpose (idle on a job, a swap that never came): the agent's process is gone, a wake or a send
@@ -1931,9 +1958,6 @@ impl Session {
 
     /// The hub's own Stop of the turn running ([`TurnEvent::HubStop`]); none runs: nothing.
     fn hub_stop_turn(self: &Arc<Self>) {
-        if let Some(newer) = self.newer() {
-            return newer.hub_stop_turn();
-        }
         if life::process(&self.cell.life()).is_some() {
             self.turn_event(TurnEvent::HubStop);
         }
@@ -1960,42 +1984,46 @@ impl Session {
     /// has not reached the agent goes back to the queue, and the queue is kept on disk for the session that follows.
     #[cfg_attr(not(test), allow(dead_code, reason = "called by the rewind"))]
     pub fn detach(self: &Arc<Self>) {
-        let fx = self.locked().turn_step(TurnEvent::Detach);
-        self.perform(fx);
+        self.turn_event(TurnEvent::Detach);
     }
 
     /// Its new conversation is live (a rewind's): TOLD first, then the queue as the swap kept it.  Also a revert's
     /// that stopped before anything changed: the same conversation goes on.
-    pub fn reattach(self: &Arc<Self>, told: Option<String>) {
-        let fx = self.locked().turn_step(TurnEvent::Reattach { told });
-        self.perform(fx);
+    pub fn reattach(self: &Arc<Self>, told: Option<Out>) {
+        self.turn_event(TurnEvent::Reattach { told });
     }
 
     /// Its process closed on purpose while it waits on a job (`agents.close-idle-after`; `session/close` where the
     /// agent has it): `Closed` in the row, the queue kept there; a wake or a send resumes it.
     pub async fn close_now(self: &Arc<Self>) {
-        let fx = self.apply(life::Event::Close(life::CloseWhy::IdleOnJob));
-        self.clean_up(&fx, Going::Closed).await;
+        let ev = life::Event::Close(life::CloseWhy::IdleOnJob);
+        self.cell
+            .leave(ev, cell::By::Process(self), Going::Closed)
+            .await;
     }
 
     /// The close TIMER ([`life::Timer::CloseIdle`]) is due: the process closes if it has been idle on its job since the
     /// timer was armed ([`life::transition`] decides).
     pub(super) async fn close_due(self: &Arc<Self>, timer: life::Timer) {
-        let fx = self.apply(life::Event::Due(timer));
-        self.clean_up(&fx, Going::Closed).await;
+        let ev = life::Event::Due(timer);
+        self.cell
+            .leave(ev, cell::By::Process(self), Going::Closed)
+            .await;
     }
 
     /// Its conversation is swapped (SWAP): the process is cut off (`Detached` in the row, its deadline armed) and
     /// closed with what is bound to it; the swap's new launch goes on from the row ([`Session::reattach_row`]).
     pub(super) async fn detach_for_swap(self: &Arc<Self>, swap: life::SwapKind) {
-        let fx = self.apply(life::Event::Detach(swap));
-        self.clean_up(&fx, Going::Closed).await;
+        let ev = life::Event::Detach(swap);
+        self.cell
+            .leave(ev, cell::By::Process(self), Going::Closed)
+            .await;
     }
 
     /// The swap's new conversation launches: the row `Resuming` under a new epoch, written before the launch; that
     /// epoch ([`SessionCell::run_launch`] runs it).  None when the row is not waiting on a swap.
     pub(super) async fn reattach_row(self: &Arc<Self>) -> Option<u64> {
-        let fx = self.apply(life::Event::Reattach);
+        let fx = self.cell.apply(life::Event::Reattach);
         self.commit().await;
         life::launch_epoch(&fx)
     }
@@ -2003,8 +2031,12 @@ impl Session {
     /// The session ends by EV (a stop, a kill, a lock broken), its process going as GOING: the row a tombstone, and
     /// both cleanup lists run.  A session that does not end by it (a Stop of a running turn) is left to its core.
     pub async fn end_by(self: &Arc<Self>, ev: life::Event, going: Going) {
-        let fx = self.apply(ev);
-        self.clean_up(&fx, going).await;
+        // a lock broken is the process's own; a stop and a kill go to whichever process serves the session
+        let by = match ev {
+            life::Event::LockBroken(_) => cell::By::Process(self),
+            _ => cell::By::Door,
+        };
+        self.cell.leave(ev, by, going).await;
     }
 }
 
@@ -2062,12 +2094,7 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
     let cell = f.agent_hub().cell(f, p.id.as_str()).await?;
     // the one door: a process that runs takes it (queued or steered as its mode says); else the row keeps it and the
     // session is resumed for it (one launch, however many doors ask); with `if_free` only a free session takes it
-    let item = Queued {
-        text,
-        origin: Origin::User,
-        steer: false,
-        key: None,
-    };
+    let item = Queued::new(Out::user(text), Origin::User);
     cell.send(f, item, p.if_free == Some(true)).await
 }
 
@@ -2269,7 +2296,7 @@ pub async fn rekey(front: &dyn Host, old: &Session, new: &str) {
     // job under it
     front
         .budgets()
-        .rekey(&scope_of(old.role, &old.id), &scope_of(old.role, new));
+        .rekey(&scope_of(old.role(), &old.id), &scope_of(old.role(), new));
     if let Some(task) = old.task.clone() {
         let (tid, new) = (task, new.to_owned());
         let r = front
@@ -2337,7 +2364,7 @@ pub async fn move_session(
     if find_profile(front, profile).is_none() {
         return Err(invalid("profile", format!("no agent profile {profile:?}")));
     }
-    if old.role == Role::Manager {
+    if old.role() == Role::Manager {
         return Err(refuse("a manager is not moved; it is rotated"));
     }
     // stop after the current tool, then wait for the turn to end (a turn that will not is cancelled)
@@ -2353,13 +2380,14 @@ pub async fn move_session(
             tracing::debug!(id, "the stopped turn is still ending");
         }
     }
-    let text = super::handoff::summary(front, id, &old.cwd, old.task.as_deref(), None).await;
+    let (text, records) =
+        super::handoff::summary(front, id, &old.cwd, old.task.as_deref(), None).await;
     let start: StartParams = serde_json::from_value(json!({
         "profile": profile,
         "cwd": old.cwd,
         "task": old.task,
         "job": old.job,
-        "role": old.role,
+        "role": old.role(),
     }))
     .map_err(|e| invalid("profile", e.to_string()))?;
     let user = Caller {
@@ -2384,8 +2412,17 @@ pub async fn move_session(
         }
     };
     // nothing prompts the new session before everything keyed by the old sid is on the new one
-    rekey_then(rekey(front, &old, &started.id), || {
-        hub.prompt(&started.id, text, Origin::Hub)
+    let facts = stjorn::cleared::Facts {
+        records,
+        ..Default::default()
+    };
+    let out = stjorn::cleared::judged(front, facts, text).await;
+    if out.is_none() {
+        stjorn::cleared::held_card(front, &started.id).await;
+    }
+    rekey_then(rekey(front, &old, &started.id), || match out {
+        Some(out) => hub.prompt(&started.id, out, Origin::Hub),
+        None => Ok(()),
     })
     .await?;
     let (from, to) = (format!("session:{id}"), format!("session:{}", started.id));

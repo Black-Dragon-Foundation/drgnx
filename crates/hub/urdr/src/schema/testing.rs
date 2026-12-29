@@ -19,8 +19,19 @@ fn install_in(dir: &Path) -> Install {
         commit: "test",
         backup_root: dir.join("backup"),
         log: super::Log::default(),
-        by: By::HubStart,
+        by: By::Update { accept_loss: false },
     }
+}
+
+/// The process of a test that seeds a store of an older schema opens it as `drgnx update` does: a start of the hub
+/// changes the schema of no source or live store. Call it before the first open.
+pub fn as_the_update() {
+    super::set_install(Install {
+        commit: "dev",
+        backup_root: PathBuf::new(),
+        log: super::Log::default(),
+        by: By::Update { accept_loss: true },
+    });
 }
 
 /// The dump at the target in `schema/<file>/<N>.sql` is what `create` makes (and is written when
@@ -28,7 +39,7 @@ fn install_in(dir: &Path) -> Install {
 pub fn dump_matches(b: &saman::Blocking, s: &Schema, manifest: &str) {
     let want = check::dump_of(s).expect("the dump of the schema");
     let file = dump_dir(manifest, s).join(format!("{}.sql", s.target()));
-    if std::env::var_os("UPDATE_SCHEMA_DUMPS").is_some() {
+    if stig::var_os("UPDATE_SCHEMA_DUMPS").is_some() {
         if let Some(dir) = file.parent() {
             eitri::fs::create_dir_all(b, dir).expect("the dump folder");
         }

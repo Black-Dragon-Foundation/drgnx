@@ -6,8 +6,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use runstav::paths::{self, Env};
+use runstav::stores::{Kind, Stores};
 use serde::{Deserialize, Serialize};
 use urdr::schema::{Action, Class, Place, Root, Schema};
+
+use super::folders;
 
 /// What opening one file does, as a word the plan prints and the update reads back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,15 +76,18 @@ pub struct Row {
     pub class: String,
 }
 
-/// Every store file, and whether the backups fit.
+/// Every store file, and whether the copies fit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StorePlan {
     pub rows: Vec<Row>,
-    /// What the backups take, bytes.
+    /// What the copies take, bytes.
     pub backup_bytes: u64,
     /// Free bytes by folder (the data and the state folder).
     pub free: BTreeMap<PathBuf, u64>,
     pub enough_space: bool,
+    /// The backup sets of older programs (`backup/pre-*`), which go after the next checked update.
+    #[serde(default)]
+    pub old_backup_sets: usize,
 }
 
 impl StorePlan {
@@ -90,13 +96,13 @@ impl StorePlan {
         self.rows.iter().filter(|r| r.act.warns())
     }
 
-    /// The rows that are backed up before they change.
+    /// The rows that change in a copy or after a backup.
     pub fn backups(&self) -> impl Iterator<Item = &Row> {
         self.rows.iter().filter(|r| r.backup)
     }
 }
 
-/// The exit code of `store plan`: 5 when the backups do not fit.
+/// The exit code of `store plan`: 5 when the copies do not fit.
 pub fn exit_code(plan: &StorePlan) -> i32 {
     if plan.enough_space { 0 } else { 5 }
 }
@@ -151,17 +157,63 @@ fn expand(b: &saman::Blocking, base: &Path, pattern: &str) -> Vec<PathBuf> {
     found
 }
 
-/// Where a file kind's files are under ENV: its one file (even when it is not made yet), or each file its pattern
-/// finds.
+/// [`files_at`] where ENV has the stores.
+#[cfg(any(test, feature = "test-support"))]
 pub fn files_of(b: &saman::Blocking, env: &Env, s: &Schema) -> Vec<PathBuf> {
-    let base = |root: Root| match root {
+    let stores = Stores::of(b, env).expect("the numbers of the stores");
+    files_at(b, env, &stores, s).expect("a schema that the owner of the paths knows")
+}
+
+/// Where a file kind's files are under ENV, with the kept ones where STORES has them: its one file (even when it is not
+/// made yet), or each file its pattern finds.
+pub fn files_at(
+    b: &saman::Blocking,
+    env: &Env,
+    stores: &Stores,
+    s: &Schema,
+) -> villa::Result<Vec<PathBuf>> {
+    Ok(match s.place {
+        Place::One(..) => one_file(env, stores, s)?.into_iter().collect(),
+        Place::Pattern(root, pattern) => expand(b, &base(env, root), pattern),
+    })
+}
+
+fn base(env: &Env, root: Root) -> PathBuf {
+    match root {
         Root::Data => paths::data_dir(env),
         Root::State => paths::state_dir(env),
-    };
-    match s.place {
-        Place::One(root, rel) => vec![base(root).join(rel)],
-        Place::Pattern(root, pattern) => expand(b, &base(root), pattern),
     }
+}
+
+/// The store of [`Stores`] that S is the schema of; none for a store that has no number. A schema of a numbered store's
+/// file that has another place than the owner of the paths is an error: number 0 of that place would be used with no word.
+fn kept(s: &Schema) -> villa::Result<Option<Kind>> {
+    let Place::One(root, rel) = s.place else {
+        return Ok(None);
+    };
+    if let Some(kind) = Kind::placed(root == Root::Data, rel) {
+        return Ok(Some(kind));
+    }
+    let named = s.file.strip_suffix(".db");
+    match Kind::ALL.into_iter().find(|k| named == Some(k.name())) {
+        Some(k) => Err(villa::Error::invalid(format!(
+            "the {} store: its schema places it at {rel}, where the owner of the store paths does not have it",
+            k.name()
+        ))),
+        None => Ok(None),
+    }
+}
+
+/// The one file of S under ENV, also when it is not made yet; none for a kind with a file for each project. A store whose
+/// folder has a number is where STORES has it.
+pub fn one_file(env: &Env, stores: &Stores, s: &Schema) -> villa::Result<Option<PathBuf>> {
+    let Place::One(root, rel) = s.place else {
+        return Ok(None);
+    };
+    Ok(Some(match kept(s)? {
+        Some(kind) => stores.file(kind),
+        None => base(env, root).join(rel),
+    }))
 }
 
 /// The free bytes of the file system that holds DIR (0 when it cannot be read).
@@ -183,8 +235,17 @@ pub fn plan_all(b: &saman::Blocking, env: &Env, extra_bytes: u64) -> villa::Resu
     plan_with(b, env, &all, &|at| free_bytes(b, at), extra_bytes)
 }
 
+/// What the copy of a kept store takes, times over: the copy, the log of its migration, and its compaction.
+const TIMES: u64 = 3;
+
+/// Whether the update copies the store of a row with this action into a new folder.
+pub fn moves(act: Act) -> bool {
+    matches!(act, Act::Migrate | Act::RebuildLosesData)
+}
+
 /// The plan for SCHEMAS under ENV. FREE says the free bytes under a folder; EXTRA_BYTES is what else the update needs on
-/// the data folder (the new version).
+/// the data folder (the new version). A store that migrates is copied into a new folder first: on each file system, the
+/// data folder's and the state folder's, three times those stores must be free, plus EXTRA_BYTES on the data folder's.
 pub fn plan_with(
     b: &saman::Blocking,
     env: &Env,
@@ -192,9 +253,15 @@ pub fn plan_with(
     free: &dyn Fn(&Path) -> u64,
     extra_bytes: u64,
 ) -> villa::Result<StorePlan> {
+    let stores = Stores::of(b, env)?;
+    let data = paths::data_dir(env);
+    let state = paths::state_dir(env);
     let mut rows = Vec::new();
+    // by file system: what must be free, and a folder on it
+    let mut need: BTreeMap<u64, (u64, PathBuf)> = BTreeMap::new();
+    let mut copied = 0u64;
     for s in schemas {
-        for path in files_of(b, env, s) {
+        for path in files_at(b, env, &stores, s)? {
             let r = urdr::schema::plan(b, s, &path)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
             let (act, steps) = match r.action {
@@ -209,6 +276,31 @@ pub fn plan_with(
                 Action::RefusedNewer => (Act::RefusedNewer, 0),
                 Action::RefusedForeign => (Act::RefusedForeign, 0),
             };
+            if let Some(kind) = kept(s)?
+                && moves(act)
+            {
+                let bytes = folders::bytes(b, &stores, kind)?;
+                copied = copied.saturating_add(bytes);
+                let side = if kind.in_data() { &data } else { &state };
+                let on = need
+                    .entry(folders::device(b, side))
+                    .or_insert((0, side.clone()));
+                on.0 = on.0.saturating_add(bytes.saturating_mul(TIMES));
+            }
+            // a rebuild of a store that the update does not copy (`store apply`, an update by an older program) keeps the
+            // file that it replaces under `<data>/backup/replaced/`
+            if act == Act::RebuildLosesData {
+                // what is kept is the whole store: of the streams their logs too
+                let bytes = match kept(s)? {
+                    Some(kind) => folders::bytes(b, &stores, kind)?,
+                    None => r.bytes,
+                };
+                copied = copied.saturating_add(bytes);
+                let on = need
+                    .entry(folders::device(b, &data))
+                    .or_insert((0, data.clone()));
+                on.0 = on.0.saturating_add(bytes);
+            }
             rows.push(Row {
                 file: r.file,
                 path,
@@ -223,19 +315,21 @@ pub fn plan_with(
             });
         }
     }
-    let backup_bytes: u64 = rows.iter().filter(|r| r.backup).map(|r| r.bytes).sum();
-    let data = paths::data_dir(env);
-    let state = paths::state_dir(env);
+    let on = need
+        .entry(folders::device(b, &data))
+        .or_insert((0, data.clone()));
+    on.0 = on.0.saturating_add(extra_bytes);
     let mut free_map = BTreeMap::new();
     free_map.insert(data.clone(), free(&data));
     free_map.insert(state.clone(), free(&state));
-    // the backups and the new version land in the data folder
-    let enough_space = free_map[&data] >= backup_bytes.saturating_add(extra_bytes);
+    let enough_space = need.values().all(|(bytes, side)| free(side) >= *bytes);
+    let old_backup_sets = super::clean::matching(b, &data.join("backup"), "pre-", "").len();
     Ok(StorePlan {
         rows,
-        backup_bytes,
+        backup_bytes: copied,
         free: free_map,
         enough_space,
+        old_backup_sets,
     })
 }
 
@@ -251,8 +345,8 @@ pub fn text(plan: &StorePlan) -> String {
             r.target,
             r.act.words(r.steps)
         );
-        if r.backup {
-            line.push_str("   backup first");
+        if r.backup && moves(r.act) {
+            line.push_str("   in a copy");
         }
         if r.act == Act::RebuildLosesData || r.act == Act::RebuildDerived {
             line.push_str(&format!("   refill: {}", r.refill));
@@ -264,16 +358,27 @@ pub fn text(plan: &StorePlan) -> String {
         out.push_str(&warning_of(r));
         out.push('\n');
     }
+    let free: Vec<String> = plan
+        .free
+        .iter()
+        .map(|(at, f)| format!("{} MiB in {}", f >> 20, at.display()))
+        .collect();
     out.push_str(&format!(
-        "  backups: {} MiB; free on the data folder: {} MiB{}\n",
+        "  copies: {} MiB (three times that must be free); free: {}{}\n",
         plan.backup_bytes >> 20,
-        plan.free.iter().next().map_or(0, |(_, f)| f >> 20),
+        free.join(", "),
         if plan.enough_space {
             ""
         } else {
             "   NOT ENOUGH SPACE"
         }
     ));
+    if plan.old_backup_sets > 0 {
+        out.push_str(&format!(
+            "  {} backup sets of older programs are removed after the next checked update\n",
+            plan.old_backup_sets
+        ));
+    }
     out
 }
 
@@ -281,7 +386,7 @@ pub fn text(plan: &StorePlan) -> String {
 pub fn warning_of(r: &Row) -> String {
     match r.act {
         Act::RebuildLosesData => format!(
-            "WARNING: {} ({}) is made again and its contents are lost; the backup keeps them",
+            "WARNING: {} ({}) is made again and its contents are lost in the new version; the folder it is in now keeps them",
             r.file,
             r.path.display()
         ),
@@ -299,7 +404,7 @@ pub fn warning_of(r: &Row) -> String {
     }
 }
 
-/// `store plan`: print the plan; exit 0, or 5 when the backups do not fit.
+/// `store plan`: print the plan; exit 0, or 5 when the copies do not fit.
 pub fn run_plan(b: &saman::Blocking, env: &Env, json: bool) -> i32 {
     match plan_all(b, env, 0) {
         Ok(plan) => {
@@ -311,7 +416,7 @@ pub fn run_plan(b: &saman::Blocking, env: &Env, json: bool) -> i32 {
             exit_code(&plan)
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr store plan: {e}"));
+            annall::err_line(&format!("drgnx store plan: {e}"));
             1
         }
     }
@@ -327,28 +432,62 @@ pub struct Applied {
     pub why: Option<String>,
 }
 
-/// Open every file of SCHEMAS under ENV as the update does, the backups in `<data>/backup/pre-COMMIT/`: the user's answer
-/// is ACCEPT_LOSS. A refused file is left as it is.
+/// Open the files of SCHEMAS under ENV as the update does: the user's answer is ACCEPT_LOSS. A refused file is left as
+/// it is.
+///
+/// With COPIES, the update's own call: each kept store that it copied is opened in its new folder, with no snapshot (the
+/// folder it was copied from is the way back), and no other kept store is opened; the derived files are opened where
+/// they are. With no COPIES (an update of an older program calls this), each file is opened in its place, with a snapshot
+/// in `<data>/backup/pre-COMMIT/` before a change.
 pub fn apply_with(
     b: &saman::Blocking,
     env: &Env,
     schemas: &[&Schema],
     commit: &'static str,
     accept_loss: bool,
+    copies: Option<&[(Kind, u32)]>,
 ) -> villa::Result<Vec<Applied>> {
-    let install = urdr::schema::Install {
+    let install = |by| urdr::schema::Install {
         commit,
         backup_root: paths::data_dir(env).join("backup"),
-        by: urdr::schema::By::Update { accept_loss },
+        by,
         log: urdr::schema::Log::default(),
     };
     let mut out = Vec::new();
+    let mut stores = Stores::of(b, env)?;
+    if let Some(copies) = copies {
+        let numbers = copies
+            .iter()
+            .fold(stores.numbers().clone(), |n, (kind, number)| {
+                n.in_folder(*kind, *number)
+            });
+        stores = stores.renumbered(numbers);
+    }
+    let copied = |kind: Kind| copies.is_some_and(|c| c.iter().any(|(k, _)| *k == kind));
+    // each kept store that must be there is looked at before the first one is opened
     for s in schemas {
-        for path in files_of(b, env, s) {
-            if !eitri::fs::present(b, &path) {
+        if let Some(kind) = kept(s)?
+            && (copies.is_none() || copied(kind))
+        {
+            stores.to_open(b, kind)?;
+        }
+    }
+    for s in schemas {
+        let kind = kept(s)?;
+        let install = match kind {
+            Some(kind) if copies.is_some() && !copied(kind) => continue,
+            Some(kind) if copied(kind) => install(urdr::schema::By::Copy { accept_loss }),
+            _ => install(urdr::schema::By::Update { accept_loss }),
+        };
+        let cfg = urdr::schema::Cfg {
+            must_exist: kind.is_some_and(|k| stores.must_exist(k)),
+            ..urdr::schema::Cfg::default()
+        };
+        for path in files_at(b, env, &stores, s)? {
+            if !cfg.must_exist && !eitri::fs::present(b, &path) {
                 continue;
             }
-            let (conn, opened) = urdr::schema::open(b, s, &path, &install)
+            let (conn, opened) = urdr::schema::open_with(b, s, &path, &install, cfg)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
             drop(conn);
             // the hub is down and this is the one connection: a migrated file is compacted (a step's deletes free its
@@ -382,23 +521,54 @@ pub fn apply_with(
     Ok(out)
 }
 
-/// `store apply [--accept-loss] [--json]`: the update's step between the backup and the swap.
-pub fn run_apply(b: &saman::Blocking, env: &Env, accept_loss: bool, json: bool) -> i32 {
+/// `store apply [--accept-loss] [--json] [--copies LIST]`: the update's step between the copy and the swap.
+pub fn run_apply(
+    b: &saman::Blocking,
+    env: &Env,
+    accept_loss: bool,
+    json: bool,
+    copies: Option<&[(Kind, u32)]>,
+) -> i32 {
     let all: Vec<&Schema> = urdr::schema::all().collect();
-    match apply_with(b, env, &all, crate::version::COMMIT, accept_loss) {
+    match apply_with(b, env, &all, crate::version::commit(), accept_loss, copies) {
         Ok(done) => {
             if json {
+                // an update reads the outcomes, also one of an older program: its exit code says that they were written
                 annall::out_line(&serde_json::to_string(&done).unwrap_or_default());
-            } else {
-                for a in &done {
-                    annall::out_line(&format!("  {:<28} {}", a.file, a.outcome));
-                }
+                return 0;
             }
-            0
+            let mut code = 0;
+            for a in &done {
+                let why = a.why.as_ref().filter(|_| a.outcome == "refused");
+                let why = why.map_or_else(String::new, |w| {
+                    code = 1;
+                    format!(" ({w})")
+                });
+                annall::out_line(&format!("  {:<28} {}{why}", a.file, a.outcome));
+            }
+            code
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr store apply: {e}"));
+            annall::err_line(&format!("drgnx store apply: {e}"));
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_numbered_store_that_its_schema_places_elsewhere_is_an_error() {
+        saman::entry(|b| {
+            let env = Env::new(&[(stig::HOME_VAR, "/hm")], 1);
+            let stores = Stores::of(b, &env).expect("the stores");
+            // the owner of the paths has jobs.db in the hub's folder, not at the root of the state folder
+            let wrong = Schema::once("jobs.db", String::new);
+            let e = one_file(&env, &stores, &wrong).expect_err("number 0 is not used with no word");
+            assert!(e.message().contains("the jobs store"), "{e}");
+        })
+        .unwrap();
     }
 }

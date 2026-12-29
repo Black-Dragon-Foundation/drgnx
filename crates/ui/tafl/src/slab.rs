@@ -5,6 +5,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use crate::model::{Model, Schema};
 use crate::rd::Rd;
 
 /// Which instance a slab belongs to: its document's name and its key path (the same path finds its state by name).
@@ -60,9 +61,34 @@ pub(crate) trait Node: 'static {
     fn list_row(&self) -> Option<u32> {
         None
     }
+    /// A model object's type schema (the why-audit names its fields).
+    fn schema(&self) -> Option<&'static Schema> {
+        None
+    }
 }
 
-/// A state's (or a model object's, or a clock's) node: just its value.
+/// A model object's node: its value, and its type's schema.
+pub(crate) struct ObjectNode<T>(pub(crate) T);
+
+impl<T: Model> Node for ObjectNode<T> {
+    fn value(&self) -> Option<&dyn Any> {
+        Some(&self.0)
+    }
+    fn value_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(&mut self.0)
+    }
+    fn into_value(self: Box<Self>) -> Option<Box<dyn Any>> {
+        Some(Box::new(self.0))
+    }
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+    fn schema(&self) -> Option<&'static Schema> {
+        Some(T::schema())
+    }
+}
+
+/// A state's (or a clock's) node: just its value.
 pub(crate) struct StateNode<T>(pub(crate) T);
 
 impl<T: 'static> Node for StateNode<T> {

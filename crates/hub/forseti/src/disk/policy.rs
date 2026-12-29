@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{DAY_S, GB, ItemKind};
-use crate::model::Profile;
+use crate::model::MachineRole;
 
 /// A size as a setting writes it. Percent values are the number the user wrote (`2%` is `Pct(2.0)`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +130,10 @@ pub struct KindPolicy {
     pub half_life_s: u64,
     /// CPU-seconds per gigabyte, until a cost is measured.
     pub cost_prior: f64,
+    /// A report reads an item of this kind as evictable once it was unused this long ([`super::state_of`]). It removes
+    /// nothing: `max_age_s` does that. None: the kind never ages and reads as pinned.
+    #[serde(default)]
+    pub idle_s: Option<u64>,
 }
 
 /// The built-in rules of kind K (spec §5.2, §5.3, §11 answer 1).
@@ -157,12 +161,27 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
     let max_age_s = match k {
         ItemKind::Recording => Some(30 * DAY_S),
         ItemKind::Telemetry => Some(14 * DAY_S),
+        // a mirror is touched at each job that uses it (`mirror::used`): one no job used for 14 days is no current
+        // pack's or fixture's, and goes (an old fixture mirror, the `git/` fold of the reconcile)
+        ItemKind::Mirror => Some(14 * DAY_S),
         _ => None,
     };
     let keep_newest = match k {
         ItemKind::Image => Some(2),
         ItemKind::Version | ItemKind::Model => Some(1),
         _ => None,
+    };
+    // what a report calls evictable (§4.8): build output after 24 h, a recording after 30 days, every other kind after
+    // 3 days; a kind that is reported only or never goes by age has none (it reads as pinned)
+    let idle_s = match k {
+        ItemKind::BuildDir | ItemKind::Output => Some(DAY_S),
+        ItemKind::Recording => Some(30 * DAY_S),
+        ItemKind::StreamLog
+        | ItemKind::Version
+        | ItemKind::ShadowRepo
+        | ItemKind::VectorCache
+        | ItemKind::Blobs => None,
+        _ => Some(3 * DAY_S),
     };
     KindPolicy {
         share,
@@ -174,7 +193,13 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         min_age_s: 15 * 60,
         half_life_s: 3 * DAY_S,
         cost_prior: 600.0,
+        idle_s,
     }
+}
+
+/// The built-in policy of a disk of TOTAL bytes and a ROLE: no setting and no owner cap.
+pub fn builtin(total: u64, role: MachineRole) -> DiskPolicy {
+    resolve(total, role, &RawPolicy::default(), OwnerCaps::default()).0
 }
 
 /// The kind that stands for K's budget class: a job folder, a slot and a build dir share the `work` budget, held
@@ -213,15 +238,21 @@ pub struct RawPolicy {
     pub total: Option<Size>,
     /// None: `auto`.
     pub reserve: Option<Size>,
-    pub folder_cap: Option<Size>,
+    /// The most bytes a plain copy of a build result may take where the file system neither clones nor overlays.
+    pub share_copy_cap: Option<Size>,
+    /// The most parts of a build's result ([`crate::share::STACK_MAX`]).
+    pub stack_max: Option<u32>,
     pub max_removals: Option<u32>,
     pub max_pass_s: Option<u64>,
     pub pace_io_pct: Option<f64>,
     pub pace_max_s: Option<u64>,
     pub idle_delay_s: Option<u64>,
     pub check: Option<Check>,
+    /// `disk.first-check`, `disk.measure-budget`, `disk.foreign-budget`: the runner's free-space timer (R4).
+    pub first_check_s: Option<u64>,
+    pub measure_budget_s: Option<u64>,
+    pub foreign_budget_s: Option<u64>,
     pub keep_uncollected_s: Option<u64>,
-    pub max_folders: Option<u32>,
     /// The part of a kind's budget kept for projects that set no share (0 to 1).
     pub unset_floor: Option<f64>,
     /// `disk.report-paths`.
@@ -321,8 +352,35 @@ pub struct ChildPolicy {
 /// The bytes of one slice of a tree removal: 256 MiB ([`DiskPolicy::slice_bytes`]).
 pub const SLICE_BYTES: u64 = 256 << 20;
 
+fn default_share_copy_cap() -> u64 {
+    crate::share::COPY_CAP_BYTES
+}
+
+fn default_stack_max() -> u32 {
+    crate::share::STACK_MAX
+}
+
 fn default_slice_bytes() -> u64 {
     SLICE_BYTES
+}
+
+/// `disk.first-check`: the first free-space check after the runner's start, seconds.
+pub const FIRST_CHECK_S: u64 = 60;
+/// `disk.measure-budget`: how long one look may spend sizing the register's new items, seconds (one item at least).
+pub const MEASURE_BUDGET_S: u64 = 5;
+/// `disk.foreign-budget`: how long a report may spend sizing the user's `disk.report-paths`, seconds.
+pub const FOREIGN_BUDGET_S: u64 = 5;
+
+fn default_first_check_s() -> u64 {
+    FIRST_CHECK_S
+}
+
+fn default_measure_budget_s() -> u64 {
+    MEASURE_BUDGET_S
+}
+
+fn default_foreign_budget_s() -> u64 {
+    FOREIGN_BUDGET_S
 }
 
 /// A policy, resolved against the disk's size `T` (every size in bytes). The runner stores it, with its `hash`.
@@ -338,26 +396,40 @@ pub struct DiskPolicy {
     pub total: u64,
     /// Steps 3 and 5 never take drgnx below this.
     pub reserve: u64,
-    /// One pool folder over this is trimmed before any folder goes.
-    pub folder_cap: u64,
+    /// A plain copy of a build result is made only up to this many bytes, where the file system neither clones nor
+    /// overlays ([`crate::share`]). A policy of an older hub has none: the default (audit C8).
+    #[serde(default = "default_share_copy_cap")]
+    pub share_copy_cap: u64,
+    /// The most parts of a build's result: one of this many is joined into one flat folder ([`crate::results::Depth`]). A
+    /// policy of an older hub has none: the default.
+    #[serde(default = "default_stack_max")]
+    pub stack_max: u32,
     /// The owner's quota, when one is set: step 2 takes what is over it.
     pub quota: Option<u64>,
     pub max_removals: u32,
     pub max_pass_s: u64,
     pub pace_io_pct: f64,
     pub pace_max_s: u64,
-    /// A tree removal goes in slices of this many bytes (and one entry more), the wait for IO pressure between them
-    /// ([`SLICE_BYTES`]): one big tree never holds a pass for as long as it takes to remove. Not a setting: the
-    /// resolver gives every policy the same.
+    /// A tree removal goes in slices of this many bytes (and one entry more; the bytes also set the most entries of a
+    /// slice), the wait for IO pressure between them ([`SLICE_BYTES`]): one big tree never holds a pass for as long as it
+    /// takes to remove. Not a setting: the resolver gives every policy the same.
     #[serde(default = "default_slice_bytes")]
     pub slice_bytes: u64,
     pub idle_delay_s: u64,
     pub check: Check,
+    /// The first free-space check after the runner's start, seconds (`first-check`).
+    #[serde(default = "default_first_check_s")]
+    pub first_check_s: u64,
+    /// How long one look may spend sizing the register's new items, seconds; it sizes one item at least
+    /// (`measure-budget`).
+    #[serde(default = "default_measure_budget_s")]
+    pub measure_budget_s: u64,
+    /// How long a report may spend sizing the user's report paths, seconds (`foreign-budget`).
+    #[serde(default = "default_foreign_budget_s")]
+    pub foreign_budget_s: u64,
     /// A job folder its hub has not collected stays this long; after it, only the stop floor may take it first
     /// (`keep-uncollected`).
     pub keep_uncollected_s: u64,
-    /// The most folders one pool partition may have (`max-folders`).
-    pub max_folders: u32,
     pub kinds: BTreeMap<ItemKind, KindPolicy>,
     pub projects: BTreeMap<String, ChildPolicy>,
     /// The part of a kind's budget kept for projects that set no share (`disk.unset-floor`, 0 to 1).
@@ -413,7 +485,7 @@ pub struct Notice {
 /// - The owner's quota only lowers `total`; the owner's floor only raises `S` (and the two floors above it with it).
 pub fn resolve(
     t: u64,
-    profile: Profile,
+    role: MachineRole,
     parent: &RawPolicy,
     caps: OwnerCaps,
 ) -> (DiskPolicy, Vec<Notice>) {
@@ -478,9 +550,9 @@ pub fn resolve(
         (stop, low, high) = (stop + up, low + up, high + up);
     }
 
-    let auto_total = match profile {
-        Profile::Dedicated => pct(50.0),
-        Profile::Workstation => pct(25.0),
+    let auto_total = match role {
+        MachineRole::Dedicated => pct(50.0),
+        MachineRole::Shared => pct(25.0),
     };
     let mut total = match parent.total {
         Some(Size::Pct(p)) => pct(p),
@@ -497,10 +569,10 @@ pub fn resolve(
         Some(Size::PlusPct(_)) | None => pct(5.0).min(total / 4),
     }
     .min(total);
-    let folder_cap = match parent.folder_cap {
+    let share_copy_cap = match parent.share_copy_cap {
         Some(Size::Pct(p)) => (total as f64 * p / 100.0) as u64,
         Some(Size::Bytes(b)) => b,
-        Some(Size::PlusPct(_)) | None => total / 4,
+        Some(Size::PlusPct(_)) | None => crate::share::COPY_CAP_BYTES,
     };
 
     let mut kinds = BTreeMap::new();
@@ -563,7 +635,8 @@ pub fn resolve(
         clean_to: high,
         total,
         reserve,
-        folder_cap,
+        share_copy_cap,
+        stack_max: parent.stack_max.unwrap_or(crate::share::STACK_MAX),
         quota: caps.quota,
         max_removals: parent.max_removals.unwrap_or(64),
         max_pass_s: parent.max_pass_s.unwrap_or(60),
@@ -572,8 +645,10 @@ pub fn resolve(
         slice_bytes: SLICE_BYTES,
         idle_delay_s: parent.idle_delay_s.unwrap_or(120),
         check: parent.check.unwrap_or_default(),
+        first_check_s: parent.first_check_s.unwrap_or(FIRST_CHECK_S),
+        measure_budget_s: parent.measure_budget_s.unwrap_or(MEASURE_BUDGET_S),
+        foreign_budget_s: parent.foreign_budget_s.unwrap_or(FOREIGN_BUDGET_S),
         keep_uncollected_s: parent.keep_uncollected_s.unwrap_or(3 * DAY_S),
-        max_folders: parent.max_folders.unwrap_or(6),
         kinds,
         projects: BTreeMap::new(),
         unset_floor: parent.unset_floor.unwrap_or(0.2),

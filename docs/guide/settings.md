@@ -26,6 +26,9 @@ carries a comment, `# root = "…"`, that says which folder it is for.
 Edit any of these files while drgnx runs and the new value is in effect as soon as the system tells drgnx about the edit: no restart, no new
 session. A file that does not parse keeps the values it last held, and drgnx tells you the problem in a notice.
 
+This stays so when you remove or rename drgnx's config folder and make it again. If you rename a folder above it (for
+example `~/.config`), drgnx reads the new files when the next session starts.
+
 ### Project and project-local
 
 Both hold settings for one project. The project file is the team's: whoever clones the repository gets it, so it may
@@ -58,6 +61,8 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
 | `agents.after-exit` | no | a spend guard: relaunch starts agents unasked |
 | `agents.relaunch-limit` | no | a spend guard: a repository may not raise it |
+| `agents.outside-manager` | no | decides whether an outside manager starts hub-run workers |
+| `agents.clear-trigger`, `agents.clear-keep`, `agents.clear-at-least` | no | decide what the gateway cuts from an agent's context |
 | `agents.ended-days` | yes | how long ended sessions are kept |
 | `agents.net-hosts` | no | the hosts a granted network reaches |
 | `agents.container-images` | no | the images a job runs in |
@@ -69,7 +74,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.browser-deny-hosts` | no | the hosts an agent's browser may not reach |
 | `agents.browser-max-message` | yes | a size limit on what the browser returns |
 | `agents.browser-idle`, `agents.browser-once-window` | yes | pacing of the browser |
-| `agents.session-memory`, `agents.browser-memory-high`, `agents.job-memory`, `agents.job-cpus` | no | a resource limit of the machine |
+| `agents.session-memory`, `agents.browser-memory-high`, `agents.job-memory` | no | a resource limit of the machine |
 | `agents.plugins` | no | what an agent runs: the plugins in its hooks |
 | `agents.hook-rules` | no | what an agent runs: hook rules |
 | `agents.hook-rules-off` | no | switches off your hook rules |
@@ -93,23 +98,28 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `jobs.wait-limit` | no | how long the machine's queue holds a job |
 | `jobs.quiet-minutes` | no | when the machine's queue calls a running job quiet |
 | `jobs.checks-shown` | no | how many ended checks the checks list shows |
+| `jobs.manifests-per-key` | no | how many manifests of recorded reads the machine's job store keeps |
 | `jobs.sizing` | yes | a team's choice to make the sizing rules safer (a less safe value is ignored); a retry count it sets may only be lower, and the reserve keys (`reserve-mib`, `reserve-threads`) are a machine's own: a project never sets them. The keys are in `docs/guide/jobs.md` |
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |
+| `store.group-limit`, `store.work-db-group-limit` | no | how the machine's hub stores and work.db commit |
 | `work.only-user-closes` | no | decides who may close your tasks |
 | `work.loop-records-need-manager` | no | decides who may write the loop's records |
 | `work.integration-branches` | yes | a team's choice of the branches its merges land in |
 | `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
-| `workbench.seen-max-calls` | no | how many calls the hub trusts what it told an agent |
+| `workbench.seen-max-calls` | no | how many calls the hub keeps what it told an agent |
+| `workbench.format-command` | no | a command the hub runs on your machine |
+| `workbench.file-rules-command` | no | a command the hub runs on your machine |
 | `merge.coarse-above` | yes | a team's choice of the size above which a merge is judged by lines |
 | `streams.retention-days` | no | how long the hub keeps the logs of merged and closed streams |
 | `streams.mirror-remote` | no | the one remote the stream mirror branches are pushed to |
 | `sandbox.proxy-pinned-addresses` | no | what the sandbox's proxies reach |
 | `search.model-mirror` | no | where models are downloaded from |
 | `search.builtin` | yes | whether the built-in model embeds the project |
-| `search.rules` | yes | the project's own include, ignore and no-embed lists |
-| `search.off` | yes | search off for the project |
-| `search.base` | inside the project | the checkout the search base is built from: a path inside the project only |
+| `search.rules` | only stricter | the project's own include, ignore and no-embed lists: they join yours, and your line wins ([which rule counts](search.md#which-rule-counts)) |
+| `search.off` | only stricter | a repository can put its search off; it cannot put it on when you put it off |
+| `search.history-vectors` | yes | whether the commit messages of the project's history get vectors |
+| `search.base` | inside the project | the checkout the search base is built from: a path inside the project only, also after its links are followed |
 | `search.cache-cap` | no | a resource limit of the machine |
 | `search.battery-engine`, `search.gpus`, `search.battery-gpu`, `search.no-gpu`, `search.rerank` | no | a machine's power or GPU choice (`search.rerank`: whether the local reranker, on the GPU, reorders the top 30 of a search; off until the eval says it earns its place) |
 | `search.gpus-noticed` | no | what you answered |
@@ -122,8 +132,8 @@ An editor override of one of the "no" keys is not applied at once either: the hu
 ## Reading and setting from a terminal
 
 ```
-ratatoskr settings get KEY [--project DIR] [--json]
-ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]
+drgnx settings get KEY [--project DIR] [--json]
+drgnx settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]
 ```
 
 `VALUE` is JSON (`30`, `true`, `["a", "b"]`, `"text"`); text that is not JSON is taken as a string. The hub checks it
@@ -133,11 +143,11 @@ file and its folder are made on the first set (a fresh install has no config fol
 
 ### Why do I have this value?
 
-`ratatoskr settings get KEY` answers it. It prints the value in effect, where it comes from (the level and the file),
+`drgnx settings get KEY` answers it. It prints the value in effect, where it comes from (the level and the file),
 and then every level that sets the key, the winner first, ending with the shipped default:
 
 ```
-$ ratatoskr settings get agents.history-days --project .
+$ drgnx settings get agents.history-days --project .
 agents.history-days = 30
 from project <repo>/.drgnx/settings.toml:4
   project       30  (<repo>/.drgnx/settings.toml)
@@ -148,7 +158,19 @@ from project <repo>/.drgnx/settings.toml:4
 Without `--project` only your levels (user, machine, default) count. A key a repository may not set is never listed at
 `project`: the hub skips it.
 
-## Two settings worth knowing
+## Settings worth knowing
+
+- **`agents.outside-manager`** (default `true`): when it is on, an outside agent that you bound as a `manager` starts and
+  steers hub-run workers with the manager tools (`agent_start` and the others; see [outside agents](outside-agents.md)).
+  When it is off, those tools refuse it and say that this setting is off. It is yours only: a repository cannot set it.
+
+- **`agents.clear-trigger`** (default `60000`), **`agents.clear-keep`** (default `4`) and **`agents.clear-at-least`**
+  (default `10000`): the gateway's rule for the old tool results of a hub-run agent. From `clear-trigger` input tokens on,
+  the results of all but the newest `clear-keep` tool uses go, except the results of the tools that keep theirs (`work`,
+  `memory`, `hub`, `tx`; each result carries its mark). An Anthropic upstream clears them itself (and must free at least
+  `clear-at-least` tokens); another upstream gets them masked by the gateway. After a clear the hub sends the agent the
+  full text of a range again, not "unchanged". At 80 % of `clear-trigger` the agent is told once to write down what it learned
+  (`memory op=write`) before the next clear. They are yours only: a repository cannot set them.
 
 - **`work.loop-records-need-manager`** (default `false`): when it is on, only a manager writes the loop's records
   (`dispatch`, `work op=ruling`); a worker's call is refused. It is yours only: a repository cannot set it.
@@ -158,22 +180,33 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   own value wins):
 
   ```
-  ratatoskr graph settings only-user-closes on
-  ratatoskr graph settings only-user-closes off --project ~/work/app
+  drgnx graph settings only-user-closes on
+  drgnx graph settings only-user-closes off --project ~/work/app
   ```
 
 - **`work.integration-branches`** (default `["rel/0.1.0", "main"]`): the branches a merge of the merge queue lands in.
   When a repository's refs move, a queued merge whose head is in one of them is marked landed, and the tasks waiting
-  for it to land are ready (`ratatoskr queue list` shows the queue). A plan's ledger branch counts as merged once it is
-  in one of them.
+  for it to land are ready (`drgnx queue list` shows the queue). A plan's ledger branch counts as merged once it is
+  in one of them. Each project has its own value: the hub takes the project of the repository that the merge is in. When
+  that project's settings file cannot be read, or its entry of this key is refused, no merge is queued or judged until
+  you repair the file; the message names the file and the line. After the repair, the waiting merges are judged at once.
 
-- **`work.flake-proof-runs`** (default `3`): how many green runs after `ratatoskr flake fixed TEST COMMIT` prove a
-  flake fixed. A failure before then opens it again.
+- **`work.flake-proof-runs`** (default `3`): how many green runs after `drgnx flake fixed TEST COMMIT` prove a
+  flake fixed. A failure before then opens it again. Each project has its own value. While the project's settings file
+  cannot be read, a green run does not count, and a failure is still kept.
 
-- **`workbench.seen-max-calls`** (default `40`): the hub tells each agent which ranges of code it sent, so that a second
-  `code op=read` of a range that did not change answers one short line. An agent's context may drop old answers with
-  no sign. So a range that was sent this many calls ago (or more) is sent in full again. Every short answer also says
-  how to ask for the full text (`fresh=true`).
+- **`workbench.seen-max-calls`** (default `40`): the hub keeps which ranges of code it sent under each agent key, and
+  drops a range that was sent this many calls ago (or more). A `code op=read` answers the text every time, because the
+  agents of one session share one key ([the workbench](workbench.md)). So an agent's read does not change with this
+  value.
+
+- **`workbench.format-command`** and **`workbench.file-rules-command`** (default none): a command line that `tx check`
+  runs over the files that the agent's overlay changed, in the worktree's folder. The format command gets the file's
+  text on its stdin and the file's path as its last argument; it prints the formatted text, and a changed line that
+  differs from it is a problem of the verdict (`not formatted`). The rules command gets the path as its last argument;
+  when it ends with a non-zero status, each line it said on its stderr is a problem (a failure with no line is one
+  problem too). A command that does not start, or runs more than 30 seconds, is a problem of the verdict, never a pass. With no command, the verdict says `not set`.
+  A repository's own file never sets them: they run on your machine.
 
 - **`merge.coarse-above`** (default `8388608`, 8 MiB): the size in bytes above which two streams' merge of a file is
   judged by whole lines, not by chars. The merge then tells you so in its notice. A stream may set its own value.
@@ -226,11 +259,17 @@ user file alone.
 
 - **Floors.** `disk.stop-floor` (default 2 % of the disk, between 2 GB and 20 GB), `disk.clean-below` (8 %) and
   `disk.clean-to` (`"+4%"`: `clean-below` plus 4 %). Floors out of order fall back to the built-in three, with a notice.
-- **Budget.** `disk.total` (`"auto"`: half of a dedicated runner's disk, a quarter of a workstation's), `disk.reserve`,
-  `disk.folder-cap`, `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
+- **Budget.** `disk.total` (`"auto"`: half of a dedicated runner's disk, a quarter of a shared machine's), `disk.reserve`,
+  `disk.share-copy-cap` (default 2 GB: where the file system neither clones nor overlays, a new
+  output folder is a plain copy only up to this size, else it starts empty), `disk.stack-max` (default 8, and 2 or more: a
+  build's result of this many parts becomes one flat folder of links, so the parts of older builds can go; a file system that
+  stacks fewer lowers it), `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
   share), `disk.report-paths` (paths to size and show, never to remove).
 - **Pace.** `disk.max-removals`, `disk.max-pass`, `disk.pace-io`, `disk.pace-max`, `disk.idle-delay`,
-  `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time).
+  `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time). `disk.first-check` (default 60 s) is when a
+  runner's first free-space check comes after its start; `disk.measure-budget` (5 s) bounds the time one check spends
+  sizing new items (the rest wait for the next), and `disk.foreign-budget` (5 s) the time a report spends sizing
+  `disk.report-paths`. A mirror (`git/`) that no job used for 14 days goes (`disk.kinds.mirror.max-age`).
 - **Kinds.** `disk.kinds.<kind>.style` (`value`, `lru` or `never`), `.max`, `.max-age`, `.keep-newest`, `.keep`,
   `.min-age`, `.half-life`, `.cost-prior`, and `.share` for the kinds that stand for a budget class. The kinds are the
   ones `drgnx runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
@@ -239,7 +278,8 @@ user file alone.
   copies of the work database, the records backups, the update's backup sets): `.keep-newest` is the newest daily copies
   (default 7), `.keep-weekly` the Sundays besides them (4), `.keep-sets` the update's sets (3) and `.max` what those sets
   may use together (5 GB, a size in bytes). The disk engine lists the backups and never removes one; the backup code does.
-  An update, which runs while the hub is stopped, uses the built-in numbers.
+  An update, which runs while the hub is stopped, uses the built-in numbers. The files that `drgnx store reset` and
+  `restore` replaced (`<data>/backup/replaced/`, [Store files](stores.md)) are in no rotation: you delete them.
 - **Step snapshots and the vector cache.** The disk engine lists the shadow repositories of the step snapshots
   (`shadow-repo`) and Hrafn's vector caches (`vector-cache`) with their sizes and never removes one; their owners keep
   them under `agents.checkpoint-cap` and `search.cache-cap`.
@@ -262,7 +302,8 @@ ignored; each case is one notice that names the key and both places. No `disk.*`
 ## Retention
 
 Every table of the hub that grows has a bound, so the files stay small and the hub's start stays fast. Each key is a
-whole number of days (or rows, where the name says so) of at least 1. Each store prunes at the hub's start and once a day;
+whole number of days (or rows, where the name says so) of at least 1. Each store prunes at the hub's start and once a day
+(the job store once a day only, so a start soon after the last one is fast);
 a row that is still needed stays whatever the key says. A repository's settings file cannot set any of them.
 
 | Key | Default | What it bounds |
@@ -271,7 +312,7 @@ a row that is still needed stays whatever the key says. A repository's settings 
 | `retention.req-days` | 7 | the kept outcomes of commands, for a replay (keep at least the clients' retry horizon) |
 | `jobs.ended-days` | 7 | an ended job and its history |
 | `retention.job-check-days` | 7 | ended checks (an open check never goes) |
-| `retention.disk-evictions-days` | 30 | the records of removals on a runner's disk |
+| `retention.disk-evictions-days` | 30 | the records of removals on a runner's disk, and of what each job did on it (`drgnx jobs disk`) |
 | `retention.disk-evictions-rows` | 50000 | the most of those records; the oldest go first |
 | `retention.graph-event-days` | 14 | the resource graph's events (the state just before the cut is kept) |
 | `retention.event-days` | 30 | events of the work log (questions, answers and decisions never go, and no event a live cursor has not read) |
@@ -280,11 +321,3 @@ a row that is still needed stays whatever the key says. A repository's settings 
 | `retention.step-days` | 180 | the steps of ended sessions (a step a history operation names stays) |
 | `retention.spend-days` | 90 | spend rows; older rows are summed into one row per day, job, task, agent, provider and model, so a budget's sum does not change |
 | `retention.message-days` | 180 | sent messages; older ones are first appended to `<data>/archive/messages-YYYY-MM.jsonl` (queued and sending ones never go) |
-
-## Moving from `settings.el`
-
-An earlier install kept its settings in `settings.el`. At its first start the hub converts that file to `settings.toml`
-(keys renamed `drgnx-<area>-<rest>` to `<area>.<rest>`, comments kept) and moves the old file to `settings.el.migrated`.
-If a `settings.toml` is already there with other content the hub changes nothing and says so in its log: merge the two
-by hand and move `settings.el` aside. The old per-store rows (`records.adopt` of a forgotten folder, "only I close my
-tasks") move into their settings files the same way and are then deleted from the work database.

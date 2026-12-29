@@ -8,17 +8,24 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Who opens the file. Only the user's own commands may rebuild a source store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
-    /// The hub, its timers and its start: never prompts, never empties a source store.
+    /// The hub, its timers, its start and its processes: never prompts, never empties a source store, and never changes
+    /// the schema of a source or live store (only the update migrates, in a copy).
     HubStart,
-    /// `ratatoskr update`, with the user's answer (or `--accept-loss`).
+    /// `drgnx update`, with the user's answer (or `--accept-loss`).
     Update { accept_loss: bool },
-    /// `ratatoskr store reset`.
+    /// `drgnx update` on its copy of a store, in a folder that nothing reads yet: no snapshot is made, the folder that
+    /// was copied is the way back.
+    Copy { accept_loss: bool },
+    /// `drgnx store reset`.
     StoreReset,
 }
 
 impl By {
     fn may_lose_source(self) -> bool {
-        matches!(self, By::Update { accept_loss: true } | By::StoreReset)
+        matches!(
+            self,
+            By::Update { accept_loss: true } | By::Copy { accept_loss: true } | By::StoreReset
+        )
     }
 }
 
@@ -96,10 +103,21 @@ pub(super) fn record(
     from: Option<u32>,
     opened: &super::Opened,
 ) {
+    let mut all = saman::lock(&log.0);
     if matches!(opened, super::Opened::Fresh | super::Opened::Current) {
+        // a file that was missing and is there again is no longer refused
+        all.retain(|o| {
+            o.path != path
+                || !matches!(
+                    o.opened,
+                    super::Opened::Refused {
+                        why: RefuseWhy::Missing(_),
+                        ..
+                    }
+                )
+        });
         return;
     }
-    let mut all = saman::lock(&log.0);
     all.retain(|o| o.path != path);
     all.push(Outcome {
         file: s.file,
@@ -121,6 +139,13 @@ pub(super) enum Probe {
         number: u32,
     },
     Unreadable(String),
+}
+
+impl Probe {
+    /// No file, or one with no tables: what an open makes, unless the file must be there.
+    pub(super) fn holds_nothing(&self) -> bool {
+        matches!(self, Probe::Missing | Probe::Empty)
+    }
 }
 
 /// A file that is not a database, or is corrupt, is `Unreadable` (a table row). Any other failure (a lock, an I/O error,
@@ -195,10 +220,8 @@ pub(super) enum Decision {
     Rebuild {
         from: u32,
         why: RebuildWhy,
-        /// Back up first (a source or live store).
+        /// Keep the file it replaces (a source or live store).
         backup: bool,
-        /// The file cannot be read, so it is moved aside, not copied.
-        aside: bool,
     },
     Refuse {
         found: u32,
@@ -206,11 +229,17 @@ pub(super) enum Decision {
     },
 }
 
-/// The §4.4 table, with §9 answer 3.
+/// The §4.4 table, with §9 answer 3. At a hub or process start ([`By::HubStart`]) a source or live store is made or
+/// kept, and nothing else: its number must be this program's.
 pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
+    let kept_at_start = by == By::HubStart && s.class != Class::Derived;
     match p {
         Probe::Missing | Probe::Empty => Decision::Make,
-        Probe::Unreadable(e) => lossy(s, by, 0, RebuildWhy::Unreadable(e.clone()), true),
+        Probe::Unreadable(e) if kept_at_start => Decision::Refuse {
+            found: 0,
+            why: RefuseWhy::WouldLoseData(RebuildWhy::Unreadable(e.clone())),
+        },
+        Probe::Unreadable(e) => lossy(s, by, 0, RebuildWhy::Unreadable(e.clone())),
         Probe::Found { app_id, number } => {
             if *app_id != 0 && *app_id != APPLICATION_ID {
                 return Decision::Refuse {
@@ -227,11 +256,20 @@ pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
                         found: n,
                         why: RefuseWhy::NewerSource,
                     },
-                    Class::Live => rebuild(n, RebuildWhy::Newer, true, false),
-                    Class::Derived => rebuild(n, RebuildWhy::Newer, false, false),
+                    Class::Live if kept_at_start => Decision::Refuse {
+                        found: n,
+                        why: RefuseWhy::NewerSource,
+                    },
+                    Class::Live => rebuild(n, RebuildWhy::Newer, true),
+                    Class::Derived => rebuild(n, RebuildWhy::Newer, false),
+                }
+            } else if kept_at_start {
+                Decision::Refuse {
+                    found: n,
+                    why: RefuseWhy::NeedsUpdate,
                 }
             } else if n < s.base {
-                lossy(s, by, n, RebuildWhy::BelowBase, false)
+                lossy(s, by, n, RebuildWhy::BelowBase)
             } else {
                 Decision::Migrate { from: n }
             }
@@ -240,11 +278,11 @@ pub(super) fn decide(s: &Schema, p: &Probe, by: By) -> Decision {
 }
 
 /// A rebuild that costs data when the store is a source: refused unless the user's own command opens it.
-pub(super) fn lossy(s: &Schema, by: By, from: u32, why: RebuildWhy, aside: bool) -> Decision {
+pub(super) fn lossy(s: &Schema, by: By, from: u32, why: RebuildWhy) -> Decision {
     match s.class {
-        Class::Derived => rebuild(from, why, false, false),
-        Class::Live => rebuild(from, why, true, aside),
-        Class::Source if by.may_lose_source() => rebuild(from, why, true, aside),
+        Class::Derived => rebuild(from, why, false),
+        Class::Live => rebuild(from, why, true),
+        Class::Source if by.may_lose_source() => rebuild(from, why, true),
         Class::Source => Decision::Refuse {
             found: from,
             why: RefuseWhy::WouldLoseData(why),
@@ -252,11 +290,6 @@ pub(super) fn lossy(s: &Schema, by: By, from: u32, why: RebuildWhy, aside: bool)
     }
 }
 
-fn rebuild(from: u32, why: RebuildWhy, backup: bool, aside: bool) -> Decision {
-    Decision::Rebuild {
-        from,
-        why,
-        backup,
-        aside,
-    }
+fn rebuild(from: u32, why: RebuildWhy, backup: bool) -> Decision {
+    Decision::Rebuild { from, why, backup }
 }

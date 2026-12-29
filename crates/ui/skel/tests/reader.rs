@@ -1,9 +1,7 @@
 //! T1 tests of the connection, the capabilities and the reader thread, against nh-recorder.
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use glitnir::geom::Rect;
 use rustix::process::Signal;
 use skel::api::*;
@@ -267,7 +265,7 @@ mod reader {
         }),
         ("bell", |s, w| s.bell(w)),
         ("inhibit_idle", |s, w| s.inhibit_idle(w, true)),
-        ("window_export", |s, w| s.window_export(w, 100).map(drop)),
+        ("window_export", |s, w| s.window_export(w).map(drop)),
         ("session_open", |s, _| {
             s.session_open(None, NHSHELL_SESSION_LAUNCH)
         }),
@@ -293,7 +291,14 @@ mod reader {
         ("set_size", |s, w| s.set_size(w, 10, 10).map(drop)),
         ("present_begin", |s, w| s.present_begin(w, 64, 48).map(drop)),
         ("present_commit", |s, w| {
-            s.present_commit(w, &[Rect::new(Px(0), Px(0), Px(1), Px(1))])
+            // the leases of another pool: the call must end before it looks at them
+            let leases = glitnir::pool::Pool::new()
+                .begin((64, 48), 0, |_| {
+                    Ok::<_, ShellError>(glitnir::pool::Memory::plain(64, 48))
+                })
+                .unwrap();
+            s.present_commit(w, leases, &[Rect::new(Px(0), Px(0), Px(1), Px(1))])
+                .map(drop)
         }),
         ("selection_own", |s, _| {
             s.selection_own(NHSHELL_SEL_CLIPBOARD, &[("text/plain", b"x")])
@@ -311,12 +316,19 @@ mod reader {
             s.selection_read(NHSHELL_SEL_CLIPBOARD, "text/plain", 100)
                 .map(drop)
         }),
-        ("text_input_enable", |s, w| s.text_input_enable(w, true)),
+        ("selection_ask", |s, _| {
+            s.selection_ask(NHSHELL_SEL_CLIPBOARD, "text/plain")
+                .map(drop)
+        }),
+        ("text_input_enable", |s, w| {
+            s.text_input_enable(w, true).map(drop)
+        }),
         ("text_input_cursor", |s, w| {
             s.text_input_cursor(w, 0, 0, 1, 1)
         }),
         ("text_input_surrounding", |s, w| {
-            s.text_input_surrounding(w, &skel::ime::Surrounding::from_bytes("abc", 1, 1))
+            let around = skel::ime::Surrounding::from_bytes("abc", 1, 1);
+            s.text_input_surrounding(w, &around, skel::ime::Cause::Other)
         }),
         ("text_len", |s, _| s.text_len(1).map(drop)),
         ("take_text", |s, _| s.take_text(1).map(drop)),

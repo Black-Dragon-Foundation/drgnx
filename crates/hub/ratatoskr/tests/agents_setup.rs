@@ -4,13 +4,13 @@
 //!
 //! test-pattern: pure (D). Files in a temporary folder in, files out; nothing runs.
 
-use ratatoskr::agents_kit::hook::Served;
-use ratatoskr::agents_kit::setup::{self, BEGIN, END, Kind, Scope, Setup};
-use ratatoskr::agents_kit::texts::TEXTS;
+use holl::agents_kit::hook::Served;
+use holl::agents_kit::setup::{self, BEGIN, END, Kind, Scope, Setup};
+use holl::agents_kit::texts::TEXTS;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const BIN: &str = "/opt/drgnx/bin/ratatoskr";
+const BIN: &str = "/opt/drgnx/bin/drgnx";
 
 fn read(b: &saman::Blocking, p: &Path) -> String {
     eitri::fs::read_to_string(b, p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
@@ -138,6 +138,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
             format!("{BIN} agents hook pre-bash --kind claude --project {proj}"),
             format!("{BIN} agents hook pre-monitor --kind claude --project {proj}"),
             format!("{BIN} agents hook pre-grep --kind claude --project {proj}"),
+            format!("{BIN} agents hook pre-mcp --kind claude --project {proj}"),
             format!("{BIN} agents hook pre-edit --kind claude --project {proj}"),
         ]
     );
@@ -160,7 +161,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     for (agent_event, event, matcher) in [
         ("PreToolUse", "pre-monitor", json!("Monitor")),
         // Claude Code's own search tools: a content search over code is judged as the shell's grep is, a Glob is allowed
-        ("PreToolUse", "pre-grep", json!("Grep|Glob")),
+        ("PreToolUse", "pre-grep", json!("Grep|Glob|Read")),
         (
             "PreToolUse",
             "pre-edit",
@@ -206,7 +207,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     assert!(md.starts_with("# My project\n\nMy own rules.\n"), "{md}");
     assert!(block(&md).contains("drgnx-search-and-read"), "{md}");
     // a moved binary: the check names it
-    let moved = project(&p, Kind::Claude, "/new/bin/ratatoskr");
+    let moved = project(&p, Kind::Claude, "/new/bin/drgnx");
     let again = setup::plan(b, &moved).unwrap();
     assert!(
         setup::render(&again).contains("update the MCP server drgnx"),
@@ -466,7 +467,7 @@ fn opencode_and_zed_share_one_block_in_agents_md() {
 #[test]
 fn opencode_and_zed_get_skills_in_agents_skills_and_a_listing_block() {
     saman::entry(|b2| {
-        use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
+        use holl::agents_kit::process::{EXTRAS, PROCESS};
         for kind in [Kind::Opencode, Kind::Zed] {
             let p = place(b2);
             let s = project(&p, kind, BIN);
@@ -506,7 +507,7 @@ fn opencode_and_zed_get_skills_in_agents_skills_and_a_listing_block() {
 #[test]
 fn setups_apply_outside_writes_the_eight_skills_and_a_second_apply_changes_nothing() {
     saman::entry(|b| {
-        use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
+        use holl::agents_kit::process::{EXTRAS, PROCESS};
         let p = place(b);
         let s = project(&p, Kind::Claude, BIN);
         run(b, &s);
@@ -585,7 +586,7 @@ fn the_doctor_says_whether_the_kit_is_current() {
         let p = place(b);
         let none = setup::report(b, &p.home, Some(&p.proj), Path::new(BIN));
         assert!(
-            none.iter().any(|l| l.contains("ratatoskr agents setup")),
+            none.iter().any(|l| l.contains("drgnx agents setup")),
             "{none:?}"
         );
         let s = project(&p, Kind::Claude, BIN);
@@ -596,7 +597,7 @@ fn the_doctor_says_whether_the_kit_is_current() {
                 .any(|l| l.contains("claude") && l.contains("current")),
             "{now:?}"
         );
-        let moved = setup::report(b, &p.home, Some(&p.proj), Path::new("/new/bin/ratatoskr"));
+        let moved = setup::report(b, &p.home, Some(&p.proj), Path::new("/new/bin/drgnx"));
         assert!(
             moved.iter().any(|l| l.contains("claude")
                 && l.contains("out of date")
@@ -645,7 +646,7 @@ fn a_rewrite_keeps_the_tier_the_user_set_on_the_entry() {
                 write(
                     b,
                     &path,
-                    &json!({key: {"drgnx": entry("/old/bin/ratatoskr", tier)}}).to_string(),
+                    &json!({key: {"drgnx": entry("/old/bin/drgnx", tier)}}).to_string(),
                 );
                 let shown = setup::render(&setup::plan(b, &s).unwrap());
                 assert!(
@@ -671,6 +672,46 @@ fn a_rewrite_keeps_the_tier_the_user_set_on_the_entry() {
                 "{kind:?}: a tier is not drift: {shown}"
             );
         }
+    })
+    .unwrap();
+}
+
+/// Zed's settings file is JSONC (comments, trailing commas): the plan and the check read it; a setup never rewrites
+/// it (a rewrite would lose the user's comments) and writes nothing at all, naming the file; an entry added by hand
+/// leaves the plan nothing to do for it.
+#[test]
+fn a_settings_file_with_comments_reads_and_a_setup_never_rewrites_it() {
+    saman::entry(|b| {
+        let p = place(b);
+        let conf = p.proj.join(".zed/settings.json");
+        let jsonc = "// the user's own note\n{\n  \"theme\": \"One Dark\", // why this theme\n  \"vim_mode\": true,\n}\n";
+        write(b, &conf, jsonc);
+        let s = project(&p, Kind::Zed, BIN);
+        let changes = setup::plan(b, &s).unwrap();
+        let c = changes
+            .iter()
+            .find(|c| c.path == conf)
+            .expect("a change for the settings file");
+        assert!(c.by_hand, "{c:?}");
+        let e = setup::apply(b, &changes).unwrap_err().to_string();
+        assert!(e.contains("settings.json") && e.contains("comments"), "{e}");
+        assert_eq!(read(b, &conf), jsonc);
+        assert!(!eitri::fs::present(b, p.proj.join("AGENTS.md")));
+        // the user adds the entry by hand, comments kept: nothing left to do for the file, and it counts as set up
+        let entry = format!(
+            "\"context_servers\": {{ \"drgnx\": {{ \"source\": \"custom\", \"command\": \"{BIN}\", \"args\": [\"mcp-bridge\", \"--outside\", \"--kind\", \"zed\"] }} }}, // drgnx\n"
+        );
+        let by_hand = jsonc.replace("  \"vim_mode\": true,\n", &format!("  \"vim_mode\": true,\n  {entry}"));
+        write(b, &conf, &by_hand);
+        assert!(
+            setup::plan(b, &s).unwrap().iter().all(|c| c.path != conf),
+            "set up by hand"
+        );
+        // a removal is the user's to make too
+        let rm = setup::plan_remove(b, &s).unwrap();
+        assert!(rm.iter().any(|c| c.path == conf && c.by_hand), "{rm:?}");
+        assert!(setup::apply(b, &rm).is_err());
+        assert_eq!(read(b, &conf), by_hand);
     })
     .unwrap();
 }

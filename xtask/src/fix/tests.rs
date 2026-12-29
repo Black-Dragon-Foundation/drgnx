@@ -195,6 +195,45 @@ fn expected(case: &str) -> String {
     read(&case_dir(case).join("lib.rs.expected"))
 }
 
+/// The bundle script builds and lints exactly what [`super::SHIPPED`] names, one cargo call for each entry.
+#[test]
+fn the_shipped_list_is_the_bundle_scripts_calls() {
+    let script = include_str!("../../runner-bundle.sh").replace("\\\n", " ");
+    let want: Vec<String> = super::SHIPPED
+        .iter()
+        .map(|(names, bin)| {
+            let names: Vec<String> = names.iter().map(|n| format!("-p {n}")).collect();
+            let bin = bin.map_or("--bins".to_string(), |b| format!("--bin {b}"));
+            format!("{} {bin}", names.join(" "))
+        })
+        .collect();
+    for call in ["cargo build --release ", "cargo clippy "] {
+        let got: Vec<String> = script
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .filter_map(|l| l.split_once(call))
+            .map(|(_, args)| {
+                let from = args.find("-p ").unwrap();
+                let args = args[from..].split(" -- ").next().unwrap();
+                args.split_whitespace().collect::<Vec<_>>().join(" ")
+            })
+            .collect();
+        assert_eq!(got, want, "{call}");
+    }
+    // a program that is built is also put into the build to install (the bundle's own list is leidangr's test)
+    for (_, bin) in super::SHIPPED {
+        let Some(bin) = bin else { continue };
+        let (from, to) = (format!("release/{bin}\""), format!("/bin/{bin}\""));
+        let put = |l: &str| {
+            let l = l.trim_start();
+            (l.starts_with("cp ") || l.contains(" --stamp "))
+                && l.contains(&from)
+                && l.contains(&to)
+        };
+        assert!(script.lines().any(put), "{bin} is built and not installed");
+    }
+}
+
 /// What the release build builds has its own feature set: the case's site is in `cfg(not(feature = "test-hooks"))`
 /// code, which the workspace's check with every feature never compiles. The shipped check (`--ship`) sees it and the
 /// workspace one does not, and the run stays complete (the shipped binary was compiled).

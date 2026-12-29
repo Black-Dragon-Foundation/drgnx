@@ -45,6 +45,7 @@ pub fn class_word(c: Option<Class>) -> &'static str {
         Some(Class::Error) => "error",
         Some(Class::Timeout) => "timeout",
         Some(Class::Infra) => "infra",
+        Some(Class::Stopped) => "stopped",
         None => "none",
     }
 }
@@ -473,6 +474,12 @@ mod tests {
         );
         // another tree or command is another run
         assert_eq!(no_rerun(&[ev("P", alone(Class::Error))], "Q", "s"), None);
+        // a run that somebody stopped says nothing of the command: it is started again, however often
+        let stopped = [
+            ev("P", alone(Class::Stopped)),
+            ev("P", alone(Class::Stopped)),
+        ];
+        assert_eq!(no_rerun(&stopped, "P", "s"), None);
         // a red with a named row besides the job's own (tests failed, then the time ran out) is a red
         let both = vec![
             Row::fail("t-one", Class::Assert, vec![]),
@@ -561,7 +568,7 @@ mod tests {
 
     #[test]
     fn a_timeout_or_error_is_not_a_red() {
-        for c in [Class::Timeout, Class::Error, Class::Infra] {
+        for c in [Class::Timeout, Class::Error, Class::Infra, Class::Stopped] {
             let e = [
                 ev("T", vec![Row::fail("a", c, vec![])]),
                 ev("P", vec![Row::pass("a")]),

@@ -36,7 +36,7 @@ fn debug_launch_snapshot() {
             .collect();
         eitri::fs::write(b, dir.join(format!("m{i}.py")), body).unwrap();
     }
-    let state = d.path().join("checkpoints");
+    let state = eykt::snapshot::Checkpoints::unguarded(d.path().join("checkpoints"));
     let first = stund::real::instant();
     take_kept(b, &state, &project, "bench", "refs/drgnx/debug/r0").unwrap();
     let cold = first.elapsed();

@@ -3,9 +3,8 @@
 //! guests (guest.rs). Every claim here is a claim about the editor behind the API, so each goes through the code an
 //! extension really reaches.
 
-mod common;
-#[path = "common/guest.rs"]
-mod guest;
+use crate::grant::{at_place, grant, place};
+use crate::{common, guest};
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,7 +13,7 @@ use bod::Origin;
 use common::{LIMITS, editor, user};
 use sattr::editor::Editor;
 use sattr::generated::WasmApi;
-use sattr::generated::drgnx_api_v0_1_0::entry::AnsweredHow;
+use sattr::generated::drgnx_api_v0_2_0::entry::AnsweredHow;
 use sattr::generated::rt::HandleTable;
 use sattr::luau::LuauHost;
 use sattr::wasm::bindings::drgnx::api::{
@@ -32,11 +31,16 @@ use sattr::{Caller, wasm};
 /// What a component's imports reach, for EXTENSION acting for ORIGIN: the generated `Host` impls, the code a guest's
 /// calls run.
 fn wasm_api(api: &Arc<Mutex<Editor>>, extension: &str, origin: Origin) -> WasmApi<Editor> {
+    grant(api, extension);
     WasmApi(
         Arc::clone(api),
         Arc::new(RwLock::new(Caller {
             extension: extension.to_string(),
             origin,
+            host: sattr::HostKind::Wasm,
+            place: Some(place()),
+            call: 0,
+            via: Vec::new(),
         })),
         LIMITS.max_list,
         Arc::new(Mutex::new(HandleTable::new(LIMITS.handles))),
@@ -44,11 +48,17 @@ fn wasm_api(api: &Arc<Mutex<Editor>>, extension: &str, origin: Origin) -> WasmAp
 }
 
 fn luau(api: &Arc<Mutex<Editor>>, extension: &str) -> LuauHost {
-    LuauHost::new(api, extension, LIMITS).expect("the host starts")
+    grant(api, extension);
+    // these tests make one call fail after another: the limit that turns an extension off is in `ends.rs`
+    let limits = sattr::Limits {
+        failures: u32::MAX,
+        ..LIMITS
+    };
+    LuauHost::new(api, extension, limits).expect("the host starts")
 }
 
 fn run(h: &LuauHost, src: &str) -> villa::Result<()> {
-    h.exec(user(), "test", src)
+    h.exec(at_place(user()), "test", src)
 }
 
 fn refused(h: &LuauHost, src: &str, about: &str) {
@@ -64,7 +74,7 @@ fn refused(h: &LuauHost, src: &str, about: &str) {
 /// A guest whose `init` calls `keys.bind("C-g", "ext.ping", "")` and traps unless the answer is the error `refused`.
 fn binds_a_reserved_key() -> String {
     guest::core_module(
-        r#"(import "drgnx:api/keys@0.1.0" "bind" (func $bind (param i32 i32 i32 i32 i32 i32 i32)))"#,
+        r#"(import "drgnx:api/keys@0.2.0" "bind" (func $bind (param i32 i32 i32 i32 i32 i32 i32)))"#,
         r#"(data (i32.const 16) "C-g") (data (i32.const 32) "ext.ping")"#,
         // the result<_, error> lands at 64: the tag (1 = error), then the error's kind (3 = refused)
         r#"(call $bind (i32.const 16) (i32.const 3) (i32.const 32) (i32.const 8) (i32.const 48) (i32.const 0) (i32.const 64))
@@ -133,7 +143,7 @@ fn integers_above_two_to_the_53_and_fractions_are_refused() {
     .expect("a small id passes");
     // and what the host hands a script's function
     let ext = h
-        .load(user(), "ext", "return { answered = function() end }")
+        .load(user(), "ext", "return { event = function() end }")
         .expect("loads");
     let how = AnsweredHow::User;
     assert!(
@@ -151,15 +161,15 @@ fn a_script_cannot_replace_the_api() {
     let h = luau(&api, "ro");
     for src in [
         "drgnx.commands.register = function() end",
-        "drgnx.api_v0_1_0.commands.run = nil",
+        "drgnx.api_v0_2_0.commands.run = nil",
         "drgnx.commands = nil",
-        "drgnx.api_v0_1_0 = nil",
+        "drgnx.api_v0_2_0 = nil",
         "drgnx.extra = 1",
     ] {
         refused(&h, src, "readonly");
     }
     run(&h, &format!("assert({REGISTER} == true)")).expect("the real function still runs");
-    assert!(saman::lock(&api).registry.get("ext/ro/x").is_some());
+    assert!(saman::lock(&api).registry().get("ext/ro/x").is_some());
 }
 
 // the sandbox: no way out of the script's own world
@@ -199,8 +209,8 @@ fn an_extensions_commands_are_namespaced_listed_and_cannot_clash_through_either_
     assert!(r.is_ok());
     {
         let ed = saman::lock(&api);
-        let ids: Vec<&str> = ed
-            .registry
+        let registry = ed.registry();
+        let ids: Vec<&str> = registry
             .list()
             .filter(|c| c.id.0.starts_with("ext/"))
             .map(|c| c.id.0.as_str())
@@ -261,7 +271,7 @@ fn an_extension_name_that_could_collide_is_refused_by_both_hosts() {
     // so an id with a slash in it is `ext/a/b/x`, the one command of `a`
     let a = luau(&api, "a");
     run(&a, "assert(drgnx.commands.register({ id = 'b/x', title = 'T', doc = 'D', args = {}, exposure = 'palette' }) == true)").expect("registers");
-    assert!(saman::lock(&api).registry.get("ext/a/b/x").is_some());
+    assert!(saman::lock(&api).registry().get("ext/a/b/x").is_some());
 }
 
 // 2. settings.set takes the scoped levels only, and the provenance names the extension
@@ -372,7 +382,7 @@ fn a_question_returns_at_once_has_a_capped_timeout_and_its_answer_comes_later() 
     run(&h, "local v, e = drgnx.ask.choose('t', 'b', {'a'}, 'z', 1000); assert(v == nil and e.kind == 'invalid')").expect("a default that is no choice");
     // the answer (a headless editor answers the default) arrives through `answered`
     let ext = h
-        .load(user(), "ext", "local E = {}; E.answered = function(q, c, how) E.last = q .. ':' .. c .. ':' .. how end; return E")
+        .load(user(), "ext", "local E = {}; E.event = function(call, what) local a = what.value; E.last = a.question .. ':' .. a.choice .. ':' .. a.how end; return E")
         .expect("loads");
     // woken by the question's task when it ends, never a polling loop
     let got = ex.block_on(std::future::poll_fn(|cx| {
@@ -563,7 +573,7 @@ fn an_extension_cannot_open_a_command_to_agents_and_an_agent_cannot_run_the_othe
     for (id, exposure) in [("p", "palette"), ("e", "extension")] {
         run(&h, &format!("assert(drgnx.commands.register({{ id = '{id}', title = 'T', doc = 'D', args = {{ {{ name = 'q', kind = 'string', required = true, doc = 'a query' }} }}, exposure = '{exposure}' }}) == true)")).expect("registers");
     }
-    // the user's approval, per extension, is what would open a command to agents: it does not exist yet, so it is refused
+    // the user's approval, per extension, is what opens a command to agents: without it, it is refused
     run(
         &h,
         "local v, e = drgnx.commands.register({ id = 'a', title = 'T', doc = 'D', args = {}, exposure = 'agent' })
@@ -577,9 +587,11 @@ fn an_extension_cannot_open_a_command_to_agents_and_an_agent_cannot_run_the_othe
     assert!(matches!(e.kind, ErrorKind::Refused));
     assert!(e.message.contains("approval"), "{}", e.message);
     let mut ed = saman::lock(&api);
-    assert!(ed.registry.get("ext/ext/a").is_none() && ed.registry.get("ext/wasm-ext/a").is_none());
+    assert!(
+        ed.registry().get("ext/ext/a").is_none() && ed.registry().get("ext/wasm-ext/a").is_none()
+    );
     let by_agent = |ed: &Editor, id: &str| {
-        ed.registry
+        ed.registry()
             .run(id, serde_json::Value::Null, &mut bod::Cx::agent("a1"))
     };
     assert_eq!(
@@ -592,12 +604,12 @@ fn an_extension_cannot_open_a_command_to_agents_and_an_agent_cannot_run_the_othe
     );
     // no extension command is a tool; a running one queues a call for the extension's own host
     assert!(
-        bod::tool_specs(&ed.registry)
+        bod::tool_specs(&ed.registry())
             .iter()
             .all(|t| !t.name.starts_with("ext/"))
     );
     let mut by_ext = bod::Cx::through_extension(bod::Origin::User, "other");
-    ed.registry
+    ed.registry()
         .run("ext/ext/e", serde_json::Value::Null, &mut by_ext)
         .expect("runs for an extension");
     let calls = ed.take_invocations();
@@ -613,8 +625,7 @@ fn an_extension_cannot_open_a_command_to_agents_and_an_agent_cannot_run_the_othe
 fn keys_bind_only_what_the_extension_may_through_either_host() {
     let (api, _ex) = editor();
     saman::lock(&api)
-        .keymap
-        .bind("C-x C-f", "buffer.save", "")
+        .change_keys(|k| k.bind("C-x C-f", "buffer.save", ""))
         .expect("the user's chord");
     let h = luau(&api, "keys");
     let visit = REGISTER.replace("'x'", "'visit'");
@@ -669,21 +680,23 @@ fn keys_bind_only_what_the_extension_may_through_either_host() {
 fn a_panic_in_the_api_fails_the_extension_and_every_later_call() {
     let (api, _ex) = editor();
     saman::lock(&api)
-        .registry
-        .register(
-            bod::Command {
-                id: bod::CommandId::from("ext.boom"),
-                title: "Boom".to_string(),
-                doc: "Panics.".to_string(),
-                args: bod::ArgSpec::NONE,
-                source: bod::SourceLoc {
-                    file: file!().to_string(),
-                    line: line!(),
+        .change_registry(|r| {
+            r.register(
+                bod::Command {
+                    id: bod::CommandId::from("ext.boom"),
+                    title: "Boom".to_string(),
+                    doc: "Panics.".to_string(),
+                    args: bod::ArgSpec::NONE,
+                    source: bod::SourceLoc {
+                        file: file!().to_string(),
+                        line: line!(),
+                    },
+                    exposure: bod::Exposure::Extension,
+                    needs: Some(Vec::new()),
                 },
-                exposure: bod::Exposure::Extension,
-            },
-            bod::handler(|_, _| panic!("a bug in a command")),
-        )
+                bod::handler(|_, _| panic!("a bug in a command")),
+            )
+        })
         .expect("registers");
     let h = luau(&api, "victim");
     let r = catch_unwind(AssertUnwindSafe(|| {
@@ -725,8 +738,8 @@ fn names_carry_the_package_version() {
     let h = luau(&api, "names");
     run(
         &h,
-        "assert(drgnx.api_version == '0.1.0')
-         assert(drgnx.commands == drgnx.api_v0_1_0.commands)
+        "assert(drgnx.api_version == '0.2.0')
+         assert(drgnx.commands == drgnx.api_v0_2_0.commands)
          assert(drgnx.notices.post('warning', 't', 'b', 'k') == 1)",
     )
     .expect("the names");
@@ -747,7 +760,7 @@ fn an_api_failure_is_a_record_with_a_message_and_a_misuse_is_raised() {
         "local v, e = drgnx.commands.find_source('nope')
          assert(v == nil and type(e) == 'table')
          assert(e.kind == 'not-found' and e.message ~= '', e.message)
-         assert(type(drgnx.commands.find_source('buffer.save')) == 'string')",
+         assert(type(drgnx.commands.find_source('ext.ping')) == 'string')",
     )
     .expect("the contract");
     refused(&h, "drgnx.commands.find_source()", "expected 1 argument");
@@ -772,7 +785,7 @@ fn a_scripts_ambiguous_result_is_refused() {
                 &format!("return {{ run = function(name) {body} end }}"),
             )
             .expect("loads");
-        h.run(user(), &ext, "x")
+        h.run(user(), &ext, "x", "")
     };
     assert_eq!(call("return true").expect("success"), Ok(()));
     let failure = call("return nil, { kind = 'refused', message = 'no thanks' }")
@@ -781,7 +794,7 @@ fn a_scripts_ambiguous_result_is_refused() {
     assert_eq!(
         (failure.kind, failure.message.as_str()),
         (
-            sattr::generated::drgnx_api_v0_1_0::types::ErrorKind::Refused,
+            sattr::generated::drgnx_api_v0_2_0::types::ErrorKind::Refused,
             "no thanks"
         )
     );
@@ -806,7 +819,10 @@ fn a_scripts_ambiguous_result_is_refused() {
         );
     }
     let empty = h.load(user(), "ext", "return {}").expect("loads");
-    assert!(h.run(user(), &empty, "x").is_err(), "a missing function");
+    assert!(
+        h.run(user(), &empty, "x", "").is_err(),
+        "a missing function"
+    );
     let init = h
         .load(user(), "ext", "return { init = function() return 1 end }")
         .expect("loads");
@@ -847,7 +863,7 @@ fn a_real_guest_is_refused_a_reserved_key_through_the_linker() {
     g.init(user())
         .expect("the import routed to the editor, which refused the key");
     assert!(
-        saman::lock(&api).keymap.bindings().is_empty(),
+        saman::lock(&api).keys().bindings().is_empty(),
         "nothing was bound"
     );
 }
@@ -1021,7 +1037,7 @@ fn a_list_of_records_round_trips_may_be_empty_and_is_refused_over_the_limit_in_b
     assert!(e.to_string().contains("longer than"), "{e}");
     assert!(
         saman::lock(&api)
-            .registry
+            .registry()
             .get("ext/wasm-lists/huge")
             .is_none()
     );
@@ -1030,7 +1046,7 @@ fn a_list_of_records_round_trips_may_be_empty_and_is_refused_over_the_limit_in_b
 /// A guest whose `init` calls `commands.register` with N arguments, written into its own memory.
 fn registers_n_arguments(n: u32) -> String {
     guest::core_module(
-        r#"(import "drgnx:api/commands@0.1.0" "register" (func $register (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)))"#,
+        r#"(import "drgnx:api/commands@0.2.0" "register" (func $register (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)))"#,
         r#"(data (i32.const 32) "x") (data (i32.const 40) "T") (data (i32.const 48) "D") (data (i32.const 56) "n") (data (i32.const 64) "d")"#,
         &format!(
             r#"(local $i i32)
@@ -1073,7 +1089,7 @@ fn a_real_guest_sends_a_list_of_records_up_to_the_limit_and_no_further() {
     ok.init(user())
         .expect("the guest's own call registered the command");
     let n = saman::lock(&api)
-        .registry
+        .registry()
         .get("ext/list-ok/x")
         .map(|c| c.args.args.len());
     assert_eq!(n, Some(at as usize));
@@ -1089,7 +1105,7 @@ fn a_real_guest_sends_a_list_of_records_up_to_the_limit_and_no_further() {
     .expect("instantiates");
     let e = big.init(user()).expect_err("the import trapped");
     assert!(format!("{:?}", e.detail()).contains("longer than"), "{e:?}");
-    assert!(saman::lock(&api).registry.get("ext/list-big/x").is_none());
+    assert!(saman::lock(&api).registry().get("ext/list-big/x").is_none());
 }
 
 // 4. a profile layered after an extension's binding: the binding that would now shadow a prefix is dropped, with a notice
@@ -1173,7 +1189,7 @@ fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
     .expect("the command runs on the new chord");
     assert!(saman::lock(&api).notices.is_empty(), "the notice is done");
     // B reloads: the same request meets the override, and nothing is refused
-    saman::lock(&api).keymap.unload_extension("bb");
+    saman::lock(&api).change_keys(|k| k.unload_extension("bb"));
     run(
         &b,
         "assert(drgnx.keys.bind('C-y C-z', 'ext/bb/zap', '') == true)
@@ -1182,7 +1198,7 @@ fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
     .expect("the override survives the reload");
     assert!(
         saman::lock(&api)
-            .keymap
+            .keys()
             .bindings()
             .iter()
             .all(|b| !matches!(&b.by, Some(Origin::Extension(e)) if e == "bb")),

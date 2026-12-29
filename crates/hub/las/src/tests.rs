@@ -99,7 +99,7 @@ fn mcp_entries(names: &[&str]) -> Vec<McpEntry> {
         .iter()
         .map(|n| McpEntry {
             name: n.to_string(),
-            command: "/opt/tools/ratatoskr".into(),
+            command: "/opt/tools/drgnx".into(),
             args: ["mcp-bridge", "--socket", &format!("/run/s/{n}.sock")]
                 .map(String::from)
                 .to_vec(),
@@ -261,7 +261,7 @@ fn codex_mcp_servers_are_complete_tables_of_the_managed_file() {
                 assert!(
                     lines
                         .iter()
-                        .any(|l| l.starts_with("command = \"/opt/tools/ratatoskr\"")),
+                        .any(|l| l.starts_with("command = \"/opt/tools/drgnx\"")),
                     "{name} has a transport: {lines:?}"
                 );
                 assert!(
@@ -1104,7 +1104,7 @@ fn agy_gets_an_always_on_rule_file() {
         let (plan, applied) = styled(b, &p, &["read"], d.path());
         let applied = applied.expect("applied");
         assert_eq!((applied.via, applied.acp.clone()), (StyleVia::File, None));
-        let home = PathBuf::from(std::env::var_os(stig::HOME_VAR).expect("a home"));
+        let home = PathBuf::from(stig::var_os(stig::HOME_VAR).expect("a home"));
         let rule = file_of(&plan, &home.join(AGY_STYLE_RULE)).expect("the rule file");
         assert!(rule.starts_with("---\ntrigger: always_on\n---\n"), "{rule}");
         assert!(rule.contains(&style().text));

@@ -1,6 +1,6 @@
 //! The reader thread: the only caller of `prepare_read`/`read_events`.
 //!
-//! Emacs drops its global lock around `pselect`, and libwayland's `read_events` waits for every thread that prepared a
+//! The host drops its global lock around `pselect`, and libwayland's `read_events` waits for every thread that prepared a
 //! read, so reading from the host's threads can deadlock with Lisp threads.  Here one thread reads, with every signal
 //! blocked and its loop in `catch_unwind`.  Its queue owns input, ping, key repeat and frame callbacks; its handlers
 //! answer pings and post plain records to the host, which it wakes through the eventfd.  Configure and surface objects

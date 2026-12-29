@@ -1,6 +1,6 @@
 //! Each session's block of loopback ports (spec §21): claimed machine-wide, probed, released; the listeners on it
 //! checked to be the session's own.
-use super::ports::{self, Blocks, MAC_EPHEMERAL, free};
+use super::ports::{self, Blocks, LINUX_EPHEMERAL, MAC_EPHEMERAL, free};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -15,7 +15,11 @@ fn locks(t: &tempfile::TempDir) -> std::path::PathBuf {
 #[test]
 fn the_default_range_is_below_the_ephemeral_ports_and_locks_in_the_shared_tmp() {
     let b = Blocks::default();
+    // pure: against the two systems' defaults, not the runner's own `ip_local_port_range`. A port in either range can be
+    // taken by any `bind(0)` or outgoing connection between the probe and the kernel's own bind (a flake of bok's
+    // kernel start tests, c50-all3).
     assert!(b.range().end <= MAC_EPHEMERAL);
+    assert!(b.range().end <= LINUX_EPHEMERAL, "{:?}", b.range());
     assert_eq!(b.size(), 8);
     assert!(
         Path::new(ports::LOCK_DIR).starts_with(if cfg!(target_os = "macos") {
@@ -165,7 +169,7 @@ const HOLDER: &str = "tests_ports::holder_of_a_block_for_another_test";
 #[ignore = "a helper process of a_block_another_process_holds_is_passed_over"]
 fn holder_of_a_block_for_another_test() {
     saman::entry(|b2| {
-        let Some(dir) = std::env::var_os("DRGNX_TEST_HOLD_DIR") else {
+        let Some(dir) = stig::var_os("DRGNX_TEST_HOLD_DIR") else {
             return;
         };
         let blocks = Blocks::with(46600..46616, 8, |_| true, Path::new(&dir));

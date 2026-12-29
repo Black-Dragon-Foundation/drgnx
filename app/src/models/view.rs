@@ -5,13 +5,15 @@
 //! [`Slot`] objects (the document builds again), and a change of a width is a new `ui.switch` key.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use smidja::{Draft, Focus, GroupId, Node, SideFold, WinId};
 use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, SlabId, Stage};
 
-use super::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
+use super::chrome::{Crumbs, DockHeader, GroupObjs, StatusBar, Strip, TitleRow};
 use super::workbench::{Group, Models};
+use crate::start::Start;
 
 tafl::model! {
     /// One part of the centre: a group (its `group` is set) or a split of `kids` along `axis` (`row` or `column`).
@@ -21,6 +23,9 @@ tafl::model! {
         pub weight: u64,
         pub focused: bool,
         pub group: Option<Obj<Group>>,
+        /// The group's own strip and breadcrumb ([`super::chrome::Chrome::sync_groups`] writes them); none for a split.
+        pub strip: Option<Obj<Strip>>,
+        pub crumbs: Option<Obj<Crumbs>>,
         pub kids: List<Slot>,
     }
 }
@@ -30,14 +35,30 @@ tafl::model! {
     pub struct WindowView {
         pub title: Obj<TitleRow>,
         pub status: Obj<StatusBar>,
-        pub crumbs: Obj<Crumbs>,
+        /// The start page's model, for the `welcome` document the centre shows while the window has no project.
+        pub start: Obj<Start>,
         pub left_header: Obj<DockHeader>,
         pub right_header: Obj<DockHeader>,
+        /// The window has no project: its centre is the start page, not the groups.
+        pub welcome: bool,
+        /// The start page's recent row whose project the window opens now (its place from 1; 0: none).
+        pub opening_row: u64,
+        /// What the window opens now that is no recent row, for the start page's "Open folder…" (empty: nothing).
+        pub opening: String,
+        /// The recent row whose wait ended with the page still there (its place from 1; 0: none): the row that takes its
+        /// place takes the focus back.
+        pub back_row: u64,
+        /// The same for "Open folder…".
+        pub back_folder: bool,
         /// The rail of places (shown when the app declares two or more).
         pub rail: bool,
         pub left: bool,
         pub left_width: u64,
         pub left_focus: bool,
+        /// The document the left dock shows: the view of the active left place (its declared `view`), or empty for none.
+        pub left_view: String,
+        /// Counts the times the left view's objects were made again: the dock builds its view again when it moves.
+        pub left_gen: u64,
         pub right: bool,
         /// The right region is folded to a strip.
         pub right_folded: bool,
@@ -71,6 +92,18 @@ pub struct ViewSpec {
     pub left: bool,
     pub left_width: u64,
     pub left_focus: bool,
+    pub left_view: String,
+    /// [`Views::left_gen`] (set by the caller of [`Views::sync`]; the draft does not hold it).
+    pub left_gen: u64,
+    /// The window has no project (set by the caller of [`Views::sync`]; the draft does not hold it).
+    pub welcome: bool,
+    /// The folder of the recent row that the window opens now (none: none, or what is no row), and the start page's
+    /// recent folders in their order: the places in [`WindowView`] come from these (set by the caller of
+    /// [`Views::sync`]).
+    pub opening_root: Option<PathBuf>,
+    pub recent: Vec<PathBuf>,
+    /// [`WindowView::opening`] (set by the caller of [`Views::sync`]).
+    pub opening: String,
     pub right: bool,
     pub right_folded: bool,
     pub right_width: u64,
@@ -120,6 +153,22 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         left: win.left.visible && win.fold.left == SideFold::Open,
         left_width: u64::from(win.left.width),
         left_focus: win.focus_visible && focus == Focus::Left,
+        // the active left place's view; a window with no place chosen shows the first declared place's
+        left_view: {
+            let kinds = draft.kinds();
+            win.left
+                .place
+                .as_deref()
+                .and_then(|p| kinds.place(p))
+                .or_else(|| kinds.places.first())
+                .and_then(|p| p.view.clone())
+                .unwrap_or_default()
+        },
+        left_gen: 0,
+        welcome: false,
+        opening_root: None,
+        recent: Vec::new(),
+        opening: String::new(),
         right: win.right.visible,
         right_folded: win.fold.right == SideFold::Folded,
         right_width: u64::from(win.right.width),
@@ -135,16 +184,24 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
 pub struct ChromeObjs {
     pub title: Obj<TitleRow>,
     pub status: Obj<StatusBar>,
-    pub crumbs: Obj<Crumbs>,
+    pub start: Obj<Start>,
     pub left: Obj<DockHeader>,
     pub right: Obj<DockHeader>,
 }
 
 /// One window's view object and what it was last written from.
+/// The place of ROOT in the recent folders RECENT, from 1; 0 when it is none of them.
+fn place(recent: &[PathBuf], root: Option<&Path>) -> u64 {
+    root.and_then(|root| recent.iter().position(|r| r == root))
+        .map_or(0, |i| i as u64 + 1)
+}
+
 struct View {
     obj: Obj<WindowView>,
     read: Formula<WindowView>,
     spec: ViewSpec,
+    /// The folder of the recent row whose wait ended with the start page still there: its row takes the keys back.
+    back: Option<PathBuf>,
     /// The slab that holds the centre's [`Slot`] objects: a new tree is a new slab, and the old one is dropped with its
     /// objects (so a replaced tree leaves nothing behind).
     tree_slab: SlabId,
@@ -154,9 +211,39 @@ struct View {
 #[derive(Default)]
 pub struct Views {
     by_window: BTreeMap<u64, View>,
+    /// How many times the view of the left dock was made again (a new Explorer is a new document body).
+    left_gen: u64,
 }
 
 impl Views {
+    /// The view of the left dock is made again at the next [`Views::sync`] (its document's objects are new).
+    pub fn bump_left(&mut self) {
+        self.left_gen += 1;
+    }
+
+    /// The count of [`Views::bump_left`]s, for the specs [`Views::sync`] is given.
+    pub fn left_gen(&self) -> u64 {
+        self.left_gen
+    }
+
+    /// The width (logical px) of what stands at the right of window W's editor: the right dock and its gap.
+    pub fn right_of_editor(&self, w: u64) -> f32 {
+        let Some(v) = self.by_window.get(&w) else {
+            return 0.0;
+        };
+        let spec = &v.spec;
+        if !spec.right || spec.welcome {
+            return 0.0;
+        }
+        // the folded region is a strip of 44 px (`window.luau`)
+        let width = if spec.right_folded {
+            44
+        } else {
+            spec.right_width
+        };
+        width as f32 + 6.0
+    }
+
     /// The view object of window W, for the `window` document's argument.
     pub fn obj(&self, w: u64) -> Option<Obj<WindowView>> {
         self.by_window.get(&w).map(|v| v.obj)
@@ -186,23 +273,31 @@ impl Views {
         w: u64,
         spec: ViewSpec,
         objs: ChromeObjs,
+        around: &BTreeMap<u64, GroupObjs>,
     ) -> bool {
         if let Some(v) = self.by_window.get(&w)
             && v.spec == spec
         {
             return false;
         }
-        let value = |center: Obj<Slot>, tree_gen: u64| WindowView {
+        let value = |center: Obj<Slot>, tree_gen: u64, back: (u64, bool)| WindowView {
             tree_gen,
             title: objs.title,
             status: objs.status,
-            crumbs: objs.crumbs,
+            start: objs.start,
+            welcome: spec.welcome,
+            opening_row: place(&spec.recent, spec.opening_root.as_deref()),
+            opening: spec.opening.clone(),
+            back_row: back.0,
+            back_folder: back.1,
             left_header: objs.left,
             right_header: objs.right,
             rail: spec.rail,
             left: spec.left,
             left_width: spec.left_width,
             left_focus: spec.left_focus,
+            left_view: spec.left_view.clone(),
+            left_gen: spec.left_gen,
             right: spec.right,
             right_folded: spec.right_folded,
             right_width: spec.right_width,
@@ -216,13 +311,23 @@ impl Views {
                 // the tree is made again only when it differs; the other fields are patched in place
                 let old = e.pull(v.read);
                 let replaced = v.spec.tree != spec.tree;
+                // the folder, not its place: the list changes while its row has the keys
+                v.back = match (&spec.opening_root, &v.spec.opening_root) {
+                    (None, None) => v.back.take(),
+                    (None, ended) => ended.clone(),
+                    (Some(_), _) => None,
+                };
+                let back_row = place(&spec.recent, v.back.as_deref());
+                let back_folder =
+                    spec.opening.is_empty() && (!old.opening.is_empty() || old.back_folder);
+                let back = (back_row, back_folder);
                 let new = if replaced {
                     let gen_ = old.tree_gen + 1;
-                    let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree);
+                    let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree, around);
                     let old_slab = std::mem::replace(&mut v.tree_slab, slab);
-                    (value(center, gen_), Some(old_slab))
+                    (value(center, gen_, back), Some(old_slab))
                 } else {
-                    (value(old.center, old.tree_gen), None)
+                    (value(old.center, old.tree_gen, back), None)
                 };
                 e.write(Origin::Model, |wr| v.obj.update(wr, |m| *m = new.0));
                 if let Some(old_slab) = new.1 {
@@ -231,12 +336,12 @@ impl Views {
                 v.spec = spec;
             }
             None => {
-                let (center, tree_slab) = write_tree(e, wb, w, 0, &spec.tree);
+                let (center, tree_slab) = write_tree(e, wb, w, 0, &spec.tree, around);
                 let slab = e.slab(InstanceKey {
                     doc: format!("window-view-{w}").into(),
                     path: Arc::from(&[][..]),
                 });
-                let obj = e.write(Origin::Model, |wr| wr.insert(value(center, 0)));
+                let obj = e.write(Origin::Model, |wr| wr.insert(value(center, 0, (0, false))));
                 let read = e.formula(slab, Stage::Formula, move |r| obj.get(r));
                 self.by_window.insert(
                     w,
@@ -244,6 +349,7 @@ impl Views {
                         obj,
                         read,
                         spec,
+                        back: None,
                         tree_slab,
                     },
                 );
@@ -268,6 +374,7 @@ fn write_tree(
     w: u64,
     gen_: u64,
     spec: &SlotSpec,
+    around: &BTreeMap<u64, GroupObjs>,
 ) -> (Obj<Slot>, SlabId) {
     fn lists(e: &mut Engine, slab: SlabId, s: &SlotSpec, out: &mut Vec<List<Slot>>) {
         match s {
@@ -302,6 +409,7 @@ fn write_tree(
             weight: u64,
             lists: &mut std::vec::IntoIter<List<Slot>>,
             groups: &BTreeMap<u64, Obj<Group>>,
+            around: &BTreeMap<u64, GroupObjs>,
         ) -> Obj<Slot> {
             let own = lists.next().expect("a list for every slot");
             match s {
@@ -312,13 +420,15 @@ fn write_tree(
                         weight,
                         focused: *focused,
                         group: groups.get(id).copied(),
+                        strip: around.get(id).map(|a| a.strip),
+                        crumbs: around.get(id).map(|a| a.crumbs),
                         kids: own,
                     },
                 ),
                 SlotSpec::Split { axis, kids } => {
                     let objs: Vec<Obj<Slot>> = kids
                         .iter()
-                        .map(|(wt, k)| put(w, slab, k, *wt, lists, groups))
+                        .map(|(wt, k)| put(w, slab, k, *wt, lists, groups, around))
                         .collect();
                     let mut prev = None;
                     for o in &objs {
@@ -338,13 +448,15 @@ fn write_tree(
                             weight,
                             focused: false,
                             group: None,
+                            strip: None,
+                            crumbs: None,
                             kids: own,
                         },
                     )
                 }
             }
         }
-        put(w, slab, spec, 1000, &mut lists, &groups)
+        put(w, slab, spec, 1000, &mut lists, &groups, around)
     });
     (center, slab)
 }

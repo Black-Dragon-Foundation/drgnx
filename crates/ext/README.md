@@ -1,10 +1,17 @@
 # crates/ext: the extension API and its hosts
 
-This group will hold the extension API, written in WIT, and the hosts that run extensions against it: WebAssembly
-components for packages, and Luau for configuration and quick extensions. Both hosts serve the same API.
+An extension adds commands, keys and documents to the editor. It is a WebAssembly component or a Luau script. Both
+hosts serve one API. An extension gets no files, no processes and no network.
 
-Nothing lives here yet. The API comes after the foundations (the standards in `crates/std`), so that every built-in
-feature and every extension use one command, setting and key registry.
+- `mal` (*mál*, speech): the API as one WIT package (`drgnx.wit`, `drgnx:api`) and the names of the rights.
+- `mal-gen`: makes the bindings of both hosts from the WIT. Nothing is bound by hand.
+- `sattr` (*sáttr*, an agreement): the two hosts, the editor's side of each function, the one place that judges a right,
+  and the ports through which the editor gives documents, facts and rights. Its `fleet` gives each extension a thread
+  of its own, started at the first call, and a bounded inbox.
+
+The rules of the API are in [the extension API](../../docs/develop/standards/api-versioning.md).
+
+The editor does not load extensions yet.
 
 Planned licence: Apache-2.0 for the API and the Rust SDK, so extensions can use any licence. Until the audit is done,
 every crate in this repository is GPL-3.0-or-later.

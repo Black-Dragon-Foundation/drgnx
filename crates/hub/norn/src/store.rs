@@ -7,19 +7,22 @@
 //! has not, a write answers the rule's text ([`CoordError::NotReady`]).  The hub hands its writer to
 //! [`CoordDb::with_graph`]; [`CoordDb::spawn`] starts one of its own on a path (tests).
 //!
-//! Reads run on a read-only connection of their own ([`CoordDb::read`]); the hub's 2 s schema tick calls
-//! [`CoordDb::tick`], which opens it when it is not open and opens it again when the file at the path is another file
-//! than the one opened (a removed and re-made `work.db`).  A read or write that finds the store not open runs the
-//! writer's tick (and the read connection's open) once itself first, so a work.db made or migrated between two ticks
-//! is used at once.
+//! Reads run on the read lane of the file ([`CoordDb::read`]): a [`urdr::Reopen`] that the hub makes once and that
+//! every reader of work.db shares (this store, the front's `WorkDb`, the tools' pool, the backup). The lane opens at the
+//! first read and opens again when the file at the path is another file than the one opened (a removed and re-made
+//! `work.db`): the check runs on each read, so no tick tells it. A read or write that finds the writer not open asks the
+//! writer to look at the file once itself first ([`WriterHandle::open_again`]), so a work.db made or migrated since the
+//! writer's last look is used at once.
 
 use std::fmt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use urdr::graph::{OpenOutcome, PostError, Writer, WriterHandle, WriterOpts};
+use std::sync::{Arc, Mutex, OnceLock};
+use urdr::Handle;
+use urdr::Reopen;
+use urdr::StoreState;
+use urdr::graph::{PostError, Writer, WriterHandle, WriterOpts};
 use urdr::graph::{TxMeta, WriteError};
-use urdr::{Handle, Mode, Store, StoreSpec};
+use urdr::state::{End, NotReady};
 
 /// The schema the store writes.
 pub const SCHEMA: u32 = crate::schema::SCHEMA;
@@ -40,6 +43,10 @@ pub enum CoordError {
     Busy,
     /// The request is refused (a writer's own rule), with its text.
     Refused(String),
+    /// What the request names does not exist, or the caller cannot see it, with its text.
+    Missing(String),
+    /// It changed meanwhile, with what changed.
+    Conflict(String),
     /// SQLite or the store thread failed.
     Sql(String),
 }
@@ -49,7 +56,9 @@ impl fmt::Display for CoordError {
         match self {
             CoordError::NotReady(text) => f.write_str(text),
             CoordError::Busy => write!(f, "work.db is busy"),
-            CoordError::Refused(text) => f.write_str(text),
+            CoordError::Refused(text) | CoordError::Missing(text) | CoordError::Conflict(text) => {
+                f.write_str(text)
+            }
             CoordError::Sql(text) => write!(f, "sql: {text}"),
         }
     }
@@ -77,7 +86,8 @@ impl From<WriteError> for CoordError {
     fn from(e: WriteError) -> Self {
         match e {
             WriteError::Refused(text) => CoordError::Refused(text),
-            WriteError::Conflict(v) => CoordError::Refused(format!("conflict: {v}")),
+            WriteError::Missing(text) => CoordError::Missing(text),
+            WriteError::Conflict(v) => CoordError::Conflict(format!("conflict: {v}")),
             WriteError::Retryable(_) => CoordError::Busy,
             WriteError::NotReady(text) => CoordError::NotReady(text),
             WriteError::Closed => CoordError::Sql("the store is closed".into()),
@@ -86,59 +96,22 @@ impl From<WriteError> for CoordError {
     }
 }
 
-fn file_id(b: &saman::Blocking, path: &Path) -> Option<(u64, u64)> {
-    eitri::fs::metadata(b, path)
-        .ok()
-        .map(|m| (m.dev(), m.ino()))
-}
-
-/// The read connection.
-struct Open {
-    /// `(dev, inode)` of the file when it was opened; `None` while not open.
-    id: Option<(u64, u64)>,
-    /// Owns the thread; dropping it stops the thread and closes the connection.
-    _store: Option<Store>,
-    handle: Option<Handle>,
-}
-
-#[cfg(test)]
-fn open(b: &saman::Blocking, path: &Path) -> Open {
-    open_on(b, path, &urdr::disk::Disks::default())
-}
-
-/// [`open`] with the read connection's store on DISKS (the hub's).
-fn open_on(b: &saman::Blocking, path: &Path, disks: &urdr::disk::Disks) -> Open {
-    let id = file_id(b, path);
-    let ro = StoreSpec {
-        path: path.to_path_buf(),
-        mode: Mode::ReadOnly,
-        schema: None,
-    };
-    match Store::spawn_on(b, ro, disks) {
-        Ok((store, handle)) => Open {
-            id,
-            _store: Some(store),
-            handle: Some(handle),
-        },
-        Err(_) => Open {
-            id: None,
-            _store: None,
-            handle: None,
-        },
-    }
-}
+/// The reader threads of work.db's read lane: the number the tools' read pool had, so no read of the hub waits more for a
+/// connection than before. Every reader of work.db (the front's, the tools', the backup's) reads on this lane.
+pub const READ_LANE: usize = 4;
 
 /// The coordination store: cheap to clone.
 #[derive(Clone)]
 pub struct CoordDb {
-    path: Arc<PathBuf>,
-    state: Arc<Mutex<Open>>,
+    /// The read lane of the file: the one owner of the read threads and of the re-open of a replaced file.
+    lane: Arc<Reopen>,
     /// The graph writer: it makes or migrates the file (its rule's answer is the not-ready text) and runs every write.
     graph: WriterHandle,
-    /// The writer [`CoordDb::spawn`] started (its thread stops with the last clone).
-    _owner: Option<Arc<Writer>>,
-    /// The disks the read connection's store joins each time it is opened (the hub's; a private one for a test's).
-    disks: urdr::disk::Disks,
+    /// The writer [`CoordDb::spawn`] started, until [`CoordDb::end`] takes and joins it (each clone shares the one
+    /// slot, so the end of any clone ends it for all).
+    owner: Option<Arc<Mutex<Option<Writer>>>>,
+    /// The hub's folder (`<state>/hub`), which holds the folders of its other stores: set once, at the hub's start.
+    hub: Arc<OnceLock<PathBuf>>,
 }
 
 impl CoordDb {
@@ -164,32 +137,68 @@ impl CoordDb {
             crate::schema::open_rule(b, &path),
         )
         .expect("the writer thread starts");
-        let mut db = CoordDb::with_graph(b, handle);
-        db._owner = Some(Arc::new(writer));
+        let mut db = CoordDb::with_graph(handle);
+        db.owner = Some(Arc::new(Mutex::new(Some(writer))));
         db
     }
 
-    /// The hub's store on the graph writer's file: writes go through WRITER; reads through a connection of this
-    /// store.  Opens the read connection once now (blocking).
-    pub fn with_graph(b: &saman::Blocking, writer: WriterHandle) -> CoordDb {
-        CoordDb::with_graph_on(b, writer, &urdr::disk::Disks::default())
+    /// The store on the graph writer's file: writes go through WRITER; reads on a read lane of its own
+    /// ([`READ_LANE`] threads, opened at the first read).
+    pub fn with_graph(writer: WriterHandle) -> CoordDb {
+        CoordDb::with_graph_on(writer, &urdr::disk::Disks::default())
     }
 
-    /// [`CoordDb::with_graph`] with the read connection's store on DISKS (the hub's).
-    pub fn with_graph_on(
-        b: &saman::Blocking,
-        writer: WriterHandle,
-        disks: &urdr::disk::Disks,
-    ) -> CoordDb {
-        let path = writer.path().to_path_buf();
-        let state = open_on(b, &path, disks);
+    /// [`CoordDb::with_graph`] with the read lane's store on DISKS.
+    pub fn with_graph_on(writer: WriterHandle, disks: &urdr::disk::Disks) -> CoordDb {
+        let lane = Arc::new(Reopen::new(writer.path(), READ_LANE, disks.clone()));
+        CoordDb::with_lane(writer, lane)
+    }
+
+    /// The hub's store: writes go through WRITER; reads on LANE, the one lane of the file that the hub's other readers
+    /// of work.db share (see [`READ_LANE`]).
+    pub fn with_lane(writer: WriterHandle, lane: Arc<Reopen>) -> CoordDb {
         CoordDb {
-            path: Arc::new(path),
-            state: Arc::new(Mutex::new(state)),
+            lane,
             graph: writer,
-            _owner: None,
-            disks: disks.clone(),
+            owner: None,
+            hub: Arc::default(),
         }
+    }
+
+    /// The hub's folder is HUB, for every clone. The first call holds.
+    pub fn set_hub_folder(&self, hub: PathBuf) {
+        let _held = self.hub.set(hub);
+    }
+
+    /// What [`CoordDb::set_hub_folder`] set.
+    pub fn hub_folder(&self) -> Option<&Path> {
+        self.hub.get().map(PathBuf::as_path)
+    }
+
+    /// The end of the writer [`CoordDb::spawn`] started: it stops and is joined, so the file's lease is free when this
+    /// returns; every clone's next write is refused. Nothing for a store on the hub's writer (its tree ends that one).
+    /// Blocking.
+    pub fn end(&self, _b: &saman::Blocking) {
+        let taken = self.owner.as_ref().and_then(|o| saman::lock(o).take());
+        if let Some(writer) = taken {
+            writer.shutdown();
+        }
+    }
+
+    /// The writer [`CoordDb::spawn`] started ends with TREE (its stop runs [`CoordDb::end`]): a test's front.
+    pub fn register(&self, tree: &saman::tree::Tree) {
+        if self.owner.is_some() {
+            let db = self.clone();
+            tree.blocking(
+                saman::tree::Spec::new("work-db-writer", saman::tree::Kind::Thread),
+                move |b| db.end(b),
+            );
+        }
+    }
+
+    /// The read lane of the file (the owner of the re-open of a replaced file).
+    pub fn lane(&self) -> &Arc<Reopen> {
+        &self.lane
     }
 
     /// The graph writer.
@@ -197,53 +206,31 @@ impl CoordDb {
         Some(&self.graph)
     }
 
-    /// The hub's schema tick: open the read connection when not open; open it again when the file at the path
-    /// changed (dev, inode).  Blocking for the length of an open: call it from a blocking context (the graph writer's
-    /// own tick first).
-    pub fn tick(&self, b: &saman::Blocking) {
-        self.tick_with(b, |path| open_on(b, path, &self.disks));
-    }
-
-    /// [`tick`](Self::tick) with OPEN as the open of the read connection (a test holds it).
-    fn tick_with(&self, b: &saman::Blocking, open: impl FnOnce(&Path) -> Open) {
-        let now = file_id(b, &self.path);
-        {
-            let st = saman::lock(&self.state);
-            if st.id.is_some() && st.id == now {
-                return;
-            }
-        }
-        // the open runs without the lock: every read looks at the state, and none waits for an open
-        let fresh = open(&self.path);
-        // the old connection ends after the lock is let go
-        let old = std::mem::replace(&mut *saman::lock(&self.state), fresh);
-        drop(old);
-    }
-
     /// Why the store is not open: the writer's rule says (a migration that failed or waits).
     fn closed(&self) -> CoordError {
-        match self.graph.status().last_open {
-            Some(OpenOutcome::NotReady(text) | OpenOutcome::Failed(text)) => {
-                CoordError::NotReady(text)
-            }
-            Some(OpenOutcome::Ready { .. }) | None => {
-                CoordError::NotReady("work.db is not open yet".into())
-            }
+        match self.graph.state() {
+            StoreState::NotReady(NotReady::Refused(text))
+            | StoreState::Ended(End::Failed(text)) => CoordError::NotReady(text),
+            // the file cannot be opened (its folder is not there yet, or it is gone): the state's reason
+            StoreState::NotReady(NotReady::Missing(why)) => CoordError::NotReady(format!(
+                "{}: cannot open: {why}",
+                self.graph.path().display()
+            )),
+            _ => CoordError::NotReady("work.db is not open yet".into()),
         }
     }
 
-    /// Whether the writer has opened the file.
+    /// Whether the writer has opened the file (the store's state, its one record).
     fn open_for(&self) -> bool {
-        let s = self.graph.status();
-        matches!(s.last_open, Some(OpenOutcome::Ready { .. })) && s.open
+        self.graph.state() == StoreState::Ready
     }
 
-    /// The store is open for FOR_WRITE, else the writer's tick (its opening rule again) and a look once more: a
-    /// work.db made or migrated since the last tick is used at once, not at the next tick.  Every write and read goes
+    /// The store is open for FOR_WRITE, else the writer's look at the file (its opening rule again) and a look once
+    /// more: a work.db made or migrated since the writer's last look is used at once.  Every write and read goes
     /// through here, the front's methods and the coordination tools alike.
     async fn gate(&self) -> Result<(), CoordError> {
-        if !self.open_for() {
-            self.graph.tick().await;
+        if !self.open_for() && self.graph.open_again().await {
+            return Ok(());
         }
         if self.open_for() {
             return Ok(());
@@ -253,16 +240,10 @@ impl CoordDb {
 
     async fn reader(&self) -> Result<Handle, CoordError> {
         self.gate().await?;
-        let got = saman::lock(&self.state).handle.clone();
-        if let Some(h) = got {
-            return Ok(h);
-        }
-        let db = self.clone();
-        if let Err(e) = saman::spawn_blocking("work-db-tick", move |b| db.tick(b)).await {
-            tracing::warn!(error = %e, "the store's tick did not finish");
-        }
-        let got = saman::lock(&self.state).handle.clone();
-        got.ok_or_else(|| CoordError::NotReady("work.db is not open yet".into()))
+        self.lane.handle().await.map_err(|e| match e {
+            urdr::Error::Missing => CoordError::NotReady("work.db is not open yet".into()),
+            e => e.into(),
+        })
     }
 
     /// Run `f` in one request of the graph writer: its `tx` row first (from META), then `f` in its own savepoint,
@@ -298,6 +279,30 @@ impl CoordDb {
                 "this request was already done (its key was answered before)".into(),
             )),
             (Err(e), None) => Err(e.into()),
+        }
+    }
+
+    /// F run as [`CoordDb::write`] runs it and then rolled back: the answer that the write would give, with no change to
+    /// the store. A dry run decides with it, by the code of the real run.
+    pub async fn rehearse<R: Send + 'static>(
+        &self,
+        meta: TxMeta,
+        f: impl FnOnce(&mut WTx<'_>) -> Result<R, CoordError> + Send + 'static,
+    ) -> Result<R, CoordError> {
+        let slot: Arc<Mutex<Option<R>>> = Arc::new(Mutex::new(None));
+        let theirs = slot.clone();
+        let out = self
+            .write(meta, move |tx| {
+                let v = f(tx)?;
+                *saman::lock(&theirs) = Some(v);
+                Err::<(), _>(CoordError::Refused("a rehearsal is rolled back".into()))
+            })
+            .await;
+        let done = saman::lock(&slot).take();
+        match (done, out) {
+            (Some(v), _) => Ok(v),
+            (None, Err(e)) => Err(e),
+            (None, Ok(())) => Err(CoordError::Refused("this request was already done".into())),
         }
     }
 
@@ -341,7 +346,7 @@ impl CoordDb {
     /// an integrity check, then the rename; the folder 0700, the copy 0600). The copy runs on a read connection of its
     /// own, so no write waits for it.
     pub async fn backup(&self, dest: PathBuf) -> urdr::graph::backup::Report {
-        let pool = urdr::graph::ReadPool::open(PathBuf::clone(&self.path), 1);
+        let pool = urdr::graph::ReadPool::on(Arc::clone(&self.lane));
         urdr::graph::backup::vacuum_into(&pool, dest).await
     }
 }
@@ -372,6 +377,7 @@ async fn run<R: Send + 'static>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::path::Path;
     use urdr::graph::Class;
 
     /// A file at `path` made whole by the schema; `schema` replaces `meta`'s `schema` row (a file of another schema).
@@ -450,7 +456,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_file_of_another_schema_is_made_again_and_a_replaced_file_is_opened_at_the_tick() {
+    fn a_file_of_another_schema_is_made_again_and_a_replaced_file_is_opened_at_the_next_look() {
         saman::entry(|b2| {
             saman::block_on_current(async {
                 use urdr::graph::{Writer, WriterOpts};
@@ -464,9 +470,9 @@ pub(crate) mod tests {
                 let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
                 let (writer, handle) =
                     Writer::spawn(b2, &file, WriterOpts::default(), rule).unwrap();
-                handle.tick().await;
+                assert_eq!(handle.state(), StoreState::Ready, "the open ran the rule");
                 let h2 = handle.clone();
-                let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
+                let db = CoordDb::with_graph(h2);
                 assert!(jtasks(&db).await.is_empty(), "the old rows are gone");
                 let rebuilt: Option<String> = db
                     .read(|c| urdr::meta(c, "rebuilt").map_err(|e| CoordError::Sql(e.to_string())))
@@ -491,7 +497,7 @@ pub(crate) mod tests {
                         .await
                         .is_err()
                 );
-                // A replaced file: opened again at the next tick; the old rows are gone. Its `-wal` and `-shm`
+                // A replaced file: opened again at the writer's next look; the old rows are gone. Its `-wal` and `-shm`
                 // go with it (a WAL left beside a new file would be read into it; connections to the old file never remove
                 // the new one's, as SQLite sees their file moved).
                 let next = dir.path().join("next.db");
@@ -507,75 +513,22 @@ pub(crate) mod tests {
                 make(&next, SCHEMA);
                 job_task(&urdr::open_fixture(&next).unwrap(), "j#2");
                 replace(&next);
-                handle.tick().await;
-                let d = db.clone();
-                hop(move |b| d.tick(b)).await;
+                assert!(handle.open_again().await, "the new file is open");
                 assert_eq!(jtasks(&db).await, ["j#2"], "the store follows the new file");
                 // A file of another schema put in place while the hub runs: not opened, with the rule's text (the next
                 // start deletes it).
                 make(&next, 99);
                 replace(&next);
-                handle.tick().await;
-                let d = db.clone();
-                hop(move |b| d.tick(b)).await;
+                assert!(
+                    !handle.open_again().await,
+                    "a file of another schema is not opened"
+                );
                 let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
                 assert!(e.to_string().starts_with("work.db is schema 99"), "{e}");
                 saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
                     .await
                     .unwrap();
             })
-        })
-        .unwrap();
-    }
-
-    // a tick that opens the read connection holds no lock of the state while it opens: a look at the state (every read
-    // takes it) does not wait for an open. The waits are looks at channels, bounded in real time on a failure only.
-    #[test]
-    fn a_tick_that_opens_does_not_hold_the_states_lock() {
-        saman::entry(|b| {
-            use std::sync::mpsc;
-            use std::time::Duration;
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("work.db");
-            make(&file, SCHEMA);
-            let db = CoordDb::spawn(b, &file);
-            // a replaced file: the tick has to open again
-            let next = dir.path().join("next.db");
-            make(&next, SCHEMA);
-            eitri::rename_file(b, &next, &file).unwrap();
-            let (reached_tx, reached) = mpsc::channel::<()>();
-            let (release, released) = mpsc::channel::<()>();
-            let ticking = {
-                let db = db.clone();
-                saman::spawn_thread("test-tick-open", move |b| {
-                    db.tick_with(b, |p| {
-                        saman::delivered(reached_tx.send(()), "test: the open began");
-                        saman::delivered(
-                            saman::recv_timeout(b, &released, Duration::from_secs(30)),
-                            "test: the release",
-                        );
-                        open(b, p)
-                    });
-                })
-                .unwrap()
-            };
-            let began = saman::recv_timeout(b, &reached, Duration::from_secs(10));
-            let (done_tx, done) = mpsc::channel::<()>();
-            let looking = {
-                let db = db.clone();
-                saman::spawn_thread("test-state-look", move |_b| {
-                    drop(saman::lock(&db.state));
-                    saman::delivered(done_tx.send(()), "test: the look ended");
-                })
-                .unwrap()
-            };
-            let answered = saman::recv_timeout(b, &done, Duration::from_secs(10));
-            // let everything go before any assert, so a failure leaves no thread waiting
-            saman::delivered(release.send(()), "test: the release send");
-            saman::join(b, ticking).unwrap();
-            saman::join(b, looking).unwrap();
-            assert!(began.is_ok(), "the tick did not open the replaced file");
-            assert!(answered.is_ok(), "a look at the state waited for the open");
         })
         .unwrap();
     }
@@ -678,7 +631,7 @@ pub(crate) mod tests {
             let db = hop(move |b| CoordDb::spawn(b, &o2)).await;
             let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
             assert!(
-                e.to_string().contains("ratatoskr store reset work.db"),
+                e.to_string().contains("drgnx store apply"),
                 "a source store of another schema is refused, with the fix: {e}"
             );
             // left as it is: the writer's own connection may set WAL, but the rows and the number are the file's
@@ -723,14 +676,11 @@ pub(crate) mod tests {
                     rule,
                 )
                 .unwrap();
-                handle.tick().await;
-                assert!(matches!(
-                    handle.status().last_open,
-                    Some(OpenOutcome::Ready { schema: SCHEMA })
-                ));
-                let pool = ReadPool::open(&file, 4);
-                let h2 = handle.clone();
-                let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
+                assert_eq!(handle.state(), StoreState::Ready);
+                assert_eq!(handle.status().schema, SCHEMA);
+                let db = CoordDb::with_graph(handle.clone());
+                // the tools' pool reads on the store's one lane
+                let pool = ReadPool::on(db.lane().clone());
                 // the front's reads at start: the schema, the instance, the newest event; then the tools'
                 let front = urdr::open_readonly(&file).unwrap();
                 assert_eq!(
@@ -785,6 +735,39 @@ pub(crate) mod tests {
                     .await
                     .unwrap();
             })
+        })
+        .unwrap();
+    }
+
+    /// The owned writer's end is joined: while a clone of the store still lives (as the hub's other holders do), `end`
+    /// frees the file's lease, a new store on the file writes, and the old clone's write is refused.
+    #[test]
+    fn the_owned_writer_ends_joined_and_frees_the_file() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            let db = CoordDb::spawn(b, &file);
+            let kept = db.clone();
+            db.end(b);
+            drop(db);
+            // on a thread of its own: an open that waited for the old writer would hold the test, the bound fails it
+            let (tx, rx) = std::sync::mpsc::channel();
+            let f2 = file.clone();
+            let next = saman::spawn_thread("norn-test-next", move |b| {
+                saman::delivered(tx.send(CoordDb::spawn(b, &f2)), "test: the next store");
+            })
+            .unwrap();
+            // the file's lease is free after the end (a writer still held refuses the spawn, which never answers)
+            let again = skuld::wait_until("the next store opens", 10, || rx.try_recv().ok());
+            saman::join(b, next).unwrap();
+            saman::block_on_current(async {
+                again.write(hub_meta(), |_| Ok(())).await.unwrap();
+                assert!(
+                    kept.write(hub_meta(), |_| Ok(())).await.is_err(),
+                    "the ended writer refuses"
+                );
+            });
+            again.end(b);
         })
         .unwrap();
     }

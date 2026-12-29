@@ -12,5 +12,5 @@ fuzz_target!(|data: &[u8]| {
         serde_json::Value::Array(a) => a,
         one => vec![one],
     };
-    ratatoskr::agents::session::fuzz_apply(&updates);
+    holl::agents::session::fuzz_apply(&updates);
 });

@@ -36,7 +36,8 @@ impl std::fmt::Display for ParseError {
     }
 }
 
-/// TEXT as VS Code reads its JSON files: comments and trailing commas, nothing looser.
+/// TEXT as VS Code reads its JSON files: comments and trailing commas, nothing looser. The one JSONC reader: launch.json
+/// and tasks.json here, and an agent's settings file (Zed's `settings.json`, `kvedja`'s agents setup) call it.
 pub fn jsonc(text: &str) -> Result<Value, ParseError> {
     let opts = jsonc_parser::ParseOptions {
         allow_comments: true,

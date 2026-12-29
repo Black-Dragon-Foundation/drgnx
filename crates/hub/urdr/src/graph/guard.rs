@@ -80,6 +80,7 @@ pub fn check_key(guard: &Guard, meta: &TxMeta, key: &str) -> Result<(), WriteErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::entity::Home;
     use crate::graph::entity::{self, Changes, EntityNew, Origin};
     use crate::graph::schema::GRAPH_DDL;
     use crate::graph::tx::Tx;
@@ -102,7 +103,7 @@ mod tests {
         EntityNew {
             id: "grant:abc".into(),
             kind: "grant".into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some("g".into()),
             status: None,
             body: None,

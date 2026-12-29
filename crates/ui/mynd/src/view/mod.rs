@@ -3,17 +3,26 @@
 //! runs, and excerpts as a view over several documents.
 //!
 //! The documents, the views' cursors and the excerpt sets are the [`crate::DocStore`]'s, which `Documents` holds a
-//! handle to ([`Texts`]); the UI reads through it and writes only through its one writer (`DocStore::write`, which
-//! [`Documents::edit`], the excerpts' and the IME's edits call). Each edit is one version on the store's bus;
+//! handle to ([`Texts`]); the UI reads through it and writes only through its one writer: `DocStore::step` for what the
+//! user types (`edit.rs`), `DocStore::write` for [`Documents::edit`] and the excerpts. Each edit is one version on the
+//! store's bus;
 //! [`Documents::follow`] (at each frame's start, and after the UI's own edit) takes the changes and gives the version to
 //! every [`ViewModel`] and [`ExcerptsModel`] over a changed document. The UI keeps only what is its own: each pane's
 //! display map (keyed by its buffer's `local_version`: a map older than its buffer is synced before it is read) and the
 //! IME's preedit.
 
 mod a11y;
+mod columns;
 mod deco;
+mod edit;
 mod excerpts;
 mod ime;
+mod lines;
+mod many;
+mod motion;
+mod nav;
+mod paste;
+mod preview;
 mod rows;
 
 use std::collections::{BTreeSet, HashMap};
@@ -23,11 +32,19 @@ use kvardi::Lp;
 use skjal::{Document, Excerpts, Sel};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
+use skuggsja::highlight::Highlighter;
+pub use skuggsja::highlight::Wake;
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
 use vefr::Edit;
 
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
+pub use edit::Erase;
+pub use lines::{Indent, LineOp, indent_of};
+pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
+pub use motion::{Grip, Motion, Press, Taken};
+pub use nav::ScrollBy;
+pub use paste::{PASTE_MAX, PastePlace};
 pub(crate) use rows::ViewIn;
 
 use crate::block::{BlockId, Kind, Size, Tree};
@@ -56,6 +73,54 @@ pub(crate) struct Pane {
     /// What the map was made for (a new width or cell makes it again).
     pub cfg: Option<skuggsja::DisplayCfg>,
     pub preedit: Option<String>,
+    /// What the last frame drew: what a scroll, a click and the app need. None before the first frame.
+    pub seen: Option<Seen>,
+    /// Where the columns of the rows of the last frame are.
+    pub rows: columns::Rows,
+    /// The cursor is to show at the next frame: the column that was at the left edge when it moved.
+    pub reveal: Option<usize>,
+    /// The part of a line that a touchpad's scroll has not moved yet.
+    pub wheel_rest: f32,
+    /// What the last good draw stood on: what a text that is read again is found by.
+    pub kept: Option<nav::Kept>,
+    /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
+    /// is read. A scroll, a click or another jump ends it.
+    pub target: Option<(usize, usize)>,
+    /// The column that Up and Down keep for each cursor, in the order of the cursors, set by the first of them; any other
+    /// move and a press end them.
+    pub goal: Vec<u32>,
+    /// The mark is set: the moves select from it.
+    pub mark: bool,
+    /// What the commands for several cursors keep.
+    pub many: many::Many,
+    /// How many times the user's cursors were put somewhere: an edit is not counted.
+    pub placed: u64,
+    /// What the view shows at its cursors before it is in the text.
+    pub preview: Option<preview::Preview>,
+    /// The copy of the text that the last frame drew, when it drew a preview: what a press reads.
+    pub through: Option<preview::Through>,
+}
+
+/// What a view's last frame drew, logical px.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Seen {
+    /// The rows that are whole in the view, and all the rows of the display: a fold is one, a wrapped line is several. The
+    /// scroll bar, the marks on it and each scroll count these rows, not the lines of the file.
+    pub rows: u64,
+    pub total: u64,
+    pub line_h: f32,
+    /// The left edge of the text's first column, and the view's top.
+    pub x: f32,
+    pub y: f32,
+    /// How wide the text is: it ends before the strip of the scroll bar.
+    pub width: f32,
+    /// How high the view is, and how high its scroll bar's thumb is (0 with no bar).
+    pub height: f32,
+    pub thumb: f32,
+    /// How long one device px is: the thumb is painted at whole ones ([`rows::thumb_offset`]).
+    pub px: f32,
+    /// The left edge of the scroll bar, when the view has one.
+    pub bar_x: Option<f32>,
 }
 
 /// One excerpt set: its model and the store's number of it.
@@ -65,13 +130,33 @@ pub(crate) struct Set {
 }
 
 /// What a view drew in the last frame, for hits, a11y and tests: its rows (row, text, rect), its decorations, the
-/// other writers' name tags and the caret (logical px, window coordinates).
+/// other writers' name tags, the caret, all the user's carets and their marks on the scroll bar (logical px, window
+/// coordinates).
 #[derive(Clone, Default, Debug)]
 pub(crate) struct Drawn {
     pub rows: Vec<(u64, String, LpRect)>,
     pub decos: Vec<(Deco, LpRect, Option<AnyObj>)>,
     pub tags: Vec<(String, LpRect)>,
     pub caret: Option<LpRect>,
+    pub carets: Vec<LpRect>,
+    pub marks: Vec<LpRect>,
+    /// The rows of a preview.
+    pub preview: Vec<LpRect>,
+    /// The blocks of lines that came in from the disk, a bar where lines went away, and their marks on the scroll bar.
+    pub came: Vec<LpRect>,
+    pub came_marks: Vec<LpRect>,
+    /// The last of `rows` is the empty line after the text's last newline.
+    pub tail: bool,
+}
+
+/// Whether the empty place after a last newline of DOC is a line: it is where text can be typed.
+pub(super) fn last_empty(doc: &Document) -> bool {
+    !doc.read_only()
+}
+
+/// The lines of DOC that a view draws.
+pub(super) fn drawn_lines(doc: &Document) -> usize {
+    skuggsja::shown_lines(doc.buffer(), last_empty(doc)).max(1)
 }
 
 /// The documents' text as the UI holds it: the store (the one owner of the documents, the views and the excerpt sets),
@@ -87,6 +172,24 @@ pub(crate) struct Texts {
     pub saves: Vec<crate::save::Pending>,
     /// What a save that finished calls, so the app's loop wakes and lands it ([`crate::Documents::on_save_done`]).
     pub save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// What colours the views' text ([`crate::Documents::set_highlighting`]); none: plain text.
+    pub colour: Option<Highlighting>,
+    /// Each document's highlighting, made at its first draw. It follows its buffer's `local_version`.
+    pub highlights: HashMap<DocId, Highlighter>,
+    /// The models of closed views, for the next ones: the engine keeps a model for its life.
+    pub spare: Vec<Obj<ViewModel>>,
+    /// What the last copy took from several cursors: a paste of the same text gives each cursor its part.
+    pub copied: Option<Taken>,
+}
+
+/// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
+/// text, and what a finished parse calls so that a frame is drawn.
+#[derive(Clone)]
+pub struct Highlighting {
+    pub grammars: std::sync::Arc<skald::registry::Grammars>,
+    pub pool: saman::Handle,
+    pub limit: u64,
+    pub wake: Wake,
 }
 
 impl Texts {
@@ -102,6 +205,10 @@ impl Texts {
             drawn: HashMap::new(),
             saves: Vec::new(),
             save_wake: None,
+            colour: None,
+            highlights: HashMap::new(),
+            spare: Vec::new(),
+            copied: None,
         }
     }
 }
@@ -122,10 +229,33 @@ pub(crate) enum Source {
 /// A decoration set as the block holds it: its kind and its ranges, read from the set's items.
 pub(crate) type DecoSet = (Deco, Formula<Vec<deco::Range>>);
 
+/// What stands left of a view's text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gutter {
+    None,
+    /// The number of each line, from 1.
+    File,
+    /// The numbers from `first` on, of a text that was taken out of a file.
+    Part {
+        first: usize,
+    },
+}
+
+impl Gutter {
+    /// The number of the first line.
+    fn first(self) -> usize {
+        match self {
+            Gutter::Part { first } => first,
+            Gutter::None | Gutter::File => 1,
+        }
+    }
+}
+
 /// A view block's own data.
 pub(crate) struct ViewKind {
     pub src: Source,
     pub read_only: bool,
+    pub gutter: Gutter,
     pub decos: Vec<DecoSet>,
     /// Whether the view has its window's focus (the frame writes it).
     pub focus: State<bool>,
@@ -164,6 +294,33 @@ impl ViewBlock<'_> {
     pub fn read_only(mut self) -> Self {
         if let Some(v) = self.kind() {
             v.read_only = true;
+        }
+        // a caret that takes no text does not blink
+        self.steady()
+    }
+
+    /// The caret does not blink: it reads no clock, so it arms no timer.
+    pub fn steady(mut self) -> Self {
+        let steady = self.e.formula(self.slab, Stage::Formula, |_| true);
+        if let Some(v) = self.kind() {
+            v.blink = steady;
+        }
+        self
+    }
+
+    /// A gutter with each line's number stands left of the text.
+    pub fn line_numbers(mut self) -> Self {
+        if let Some(v) = self.kind() {
+            v.gutter = Gutter::File;
+        }
+        self
+    }
+
+    /// The text is a part of a file, whose first line has the number FIRST there: the gutter of [`Self::line_numbers`]
+    /// with the file's numbers. Its cursor shows only while the view has the focus, because nothing is typed there.
+    pub fn line_numbers_from(mut self, first: usize) -> Self {
+        if let Some(v) = self.kind() {
+            v.gutter = Gutter::Part { first };
         }
         self
     }
@@ -215,16 +372,76 @@ impl Documents {
         Ok(f(self.text.store.state().docs.get(id)?))
     }
 
+    /// PROBE is what a look at the folder of the journal of document ID found ([`Document::probed`]).
+    pub fn probed(&mut self, id: DocId, probe: Option<skra::Probe>) {
+        self.text.store.update(|s| {
+            if let Ok(d) = s.docs.get_mut(id) {
+                d.probed(probe);
+            }
+        });
+    }
+
+    /// The text of the views is coloured with H from the next frame on.
+    pub fn set_highlighting(&mut self, h: Highlighting) {
+        self.text.highlights.clear();
+        self.text.colour = Some(h);
+    }
+
+    /// Whether the colours of a text or of a preview are still on their way: the wake of [`Highlighting`] says when they
+    /// are there, and the next frame draws them.
+    pub fn colours_wait(&self) -> bool {
+        let mut previews = self.text.panes.values().filter_map(|p| p.preview.as_ref());
+        self.text.highlights.values().any(Highlighter::waits)
+            || previews.any(preview::Preview::waits)
+    }
+
+    /// View V is gone.
+    pub fn close_view(&mut self, v: Obj<ViewModel>) {
+        if let Some(p) = self.text.panes.remove(&v.key()) {
+            self.text.store.remove_view(p.n);
+            self.text.spare.push(p.obj);
+        }
+    }
+
+    /// Document DOC is gone, with its views and its highlighting. The document is given back, so that the owner lets it
+    /// go where the end of its file's mapping may wait.
+    pub fn close_text(&mut self, doc: DocId) -> Option<Document> {
+        let old = self.text.store.remove_doc(doc);
+        self.text.highlights.remove(&doc);
+        let st = self.text.store.state();
+        let spare = &mut self.text.spare;
+        self.text.panes.retain(|_, p| {
+            let there = st.view(p.n).is_ok();
+            if !there {
+                spare.push(p.obj);
+            }
+            there
+        });
+        old
+    }
+
     /// A new view of document DOC: its model object, which `Ui::view` shows.
     pub fn open_view(&mut self, e: &mut Engine, doc: DocId) -> villa::Result<Obj<ViewModel>> {
         let n = self.text.store.open_view(doc)?;
-        let obj = e.write(Origin::Model, |w| {
-            w.insert(ViewModel {
-                doc: doc.0,
-                version: 0,
-                cursors: 0,
-            })
-        });
+        let obj = match self.text.spare.pop() {
+            Some(obj) => {
+                e.write(Origin::Model, |w| {
+                    obj.update(w, |m| {
+                        m.doc = doc.0;
+                        m.version += 1;
+                        m.cursors += 1;
+                    });
+                });
+                obj
+            }
+            None => e.write(Origin::Model, |w| {
+                w.insert(ViewModel {
+                    doc: doc.0,
+                    version: 0,
+                    cursors: 0,
+                })
+            }),
+        };
         self.text.panes.insert(
             obj.key(),
             Pane {
@@ -233,6 +450,18 @@ impl Documents {
                 map: None,
                 cfg: None,
                 preedit: None,
+                seen: None,
+                rows: columns::Rows::default(),
+                reveal: None,
+                wheel_rest: 0.0,
+                kept: None,
+                target: None,
+                goal: Vec::new(),
+                mark: false,
+                many: many::Many::default(),
+                placed: 0,
+                preview: None,
+                through: None,
             },
         );
         Ok(obj)
@@ -256,7 +485,7 @@ impl Documents {
         ed: Edit,
     ) -> villa::Result<u64> {
         let doc = self.view_doc(v)?;
-        self.write_text(b, e, doc, by, vec![ed], None)
+        self.write_text(b, e, doc, by, vec![ed])
     }
 
     /// The document store: a handle to the one owner of the documents, for another thread (an extension's).
@@ -267,6 +496,23 @@ impl Documents {
     /// Documents over STORE.
     pub fn with_store(store: crate::DocStore) -> Documents {
         Documents::with_text(Texts::over(store))
+    }
+
+    /// New documents over the text of OLD: its store with the user's writer, and the saves on their way with what they
+    /// wake. The views of OLD are gone; no text is.
+    pub fn succeed(old: &mut Documents) -> Documents {
+        let store = old.text.store.clone();
+        let mut text = Texts::over(store.clone());
+        text.spare = std::mem::take(&mut old.text.spare);
+        for p in std::mem::take(&mut old.text.panes).into_values() {
+            store.remove_view(p.n);
+            text.spare.push(p.obj);
+        }
+        text.names = std::mem::take(&mut old.text.names);
+        text.saves = std::mem::take(&mut old.text.saves);
+        text.save_wake = old.text.save_wake.clone();
+        text.copied = old.text.copied.take();
+        Documents::with_text(text)
     }
 
     /// Take the store's changes from the bus: each view and excerpt set over a changed document gets the version of
@@ -331,7 +577,7 @@ impl Documents {
     }
 
     /// The document view V shows.
-    pub(crate) fn view_doc(&self, v: Obj<ViewModel>) -> villa::Result<DocId> {
+    pub fn view_doc(&self, v: Obj<ViewModel>) -> villa::Result<DocId> {
         let n = self.pane(v)?.n;
         Ok(self.text.store.state().view(n)?.doc)
     }
@@ -344,9 +590,8 @@ impl Documents {
             .ok_or_else(|| villa::Error::not_found("That view is not open."))
     }
 
-    /// The UI's edits through the one writer (`DocStore::write`): the edits EDS by BY in document DOC; CARETS puts BY's
-    /// cursors of a view after them (the IME's commit), and bumps that view's cursor version. Then the UI follows the
-    /// bus, so every view over DOC has the new version before this returns. The edit's version.
+    /// The edits EDS by BY in document DOC through the one writer (`DocStore::write`). Then the UI follows the bus, so
+    /// every view over DOC has the new version before this returns. The edit's version.
     pub(crate) fn write_text(
         &mut self,
         b: &saman::Blocking,
@@ -354,22 +599,14 @@ impl Documents {
         doc: DocId,
         by: WriterId,
         eds: Vec<Edit>,
-        carets: Option<(Obj<ViewModel>, Vec<Sel>)>,
     ) -> villa::Result<u64> {
-        let moved = carets.as_ref().map(|(v, _)| *v);
-        let carets = match carets {
-            Some((v, sels)) => Some((self.pane(v)?.n, sels)),
-            None => None,
-        };
-        let written = self.text.store.write(b, doc, by, eds, carets);
+        let written = self.text.store.write(b, doc, by, eds);
         self.follow(e);
-        if let (Some(v), Ok(_)) = (moved, &written) {
-            e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
-        }
         written
     }
 
-    /// Put BY's selections in view V.
+    /// Put BY's selections in view V. A step of the user's that is still growing ends: the cursors moved. More than
+    /// [`skjal::CURSORS_MOST`] are refused.
     pub fn set_cursors(
         &mut self,
         e: &mut Engine,
@@ -377,18 +614,45 @@ impl Documents {
         by: WriterId,
         sels: &[Sel],
     ) -> villa::Result<()> {
+        if sels.len() > skjal::CURSORS_MOST {
+            return Err(villa::Error::refused(format!(
+                "A view has at most {} cursors.",
+                thousands(skjal::CURSORS_MOST)
+            )));
+        }
         let n = self.pane(v)?.n;
         self.text.store.update(|s| {
             let doc = s.view(n)?.doc;
-            let crate::store::State { docs, views, .. } = s;
-            let buf = docs.get(doc)?.buffer();
+            let crate::store::State {
+                docs, views, me, ..
+            } = s;
+            let d = docs.get_mut(doc)?;
+            if by == *me {
+                d.seal(by, true);
+            }
             if let Some(view) = views.get_mut(&n) {
-                view.cursors.set(by, buf, sels);
+                view.cursors.set(by, d.buffer(), sels);
+            }
+            if by == *me
+                && let Some(main) = sels.first()
+            {
+                d.went_to_char(main.head);
             }
             Ok::<(), villa::Error>(())
         })?;
+        if by == self.user_writer()
+            && let Some(p) = self.text.panes.get_mut(&v.key())
+        {
+            p.placed += 1;
+        }
         e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
         Ok(())
+    }
+
+    /// How many times a move or a press put the user's cursors of view V somewhere: with the same number they are where an
+    /// edit left them.
+    pub fn cursors_placed(&self, v: Obj<ViewModel>) -> u64 {
+        self.pane(v).map_or(0, |p| p.placed)
     }
 
     /// BY's selections in view V now.
@@ -402,6 +666,16 @@ impl Documents {
     /// The user's writer: the IME's and the keys' edits are its.
     pub fn set_user_writer(&mut self, by: WriterId) {
         self.text.store.update(|s| s.me = by);
+    }
+
+    /// The writer of what comes from the disk.
+    pub fn set_disk_writer(&mut self, by: WriterId) {
+        self.text.store.update(|s| s.disk = by);
+    }
+
+    /// The user's writer.
+    pub fn user_writer(&self) -> WriterId {
+        self.text.store.me()
     }
 
     /// Writer BY's name, shown on its cursors' name tags.
@@ -436,9 +710,31 @@ impl Documents {
             .unwrap_or_default()
     }
 
-    /// Where view block B drew the user's caret in the last frame (none: blinked off, or unfocused).
+    /// Where view block B drew the user's main caret in the last frame (none: blinked off, or unfocused).
     pub fn caret(&self, b: BlockId) -> Option<LpRect> {
         self.text.drawn.get(&b).and_then(|d| d.caret)
+    }
+
+    /// Where view block B drew the user's carets in the last frame: all of them blink together, and in a file without the
+    /// focus they stay.
+    pub fn carets(&self, b: BlockId) -> Vec<LpRect> {
+        let drawn = self.text.drawn.get(&b);
+        drawn.map(|d| d.carets.clone()).unwrap_or_default()
+    }
+
+    /// The marks of the user's cursors that view block B drew on its scroll bar in the last frame.
+    pub fn cursor_marks(&self, b: BlockId) -> Vec<LpRect> {
+        let drawn = self.text.drawn.get(&b);
+        drawn.map(|d| d.marks.clone()).unwrap_or_default()
+    }
+
+    /// Where view block B drew the lines that came in from the disk in the last frame (a block of them, or the bar where
+    /// lines went away), and their marks on its scroll bar.
+    pub fn from_disk(&self, b: BlockId) -> (Vec<LpRect>, Vec<LpRect>) {
+        let drawn = self.text.drawn.get(&b);
+        drawn
+            .map(|d| (d.came.clone(), d.came_marks.clone()))
+            .unwrap_or_default()
     }
 
     /// How many edits the one writer wrote.
@@ -494,6 +790,7 @@ impl<'a> Ui<'a> {
             Kind::View(ViewKind {
                 src,
                 read_only: false,
+                gutter: Gutter::None,
                 decos: Vec::new(),
                 focus,
                 blink,

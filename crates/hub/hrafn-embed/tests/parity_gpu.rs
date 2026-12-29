@@ -56,15 +56,13 @@ fn spec(id: &str) -> &'static ModelSpec {
 }
 
 fn dir(id: &str) -> PathBuf {
-    PathBuf::from(
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"),
-    )
-    .join(id)
+    PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"))
+        .join(id)
 }
 
 fn device() -> Device {
     Device::Gpu {
-        adapter: std::env::var("DRGNX_TEST_ADAPTER").expect("DRGNX_TEST_ADAPTER names the adapter"),
+        adapter: stig::var("DRGNX_TEST_ADAPTER").expect("DRGNX_TEST_ADAPTER names the adapter"),
     }
 }
 
@@ -330,7 +328,7 @@ fn lists_the_adapters() {
 #[test]
 #[cfg_attr(target_os = "macos", ignore = "Metal: a real Mac's row")]
 fn names_its_adapter() {
-    let want = std::env::var("DRGNX_TEST_ADAPTER").unwrap();
+    let want = stig::var("DRGNX_TEST_ADAPTER").unwrap();
     let all = adapters();
     annall::cli_out(&format!("ADAPTERS {all:?}")).unwrap();
     assert!(
@@ -340,7 +338,7 @@ fn names_its_adapter() {
 }
 
 fn full_references(b: &saman::Blocking, model: &mut LocalEmbedder, id: &str) {
-    let path = PathBuf::from(std::env::var("DRGNX_TEST_MODELS").unwrap())
+    let path = PathBuf::from(stig::var("DRGNX_TEST_MODELS").unwrap())
         .join("reference")
         .join(format!("{id}.json"));
     let r: Value = serde_json::from_slice(&eitri::fs::read(b, path).unwrap()).unwrap();

@@ -2,6 +2,7 @@
 //! Each `tests/<name>.rs` is a module below, so the lib links once, not once per file. A file that needs a
 //! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`.
 
+mod aside;
 mod cache;
 mod chunk_cpp;
 mod chunk_csharp;
@@ -9,9 +10,11 @@ mod chunk_elisp;
 mod chunk_golden;
 mod chunk_langs;
 mod chunk_other;
+mod deep;
 mod door;
 mod eval;
 mod exact;
+mod exact_texts;
 mod files;
 mod gitfx;
 mod graph;
@@ -21,6 +24,7 @@ mod index;
 mod listing;
 mod live;
 mod map;
+mod meaning_time;
 mod merges;
 mod ngram;
 mod notebook;
@@ -33,6 +37,7 @@ mod query;
 mod rank;
 mod refs;
 mod rerank;
+mod resolve;
 mod rules;
 mod saves;
 mod scan;
@@ -47,6 +52,7 @@ mod structural;
 mod symbol_at;
 mod symbols;
 mod tokens;
+mod unread;
 mod usage_golden;
 mod vector_pack;
 mod view_query;
@@ -54,8 +60,8 @@ mod view_query;
 /// A new parser set of the grammars of the tests' lock (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`: the libraries
 /// `test/packs/hub-grammars.sh` built).
 pub(crate) fn new_set(b: &saman::Blocking) -> hrafn::chunk::ParserSet {
-    let lock = std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK");
-    let grammars = std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS");
+    let lock = stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK");
+    let grammars = stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS");
     hrafn::chunk::ParserSet::of_grammars(
         skald::registry::Grammars::load_lock(
             b,
@@ -102,6 +108,14 @@ pub(crate) async fn open_store_on(
 ) -> Result<hrafn::CodeStore, hrafn::StoreError> {
     let path = path.into();
     on_class(move |b| open_store(b, &path)).await
+}
+
+/// A restart of STORE, as a new hub's: the old store ends (joined, so its file's lease is free), then its file opens
+/// again. Every clone of the old store is closed.
+pub(crate) async fn restart_store(store: &mut hrafn::CodeStore) {
+    let closer = store.closer();
+    on_class(move |_b| closer.close()).await;
+    *store = open_store_on(store.path().to_path_buf()).await.unwrap();
 }
 
 /// The listing of ROOT as the hub lists it (git's door, the default rules, every path allowed), for an async test, on

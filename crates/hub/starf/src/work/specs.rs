@@ -68,7 +68,7 @@ pub fn params_for(path: &Path, text: &str, mtime: f64) -> PutParsedParams {
 /// never blocks the step writer for long.
 pub async fn on_written(
     writer: &crate::coord::Writer,
-    tools: &Arc<norn::tools::Coord>,
+    tools: &Arc<verk::Coord>,
     asks: Option<&crate::work::asks::AskTx>,
     session: &str,
     path: &Path,

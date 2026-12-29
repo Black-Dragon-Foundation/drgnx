@@ -14,4 +14,4 @@
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": "$surface:surface"}}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}}
-{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"tools": {"$contains": [{"name": "work", "inputSchema": {"properties": {"op": {"enum": {"$contains": ["task", "task_write", "note", "graph", "access"]}}}}}]}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"tools": {"$contains": [{"name": "work", "inputSchema": {"properties": {"op": {"enum": {"$contains": ["task_get", "task_ready", "task_claim", "note", "graph_neighbors", "access"]}}}}}]}}}}

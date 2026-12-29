@@ -1,6 +1,6 @@
 //! Task 13: a command with a request key is done once, and a notice is one effect.
 
-use super::common::{bus, open};
+use super::common::{bus, on, open};
 use skra::{StreamId, TaskId};
 use spor::{CloseWhy, StreamState};
 
@@ -9,7 +9,7 @@ fn a_fork_with_the_same_request_is_one_stream_and_gives_its_first_outcome() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         assert_eq!(
             st.request("agent-1", "r1").expect("a request"),
             None,
@@ -51,7 +51,7 @@ fn a_table_at_its_bound_loses_only_its_oldest_unprotected_rows() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         assert_eq!(st.request("agent-1", "r1").expect("a request"), None);
         st.fork(b, trunk, TaskId(7)).expect("a fork");
         assert!(st.request("agent-1", "r1").expect("a request").is_some());
@@ -73,7 +73,7 @@ fn a_close_with_a_request_key_keeps_the_closed_state() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let fork = st.fork(b, trunk, TaskId(1)).expect("a fork");
         assert_eq!(st.request("u", "close-1").expect("a request"), None);
         st.close(fork, CloseWhy::User).expect("a close");
@@ -97,7 +97,7 @@ fn a_notice_is_one_effect_until_it_is_taken() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         st.notice(
             trunk,
             "outside-write:agent-1:a.txt",

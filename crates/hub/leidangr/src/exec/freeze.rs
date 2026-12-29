@@ -12,7 +12,7 @@ impl Inner {
         #[cfg(target_os = "linux")]
         {
             let unit = unit::unit_name(id);
-            if let Err(e) = sleipnir::linux::unit::freeze(b, &unit, frozen) {
+            if let Err(e) = jord::linux::unit::freeze(b, &unit, frozen) {
                 let verb = if frozen { "frozen" } else { "thawed" };
                 tracing::warn!("job {id}: the unit is not {verb}: {e}");
             }

@@ -315,7 +315,8 @@ fn serve_inner(
     #[cfg(not(target_os = "linux"))]
     let load_path = lib.to_path_buf();
     // the library stays loaded for the life of the process: the language, the queries and every tree point into it
-    let (_library, language) = skald::job::load(&load_path, grammar).map_err(|e| e.to_string())?;
+    let (_library, language) =
+        skald::job::load_for_worker(&load_path, grammar).map_err(|e| e.to_string())?;
     let _keep = file;
     let abi = language.abi_version();
     if abi < skald::registry::MIN_ABI {
@@ -800,7 +801,7 @@ impl Worker {
             launch,
             sup: saman::supervise::Supervised::new(
                 "hrafn-parse",
-                saman::supervise::Policy::Transient,
+                saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient),
             ),
             state: WorkerState::Idle {
                 why: IdleWhy::NotStarted,
@@ -2107,7 +2108,8 @@ mod tests {
                 ChildState::Down {
                     reason: DownReason::Intensity {
                         restarts: INTENSITY,
-                        within: WINDOW
+                        within: WINDOW,
+                        how: saman::supervise::How::Died,
                     }
                 }
             );

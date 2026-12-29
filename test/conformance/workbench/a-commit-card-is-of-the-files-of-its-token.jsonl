@@ -1,0 +1,51 @@
+{"scenario": "workbench/a-commit-card-is-of-the-files-of-its-token", "requires": ["v1"], "doc": "A token of `tx check` with `paths` covers those files only: the cards of its commit name only them, and a change of another file of the overlay leaves the user's yes and the token in force. A change of one of the files makes the token stale, and the commit of the new check asks again."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q -b main && git config user.name t && git config user.email t@t && printf 'one\\ntwo\\nthree\\nfour\\nfive\\nsix\\n' > src/a.rs && cp src/a.rs src/b.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }, { action = \"commit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "outside/bind", "params": {"kind": "codex", "root": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/drgnx", "mcp-bridge", "--outside", "--kind", "codex", "--cwd", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/p"}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:3-3@f69369121844", "new": "THREE\n"}, {"handle": "H:src/b.rs:3-3@f69369121844", "new": "THREE\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["1. in ", "2. in "]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"paths": ["src/a.rs"]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["token: 8b307aa67182fe81c9850433057fc9e5c8ad6fce799a04560b8b137f881aedc7"]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "8b307aa67182fe81c9850433057fc9e5c8ad6fce799a04560b8b137f881aedc7", "message": "a only"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["nothing is written", "card"]}}]}}, "within_ms": 20000}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select title from card where kind = 'matrix' order by title", "rows": [["code.edit: tx commit -m \"a only\": src/a.rs"], ["commit: tx commit -m \"a only\": src/a.rs"]]}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select id from card where kind = 'matrix' order by id", "rows": [["$capture:c1"], ["$capture:c2"]]}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "cards/settle", "params": {"card": "$c1", "choice": "allow"}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"settled": true}}}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "cards/settle", "params": {"card": "$c2", "choice": "allow"}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "result": {"settled": true}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/b.rs:4-4@ab929fcd5594", "new": "FOUR\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["1. in "]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "8b307aa67182fe81c9850433057fc9e5c8ad6fce799a04560b8b137f881aedc7", "message": "a only"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files", "src/a.rs", "git commit"]}}]}}, "within_ms": 20000}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[2]]}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && test \"$(git show --name-only --format= HEAD)\" = src/a.rs && test -z \"$(git status --porcelain -- src/b.rs)\""], "expect_code": 0}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"paths": ["src/b.rs"]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["token: 093439bdcda7f4037032b41801f1f07ac280ea9b5100bd339c26bc1707bc0b79"]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "093439bdcda7f4037032b41801f1f07ac280ea9b5100bd339c26bc1707bc0b79", "message": "b only"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["nothing is written", "card"]}}]}}, "within_ms": 20000}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select id from card where kind = 'matrix' and title like '%src/b.rs' order by id", "rows": [["$capture:c3"], ["$capture:c4"]]}
+{"do": "send", "conn": "c", "json": {"id": 12, "method": "cards/settle", "params": {"card": "$c3", "choice": "allow"}}}
+{"do": "expect", "conn": "c", "json": {"id": 12, "result": {"settled": true}}}
+{"do": "send", "conn": "c", "json": {"id": 13, "method": "cards/settle", "params": {"card": "$c4", "choice": "allow"}}}
+{"do": "expect", "conn": "c", "json": {"id": 13, "result": {"settled": true}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/b.rs:5-5@ac169f9fb7cb", "new": "FIVE\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": {"$text": ["1. in "]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "093439bdcda7f4037032b41801f1f07ac280ea9b5100bd339c26bc1707bc0b79", "message": "b only"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 10, "result": {"content": [{"type": "text", "text": {"$text": ["nothing is committed"]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"paths": ["src/b.rs"]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 11, "result": {"content": [{"type": "text", "text": {"$text": ["token: b938cc62952a389c1490d910d310af30fd2b852409ed534573f3a638895576c0"]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "b938cc62952a389c1490d910d310af30fd2b852409ed534573f3a638895576c0", "message": "b only"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "result": {"content": [{"type": "text", "text": {"$text": ["nothing is written", "card"]}}]}}, "within_ms": 20000}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[6]]}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && test \"$(git log -1 --format=%s)\" = 'a only' && test -z \"$(git status --porcelain -- src/b.rs)\""], "expect_code": 0}

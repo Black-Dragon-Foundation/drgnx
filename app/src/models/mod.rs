@@ -6,7 +6,7 @@
 //! | the workbench: windows, groups, tabs, focus, selection, overlays | [`workbench`]'s models | [`crate::frame::App`]'s intents, through [`workbench::Models::write`] |
 //! | the hub link | [`hub::Link`]'s cell | `App::poll_hub`, on each message of the link |
 //! | the index of the open project | [`crate::index`]'s cell | `App::poll_hub` |
-//! | the chrome's view models (title row, status bar, breadcrumb, dock headers) | [`chrome`]'s cells: views of the rows above, never a source | [`chrome::Chrome::sync`], in the transition that changes a source |
+//! | the chrome's view models (title row, status bar, breadcrumb, strip, dock headers) | [`chrome`]'s cells: views of the rows above, never a source | [`chrome::Chrome::sync`] and [`chrome::Chrome::sync_groups`], in the transition that changes a source |
 //! | each window's view (regions, widths, the centre's tree of groups) | [`view`]'s models: a view of the workbench, never a source | [`view::Views::sync`], in the same step as the workbench write |
 //! | the notices | `tidindi::Notices` (its `version`); [`notices`] holds only the window the chrome shows | `tidindi`; [`notices::Rows::sync`] rebuilds the window at a new version |
 
@@ -16,6 +16,7 @@ pub mod notices;
 pub mod view;
 pub mod workbench;
 
+use std::collections::HashSet;
 use tafl::{Dyn, IntoDyn, Key, List, Model, Obj, Splice, Wr};
 
 /// A model field that a document does not read: a value of the workbench's own types, kept whole in its model. It is
@@ -33,9 +34,10 @@ impl<T> IntoDyn for Keep<T> {
 /// HAVE that WANT lacks is removed, a new one inserted, and one out of place moved. The items' own fields are the
 /// caller's. (A list's only writer is the model that owns it; this is how it writes.)
 pub fn order<T: Model>(w: &mut Wr, list: List<T>, have: &[(u64, Obj<T>)], want: &[(u64, Obj<T>)]) {
+    let wanted: HashSet<u64> = want.iter().map(|x| x.0).collect();
     let gone: Vec<Key> = have
         .iter()
-        .filter(|(id, _)| !want.iter().any(|x| x.0 == *id))
+        .filter(|(id, _)| !wanted.contains(id))
         .map(|(_, o)| o.key())
         .collect();
     if !gone.is_empty() {
@@ -43,12 +45,22 @@ pub fn order<T: Model>(w: &mut Wr, list: List<T>, have: &[(u64, Obj<T>)], want: 
     }
     let mut cur: Vec<(u64, Obj<T>)> = have
         .iter()
-        .filter(|(id, _)| want.iter().any(|x| x.0 == *id))
+        .filter(|(id, _)| wanted.contains(id))
         .copied()
         .collect();
+    // the ids in `cur`: a new row is not looked for in it, so a list that grows costs one pass
+    let held: HashSet<u64> = cur.iter().map(|x| x.0).collect();
     let mut prev: Option<Key> = None;
     for (i, (id, o)) in want.iter().enumerate() {
-        match cur.iter().position(|(c, _)| c == id) {
+        // the usual case is a row in its place; else it is found from there on
+        let at = if !held.contains(id) {
+            None
+        } else if cur.get(i).is_some_and(|c| c.0 == *id) {
+            Some(i)
+        } else {
+            cur.iter().skip(i).position(|(c, _)| c == id).map(|p| p + i)
+        };
+        match at {
             Some(p) => {
                 if p != i {
                     list.splice(

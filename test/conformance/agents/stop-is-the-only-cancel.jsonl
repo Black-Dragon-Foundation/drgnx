@@ -17,6 +17,7 @@
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "busy"}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "kept"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$') from asession where sid = '$sid'", "rows": [["sent"]], "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/stop", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "paused": true, "queue": ["kept"]}}}, "within_ms": 10000}

@@ -1,55 +1,49 @@
-//! A job that this machine's own admission refuses waits for an event that only a reading of the machine can give (the
-//! concurrency audit, C11). test-pattern: [D] pure, the queue fed by hand.
+//! A job that waits for this machine waits for an event: its serve's next `state` or pull (the allocator design, step
+//! 8). test-pattern: [D] pure, the queue fed by hand.
 
 use super::*;
 
-// [D] pure: while a job waits for this machine's admission, the machine is read on the sampler's beat even when no job of
-// ours runs here: the user's programs may free the memory or the pressure, and no event says so. With no such wait and
-// no job here, nothing is read.
+// [D] pure: an idle queue reads nothing on the sampler's beat, and an in-place job that this machine refused does not
+// turn the beat on: what it waits for (the serve's next frame) is an event
 #[test]
-fn a_job_that_waits_for_the_machine_keeps_the_sampler_on() {
+fn a_job_that_waits_for_the_machine_reads_nothing() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            // the live admission: an in-place job waits for this machine's serve (a fixed count would start it here, and a
+            // job that runs here is read)
+            let (q, _rx) = live_queue(b, dir.path());
             assert!(
                 !q.core(|st| st.wants_sampling()),
                 "an idle queue reads nothing"
             );
-            q.core(|st| st.local_wait = true);
+            let mut s = job("x1", Priority::P3, 64);
+            s.spec.local_only = true;
+            q.submit_on_owner(s, 100);
+            q.tick(100);
             assert!(
-                q.core(|st| st.wants_sampling()),
-                "a job waits for this machine's admission"
+                !q.core(|st| st.wants_sampling()),
+                "a waiting job turned the sampler on: {:?}",
+                q.row_on_owner("x1").map(|r| r.waiting)
             );
         })
     })
     .unwrap();
 }
 
-// [D] pure: this machine's admission that refuses an in-place job sets the wait (here: its one slot is held), and the
-// placement that finds no refusal clears it
+/// [D] pure (Task 33): a job that started on battery says so in `jobs why`
 #[test]
-fn a_local_refusal_sets_the_wait_and_a_placement_without_one_clears_it() {
+fn a_job_started_on_battery_says_so_in_why() {
     saman::entry(|b| {
-        saman::block_on_current(async move {
+        saman::entry(|_| {
             let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
-            let mut s = job("x1", Priority::P3, 64);
-            s.spec.local_only = true;
-            q.submit_on_owner(s, 100);
-            q.tick(100);
-            assert!(
-                q.core(|st| st.local_wait),
-                "the busy machine refused it: {:?}",
-                q.row_on_owner("x1").map(|r| r.waiting)
-            );
-            q.stop_on_owner("x1", "the user", 101).unwrap();
-            q.tick(101);
-            assert!(
-                !q.core(|st| st.local_wait),
-                "no job waits for the machine now"
-            );
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.local.note_battery_run("x1");
+            let lines = q.wait_lines_on_owner("x1", 100);
+            assert!(lines.iter().any(|l| l.contains("on battery")), "{lines:?}");
+            assert!(q.wait_lines_on_owner("x2", 100).is_empty());
         })
+        .unwrap();
     })
     .unwrap();
 }

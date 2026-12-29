@@ -1,6 +1,6 @@
 //! A paired chat's writes as data, and the order of one file's writes (a pure core, [`FileQueue`]).
 //!
-//! - **What a write becomes** ([`plan_edit`], [`plan_whole`]): `edit_file {old, new}` travels as it is (Emacs finds
+//! - **What a write becomes** ([`plan_edit`], [`plan_whole`]): `edit_file {old, new}` travels as it is (the editor finds
 //!   the one match at apply time); `write_file {content}` of an existing file needs the read the hub served to that
 //!   session, and is diffed into line hunks against it, carrying its version ([`hunks`]); a new file needs no read.
 //! - **One file's order** ([`FileQueue`]): writes go to the editor one at a time, in the order they came; the next is

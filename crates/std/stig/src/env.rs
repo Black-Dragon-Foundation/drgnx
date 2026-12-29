@@ -28,6 +28,22 @@ impl Xdg {
     }
 }
 
+/// The variable NAME of this process's environment, read now (no cache). None when it is not set or its value is not
+/// UTF-8 (`var_os` has the raw value). The one reader of the process environment for every crate but stig.
+pub fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// The variable NAME of this process's environment as the system holds it, read now. None when it is not set.
+pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name)
+}
+
+/// Every variable of this process's environment as the system holds it, read now.
+pub fn vars() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    std::env::vars_os().collect()
+}
+
 /// The environment a path rule sees (only the variables the rule reads matter) and the uid it runs as.
 #[derive(Clone, Debug, Default)]
 pub struct Env {
@@ -100,6 +116,39 @@ impl Env {
                 .filter(|h| h.starts_with('/'))
                 .map(|h| std::path::Path::new(h).join(".local").join("bin")),
         }
+    }
+
+    /// The folders of this environment's `PATH`, in order: an empty entry is the current folder (`.`), as a shell reads
+    /// it. None when `PATH` is not set.
+    pub fn path_dirs(&self) -> Option<Vec<std::path::PathBuf>> {
+        let path = self.get("PATH")?;
+        Some(
+            std::env::split_paths(path)
+                .map(|d| {
+                    if d.as_os_str().is_empty() {
+                        std::path::PathBuf::from(".")
+                    } else {
+                        d
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// The first file NAME in the folders of this environment's `PATH` that has an execute bit, as the path to run (the
+    /// lookup `execvp` makes, on this environment's own `PATH`, not the process's). None when `PATH` is not set or no
+    /// folder has it. The check is eitri's (stig already depends on it for `os-release`): a file that is not a plain file
+    /// (a folder, a missing link) is skipped, and so is one with no execute bit; whether this user may run it is the
+    /// start's own answer (`EACCES`).
+    pub fn find_program(&self, b: &saman::Blocking, name: &str) -> Option<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        self.path_dirs()?
+            .into_iter()
+            .map(|d| d.join(name))
+            .find(|p| {
+                eitri::fs::metadata(b, p)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
     }
 
     /// Whether DIR is one of the folders of this environment's `PATH`.

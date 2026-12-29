@@ -2,6 +2,7 @@
 //! offered that job again at every tick, and `jobs why` names the real reason. test-pattern: [D] pure, the queue fed by
 //! hand.
 
+use super::late_cancel::trusted;
 use super::*;
 
 /// Job x1 offered to r1, which refuses it with REASON; the ticks after make no offer.
@@ -61,6 +62,36 @@ fn a_held_light_only_job_says_the_machine_takes_light_jobs_only() {
             refused(&q, forseti::WaitReason::LightOnly);
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
             assert!(why.contains("light jobs only"), "{why}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a public project's job whose commit the origin lacks waits by that word, with this machine's slot taken
+#[test]
+fn a_job_whose_commit_is_not_pushed_says_so_of_a_shared_runner() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            q.adopt_on_owner("xbusy", Priority::P1, 100);
+            add(&q, "r1", 600);
+            trusted(&q, "r1", Some(RunnerTrust::Shared));
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let mut inputs = frozen("K", 0);
+            inputs.visibility = sync::Visibility::Public;
+            inputs.not_on_origin = 1;
+            inputs.manifest.clear();
+            let mut s = job("x1", Priority::P3, 64);
+            s.inputs = Some(inputs);
+            q.submit_on_owner(s, 100);
+            for now in 100..103 {
+                q.tick(now);
+                let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+                let said = "r1: 1 commit not on origin; runner r1 is shared";
+                assert!(why.contains(said), "{now}: {why}");
+            }
         })
     })
     .unwrap();

@@ -112,6 +112,14 @@ pub struct Context {
     /// Files under a served root that Hrafn does not hold (git ignores them, they hold a secret, they are binary): the
     /// search rules leave them alone. The hook asks the hub before a refusal and fills this in ([`command_files`]).
     pub unheld: Vec<String>,
+    /// The `worktree` and the path that `change` takes for the file of an edit refusal, as the hub named them; none:
+    /// the path below the served root.
+    pub writes: Option<(Option<String>, String)>,
+    /// `change` does not answer for the file of a refused write: the edit hook lets the agent's own tools write it, so
+    /// the refusal names them.
+    pub edit_free: bool,
+    /// The record's mirror that a refused read names: the refusal then names the tools of the record.
+    pub mirror: Option<String>,
     /// How the agent names an MCP tool: `claude` (`mcp__S__T`) or `opencode` (`S_T`).
     pub kind: String,
     /// `agents.hook-search` is `relaxed`: the search verdicts allow (and the log says so); the edit ones still refuse.
@@ -132,6 +140,12 @@ impl Context {
             .iter()
             .filter(|s| p.starts_with(&s.root))
             .max_by_key(|s| s.root.as_os_str().len())
+    }
+
+    /// Whether S holds code: a root inside the project does, and so does the project's own folder when the hub serves
+    /// no root inside it.
+    fn holds_code(&self, s: &Served) -> bool {
+        s.server != "drgnx-search" || self.served.iter().all(|x| x.server == "drgnx-search")
     }
 
     /// A file the rule is about: under a served root, not exempt, and one Hrafn holds (not in [`Context::unheld`]).
@@ -170,7 +184,7 @@ impl Context {
 pub struct Verdict {
     /// `allow`, `allow-literal`, `allow-unknown`, `allow-unparsed`, `relaxed-RULE` (a search refusal the setting
     /// relaxed), or a refusal: `deny-def`, `deny-body`, `deny-regex`, `deny-name`, `deny-headings`, `deny-pipe`,
-    /// `deny-read`, `deny-edit`, `deny-heredoc`, `deny-wait`, `deny-build`, `deny-mirror`.
+    /// `deny-read`, `deny-read-file` (the native Read tool), `deny-edit`, `deny-heredoc`, `deny-wait`, `deny-build`, `deny-mirror`.
     pub rule: String,
     /// The names a definition lookup asked for, or the exact strings a name search asked for.
     pub names: Vec<String>,
@@ -780,9 +794,7 @@ fn judge_grep(g: &Grep, cx: &Context) -> Verdict {
         // over code a name or a string is Hrafn's job too (`find_usages`, `search`); only a count or a file list stays
         // grep's. Docs, kb and plans keep the exact-string grep.
         let code = |p: &String| {
-            cx.guarded(p)
-                && !p.ends_with(".md")
-                && cx.root_of(p).is_some_and(|s| s.server != "drgnx-search")
+            cx.guarded(p) && !p.ends_with(".md") && cx.root_of(p).is_some_and(|s| cx.holds_code(s))
         };
         if !g.listing && g.paths.iter().any(code) {
             return Verdict {
@@ -892,13 +904,15 @@ fn judge_text(argv: &[String], d: &str, cx: &Context) -> Verdict {
     if !given && !ops.is_empty() {
         ops.remove(0);
     }
-    let files: Vec<String> = ops.iter().map(|p| cx.norm(d, p)).collect();
+    let mut files: Vec<String> = ops.iter().map(|p| cx.norm(d, p)).collect();
     if !files.iter().any(|p| cx.guarded(p)) {
         return Verdict::of("allow");
     }
     if files.iter().any(|p| unknown(p)) {
         return Verdict::of("allow-unknown");
     }
+    // the refusal is about the files that the rule guards, not about every operand
+    files.retain(|p| cx.guarded(p));
     Verdict::about(if in_place { "deny-edit" } else { "deny-read" }, &files)
 }
 
@@ -906,23 +920,109 @@ static REDIRECT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:>>?|\btee(?:\s+-a)?)\s*([^\s;&|<>]+)").expect("a fixed pattern")
 });
 
-/// The served file a heredoc is written into, if any.
-fn heredoc_write(cmd: &str, cwd: &str, cx: &Context) -> Option<String> {
-    if !cmd.contains("<<") {
-        return None;
-    }
-    REDIRECT.captures_iter(cmd).find_map(|m| {
-        let p = m[1].trim_matches(|c| c == '"' || c == '\'');
-        if p.starts_with("/dev/") || p.starts_with('&') || unknown(p) {
-            return None;
+/// CMD without its heredoc bodies and comments, twice: as written, and with each quoted or escaped byte as `_`. A
+/// redirect is a word of the shell, so a body, a quoted text or a comment only shows one. `$(` in double quotes is
+/// shell again.
+fn shell_code(cmd: &str) -> (String, String) {
+    let (mut code, mut mask) = (String::new(), String::new());
+    // the quote that is open, and the one around each open `(`
+    let mut quote = None;
+    let mut around: Vec<Option<char>> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
+    let mut word_start = true;
+    let mut rest = cmd;
+    while let Some(c) = rest.chars().next() {
+        let mut take = c.len_utf8();
+        let mut hidden = quote.is_some();
+        let mut ends_word = false;
+        match (quote, c) {
+            (None, '#') if word_start => {
+                rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+                continue;
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                hidden = true;
+            }
+            (Some(q), _) if c == q => quote = None,
+            (None | Some('"'), '\\') => {
+                take += rest[take..].chars().next().map_or(0, char::len_utf8);
+                hidden = true;
+            }
+            (Some('"'), '$') if rest.starts_with("$(") => {
+                around.push(quote.take());
+                take = 2;
+                hidden = false;
+                ends_word = true;
+            }
+            (None, '(') => {
+                around.push(None);
+                ends_word = true;
+            }
+            (None, ')') => {
+                quote = around.pop().flatten();
+                ends_word = true;
+            }
+            (None, '<') if rest.starts_with("<<<") => take = 3,
+            (None, '<') if rest.starts_with("<<") => {
+                let line = rest.lines().next().unwrap_or_default();
+                // the shift of `$((1<<2))` opens no heredoc
+                bodies.extend(
+                    super::shell::heredoc_delimiter(line)
+                        .filter(|d| !d.starts_with(|c: char| c.is_ascii_digit())),
+                );
+                take = 2;
+            }
+            (None, ' ' | '\t' | '\n' | ';' | '&' | '|') => ends_word = true,
+            _ => {}
         }
-        let p = cx.norm(cwd, p);
-        cx.guarded(&p).then_some(p)
-    })
+        let (now, after) = rest.split_at(take);
+        code.push_str(now);
+        if hidden {
+            mask.extend(std::iter::repeat_n('_', now.len()));
+        } else {
+            mask.push_str(now);
+        }
+        word_start = ends_word;
+        rest = after;
+        if c == '\n' && quote.is_none() {
+            for delim in bodies.drain(..) {
+                while !rest.is_empty() {
+                    let end = rest.find('\n').map_or(rest.len(), |at| at + 1);
+                    let (line, after) = rest.split_at(end);
+                    rest = after;
+                    if line.trim() == delim {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (code, mask)
+}
+
+/// The served files that a heredoc is written into.
+fn heredoc_writes(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
+    if !cmd.contains("<<") {
+        return Vec::new();
+    }
+    let (code, mask) = shell_code(cmd);
+    REDIRECT
+        .captures_iter(&mask)
+        .filter_map(|m| {
+            let p = code[m.get(1)?.range()].trim_matches(|c| c == '"' || c == '\'');
+            if p.starts_with("/dev/") || p.starts_with('&') || unknown(p) {
+                return None;
+            }
+            let p = cx.norm(cwd, p);
+            cx.guarded(&p).then_some(p)
+        })
+        .collect()
 }
 
 /// The order refusals rank in when a command holds several: the first named wins.
 const ORDER: &[&str] = &[
+    "deny-overlay",
     "deny-heredoc",
     "deny-pipe",
     "deny-def",
@@ -932,12 +1032,14 @@ const ORDER: &[&str] = &[
     "deny-name",
     "deny-edit",
     "deny-read",
+    "deny-read-file",
+    "deny-edit-file",
     "deny-wait",
     "deny-build",
 ];
 
-/// The refusals `agents.hook-search = "relaxed"` lets through: the ones a drgnx tool answers better. The edit ones, the
-/// wait rule and the build rule never relax.
+/// The refusals `agents.hook-search = "relaxed"` lets through: the ones a drgnx tool answers better. The refusal of a
+/// shell's in-place edit, the overlay rule, the wait rule and the build rule never relax.
 const SEARCH_RULES: &[&str] = &[
     "deny-pipe",
     "deny-def",
@@ -946,6 +1048,8 @@ const SEARCH_RULES: &[&str] = &[
     "deny-regex",
     "deny-name",
     "deny-read",
+    "deny-read-file",
+    "deny-edit-file",
 ];
 
 fn rank(rule: &str) -> usize {
@@ -955,8 +1059,9 @@ fn rank(rule: &str) -> usize {
 /// Every verdict of the search-and-edit rule on CMD run in CWD: the heredoc, each pipe and each command of the line.
 fn search_verdicts(cmd: &str, cwd: &str, cx: &Context) -> Vec<Verdict> {
     let mut out = Vec::new();
-    if let Some(p) = heredoc_write(cmd, cwd, cx) {
-        out.push(Verdict::about("deny-heredoc", &[p]));
+    let written = heredoc_writes(cmd, cwd, cx);
+    if !written.is_empty() {
+        out.push(Verdict::about("deny-heredoc", &written));
     }
     let Some(segs) = segments(cmd, cwd, cx) else {
         out.push(Verdict::of("allow-unparsed"));
@@ -1089,8 +1194,39 @@ fn native_grep(input: &Value, cx: &Context) -> Grep {
     }
 }
 
-/// The files a native Grep call INPUT searches in content mode (none for a list or a count), as [`command_files`].
+/// The file a native Read call INPUT reads, as an absolute path (none: the call names no file).
+fn native_read(input: &Value, cx: &Context) -> Option<String> {
+    let file = input["tool_input"]["file_path"]
+        .as_str()
+        .filter(|p| !p.is_empty())?;
+    Some(cx.norm(input["cwd"].as_str().unwrap_or("/"), file))
+}
+
+/// The lines a native Read call asks for, as `code op=read` names them (`A-B`, both in): the Read tool's `offset` is the
+/// first line (1-based) and `limit` the count. None: the whole file.
+fn read_lines(input: &Value) -> Option<String> {
+    let ti = &input["tool_input"];
+    let (offset, limit) = (
+        ti["offset"].as_u64(),
+        ti["limit"].as_u64().filter(|l| *l > 0),
+    );
+    match (offset, limit) {
+        (None, None) => None,
+        (Some(o), Some(l)) => Some(format!("{}-{}", o.max(1), o.max(1) + l - 1)),
+        (None, Some(l)) => Some(format!("1-{l}")),
+        (Some(o), None) => Some(format!("{}-", o.max(1))),
+    }
+}
+
+/// The files a native Grep call INPUT searches in content mode (none for a list or a count), or the one a native Read call
+/// reads, as [`command_files`].
 pub fn grep_files(input: &Value, cx: &Context) -> Vec<String> {
+    if input["tool_name"].as_str() == Some("Read") {
+        return native_read(input, cx)
+            .filter(|p| cx.guarded(p) && !unknown(p))
+            .into_iter()
+            .collect();
+    }
     let g = native_grep(input, cx);
     if g.listing {
         return Vec::new();
@@ -1101,16 +1237,56 @@ pub fn grep_files(input: &Value, cx: &Context) -> Vec<String> {
         .collect()
 }
 
-/// The hook's answer to the agent's native Grep or Glob tool: a Glob is allowed (`allow-glob`); a Grep is judged as the
-/// shell's grep is (a list of files or a count is allowed).
+/// The hook's answer to the agent's native Grep, Glob or Read tool: a Glob is allowed (`allow-glob`); a Grep is judged as
+/// the shell's grep is (a list of files or a count is allowed); a Read of a file under a served root that the hub holds is
+/// refused (`deny-read-file`), the refusal naming the `code op=read` call with the same lines.
 pub fn decide_grep(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
-    if input["tool_name"].as_str() == Some("Glob") {
+    let tool = input["tool_name"].as_str();
+    if tool == Some("Glob") {
         return (Verdict::of("allow-glob"), None);
     }
-    let v = settle(vec![judge_grep(&native_grep(input, cx), cx)], cx);
+    let first = if tool == Some("Read") {
+        match native_read(input, cx).filter(|p| cx.guarded(p) && !unknown(p)) {
+            Some(p) => Verdict {
+                why: read_lines(input).unwrap_or_default(),
+                ..Verdict::about("deny-read-file", &[p])
+            },
+            None => Verdict::of("allow"),
+        }
+    } else {
+        judge_grep(&native_grep(input, cx), cx)
+    };
+    let v = settle(vec![first], cx);
     if !v.denies() {
         return (v, None);
     }
+    let out = deny_output(&message(&v, cx));
+    (v, Some(out))
+}
+
+/// `pre-edit` of a file that the index holds: refused (`deny-edit-file`), the refusal naming `change op=edit`, which
+/// changes many places in one call and keeps the disk until `tx commit`.
+pub fn decide_edit(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
+    let file = super::events::edited_path(input)
+        .map(|f| cx.norm(input["cwd"].as_str().unwrap_or("/"), &f))
+        .filter(|p| cx.guarded(p) && !unknown(p));
+    let Some(file) = file else {
+        return (Verdict::of("allow"), None);
+    };
+    let v = settle(vec![Verdict::about("deny-edit-file", &[file])], cx);
+    if !v.denies() {
+        return (v, None);
+    }
+    let out = deny_output(&message(&v, cx));
+    (v, Some(out))
+}
+
+/// The refusal of an edit of PATH that is in the agent's overlay (`deny-overlay`): it outranks every other verdict.
+pub fn overlay_refusal(path: &str, cx: &Context) -> (Verdict, Option<String>) {
+    let v = Verdict {
+        fired: vec!["deny-overlay".into()],
+        ..Verdict::about("deny-overlay", &[path.to_owned()])
+    };
     let out = deny_output(&message(&v, cx));
     (v, Some(out))
 }
@@ -1155,7 +1331,8 @@ fn target<'a>(v: &Verdict, cx: &'a Context) -> Option<&'a Served> {
         .copied()
 }
 
-const RULE: &str = " Rule: the search-and-edit hook (`ratatoskr agents setup` installed it; docs/guide/agents.md).";
+const RULE: &str =
+    " Rule: the search-and-edit hook (`drgnx agents setup` installed it; docs/guide/agents.md).";
 
 /// The refusal's text: what to call instead. Empty for an allow.
 pub fn message(v: &Verdict, cx: &Context) -> String {
@@ -1163,8 +1340,7 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         return String::new();
     }
     let t = target(v, cx);
-    let server = t.map_or("drgnx-search", |s| s.server.as_str());
-    let code = server != "drgnx-search";
+    let code = t.is_some_and(|s| cx.holds_code(s));
     // a repository inside the project is not the session's own: `code` asks it by its root as the `worktree` (the project's
     // own folder is the session's, and takes none)
     let wt_path = match t {
@@ -1178,6 +1354,10 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         .first()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
+    // `code` takes a path from the root of the checkout it answers about, never an absolute one
+    let rel = t
+        .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
+        .map_or_else(|| path.clone(), |p| p.display().to_string());
     let text = match v.rule.as_str() {
         "deny-def" => {
             let call = match v.names.as_slice() {
@@ -1194,7 +1374,11 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
                             "names",
                             format!(
                                 "[{}]",
-                                several.iter().map(|n| jstr(n)).collect::<Vec<_>>().join(",")
+                                several
+                                    .iter()
+                                    .map(|n| jstr(n))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
                             ),
                         )],
                         wt,
@@ -1213,7 +1397,7 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         ),
         "deny-headings" => format!(
             "Refused: a document's headings by grep. One call lists them with their line ranges: {}; {read}.",
-            code_call(cx, "outline", &args(&[("path", jstr(&path))], wt)),
+            code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
         "deny-regex" => format!(
             "Refused: a regex search over {}. Ask {}. grep stays allowed for exact strings and names: -F, plain \
@@ -1229,13 +1413,33 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             "Refused: a project file read through a pipe (cat/head/tail/git show FILE | grep/sed/awk). Read it with \
              offset and limit; for its sections use {}; to find something in it, grep the file itself for the \
              exact string.",
-            code_call(cx, "outline", &args(&[("path", jstr(&path))], wt)),
+            code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
-        "deny-read" => {
-            "Refused: sed/awk/perl reading a project file. Read it (offset and limit); change it with Edit.".into()
+        "deny-read" => format!(
+            "Refused: sed/awk/perl reading a project file. Read it (offset and limit). To change it: {}",
+            write_words(cx, &rel)
+        ),
+        "deny-read-file" => {
+            let mut pairs = vec![("path", jstr(&rel))];
+            if !v.why.is_empty() {
+                pairs.push(("lines", jstr(&v.why)));
+            }
+            format!(
+                "Refused: a project file read by the Read tool. One call gives the same lines and sends only what you \
+                 have not seen yet: {}.",
+                code_call(cx, "read", &args(&pairs, wt)),
+            )
         }
-        "deny-edit" => {
-            "Refused: an in-place sed/perl edit of a project file. Read, then Edit (or Write for a new file).".into()
+        "deny-edit" => format!(
+            "Refused: an in-place sed/perl edit of a project file. {}",
+            write_words(cx, &rel)
+        ),
+        "deny-edit-file" => format!(
+            "Refused: a project file edited by your edit tool. {}",
+            change_words(cx, &rel)
+        ),
+        "deny-overlay" => {
+            format!("Refused: {path} is in your overlay: tx op=commit or tx op=discard first.")
         }
         "deny-name" => {
             let names: Vec<&str> = v
@@ -1283,9 +1487,51 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         "deny-wait" => return wait_message(v, cx),
         "deny-build" => return build_message(v, cx),
         "deny-mirror" => return mirror_message(v),
-        _ => "Refused: a heredoc written into a project file. Edit to add to a file, Write for a new one.".into(),
+        _ => format!(
+            "Refused: a heredoc written into a project file. {}",
+            write_words(cx, &rel)
+        ),
     };
     text + RULE
+}
+
+/// The tool that writes a project file, for each refusal that ends in a write: what the edit hook ([`decide_edit`]) lets
+/// this agent use for it. This is the one place of these words.
+fn write_words(cx: &Context, rel: &str) -> String {
+    if let Some(file) = &cx.mirror {
+        mirror_message(&Verdict::of_path("deny-mirror", Path::new(file)))
+    } else if cx.search_relaxed || cx.edit_free {
+        "Edit to add to a file, Write for a new one.".into()
+    } else {
+        change_words(cx, rel)
+    }
+}
+
+/// The `change` call for the file REL.
+fn change_words(cx: &Context, rel: &str) -> String {
+    let (worktree, rel) = match &cx.writes {
+        Some((w, p)) => (w.as_deref(), p.clone()),
+        None => (None, rel.to_owned()),
+    };
+    // the hook knows the file and no handle: the form it proposes takes the handle of the read it names
+    let changes = args(
+        &[(
+            "changes",
+            "[{\"handle\":\"H:…\",\"lines\":\"A-B\",\"new\":\"…\"}]".to_owned(),
+        )],
+        worktree,
+    );
+    let tool = match cx.kind.as_str() {
+        "opencode" => "drgnx_change",
+        _ => "mcp__drgnx__change",
+    };
+    format!(
+        "One call changes many places in many files and writes nothing until you commit: {tool} op=edit \
+         args={changes}. The handle is that of a code answer that showed the lines ({}); `lines`, in the file's line \
+         numbers, names a part of it, and no `lines` the whole. A new file is {{\"path\":…,\"create\":true,\"new\":…}} \
+         in `changes`. Then tx op=check and tx op=commit.",
+        code_call(cx, "read", &args(&[("path", jstr(rel.as_str()))], worktree)),
+    )
 }
 
 /// The check command a refusal offers as the example, or the plain words when the project names none.
@@ -1306,7 +1552,7 @@ fn wait_message(v: &Verdict, cx: &Context) -> String {
          the lines you would act on and exits with the run (`tail --pid=PID -n +1 -f LOG | grep --line-buffered -E \
          'FAIL|error|panicked|Summary'`); match failure lines too, since silence is not success. A bare wait on a \
          detached run is ONE run_in_background `tail --pid=PID -f /dev/null; tail -20 LOG`. One waiter per agent: \
-         stop your own earlier waiters first. Rule: the wait hook (`ratatoskr agents setup` installed it; \
+         stop your own earlier waiters first. Rule: the wait hook (`drgnx agents setup` installed it; \
          docs/guide/agents.md).",
         v.why,
         check_example(cx),
@@ -1331,7 +1577,7 @@ fn mirror_message(v: &Verdict) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     format!(
-        "{path} is a mirror of the hub's records: use `work op=task_write` (status, fields), `work op=records_write` \
+        "{path} is a mirror of the hub's records: use `work op=task_update` (status, fields), `work op=records_write` \
          (spec sections) or `work op=plan_write` (tasks) instead. Only the user edits a mirror by hand (the hub applies the user's edit); an \
          agent's change goes through the tools, which render the file again."
     )

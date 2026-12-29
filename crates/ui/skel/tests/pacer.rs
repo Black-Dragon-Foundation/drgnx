@@ -4,13 +4,12 @@
 //! commits that are not counted (5), an ack in the middle of a wait (6) and readiness without any compositor event (7).
 //! The harness is `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use glitnir::geom::Rect;
 use kvardi::Px;
 use skel::api::{
-    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend, WindowDesc,
+    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend, ShellError,
+    WindowDesc,
 };
 use skel::event::*;
 use skel::wayland::WaylandShell;
@@ -73,12 +72,7 @@ fn window(shell: &mut WaylandShell) -> u64 {
 
 /// One frame: begin, fill, commit.  The buffer's age.
 fn draw(shell: &mut WaylandShell, id: u64, damage: &[Rect]) -> u32 {
-    let b = shell.present_begin(id, 200, 100).unwrap();
-    // SAFETY: the buffer is `stride * h` writable bytes.
-    unsafe { std::ptr::write_bytes(b.pixels, 0x80, (b.stride * b.h) as usize) };
-    shell.present_commit(id, damage).unwrap();
-    shell.flush().unwrap();
-    b.age
+    fill(shell, id, (200, 100), GREY, damage)
 }
 
 /// Two shown frames: both pool buffers have been written, and (on a profile that does not hold) the first is released.
@@ -153,7 +147,7 @@ fn acked(log: &str, serial: u32) -> bool {
     log.contains(&format!("\"ack_serial\":{serial}"))
 }
 
-mod pacer {
+mod pacer_cases {
     use super::*;
 
     /// Path 1: an ack goes out with a commit that has no damage.  It asks for no callback and no feedback, so the
@@ -213,6 +207,39 @@ mod pacer {
         .unwrap();
     }
 
+    /// Path 2, answered after all: the compositor shows the commit that waits just before it reads the re-arm.  That
+    /// answer ends the wait: the re-arm says nothing that the host draws.  The re-arm's own answer, which comes after
+    /// the next commit, does not end the wait of that commit.
+    #[test]
+    fn the_first_callback_ends_the_wait_after_a_rearm() {
+        saman::entry(|b| {
+            let oldest = r#"{"cmd":"present","advance_ns":16000000,"callbacks":1}"#;
+            let rec = Recorder::start_clock(b, "mutter", "manual");
+            let mut shell = rec.open(b);
+            let id = window(&mut shell);
+            draw(&mut shell, id, &[full()]);
+            reconfigure(b, &mut shell, &rec, id, "");
+            wait_for(&mut shell, |e| e.kind() == Kind::FrameReady);
+            shell.present_bare(id).unwrap();
+            until(&mut shell, "the re-armed callback", |_| {
+                outstanding(b, &rec).0 == 2
+            });
+            rec.control(b, oldest);
+            sync(b, &shell);
+            assert!(!waiting(&shell, id), "the commit's own callback came");
+            draw(&mut shell, id, &[full()]);
+            sync(b, &shell);
+            assert_eq!(outstanding(b, &rec).0, 2, "the re-arm's and the new one");
+            rec.control(b, oldest);
+            sync(b, &shell);
+            assert!(waiting(&shell, id), "the re-arm's says nothing of it");
+            rec.control(b, oldest);
+            sync(b, &shell);
+            assert!(!waiting(&shell, id), "the new commit's own does");
+        })
+        .unwrap();
+    }
+
     /// Path 3: mutter holds callbacks of an occluded window and says `suspended` later.  A suspended window only
     /// acks (the ack's commit goes out, content waits), and the end of suspension makes the pacer ready.
     #[test]
@@ -232,15 +259,17 @@ mod pacer {
             while shell.next_event().unwrap().is_some() {}
             reconfigure(b, &mut shell, &rec, id, "");
             wait_for(&mut shell, |e| e.kind() == Kind::FrameReady);
-            draw(&mut shell, id, &[]);
+            // the release of the buffer before the last one is handled
+            sync(b, &shell);
+            assert!(draw(&mut shell, id, &[]) > 0, "a reused buffer");
             shell.window_dirty(id).unwrap();
             assert!(ready(&mut shell, id), "suspension ended");
         })
         .unwrap();
     }
 
-    /// Path 4: the compositor keeps buffers.  With the pool's two buffers busy and the pacer idle the pool grows to
-    /// three; with three busy the pacer is starved and leaves that state on a release.
+    /// Path 4: the compositor keeps buffers.  With two buffers busy the pool grows to three; with three busy the pacer is
+    /// starved and leaves that state on a release.
     #[test]
     fn busy_buffers_grow_the_pool_then_starve() {
         saman::entry(|b| {
@@ -257,7 +286,8 @@ mod pacer {
             draw(&mut shell, id, &[full()]);
             present(b, &rec);
             until(&mut shell, "the frame callback", |s| !waiting(s, id));
-            assert!(shell.present_begin(id, 200, 100).is_err(), "all three busy");
+            let refused = shell.present_begin(id, 200, 100).err();
+            assert_eq!(refused, Some(ShellError::Busy), "all three busy");
             assert!(starved(&shell, id));
             while shell.next_event().unwrap().is_some() {}
             shell.window_dirty(id).unwrap();
@@ -270,29 +300,52 @@ mod pacer {
         .unwrap();
     }
 
-    /// Path 4, waiting: two buffers busy while the pacer waits (an ack's commit went out in the middle of a wait)
-    /// starve it, and the frame callback ends that: it is idle, and the pool grows.
+    /// Path 4, waiting: the compositor releases nothing.  There are three buffers at most and no picture after them, and
+    /// nothing wakes the host for one, also not the frame callback of the last commit: only a release does, once, and then
+    /// the newest place is shown.
     #[test]
-    fn frame_callback_ends_starvation_by_growing() {
+    fn a_buffer_not_released_makes_no_loop() {
         saman::entry(|b| {
             let rec = Recorder::start_clock(b, "kwin", "manual");
             rec.control(b, r#"{"cmd":"mode","hold_buffers":2}"#);
             let mut shell = rec.open(b);
             let id = window(&mut shell);
-            draw(&mut shell, id, &[full()]);
-            draw(&mut shell, id, &[full()]);
+            for colour in [0xff10_1010, 0xff20_2020, 0xff30_3030] {
+                fill(&mut shell, id, (200, 100), colour, &[full()]);
+            }
+            let stats = shell.present_stats(id).unwrap();
+            assert_eq!((stats.0, stats.1), (3, 0), "three buffers, none freed");
             assert!(waiting(&shell, id));
-            assert!(
-                shell.present_begin(id, 200, 100).is_err(),
-                "two busy, waiting"
-            );
-            assert!(starved(&shell, id));
-            present(b, &rec);
-            until(&mut shell, "the pacer idle", |s| !waiting(s, id));
-            assert!(!starved(&shell, id));
             shell.window_dirty(id).unwrap();
-            assert!(ready(&mut shell, id));
-            draw(&mut shell, id, &[full()]);
+            let refused = shell.present_begin(id, 200, 100).err();
+            assert_eq!(refused, Some(ShellError::Busy), "all three busy");
+            assert!(starved(&shell, id));
+            while shell.next_event().unwrap().is_some() {}
+            // the compositor shows frames and says so, and has all the buffers still
+            let mut wakes = 0;
+            for _ in 0..5 {
+                present(b, &rec);
+                sync(b, &shell);
+                for e in collect(&mut shell, 0) {
+                    wakes += usize::from(e.kind() == Kind::FrameReady);
+                }
+            }
+            assert!(!waiting(&shell, id), "the frame callback came");
+            assert_eq!(wakes, 0, "a wake with no buffer to paint into");
+            assert!(starved(&shell, id));
+            assert_eq!(shell.present_stats(id).map(|s| s.0), Some(3));
+            rec.control(b, r#"{"cmd":"release"}"#);
+            sync(b, &shell);
+            let ready = |e: &Record| e.kind() == Kind::FrameReady && e.window == id;
+            let woken = collect(&mut shell, 0).iter().filter(|e| ready(e)).count();
+            assert_eq!(woken, 1, "one wake for the release");
+            assert_eq!(bits(&mut shell, id), NHSHELL_READY_CONTENT);
+            let newest = 0xff40_4040;
+            fill(&mut shell, id, (200, 100), newest, &[full()]);
+            sync(b, &shell);
+            present(b, &rec);
+            let snap = rec.snapshot(b);
+            assert_eq!(Recorder::snapshot_pixel(&snap, 10, 10), newest);
         })
         .unwrap();
     }
@@ -548,8 +601,8 @@ mod pacer {
             assert!(waiting(&shell, id));
             let serial =
                 configure_acked(b, &mut shell, &rec, id, (300, 150), "", NHSHELL_ACK_CONTENT);
-            assert!(shell.present_begin(id, 300, 150).is_ok(), "a third buffer");
-            shell.present_commit(id, &[full()]).unwrap();
+            // a third buffer
+            fill(&mut shell, id, (300, 150), GREY, &[full()]);
             sync(b, &shell);
             assert!(acked(&commit_log(b, &rec), serial));
         })

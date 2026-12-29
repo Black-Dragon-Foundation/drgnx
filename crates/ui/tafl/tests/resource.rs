@@ -3,7 +3,7 @@
 //! test-pattern: the loader's tasks wait on a gate per key (`saman::Cancel`), so the test decides when each load ends;
 //! a guard in each task's future reports when the pool dropped it (a cancelled load).
 
-mod common;
+use crate::common;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

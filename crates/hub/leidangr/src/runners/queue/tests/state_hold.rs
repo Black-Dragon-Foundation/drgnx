@@ -7,6 +7,15 @@ use super::canary_hold::{checking, offers, ready_battery};
 use super::*;
 use runstav::methods::runners::SwitchParams;
 
+/// Runner NAME benched for REASON: its fitness in jobs.db says so (the runner's state is read from it, never stored).
+pub(super) fn bench(q: &Queue, name: &str, reason: &str) {
+    let (name, reason) = (name.to_owned(), reason.to_owned());
+    q.core(move |st| {
+        let f = st.store.fitness(&name).with_bench(&reason);
+        st.store.set_fitness(&name, Some(&f)).unwrap();
+    });
+}
+
 /// Job x1 offered to r1 (on battery), which refuses it with `OnBattery`; each tick after makes no offer.
 fn refused_on_battery(q: &Queue) {
     ready_battery(q, "r1", true, 100);
@@ -74,7 +83,7 @@ fn probe_answered(q: &Queue, name: &str, now: u64) {
         q,
         name,
         Frame::ProbeResult {
-            facts: Some(sleipnir::proto::Facts {
+            facts: Some(hofr::Facts {
                 disk_free_gb: 100,
                 ..Default::default()
             }),
@@ -206,9 +215,7 @@ fn a_light_stage_goes_to_the_runner_while_this_machines_runner_is_benched() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let q = two_machines(b, dir.path());
-            q.core(|st| {
-                st.runners.get_mut(LOCAL).unwrap().state = RunnerState::Benched("a test".into())
-            });
+            bench(&q, LOCAL, "a test");
             light_stage(&q);
             q.tick(100);
             let row = q.row_on_owner("x1").unwrap();
@@ -218,27 +225,35 @@ fn a_light_stage_goes_to_the_runner_while_this_machines_runner_is_benched() {
     .unwrap();
 }
 
-// [D] pure: the same with this machine on battery and `--battery-ok off`; with `--battery-ok on` the light stage stays
-// here
+// [D] pure: the same with this machine on battery and its pause set (`--battery-ok off`); by default this machine takes
+// jobs on battery, so the light stage stays here
 #[test]
-fn a_light_stage_goes_to_the_runner_while_this_machine_is_on_battery() {
+fn a_light_stage_goes_to_the_runner_while_this_machine_pauses_on_battery() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
+            let pause = |on: bool| SwitchParams {
+                battery_ok: Some(!on),
+                ..SwitchParams::default()
+            };
             let q = two_machines(b, dir.path());
+            q.switches_on_owner(pause(true), 100);
             ready_battery(&q, LOCAL, true, 100);
             light_stage(&q);
             q.tick(100);
             let row = q.row_on_owner("x1").unwrap();
             assert_eq!(row.machine.as_deref(), Some("r1"), "{:?}", row.waiting);
-            // battery-ok on: this machine takes jobs on battery, so the light stage stays here
-            q.switches_on_owner(
-                SwitchParams {
-                    battery_ok: Some(true),
-                    ..SwitchParams::default()
-                },
-                101,
-            );
+            // a job for this machine only waits, and its reason names the battery
+            let mut here = stage_job("x3", Priority::P3, 64);
+            here.place.machine = Machine::Local;
+            q.submit_on_owner(here, 100);
+            q.tick(100);
+            let why = q.row_on_owner("x3").unwrap().waiting.unwrap_or_default();
+            assert!(why.contains("battery"), "{why}");
+
+            let dir = tempfile::tempdir().unwrap();
+            let q = two_machines(b, dir.path());
+            ready_battery(&q, LOCAL, true, 101);
             let mut s = stage_job("x2", Priority::P3, 64);
             s.place.send = SendMode::Heavy;
             s.spec.weight = forseti::Weight::Light;
@@ -262,9 +277,7 @@ fn a_job_no_machine_can_take_names_each_machines_cause() {
             local_runner(&q, &[]);
             // r1 never linked: away
             add(&q, "r1", 600);
-            q.core(|st| {
-                st.runners.get_mut(LOCAL).unwrap().state = RunnerState::Benched("a test".into())
-            });
+            bench(&q, LOCAL, "a test");
             light_stage(&q);
             q.tick(100);
             let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();

@@ -28,7 +28,6 @@ pub(crate) fn spec(name: &str) -> JobSpec {
         timeout_s: 1200,
         restartable: true,
         writes_tree: false,
-        priority: None,
         for_user: None,
         gate: None,
         expect: Expect::default(),
@@ -45,7 +44,7 @@ pub(crate) fn spec(name: &str) -> JobSpec {
         local_only: false,
         writes: vec![],
         derived: Default::default(),
-        artifacts: vec![],
+        artifacts: Default::default(),
     }
 }
 
@@ -64,26 +63,22 @@ pub(crate) fn job(name: &str, own: Priority, submitted: u64) -> Job {
 }
 
 /// A quiet machine at `now = 1_000_000`: 32 GiB with 24,000 MiB available, no pressure, on AC, 500 of 1,000 GB free.
-pub(crate) fn machine(profile: Profile) -> MachineState {
+pub(crate) fn machine(role: MachineRole) -> MachineState {
     MachineState {
         name: "m".into(),
-        profile,
+        role,
         now: 1_000_000,
         boot_id: "boot-a".into(),
         mem_total_mib: 32768,
         mem_available_mib: 24_000,
-        psi: Psi::default(),
         disk_free_gb: 500,
         disk_total_gb: 1000,
         disk_unused_gib: 0,
         disk_health: Default::default(),
         on_ac: true,
-        last_start: None,
-        last_start_small: false,
         running: vec![],
         features: vec![],
         reachable: true,
-        others: vec![],
         island: None,
     }
 }

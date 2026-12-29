@@ -271,6 +271,7 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
                 head: None,
                 at: 0,
                 mark: 0,
+                served: 0,
             };
             let root = r.root.clone();
             let read_all = hrafn::read_with(move |b, p| {
@@ -536,9 +537,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                         "merge and fold"
                     }
                     _ => {
-                        let path = r.store.path().to_path_buf();
-                        let fresh = crate::open_store_on(&path).await.unwrap();
-                        drop(std::mem::replace(&mut r.store, fresh));
+                        crate::restart_store(&mut r.store).await;
                         "restart"
                     }
                 };

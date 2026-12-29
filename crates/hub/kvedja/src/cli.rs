@@ -3,83 +3,91 @@
 //! `sandbox check`, `sandbox-inner …`, `relay …` and `browser-host …` (the sandbox's inner helper, its relay and its
 //! browser host, their arguments taken raw), `mcp-bridge --socket PATH | --outside --kind KIND [--cwd DIR]` (an agent's
 //! coordination tools over stdio), `embed-worker …` (Hrafn's embed worker), and with the `test-hooks` feature
-//! `sandbox run …`.  A line that does not parse exits 2 (`ratatoskr::Exit::Usage`).
+//! `sandbox run …`.  A line that does not parse exits 2 (`stofn::exit::Exit::Usage`).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]\n\
-    \x20      ratatoskr ensure [--timeout SECS]\n\
-    \x20      ratatoskr stop [--timeout SECS]\n\
-    \x20      ratatoskr status [--json]\n\
-    \x20      ratatoskr doctor [--json]\n\
-    \x20      ratatoskr restart\n\
-    \x20      ratatoskr debug stacks   (a hub that stopped answering: it writes its threads, lock and tasks to a file in its log folder)\n\
-    \x20      ratatoskr version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
-    \x20      ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]\n\
-    \x20      ratatoskr update --back [--accept-loss] [--wait MIN] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
-    \x20      ratatoskr methods --json|--markdown\n\
-    \x20      ratatoskr sandbox-inner --spec-fd 3 -- CMD...   (the sandbox's inner helper; run by the sandbox only)\n\
-    \x20      ratatoskr relay --parent-pid PID [--ready-fd N] PORT=SOCKET...   (the sandbox's relay; run by the sandbox only)\n\
-    \x20      ratatoskr browser-host --hub-fd 3 --ready-fd 4 --program P --dir D --web-port N [--max-message B]\n\
+pub const USAGE: &str = "usage: drgnx [PATH] [--wait]   (open the editor; it returns when the window is open, --wait: when it ends)\n\
+    \x20      drgnx serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]\n\
+    \x20      drgnx ensure [--timeout SECS]\n\
+    \x20      drgnx stop [--timeout SECS]\n\
+    \x20      drgnx status [--json]\n\
+    \x20      drgnx doctor [--json]\n\
+    \x20      drgnx restart\n\
+    \x20      drgnx debug stacks   (a hub that stopped answering: it writes its threads, lock and tasks to a file in its log folder)\n\
+    \x20      drgnx debug memory [--json]   (what the hub, the search and the runners' service say of their memory)\n\
+    \x20      drgnx version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
+    \x20      drgnx update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]\n\
+    \x20      drgnx update --back [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
+    \x20      drgnx methods --json|--markdown\n\
+    \x20      drgnx eval tokens tasks [DIR] | report FILE... | claude --tasks N --model M --profile-fallback P --profile-drgnx P [--repo DIR] [--keys-fd N] [--live]\n\
+    \x20          (agents with and without drgnx's tools, each task a session of the hub; --live: your subscription, by hand only)\n\
+    \x20      drgnx sandbox-inner --spec-fd 3 -- CMD...   (the sandbox's inner helper; run by the sandbox only)\n\
+    \x20      drgnx relay --parent-pid PID [--ready-fd N] PORT=SOCKET...   (the sandbox's relay; run by the sandbox only)\n\
+    \x20      drgnx browser-host --hub-fd 3 --ready-fd 4 --program P --dir D --web-port N [--max-message B]\n\
     \x20          [--headless-shell|--full]   (Chromium over a pipe for the hub; run by the sandbox only)\n\
-    \x20      ratatoskr sandbox check [--json] [--tier full|reduced]   (does the job sandbox start here?)\n\
-    \x20      ratatoskr graph export|import|backup|revert|excise|scrub|grants|sql|compact|proposed ...   (the store, from a terminal)\n\
-    \x20      ratatoskr job propose PLAN [--repo DIR] [--budget USD] [--auto] [--json]   (plan runs, from a terminal)\n\
-    \x20      ratatoskr job approve ID [--budget USD] | status [ID] | stop ID | resume ID [--budget USD]   [--json]\n\
-    \x20      ratatoskr browser install [--version V] | list   [--json]   (the agent browser: a pinned download; what sessions get)\n\
-    \x20      ratatoskr machines report --machine M --ttl SECS [--json FILE|-]   (a machine's slots, from jobq)\n\
-    \x20      ratatoskr runner list [--json] | add HOST --trust T [--name N] [--profile P] [--accept A] [--root DIR] [--prefix P]\n\
+    \x20      drgnx sandbox check [--json] [--tier full|reduced]   (does the job sandbox start here?)\n\
+    \x20      drgnx graph export|import|backup|revert|excise|scrub|grants|sql|compact|proposed ...   (the store, from a terminal)\n\
+    \x20      drgnx job propose PLAN [--repo DIR] [--budget USD] [--auto] [--json]   (plan runs, from a terminal)\n\
+    \x20      drgnx job approve ID [--budget USD] | status [ID] | stop ID | resume ID [--budget USD]   [--json]\n\
+    \x20      drgnx browser install [--version V] | list   [--json]   (the agent browser: a pinned download; what sessions get)\n\
+    \x20      drgnx machines report --machine M --ttl SECS [--json FILE|-]   (a machine's slots, from jobq)\n\
+    \x20      drgnx runner list [--json] | add HOST --trust T [--name N] [--role dedicated|shared] [--accept A] [--root DIR] [--prefix P]\n\
     \x20          | check NAME | bench NAME | upgrade NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
-    \x20      ratatoskr runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
-    \x20      ratatoskr jobs [--once]   (the runners' live jobs and each machine)\n\
-    \x20      ratatoskr jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--cursor C] [--over SIZE]\n\
-    \x20      ratatoskr jobs check WORKTREE [tag=NAME] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME] [--priority urgent|gate|author|background]\n\
-    \x20      ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
-    \x20      ratatoskr jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
-    \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | retire NAME...\n\
-    \x20      ratatoskr jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE   (the project file)\n\
-    \x20      ratatoskr jobs project add PATH [--name N] | project list | project remove ID | project send ID heavy|all|none   (the registered repositories)\n\
-    \x20      ratatoskr jobs move J --machine M | start J --force   (place a waiting job; start it past the soft holds)\n\
-    \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
-    \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
-    \x20      ratatoskr packs sync --plan FILE [--out FILE] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
-    \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
-    \x20      ratatoskr plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
-    \x20      ratatoskr search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
-    \x20      ratatoskr search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all] [--json]\n\
-    \x20      ratatoskr search download MODEL [--consent-bytes N]   (without N: lists every file, the total and the command; with N: consent, and start it)\n\
-    \x20      ratatoskr search model import MODEL FROM   (install a model from a folder on this machine: the air-gapped install)\n\
-    \x20      ratatoskr search list [--json] | status [ROOT] [--json] | pause|resume|stop ROOT|--all | delete ROOT [--yes]\n\
+    \x20      drgnx runner pause NAME | resume NAME   (no new job there and its health checks wait, until resume; NAME local: this machine)\n\
+    \x20      drgnx runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
+    \x20      drgnx jobs [--once] [--wide]   (the runners' live jobs and each machine; --wide: the terms of free for jobs)\n\
+    \x20      drgnx jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--cursor C] [--over SIZE] | disk [--days N]\n\
+    \x20      drgnx jobs check WORKTREE [tag=NAME] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME] [--priority urgent|gate|author|background]\n\
+    \x20      drgnx jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
+    \x20      drgnx jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
+    \x20      drgnx jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | records forget STAGE [--project P] | retire NAME...\n\
+    \x20      drgnx jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE | pack schema   (the project file)\n\
+    \x20      drgnx jobs project add PATH [--name N] | project list | project remove ID | project send ID heavy|all|none   (the registered repositories)\n\
+    \x20      drgnx jobs move J --machine M | start J --force   (place a waiting job; start it past the soft holds)\n\
+    \x20      drgnx jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
+    \x20      drgnx packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
+    \x20      drgnx packs sync --builtin OUT [--sources DIR] [PACK...] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
+    \x20      drgnx packs list [--json] | add FOLDER|ADDRESS[@COMMIT] [--yes] | remove NAME   (language packs, through the hub)\n\
+    \x20      drgnx packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
+    \x20      drgnx plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
+    \x20      drgnx services restart NAME   (start a process of the hub again)\n\
+    \x20      drgnx search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
+    \x20      drgnx search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all|auto] [--json]\n\
+    \x20      drgnx search download MODEL [--consent-bytes N]   (without N: lists every file, the total and the command; with N: consent, and start it)\n\
+    \x20      drgnx search model import MODEL FROM   (install a model from a folder on this machine: the air-gapped install)\n\
+    \x20      drgnx search list [--json] | status [ROOT] [--json] | pause|resume|stop ROOT|--all | delete ROOT [--yes]\n\
     \x20          (every root's index; pause, resume, stop or delete one)\n\
-    \x20      ratatoskr embed serve --listen ADDR:PORT [--plain] [--no-embed] | --stop | --new-token\n\
+    \x20      drgnx embed serve --listen ADDR:PORT [--plain] [--no-embed] | --stop | --new-token\n\
     \x20          (serve this machine's vectors to others: the vector protocol v1)\n\
-    \x20      ratatoskr mcp-bridge --socket PATH   (an agent's coordination tools: stdio to its session's mcp.sock)\n\
-    \x20      ratatoskr mcp-bridge --outside --kind KIND [--cwd DIR]   (an agent outside drgnx: stdio to the hub)\n\
-    \x20      ratatoskr outside bind --kind K --root DIR --role manager|worker|chat | unbind ID | list   [--json]\n\
+    \x20      drgnx mcp-bridge --socket PATH   (an agent's coordination tools: stdio to its session's mcp.sock)\n\
+    \x20      drgnx mcp-bridge --outside --kind KIND [--cwd DIR]   (an agent outside drgnx: stdio to the hub)\n\
+    \x20      drgnx outside bind --kind K --root DIR --role manager|worker|chat | unbind ID | list   [--json]\n\
     \x20          (the outside agents you bind to a role in a project)\n\
-    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]\n\
+    \x20      drgnx agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]\n\
     \x20          (the MCP servers, the hook, the skills and the rules an agent CLI needs to use drgnx's tools)\n\
-    \x20      ratatoskr agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, pre-grep, stop, session-end)\n\
-    \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
-    \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
-    \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: ask_user, escalate, access, changes)\n\
-    \x20      ratatoskr message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
-    \x20      ratatoskr task list|ready|show ...   (read the tracker's tasks)\n\
-    \x20      ratatoskr task status ID STATUS | plan status PLAN TASK STATUS   (set a task's status: the user closes tasks)\n\
-    \x20      ratatoskr task approve ID spec|plan   (approve a task's spec or plan: the task moves on)\n\
-    \x20      ratatoskr embed-worker --model ID --dir D --device auto|cpu --device-cache FILE [--threads N] [--idle-ms N]\n\
+    \x20      drgnx agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, pre-grep, stop, session-end)\n\
+    \x20      drgnx settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
+    \x20      drgnx settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
+    \x20      drgnx trust add PATH | remove PATH | list   [--json]   (the folders you trust: a chat's git reads count as reads only there)\n\
+    \x20      drgnx card list [--open] | settle CARD CHOICE   (answer what agents ask: work op=ask, escalate, access, changes)\n\
+    \x20      drgnx message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
+    \x20      drgnx task list|ready|show ...   (read the tracker's tasks)\n\
+    \x20      drgnx task status ID STATUS | plan status PLAN TASK STATUS   (set a task's status: the user closes tasks)\n\
+    \x20      drgnx task approve ID spec|plan   (approve a task's spec or plan: the task moves on)\n\
+    \x20      drgnx embed-worker --model ID --dir D --device auto|cpu --device-cache FILE [--threads N] [--idle-ms N]\n\
     \x20          (Hrafn's embed worker; run by the hub only)\n\
-    \x20      ratatoskr recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
-    \x20      ratatoskr recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
-    \x20      ratatoskr recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]\n\
+    \x20      drgnx recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
+    \x20      drgnx recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
+    \x20      drgnx recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]\n\
     \x20          (a hub on a fresh root in record mode; the run is in the recordings folder)\n\
-    \x20      ratatoskr recording stop NAME   (end that hub: the manifest, the lint and report.md)\n\
-    \x20      ratatoskr recording export NAME --to DIR [--hooks SRC]   (a run, or a folder of hook payloads, as a repository fixture)\n\
-    \x20      ratatoskr store reset NAME [--yes] | restore NAME FILE [--yes]   (a store file: back it up, then make it again or put a copy in place; no hub may run)\n\
-    \x20      ratatoskr store plan [--json] | apply [--accept-loss] [--json]   (what each store file does at this build: read-only; apply is the update's step)\n\
-    \x20      ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
+    \x20      drgnx recording stop NAME   (end that hub: the manifest, the lint and report.md)\n\
+    \x20      drgnx recording export NAME --to DIR [--hooks SRC]   (a run, or a folder of hook payloads, as a repository fixture)\n\
+    \x20      drgnx store reset NAME [--yes] | restore NAME FILE [--yes]   (a store file: back it up, then make it again or put a copy in place; no hub may run)\n\
+    \x20      drgnx store plan [--json] | apply [--accept-loss] [--json]   (what each store file does at this build: read-only; apply is the update's step)\n\
+    \x20      drgnx sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
     \x20          [--pause-before-spawn FIFO] [--landlock-omit PATH]... [--landlock-abi-cap N] [--settings-guards]\n\
     \x20          [--browser-probe ARG]... -- CMD...   (test builds only)";
 
@@ -96,6 +104,15 @@ pub enum Command {
     VersionManifest {
         dir: PathBuf,
     },
+    /// `version --stamp SRC --out DST --commit C --build-id N [--checkout P]`: DST is SRC with the stamp written
+    /// (`crate::stamp`): what the install stage does to the binary it ships.
+    VersionStamp {
+        src: PathBuf,
+        out: PathBuf,
+        commit: String,
+        build_id: String,
+        checkout: String,
+    },
     /// `update …`: the install of a new build (`crate::update`).
     Update(crate::update::Args),
     /// The registry in code: its JSON, or its Markdown table.
@@ -106,7 +123,7 @@ pub enum Command {
     Ensure {
         timeout: Duration,
     },
-    /// End the hub (a Lisp hub from before Ratatoskr too).
+    /// End the hub.
     Stop {
         timeout: Duration,
     },
@@ -117,6 +134,8 @@ pub enum Command {
     Doctor {
         json: bool,
     },
+    /// `eval tokens …`: the token benchmark of agents with and without drgnx's tools (agent workbench Task 31).
+    Eval(EvalArgs),
     /// `sandbox check`: whether the job sandbox starts here, the real invocation as the probe.
     SandboxCheck(SandboxCheckArgs),
     /// Ask the running hub to restart (the editor's Hub: Restart Now).
@@ -124,6 +143,10 @@ pub enum Command {
     /// `debug stacks`: ask the running hub, by a signal and never its socket, to write a dump of its own state
     /// (`crate::stacks_cli`).
     DebugStacks,
+    /// `debug memory`: what each process of the hub says of its memory, on its control socket (`crate::heap_cli`).
+    DebugMemory {
+        json: bool,
+    },
     /// The sandbox's inner helper (`gleipnir::inner::inner_main`): every argument after the command is its own,
     /// untouched. `main` runs it before any thread or runtime exists.
     SandboxInner {
@@ -160,6 +183,9 @@ pub enum Command {
     /// `outside bind|unbind|list`: the user's bindings of outside agents, a client of the running hub
     /// (`crate::outside_cli`).
     Outside(crate::outside_cli::OutsideCommand),
+    /// `change edit|patch` and `tx check|commit|discard|rebase|status`: the user's door to an agent session's overlay, a
+    /// client of the running hub (`crate::workbench_cli`).
+    Workbench(crate::workbench_cli::WorkbenchCommand),
     /// `agents hook EVENT|stats` and `agents setup`: the agent kit for agent CLIs outside drgnx
     /// (`crate::agents_cli`).
     Agents(crate::agents_cli::AgentsCommand),
@@ -169,6 +195,9 @@ pub enum Command {
     /// `settings get|set`: the user's door to the settings files, a client of the running hub
     /// (`crate::settings_cli`).
     Settings(crate::settings_cli::SettingsCommand),
+    /// `trust add|remove|list`: the user's door to the trusted folders, a client of the running hub
+    /// (`crate::trust_cli`).
+    Trust(crate::trust_cli::TrustCommand),
     /// `card|message|task|plan …`: the user's doors to cards, messages and task or plan status
     /// (`crate::door_cli`).
     Door(crate::door_cli::DoorCommand),
@@ -186,6 +215,8 @@ pub enum Command {
     Packs(crate::packs_cli::PacksCommand),
     /// `plugins …`: installing plugins (`crate::plugins_cli`).
     Plugins(crate::plugins_cli::PluginsCommand),
+    /// `services …`: the processes the hub runs for itself (`crate::services_cli`).
+    Services(crate::services_cli::ServicesCommand),
     /// `search …`: Hrafn from a terminal, and the MCP `search` tool on stdio (`crate::search_cli`).
     Search(crate::search_cli::SearchCommand),
     /// `embed serve …`: the vector server, through the running hub (`crate::embed_serve`).
@@ -193,6 +224,16 @@ pub enum Command {
     /// `embed-worker …`: Hrafn's embed worker, a child of the hub (`muninn::search::worker`). `main` runs it before
     /// any tokio runtime.
     EmbedWorker(muninn::search::worker::WorkerArgs),
+    /// `service NAME DIR SOCKET STORES`: a service of the hub as a process of its own (`holl::service_child`), started by the
+    /// hub with its link as descriptor 3, its folder, the path its control socket is beside and the
+    /// numbers of the stores (`runstav::stores::Numbers`; with none it does not start). `main` runs it before any
+    /// tokio runtime.
+    Service {
+        name: String,
+        dir: PathBuf,
+        socket: PathBuf,
+        stores: runstav::stores::Numbers,
+    },
     /// `hrafn-parse --lib FILE --grammar NAME --sha256 HASH`: a fetched pack's parse worker (`hrafn::chunk::worker`),
     /// framed JSON on stdin and stdout, started by the hub under Gleipnir.
     HrafnParse {
@@ -229,6 +270,28 @@ pub enum BridgeTarget {
         kind: String,
         cwd: Option<PathBuf>,
         tier: Option<runstav::methods::mcp::ToolTier>,
+    },
+}
+
+/// What `eval tokens` was asked. `live` is true only when the user typed `--live`; nothing else sets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalArgs {
+    /// `tasks [DIR]`: read every task file of DIR (`test/eval/tokens` by default) and list them.
+    Tasks { dir: Option<PathBuf> },
+    /// `report FILE...`: the report of the recorded runs in each FILE (a JSON list of runs).
+    Report { files: Vec<PathBuf> },
+    /// `claude --tasks N --model M [--live]`: the part that runs `claude -p` on the user's subscription.
+    Claude {
+        tasks: usize,
+        model: String,
+        /// The agent profile of each arm (the fallback's has no drgnx server and no drgnx hooks).
+        profile_fallback: String,
+        profile_drgnx: String,
+        /// The repository the tasks' commits are in (the current folder by default).
+        repo: Option<PathBuf>,
+        /// The pipe that hands the provider keys over, as `agents run --keys-fd`.
+        keys_fd: Option<i32>,
+        live: bool,
     },
 }
 
@@ -416,6 +479,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
             }
             Ok(Command::Doctor { json })
         }
+        "eval" => eval_args(&mut p).map(Command::Eval),
         "restart" => match p.next().map_err(e)? {
             None => Ok(Command::Restart),
             Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
@@ -426,27 +490,58 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                 None => Ok(Command::DebugStacks),
                 Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
             },
+            Some(Value(v)) if v == "memory" => match p.next().map_err(e)? {
+                None => Ok(Command::DebugMemory { json: false }),
+                Some(Long("json")) => match p.next().map_err(e)? {
+                    None => Ok(Command::DebugMemory { json: true }),
+                    Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+                },
+                Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+            },
             Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
             None => Err(villa::Error::invalid(
-                "debug stacks is the one debug command",
+                "the debug commands are `debug stacks` and `debug memory`",
             )),
         },
         "version" => {
             let mut json = false;
             let mut manifest = None;
+            let (mut stamp, mut out, mut commit, mut build_id) = (None, None, None, None);
+            let mut checkout = String::new();
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
                     Long("json") => json = true,
                     Long("manifest") => manifest = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("stamp") => stamp = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("out") => out = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("commit") => commit = Some(p.value().map_err(e)?.string().map_err(e)?),
+                    Long("build-id") => build_id = Some(p.value().map_err(e)?.string().map_err(e)?),
+                    Long("checkout") => checkout = p.value().map_err(e)?.string().map_err(e)?,
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
             }
-            match manifest {
-                Some(dir) if !json => Ok(Command::VersionManifest { dir }),
-                Some(_) => Err(villa::Error::invalid(
+            match (manifest, stamp) {
+                (Some(dir), None) if !json => Ok(Command::VersionManifest { dir }),
+                (Some(_), None) => Err(villa::Error::invalid(
                     "version --manifest DIR takes no --json",
                 )),
-                None => Ok(Command::Version { json }),
+                (None, Some(src)) if !json => match (out, commit, build_id) {
+                    (Some(out), Some(commit), Some(build_id)) => Ok(Command::VersionStamp {
+                        src,
+                        out,
+                        commit,
+                        build_id,
+                        checkout,
+                    }),
+                    _ => Err(villa::Error::invalid(
+                        "version --stamp SRC needs --out DST, --commit C and --build-id N",
+                    )),
+                },
+                (None, Some(_)) => Err(villa::Error::invalid("version --stamp takes no --json")),
+                (Some(_), Some(_)) => Err(villa::Error::invalid(
+                    "version takes --manifest DIR or --stamp SRC, not both",
+                )),
+                (None, None) => Ok(Command::Version { json }),
             }
         }
         "update" => {
@@ -502,11 +597,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "mcp-bridge" => mcp_bridge(&mut p).map(Command::McpBridge),
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
+        "change" => {
+            crate::workbench_cli::parse("change", p.raw_args().map_err(e)?).map(Command::Workbench)
+        }
+        "tx" => crate::workbench_cli::parse("tx", p.raw_args().map_err(e)?).map(Command::Workbench),
         "agents" => crate::agents_cli::parse(p.raw_args().map_err(e)?).map(Command::Agents),
         "setups" => crate::setups_cli::parse(p.raw_args().map_err(e)?).map(Command::Setups),
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
+        "trust" => crate::trust_cli::parse(p.raw_args().map_err(e)?).map(Command::Trust),
         group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
-        | "memory") => crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door),
+        | "decision" | "memory") => {
+            crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door)
+        }
         "browser" => kanna::parse(p.raw_args().map_err(e)?).map(Command::Browser),
         "job" => crate::job_cli::parse(p.raw_args().map_err(e)?).map(Command::Job),
         "jobs" => crate::jobs_cli::parse(p.raw_args().map_err(e)?).map(Command::Jobs),
@@ -514,6 +616,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "runner" => crate::runner_cli::parse(p.raw_args().map_err(e)?).map(Command::Runner),
         "packs" => crate::packs_cli::parse(p.raw_args().map_err(e)?).map(Command::Packs),
         "plugins" => crate::plugins_cli::parse(p.raw_args().map_err(e)?).map(Command::Plugins),
+        "services" => crate::services_cli::parse(p.raw_args().map_err(e)?).map(Command::Services),
         "search" => crate::search_cli::parse(p.raw_args().map_err(e)?).map(Command::Search),
         "embed" => crate::embed_serve::parse(p.raw_args().map_err(e)?).map(Command::Embed),
         #[cfg(feature = "test-hooks")]
@@ -545,6 +648,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         }
         "embed-worker" => embed_worker(&mut p).map(Command::EmbedWorker),
         "hrafn-parse" => hrafn_parse(&mut p),
+        "service" => {
+            let name = p.value().map_err(e)?.to_string_lossy().into_owned();
+            let dir = PathBuf::from(p.value().map_err(e)?);
+            let socket = PathBuf::from(p.value().map_err(e)?);
+            let stores = p.value().map_err(e)?.to_string_lossy().parse()?;
+            Ok(Command::Service {
+                name,
+                dir,
+                socket,
+                stores,
+            })
+        }
         "recording" => {
             crate::recording_cli::parse(p.raw_args().map_err(e)?).map(Command::Recording)
         }
@@ -649,6 +764,97 @@ fn embed_worker(p: &mut lexopt::Parser) -> villa::Result<muninn::search::worker:
         idle_ms,
         test,
     })
+}
+
+/// `eval tokens tasks [DIR] | report FILE... | claude --tasks N --model M [--live]`. `--live` is read here and nowhere
+/// else: a run that was not typed with it never has `live` set.
+fn eval_args(p: &mut lexopt::Parser) -> villa::Result<EvalArgs> {
+    use lexopt::prelude::*;
+    let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
+    match p.next().map_err(e)? {
+        Some(Value(v)) if v == "tokens" => {}
+        _ => return Err(villa::Error::invalid("eval takes `tokens`")),
+    }
+    let part = match p.next().map_err(e)? {
+        Some(Value(v)) => v.string().map_err(e)?,
+        _ => {
+            return Err(villa::Error::invalid(
+                "eval tokens takes tasks, report or claude",
+            ));
+        }
+    };
+    match part.as_str() {
+        "tasks" => {
+            let mut dir = None;
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Value(v) if dir.is_none() => dir = Some(PathBuf::from(v)),
+                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+                }
+            }
+            Ok(EvalArgs::Tasks { dir })
+        }
+        "report" => {
+            let mut files = Vec::new();
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Value(v) => files.push(PathBuf::from(v)),
+                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+                }
+            }
+            if files.is_empty() {
+                return Err(villa::Error::invalid("eval tokens report needs a FILE"));
+            }
+            Ok(EvalArgs::Report { files })
+        }
+        "claude" => {
+            let (mut tasks, mut model, mut live) = (None, None, false);
+            let (mut fallback, mut drgnx, mut repo, mut keys_fd) = (None, None, None, None);
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Long("tasks") => tasks = Some(p.value().map_err(e)?.parse().map_err(e)?),
+                    Long("model") => model = Some(p.value().map_err(e)?.string().map_err(e)?),
+                    Long("profile-fallback") => {
+                        fallback = Some(p.value().map_err(e)?.string().map_err(e)?)
+                    }
+                    Long("profile-drgnx") => {
+                        drgnx = Some(p.value().map_err(e)?.string().map_err(e)?)
+                    }
+                    Long("repo") => repo = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("keys-fd") => {
+                        keys_fd = Some(
+                            p.value()
+                                .map_err(e)?
+                                .parse::<i32>()
+                                .ok()
+                                .filter(|n| *n >= 0)
+                                .ok_or_else(|| {
+                                    villa::Error::invalid("--keys-fd is a descriptor number")
+                                })?,
+                        )
+                    }
+                    Long("live") => live = true,
+                    other => return Err(villa::Error::invalid(other.unexpected().to_string())),
+                }
+            }
+            let need = |v: Option<String>, what: &str| {
+                v.ok_or_else(|| villa::Error::invalid(format!("eval tokens claude needs {what}")))
+            };
+            Ok(EvalArgs::Claude {
+                tasks: tasks
+                    .ok_or_else(|| villa::Error::invalid("eval tokens claude needs --tasks N"))?,
+                model: need(model, "--model M")?,
+                profile_fallback: need(fallback, "--profile-fallback P")?,
+                profile_drgnx: need(drgnx, "--profile-drgnx P")?,
+                repo,
+                keys_fd,
+                live,
+            })
+        }
+        other => Err(villa::Error::invalid(format!(
+            "eval tokens takes tasks, report or claude, not {other:?}"
+        ))),
+    }
 }
 
 /// `sandbox check [--json] [--tier full|reduced]`, and with test-hooks `[--bwrap PATH]`.
@@ -934,10 +1140,83 @@ mod tests {
         assert_eq!(p(&["doctor", "--json"]), Ok(Command::Doctor { json: true }));
         assert_eq!(p(&["doctor"]), Ok(Command::Doctor { json: false }));
         assert_eq!(p(&["restart"]), Ok(Command::Restart));
+        // `--live` is set only when typed
+        let claude = |live: bool| {
+            Ok(Command::Eval(EvalArgs::Claude {
+                tasks: 3,
+                model: "m".into(),
+                profile_fallback: "a".into(),
+                profile_drgnx: "b".into(),
+                repo: None,
+                keys_fd: None,
+                live,
+            }))
+        };
+        let base = [
+            "eval",
+            "tokens",
+            "claude",
+            "--tasks",
+            "3",
+            "--model",
+            "m",
+            "--profile-fallback",
+            "a",
+            "--profile-drgnx",
+            "b",
+        ];
+        assert_eq!(p(&base), claude(false));
+        let mut live = base.to_vec();
+        live.push("--live");
+        assert_eq!(p(&live), claude(true));
+        assert!(
+            p(&["eval", "tokens", "claude", "--tasks", "3", "--model", "m"]).is_err(),
+            "both profiles are needed"
+        );
+        assert_eq!(
+            p(&["eval", "tokens", "tasks"]),
+            Ok(Command::Eval(EvalArgs::Tasks { dir: None }))
+        );
+        assert!(
+            p(&["eval", "tokens", "report"]).is_err(),
+            "a report needs a file"
+        );
+        assert!(p(&["eval", "other"]).is_err());
         assert_eq!(p(&["debug", "stacks"]), Ok(Command::DebugStacks));
         assert!(p(&["debug"]).is_err());
         assert!(p(&["debug", "stacks", "now"]).is_err());
+        assert_eq!(
+            p(&["debug", "memory"]),
+            Ok(Command::DebugMemory { json: false })
+        );
+        assert_eq!(
+            p(&["debug", "memory", "--json"]),
+            Ok(Command::DebugMemory { json: true })
+        );
+        assert!(p(&["debug", "memory", "now"]).is_err());
         assert_eq!(p(&["version"]), Ok(Command::Version { json: false }));
+        assert_eq!(
+            p(&[
+                "version",
+                "--stamp",
+                "a",
+                "--out",
+                "b",
+                "--commit",
+                "c0ffee",
+                "--build-id",
+                "7"
+            ]),
+            Ok(Command::VersionStamp {
+                src: "a".into(),
+                out: "b".into(),
+                commit: "c0ffee".into(),
+                build_id: "7".into(),
+                checkout: String::new(),
+            })
+        );
+        assert!(p(&["version", "--stamp", "a", "--out", "b", "--commit", "c"]).is_err());
+        assert!(p(&["version", "--stamp", "a", "--manifest", "d"]).is_err());
         assert_eq!(
             p(&["version", "--json"]),
             Ok(Command::Version { json: true })
@@ -1055,7 +1334,7 @@ mod tests {
             }))
         );
         #[cfg(not(feature = "test-hooks"))]
-        assert!(r.unwrap_err().contains("--bwrap"));
+        assert!(r.unwrap_err().message().contains("--bwrap"));
     }
 
     /// A release build has no `sandbox run`: a spec from a file never runs there.
@@ -1072,7 +1351,7 @@ mod tests {
             "--",
             "/bin/true",
         ]);
-        assert!(r.unwrap_err().contains("test-hooks"));
+        assert!(r.unwrap_err().message().contains("test-hooks"));
     }
 
     #[cfg(feature = "test-hooks")]
@@ -1185,12 +1464,12 @@ mod tests {
     #[test]
     fn the_usage_lists_the_jobs_lines() {
         for line in [
-            "ratatoskr jobs [--once]",
-            "ratatoskr jobs check WORKTREE",
-            "ratatoskr jobs green WORKTREE|COMMIT",
-            "ratatoskr jobs why J",
-            "ratatoskr jobs project add PATH",
-            "ratatoskr jobs allow PROJECT CLASS",
+            "drgnx jobs [--once]",
+            "drgnx jobs check WORKTREE",
+            "drgnx jobs green WORKTREE|COMMIT",
+            "drgnx jobs why J",
+            "drgnx jobs project add PATH",
+            "drgnx jobs allow PROJECT CLASS",
             "feature NAME F on|off --project P",
         ] {
             assert!(USAGE.contains(line), "the usage lacks {line:?}");

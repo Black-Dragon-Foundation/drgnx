@@ -7,25 +7,25 @@
 //! when the call returns, and what the mock saw is read from its log after that.
 #![cfg(feature = "test-hooks")]
 
+use draugr::StdChild as Child;
+use holl::dispatch::Caller;
+use holl::gateway::Gate;
+use holl::proc::{Command, Io};
+use holl::settings::providers::ChainStep;
 use hrafn::Lag;
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::Fingerprint;
-use norn::deny::DenyList;
+use muninn::embed::{self, Outcome};
+use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
+use muninn::search::{DocEmbedder, builtin_identity, prefer, send};
+use norn::deny::SharedDeny;
 use norn::store::CoordDb;
-use ratatoskr::dispatch::Caller;
-use ratatoskr::embed::{self, Outcome};
-use ratatoskr::gateway::Gate;
-use ratatoskr::proc::{Command, Io};
-use ratatoskr::search::worker::{WorkerEmbedder, WorkerSpec};
-use ratatoskr::search::{DocEmbedder, builtin_identity, prefer};
-use ratatoskr::settings::providers::ChainStep;
 use runstav::methods::gateway::{ProviderConfig, SpendParams};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Child;
-use std::sync::Arc;
 use tempfile::TempDir;
+use urdr::graph::entity::Home;
 use urdr::graph::search::Embedder;
 
 const BUILTIN: &str = "granite-embedding-small-english-r2";
@@ -59,6 +59,11 @@ impl Drop for Server {
 
 impl Server {
     pub(crate) fn start(b: &saman::Blocking, dir: &Path) -> Server {
+        Server::start_with(b, dir, &[])
+    }
+
+    /// [`start`](Self::start) with the mock's flags EXTRA.
+    pub(crate) fn start_with(b: &saman::Blocking, dir: &Path, extra: &[&str]) -> Server {
         let log = dir.join("embed.log");
         let model_file = dir.join("model.txt");
         eitri::fs::write(b, &model_file, "mock/embed-1\n").unwrap();
@@ -69,6 +74,7 @@ impl Server {
             .arg(&model_file)
             .arg("--parent")
             .arg(std::process::id().to_string())
+            .args(extra)
             .spawn(b, Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut line = String::new();
@@ -256,7 +262,7 @@ fn server_query_carries_the_instruction() {
                 .await
                 .unwrap();
             assert_eq!(q.len(), 8);
-            e.embed(&["(defun f ())".to_string()]).await.unwrap();
+            e.embed_query("(defun f ())", None).await.unwrap();
             let seen = server.embeds(b);
             assert_eq!(seen[0].0, "/embed");
             assert_eq!(
@@ -318,7 +324,8 @@ fn ollama_embed_through_gateway_counts_spend() {
                 "the model is the fingerprint"
             );
             let texts = vec!["alpha beta".to_string(), "gamma".to_string()];
-            let got = e.embed(&texts).await.unwrap();
+            let gate = send::Gate::not_of_files(send::NotOfFiles::Eval);
+            let got = e.embed_docs(&texts, false, &gate).await.unwrap();
             assert_eq!((got.len(), got[0].len()), (2, 8));
             let seen = server.embeds(b);
             assert_eq!(seen[0].0, "/api/embed");
@@ -356,7 +363,7 @@ fn localhost_resolves_to_127() {
             let g = gate(b, dir.path(), json!([tei(&base)])).await;
             let e = g.embedders(&tei_chain()).unwrap().remove(0);
             e.probe().await.unwrap();
-            assert_eq!(e.embed(&["x".to_string()]).await.unwrap().len(), 1);
+            assert!(!e.embed_query("x", None).await.unwrap().is_empty());
             assert_eq!(embed::answered_family(&base).await, Some("ipv4"));
             let down = dead_port();
             assert_eq!(
@@ -369,10 +376,8 @@ fn localhost_resolves_to_127() {
 }
 
 fn model_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"),
-    )
-    .join(BUILTIN)
+    PathBuf::from(stig::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS names the model volume"))
+        .join(BUILTIN)
 }
 
 /// The built-in model's worker, on the CPU path.
@@ -388,7 +393,7 @@ fn builtin(b: &saman::Blocking, dir: &Path) -> WorkerEmbedder {
         .clone();
     WorkerEmbedder::new(WorkerSpec {
         owners,
-        exe: PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr")),
+        exe: PathBuf::from(env!("CARGO_BIN_EXE_drgnx")),
         model: BUILTIN.into(),
         dir: model_dir(),
         device_cache: dir.join("device.json"),
@@ -413,7 +418,7 @@ async fn put_data(db: &CoordDb, id: &str, title: &str, data: serde_json::Value) 
                 urdr::graph::entity::EntityNew {
                     id,
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some(title),
                     status: None,
                     body: None,
@@ -463,11 +468,7 @@ fn entity_vectors_fill_with_builtin() {
             for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
                 put(&db, id, title).await;
             }
-            let deny = Arc::new(DenyList::load(
-                b,
-                &dir.path().join("home"),
-                &dir.path().join("config"),
-            ));
+            let deny = SharedDeny::load(b, &dir.path().join("home"), &dir.path().join("config"));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&down, &own], &deny, &mut chain, now, &mut changes).await;
@@ -515,11 +516,7 @@ fn entity_round_writes_fingerprint_hex() {
             for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
                 put(&db, id, title).await;
             }
-            let deny = Arc::new(DenyList::load(
-                b,
-                &dir.path().join("home"),
-                &dir.path().join("config"),
-            ));
+            let deny = SharedDeny::load(b, &dir.path().join("home"), &dir.path().join("config"));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
@@ -562,7 +559,7 @@ fn f6_a_denied_entity_is_recorded_and_not_listed_again() {
                 json!({"path": home.join("org/notes.org")}),
             )
             .await;
-            let deny = Arc::new(DenyList::load(b, &home, &dir.path().join("config")));
+            let deny = SharedDeny::load(b, &home, &dir.path().join("config"));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;

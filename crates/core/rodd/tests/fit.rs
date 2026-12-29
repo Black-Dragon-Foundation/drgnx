@@ -42,9 +42,9 @@ const LABELS: [&str; 4] = [
 ];
 
 /// Writes skrifa's sums for the fixture strings (fractional and rounded per glyph) to
-/// test/fixtures/rows-fit-sums.eld, which the GUI row compares with Emacs's `string-pixel-width`.
+/// test/fixtures/rows-fit-sums.toml (one inline table per string in `rows`) when it is missing, and compares them.
 #[test]
-fn fit_sums() {
+fn fit_sums_match_the_toml_fixture() {
     saman::entry(|b| {
     let strings = [
         "The quick brown fox jumps over the lazy d",
@@ -55,7 +55,7 @@ fn fit_sums() {
         "WWWWWWWWWWiiiiiiiiiiMMMMMMMMMMllllllllll",
     ];
     let mut out = String::from(
-        ";; skrifa's advance sums per string, written by `cargo test -p rodd fit_sums` when missing (test/ui/rows-fit-gui-test.el reads it)\n(\n",
+        "# skrifa's advance sums per string, written by `cargo test -p rodd fit_sums_match_the_toml_fixture` when missing\nschema = 1\nrows = [\n",
     );
     for (family, file) in [
         ("Inter", "Inter-Regular.ttf"),
@@ -68,14 +68,14 @@ fn fit_sums() {
                 let frac: f32 = adv.iter().sum();
                 let round: f32 = adv.iter().map(|a| a.round()).sum();
                 out.push_str(&format!(
-                    " (:family {family:?} :px {px} :text {s:?} :fractional {frac:.3} :per-glyph {round:.0})\n"
+                    "  {{ family = {family:?}, px = {px}, text = {s:?}, fractional = {frac:.3}, per_glyph = {round:.0} }},\n"
                 ));
             }
         }
     }
-    out.push_str(")\n");
-    let path = repo_root().join("test/fixtures/rows-fit-sums.eld");
-    // written when missing (delete it to write it again: the GUI row then measures the new sums)
+    out.push_str("]\n");
+    let path = repo_root().join("test/fixtures/rows-fit-sums.toml");
+    // written when missing (delete it to write it again)
     if !eitri::fs::present(b, &path) {
         eitri::replace_file(b, &path, out.as_bytes()).unwrap();
     }

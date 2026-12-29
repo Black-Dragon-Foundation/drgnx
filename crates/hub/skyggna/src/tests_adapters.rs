@@ -1,4 +1,4 @@
-//! The adapter table (`etc/debug-adapters.eld`, read as data), `type` → adapter, discovery, the command line, ports.
+//! The adapter table (`etc/debug-adapters.toml`, read as data), `type` → adapter, discovery, the command line, ports.
 use super::adapters::{self, Env, Found, Table, Transport};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
@@ -61,23 +61,49 @@ fn a_type_names_its_adapter_and_an_unknown_one_says_what_is_known() {
 
 #[test]
 fn the_table_is_data_and_nothing_in_it_is_evaluated() {
-    // a read-time evaluation is refused by the reader; a form is only a list
-    assert!(Table::read(b"((:id \"x\" :name #.(shell-command \"id\") :types (\"x\")))").is_err());
+    // text that is not TOML is refused, a Lisp list too
+    assert!(Table::read(b"((:id \"x\" :name \"X\" :types (\"x\")))").is_err());
+    // a value is only data: a name that looks like a call stays a string
     let t = Table::read(
-        b"((:id \"x\" :name \"X\" :types (\"x\") :defaults ((:name (eval (kill-emacs))))))",
+        b"schema = 1\n[[adapter]]\nid = \"x\"\nname = \"X\"\ntypes = [\"x\"]\n\
+          [[adapter.defaults]]\nname = \"(eval (kill-emacs))\"\nargs = [\"kill-emacs\"]\n",
     )
     .unwrap();
-    assert_eq!(
-        t.0[0].defaults[0]["name"],
-        json!(["eval", ["kill-emacs"]]),
-        "a form is only a list of names"
+    assert_eq!(t.0[0].defaults[0]["name"], json!("(eval (kill-emacs))"));
+    assert_eq!(t.0[0].defaults[0]["args"], json!(["kill-emacs"]));
+    // a key the schema does not have is refused with its name; so is another schema
+    assert!(
+        Table::read(
+            b"schema = 1\n[[adapter]]\nid = \"x\"\nname = \"X\"\ntypes = [\"x\"]\ntypo = 1\n"
+        )
+        .unwrap_err()
+        .message()
+        .contains("typo")
     );
     assert!(
-        Table::read(b"((:id \"x\" :name \"X\" :types (\"x\") :typo 1))")
+        Table::read(b"schema = 2\n")
             .unwrap_err()
             .message()
-            .contains("typo")
+            .contains("schema")
     );
+}
+
+/// The shipped table reads from `etc/debug-adapters.toml`, with more than three adapters.
+#[test]
+fn the_adapter_table_reads_from_toml() {
+    let t = Table::read(include_bytes!("../../../../etc/debug-adapters.toml"))
+        .expect("the shipped table reads");
+    assert!(t.0.len() > 3);
+}
+
+#[test]
+fn a_default_that_is_not_a_table_is_refused() {
+    let said = Table::read(
+        b"schema = 1\n[[adapter]]\nid = \"x\"\nname = \"X\"\ntypes = [\"x\"]\ndefaults = [1]\n",
+    )
+    .map(|_| String::new())
+    .unwrap_or_else(|e| e.message().to_owned());
+    assert!(said.contains("defaults"), "{said}");
 }
 
 #[test]

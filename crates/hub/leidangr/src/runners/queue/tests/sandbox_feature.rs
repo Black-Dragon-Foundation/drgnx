@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::runners::queue::place::advertised;
-use sleipnir::linux::podman::Feature;
+use jord::linux::podman::Feature;
 
 fn enabled(rows: &[(Feature, &str)]) -> BTreeSet<(Feature, forseti::ProjectId)> {
     rows.iter()
@@ -36,4 +36,36 @@ fn a_runner_advertises_the_sandbox_only_where_it_is_enabled() {
         !has(advertised(&probed, &on, &p, RunnerTrust::Shared)),
         "a shared runner never"
     );
+}
+
+// [D] pure (the nested-containers design, 2): a runner advertises `nested-containers` to a project only when it is
+// `mine`, its probe offers it (`nested-containers`, not `nested-containers-no:WORD`) and the user enabled it for that
+// project; the probe's own fact never passes through by itself
+#[test]
+fn a_runner_advertises_nested_containers_only_with_its_offer_and_the_grant() {
+    let offers = vec!["podman".to_string(), "nested-containers".to_string()];
+    let refuses = vec![
+        "podman".to_string(),
+        "nested-containers-no:subuid".to_string(),
+    ];
+    let p = forseti::ProjectId::from("p");
+    let other = forseti::ProjectId::from("q");
+    let on = enabled(&[(Feature::NestedContainers, "p")]);
+    let has = |f: Vec<String>| f.iter().any(|x| x == "nested-containers");
+    assert!(has(advertised(&offers, &on, &p, RunnerTrust::Mine)));
+    assert!(
+        !has(advertised(&offers, &enabled(&[]), &p, RunnerTrust::Mine)),
+        "offered, not enabled"
+    );
+    assert!(
+        !has(advertised(&refuses, &on, &p, RunnerTrust::Mine)),
+        "enabled, not offered"
+    );
+    assert!(
+        !has(advertised(&offers, &on, &other, RunnerTrust::Mine)),
+        "enabled for another project"
+    );
+    for t in [RunnerTrust::Shared, RunnerTrust::MyCloud] {
+        assert!(!has(advertised(&offers, &on, &p, t)), "{t:?} never");
+    }
 }

@@ -17,7 +17,7 @@ impl Store {
         if req.is_empty() {
             return Ok(None);
         }
-        if let Some(body) = urdr::req::seen(&self.conn, STORE, actor, req).map_err(db)? {
+        if let Some(body) = urdr::req::seen(self.owned.conn(), STORE, actor, req).map_err(db)? {
             let (stream, state) = parse_kept(&body)?;
             return Ok(Some(Kept { stream, state }));
         }
@@ -34,8 +34,8 @@ impl Store {
     /// OUTBOX_BEFORE and the kept outcomes older than REQ_BEFORE (the same unit as the rows' `at`) go; a pending effect never.
     /// How many of each.
     pub fn retain(&mut self, outbox_before: u64, req_before: u64) -> villa::Result<(usize, usize)> {
-        let outbox = urdr::outbox::prune(&self.conn, STORE, outbox_before).map_err(db)?;
-        let req = urdr::req::prune(&self.conn, STORE, req_before).map_err(db)?;
+        let outbox = urdr::outbox::prune(self.owned.conn(), STORE, outbox_before).map_err(db)?;
+        let req = urdr::req::prune(self.owned.conn(), STORE, req_before).map_err(db)?;
         Ok((outbox, req))
     }
 

@@ -426,7 +426,7 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[test]
     fn key_frames_are_zeroed_at_drop() {
-        use crate::proto::{Frame, FrameReader, FrameWriter, JobRef, Key, KeyValue, Nonce};
+        use hofr::{Frame, FrameReader, FrameWriter, JobRef, Key, KeyValue, Nonce};
         let value = format!("v{:x}", std::process::id());
         let mut w = FrameWriter::new(Vec::new());
         w.write(&Frame::Key(Key {

@@ -29,7 +29,7 @@ fn a_held_link_stops_the_log_pump_at_the_mark_and_the_next_pass_sends_the_rest_i
         let (mut s, _calls) = start_on(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |_| {},
@@ -48,21 +48,20 @@ fn a_held_link_stops_the_log_pump_at_the_mark_and_the_next_pass_sends_the_rest_i
         saman::recv(b, &entered).unwrap();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         s.handle(
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -160,7 +159,7 @@ fn an_ends_rows_wait_for_the_writer_at_the_mark_and_finished_follows_the_last_ro
         let (mut s, _calls) = start_on(
             b,
             d.path(),
-            Profile::Dedicated,
+            MachineRole::Dedicated,
             Shared::default(),
             Up::default(),
             |_| {},
@@ -179,21 +178,20 @@ fn an_ends_rows_wait_for_the_writer_at_the_mark_and_finished_follows_the_last_ro
         saman::recv(b, &entered).unwrap();
         s.handle(
             b,
-            Frame::Offer {
+            Frame::Job {
                 r: jr(),
                 spec: Box::new(super::super::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                grant_hint: None,
-                sizing: None,
+                est: Default::default(),
             },
         );
         s.handle(
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],

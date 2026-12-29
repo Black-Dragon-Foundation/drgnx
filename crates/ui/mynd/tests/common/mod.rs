@@ -122,11 +122,24 @@ pub fn frame(
     output: f32,
     roots: &[InstanceId],
 ) -> Vec<LayerCommit> {
+    frame_in(b, docs, e, w, output, 1, roots)
+}
+
+/// The frame of window WINDOW.
+pub fn frame_in(
+    b: &saman::Blocking,
+    docs: &mut Documents,
+    e: &mut Engine,
+    w: &mut Win,
+    output: f32,
+    window: u64,
+    roots: &[InstanceId],
+) -> Vec<LayerCommit> {
     docs.frame(
         b,
         WindowFrame {
             engine: e,
-            window: 1,
+            window,
             scale: scale(output),
             fonts: &w.fonts,
             cache: &mut w.cache,

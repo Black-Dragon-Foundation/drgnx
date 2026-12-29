@@ -3,20 +3,22 @@
 //! The engine's rows serve a llama.cpp release archive from the same host; `no_download_on_an_idle_path` runs the real
 //! hub with the built-in model of the model volume (`DRGNX_TEST_MODELS`).
 
-use crate::support::{self, FAILED_AFTER};
+#[cfg(feature = "test-hooks")]
+use crate::support::FAILED_AFTER;
+use crate::support::{self, SETTLED_AFTER, wait_with_hub};
 use bifrost::Uri;
+use draugr::StdChild as Child;
+use holl::proc::{Command, Io};
+use holl::settings;
 use hrafn_embed::cache::{self, ModelState, model_dir};
 use hrafn_embed::{Arch, EngineAsset, ModelFile, ModelSpec, download_bytes};
-use ratatoskr::proc::{Command, Io};
-use ratatoskr::search::engine_install;
-use ratatoskr::search::{Consent, DownloadError, download, model_base};
-use ratatoskr::settings;
+use muninn::search::engine_install;
+use muninn::search::{Consent, DownloadError, download, model_base};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Child;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tempfile::TempDir;
@@ -652,7 +654,7 @@ fn no_download_on_an_idle_path() {
             &["add", "-A"],
             &["commit", "-q", "-m", "one"],
         ] {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&proj)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -670,13 +672,16 @@ fn no_download_on_an_idle_path() {
         let mut id = 1;
         c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
         assert_eq!(c.answer(id).0["result"]["started"], true);
-        let s = skuld::wait_until(
+        let s = wait_with_hub(
+            &hub,
+            b,
             "every chunk has its vector and tier 2 has settled",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |last| {
                 id += 1;
                 c.send(json!({"id": id, "method": "search/status", "params": {"root": proj}}));
                 let s = c.answer(id).0["result"].clone();
+                *last = s.to_string();
                 (s["lag"]["chunks_behind"] == 0
                     && s["lag"]["chunks_total"].as_u64() > Some(0)
                     && (s["tier2"] == "idle" || s["tier2"] == "failed"))
@@ -698,12 +703,13 @@ fn no_download_on_an_idle_path() {
 /// formed again) and nothing but the reopen starts them again, since no call names the root afterwards. The model
 /// is `test-tiny`, served by `ratatoskr-mock` from its fixtures; `search/list` reads the open flag without opening
 /// anything, so the root stays open for more samples than the drop and the reopen take.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn an_install_end_reopens_the_open_projects() {
     saman::entry(|b| {
         let served = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../test/fixtures/test-tiny");
-        let tiny = &ratatoskr::search::TEST_TINY;
+        let tiny = &muninn::search::TEST_TINY;
         let mut mock = Command::new(support::mock_binary(b))
             .arg("hf")
             .arg("--dir")
@@ -771,11 +777,9 @@ fn an_install_end_reopens_the_open_projects() {
         );
         assert_eq!(c.answer(id).0["result"]["started"], true);
         let models = model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny);
-        skuld::wait_until(
-            "the model is installed",
-            FAILED_AFTER.as_secs() * 10,
-            || (cache::state(b, tiny, &models) == ModelState::Ready).then_some(()),
-        );
+        wait_with_hub(&hub, b, "the model is installed", SETTLED_AFTER, |_| {
+            (cache::state(b, tiny, &models) == ModelState::Ready).then_some(())
+        });
         // the install row's end comes after the files are in place, and the reopen after the row: the order is forced
         // here, so no sample of the open flag is taken before the reopen has begun (a root read as open then is the
         // old project, not a reopened one)
@@ -784,16 +788,20 @@ fn an_install_end_reopens_the_open_projects() {
             c.send(json!({"id": *id, "method": "__test_projects_ended"}));
             c.answer(*id).0["result"]["ended"].as_u64().unwrap_or(0)
         };
-        skuld::wait_until(
+        wait_with_hub(
+            &hub,
+            b,
             "the reopen ended the old project",
-            FAILED_AFTER.as_secs() * 10,
-            || (ended(&mut c, &mut id) >= 1).then_some(()),
+            SETTLED_AFTER,
+            |_| (ended(&mut c, &mut id) >= 1).then_some(()),
         );
         let mut streak = 0;
-        skuld::wait_until(
+        wait_with_hub(
+            &hub,
+            b,
             "the project stays open after the install",
-            FAILED_AFTER.as_secs() * 10,
-            || {
+            SETTLED_AFTER,
+            |_| {
                 streak = if open(&mut c, &mut id) { streak + 1 } else { 0 };
                 (streak >= 30).then_some(())
             },
@@ -808,6 +816,7 @@ fn an_install_end_reopens_the_open_projects() {
 /// Pattern D. One install of a model at a time, through its row: while a download of `test-tiny` runs (its host takes
 /// the connection and never answers), a second download joins it (`started: false`) and an import is refused, typed;
 /// nothing is installed twice.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
     saman::entry(|b| {
@@ -839,7 +848,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
         hub.wait_ready(b, &socket);
         let mut c = support::Client::open(b, &socket);
         c.hello(b, &socket);
-        let tiny = &ratatoskr::search::TEST_TINY;
+        let tiny = &muninn::search::TEST_TINY;
         let download = json!({"model": tiny.id, "consent": {"bytes": download_bytes(tiny)}});
         c.send(json!({"id": 1, "method": "search/model-download", "params": download}));
         assert_eq!(c.answer(1).0["result"]["started"], true);
@@ -877,7 +886,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
 /// What happens to one model's install in the proptest.
 #[derive(Clone, Debug)]
 enum InstallEv {
-    Start(ratatoskr::search::install::By),
+    Start(muninn::search::install::By),
     Done,
     Fail,
     /// The hub ends and starts again: a new owner (a new run) over the same `runtime.db`, its start story run once or
@@ -894,7 +903,7 @@ enum InstallEv {
 }
 
 fn install_ev() -> impl proptest::strategy::Strategy<Value = InstallEv> {
-    use ratatoskr::search::install::By;
+    use muninn::search::install::By;
     proptest::prop_oneof![
         proptest::strategy::Just(InstallEv::Start(By::Download)),
         proptest::strategy::Just(InstallEv::Start(By::Import)),
@@ -919,6 +928,7 @@ proptest::proptest! {
     /// by hand is no install. The row is checked against a model of it.
     #[test]
     fn an_install_ends_and_restarts_idempotently(evs in proptest::collection::vec(install_ev(), 1..24)) {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| run_installs(b, evs)).unwrap();
     }
 }
@@ -928,7 +938,7 @@ proptest::proptest! {
 /// and put back by hand.
 #[test]
 fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
-    use ratatoskr::search::install::By;
+    use muninn::search::install::By;
     let evs = vec![
         InstallEv::Restart { twice: false },
         InstallEv::Fail,
@@ -950,7 +960,8 @@ fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
 /// Pattern D. An installed model, then an update that makes runtime.db again: the row, and so the install, stay.
 #[test]
 fn an_installed_model_stays_installed_across_an_update_that_rebuilds_runtime_db() {
-    use ratatoskr::search::install::By;
+    urdr::schema::testing::as_the_update();
+    use muninn::search::install::By;
     let evs = vec![
         InstallEv::Start(By::Download),
         InstallEv::Done,
@@ -983,7 +994,7 @@ fn rebuild_runtime_db(hub: &std::path::Path) {
 /// The install property's run of EVS against its model (see `an_install_ends_and_restarts_idempotently`).
 fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
     {
-        use ratatoskr::search::install::{By, Event, Install, InstallFailure, Installs, Refused};
+        use muninn::search::install::{By, Event, Install, InstallFailure, Installs, Refused};
         // the body's token steps (the stores' opens) run on this thread, between its awaits (form 5)
         saman::Executor::new(1).unwrap().drive(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -993,7 +1004,7 @@ fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
             // runtime.db (the hub's recovery state) and the file the installs' rows are in
             let open = || {
                 let (runtime, _) = vitni::runtime_db::open(b, dir.path()).unwrap();
-                let (kept, db) = ratatoskr::search::kept::spawn(b, dir.path()).unwrap();
+                let (kept, db) = muninn::search::kept::spawn(b, dir.path()).unwrap();
                 ((runtime, kept), Installs::new(db))
             };
             let (mut store, mut i) = open();
@@ -1115,8 +1126,10 @@ fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
 }
 
 /// A mock process that ends with the test, however it ends.
+#[cfg(feature = "test-hooks")]
 struct Kill(Child);
 
+#[cfg(feature = "test-hooks")]
 impl Drop for Kill {
     fn drop(&mut self) {
         annall::done(self.0.kill(), "kill the mock");

@@ -2,7 +2,7 @@
 //! cells, and a list builds only the rows in view and one screen of overscan.
 //! test-pattern: open a document on an engine, write its states, sync, and count what was built.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -122,4 +122,50 @@ fn each_materialises_only_visible_items() {
         "{} blocks for 1M items",
         docs.blocks()
     );
+}
+
+#[test]
+fn a_document_embeds_another_by_name() {
+    let (_sb, mut e) = engine();
+    let slab = e.slab(InstanceKey {
+        doc: "test".into(),
+        path: Vec::<u32>::new().into(),
+    });
+    let n = e.state(slab, 1u32);
+    let mut docs = Documents::new();
+    docs.register("inner", move |ui, _| {
+        ui.label("inner");
+        ui.text(move |r| format!("n = {}", n.get(r)));
+        Ok(())
+    });
+    docs.register("outer", |ui, _| {
+        ui.label("outer");
+        ui.embed("inner")?;
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "outer", Args::new(), at(400.0, 300.0))
+        .expect("open");
+    let root = docs.root(i).expect("the instance has a root");
+    assert_eq!(docs.text(&mut e, root), "outer inner n = 1");
+    // the embedded document's formulas are the host's: a write shows at the next sync
+    e.write(Origin::User, |w| n.set(w, 2));
+    docs.sync(&mut e);
+    assert_eq!(docs.text(&mut e, root), "outer inner n = 2");
+}
+
+#[test]
+fn a_missing_document_is_an_error_and_a_document_that_embeds_itself_stops() {
+    let (_sb, mut e) = engine();
+    let mut docs = Documents::new();
+    docs.register("lonely", |ui, _| ui.embed("nobody"));
+    let err = docs
+        .open(&mut e, "lonely", Args::new(), at(400.0, 300.0))
+        .expect_err("a missing document does not open");
+    assert_eq!(err.kind(), villa::Kind::NotFound);
+    docs.register("loop", |ui, _| ui.embed("loop"));
+    let err = docs
+        .open(&mut e, "loop", Args::new(), at(400.0, 300.0))
+        .expect_err("a document that embeds itself does not open");
+    assert_eq!(err.kind(), villa::Kind::Invalid);
 }

@@ -314,6 +314,10 @@ pub trait Hooks: std::marker::Send + Sync {
     ) -> HookFuture<'a> {
         Box::pin(async {})
     }
+    /// Why task TASK does not merge yet: what the gates said of it last, waiting or holding.
+    fn waits(&self, _task: &str) -> Option<String> {
+        None
+    }
 }
 
 /// What a [`Hooks`] call answers.
@@ -955,6 +959,10 @@ pub fn card_actions(kind: &str, data: &Value) -> Value {
             if data.get("gate").is_some_and(|g| !g.is_null()) {
                 v.extend(a(&[("edits", "Open its edits")]));
             }
+            // a review that did not start
+            if data.get("review").is_some_and(|g| !g.is_null()) {
+                v.extend(a(&[("review", "Review now")]));
+            }
             v.extend(a(&[
                 ("accept", "Merge as it is"),
                 ("retry", "Back to an agent"),
@@ -992,6 +1000,15 @@ pub fn card_actions(kind: &str, data: &Value) -> Value {
         _ => a(&[("dismiss", "Dismiss")]),
     };
     Value::Array(std::mem::take(&mut out))
+}
+
+/// Why task ID, of status STATUS, does not merge yet, in the gates' words ([`Hooks::waits`]). Only a task in review asks
+/// them.
+fn gate_wait(runs: &Runs, id: &str, status: Option<&str>) -> Option<String> {
+    if status != Some("in-review") {
+        return None;
+    }
+    runs.hooks()?.waits(id)
 }
 
 /// The job as `drgnx-job-summary` has it.
@@ -1032,6 +1049,9 @@ pub fn summarize(front: &dyn Host, l: &Loaded) -> JobSummary {
                 .map(|s| (*s).to_owned())
                 .or_else(|| t.row.status.clone());
             o.insert("status".into(), json!(status));
+            if let Some(why) = gate_wait(front.runs(), &t.row.id, t.row.status.as_deref()) {
+                o.insert("waits".into(), json!(why));
+            }
             if let Some(a) = &t.row.agent {
                 o.insert("agent".into(), json!(a));
             }
@@ -1122,7 +1142,10 @@ pub async fn changed(front: &dyn Host, id: &str) {
         [data.get("blocked"), data.get("order"), data.get("profiles")],
         l.tasks
             .iter()
-            .map(|t| json!([t.row.status, t.row.agent, busy.get(&t.row.id)]))
+            .map(|t| {
+                let waits = gate_wait(front.runs(), &t.row.id, t.row.status.as_deref());
+                json!([t.row.status, t.row.agent, busy.get(&t.row.id), waits])
+            })
             .collect::<Vec<_>>(),
         l.open_cards
             .iter()
@@ -1828,7 +1851,7 @@ pub async fn approve_job(
         .write(caller, "coord/job-set", move |tx| {
             let ok = write_jobs::approve_proposal(tx, &jid, &Value::Object(data.clone()), now())?;
             if ok && let Some(p) = &pack {
-                norn::write::evidence::rule_pack(tx, &jid, p, None)?;
+                norn::write::evidence::rule_pack(tx, &jid, p)?;
             }
             Ok(ok)
         })
@@ -2117,4 +2140,24 @@ pub async fn reassign(
 
 pub async fn resume(front: &dyn Host, caller: &Caller, p: WithLimits) -> Result<JobSummary, Error> {
     fallback::resume(front, caller, p).await
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    /// A card of a task whose reviewer did not start offers the review again; with no reason it does not.
+    #[test]
+    fn a_review_that_did_not_start_is_offered_again() {
+        for kind in ["review", "agent", "fallback", "stalled"] {
+            let offers = |data: Value| {
+                let actions = card_actions(kind, &data);
+                actions
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|p| p[0] == "review"))
+            };
+            assert!(offers(json!({"review": "held"})), "{kind}");
+            assert!(!offers(json!({})), "{kind}");
+        }
+    }
 }

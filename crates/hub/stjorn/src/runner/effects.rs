@@ -15,9 +15,10 @@ use crate::runner::{internal, invalid, now};
 use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError, Tx, WTx};
 use runstav::methods::plans::{
-    ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk, PLAN_DEFAULT_LIMIT,
-    PLAN_MAX_LIMIT, PlanStep, PlanTask, PlanView, PlanWritten, REPORTS_DEFAULT_LIMIT,
-    REPORTS_MAX_LIMIT, Report, ReportSubmit, Reports, ReportsParams, TaskId, WriteParams,
+    AcceptParams, Accepted, ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk,
+    PLAN_DEFAULT_LIMIT, PLAN_MAX_LIMIT, PlanStep, PlanTask, PlanView, PlanWritten,
+    REPORTS_DEFAULT_LIMIT, REPORTS_MAX_LIMIT, Report, ReportSubmit, Reports, ReportsParams, TaskId,
+    WriteParams,
 };
 use runstav::page::{Page, page_vec};
 use runstav::registry::Class;
@@ -25,6 +26,7 @@ use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Changes, Ent, Origin};
 use urdr::graph::schema::SENTINEL;
 
@@ -200,6 +202,15 @@ pub fn str_of(e: &Ent, key: &str) -> Option<String> {
     e.data.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// The number of the plan task with DATA and BODY.  A record of a file says it in its heading: data made when
+/// `Task 0.1` was read as `0` holds `0` until the piece is read again.
+pub(crate) fn number_of<'a>(data: &'a Value, body: Option<&'a str>) -> Option<&'a str> {
+    data.get("records")
+        .and(body)
+        .and_then(saga::md::piece_number)
+        .or_else(|| data.get("number").and_then(Value::as_str))
+}
+
 /// The version of a plan: the latest change to it or to one of its tasks.
 fn version(conn: &Tx, plan: i64) -> Result<u64, CoordError> {
     let v: i64 = conn.query_row(
@@ -232,7 +243,8 @@ pub fn load(conn: &Tx, id: &str) -> Result<Loaded, CoordError> {
     for n in dsts(conn, plan.n, "parent_of")? {
         ents.extend(live(conn, n)?.filter(|e| e.kind == "task"));
     }
-    let number = |e: &Ent| str_of(e, "number").unwrap_or_else(|| e.id.clone());
+    let number =
+        |e: &Ent| number_of(&e.data, e.body.as_deref()).map_or_else(|| e.id.clone(), str::to_owned);
     let (mut roles, mut profiles, mut bodies) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let mut tasks = Vec::new();
     for e in &ents {
@@ -315,6 +327,24 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         &scope_key,
     )?;
     let scope = scope_of(f, c).await?;
+    let judged = if c.class == Class::Agent {
+        let deny = f
+            .tools()
+            .graph()
+            .map(|g| g.deny.clone())
+            .ok_or_else(|| invalid("the graph store is not open".to_owned()))?;
+        let number = deny.number();
+        let kept = norn::kept::kept_out(&f.writer().db, &deny)
+            .await
+            .map_err(fail)?;
+        kept.judge(vec![id.clone()]).await.map_err(fail)?;
+        if kept.keeps(&id) {
+            return Err(invalid(kept.note().unwrap_or_default()));
+        }
+        Some((kept, deny, number))
+    } else {
+        None
+    };
     let mut view = f
         .writer()
         .db
@@ -327,6 +357,15 @@ pub async fn plans_get(f: &dyn Host, c: &Caller, p: ByPlan) -> Result<PlanView, 
         })
         .await
         .map_err(fail)?;
+    if let Some((kept, deny, number)) = &judged {
+        kept.judge(view.tasks.iter().map(|t| t.id.clone()).collect())
+            .await
+            .map_err(fail)?;
+        view.tasks.retain(|t| !kept.keeps(&t.id));
+        if deny.moved_since(*number).await {
+            return Err(invalid(norn::deny::LIST_MOVED.to_owned()));
+        }
+    }
     // a task is named by its number in the plan, which is unique
     let (tasks, info) = page_vec(
         std::mem::take(&mut view.tasks),
@@ -455,15 +494,24 @@ pub async fn may_change(
     }
 }
 
+/// The task of PLAN with NUMBER; refused when two have it, so none is picked for the caller.
 fn task_by_number(conn: &Tx, plan: i64, number: &str) -> Result<Option<Ent>, CoordError> {
+    let mut found: Vec<Ent> = Vec::new();
     for n in dsts(conn, plan, "parent_of")? {
         if let Some(e) = live(conn, n)?.filter(|e| e.kind == "task")
-            && str_of(&e, "number").as_deref() == Some(number)
+            && number_of(&e.data, e.body.as_deref()) == Some(number)
         {
-            return Ok(Some(e));
+            found.push(e);
         }
     }
-    Ok(None)
+    if found.len() > 1 {
+        let ids: Vec<&str> = found.iter().map(|e| e.id.as_str()).collect();
+        return Err(CoordError::Refused(format!(
+            "{number} is the number of more than one task of this plan: {}; give one of their headings another number",
+            ids.join(" and ")
+        )));
+    }
+    Ok(found.pop())
 }
 
 pub fn write_plan(
@@ -544,7 +592,7 @@ pub fn write_plan(
                 tx,
                 norn::plan::PlanOp::Create(norn::plan::PlanNew {
                     id: None,
-                    project,
+                    home: project.map_or_else(|| norn::project::home_of_writer(tx), Home::project),
                     title,
                     body: None,
                     status: None,
@@ -630,6 +678,18 @@ pub fn write_plan(
                             .collect()
                     });
                     let old = e.body.clone().unwrap_or_default();
+                    // a reason that this one replaces is kept as a note of the task
+                    if let (Some(_), Some(reason)) = (&w.status, &w.reason)
+                        && saga::status::status_reason(&old).as_deref() != Some(reason.as_str())
+                        && let Some(was) = saga::status::full_reason(&old)
+                    {
+                        norn::tracker::ops::add_note(
+                            tx,
+                            &e,
+                            "progress",
+                            &format!("The reason on the status line before this one: {was}"),
+                        )?;
+                    }
                     let new = saga::plan::rewrite_task(
                         &old,
                         &saga::plan::TaskRewrite {
@@ -681,7 +741,7 @@ pub fn write_plan(
                     tx,
                     norn::lifecycle::task::Birth {
                         id,
-                        project: plan.project,
+                        home: Home::like(&plan),
                         title: Some(
                             w.title
                                 .as_ref()
@@ -1087,15 +1147,16 @@ pub fn report_of(conn: &Tx, e: &Ent) -> Result<Report, CoordError> {
 
 pub async fn reports_get(f: &dyn Host, c: &Caller, p: ReportsParams) -> Result<Reports, Error> {
     let scope = scope_of(f, c).await?;
-    reports_get_in(f, scope, p).await
+    Ok(reports_get_in(f, scope, p).await?.0)
 }
 
-/// `reports/get` for a caller whose reach is SCOPE: a report or task of another project is refused.
+/// `reports/get` for a caller whose reach is SCOPE: a report or task of another project is refused. With the answer,
+/// the line that says how many reports the deny list left out of it.
 pub async fn reports_get_in(
     f: &dyn Host,
     scope: Scope,
     p: ReportsParams,
-) -> Result<Reports, Error> {
+) -> Result<(Reports, Option<String>), Error> {
     // the cursor is read before the task: a cursor of another task is refused first
     let scope_key = format!(
         "reports/get|{}|{}",
@@ -1109,7 +1170,9 @@ pub async fn reports_get_in(
         REPORTS_MAX_LIMIT,
         &scope_key,
     )?;
-    let all = f
+    // an agent's answer is judged; the user's own lacks nothing
+    let judged = !matches!(scope, Scope::Anyone);
+    let mut all = f
         .writer()
         .db
         .read(move |c| {
@@ -1138,13 +1201,29 @@ pub async fn reports_get_in(
         })
         .await
         .map_err(fail)?;
+    let mut note = None;
+    if judged {
+        // a report goes with its task: the deny list judges each before the page is cut, and is asked again before
+        // the answer leaves
+        let number = f.tools().graph().map(|g| (g.deny.clone(), g.deny.number()));
+        let held = crate::brief::held(f, all.iter().map(|r| r.id.clone()).collect()).await;
+        all.retain(|r| !held.contains(&r.id));
+        if let Some((deny, number)) = number
+            && deny.moved_since(number).await
+        {
+            return Err(refuse(norn::deny::LIST_MOVED));
+        }
+        note = (!held.is_empty())
+            .then(|| format!("{} report(s) are kept out by your deny list", held.len()));
+    }
     // a report is named by its id, which is unique
     let (reports, info) = page_vec(all, &page, &scope_key, |r: &Report| r.id.clone())?;
-    Ok(Reports {
+    let reports = Reports {
         reports,
         next: info.next,
         remaining: info.remaining,
-    })
+    };
+    Ok((reports, note))
 }
 
 /// The task entity of a session's `task` and `job` (a `task:` id, `JOB#N`, or `N` with the job).
@@ -1282,7 +1361,7 @@ pub async fn record_conclusion_fallback(
                 Record {
                     id: id.clone(),
                     kind: "note".into(),
-                    project: task_ent.project,
+                    home: Home::like(&task_ent),
                     title: Some(runstav::text::one_line(&block.text, 80, false)),
                     status: None,
                     body: Some(block.text.clone()),
@@ -1367,13 +1446,17 @@ pub fn link_commits_in(
         if entity::by_id(tx.sql(), &id)?.is_some() {
             continue;
         }
-        let project = tx.meta().project;
+        // the commit is its session's work; a session with no record: the repository's
+        let home = match entity::by_id(tx.sql(), &format!("session:{session}"))? {
+            Some(s) => Home::like(&s),
+            None => norn::project::home_at(tx.sql(), repo)?,
+        };
         let c = recorded::create(
             tx,
             Record {
                 id: id.clone(),
                 kind: "commit".into(),
-                project,
+                home,
                 title: Some(subject.clone()),
                 status: None,
                 body: None,
@@ -1600,6 +1683,50 @@ pub fn later_hunks(b: &saman::Blocking, repo: &Path, commits: &[String]) -> Vec<
         }
     }
     out
+}
+
+/// `decisions/accept`: the user accepts a proposed decision.
+pub async fn decision_accept(
+    f: &dyn Host,
+    _c: &Caller,
+    p: AcceptParams,
+) -> Result<Accepted, Error> {
+    let raw = p.decision.as_str().to_owned();
+    let number = raw
+        .strip_prefix("decision:")
+        .unwrap_or(&raw)
+        .trim_start_matches('#')
+        .to_owned();
+    let n: i64 = number.parse().map_err(|_| {
+        Error::new(
+            ErrorCode::InvalidParams,
+            format!("{raw} is not a decision number"),
+        )
+    })?;
+    let at = crate::clock::wall_secs();
+    f.writer()
+        .db
+        .write(
+            urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "decisions/accept"),
+            move |tx| {
+                if norn::write::decisions::accept(tx, n, "user", at)? {
+                    Ok(())
+                } else {
+                    Err(CoordError::Refused(format!(
+                        "decision {n} is not there or is not proposed: only a proposed decision is accepted"
+                    )))
+                }
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => Error::new(ErrorCode::InvalidParams, m),
+            e => fail(e),
+        })?;
+    Ok(Accepted {
+        decision: format!("decision:{n}"),
+        status: "current".into(),
+    })
 }
 
 pub async fn decision_effects(

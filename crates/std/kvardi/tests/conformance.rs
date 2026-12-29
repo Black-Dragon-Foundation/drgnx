@@ -1,7 +1,9 @@
 //! The scale-zoom standard's conformance test: four zoom levels on a display's scale, one rounding rule, a scale per
 //! display (docs/develop/standards/scale-zoom.md).
 
-use kvardi::{DisplayId, Lp, MAX_ZOOM, MIN_ZOOM, Px, Rect, Scale, Screens, Window, clamp_zoom};
+use kvardi::{
+    DevicePos, DisplayId, Lp, MAX_ZOOM, MIN_ZOOM, Px, Rect, Scale, Screens, Window, clamp_zoom,
+};
 
 fn two_displays() -> Screens {
     // a 1.0 display on the left and a 1.5 display on the right, side by side
@@ -287,10 +289,50 @@ fn pixels_add_subtract_and_scale_by_whole_numbers() {
 
 #[test]
 fn a_logical_length_reaches_pixels_only_through_the_scale() {
-    // `Px + Lp` is not defined (a compile-fail test in glitnir proves the other side); the one road is `to_px`
     let s = Scale {
-        output: 2.0,
+        output: 1.5,
         ..Scale::default()
     };
-    assert_eq!(Lp(3.0).to_px(&s) + 1, Px(7));
+    let px: Px = Lp(10.0).to_px(&s);
+    assert_eq!(px, Px(15));
+}
+
+/// The place that a pointer's pixel stands for is in what is painted over that pixel and in nothing else, also for an
+/// edge that lies a hair from a half pixel.
+#[test]
+fn the_place_of_a_pixel_is_in_what_is_painted_there_and_in_nothing_else() {
+    for scale120 in 120..=480u16 {
+        for window in [0.5, 0.7, 1.0, 1.1, 1.2] {
+            let s = Scale {
+                output: f32::from(scale120) / 120.0,
+                window,
+                ..Scale::default()
+            };
+            // before the window too (a drag that left it), and far into a very wide one
+            let large = [10_000, 32_767, 65_535, 100_000];
+            for p in (-400..4000).step_by(19).chain(large) {
+                let centre = f64::from(p) + 0.5;
+                let at = s.window_pos(DevicePos { x: centre, y: 0.0 });
+                let place = s.lp_at(at).0.0;
+                let near = (centre / f64::from(s.effective())) as f32;
+                for edge in [
+                    near.next_down().next_down(),
+                    near.next_down(),
+                    near,
+                    near.next_up(),
+                    near.next_up().next_up(),
+                ] {
+                    // before the window a length at an exact half rounds away from zero; nothing is painted there
+                    if p < 0 && f64::from(edge) * f64::from(s.effective()) == centre {
+                        continue;
+                    }
+                    assert_eq!(
+                        edge > place,
+                        Lp(edge).to_px(&s).0 > p,
+                        "pixel {p} at {scale120}/120 with zoom {window}: edge {edge}, place {place}"
+                    );
+                }
+            }
+        }
+    }
 }

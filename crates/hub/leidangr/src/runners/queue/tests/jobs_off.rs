@@ -1,6 +1,6 @@
-//! The user's switch that keeps every job off this machine (`runner switch --jobs off`): placement refuses this machine
-//! with a typed wait that names the switch, the other machines take the jobs, a job fixed here waits and never starts,
-//! and the word survives a hub restart.
+//! The user's pause of a runner (`runner pause NAME`; for this machine also `runner switch --jobs off`): placement refuses
+//! the runner with a typed wait that names the pause, the other machines take the jobs, a job fixed there waits and never
+//! starts, and its health check waits. The registry's record keeps the word across a hub restart (its own tests).
 //! test-pattern: [D] pure (the queue's links are fed by hand; no clock, no process, no socket).
 
 use super::*;
@@ -98,8 +98,8 @@ fn a_job_pinned_here_waits_for_the_switch_and_starts_when_it_is_on() {
             assert!(t.starts.is_empty(), "started here: {:?}", t.starts);
             let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
             assert!(
-                waiting.contains("local: this machine's jobs are switched off")
-                    && waiting.contains("ratatoskr runner switch --jobs on"),
+                waiting.contains("local: paused by user")
+                    && waiting.contains("drgnx runner resume local"),
                 "{waiting}"
             );
             assert!(
@@ -135,10 +135,7 @@ fn a_stage_pinned_to_this_machines_runner_waits_while_jobs_are_off() {
                 "offered to this machine's runner"
             );
             let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
-            assert!(
-                waiting.contains("local: this machine's jobs are switched off"),
-                "{waiting}"
-            );
+            assert!(waiting.contains("local: paused by user"), "{waiting}");
             jobs(&q, true, 101);
             q.tick(101);
             assert_eq!(
@@ -150,10 +147,11 @@ fn a_stage_pinned_to_this_machines_runner_waits_while_jobs_are_off() {
     .unwrap();
 }
 
-// [D] pure: the word is kept in the job store: a queue opened again over the same file, its machine new, has the switch
-// off, and the switch turned on again is kept the same way
+// [D] pure (runner faults, item 4: one store for what the user set on a runner): the switches are the registry's record's
+// (`registry/tests/pause.rs`), and the queue holds only the copy it is given: a queue opened again over the same job store
+// has the defaults, whatever the old one was given
 #[test]
-fn the_switch_survives_a_hub_restart() {
+fn the_job_store_keeps_no_switch() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -161,76 +159,153 @@ fn the_switch_survives_a_hub_restart() {
                 let (q, _rx) = test_queue(b, dir.path(), None, false);
                 assert!(q.local.jobs_on(), "on by default");
                 jobs(&q, false, 100);
+                q.switches_on_owner(
+                    SwitchParams {
+                        battery_ok: Some(false),
+                        heavy_for_min: Some(60),
+                        ..SwitchParams::default()
+                    },
+                    100,
+                );
                 q.flush().await;
                 assert!(q.end(b).is_some(), "the old queue ended");
             }
             let (again, _rx) = test_queue(b, dir.path(), None, false);
-            assert!(!again.local.jobs_on(), "off after the restart");
-            jobs(&again, true, 200);
-            again.flush().await;
-            assert!(again.end(b).is_some(), "the second queue ended");
-            let (third, _rx) = test_queue(b, dir.path(), None, false);
-            assert!(third.local.jobs_on(), "on after the second restart");
+            assert!(again.local.jobs_on(), "the defaults after the restart");
+            assert_eq!(again.local.switches(), (true, None));
         })
     })
     .unwrap();
 }
 
-// [D] pure: the laptop's three switches are kept in the job store as `jobs` is: a queue opened again over the same file has
-// them as set (a laptop-only mode that has run out is not on), and switches put back to their defaults leave nothing to
-// restore
+// [D] pure (the user, 2026-12-20: "runner pause NAME"): a paused runner is offered no job: a stage fixed to it waits with
+// the reason that names the pause and the command that ends it; its health check waits too; resume offers it the stage
+// and makes its check due
 #[test]
-fn the_laptop_switches_survive_a_hub_restart() {
+fn a_paused_runner_gets_no_job_and_no_health_check_until_it_resumes() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            {
-                let (q, _rx) = test_queue(b, dir.path(), None, false);
-                assert_eq!(q.local.switches(), (false, None, None), "defaults");
-                let s = q.switches_on_owner(
-                    SwitchParams {
-                        battery_ok: Some(true),
-                        heavy_for_min: Some(90),
-                        max_job_mib: Some(4096),
-                        ..SwitchParams::default()
-                    },
-                    1000,
+            let q = two_machines(b, dir.path());
+            q.set_paused_on_owner("r1", true);
+            assert!(q.paused_on_owner("r1"));
+            let mut s = stage_job("x1", Priority::P3, 64);
+            s.place.machine = Machine::Runner("r1".into());
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            assert!(
+                q.core(|st| st.attempts.current("x1").is_none()),
+                "offered to the paused runner"
+            );
+            let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(
+                waiting.contains("r1: paused by user")
+                    && waiting.contains("drgnx runner resume r1"),
+                "{waiting}"
+            );
+            q.check_now_on_owner("r1");
+            q.tick(101);
+            assert!(
+                q.core(|st| st.runners.get("r1").is_some_and(|r| r.check.is_none())),
+                "a paused runner's health check waits"
+            );
+            q.set_paused_on_owner("r1", false);
+            q.tick(102);
+            assert!(
+                q.core(|st| st.runners.get("r1").is_some_and(|r| r.check.is_some())),
+                "resume makes its check due"
+            );
+            assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r1"));
+        })
+    })
+    .unwrap();
+}
+
+/// What became of stage `x1`, which needs the feature `gpu-x` and may go to ON only, on [`two_machines`] and a runner
+/// `r2`, when only HAS has the feature and PAUSED is paused: the refusals it ended with, or none while it waits.
+fn ended_with(
+    b: &saman::Blocking,
+    on: Machine,
+    has: &str,
+    paused: &str,
+) -> (tempfile::TempDir, TestQueue, Option<Vec<Refusal>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let q = two_machines(b, dir.path());
+    add(&q, "r2", 600);
+    hello(&q, "r2", true, 100);
+    ready(&q, "r2", 8000, &[], &[], 100);
+    // both runners' probes answered: what they do not offer is lacking there
+    for r in ["r1", "r2"] {
+        q.set_features_on_owner(r, vec![]);
+    }
+    q.set_features_on_owner(has, vec!["gpu-x".into()]);
+    q.set_paused_on_owner(paused, true);
+    let mut s = stage_job("x1", Priority::P3, 64);
+    s.spec.features = vec!["gpu-x".into()];
+    s.place.machine = on;
+    q.submit_on_owner(s, 100);
+    q.tick(100);
+    let end = match q.job_on_owner("x1").unwrap().phase {
+        Phase::Ended(End {
+            how: jb::How::NoMachine(each),
+            ..
+        }) => Some(each),
+        Phase::Ready { .. } => None,
+        p => panic!("{p:?}"),
+    };
+    (dir, q, end)
+}
+
+// [D] pure (the fleet's image job of 2026-12-23, which waited for ever): a machine that the job may not go to refuses it for
+// good, paused or not. A stage fixed to r1, which refuses it until the user acts, ends with r1's reason though this
+// machine, or another runner, is paused: no resume of theirs could start it
+#[test]
+fn a_pause_of_a_machine_the_job_may_not_go_to_holds_no_job() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for paused in [LOCAL, "r2"] {
+                let (_dir, _q, end) = ended_with(b, Machine::Runner("r1".into()), paused, paused);
+                let each = end.unwrap_or_else(|| panic!("{paused} paused: it waits for ever"));
+                let of = |m: &str| each.iter().find(|r| r.machine == m).unwrap();
+                assert!(
+                    matches!(of("r1").reason, WaitReason::Features(_)),
+                    "{each:?}"
                 );
-                assert_eq!(s.heavy_until, Some(1000 + 90 * 60));
-                q.flush().await;
-                assert!(q.end(b).is_some(), "the old queue ended");
+                assert_eq!(
+                    (&of(paused).reason, &of(paused).class),
+                    (&WaitReason::Pinned("r1".into()), &Class::Never),
+                    "{each:?}"
+                );
             }
-            let (again, _rx) = test_queue(b, dir.path(), None, false);
-            assert_eq!(
-                again.local.switches(),
-                (true, Some(1000 + 90 * 60), Some(4096)),
-                "as set, after the restart"
-            );
-            assert!(
-                again.local.heavy_mode_at(2000),
-                "the mode is on in its time"
-            );
-            assert!(
-                !again.local.heavy_mode_at(1000 + 90 * 60 + 1),
-                "and over after it"
-            );
-            again.switches_on_owner(
-                SwitchParams {
-                    battery_ok: Some(false),
-                    heavy_for_min: Some(0),
-                    max_job_mib: Some(0),
-                    ..SwitchParams::default()
-                },
-                3000,
-            );
-            again.flush().await;
-            assert!(again.end(b).is_some(), "the second queue ended");
-            let (third, _rx) = test_queue(b, dir.path(), None, false);
-            assert_eq!(
-                third.local.switches(),
-                (false, None, None),
-                "defaults again after the second restart"
-            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a paused machine that the job may go to is waited for, whether the job is fixed to it or free, and the resume
+// starts the job there
+#[test]
+fn a_job_waits_for_the_resume_of_a_machine_it_may_go_to() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for paused in [LOCAL, "r2"] {
+                for on in [Machine::Auto, Machine::Runner(paused.into())] {
+                    let (_dir, q, end) = ended_with(b, on.clone(), paused, paused);
+                    assert!(end.is_none(), "{paused} paused, on {on:?}: {end:?}");
+                    let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+                    assert!(
+                        waiting.contains(&format!("{paused}: paused by user")),
+                        "{waiting}"
+                    );
+                    q.set_paused_on_owner(paused, false);
+                    q.tick(101);
+                    assert_eq!(
+                        q.row_on_owner("x1").unwrap().machine.as_deref(),
+                        Some(paused),
+                        "on {on:?}"
+                    );
+                }
+            }
         })
     })
     .unwrap();

@@ -11,23 +11,27 @@
 //!   reaches an agent's wake labelled.
 
 use eitri::{FsError, Kind};
+use forseti::artifact::glob_ok;
 use forseti::{JobSpec, RunnerTrust};
+use hofr::JobRef;
 use rustix::fs::Mode;
 use rustix::io::Errno;
-use sleipnir::proto::JobRef;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+use hofr::OUTPUTS_MAX;
+
+use super::returned_write;
 
 /// The hub's copy of a job's live log; beyond it the copy is cut in the middle and the whole stays on the runner.
 pub const LOG_MAX: u64 = 64 << 20;
 /// A job's test reports.
 pub const REPORTS_MAX: u64 = 16 << 20;
-/// A job's declared outputs; larger ones stay in the runner's artifact store.
-pub const OUTPUTS_MAX: u64 = 256 << 20;
 /// A job's `changes.patch`.
 pub const PATCH_MAX: u64 = 16 << 20;
 
@@ -106,7 +110,7 @@ pub fn write(
     rel: &[u8],
     bytes: &[u8],
 ) -> Result<PathBuf, Refusal> {
-    write_mode(b, job_dir, rel, bytes, 0o644)
+    write_mode(b, job_dir, rel, &mut &bytes[..], 0o644)
 }
 
 /// [`write`] with the file's MODE.
@@ -114,7 +118,7 @@ fn write_mode(
     b: &saman::Blocking,
     job_dir: BorrowedFd<'_>,
     rel: &[u8],
-    bytes: &[u8],
+    from: &mut dyn Read,
     mode: u32,
 ) -> Result<PathBuf, Refusal> {
     let path = path_ok(rel)?;
@@ -124,34 +128,44 @@ fn write_mode(
             path.display()
         )));
     }
+    folders_for(b, job_dir, &path)?;
     let fail = |e: FsError| Refusal(format!("{}: {e}", path.display()));
-    // the folders on the way, each opened beneath the job's folder (a link is refused, never followed) or made in the
-    // one before it
+    eitri::write_regular_from(b, job_dir, &path, from, mode).map_err(fail)?;
+    Ok(path)
+}
+
+/// The folders on the way to PATH beneath the open folder DIR, each opened beneath it (a link is refused, never
+/// followed) or made in the one before it.
+pub(super) fn folders_for(
+    b: &saman::Blocking,
+    dir: BorrowedFd<'_>,
+    path: &Path,
+) -> Result<(), Refusal> {
+    let fail = |e: FsError| Refusal(format!("{}: {e}", path.display()));
     let mut at = PathBuf::new();
     for c in path.parent().into_iter().flat_map(Path::components) {
         let next = at.join(c);
-        match eitri::open_beneath(b, job_dir, &next, Kind::Dir) {
+        match eitri::open_beneath(b, dir, &next, Kind::Dir) {
             Ok(_) => {}
             Err(FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 let mode = Mode::from_raw_mode(0o755);
                 let made = if at.as_os_str().is_empty() {
-                    rustix::fs::mkdirat(job_dir, c.as_os_str(), mode)
+                    rustix::fs::mkdirat(dir, c.as_os_str(), mode)
                 } else {
-                    let parent = eitri::open_beneath(b, job_dir, &at, Kind::Dir).map_err(fail)?;
+                    let parent = eitri::open_beneath(b, dir, &at, Kind::Dir).map_err(fail)?;
                     rustix::fs::mkdirat(&parent.fd, c.as_os_str(), mode)
                 };
                 match made {
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(e) => return Err(fail(e.into())),
                 }
-                eitri::open_beneath(b, job_dir, &next, Kind::Dir).map_err(fail)?;
+                eitri::open_beneath(b, dir, &next, Kind::Dir).map_err(fail)?;
             }
             Err(e) => return Err(fail(e)),
         }
         at = next;
     }
-    eitri::write_regular(b, job_dir, &path, bytes, mode).map_err(fail)?;
-    Ok(path)
+    Ok(())
 }
 
 /// A header field's octal number (NUL or space ended; empty is 0), or none.
@@ -212,18 +226,46 @@ fn pax_value<'a>(body: &'a [u8], key: &[u8]) -> Result<Option<&'a [u8]>, String>
 
 /// The entries of the tar archive TAR if it holds only regular files and folders at paths that pass, or why not.
 pub fn archive_ok(tar: &[u8]) -> Result<Vec<Entry>, Refusal> {
-    Ok(entries(tar)?.into_iter().map(|(e, _)| e).collect())
+    let found = entries(&mut std::io::Cursor::new(tar), tar.len() as u64)?;
+    Ok(found.into_iter().map(|(e, _)| e).collect())
 }
 
-/// [`archive_ok`]'s entries, each with where its bytes are in TAR.
-fn entries(tar: &[u8]) -> Result<Vec<(Entry, std::ops::Range<usize>)>, Refusal> {
+/// The most bytes of one long-name or pax record.
+const NAMES_MAX: u64 = 64 << 10;
+
+/// The BYTES-long piece of TAR that starts at AT.
+fn piece<R: Read + Seek>(tar: &mut R, at: u64, bytes: u64) -> Result<Vec<u8>, Refusal> {
+    let mut out = vec![0; usize::try_from(bytes).unwrap_or(0)];
+    tar.seek(SeekFrom::Start(at))
+        .and_then(|_| tar.read_exact(&mut out))
+        .map_err(|e| Refusal(format!("the archive: {e}")))?;
+    Ok(out)
+}
+
+/// The bytes of TAR that AT names, to be read a part at a time.
+fn at_entry<'a, R: Read + Seek>(
+    tar: &'a mut R,
+    at: &std::ops::Range<u64>,
+) -> Result<std::io::Take<&'a mut R>, Refusal> {
+    tar.seek(SeekFrom::Start(at.start))
+        .map_err(|e| Refusal(format!("the archive: {e}")))?;
+    Ok(tar.take(at.end - at.start))
+}
+
+/// [`archive_ok`]'s entries, each with where its bytes are in TAR, which is LEN bytes long. Only headers and names are
+/// held.
+fn entries<R: Read + Seek>(
+    tar: &mut R,
+    len: u64,
+) -> Result<Vec<(Entry, std::ops::Range<u64>)>, Refusal> {
     let bad = |why: String| Refusal(format!("the archive: {why}"));
-    let (mut out, mut at) = (Vec::new(), 0usize);
+    let (mut out, mut at) = (Vec::new(), 0u64);
     let (mut long, mut pax): (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
     loop {
-        let h = tar
-            .get(at..at + 512)
-            .ok_or_else(|| bad("it ends inside a header, or has no end".into()))?;
+        if at.checked_add(512).is_none_or(|end| end > len) {
+            return Err(bad("it ends inside a header, or has no end".into()));
+        }
+        let h = &piece(tar, at, 512)?[..];
         if h.iter().all(|b| *b == 0) {
             return Ok(out);
         }
@@ -246,13 +288,17 @@ fn entries(tar: &[u8]) -> Result<Vec<(Entry, std::ops::Range<usize>)>, Refusal> 
         }
         let size = octal(&h[124..136]).ok_or_else(|| bad("a size that isn't octal".into()))?;
         let start = at + 512;
-        let end = usize::try_from(size)
-            .ok()
-            .and_then(|s| start.checked_add(s))
-            .filter(|e| *e <= tar.len())
+        let end = start
+            .checked_add(size)
+            .filter(|e| *e <= len)
             .ok_or_else(|| bad(format!("the entry at byte {at} is cut short")))?;
-        let data = &tar[start..end];
         let typ = h[156];
+        let data = match typ {
+            b'L' | b'x' | b'g' if size <= NAMES_MAX => piece(tar, start, size)?,
+            b'L' | b'x' | b'g' => return Err(bad(format!("a name record of {size} bytes"))),
+            _ => Vec::new(),
+        };
+        let data = &data[..];
         match typ {
             b'L' => long = Some(cstr(data).to_vec()),
             b'x' => {
@@ -466,12 +512,6 @@ pub fn protected(rel: &Path) -> Option<String> {
         .map(|c| c.to_string_lossy().into_owned())
 }
 
-/// Whether PATH matches the `writes` glob PATTERN: the runner's own match ([`sleipnir::sync::returned::glob_ok`]), so
-/// both sides pick the same files.
-pub(crate) fn glob_ok(pattern: &str, path: &str) -> bool {
-    sleipnir::sync::returned::glob_ok(pattern, path)
-}
-
 /// Whether PATCH may be applied to the caller's tree: every path is one of JOB's `writes` globs, none is protected,
 /// under `.git`, a link, a submodule or outside the tree, no executable bit changes, each file is at its SUBMIT hash
 /// (path → blob id at submit; a created file has none), it comes from the job's current ATTEMPT (its number and
@@ -611,6 +651,23 @@ pub struct Back {
     pub trust: RunnerTrust,
 }
 
+/// Why the writes of a patch are not in the history before they are made.
+#[derive(Debug)]
+pub enum Unrecorded {
+    /// The history answered that it cannot record them.
+    Failed(String),
+    /// No answer came.
+    NoAnswer(String),
+}
+
+impl fmt::Display for Unrecorded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unrecorded::Failed(why) | Unrecorded::NoAnswer(why) => f.write_str(why),
+        }
+    }
+}
+
 /// The files an applied patch writes, each with its new bytes (none: removed), told to the history first.
 pub type Writes = [(String, Option<Vec<u8>>)];
 
@@ -625,7 +682,7 @@ pub fn take_back(
     dir: &Path,
     back: &Back,
     held: bool,
-    record: &dyn Fn(&Path, &Writes) -> Result<(), String>,
+    record: &dyn Fn(&Path, &Writes) -> Result<(), Unrecorded>,
 ) -> Vec<String> {
     use super::queue::returned_file;
     let mut lines = Vec::new();
@@ -644,8 +701,9 @@ pub fn take_back(
             ));
         }
     }
-    if let Ok(tar) = eitri::fs::read(b, returned_file(dir, "outputs", "")) {
-        match unpack(b, &dir.join("outputs"), &tar) {
+    if let Ok(mut tar) = eitri::fs::open(b, returned_file(dir, "outputs", "")) {
+        let len = tar.metadata().map_or(0, |m| m.len());
+        match unpack(b, &dir.join("outputs"), &mut tar, len) {
             Ok(0) => {}
             Ok(n) => lines.push(format!(
                 "its outputs: {n} file{} in {}",
@@ -664,17 +722,26 @@ pub fn take_back(
             apply(b, back, &bytes, &dir.join("apply"), record)
         };
         match applied {
-            Ok(n) => lines.push(format!(
-                "runner {}'s changes were applied to {n} file{}",
-                back.runner,
-                if n == 1 { "" } else { "s" }
-            )),
-            Err((files, why)) => {
+            Ok((n, told)) => {
                 lines.push(format!(
+                    "runner {}'s changes were applied to {n} file{}",
+                    back.runner,
+                    if n == 1 { "" } else { "s" }
+                ));
+                lines.extend(told);
+            }
+            Err((files, why)) => {
+                let kept = format!(
                     "{} (kept in {})",
                     review_card(&back.runner, files),
                     returned_file(dir, "patch", "").display()
-                ));
+                );
+                // the check's result says it too, from this file (`Queue::not_here`)
+                annall::done(
+                    eitri::fs::write(b, returned_file(dir, "patch", ".review"), &kept),
+                    "the kept patch's word for its check",
+                );
+                lines.push(kept);
                 lines.extend(why.into_iter().map(|w| format!("  not applied: {w}")));
             }
         }
@@ -683,8 +750,13 @@ pub fn take_back(
 }
 
 /// The returned archive TAR, checked by [`archive_ok`] and its files written beneath OUT (made afresh); how many.
-fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal> {
-    let found = entries(tar)?;
+fn unpack<R: Read + Seek>(
+    b: &saman::Blocking,
+    out: &Path,
+    tar: &mut R,
+    len: u64,
+) -> Result<usize, Refusal> {
+    let found = entries(tar, len)?;
     let fail = |e: std::io::Error| Refusal(format!("{}: {e}", out.display()));
     match eitri::fs::remove_dir_all(b, out) {
         Ok(()) => {}
@@ -699,7 +771,7 @@ fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal>
             b,
             fd.as_fd(),
             e.path.as_os_str().as_bytes(),
-            &tar[at.clone()],
+            &mut at_entry(tar, at)?,
             if e.exec { 0o755 } else { 0o644 },
         )?;
         n += 1;
@@ -725,8 +797,8 @@ fn apply(
     back: &Back,
     bytes: &[u8],
     scratch: &Path,
-    record: &dyn Fn(&Path, &Writes) -> Result<(), String>,
-) -> Result<usize, (usize, Vec<String>)> {
+    record: &dyn Fn(&Path, &Writes) -> Result<(), Unrecorded>,
+) -> Result<(usize, Vec<String>), (usize, Vec<String>)> {
     let patch = Patch::parse(back.from.clone(), bytes).map_err(|r| (0, vec![r.0]))?;
     let files = patch.files.len();
     let kept = |why: String| (files, vec![why]);
@@ -818,28 +890,42 @@ fn apply(
         .iter()
         .map(|(p, b, _)| (p.clone(), b.clone()))
         .collect();
-    if let Err(e) = record(tree, &told) {
-        tracing::info!(
+    match record(tree, &told) {
+        Ok(()) => {}
+        Err(Unrecorded::Failed(e)) => tracing::info!(
             "{}: the returned changes are not in the history: {e}",
             tree.display()
-        );
+        ),
+        // the history may hold nothing of what the writes replace: nothing is written
+        Err(Unrecorded::NoAnswer(e)) => {
+            return Err(kept(format!("the history did not answer: {e}")));
+        }
     }
-    for (rel, b, mode) in &writes {
-        let done = match b {
-            Some(b) => write_mode(b2, root.as_fd(), rel.as_bytes(), b, *mode).map(|_| ()),
-            None => eitri::remove_beneath(b2, root.as_fd(), Path::new(rel))
-                .map_err(|e| Refusal(format!("{rel}: {e}"))),
+    let mut told = Vec::new();
+    for (rel, new, mode) in &writes {
+        let had = held.iter().find(|(p, _)| p == Path::new(rel));
+        let change = returned_write::Change {
+            rel,
+            had: had.map(|(_, bytes)| eitri::safe::id(bytes)),
+            new: new.as_deref(),
+            mode: *mode,
         };
         // a write that fails halfway leaves the others: said, never undone behind the user's back
-        done.map_err(|r| kept(format!("written in part: {r}")))?;
+        let done = returned_write::write(b2, tree, root.as_fd(), &change).map_err(|e| {
+            let before = told
+                .iter()
+                .fold(String::new(), |all, t| format!("{all}; {t}"));
+            kept(format!("written in part: {e}{before}"))
+        })?;
+        told.extend(done.map(|note| format!("{rel}: written, and {note}")));
     }
-    Ok(writes.len())
+    Ok((writes.len(), told))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::Nonce;
+    use hofr::Nonce;
     use std::os::fd::{AsFd, OwnedFd};
 
     fn refused(r: Result<PathBuf, Refusal>) -> bool {
@@ -1414,6 +1500,50 @@ mod tests {
         .unwrap();
     }
 
+    /// A file that a program has open for writing is not written by a returned patch, and the patch is kept.
+    #[test]
+    fn a_returned_patch_does_not_write_a_file_that_a_program_writes() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+            });
+            let writer = eitri::fs::append(b, tree.join("README"), false).unwrap();
+            let lines = take_back(b, &job, &back(&tree), false, &|_, _| Ok(()));
+            drop(writer);
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "one\n",
+                "{lines:?}"
+            );
+            assert!(
+                lines.iter().any(|l| l.contains("open for writing")),
+                "{lines:?}"
+            );
+        })
+        .unwrap();
+    }
+    /// A file that changes after the patch was checked against it, and before its write, is not written over.
+    #[test]
+    fn a_returned_patch_does_not_write_over_a_text_saved_after_its_check() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+            });
+            // the user saves as the history is told, which is after the check and before the write
+            let save = |at: &Path, _: &Writes| -> Result<(), Unrecorded> {
+                eitri::fs::write(b, at.join("README"), "mine\n").unwrap();
+                Ok(())
+            };
+            let lines = take_back(b, &job, &back(&tree), false, &save);
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "mine\n",
+                "{lines:?}"
+            );
+        })
+        .unwrap();
+    }
+
     /// [D]A file the user changed since the job's inputs were frozen keeps the patch back, the tree untouched.
     #[test]
     fn a_patch_against_a_file_changed_since_is_kept_for_review() {
@@ -1423,7 +1553,7 @@ mod tests {
             });
             eitri::fs::write(b, tree.join("README"), "mine\n").unwrap();
             let record =
-                |_: &Path, _: &Writes| -> Result<(), String> { panic!("nothing is applied") };
+                |_: &Path, _: &Writes| -> Result<(), Unrecorded> { panic!("nothing is applied") };
             let lines = take_back(b, &job, &back(&tree), false, &record);
             assert!(
                 lines[0].starts_with("desk returned changes to 1 file; review it (kept in "),
@@ -1456,6 +1586,100 @@ mod tests {
         .unwrap();
     }
 
+    /// [D]With no answer from the history nothing is written: the patch stays for review.
+    #[test]
+    fn a_patch_whose_history_does_not_answer_is_kept_and_the_tree_stays() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap()
+            });
+            let record =
+                |_: &Path, _: &Writes| Err(Unrecorded::NoAnswer("the hub did not answer".into()));
+            let lines = take_back(b, &job, &back(&tree), false, &record);
+            assert!(
+                lines[0].starts_with("desk returned changes to 1 file; review it (kept in "),
+                "{lines:?}"
+            );
+            assert_eq!(
+                lines[1],
+                "  not applied: the history did not answer: the hub did not answer"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "one\n"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D]A result that comes again after its files were written changes nothing, and the patch is kept.
+    #[test]
+    fn a_result_that_comes_again_changes_nothing_and_is_kept() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+                eitri::fs::write(b, c.join("src/b.rs"), "fn b() {}\n").unwrap();
+                eitri::fs::remove_file(b, c.join("src/a.rs")).unwrap();
+            });
+            let told = std::cell::Cell::new(0);
+            let record = |_: &Path, _: &Writes| {
+                told.set(told.get() + 1);
+                Ok(())
+            };
+            take_back(b, &job, &back(&tree), false, &record);
+            let lines = take_back(b, &job, &back(&tree), false, &record);
+            assert_eq!(told.get(), 1);
+            assert!(
+                lines[0].starts_with("desk returned changes to 3 files; review them (kept in "),
+                "{lines:?}"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "one\ntwo\n"
+            );
+            assert!(!eitri::fs::present(b, tree.join("src/a.rs")));
+        })
+        .unwrap();
+    }
+
+    /// A reader that keeps the largest piece that was asked of it.
+    struct Largest<R>(R, usize);
+
+    impl<R: std::io::Read> std::io::Read for Largest<R> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.1 = self.1.max(into.len());
+            self.0.read(into)
+        }
+    }
+
+    impl<R: std::io::Seek> std::io::Seek for Largest<R> {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    /// [D] The hub unpacks an archive a part at a time: it never holds a whole file of it.
+    #[test]
+    fn an_archive_is_unpacked_a_part_at_a_time() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_all(b, t.path().join("dist")).unwrap();
+            let big = vec![7u8; 3 << 20];
+            eitri::fs::write(b, t.path().join("dist/app"), &big).unwrap();
+            let at = t.path().join("returned.tar");
+            let globs = ["dist/**".to_string()];
+            let o = sleipnir::sync::returned::outputs(b, t.path(), &globs, &at).unwrap();
+            let len = o.len;
+            let mut tar = Largest(eitri::fs::open(b, &at).unwrap(), 0);
+            let out = t.path().join("out");
+            assert_eq!(unpack(b, &out, &mut tar, len), Ok(1));
+            assert_eq!(eitri::fs::read(b, out.join("dist/app")).unwrap(), big);
+            assert!(tar.1 <= eitri::PART, "held {} bytes at once", tar.1);
+            assert_eq!(tar.1, eitri::PART, "the file went through in parts");
+        })
+        .unwrap();
+    }
+
     /// [D]The outputs come back into the job's `outputs/`; what the runner left out and kept is said.
     #[test]
     fn the_outputs_are_unpacked_and_whats_left_is_said() {
@@ -1464,14 +1688,9 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             eitri::fs::create_dir_all(b, t.path().join("dist")).unwrap();
             eitri::fs::write(b, t.path().join("dist/app.txt"), "built\n").unwrap();
-            let o =
-                sleipnir::sync::returned::outputs(b, t.path(), &["dist/**".to_string()]).unwrap();
-            eitri::fs::write(
-                b,
-                super::super::queue::returned_file(&job, "outputs", ""),
-                o.tar,
-            )
-            .unwrap();
+            let at = super::super::queue::returned_file(&job, "outputs", "");
+            let globs = ["dist/**".to_string()];
+            sleipnir::sync::returned::outputs(b, t.path(), &globs, &at).unwrap();
             eitri::fs::write(
                 b,
                 super::super::queue::returned_file(&job, "patch", ".left"),
@@ -1508,7 +1727,11 @@ mod tests {
                 entry_mode("", "bin/tool", b'0', b"#!/bin/sh\n", "", b"0004755\0"),
                 entry_mode("", "bin/data", b'0', b"x", "", b"0000664\0"),
             ]);
-            assert_eq!(unpack(b, &out, &a).unwrap(), 2);
+            let len = a.len() as u64;
+            assert_eq!(
+                unpack(b, &out, &mut std::io::Cursor::new(a), len).unwrap(),
+                2
+            );
             let mode = |p: &str| {
                 eitri::fs::metadata(b, out.join(p))
                     .unwrap()

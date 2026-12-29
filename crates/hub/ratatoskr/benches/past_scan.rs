@@ -5,11 +5,13 @@
 //! perf lane runs it pinned:
 //! `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench past_scan -- --ignored
 //! --nocapture --test-threads 1`.  The files are made here from fixed arithmetic.
+// Linux only: it reads a thread's CPU time (`RUSAGE_THREAD`), which macOS does not count.
+#![cfg(target_os = "linux")]
 
 use std::path::Path;
 use std::time::Duration;
 
-use ratatoskr::agents::past::{History, Roots};
+use holl::agents::past::{History, Roots};
 
 fn thread_cpu() -> Duration {
     let mut u = std::mem::MaybeUninit::<libc::rusage>::zeroed();

@@ -174,13 +174,14 @@ mod tests {
     use proptest::prelude::*;
     use serde_json::json;
     use urdr::graph::TxMeta;
+    use urdr::graph::entity::Home;
     use urdr::graph::entity::{self, Changes, EntityNew};
 
     fn new(kind: &str, id: &str, project: Option<i64>, origin: Origin) -> EntityNew {
         EntityNew {
             id: id.into(),
             kind: kind.into(),
-            project,
+            home: Home::found(project, "a fixture"),
             title: Some(format!("{kind} title")),
             status: None,
             body: Some("body text".into()),

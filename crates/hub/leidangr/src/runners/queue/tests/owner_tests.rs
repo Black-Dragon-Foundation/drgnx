@@ -127,6 +127,10 @@ pub(super) fn owned(
     let out = q.take_out();
     let restored = rt.drive(q.restore_owned(Kept::default(), Default::default()));
     assert!(restored.is_ok(), "the restore ran: {restored:?}");
+    // the restore's disk sources pass ends on its own thread and comes back as a message and a batch of its own: taken
+    // here, so a test that counts the mailbox or holds a tick starts from a quiet owner
+    q.disk_idle(b);
+    q.settle_owner(false);
     (q, out)
 }
 
@@ -305,21 +309,24 @@ fn one_tick_per_batch() {
             "three submits in the mailbox"
         );
         gate.release();
+        // the answers are kept until the tick count is read: a dropped slot tells the owner to free its room,
+        // which is a tick of its own
         let answered = rt.block_on(async {
-            let mut ok = 0;
+            let mut kept = Vec::new();
             for s in submits {
-                if matches!(s.await, Ok(Ok(Ok(_)))) {
-                    ok += 1;
+                if let Ok(Ok(Ok(slot))) = s.await {
+                    kept.push(slot);
                 }
             }
-            ok
+            kept
         });
-        assert_eq!(answered, 3, "every submit was answered");
+        assert_eq!(answered.len(), 3, "every submit was answered");
         assert_eq!(
             gate.ticks() - base,
             1,
             "one tick for the batch of three submits after the held one"
         );
+        drop(answered);
     })
     .unwrap();
 }
@@ -545,6 +552,7 @@ fn lost_and_bye_never_wait_for_a_permit() {
         });
         let (_bye_task, bye) = sent(LinkEvent::Bye {
             runner: "r1".into(),
+            account: None,
         });
         let (_logged_task, one_more) = sent(logged(MAILBOX as u64));
         let lost_sent = reached("the loss is sent", || lost.try_recv().is_ok());
@@ -621,9 +629,10 @@ fn hello_before_restore_waits() {
         rt.block_on(async { add(&q, "r1", 600) });
         let unsettled = |q: &Queue| {
             q.core(|st| {
-                st.runners.get("r1").is_some_and(|r| {
-                    matches!(r.state, forseti::RunnerState::Unreachable { since: 0 })
-                })
+                matches!(
+                    st.state_of("r1"),
+                    Some(forseti::RunnerState::Unreachable { since: 0 })
+                )
             })
         };
         assert!(unsettled(&q), "a new link is unreachable until its hello");
@@ -636,6 +645,7 @@ fn hello_before_restore_waits() {
             linger: true,
             attempts: vec![],
             missing: vec![],
+            ceiling_mib: 0,
         };
         rt.block_on(q.send_link(event("r1", hello_ok)));
         assert!(
@@ -651,6 +661,42 @@ fn hello_before_restore_waits() {
             !unsettled(&q),
             "the held hello was applied after the restore"
         );
+        assert_eq!(q.owner_held(), 0, "nothing is held now");
+    })
+    .unwrap();
+}
+
+// an ask that comes before the restore is held, and is answered once the restore has run: a `jobs/disk` that comes just
+// after a start waits and is not lost. A guard of the designed order.
+#[test]
+fn an_ask_before_the_restore_is_held_then_answered() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = rt.block_on(async { test_queue_unrestored(b, dir.path(), None, false) });
+        q.free_run();
+        let (answered, answer) = std::sync::mpsc::channel();
+        let asked = q.clone();
+        let _ask = rt.spawn("test:disk-runs", async move {
+            let runs = asked.disk_runs(0).await.map(|runs| runs.of.len());
+            annall::done(answered.send(runs), "the answer");
+        });
+        assert!(
+            reached("the owner holds the ask", || q.owner_held() == 1),
+            "the owner took the ask and keeps it"
+        );
+        assert!(answer.try_recv().is_err(), "no answer before the restore");
+        let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
+        assert!(restored.is_ok(), "the restore ran: {restored:?}");
+        let mut got = None;
+        assert!(
+            reached("the ask is answered", || {
+                got = answer.try_recv().ok();
+                got.is_some()
+            }),
+            "the held ask is answered"
+        );
+        assert!(matches!(got, Some(Ok(0))), "no run is recorded: {got:?}");
         assert_eq!(q.owner_held(), 0, "nothing is held now");
     })
     .unwrap();
@@ -676,8 +722,7 @@ fn ask_on_the_owner_thread_is_an_error() {
 
 // (the tick has no view of its own any more: every look reads the store's memory, which the owner alone changes)
 
-// a job's frozen inputs are read once, and kept by their key until no live job uses it; a job id submitted again with
-// other inputs reads them again, never the old ones. Green with B2.
+// a job's frozen inputs go with its end; a job id submitted again with other inputs has those, never the old ones.
 #[test]
 fn a_resubmitted_id_with_new_inputs_reads_them_again() {
     saman::entry(|b| {
@@ -699,16 +744,44 @@ fn a_resubmitted_id_with_new_inputs_reads_them_again() {
             q.stop_on_owner("x1", "t", 101).expect("x1 stops");
             q.tick(102);
             assert!(
-                !q.core(|st| st.inputs.contains_key("K1")),
-                "no live job uses K1: its entry goes"
+                q.core(|st| st.frozen_of("x1").is_none()),
+                "the ended job's inputs go"
             );
             q.submit_on_owner(with("K2"), 103);
             assert_eq!(key_of(&q), Some("K2".to_string()), "the new inputs");
             q.tick(104);
-            let (has_k2, has_k1) =
-                q.core(|st| (st.inputs.contains_key("K2"), st.inputs.contains_key("K1")));
-            assert!(has_k2, "a job uses K2: it stays");
-            assert!(!has_k1, "K1 stays gone");
+            assert_eq!(key_of(&q), Some("K2".to_string()), "they stay");
+        })
+    })
+    .unwrap();
+}
+
+// two jobs with one input key, of two worktrees, before and after a push: each has its own worktree and its own count of
+// commits that the origin lacks
+#[test]
+fn two_jobs_with_one_input_key_keep_their_own_inputs() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            for (id, tree, ahead) in [("x1", "/src/one", 1), ("x2", "/src/two", 0)] {
+                let mut inputs = frozen("K", 0);
+                inputs.worktree = tree.into();
+                inputs.visibility = sync::Visibility::Public;
+                inputs.not_on_origin = ahead;
+                let mut s = job(id, Priority::P3, 64);
+                s.inputs = Some(inputs);
+                q.submit_on_owner(s, 100);
+            }
+            q.tick(101);
+            let of = |id: &'static str| {
+                q.core(move |st| {
+                    st.frozen_of(id)
+                        .map(|f| (f.worktree.clone(), f.not_on_origin))
+                })
+            };
+            assert_eq!(of("x1"), Some(("/src/one".into(), 1)));
+            assert_eq!(of("x2"), Some(("/src/two".into(), 0)));
         })
     })
     .unwrap();

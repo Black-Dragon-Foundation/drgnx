@@ -1,11 +1,11 @@
 //! The runners' hub-only records (runners plan, Task 19): a `runner` (a machine that runs the hub's jobs), the cloud's
-//! `cloud_spend`, and the key handover's `key_sent` and `key_use`.  The hub writes them as `("hub", Class::System)`;
+//! `cloud_spend`, and the key handover's `key_sent`, `key_use` and `key_lease`.  The hub writes them as `("hub", Class::System)`;
 //! an agent, a user connection or the scan never does, so each writer refuses any other author and nothing is
 //! written.  A record's id is `<kind>:<name>`.
 
 use crate::store::{CoordError, WTx};
 use serde_json::Value;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 use urdr::graph::guard::{self, Guard};
 use urdr::graph::tx::Class;
 
@@ -13,7 +13,7 @@ use urdr::graph::tx::Class;
 pub const HUB_ONLY: &str = "runners, their spend and their key records are the hub's";
 
 /// The kinds only the hub writes.
-pub const KINDS: &[&str] = &["runner", "cloud_spend", "key_sent", "key_use"];
+pub const KINDS: &[&str] = &["runner", "cloud_spend", "key_sent", "key_use", "key_lease"];
 
 /// Put the class rule of the kinds in [`KINDS`] into GUARD: only a system-class author writes them.
 pub fn register(guard: &mut Guard) {
@@ -81,7 +81,7 @@ pub(crate) fn put_record(
                 EntityNew {
                     id: id.clone(),
                     kind: kind.into(),
-                    project: None,
+                    home: Home::HUB,
                     title: Some(name.into()),
                     status: None,
                     body: None,
@@ -152,7 +152,7 @@ mod tests {
                     EntityNew {
                         id: format!("{kind}:direct"),
                         kind: (*kind).into(),
-                        project: None,
+                        home: Home::HUB,
                         title: None,
                         status: None,
                         body: None,

@@ -1,0 +1,15 @@
+{"scenario": "packs/methods-are-user-only", "requires": ["v1", "test-hooks"], "doc": "No agent lists, adds, installs or removes a language pack."}
+{"do": "root"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "packs/list", "params": {}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "a", "json": {"id": 2, "method": "packs/add", "params": {"source": {"kind": "folder", "path": "/nowhere"}}}}
+{"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "a", "json": {"id": 3, "method": "packs/install", "params": {"name": "dart"}}}
+{"do": "expect", "conn": "a", "json": {"id": 3, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "a", "json": {"id": 4, "method": "packs/remove", "params": {"name": "dart"}}}
+{"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "packs/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"packs": {"$contains": [{"name": "dart", "state": "installed"}]}}}, "within_ms": 10000}

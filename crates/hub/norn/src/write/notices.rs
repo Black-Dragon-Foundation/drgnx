@@ -122,6 +122,17 @@ pub fn notice(tx: &mut Tx<'_>, n: InboxRow, now: f64) -> Result<i64, WriteError>
     }
 }
 
+/// The record that message ID is a notice about; none for a message of a sender.
+pub fn about(conn: &urdr::Connection, id: i64) -> Result<Option<String>, urdr::SqliteError> {
+    use urdr::sql::OptionalExtension as _;
+    conn.query_row(
+        "select e.id from message m join entity e on e.n = m.entity where m.id = ?1 and m.sender = ?2",
+        (id, SENDER),
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// AGENT's notices not read yet (queued or delivered).
 pub fn unread(conn: &urdr::Connection, agent: &str) -> Result<u32, urdr::SqliteError> {
     conn.query_row(

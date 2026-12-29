@@ -9,10 +9,12 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "xtask/src/standards/summary.rs"
       - ".github/workflows/docs-pages.yml"
   pull_request:
     paths:
       - "docs/**"
+      - "xtask/src/standards/summary.rs"
       - ".github/workflows/docs-pages.yml"
   workflow_dispatch:
 
@@ -37,15 +39,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Every page is in SUMMARY.md
-        run: |
-          missing=0
-          for f in $(git ls-files 'docs/*.md' ':!docs/SUMMARY.md'); do
-            if ! grep -q -F "(${f#docs/})" docs/SUMMARY.md; then
-              echo "::error file=$f::not in docs/SUMMARY.md"
-              missing=1
-            fi
-          done
-          exit "$missing"
+        run: cargo run --locked -p xtask -- doc-summary
       - name: mdBook
         run: |
           curl -fsSL -o mdbook.tar.gz "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-musl.tar.gz"

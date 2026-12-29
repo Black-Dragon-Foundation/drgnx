@@ -22,6 +22,15 @@ pub fn start_time(b: &saman::Blocking, pid: i32) -> io::Result<u64> {
     stat(b, pid).map(|s| s.start_time)
 }
 
+/// The start time of `pid` when it runs; none for a zombie (it ended and only waits to be read) and for a pid with no
+/// process. With [`start_time`] it says whether a recorded process still runs.
+pub fn running_start_time(b: &saman::Blocking, pid: i32) -> Option<u64> {
+    stat(b, pid)
+        .ok()
+        .filter(|s| !s.zombie)
+        .map(|s| s.start_time)
+}
+
 /// This boot's identity. Linux: `/proc/sys/kernel/random/boot_id`. macOS: `kern.bootsessionuuid` (not
 /// `kern.boottime`, which moves when the clock is set).
 pub fn boot_id(b: &saman::Blocking) -> io::Result<String> {

@@ -16,6 +16,7 @@
 //!
 //! This crate owns the ui-reactivity standard: no other reactive or observer mechanism for UI state.
 
+mod audit;
 mod cell;
 mod clock;
 mod durable;
@@ -35,10 +36,11 @@ mod state_table;
 mod stats;
 pub mod wire;
 
+pub use audit::{CellKind, Upstream};
 pub use cell::{CellId, Durability, Formula, Origin, Stage, State, Value};
 pub use engine::{Engine, FormulaError};
 pub use frame::FrameOut;
-pub use list::{AnyList, List, Monotone, Version, Window};
+pub use list::{AnyList, Follow, List, Monotone, Version, Window};
 pub use model::{AnyObj, Dyn, FieldDef, FieldSet, IntoDyn, Model, ModelRef, Obj, Schema};
 pub use rd::{Rd, Wr};
 pub use reaction::{ReactionId, Source};

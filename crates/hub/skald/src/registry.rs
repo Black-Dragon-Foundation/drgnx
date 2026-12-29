@@ -1,5 +1,5 @@
 //! The grammars the hub parses with (language packs Task 6a): the libraries the pack job built, found through the lock
-//! (`:grammars`), checked against its `:lib-sha256` and loaded into a [`Grammars`] value its owner holds. A `Language`,
+//! (`[[grammars]]`), checked against its `lib_sha256` and loaded into a [`Grammars`] value its owner holds. A `Language`,
 //! a `Tree` or a compiled `Query` points into a library, so a library stays open while any [`Loaded`] of it is held
 //! and closes after the last one drops.
 //!
@@ -10,8 +10,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use huginn::read::{Limits, read_all};
-use huginn::value::{Datum, Node};
 use tree_sitter::Language;
 
 use crate::job::{LIB_EXT, file_sha256, load};
@@ -19,12 +17,37 @@ use crate::job::{LIB_EXT, file_sha256, load};
 /// The lowest ABI the hub parses with (the editor's own floor: Emacs 31's pins are ABI 14).
 pub const MIN_ABI: usize = 14;
 
-/// A grammar the lock names: where its library is and the hash the lock holds.
+/// A grammar the lock names at a shipped pin: where its library is and the hash the lock holds. Its fields are private, so
+/// only this module makes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    pub name: String,
-    pub lib: PathBuf,
-    pub sha256: String,
+    name: String,
+    lib: PathBuf,
+    sha256: String,
+}
+
+impl Entry {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn lib(&self) -> &Path {
+        &self.lib
+    }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    /// An entry of any library, for tests.
+    #[cfg(feature = "test-support")]
+    pub fn for_tests(name: &str, lib: PathBuf, sha256: &str) -> Entry {
+        Entry {
+            name: name.into(),
+            lib,
+            sha256: sha256.into(),
+        }
+    }
 }
 
 /// Why a grammar is not available.
@@ -47,6 +70,8 @@ pub enum MissingWhy {
     Load(String),
     /// Its ABI is below [`MIN_ABI`].
     Abi(usize),
+    /// The lock names a pin that is not one of the shipped ones, so this process does not open the library.
+    NotShipped,
 }
 
 impl fmt::Display for MissingWhy {
@@ -59,6 +84,10 @@ impl fmt::Display for MissingWhy {
             }
             MissingWhy::Load(e) => write!(f, "{e}"),
             MissingWhy::Abi(abi) => write!(f, "its ABI is {abi}, the lowest is {MIN_ABI}"),
+            MissingWhy::NotShipped => write!(
+                f,
+                "this drgnx does not ship that pin; install the pack again"
+            ),
         }
     }
 }
@@ -97,6 +126,26 @@ impl Loaded {
     }
 }
 
+/// The lock file and the `grammars/` folder that the editor and the hub parse with, under the user's CONFIG_DIR and
+/// DATA_DIR: the config's lock and the data's `grammars/`. In a test build (feature `test-grammars`), `DRGNX_PACK_LOCK`
+/// and `DRGNX_PACK_GRAMMARS`, when both are set, name the libraries that a test run built beforehand
+/// (`test/packs/hub-grammars.sh`).
+pub fn grammar_paths(config_dir: &Path, data_dir: &Path) -> (PathBuf, PathBuf) {
+    #[cfg(feature = "test-grammars")]
+    {
+        if let (Some(lock), Some(grammars)) = (
+            stig::var_os("DRGNX_PACK_LOCK"),
+            stig::var_os("DRGNX_PACK_GRAMMARS"),
+        ) {
+            return (PathBuf::from(lock), PathBuf::from(grammars));
+        }
+    }
+    (
+        config_dir.join(crate::lock::FILE),
+        data_dir.join("grammars"),
+    )
+}
+
 /// The grammars one parser set uses, each loaded (or the reason it is not) when the set was made. Owned by whoever
 /// holds it; its libraries close when the last [`Loaded`] of one is dropped.
 #[derive(Default)]
@@ -105,8 +154,9 @@ pub struct Grammars {
 }
 
 impl Grammars {
-    /// ENTRIES, each checked against its hash and loaded now, on this thread.
-    pub fn load(b: &saman::Blocking, entries: Vec<Entry>) -> Grammars {
+    /// ENTRIES, each checked against its hash and loaded now, on this thread. Only [`rows`] makes entries, so no caller
+    /// outside this module puts a library of another person into this process.
+    fn load(b: &saman::Blocking, entries: Vec<Entry>) -> Grammars {
         Grammars {
             loaded: entries
                 .into_iter()
@@ -115,18 +165,29 @@ impl Grammars {
         }
     }
 
-    /// The lock in LOCK_FILE and the libraries under GRAMMARS, loaded. A lock that is missing names none.
+    /// ENTRIES loaded, for tests that build a grammar of their own.
+    #[cfg(feature = "test-support")]
+    pub fn load_for_tests(b: &saman::Blocking, entries: Vec<Entry>) -> Grammars {
+        Grammars::load(b, entries)
+    }
+
+    /// The lock in LOCK_FILE and the libraries under GRAMMARS, loaded. A lock that is missing names none. A grammar that
+    /// is not one of the shipped pins is not opened: it is [`MissingWhy::NotShipped`].
     pub fn load_lock(
         b2: &saman::Blocking,
         lock_file: &Path,
         grammars: &Path,
     ) -> villa::Result<Grammars> {
-        let entries = match eitri::fs::read(b2, lock_file) {
-            Ok(b) => from_lock(&b, grammars)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        let (entries, refused) = match eitri::fs::read(b2, lock_file) {
+            Ok(b) => rows(&b, grammars)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
             Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),
         };
-        Ok(Grammars::load(b2, entries))
+        let mut set = Grammars::load(b2, entries);
+        for m in refused {
+            set.loaded.insert(m.name.clone(), Err(m));
+        }
+        Ok(set)
     }
 
     /// The grammar NAME (`rust`, `tsx`), or why it is not there.
@@ -181,134 +242,62 @@ fn load_entry(b: &saman::Blocking, entry: &Entry) -> Result<Loaded, Missing> {
     })
 }
 
-fn text(n: &Node) -> Option<&str> {
-    match &n.datum {
-        Datum::Sym(s) | Datum::Str(s) => Some(s),
-        _ => None,
+/// Where the library of the grammar NAME at COMMIT lies under GRAMMARS
+/// (`<data>/grammars/NAME/COMMIT/libtree-sitter-NAME.so`).
+pub fn lib_path(grammars: &Path, name: &str, commit: &str) -> PathBuf {
+    grammars
+        .join(name)
+        .join(commit)
+        .join(format!("libtree-sitter-{name}.{LIB_EXT}"))
+}
+
+fn entry(grammars: &Path, g: crate::lock::LockGrammar) -> Entry {
+    Entry {
+        lib: lib_path(grammars, &g.name, &g.commit),
+        name: g.name,
+        sha256: g.lib_sha256,
     }
 }
 
-fn items(n: &Node) -> Option<&[Node]> {
-    match &n.datum {
-        Datum::List(v) => Some(v),
-        Datum::Sym(s) if s == "nil" => Some(&[]),
-        _ => None,
-    }
+/// The grammars of the lock LOCK (`crate::lock`, its `[[grammars]]`) that this binary may open, with the libraries in
+/// GRAMMARS, and the ones it may not: a pin that is not one of the shipped ones ([`crate::builtin::ships`]) is a library
+/// of another person, and only a sandboxed child opens one.
+fn rows(lock: &[u8], grammars: &Path) -> villa::Result<(Vec<Entry>, Vec<Missing>)> {
+    let (ours, others): (Vec<_>, Vec<_>) = crate::lock::read(lock)?
+        .grammars
+        .into_iter()
+        .partition(|g| crate::builtin::ships(&g.name, &g.commit));
+    Ok((
+        ours.into_iter().map(|g| entry(grammars, g)).collect(),
+        others
+            .into_iter()
+            .map(|g| Missing {
+                name: g.name,
+                why: MissingWhy::NotShipped,
+            })
+            .collect(),
+    ))
 }
 
-fn plist_get<'a>(items: &'a [Node], key: &str) -> Option<&'a Node> {
-    items
-        .chunks(2)
-        .find(|c| c.len() == 2 && matches!(&c[0].datum, Datum::Sym(s) if s == key))
-        .map(|c| &c[1])
-}
-
-/// The grammars of the lock LOCK (its `:grammars` list, `((NAME :commit C :lib-sha256 S …)…)`), with the libraries
-/// in GRAMMARS (`<data>/grammars/NAME/COMMIT/libtree-sitter-NAME.so`). A lock with no such list names none.
+/// The entries of the lock LOCK that this binary may open. A lock with no grammars names none.
 pub fn from_lock(lock: &[u8], grammars: &Path) -> villa::Result<Vec<Entry>> {
-    let limits = Limits {
-        max_bytes: 8 << 20,
-        ..Limits::default()
-    };
-    let forms = read_all(lock, limits).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let root = forms
-        .first()
-        .and_then(items)
-        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
-    let Some(list) = plist_get(root, ":grammars").and_then(items) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for e in list {
-        let parts =
-            items(e).ok_or_else(|| villa::Error::invalid("a grammar entry is not a list"))?;
-        let name = parts
-            .first()
-            .and_then(text)
-            .ok_or_else(|| villa::Error::invalid("a grammar entry has no name"))?
-            .to_owned();
-        let rest = &parts[1..];
-        let (Some(commit), Some(sha)) = (
-            plist_get(rest, ":commit").and_then(text),
-            plist_get(rest, ":lib-sha256").and_then(text),
-        ) else {
-            continue;
-        };
-        out.push(Entry {
-            lib: grammars
-                .join(&name)
-                .join(commit)
-                .join(format!("libtree-sitter-{name}.{LIB_EXT}")),
-            name,
-            sha256: sha.to_owned(),
-        });
-    }
-    Ok(out)
+    Ok(rows(lock, grammars)?.0)
 }
 
-/// A pack `active.eld` names: its manifest file and the folders of its grammars that are built.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActivePack {
-    pub name: String,
-    pub manifest: PathBuf,
-    /// `(LANG, DIR)`: the folder `<data>/grammars/LANG/COMMIT/` holding the library.
-    pub grammars: Vec<(String, PathBuf)>,
+/// Every row of the lock LOCK as an entry, shipped or not: for tests that build a grammar of their own.
+#[cfg(feature = "test-support")]
+pub fn entries_for_tests(lock: &[u8], grammars: &Path) -> villa::Result<Vec<Entry>> {
+    Ok(crate::lock::read(lock)?
+        .grammars
+        .into_iter()
+        .map(|g| entry(grammars, g))
+        .collect())
 }
 
-/// The packs of an `active.eld` (`(:version 1 :packs ((NAME :manifest FILE :grammars ((LANG . DIR)…) …)…))`), in its order.
-/// An entry that does not read is skipped; a file that is not a plist is an error.
-pub fn active_from(active: &[u8]) -> villa::Result<Vec<ActivePack>> {
-    let limits = Limits {
-        max_bytes: 8 << 20,
-        ..Limits::default()
-    };
-    let forms = read_all(active, limits).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let root = forms
-        .first()
-        .and_then(items)
-        .ok_or_else(|| villa::Error::invalid("it holds no plist"))?;
-    let Some(list) = plist_get(root, ":packs").and_then(items) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for e in list {
-        let Some(parts) = items(e) else { continue };
-        let (Some(name), Some(manifest)) = (
-            parts.first().and_then(text),
-            plist_get(&parts[1..], ":manifest").and_then(text),
-        ) else {
-            continue;
-        };
-        let mut grammars = Vec::new();
-        for g in plist_get(&parts[1..], ":grammars")
-            .and_then(items)
-            .unwrap_or(&[])
-        {
-            if let Datum::Cons(head, tail) = &g.datum
-                && let (Some(lang), Some(dir)) = (head.first().and_then(text), text(tail))
-            {
-                grammars.push((lang.to_owned(), PathBuf::from(dir)));
-            }
-        }
-        out.push(ActivePack {
-            name: name.to_owned(),
-            manifest: PathBuf::from(manifest),
-            grammars,
-        });
-    }
-    Ok(out)
-}
-
-/// The packs the lock says the user removed (`:removed-packs`), which an update never installs again.
+/// The packs the lock says the user removed (`removed_packs`), which an update never installs again. A lock that does
+/// not read names none.
 pub fn removed_from_lock(lock: &[u8]) -> Vec<String> {
-    let Ok(forms) = read_all(lock, Limits::default()) else {
-        return Vec::new();
-    };
-    forms
-        .first()
-        .and_then(items)
-        .and_then(|root| plist_get(root, ":removed-packs"))
-        .and_then(items)
-        .map(|l| l.iter().filter_map(text).map(str::to_owned).collect())
+    crate::lock::read(lock)
+        .map(|l| l.removed_packs)
         .unwrap_or_default()
 }

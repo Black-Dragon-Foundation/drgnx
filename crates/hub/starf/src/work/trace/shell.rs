@@ -190,7 +190,7 @@ impl Traces {
             })
             .await
             .unwrap_or_else(|_| dir.to_path_buf());
-        let home = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
+        let home = stig::var_os(stig::HOME_VAR).map(PathBuf::from);
         let learned = lock(&self.learned).entry(root.clone()).or_default().clone();
         let socket = mode
             .scope()

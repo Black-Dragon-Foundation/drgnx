@@ -194,6 +194,12 @@ impl Caches {
         Ok(c)
     }
 
+    /// The turn of the opens, so that a test can hold an open back and drop its asker before the open ends.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn open_turn(&self) -> Arc<saman::Serial> {
+        Arc::clone(&self.opening)
+    }
+
     /// The caches opened so far.
     pub async fn opened(&self) -> Vec<Arc<VectorCache>> {
         saman::lock(&self.open).values().cloned().collect()
@@ -283,7 +289,7 @@ fn stored_in(b: &saman::Blocking, dir: &Path) -> Vec<Identity> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "db"))
         .filter_map(|p| {
-            let c = urdr::open_readonly(&p).ok()?;
+            let c = urdr::open_probe(&p).ok()?;
             let record = hrafn_embed::fingerprint::FingerprintRecord::from_json(
                 &urdr::meta(&c, "record").ok()??,
             )

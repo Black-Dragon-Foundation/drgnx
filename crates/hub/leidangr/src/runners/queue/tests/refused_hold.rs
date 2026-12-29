@@ -11,9 +11,7 @@ fn reasons() -> Vec<forseti::WaitReason> {
     vec![
         forseti::WaitReason::DrainWaits,
         forseti::WaitReason::DiskReadOnly,
-        forseti::WaitReason::DiskAlloc,
         forseti::WaitReason::HeadProtection(forseti::JobId("x9".into())),
-        forseti::WaitReason::LadderStop,
         forseti::WaitReason::NoRoom {
             need_mib: 22528,
             free_mib: 100,
@@ -24,7 +22,7 @@ fn reasons() -> Vec<forseti::WaitReason> {
 /// Job x1 offered to r1 (whose last room said plenty), which refuses it with REASON and, for now, says nothing else: the
 /// next pass offers nothing, with the runner's room frame still to come (a forced order: the refusal is read, the pass
 /// runs, and only then the room), and no `ready` after changes that.
-fn refused(q: &Queue, reason: &forseti::WaitReason) {
+pub(super) fn refused(q: &Queue, reason: &forseti::WaitReason) {
     q.submit_on_owner(job("x1", Priority::P3, 64), 100);
     assert_eq!(placed(q, 100).as_deref(), Some("r1"));
     let r = current(q, "x1");
@@ -66,28 +64,14 @@ fn a_refused_offer_is_not_sent_again_until_the_runner_reads_a_core_more_free() {
                 ready(&q, "r1", 8000, &[], &[], 100);
                 read_room(&q, "r1", 50_000, false, 100);
                 refused(&q, &reason);
-                let running = q.core(|st| st.attempts.held("r1"));
-                frame(
-                    &q,
-                    "r1",
-                    Frame::Ready {
-                        mem_available_mib: 7000,
-                        free_cpu: 9.0,
-                        psi: Default::default(),
-                        running,
-                        slots: vec![],
-                        images: vec![],
-                        on_battery: false,
-                        sampled_ms: 0,
-                        ours_mib: 0,
-                        others_mib: 0,
-                    },
-                    107,
-                );
+                // the controller held (a core was short) and fills again: the state goes from hold to fill
+                read_room(&q, "r1", 50_000, true, 106);
+                read_room(&q, "r1", 50_000, false, 107);
                 assert_eq!(
                     placed(&q, 107).as_deref(),
                     Some("r1"),
-                    "{reason:?}: offered again after a core came free"
+                    "{reason:?}: offered again after a core came free: {:?}",
+                    q.row_on_owner("x1").unwrap().waiting
                 );
             })
         })

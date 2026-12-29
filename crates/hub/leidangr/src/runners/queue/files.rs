@@ -35,10 +35,10 @@ pub(crate) struct Files {
 }
 
 impl Files {
-    /// The thread, reading the clock its maker reads (`saman::spawn_thread` carries it).
-    pub(crate) fn start() -> villa::Result<Files> {
+    /// The thread NAME, reading the clock its maker reads (`saman::spawn_thread` carries it).
+    pub(crate) fn start(name: &'static str) -> villa::Result<Files> {
         let (tx, rx) = std::sync::mpsc::channel::<Work>();
-        let thread = saman::spawn_thread("queue-files", move |b| {
+        let thread = saman::spawn_thread(name, move |b| {
             while let Ok(w) = saman::recv(b, &rx) {
                 w(b);
             }
@@ -84,9 +84,32 @@ impl Queue {
         work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
         then: Option<Then<R>>,
     ) {
+        Self::effect_on(st, |q| &q.files, what, work, then);
+    }
+
+    /// [`Queue::file_effect`] on the queue's disk thread, `queue-disk`: the hub's disk sources pass, whose listing of a slow
+    /// disk may stand still for long. It holds no file work and no output of the queue (those go in order on
+    /// `queue-files`); passes run one after the other.
+    pub(super) fn disk_effect<R: Send + 'static>(
+        st: &mut Core,
+        what: &'static str,
+        work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
+        then: Option<Then<R>>,
+    ) {
+        Self::effect_on(st, |q| &q.disk, what, work, then);
+    }
+
+    /// WORK on the thread that ON picks, after the ack of the batch this turn ends with; THEN takes its result on the owner.
+    fn effect_on<R: Send + 'static>(
+        st: &mut Core,
+        on: fn(&Queue) -> &Files,
+        what: &'static str,
+        work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
+        then: Option<Then<R>>,
+    ) {
         st.gate.push(Box::new(move |_, q, _| {
             let mail = q.mail.clone();
-            q.files.run(Box::new(move |b| {
+            on(q).run(Box::new(move |b| {
                 let r = work(b);
                 if let Some(then) = then {
                     mail.tell(Msg::FileDone {

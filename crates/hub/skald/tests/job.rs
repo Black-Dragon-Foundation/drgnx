@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use skald::job::{
-    JobError, Options, Query, Unit, load, plain_launch_for_tests, run, tree_hash, verify_lib,
+    JobError, Options, Query, Unit, load_for_tests, plain_build_for_tests, plain_fetch_for_tests,
+    plain_launch_for_tests, run, tree_hash,
 };
 
 fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
@@ -56,7 +57,7 @@ fn run_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> draugr::Output {
     .unwrap()
 }
 
-fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = run_git(b, dir, args);
     assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     String::from_utf8(out.stdout).unwrap().trim().to_string()
@@ -95,6 +96,8 @@ fn opts(root: &Path, min_abi: u32) -> Options {
         root.join("staging"),
         min_abi,
         plain_launch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
+        plain_build_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
+        plain_fetch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
     )
 }
 
@@ -127,6 +130,23 @@ fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
             tree_hash(b, d.path()).unwrap(),
             "516c92587f97152e1089d58248b0bac1062d8b2203d1d64e2e51bb98d208facf"
         );
+    })
+    .unwrap();
+}
+
+/// The hash's lines must say one tree only, and the same one where names fold case: a name with a newline or a `\`, and
+/// two names that differ only in case, are refused.
+#[test]
+fn a_name_that_the_tree_hash_cannot_say_is_refused() {
+    saman::entry(|b| {
+        for names in [&["a\nb"][..], &["a\\b"], &["read", "READ"]] {
+            let d = tempfile::tempdir().unwrap();
+            for n in names {
+                eitri::replace_file(b, &d.path().join(n), b"x\n").unwrap();
+            }
+            let got = tree_hash(b, d.path());
+            assert!(got.is_err(), "{names:?}: {got:?}");
+        }
     })
     .unwrap();
 }
@@ -166,18 +186,10 @@ fn a_fixture_grammar_builds_loads_and_stages() {
                 skald::job::LIB_EXT
             ))
         );
-        // the library hash is its file's, and the local load check passes on it and refuses any other
+        // the library hash is its file's
         assert_eq!(s.lib_sha256, skald::job::file_sha256(b, &s.lib).unwrap());
-        assert_eq!(
-            verify_lib(b, &s.lib, "json", &s.lib_sha256, 14).unwrap(),
-            14
-        );
-        assert!(matches!(
-            verify_lib(b, &s.lib, "json", &"0".repeat(64), 14),
-            Err(JobError::LibHash { .. })
-        ));
         // it parses
-        let (_lib, language) = load(&s.lib, "json").unwrap();
+        let (_lib, language) = load_for_tests(&s.lib, "json").unwrap();
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&language).unwrap();
         let t = parser.parse("{\"a\": [1, 2]}", None).unwrap();
@@ -464,6 +476,63 @@ fn a_source_whose_tree_differs_is_refused() {
             matches!(&e, JobError::Fetch(m) if m.contains("json") && m.contains(&other)),
             "{e}"
         );
+    })
+    .unwrap();
+}
+
+/// The launcher of a machine with no sandbox.
+fn no_sandbox(root: &Path) -> Options {
+    let mut o = opts(root, 14);
+    o.check_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
+    o.build_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
+    o.fetch_launch = std::sync::Arc::new(|_, _| Err("no sandbox here".into()));
+    o
+}
+
+/// The compiler reads any file that the source names: it runs in the caller's sandbox, and where there is none it does
+/// not run. The source here cannot compile, so a compiler that ran would say so instead of the launcher. The source is
+/// read from a sources folder, so no git runs.
+#[test]
+fn with_no_sandbox_the_compiler_never_runs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        copy_dir(
+            b,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/json-grammar"),
+            &repo.join("src"),
+        );
+        eitri::replace_file(b, &repo.join("src/parser.c"), b"#error compiled\n").unwrap();
+        git(b, &repo, &["init", "-q"]);
+        git(b, &repo, &["add", "."]);
+        git(b, &repo, &["commit", "-q", "-m", "broken"]);
+        let commit = git(b, &repo, &["rev-parse", "HEAD"]);
+        let tree = tree_hash(b, &repo).unwrap();
+        let at = d.path().join("sources/json").join(&commit);
+        copy_dir(b, &repo.join("src"), &at.join("src"));
+        let mut o = no_sandbox(d.path());
+        o.sources = Some(d.path().join("sources"));
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        assert!(e.to_string().contains("no sandbox here"), "{e}");
+    })
+    .unwrap();
+}
+
+/// git takes a repository of somebody else: it runs in the caller's sandbox, and where there is none it does not run.
+/// The repository here is not there, so a git that ran would say so instead of the launcher.
+#[test]
+fn with_no_sandbox_git_never_runs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let commit = "0".repeat(40);
+        let e = run(
+            b,
+            &[unit(&d.path().join("nowhere"), &commit, "none")],
+            &[],
+            &no_sandbox(d.path()),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("no sandbox here"), "{e}");
     })
     .unwrap();
 }

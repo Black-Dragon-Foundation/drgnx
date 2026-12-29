@@ -18,7 +18,9 @@ pub mod debug_origin;
 pub mod debug_runs;
 pub mod editor;
 pub mod exec;
+pub mod explorer;
 pub mod extensions;
+pub mod files;
 pub mod folds;
 pub mod forecast;
 pub mod gateway;
@@ -34,6 +36,7 @@ pub mod memory;
 pub mod notebook;
 pub mod orch;
 pub mod outside;
+pub mod packs;
 pub mod pair;
 pub mod past;
 pub mod plans;
@@ -44,13 +47,16 @@ pub mod runners;
 pub mod say;
 pub mod scm;
 pub mod search;
+pub mod services;
 pub mod settings;
 pub mod streams;
 pub mod tasks;
 pub mod term;
 pub mod timeline;
+pub mod ui;
 pub mod view;
 pub mod work;
+pub mod workbench;
 
 use crate::registry::Method;
 use crate::wire::{Error, ErrorCode};
@@ -81,13 +87,14 @@ macro_rules! method {
     (
         $name:literal, $variant:ident($params:ty) -> $result:ty,
         size: $size:ident $({ $($sf:ident: $sv:expr),+ $(,)? })?,
-        classes: [$($class:ident),+], writes: $writes:expr, doc: $doc:literal
+        classes: [$($class:ident),+], writes: $writes:expr, $(served_by: $served:ident,)? doc: $doc:literal
         $(, check: $check:expr)? $(,)?
     ) => {
         $crate::registry::Method {
             name: $name,
             classes: &[$($crate::registry::Class::$class),+],
             writes: $writes,
+            served_by: $crate::methods::served_by!($($served)?),
             size: $crate::methods::size_of!($size $({ $($sf: $sv),+ })?),
             variant: stringify!($variant),
             doc: $doc,
@@ -103,6 +110,17 @@ macro_rules! method {
     };
 }
 pub(crate) use method;
+
+/// A method's `served_by`: the service the row names, else none.
+macro_rules! served_by {
+    () => {
+        None
+    };
+    ($service:ident) => {
+        Some($crate::service::Service::$service)
+    };
+}
+pub(crate) use served_by;
 
 /// The params of every method, decoded: the variant names the method.  No `Debug`: params may hold keys and prompts.
 macro_rules! params {
@@ -153,6 +171,7 @@ params! {
     Subscribe(Empty),
     EventsSince(hub::EventsSinceParams),
     EnvSet(hub::EnvSetParams),
+    StallsList(Empty),
     CoordNotify(Empty),
     CardsSettle(coord::SettleParams),
     MessagesSend(coord::SendParams),
@@ -253,6 +272,7 @@ params! {
     AgentsCompactPreview(agents::ById),
     AgentsConfig(agents::ConfigParams),
     AgentsExplain(agents::ExplainParams),
+    AgentsTrustFolder(agents::TrustFolder),
     ExecStart(exec::StartParams),
     ExecGet(exec::ById),
     ExecList(exec::ListParams),
@@ -272,6 +292,7 @@ params! {
     BriefSet(plans::BriefSetParams),
     ReportsGet(plans::ReportsParams),
     DecisionsEffects(plans::EffectsParams),
+    DecisionsAccept(plans::AcceptParams),
     TimelineGet(timeline::TimelineParams),
     BudgetGet(timeline::BudgetGetParams),
     BudgetTreePage(timeline::BudgetTreeParams),
@@ -436,9 +457,10 @@ params! {
     SearchScopeBases(search::RootParams),
     SearchExport(search::ExportParams),
     SearchImport(search::ImportParams),
-    SearchList(Empty),
+    SearchList(search::ListParams),
     SearchPause(search::ManageParams),
     SearchExtraGpus(search::ExtraGpusParams),
+    SearchBypassDeny(search::BypassDenyParams),
     SearchResume(search::ManageParams),
     SearchStop(search::ManageParams),
     SearchDelete(search::DeleteParams),
@@ -447,6 +469,8 @@ params! {
     EmbedServeStart(search::ServeStartParams),
     EmbedServeStop(Empty),
     EmbedServeToken(Empty),
+    ServicesList(Empty),
+    ServicesRestart(crate::methods::services::RestartParams),
     RunnersList(Empty),
     RunnersProbeHost(runners::ProbeParams),
     RunnersAdd(runners::AddParams),
@@ -473,6 +497,8 @@ params! {
     HistoryProvenance(history::ProvenanceParams),
     HistoryRevertHunk(history::RevertHunkParams),
     RunnersUnbench(runners::ByName),
+    RunnersPause(runners::ByName),
+    RunnersResume(runners::ByName),
     RunnersFeature(runners::FeatureParams),
     RunnersRemove(runners::RemoveParams),
     ExtensionsSearch(extensions::SearchParams),
@@ -482,6 +508,11 @@ params! {
     PluginsList(Empty),
     PluginsApprove(plugins::ApproveParams),
     PluginsDisable(plugins::DisableParams),
+    PacksList(Empty),
+    PacksAdd(packs::AddParams),
+    PacksInstall(packs::InstallParams),
+    PacksRemove(packs::RemoveParams),
+    PacksMissing(packs::MissingParams),
     RunnersKeys(runners::KeysParams),
     RunnersKeysHeld(Empty),
     RunnersAudit(runners::AuditParams),
@@ -491,6 +522,9 @@ params! {
     JobsAllow(jobs_q::AllowParams),
     JobsMove(jobs_q::MoveJobParams),
     JobsForce(jobs_q::ForceParams),
+    JobsPause(jobs_q::PauseParams),
+    JobsResume(jobs_q::PauseParams),
+    JobsPriority(jobs_q::PriorityParams),
     JobsProjectSend(jobs_q::ProjectSendParams),
     PairAnswer(pair::PairAnswer),
     PairReadAnswer(pair::PairReadAnswer),
@@ -514,10 +548,12 @@ params! {
     JobsChecks(runners::ChecksParams),
     JobsStatus(runners::JobsStatusParams),
     JobsWhy(exec::ById),
+    JobsReads(runners::ReadsParams),
     JobsTests(runners::TestsParams),
     JobsTestsSubscribe(runners::TestsSubscribe),
     JobsTestsUnsubscribe(runners::TestsSubscribe),
     JobsHistory(runners::HistoryParams),
+    JobsDisk(runners::DiskLearnedParams),
     JobsPeaks(runners::PeaksParams),
     JobsPin(runners::JobsPinParams),
     JobsArtifacts(runners::ArtifactsParams),
@@ -525,6 +561,7 @@ params! {
     JobsGreen(runners::GreenParams),
     JobsOutput(runners::OutputParams),
     JobsRecordsPrune(Empty),
+    JobsRecordsForget(runners::RecordsForgetParams),
     // the resource graph and this machine's switches (runners lane C2: Tasks 33 and 39)
     RunnersGraph(runners::GraphParams),
     RunnersWhy(runners::RunnerWhyParams),
@@ -548,6 +585,26 @@ params! {
     StreamsSettingsSet(streams::SettingSetParams),
     StreamsSettings(streams::StreamRef),
     StreamsEdit(streams::EditParams),
+    ChangeEdit(workbench::WorkbenchParams),
+    ChangePatch(workbench::WorkbenchParams),
+    ChangeReplace(workbench::WorkbenchParams),
+    ChangeRename(workbench::WorkbenchParams),
+    ChangeImports(workbench::WorkbenchParams),
+    ChangeSignature(workbench::WorkbenchParams),
+    ChangeMove(workbench::WorkbenchParams),
+    TxCheck(workbench::WorkbenchParams),
+    TxCommit(workbench::WorkbenchParams),
+    TxDiscard(workbench::WorkbenchParams),
+    TxRebase(workbench::WorkbenchParams),
+    TxStatus(workbench::WorkbenchParams),
+    TxHolds(workbench::HoldsParams),
+    AgentsCanAnswer(workbench::CanAnswerParams),
+    // the UI's agent API: the editor's answer to an agent's call
+    UiAnswered(ui::Answered),
+    // the Explorer's listing of one folder
+    ExplorerList(explorer::ListParams),
+    // whether files are private: the deny list's word and git's
+    FilesPrivate(files::PrivateParams),
 }
 
 /// Every method, in no order.
@@ -583,8 +640,10 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(search::methods());
     v.extend(scm::methods());
     v.extend(runners::methods());
+    v.extend(services::methods());
     v.extend(jobs_q::methods());
     v.extend(extensions::methods());
+    v.extend(packs::methods());
     v.extend(plugins::methods());
     v.extend(history::methods());
     v.extend(pair::methods());
@@ -598,6 +657,10 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(outside::methods());
     v.extend(bus::methods());
     v.extend(streams::methods());
+    v.extend(workbench::methods());
+    v.extend(ui::methods());
+    v.extend(explorer::methods());
+    v.extend(files::methods());
     v
 }
 

@@ -92,7 +92,14 @@ pub struct Machine {
     pub kfd: bool,
 }
 
-/// `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` as the hub's environment has them.
+/// The variables that say which GPUs a program may use: NVIDIA's, then the two of AMD.
+pub const VISIBLE_VARS: [&str; 3] = [
+    "CUDA_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+];
+
+/// [`VISIBLE_VARS`] as the environment has them.
 #[derive(Clone, Debug, Default)]
 pub struct Visible {
     pub cuda: Option<String>,
@@ -102,12 +109,8 @@ pub struct Visible {
 
 impl Visible {
     pub fn from_env() -> Visible {
-        let get = |k: &str| std::env::var(k).ok();
-        Visible {
-            cuda: get("CUDA_VISIBLE_DEVICES"),
-            rocr: get("ROCR_VISIBLE_DEVICES"),
-            hip: get("HIP_VISIBLE_DEVICES"),
-        }
+        let [cuda, rocr, hip] = VISIBLE_VARS.map(stig::var);
+        Visible { cuda, rocr, hip }
     }
 }
 
@@ -214,7 +217,7 @@ pub fn embedder_plan(planned: Option<&PlannedGpu>, no_gpu: NoGpu, installed: boo
     let Some(p) = planned else {
         return match no_gpu {
             NoGpu::Ask => EmbedderPlan::None {
-                why: "no GPU is visible: the indexer waits until you choose what to do (search.no-gpu; `ratatoskr doctor` lists the options)".into(),
+                why: "no GPU is visible: the indexer waits until you choose what to do (search.no-gpu; `drgnx doctor` lists the options)".into(),
             },
             NoGpu::Pack => EmbedderPlan::None {
                 why: "no local engine by your choice (search.no-gpu is pack): a pack or a remote GPU supplies the vectors".into(),
@@ -378,7 +381,7 @@ impl Machine {
     /// describes ([`Machine::read_in`]), so a test hub never depends on the build machine's GPUs.
     pub fn read_here(b: &saman::Blocking) -> Machine {
         #[cfg(feature = "test-hooks")]
-        if let Some(r) = std::env::var_os("DRGNX_TEST_SYS") {
+        if let Some(r) = stig::var_os("DRGNX_TEST_SYS") {
             return Machine::read_in(b, Path::new(&r));
         }
         Machine::read(b)
@@ -696,20 +699,20 @@ pub fn parse_gpu_set(v: Option<&str>) -> villa::Result<GpuSet> {
 /// `search.battery-gpu`: what the engine does on battery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum BatteryGpu {
-    /// Bulk indexing waits for AC (the default).
-    #[default]
+    /// Bulk indexing waits for AC.
     Pause,
     /// Only the integrated GPU runs.
     Integrated,
-    /// The chosen GPUs run as on AC.
+    /// The chosen GPUs run as on AC (the default).
+    #[default]
     Discrete,
 }
 
 pub fn parse_battery_gpu(v: Option<&str>) -> villa::Result<BatteryGpu> {
     match v.map(str::trim).filter(|v| !v.is_empty()) {
-        None | Some("pause") => Ok(BatteryGpu::Pause),
+        Some("pause") => Ok(BatteryGpu::Pause),
         Some("igpu") => Ok(BatteryGpu::Integrated),
-        Some("dgpu") => Ok(BatteryGpu::Discrete),
+        None | Some("dgpu") => Ok(BatteryGpu::Discrete),
         Some(o) => Err(villa::Error::invalid(format!(
             "search.battery-gpu: {o:?} is none of \"pause\", \"igpu\", \"dgpu\""
         ))),
@@ -778,7 +781,7 @@ pub enum WaitCause {
     PackOnly,
 }
 
-/// What a battery plan says to a bulk caller in `search.battery-gpu = pause` (the default): the engine runs for a question
+/// What a battery plan says to a bulk caller in `search.battery-gpu = pause`: the engine runs for a question
 /// as on AC, and bulk work (tier 2, history, any background embed) waits for AC.
 pub const BATTERY_BULK_WHY: &str = "on battery: bulk indexing waits for AC (a question still uses the engine; search.battery-gpu: \"igpu\" or \"dgpu\" runs bulk work on battery)";
 
@@ -786,6 +789,12 @@ pub const BATTERY_BULK_WHY: &str = "on battery: bulk indexing waits for AC (a qu
 /// AC, so it can use the engine's fastest GPU; `igpu` and `dgpu` plan by their own rule on battery).
 pub fn question_on_battery(cfg: &Config, on_battery: bool) -> bool {
     on_battery && cfg.battery != BatteryGpu::Pause
+}
+
+/// Whether a move of the power (AC to battery, or back) moves the plan: in `igpu` mode only. In `pause` mode it moves the
+/// bulk hold ([`bulk_hold`]), and in `dgpu` mode the plan on battery is the plan on AC.
+pub fn power_moves_plan(cfg: &Config) -> bool {
+    cfg.battery == BatteryGpu::Integrated
 }
 
 /// Why bulk work waits while the host is on battery, in `pause` mode; none in `igpu` and `dgpu` mode, where the plan itself
@@ -886,7 +895,7 @@ pub fn smi_failure(ok: bool, stdout: &str, stderr: &str) -> Option<String> {
 /// The options a machine with no usable GPU is offered, as the doctor and the status word them.
 pub fn no_gpu_options() -> Vec<String> {
     vec![
-        "a pack or a remote GPU: `ratatoskr search import PACK`, or a `vectors` provider (the desktop's service); set search.no-gpu to \"pack\"".into(),
+        "a pack or a remote GPU: `drgnx search import PACK`, or a `vectors` provider (the desktop's service); set search.no-gpu to \"pack\"".into(),
         "CPU indexing within a CPU limit: set search.no-gpu to \"cpu\" and search.cpu-limit to the share of the CPUs".into(),
         "CPU indexing only while the machine is idle: set search.no-gpu to \"cpu-idle\"".into(),
     ]

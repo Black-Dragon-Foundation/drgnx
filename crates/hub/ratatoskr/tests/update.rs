@@ -5,11 +5,16 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ratatoskr::update::manifest::{self, Manifest};
-use ratatoskr::update::plan::{self, Act, Applied, StorePlan};
-use ratatoskr::update::swap::{Layout, swap, version_id};
-use ratatoskr::update::{Args, Checked, Host, HubNow, RunnersMode, Step, UpdateEnd, clean, run};
+use holl::lock::HoldError;
+use holl::update::busy::NotIdle;
+use holl::update::host::RealHost;
+use holl::update::kits::KitDrift;
+use holl::update::manifest::{self, Manifest};
+use holl::update::plan::{self, Act, Applied, StorePlan};
+use holl::update::swap::{Layout, swap, version_id};
+use holl::update::{Args, Checked, Cut, Host, HubNow, RunnersMode, Step, UpdateEnd, clean, run};
 use runstav::paths::{self, Env};
+use runstav::stores::{Kind, Numbers, Stores};
 use serde_json::{Value, json};
 use urdr::schema::{Class, Place, Refill, Root, Schema, Step as SchemaStep, Up};
 
@@ -65,7 +70,7 @@ const fn schema(
     };
     Schema {
         file,
-        place: Place::One(Root::State, file),
+        place: Place::One(Root::Data, file),
         class,
         base,
         create,
@@ -75,19 +80,19 @@ const fn schema(
     }
 }
 
-/// `t.db` at 1: where the files of every test start.
-static AT_1: Schema = schema("t.db", 1, &[], Class::Source);
-/// `t.db` at 2: one step forward from 1.
-static AT_2: Schema = schema("t.db", 1, &TO_2, Class::Source);
+/// `work.db` at 1: where the files of every test start.
+static AT_1: Schema = schema("work.db", 1, &[], Class::Source);
+/// `work.db` at 2: one step forward from 1.
+static AT_2: Schema = schema("work.db", 1, &TO_2, Class::Source);
 static BAD_STEP: [SchemaStep; 1] = [SchemaStep {
     to: 2,
     up: Up::Sql("alter table nosuch add column b integer;"),
     foreign_keys_off: false,
 }];
-/// `t.db` at 2 whose one step cannot run.
-static FAILS: Schema = schema("t.db", 1, &BAD_STEP, Class::Source);
-/// `t.db` at 2 with nothing older known: a file at 1 is too old, and a source store cannot be rebuilt unasked.
-static TOO_OLD: Schema = schema("t.db", 2, &[], Class::Source);
+/// `work.db` at 2 whose one step cannot run.
+static FAILS: Schema = schema("work.db", 1, &BAD_STEP, Class::Source);
+/// `work.db` at 2 with nothing older known: a file at 1 is too old, and a source store cannot be rebuilt unasked.
+static TOO_OLD: Schema = schema("work.db", 2, &[], Class::Source);
 
 fn env_in(dir: &Path) -> Env {
     let path = |p: &Path| p.to_string_lossy().into_owned();
@@ -115,7 +120,7 @@ fn install_of(env: &Env) -> urdr::schema::Install {
     }
 }
 
-/// `t.db` made at number 1 with one row; its path.
+/// `work.db` made at number 1 with one row; its path.
 fn old_file(b: &saman::Blocking, env: &Env) -> PathBuf {
     let path = plan::files_of(b, env, &AT_1).remove(0);
     eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
@@ -138,12 +143,21 @@ fn look(b: &saman::Blocking, path: &Path) -> (Option<u32>, i64) {
 
 // ---- the builds
 
-/// A build folder for COMMIT: `bin/ratatoskr`, `bundle/x86_64/sleipnir` and a manifest naming the commit and build.
+/// A build folder for COMMIT: `bin/drgnx`, `bundle/x86_64/sleipnir` and a manifest naming the commit and build.
 fn build(b2: &saman::Blocking, dir: &Path, commit: &str) -> PathBuf {
+    build_named(b2, dir, commit, NEW)
+}
+
+/// The name of the hub's program in a build of today, and in one of before the rename.
+const NEW: &str = "drgnx";
+const OLD: &str = "ratatoskr";
+
+/// [`build`] whose hub program is NAME.
+fn build_named(b2: &saman::Blocking, dir: &Path, commit: &str, name: &str) -> PathBuf {
     let b = dir.join(format!("build-{commit}"));
     eitri::fs::create_dir_all(b2, b.join("bin")).unwrap();
     eitri::fs::create_dir_all(b2, b.join("bundle/x86_64")).unwrap();
-    eitri::fs::write(b2, b.join("bin/ratatoskr"), format!("hub of {commit}")).unwrap();
+    eitri::fs::write(b2, b.join("bin").join(name), format!("hub of {commit}")).unwrap();
     eitri::fs::write(
         b2,
         b.join("bundle/x86_64/sleipnir"),
@@ -158,6 +172,9 @@ fn build(b2: &saman::Blocking, dir: &Path, commit: &str) -> PathBuf {
 
 // ---- the played system
 
+/// What a test lets happen at a step of the played host.
+type Happens = Box<dyn Fn(&saman::Blocking)>;
+
 struct Fake {
     env: Env,
     schemas: RefCell<Vec<&'static Schema>>,
@@ -165,19 +182,31 @@ struct Fake {
     running: Cell<bool>,
     /// The looks at the hub that still find sessions in a turn.
     busy_looks: Cell<u32>,
+    /// The hub runs and never says what it is busy with, for this reason.
+    unread: Cell<Option<&'static str>>,
     /// The looks at the lock that still find it held.
     lock_held: Cell<u32>,
     /// How long the lock stays held after `stop`.
-    lock_after_stop: Cell<u32>,
+    lock_after_stop: std::rc::Rc<Cell<u32>>,
     /// The update holds the hub's lock (`hold_lock` until the next `start`).
     holding: Cell<bool>,
+    /// `hold_lock` takes the hub's lock of `env` as the real host does (and lets it go at once), not a played one.
+    real_lock: Cell<bool>,
     paused: Cell<Duration>,
     said: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
     /// The commit the new hub says it is; none: the one `current` names.
     says_commit: RefCell<Option<String>>,
+    /// The commit of a hub that another start ran in the update's window: the one that answers once the update starts.
+    stray: RefCell<Option<String>>,
     runners: Vec<String>,
+    /// The hub's runner system is down: `green` and `runners` fail with this text.
+    runner_system_down: Cell<bool>,
+    /// What the installed hub's pack lint says of the candidate's pack.
+    pack_errors: RefCell<Vec<String>>,
     failing_runner: Option<String>,
+    /// The runner whose canary ends with a failure (its bundle copied, its health check not passed), with the reason.
+    failing_canary: Option<(String, String)>,
     terminal: Cell<bool>,
     interrupt_at: Cell<Option<Step>>,
     /// The commit of the build the last plan was asked of.
@@ -186,6 +215,24 @@ struct Fake {
     built: RefCell<Option<PathBuf>>,
     /// A `runtime.db` that the new hub writes an allow-list into while the check runs (the user's `jobs allow`).
     allow_in_check: RefCell<Option<PathBuf>>,
+    /// The looks at a hub that starts and does not answer yet.
+    silent_looks: Cell<u32>,
+    /// What the new hub does while the check runs.
+    on_check: RefCell<Option<Happens>>,
+    /// What a hub does at its start.
+    on_start: RefCell<Option<Happens>>,
+    /// What happens while the update waits.
+    on_pause: RefCell<Option<Box<dyn Fn()>>>,
+    /// The agent kits the new version's `agents setup --check` finds out of date.
+    kit_drift: RefCell<Vec<KitDrift>>,
+    /// That check does not answer.
+    kit_check_fails: Cell<bool>,
+    /// The run stops here, as a kill of the updater stops it.
+    cut_at: Cell<Option<Cut>>,
+    /// The process dies at `cut_at`: no destructor runs. Only a child of the test binary sets it.
+    dies: Cell<bool>,
+    /// The process dies when it says a line that starts with this.
+    die_on: Cell<Option<&'static str>>,
     layout: Layout,
 }
 
@@ -199,20 +246,35 @@ impl Fake {
             green: Cell::new(true),
             running: Cell::new(true),
             busy_looks: Cell::new(0),
+            unread: Cell::new(None),
             lock_held: Cell::new(0),
-            lock_after_stop: Cell::new(0),
+            lock_after_stop: std::rc::Rc::default(),
             holding: Cell::new(false),
+            real_lock: Cell::new(false),
             paused: Cell::new(Duration::ZERO),
             said: RefCell::new(vec![]),
             calls: RefCell::new(vec![]),
             says_commit: RefCell::new(None),
+            stray: RefCell::new(None),
             runners: vec![],
+            runner_system_down: Cell::new(false),
+            pack_errors: RefCell::new(vec![]),
             failing_runner: None,
+            failing_canary: None,
             terminal: Cell::new(false),
             interrupt_at: Cell::new(None),
             staged: RefCell::new(String::new()),
             built: RefCell::new(None),
             allow_in_check: RefCell::new(None),
+            silent_looks: Cell::new(0),
+            on_check: RefCell::new(None),
+            on_start: RefCell::new(None),
+            on_pause: RefCell::new(None),
+            kit_drift: RefCell::new(vec![]),
+            kit_check_fails: Cell::new(false),
+            cut_at: Cell::new(None),
+            dies: Cell::new(false),
+            die_on: Cell::new(None),
             layout,
         }
     }
@@ -255,10 +317,19 @@ impl Host for Fake {
     }
 
     fn green(&self, _b: &saman::Blocking, _: &str) -> villa::Result<bool> {
+        if self.runner_system_down.get() {
+            return Err(villa::Error::invalid("the runner system does not answer"));
+        }
         Ok(self.green.get())
     }
 
+    fn pack_errors(&self, _b: &saman::Blocking, _: &str) -> villa::Result<Vec<String>> {
+        self.note("pack_errors");
+        Ok(self.pack_errors.borrow().clone())
+    }
+
     fn build(&self, _: &saman::Blocking, _: &str) -> villa::Result<PathBuf> {
+        self.note("build");
         self.built
             .borrow()
             .clone()
@@ -294,20 +365,29 @@ impl Host for Fake {
         b: &saman::Blocking,
         _: &Path,
         accept_loss: bool,
+        copies: Option<&[(Kind, u32)]>,
     ) -> villa::Result<Vec<Applied>> {
         // which install is current while the new build migrates the stores
         self.note(format!("apply current={:?}", self.layout.current_id(b)));
         self.note(format!("apply-holding={}", self.holding.get()));
         let commit = leak(self.staged.borrow().clone());
-        plan::apply_with(b, &self.env, &self.schemas.borrow(), commit, accept_loss)
+        let schemas = self.schemas.borrow();
+        plan::apply_with(b, &self.env, &schemas, commit, accept_loss, copies)
     }
 
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
-        if !self.running.get() {
+        let silent = self
+            .silent_looks
+            .replace(self.silent_looks.get().saturating_sub(1));
+        if !self.running.get() || silent > 0 {
             return None;
         }
         Some(HubNow {
-            commit: self.current_commit(b),
+            commit: self
+                .stray
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| self.current_commit(b)),
             build_id: None,
             busy: if self.busy_looks.get() > 0 {
                 vec!["s1".into(), "s2".into()]
@@ -317,26 +397,20 @@ impl Host for Fake {
         })
     }
 
-    fn lock_free(&self, b: &saman::Blocking) -> bool {
+    fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError> {
         let held = self.lock_held.get();
         if held > 0 {
             self.lock_held.set(held - 1);
-            return false;
+            return Err(HoldError::Held);
         }
-        // what the engine had written when the lock came free
-        let snap = urdr::schema::snapshot_path(
-            &plan::files_of(b, &self.env, &AT_1)[0],
-            &self.layout.backup_root(),
-            &self.staged.borrow(),
-        );
+        if self.real_lock.get() {
+            RealHost::new(&self.env, false).hold_lock(b)?;
+        }
+        // what was copied when the lock came free
         self.note(format!(
-            "lock-free snapshot={}",
-            eitri::fs::present(b, &snap)
+            "lock-free copied={}",
+            eitri::fs::present(b, paths::data_dir(&self.env).join("stores"))
         ));
-        true
-    }
-
-    fn hold_lock(&self, _b: &saman::Blocking) -> villa::Result<()> {
         self.note("hold-lock");
         self.holding.set(true);
         Ok(())
@@ -346,14 +420,19 @@ impl Host for Fake {
         &self,
         _b: &saman::Blocking,
         _wait: Duration,
-        told: &mut dyn FnMut(&[String]),
-    ) -> Result<(), Vec<String>> {
+        told: &mut dyn FnMut(&NotIdle),
+    ) -> Result<(), NotIdle> {
+        if let Some(why) = self.unread.get().filter(|_| self.running.get()) {
+            let why = NotIdle::Unread(why.into());
+            told(&why);
+            return Err(why);
+        }
         // the played hub is busy with two sessions for as many events as `busy_looks` says: `u32::MAX` is a hub that never
         // goes idle (the deadline of `--wait` passes), any other number ends at an event, with no time passing
         if !self.running.get() || self.busy_looks.get() == 0 {
             return Ok(());
         }
-        let busy = vec!["s1".to_string(), "s2".to_string()];
+        let busy = NotIdle::Busy(vec!["s1".to_string(), "s2".to_string()]);
         told(&busy);
         if self.busy_looks.get() == u32::MAX {
             return Err(busy);
@@ -369,19 +448,44 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn start(
+        &self,
+        b: &saman::Blocking,
+        program: &Path,
+        leases: Vec<urdr::Lease>,
+    ) -> villa::Result<()> {
         self.note(format!(
             "start {}",
-            layout.current_id(b).unwrap_or_default()
+            self.layout.current_id(b).unwrap_or_default()
         ));
+        self.note(format!("program {}", program.display()));
         self.note(format!("start-holding={}", self.holding.get()));
+        drop(leases);
         self.holding.set(false);
+        // a hub opens its stores at once: a lease that the update still holds refuses it. A store that the test holds as
+        // another program is left out
+        let stores = Stores::of(b, &self.env)?;
+        for kind in Kind::ALL {
+            let file = stores.file(kind);
+            if eitri::fs::present(b, &file) && !in_use::held_by_a_left_over(b, &file) {
+                drop(
+                    urdr::take_lease(b, &file)
+                        .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))?,
+                );
+            }
+        }
         self.running.set(true);
+        if let Some(f) = self.on_start.borrow().as_ref() {
+            f(b);
+        }
         Ok(())
     }
 
     fn check(&self, b: &saman::Blocking, _: &Layout, _: &StorePlan) -> villa::Result<Checked> {
         self.note("check");
+        if let Some(f) = self.on_check.borrow().as_ref() {
+            f(b);
+        }
         if let Some(file) = self.allow_in_check.borrow().as_ref() {
             put_allow_row(file, "q", "host", &["make-docs"]);
         }
@@ -396,14 +500,17 @@ impl Host for Fake {
         })
     }
 
-    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Option<String>> {
         self.note("editor-check");
         // the real check: runs the new version's `bin/drgnx` when it has one
-        ratatoskr::update::editor::check(b, layout)
+        holl::update::editor::check(b, layout)
     }
 
     fn runners(&self, _b: &saman::Blocking, _: &Layout) -> villa::Result<Vec<String>> {
         self.note("runners");
+        if self.runner_system_down.get() {
+            return Err(villa::Error::invalid("the runner system does not answer"));
+        }
         Ok(self.runners.clone())
     }
 
@@ -415,6 +522,22 @@ impl Host for Fake {
         Ok(())
     }
 
+    fn canary_verdict(&self, _b: &saman::Blocking, _: &Layout, name: &str) -> villa::Result<()> {
+        self.note(format!("canary {name}"));
+        match &self.failing_canary {
+            Some((n, why)) if n == name => Err(villa::Error::invalid(why.clone())),
+            _ => Ok(()),
+        }
+    }
+
+    fn kit_drift(&self, _b: &saman::Blocking, _: &Layout) -> villa::Result<Vec<KitDrift>> {
+        self.note("kit-check");
+        if self.kit_check_fails.get() {
+            return Err(villa::Error::invalid("agents setup did not answer"));
+        }
+        Ok(self.kit_drift.borrow().clone())
+    }
+
     fn terminal(&self) -> bool {
         self.terminal.get()
     }
@@ -424,12 +547,18 @@ impl Host for Fake {
     }
 
     fn pause(&self, d: Duration) {
+        if let Some(f) = self.on_pause.borrow().as_ref() {
+            f();
+        }
         self.paused.set(self.paused.get() + d);
         self.busy_looks.set(self.busy_looks.get().saturating_sub(1));
     }
 
     fn say(&self, line: &str) {
         self.said.borrow_mut().push(line.to_string());
+        if self.die_on.get().is_some_and(|at| line.contains(at)) {
+            std::process::abort();
+        }
     }
 
     fn schemas(&self) -> Vec<&'static Schema> {
@@ -438,6 +567,14 @@ impl Host for Fake {
 
     fn interrupted(&self, at: Step) -> bool {
         self.interrupt_at.get() == Some(at)
+    }
+
+    fn cut(&self, at: Cut) -> bool {
+        let here = self.cut_at.get() == Some(at);
+        if here && self.dies.get() {
+            std::process::abort();
+        }
+        here
     }
 }
 
@@ -459,8 +596,7 @@ fn a_second_update_exits_3_with_the_first_pid() {
         let fake = Fake::new(d.path());
         eitri::fs::create_dir_all(b2, &fake.layout.root).unwrap();
         // the first update holds the lock
-        let _first =
-            ratatoskr::lock::acquire(b2, &fake.layout.lock(), &ratatoskr::lock::System).unwrap();
+        let _first = holl::lock::acquire(b2, &fake.layout.lock()).unwrap();
         let b = build(b2, d.path(), "c1");
         match fake.update(b2, &fake.from(&b)) {
             UpdateEnd::Refused { at, code, why } => {
@@ -498,14 +634,58 @@ fn a_commit_without_a_green_record_is_refused_unless_force() {
     .unwrap();
 }
 
+/// The permission bits of P itself.
+fn mode_of(b: &saman::Blocking, p: &Path) -> u32 {
+    let m = eitri::fs::symlink_metadata(b, p).unwrap();
+    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777
+}
+
+// [D] real files (the fleet's update row of 2026-12-23): the update's lock is in the data folder, and an `ensure` believes a
+// lock only in a private folder. An update makes the folder so, on a first install and on one that is there
+#[test]
+fn an_update_keeps_its_lock_in_a_private_folder() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let root = fake.layout.root.clone();
+        let from = fake.from(&build(b, d.path(), "c1"));
+        // the folders above it are the user's
+        eitri::fs::create_dir_all(b, root.parent().unwrap()).unwrap();
+        let above = mode_of(b, root.parent().unwrap());
+        assert!(!eitri::fs::present(b, &root), "a first install");
+        let end = fake.update(b, &from);
+        assert_eq!(end.code(), 0, "{end:?} {}", fake.said());
+        assert_eq!(mode_of(b, &root), 0o700, "a first install");
+        assert!(!fake.said().contains("is now private"), "{}", fake.said());
+        eitri::fs::set_permissions(
+            b,
+            &root,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
+        assert_eq!(end.code(), 0, "{end:?} {}", fake.said());
+        assert_eq!(mode_of(b, &root), 0o700, "an install that is there");
+        let line = "is now private (mode 700, it was 755)";
+        assert_eq!(fake.said().matches(line).count(), 1, "{}", fake.said());
+        assert_eq!(mode_of(b, root.parent().unwrap()), above);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
+        assert!(matches!(
+            fake.update(b2, &fake.from(&build(b2, d.path(), "c1"))),
+            UpdateEnd::Done { .. }
+        ));
         *fake.schemas.borrow_mut() = vec![&TOO_OLD];
         let file = old_file(b2, &fake.env);
-        let b = build(b2, d.path(), "c1");
+        fake.calls.borrow_mut().clear();
+        let b = build(b2, d.path(), "c2");
         let end = fake.update(b2, &fake.from(&b));
         match &end {
             UpdateEnd::Refused { at, code, why } => {
@@ -515,25 +695,20 @@ fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
         }
         assert!(fake.said().contains("WARNING"), "{}", fake.said());
         assert_eq!(look(b2, &file), (Some(1), 1), "the file is as it was");
-        assert_eq!(fake.layout.current_id(b2), None);
+        assert_eq!(fake.current_commit(b2), "c1");
         assert!(fake.running.get(), "the hub was never stopped");
         assert!(!fake.called().contains(&"stop".to_string()));
         assert!(
-            !eitri::fs::present(b2, fake.layout.backup_root()),
-            "no backup was made"
+            !eitri::fs::present(b2, paths::data_dir(&fake.env).join("stores")),
+            "no copy was made"
         );
-        // with the user's answer the same plan goes through: the file is made again, and the backup keeps its row
+        // with the user's answer the same plan goes through: the copy is made again, and the old folder keeps its row
         let mut accept = fake.from(&b);
         accept.accept_loss = true;
         let end = fake.update(b2, &accept);
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        assert_eq!(look(b2, &file).0, Some(2));
-        let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
-        assert_eq!(
-            look(b2, &snap),
-            (Some(1), 1),
-            "the backup holds the old row"
-        );
+        assert_eq!(look(b2, &work_now(b2, &fake.env)).0, Some(2));
+        assert_eq!(look(b2, &file), (Some(1), 1), "the way back has the row");
     })
     .unwrap();
 }
@@ -568,6 +743,63 @@ fn not_idle_within_wait_exits_4_and_names_the_busy_sessions() {
     .unwrap();
 }
 
+// [D] pure: a hub that runs and does not say whether jobs run is not stopped: the update ends with the reason, and the
+// install is as it was. `--force`, which stands for the green record, does not change that
+#[test]
+fn a_hub_that_does_not_say_its_jobs_is_not_stopped() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.unread.set(Some("the jobs service is away"));
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.force = true;
+        match fake.update(b2, &args) {
+            UpdateEnd::Refused { at, code, why } => {
+                assert_eq!((at, code), (Step::WaitIdle, 4), "{why}");
+                assert!(why.contains("the jobs service is away"), "{why}");
+                assert!(why.contains("nothing changed"), "{why}");
+                assert!(why.contains("--stop-unread"), "{why}");
+                assert!(why.contains("can be cut"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(fake.running.get());
+        assert!(!fake.calls.borrow().iter().any(|c| c == "stop"));
+        assert_eq!(fake.layout.current_id(b2), None);
+    })
+    .unwrap();
+}
+
+// [D] pure: `--stop-unread` replaces a hub that does not say whether jobs run, with a warning, and never one that names what
+// it is busy with
+#[test]
+fn stop_unread_goes_on_only_with_a_hub_that_does_not_say_its_jobs() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.unread.set(Some("the jobs service is away"));
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.stop_unread = true;
+        let end = fake.update(b2, &args);
+        assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+        assert!(fake.said().contains("the jobs service is away"));
+        assert_eq!(fake.current_commit(b2), "c1");
+
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.busy_looks.set(u32::MAX);
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.stop_unread = true;
+        let end = fake.update(b2, &args);
+        assert_eq!(end.code(), 4, "{end:?}");
+        assert!(fake.running.get());
+    })
+    .unwrap();
+}
+
 // [D] pure: a hub that is busy and then idle lets the update go on, the wait ending on the event and not on a deadline
 #[test]
 fn a_busy_hub_that_goes_idle_lets_the_update_go_on() {
@@ -589,33 +821,163 @@ fn a_busy_hub_that_goes_idle_lets_the_update_go_on() {
     .unwrap();
 }
 
+/// A played host with no hub, whose lock is the real one: the runtime folder is there, and no hub has made its own
+/// folder in it. The path is the hub's lock file.
+fn with_the_real_lock(b: &saman::Blocking, dir: &Path) -> (Fake, PathBuf) {
+    let fake = Fake::new(dir);
+    fake.running.set(false);
+    fake.real_lock.set(true);
+    let run = dir.join("run");
+    eitri::fs::create_dir_all(b, &run).unwrap();
+    let lock = paths::lock_path(&paths::socket_path(b, &fake.env));
+    assert_eq!(lock.parent(), Some(run.join("drgnx").as_path()));
+    assert!(!eitri::fs::present(b, lock.parent().unwrap()));
+    (fake, lock)
+}
+
+/// The words of an update that stopped at the hub's lock.
+fn stopped_at_the_lock(b: &saman::Blocking, dir: &Path, fake: &Fake) -> String {
+    let build = build(b, dir, "c1");
+    match fake.update(b, &fake.from(&build)) {
+        UpdateEnd::Refused { at, code, why } => {
+            assert_eq!((at, code), (Step::Stop, 1), "{why}");
+            assert_eq!(fake.layout.current_id(b), None, "nothing is installed");
+            why
+        }
+        other => panic!("{other:?}: {}", fake.said()),
+    }
+}
+
+// [D] the fleet's row `install` of 2026-12-23: the first install on a machine, and an update after the machine started
+// again, find no folder of the hub in the runtime folder
 #[test]
-fn backup_waits_for_the_hub_lock_not_only_for_stop() {
+fn an_update_with_no_hub_folder_in_the_runtime_folder_makes_it() {
+    saman::entry(|b2| {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (fake, lock) = with_the_real_lock(b2, d.path());
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(fake.current_commit(b2), "c1");
+        let folder = eitri::fs::metadata(b2, lock.parent().unwrap()).unwrap();
+        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_update_that_cannot_make_the_locks_folder_says_so() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, lock) = with_the_real_lock(b, d.path());
+        // a file stands where the folder goes
+        let folder = lock.parent().unwrap();
+        eitri::fs::write(b, folder, "x").unwrap();
+        let why = stopped_at_the_lock(b, d.path(), &fake);
+        assert!(!why.contains("still held"), "nobody holds it: {why}");
+        assert!(why.contains("folder"), "{why}");
+        assert!(why.contains(&folder.display().to_string()), "{why}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_update_that_cannot_open_the_lock_file_says_so() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, lock) = with_the_real_lock(b, d.path());
+        // a folder stands where the lock file goes
+        paths::private_dir(b, lock.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, &lock).unwrap();
+        let why = stopped_at_the_lock(b, d.path(), &fake);
+        assert!(!why.contains("still held"), "nobody holds it: {why}");
+        assert!(why.contains("lock file"), "{why}");
+        assert!(why.contains(&lock.display().to_string()), "{why}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_update_whose_hub_keeps_the_lock_says_that_it_is_still_held() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, lock) = with_the_real_lock(b, d.path());
+        paths::private_dir(b, lock.parent().unwrap()).unwrap();
+        let _hub = holl::lock::acquire(b, &lock).unwrap();
+        let why = stopped_at_the_lock(b, d.path(), &fake);
+        assert!(why.contains("the hub's lock is still held"), "{why}");
+        assert!(
+            fake.paused.get() >= Duration::from_secs(59),
+            "the update waited for the hub first: {:?}",
+            fake.paused
+        );
+    })
+    .unwrap();
+}
+
+// [D] `update --back` has stopped the hub when it finds the lock held: nothing has changed, and the words name the command
+// that starts the hub again. With no hub before it, there is none to start
+#[test]
+fn a_back_that_does_not_get_the_lock_names_the_command_that_starts_the_hub_again() {
+    saman::entry(|b| {
+        for was_running in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (fake, _) = installed_twice(b, d.path());
+            fake.running.set(was_running);
+            // held now, and also after a `stop` (which sets it again)
+            fake.lock_held.set(u32::MAX);
+            fake.lock_after_stop.set(u32::MAX);
+            let args = Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            };
+            match fake.update(b, &args) {
+                UpdateEnd::Refused { at, code, why } => {
+                    assert_eq!((at, code), (Step::Stop, 1), "{why}");
+                    assert!(why.contains("the hub's lock is still held"), "{why}");
+                    assert!(why.contains("nothing has changed"), "{why}");
+                    assert_eq!(why.contains("`drgnx ensure`"), was_running, "{why}");
+                }
+                other => panic!("{other:?}: {}", fake.said()),
+            }
+            assert_eq!(fake.current_commit(b), "c2", "no version has changed");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_copy_waits_for_the_hub_lock_not_only_for_stop() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
+        assert!(matches!(
+            fake.update(b2, &fake.from(&build(b2, d.path(), "c1"))),
+            UpdateEnd::Done { .. }
+        ));
         *fake.schemas.borrow_mut() = vec![&AT_2];
         let file = old_file(b2, &fake.env);
+        fake.calls.borrow_mut().clear();
         // the hub answered `stop`, and its lock is held for three more looks (its store threads still write)
         fake.lock_after_stop.set(3);
-        let b = build(b2, d.path(), "c1");
-        let end = fake.update(b2, &fake.from(&b));
+        let end = fake.update(b2, &fake.from(&build(b2, d.path(), "c2")));
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         assert!(
             fake.paused.get() >= Duration::from_millis(150),
             "{:?}",
             fake.paused
         );
-        // the snapshot did not exist at the look that found the lock free, and does after
+        // no store folder was there at the look that found the lock free
         assert!(
             fake.called()
-                .contains(&"lock-free snapshot=false".to_string()),
+                .contains(&"lock-free copied=false".to_string()),
             "{:?}",
             fake.called()
         );
-        let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
-        assert_eq!(look(b2, &snap), (Some(1), 1));
-        assert_eq!(look(b2, &file).0, Some(2), "the file went forward");
+        assert_eq!(look(b2, &file), (Some(1), 1), "the old folder");
+        assert_eq!(look(b2, &work_now(b2, &fake.env)), (Some(2), 1));
     })
     .unwrap();
 }
@@ -644,7 +1006,7 @@ fn swap_renames_current_and_keeps_previous() {
         );
         assert_eq!(
             eitri::fs::read_link(b, fake.layout.stable()).unwrap(),
-            PathBuf::from("../current/bin/ratatoskr")
+            PathBuf::from("../current/bin/drgnx")
         );
         assert_eq!(
             eitri::fs::read_to_string(b, eitri::fs::canonicalize(b, fake.layout.stable()).unwrap())
@@ -662,13 +1024,16 @@ fn swap_renames_current_and_keeps_previous() {
     .unwrap();
 }
 
-/// The flat layout of the first installs: `bin/ratatoskr` a file and `bundle/` beside it, with the user's own backups.
+/// The flat layout of the first installs: the old program a file in `bin/` and `bundle/` beside it, with the user's
+/// own backups.
 fn flat_install(b: &saman::Blocking, fake: &Fake) {
     let root = &fake.layout.root;
+    let program = format!("bin/{OLD}");
+    let backup = format!("{program}.bak-1");
     for (rel, text) in [
-        ("bin/ratatoskr", "old hub"),
+        (program.as_str(), "old hub"),
         ("bundle/x86_64/sleipnir", "old sleipnir"),
-        ("bin/ratatoskr.bak-1", "older hub"),
+        (backup.as_str(), "older hub"),
         ("bundle/x86_64.bak-1/sleipnir", "older sleipnir"),
     ] {
         eitri::fs::create_dir_all(b, root.join(rel).parent().unwrap()).unwrap();
@@ -695,7 +1060,7 @@ fn the_first_update_from_the_flat_layout_keeps_the_old_binary_as_previous_and_ba
             .expect("the old binary is previous");
         let kept = fake.layout.version(&prev);
         assert_eq!(
-            eitri::fs::read_to_string(b, kept.join("bin/ratatoskr")).unwrap(),
+            eitri::fs::read_to_string(b, kept.join("bin").join(OLD)).unwrap(),
             "old hub"
         );
         assert_eq!(
@@ -708,7 +1073,8 @@ fn the_first_update_from_the_flat_layout_keeps_the_old_binary_as_previous_and_ba
         );
         assert_eq!(Manifest::read(b, &kept).unwrap().commit, "old");
         // the user's backups stay where they were
-        for rel in ["bin/ratatoskr.bak-1", "bundle/x86_64.bak-1/sleipnir"] {
+        let backup = format!("bin/{OLD}.bak-1");
+        for rel in [backup.as_str(), "bundle/x86_64.bak-1/sleipnir"] {
             assert!(eitri::fs::present(b, fake.layout.root.join(rel)), "{rel}");
         }
         // `--back` returns to the old build
@@ -743,8 +1109,11 @@ fn a_failed_first_update_from_the_flat_layout_rolls_back_to_the_old_binary() {
         );
         assert_eq!(fake.current_commit(b), "old");
         assert_eq!(
-            eitri::fs::read_to_string(b, eitri::fs::canonicalize(b, fake.layout.stable()).unwrap())
-                .unwrap(),
+            eitri::fs::read_to_string(
+                b,
+                eitri::fs::canonicalize(b, fake.layout.stable_of(b)).unwrap()
+            )
+            .unwrap(),
             "old hub"
         );
     })
@@ -774,10 +1143,97 @@ fn a_check_that_names_another_commit_rolls_back_with_exit_6() {
             "the old build is current again"
         );
         assert!(fake.running.get(), "and the old hub runs");
-        // the file the new build migrated is the old one again, and the user is told
+        // the store of the old build was never changed, and the user is told what the roll back costs
         assert_eq!(look(b, &file), (Some(1), 1));
-        assert!(fake.said().contains("put back"), "{}", fake.said());
+        assert_eq!(work_now(b, &fake.env), first_work(&fake.env));
+        assert!(
+            fake.said().contains("the work store comes back"),
+            "{}",
+            fake.said()
+        );
         assert!(fake.said().contains("rolling back"), "{}", fake.said());
+    })
+    .unwrap();
+}
+
+/// [D] (update design, rule 4) After a good start the update asks the new version about the agent kits in the user's
+/// files and tells what differs with the command that writes it; it writes nothing, a kit that differs is no warning, a
+/// check that does not answer is one, and a rolled-back update asks nothing.
+#[test]
+fn an_update_tells_the_agent_kits_that_differ_and_writes_none() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.kit_drift.borrow_mut() = vec![KitDrift {
+            kind: "claude".into(),
+            text: "/h/.claude.json\n  - update the MCP server drgnx".into(),
+        }];
+        let b1 = build(b, d.path(), "c1");
+        let end = fake.update(b, &fake.from(&b1));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let said = fake.said();
+        for part in [
+            "nothing was written",
+            "  - update the MCP server drgnx",
+            "drgnx agents setup --kind claude --user",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(
+            fake.called().iter().any(|c| c == "kit-check"),
+            "{:?}",
+            fake.called()
+        );
+
+        // a check that does not answer is a warning, and the update is still done
+        fake.kit_check_fails.set(true);
+        fake.said.borrow_mut().clear();
+        let b2 = build(b, d.path(), "c2");
+        let end = fake.update(b, &fake.from(&b2));
+        assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+        assert!(fake.said().contains("agent kits"), "{}", fake.said());
+
+        // a rolled-back update asks nothing of the kits
+        fake.kit_check_fails.set(false);
+        fake.calls.borrow_mut().clear();
+        let b3 = build(b, d.path(), "c3");
+        *fake.says_commit.borrow_mut() = Some("not-c3".into());
+        let end = fake.update(b, &fake.from(&b3));
+        assert!(matches!(end, UpdateEnd::RolledBack { .. }), "{end:?}");
+        assert!(
+            !fake.called().iter().any(|c| c == "kit-check"),
+            "{:?}",
+            fake.called()
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (the c41 install of 2026-12-20) A start after which another build answers (a client's `ensure` ran the old build
+/// in the update's window) is no start of the staged build: the update says so at its start step, checks no hub it did not
+/// start, and rolls back.
+#[test]
+fn a_hub_that_answers_as_another_build_after_the_start_is_no_start() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b1 = build(b, d.path(), "c1");
+        assert!(matches!(
+            fake.update(b, &fake.from(&b1)),
+            UpdateEnd::Done { .. }
+        ));
+        let b2 = build(b, d.path(), "c2");
+        *fake.stray.borrow_mut() = Some("c1".into());
+        fake.calls.borrow_mut().clear();
+        let end = fake.update(b, &fake.from(&b2));
+        assert!(matches!(end, UpdateEnd::RolledBack { .. }), "{end:?}");
+        let told = format!("{end:?}\n{}", fake.said());
+        assert!(told.contains("not the staged build"), "{told}");
+        assert!(
+            !fake.called().iter().any(|c| c == "check"),
+            "the check ran on a hub the update did not start: {:?}",
+            fake.called()
+        );
     })
     .unwrap();
 }
@@ -801,8 +1257,8 @@ fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) {
     }
 }
 
-/// A build of COMMIT that also holds the editor: `bin/drgnx` is a script that says SAYS on stderr and exits CODE for
-/// `--self-check`, and the shipped icons. Its manifest lists them.
+/// A build of COMMIT that also holds the editor: `bin/drgnx-editor` is a script that says SAYS on stderr and exits CODE
+/// for `--self-check`, and the shipped icons. Its manifest lists them.
 fn build_with_editor(
     b2: &saman::Blocking,
     dir: &Path,
@@ -811,7 +1267,7 @@ fn build_with_editor(
     says: &str,
 ) -> PathBuf {
     let b = build(b2, dir, commit);
-    let bin = b.join("bin/drgnx");
+    let bin = b.join("bin/drgnx-editor");
     eitri::fs::write(
         b2,
         &bin,
@@ -868,11 +1324,9 @@ fn an_update_whose_editor_fails_its_self_check_rolls_back_and_keeps_the_session(
         );
         assert_eq!(eitri::fs::read(b, &session).unwrap(), before);
         // the editor reads how it ended: the version and the step
-        let last = eitri::fs::read_to_string(
-            b,
-            ratatoskr::update::last::path(&paths::data_dir(&fake.env)),
-        )
-        .unwrap();
+        let last =
+            eitri::fs::read_to_string(b, holl::update::last::path(&paths::data_dir(&fake.env)))
+                .unwrap();
         assert!(
             last.contains(r#"result = "rolled-back""#) && last.contains(r#"version = "c2""#),
             "{last}"
@@ -894,19 +1348,23 @@ fn the_desktop_entry_points_at_current_and_is_rewritten_only_when_changed() {
         ));
         let entry = data_home(&fake).join("applications/drgnx.desktop");
         let text = eitri::fs::read_to_string(b, &entry).unwrap();
-        let current_bin = fake.layout.current().join("bin/drgnx");
+        let current_bin = fake.layout.current().join("bin/drgnx-editor");
         assert!(
             text.contains(&format!("Exec={} ", current_bin.display())),
             "{text}"
         );
         assert!(text.contains("Icon=drgnx"), "{text}");
         // the same content again: nothing is written
-        let again = ratatoskr::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
-        assert!(again.is_empty(), "{again:?}");
-        // a changed entry is written back, and only it
-        eitri::fs::write(b, &entry, "changed").unwrap();
-        let fixed = ratatoskr::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
-        assert_eq!(fixed, vec![entry.clone()]);
+        let settle = || holl::update::entries::settle(b, &fake.env, &fake.layout).unwrap();
+        assert_eq!(settle(), holl::update::entries::Report::default());
+        // a missing entry is written again, and only it
+        eitri::fs::remove_file(b, &entry).unwrap();
+        let fixed = settle();
+        assert_eq!(fixed.written, vec![entry.clone()]);
+        assert!(
+            fixed.removed.is_empty() && fixed.foreign.is_empty(),
+            "{fixed:?}"
+        );
         assert_eq!(eitri::fs::read_to_string(b, &entry).unwrap(), text);
     })
     .unwrap();
@@ -952,7 +1410,7 @@ fn ratatoskr_update_installs_and_rolls_back_the_editor() {
         let entry = data_home(&fake).join("applications/drgnx.desktop");
         assert!(eitri::fs::is_file(b, &entry));
         let last = |f: &Fake| {
-            eitri::fs::read_to_string(b, ratatoskr::update::last::path(&paths::data_dir(&f.env)))
+            eitri::fs::read_to_string(b, holl::update::last::path(&paths::data_dir(&f.env)))
                 .unwrap()
         };
         assert!(
@@ -1021,8 +1479,8 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
             assert!(fake.running.get(), "{at:?}: the hub");
             assert!(!fake.called().contains(&"stop".to_string()), "{at:?}");
             assert!(
-                !eitri::fs::present(b2, fake.layout.backup_root()),
-                "{at:?}: no backup"
+                !eitri::fs::present(b2, paths::data_dir(&fake.env).join("stores")),
+                "{at:?}: no copy"
             );
         }
     })
@@ -1072,7 +1530,7 @@ fn the_update_holds_the_hub_lock_from_the_stop_to_the_start() {
 }
 
 #[test]
-fn a_failed_apply_puts_the_files_back_under_the_hub_lock() {
+fn a_failed_apply_starts_the_old_hub_under_the_hub_lock() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
@@ -1092,7 +1550,7 @@ fn a_failed_apply_puts_the_files_back_under_the_hub_lock() {
         assert!(
             at("hold-lock") < at("apply-holding=true")
                 && at("apply-holding=true") < at("start-holding=true"),
-            "the old hub starts only after the files are back, with the lock still held: {calls:?}"
+            "the old hub starts with the lock still held: {calls:?}"
         );
     })
     .unwrap();
@@ -1118,13 +1576,26 @@ fn a_failed_step_keeps_the_old_store_and_the_old_install() {
         assert_eq!(fake.current_commit(b), "c1", "the old build is current");
         assert!(fake.running.get(), "and its hub runs again");
         assert_eq!(look(b, &file), (Some(1), 1), "the store is as it was");
+        let folders = paths::data_dir(&fake.env).join("stores");
+        assert!(names(b, &folders).is_empty(), "the copy went again");
     })
     .unwrap();
 }
 
 // ---- update --back
 
-/// An install at c1, then updated to c2 (which migrates `t.db` from 1 to 2).
+/// The `work.db` that the install in ENV uses now.
+fn work_now(b: &saman::Blocking, env: &Env) -> PathBuf {
+    Stores::of(b, env).unwrap().file(Kind::Work)
+}
+
+/// The `work.db` of ENV at its first place, the one of an install with no record of the store folders.
+fn first_work(env: &Env) -> PathBuf {
+    paths::data_dir(env).join("work.db")
+}
+
+/// An install at c1, then updated to c2, which copies `work.db` into a new folder and migrates the copy from 1 to 2.
+/// The path of the copy.
 fn installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     let fake = Fake::new(d);
     assert!(matches!(
@@ -1132,20 +1603,27 @@ fn installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
         UpdateEnd::Done { .. }
     ));
     *fake.schemas.borrow_mut() = vec![&AT_2];
-    let file = old_file(b, &fake.env);
+    let first = old_file(b, &fake.env);
     let end = fake.update(b, &fake.from(&build(b, d, "c2")));
     assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(look(b, &file).0, Some(2));
-    (fake, file)
+    let now = work_now(b, &fake.env);
+    assert_ne!(now, first, "the copy is in a folder of its own");
+    assert_eq!(
+        look(b, &first),
+        (Some(1), 1),
+        "the folder it was copied from"
+    );
+    assert_eq!(look(b, &now), (Some(2), 1));
+    (fake, now)
 }
 
 #[test]
-fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
+fn the_way_back_serves_the_older_folder_and_names_the_lost_writes() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (fake, file) = installed_twice(b, d.path());
+        let (fake, newer) = installed_twice(b, d.path());
         // a write made after the update
-        urdr::open_fixture(&file)
+        urdr::open_fixture(&newer)
             .unwrap()
             .execute_batch("insert into t (a, b) values (8, 9);")
             .unwrap();
@@ -1160,28 +1638,33 @@ fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
         assert_eq!(fake.current_commit(b), "c1");
         assert_eq!(
             ids(b, &fake.layout),
-            (
-                Some(version_id("c1", "b-c1")),
-                Some(version_id("c2", "b-c2"))
-            ),
-            "the version that was current is `previous`, so another --back returns"
+            (Some(version_id("c1", "b-c1")), None),
+            "no `previous`: an older program's own `--back` has nothing to turn to"
         );
+        assert_eq!(work_now(b, &fake.env), first_work(&fake.env));
+        assert_eq!(look(b, &first_work(&fake.env)), (Some(1), 1));
         assert_eq!(
-            look(b, &file),
-            (Some(1), 1),
-            "the file as the update found it"
+            look(b, &newer),
+            (Some(2), 2),
+            "the newer folder stays as it was"
         );
         let said = fake.said();
-        assert!(
-            said.contains("t.db is put back")
-                && said.contains("every write made to it since is lost"),
-            "{said}"
-        );
+        for part in [
+            "the work store comes back",
+            "all writes to it since then are lost",
+            "texts that you removed since then are there again",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        // a second `--back` changes nothing
+        let (at, code, why) = in_use::refused_with(fake.update(b, &args), &fake);
+        assert_eq!((at, code), (Step::Choose, 2), "{why}");
+        assert_eq!(fake.current_commit(b), "c1");
     })
     .unwrap();
 }
 
-// ---- the allow-lists survive a back and a rollback
+// ---- the allow-lists of now replace the older ones at a back and at a rollback
 
 fn allow_table() -> String {
     "create table runner_allow(project text not null, class text not null, body text not null, \
@@ -1193,16 +1676,16 @@ fn allow_table_and_extra() -> String {
     format!("{} create table extra(a integer);", allow_table())
 }
 
-static RT_TO_2: [SchemaStep; 1] = [SchemaStep {
+static ADD_EXTRA: [SchemaStep; 1] = [SchemaStep {
     to: 2,
     up: Up::Sql("create table extra(a integer);"),
     foreign_keys_off: false,
 }];
 
-/// A `runtime.db` at 1 that holds the allow-lists table.
-static RT_1: Schema = Schema {
-    file: "runtime.db",
-    place: Place::One(Root::State, "hub/runtime.db"),
+/// `jobs.db`: the allow-lists table, at 1.
+static JOBS_1: Schema = Schema {
+    file: "jobs.db",
+    place: Place::One(Root::State, "hub/jobs.db"),
     class: Class::Live,
     base: 1,
     create: allow_table,
@@ -1211,14 +1694,14 @@ static RT_1: Schema = Schema {
     commit: None,
 };
 
-/// `runtime.db` at 2: one step forward from 1.
-static RT_2: Schema = Schema {
-    file: "runtime.db",
-    place: Place::One(Root::State, "hub/runtime.db"),
+/// `jobs.db` at 2: one step forward from 1.
+static JOBS_2: Schema = Schema {
+    file: "jobs.db",
+    place: Place::One(Root::State, "hub/jobs.db"),
     class: Class::Live,
     base: 1,
     create: allow_table_and_extra,
-    steps: &RT_TO_2,
+    steps: &ADD_EXTRA,
     refill: Refill::None,
     commit: None,
 };
@@ -1249,195 +1732,146 @@ fn row(project: &str, class: &str, body: &str) -> (String, String, String) {
     (project.into(), class.into(), body.into())
 }
 
-/// An install at c1, then updated to c2 (which migrates `runtime.db` from 1 to 2). At the update `runtime.db` held two
-/// lists: `p`'s `net` list (old.test) and `p`'s `tool` list (t1). After it, the user changes `p`'s `net` list, adds one
-/// for `q` and removes `p`'s `tool` list. The file is at 2 and the backup is at 1.
-fn runtime_installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
-    let (fake, file) = runtime_at_c1(b, d);
-    put_allow_row(&file, "p", "tool", &["t1"]);
-    let end = fake.update(b, &fake.from(&build(b, d, "c2")));
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(2));
-    // the user's writes after the update
-    put_allow_row(&file, "p", "net", &["new.test:443"]);
-    put_allow_row(&file, "q", "host", &["make-docs"]);
-    urdr::open_fixture(&file)
-        .unwrap()
-        .execute("delete from runner_allow where class = 'tool'", [])
-        .unwrap();
-    (fake, file)
-}
-
-/// An install at c1 whose `runtime.db` is at number 1 and holds `p`'s `net` list (old.test); its path.
-fn runtime_at_c1(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
+/// An install at c1 whose `jobs.db` is at 1 and holds `p`'s `net` list (old.test); the file's path.
+fn jobs_at_c1(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     let fake = Fake::new(d);
     assert!(matches!(
         fake.update(b, &fake.from(&build(b, d, "c1"))),
         UpdateEnd::Done { .. }
     ));
-    *fake.schemas.borrow_mut() = vec![&RT_2];
-    let file = plan::files_of(b, &fake.env, &RT_1).remove(0);
+    *fake.schemas.borrow_mut() = vec![&JOBS_2];
+    let file = plan::files_of(b, &fake.env, &JOBS_1).remove(0);
     eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
-    let (conn, opened) = urdr::schema::open(b, &RT_1, &file, &install_of(&fake.env)).unwrap();
+    let (conn, opened) = urdr::schema::open(b, &JOBS_1, &file, &install_of(&fake.env)).unwrap();
     drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
+    // a jobs store that a hub ran on has the counter of its starts
+    urdr::set_meta(&urdr::open_fixture(&file).unwrap(), "epoch", "1").unwrap();
     put_allow_row(&file, "p", "net", &["old.test:443"]);
     (fake, file)
 }
 
+/// [`jobs_at_c1`] with a `tool` list too, then updated to c2, which migrates a copy of `jobs.db`. After it the user
+/// changes `p`'s `net` list, adds one for `q` and removes `p`'s `tool` list. The older file and the newer one.
+fn jobs_installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf, PathBuf) {
+    let (fake, older) = jobs_at_c1(b, d);
+    put_allow_row(&older, "p", "tool", &["t1"]);
+    let end = fake.update(b, &fake.from(&build(b, d, "c2")));
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    let newer = Stores::of(b, &fake.env).unwrap().file(Kind::Jobs);
+    assert_ne!(newer, older);
+    put_allow_row(&newer, "p", "net", &["new.test:443"]);
+    put_allow_row(&newer, "q", "host", &["make-docs"]);
+    urdr::open_fixture(&newer)
+        .unwrap()
+        .execute("delete from runner_allow where class = 'tool'", [])
+        .unwrap();
+    (fake, older, newer)
+}
+
 #[test]
-fn update_back_keeps_the_allow_lists_written_after_the_update() {
+fn update_back_gives_the_older_jobs_store_the_allow_lists_of_now() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_installed_twice(b, d.path());
-        let end = fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
+        let (fake, older, newer) = jobs_installed_twice(b, d.path());
+        let end = fake.update(b, &in_use::back_args());
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         assert_eq!(fake.current_commit(b), "c1");
-        // the file is the one of the update's backup (number 1), with the user's lists written into it
-        assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(1));
         assert_eq!(
-            allow_rows(&file)
-                .into_iter()
-                .filter(|r| r.0 == "q")
-                .collect::<Vec<_>>(),
+            urdr::schema::plan(b, &JOBS_2, &older).unwrap().found,
+            Some(1)
+        );
+        let now = vec![
+            row("p", "net", r#"["new.test:443"]"#),
+            row("q", "host", r#"["make-docs"]"#),
+        ];
+        assert_eq!(
+            allow_rows(&older),
+            now,
+            "a list that the user removed stays removed: {}",
+            fake.said()
+        );
+        assert_eq!(allow_rows(&newer), now, "the newer file is as it was");
+        assert!(
+            fake.said()
+                .contains("the allow-lists of now replace the older ones"),
+            "{}",
+            fake.said()
+        );
+    })
+    .unwrap();
+}
+
+// no runner and no open view takes the older queue for the newer one
+#[test]
+fn update_back_raises_the_epoch_of_the_older_jobs_store() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, older, newer) = jobs_installed_twice(b, d.path());
+        in_use::done(fake.update(b, &in_use::back_args()), &fake);
+        let epoch = |file: &Path| -> u64 {
+            let c = urdr::open_fixture(file).unwrap();
+            urdr::meta(&c, "epoch")
+                .unwrap()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        };
+        assert!(epoch(&older) > epoch(&newer), "{}", fake.said());
+    })
+    .unwrap();
+}
+
+// [D] a list of the current file that cannot be read does not take the others with it, and nothing on it is allowed:
+// what the user took out of the older list since cannot be known
+#[test]
+fn update_back_names_a_bad_allow_list_and_allows_nothing_on_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, older, newer) = jobs_installed_twice(b, d.path());
+        urdr::open_fixture(&newer)
+            .unwrap()
+            .execute(
+                "update runner_allow set body = '{' where project = 'p' and class = 'net'",
+                [],
+            )
+            .unwrap();
+        let end = fake.update(b, &in_use::back_args());
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(
+            allow_rows(&older),
             vec![row("q", "host", r#"["make-docs"]"#)],
             "{}",
             fake.said()
         );
+        let said = fake.said();
         assert!(
-            fake.said().contains("allow-lists kept: 2"),
-            "{}",
-            fake.said()
-        );
-    })
-    .unwrap();
-}
-
-fn no_table() -> String {
-    "create table extra(a integer);".into()
-}
-
-/// `runtime.db` at 2 as step 12 leaves it: the allow-lists table is gone (it lives in `jobs.db` from then on).
-static RT_MOVED: Schema = Schema {
-    file: "runtime.db",
-    place: Place::One(Root::State, "hub/runtime.db"),
-    class: Class::Live,
-    base: 1,
-    create: no_table,
-    steps: &RT_DROPS_TABLE,
-    refill: Refill::None,
-    commit: None,
-};
-
-static RT_DROPS_TABLE: [SchemaStep; 1] = [SchemaStep {
-    to: 2,
-    up: Up::Sql("drop table runner_allow; create table extra(a integer);"),
-    foreign_keys_off: false,
-}];
-
-/// `jobs.db`: the allow-lists table, as the update makes the file.
-static JOBS_1: Schema = Schema {
-    file: "jobs.db",
-    place: Place::One(Root::State, "hub/jobs.db"),
-    class: Class::Live,
-    base: 1,
-    create: allow_table,
-    steps: &[],
-    refill: Refill::None,
-    commit: None,
-};
-
-// [D] `jobs.db` is a registered store file of the hub's build: the store command and the update read the registry, so
-// both list it, and as a live store the update backs it up before a step
-#[test]
-fn store_cli_and_update_know_jobs_db() {
-    saman::entry(|b| {
-        let jobs = urdr::schema::all()
-            .find(|s| s.file == "jobs.db")
-            .expect("jobs.db is in the registry");
-        assert!(matches!(jobs.class, Class::Live), "a live store");
-        assert_eq!(ratatoskr::version::schemas()["jobs.db"], jobs.target());
-        let d = tempfile::tempdir().unwrap();
-        let fake = Fake::new(d.path());
-        let file = plan::files_of(b, &fake.env, jobs).remove(0);
-        assert!(
-            file.ends_with("hub/jobs.db"),
-            "jobs.db lives beside runtime.db: {}",
-            file.display()
-        );
-        assert!(
-            ratatoskr::version::schemas()["runtime.db"] >= 12,
-            "runtime.db is past step 12"
-        );
-    })
-    .unwrap();
-}
-
-// [D] the allow-lists across step 12 and `update --back`: `runtime.db` at c1 holds `p`'s list; the update takes the table
-// out of it (it lives in `jobs.db` now); the user writes a list into `jobs.db`; `--back` puts `runtime.db` back at c1
-// with its old table, and the lists of `jobs.db` are written into it, the newer ones over the old.
-#[test]
-fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_at_c1(b, d.path());
-        *fake.schemas.borrow_mut() = vec![&RT_MOVED, &JOBS_1];
-        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
-        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        let jobs = plan::files_of(b, &fake.env, &JOBS_1).remove(0);
-        eitri::fs::create_dir_all(b, jobs.parent().unwrap()).unwrap();
-        let (conn, opened) = urdr::schema::open(b, &JOBS_1, &jobs, &install_of(&fake.env)).unwrap();
-        drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
-        // the user's writes after the update go to jobs.db
-        put_allow_row(&jobs, "p", "net", &["new.test:443"]);
-        put_allow_row(&jobs, "q", "host", &["make-docs"]);
-        let end = fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
-        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        assert_eq!(
-            urdr::schema::plan(b, &RT_MOVED, &file).unwrap().found,
-            Some(1),
-            "runtime.db is the backup's, at its old number"
-        );
-        assert_eq!(
-            allow_rows(&file),
-            vec![
-                row("p", "net", r#"["new.test:443"]"#),
-                row("q", "host", r#"["make-docs"]"#)
-            ],
-            "{}",
-            fake.said()
+            said.lines().any(|l| l.contains("WARNING")
+                && l.contains("`runner_allow`")
+                && l.contains("p/net")
+                && l.contains("drgnx jobs allow")),
+            "{said}"
         );
     })
     .unwrap();
 }
 
 #[test]
-fn a_rollback_keeps_the_allow_lists_of_the_current_file() {
+fn a_rollback_keeps_the_allow_lists_that_the_new_hub_took() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_at_c1(b, d.path());
+        let (fake, older) = jobs_at_c1(b, d.path());
         // the check of the update names another commit; the new hub, while it runs, takes an allow from the user
         *fake.says_commit.borrow_mut() = Some("not-c2".into());
-        *fake.allow_in_check.borrow_mut() = Some(file.clone());
+        *fake.allow_in_check.borrow_mut() =
+            Some(paths::state_dir(&fake.env).join("hub/stores/jobs.1/jobs.db"));
         let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
         assert_eq!(end.code(), 6, "{end:?}");
         assert_eq!(fake.current_commit(b), "c1");
-        assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(1));
         assert_eq!(
-            allow_rows(&file),
+            urdr::schema::plan(b, &JOBS_2, &older).unwrap().found,
+            Some(1)
+        );
+        assert_eq!(
+            allow_rows(&older),
             vec![
                 row("p", "net", r#"["old.test:443"]"#),
                 row("q", "host", r#"["make-docs"]"#)
@@ -1449,53 +1883,27 @@ fn a_rollback_keeps_the_allow_lists_of_the_current_file() {
     .unwrap();
 }
 
+// [D] `jobs.db` is a registered store file of the hub's build: the store command and the update read the registry, so
+// both list it
 #[test]
-fn an_allow_list_only_in_the_backup_stays() {
+fn store_cli_and_update_know_jobs_db() {
     saman::entry(|b| {
+        let jobs = urdr::schema::all()
+            .find(|s| s.file == "jobs.db")
+            .expect("jobs.db is in the registry");
+        assert!(matches!(jobs.class, Class::Live), "a live store");
+        assert_eq!(holl::version::schemas()["jobs.db"], jobs.target());
         let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_installed_twice(b, d.path());
-        fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
-        // `p`'s `tool` list was removed after the update; the backup has it, so it is back, with the lists of the file
-        assert_eq!(
-            allow_rows(&file),
-            vec![
-                row("p", "net", r#"["new.test:443"]"#),
-                row("p", "tool", r#"["t1"]"#),
-                row("q", "host", r#"["make-docs"]"#)
-            ]
-        );
-    })
-    .unwrap();
-}
-
-#[test]
-fn the_current_allow_list_wins_over_the_backups_for_the_same_key() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_installed_twice(b, d.path());
-        fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
-        let rows = allow_rows(&file);
+        let fake = Fake::new(d.path());
+        let file = plan::files_of(b, &fake.env, jobs).remove(0);
         assert!(
-            rows.contains(&row("p", "net", r#"["new.test:443"]"#)),
-            "{rows:?}"
+            file.ends_with("hub/jobs.db"),
+            "jobs.db lives beside runtime.db: {}",
+            file.display()
         );
         assert!(
-            !rows.contains(&row("p", "net", r#"["old.test:443"]"#)),
-            "{rows:?}"
+            holl::version::schemas()["runtime.db"] >= 12,
+            "runtime.db is past step 12"
         );
     })
     .unwrap();
@@ -1532,7 +1940,7 @@ fn a_relative_from_is_resolved_against_the_current_folder() {
             .collect::<Vec<_>>()
     };
     let cwd = Path::new("/work/tree");
-    let a = ratatoskr::update::parse(
+    let a = holl::update::parse(
         cwd,
         args(&["--from", ".claude/tmp/hub-install-X", "--force"]).into_iter(),
     )
@@ -1543,7 +1951,7 @@ fn a_relative_from_is_resolved_against_the_current_folder() {
     );
     assert!(a.force);
     // an absolute one stays as it is
-    let a = ratatoskr::update::parse(cwd, args(&["--from", "/opt/build"]).into_iter()).unwrap();
+    let a = holl::update::parse(cwd, args(&["--from", "/opt/build"]).into_iter()).unwrap();
     assert_eq!(a.from.as_deref(), Some(Path::new("/opt/build")));
 }
 
@@ -1566,6 +1974,125 @@ fn runners_upgrade_one_at_a_time_in_the_same_run() {
     .unwrap();
 }
 
+/// [D] (phase times) an update that goes through keeps a row for each step that takes time, in the order the steps ran: the
+/// bundle check, the store keep, the hub's stop and start, and for each runner its copy and its canary. A row has a start
+/// and a length that is not negative.
+#[test]
+fn an_update_keeps_a_phase_row_for_each_step_that_takes_time() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["a".into(), "b".into()];
+        let b = build(b2, d.path(), "c1");
+        let (end, rows) =
+            holl::update::run_timed(b2, &fake, &fake.env, &fake.layout, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let names: Vec<&str> = rows.iter().map(|r| r.phase.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "hub-stop",
+                "store-keep",
+                "hub-start",
+                "bundle-check",
+                "runner-copy",
+                "canary",
+                "runner-copy",
+                "canary"
+            ],
+            "{rows:?}"
+        );
+        assert!(rows.iter().all(|r| r.secs >= 0.0), "{rows:?}");
+    })
+    .unwrap();
+}
+
+/// The text that names the way out when the hub cannot build or judge a commit.
+const WAY_OUT: &str = "update --from DIR";
+
+/// [D] pure (the user, 2026-12-18, install gaps): the installed hub reads the candidate's pack before anything is built.
+/// A pack it refuses (keys of another version) stops the update at the build step with the refusals and the way that needs
+/// no pack of the installed hub (`--from DIR`); nothing is built. The same check covers a downgrade: any pack the installed
+/// hub cannot read stops it, whichever way the versions differ. A pack it reads goes on to the build.
+#[test]
+fn a_pack_the_installed_hub_refuses_stops_the_update_before_the_build() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b = build(b2, d.path(), "c1");
+        *fake.built.borrow_mut() = Some(b);
+        let args = Args {
+            commit: Some("c1".into()),
+            ..Args::default()
+        };
+        *fake.pack_errors.borrow_mut() =
+            vec![".drgnx/jobs.toml:12: unknown key `key-whole-tree` in a stage".into()];
+        let end = fake.update(b2, &args);
+        let UpdateEnd::Refused { at, code, why } = &end else {
+            panic!("{end:?}");
+        };
+        assert_eq!((*at, *code), (Step::Build, 2), "{end:?}");
+        assert!(why.contains("key-whole-tree"), "{why}");
+        assert!(why.contains(WAY_OUT), "{why}");
+        assert!(
+            !fake.called().iter().any(|c| c == "build"),
+            "nothing was built: {:?}",
+            fake.called()
+        );
+        // a pack the hub reads goes on to the build
+        fake.pack_errors.borrow_mut().clear();
+        let end = fake.update(b2, &args);
+        assert_eq!(end.code(), 0, "{end:?} {}", fake.said());
+        assert!(fake.called().iter().any(|c| c == "build"));
+    })
+    .unwrap();
+}
+
+/// [D] pure (the user, 2026-12-18, install gaps): with the hub's runner system down, the update that needs a build or an
+/// answer from it names the way out (`update --from DIR`, a build made with the old script), and that way works: a build
+/// from `--from`, with `--force` and `--runners later`, installs without one call of the runner system.
+#[test]
+fn an_update_without_the_runner_system_names_its_way_out_and_that_way_works() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.runner_system_down.set(true);
+        let b = build(b2, d.path(), "c1");
+        // no --force: the green record cannot be read, and the refusal names the way out
+        let end = fake.update(b2, &fake.from(&b));
+        let UpdateEnd::Refused { code, why, .. } = &end else {
+            panic!("{end:?}");
+        };
+        assert_eq!(*code, 2, "{end:?}");
+        assert!(why.contains(WAY_OUT), "{why}");
+        assert!(why.contains("--force"), "{why}");
+        assert_eq!(fake.layout.current_id(b2), None, "nothing was installed");
+        // a failed build says the same
+        let args = Args {
+            commit: Some("c1".into()),
+            force: true,
+            ..Args::default()
+        };
+        let end = fake.update(b2, &args);
+        let UpdateEnd::Refused { why, .. } = &end else {
+            panic!("{end:?}");
+        };
+        assert!(why.contains(WAY_OUT), "{why}");
+        // the way out
+        let mut out = fake.from(&b);
+        out.force = true;
+        out.runners = RunnersMode::Later;
+        let end = fake.update(b2, &out);
+        assert!(
+            matches!(end, UpdateEnd::Done { .. }),
+            "{end:?} {}",
+            fake.said()
+        );
+        assert_eq!(fake.current_commit(b2), "c1");
+    })
+    .unwrap();
+}
+
 #[test]
 fn runners_later_leaves_them_to_their_next_link() {
     saman::entry(|b2| {
@@ -1583,6 +2110,64 @@ fn runners_later_leaves_them_to_their_next_link() {
             !fake.called().iter().any(|c| c.starts_with("upgrade")),
             "{:?}",
             fake.called()
+        );
+    })
+    .unwrap();
+}
+
+/// [D] pure (audit A4, 2026-12-18): "canary passed" is said only after the runner's verdict is known; a canary that
+/// failed is a warning that names the reason and the command to run again, and the runner is not said to pass.
+#[test]
+fn an_update_waits_for_each_runners_canary_and_says_its_verdict() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["a".into(), "b".into()];
+        fake.failing_canary = Some((
+            "a".into(),
+            "the canary `true` was refused: no drgnx-njosn".into(),
+        ));
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+        let calls = fake.called();
+        let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
+        assert!(at("upgrade a") < at("canary a"), "{calls:?}");
+        let said = fake.said();
+        assert!(
+            said.contains("runner a:")
+                && said.contains("no drgnx-njosn")
+                && said.contains("drgnx runner upgrade a"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("runner a: bundle copied, canary passed"),
+            "{said}"
+        );
+        assert!(
+            said.contains("runner b: bundle copied, canary passed"),
+            "{said}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] pure (audit A5): `--runners later` says what it left undone, by runner name and with the command.
+#[test]
+fn runners_later_says_which_runners_it_left_and_the_command() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["a".into(), "b".into()];
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.runners = RunnersMode::Later;
+        fake.update(b2, &args);
+        let said = fake.said();
+        assert!(
+            said.contains("runners not upgraded: a, b")
+                && said.contains("drgnx runner upgrade NAME"),
+            "{said}"
         );
     })
     .unwrap();
@@ -1724,7 +2309,7 @@ fn a_build_of_another_commit_than_the_typed_one_is_refused_before_the_hub_stops(
 fn version_dir(b: &saman::Blocking, layout: &Layout, id: &str, age: u64) {
     let dir = layout.version(id);
     eitri::fs::create_dir_all(b, dir.join("bin")).unwrap();
-    eitri::fs::write(b, dir.join("bin/ratatoskr"), id).unwrap();
+    eitri::fs::write(b, dir.join("bin").join(OLD), id).unwrap();
     aged(b, &dir, age);
 }
 
@@ -1746,6 +2331,13 @@ fn names(b: &saman::Blocking, dir: &Path) -> Vec<String> {
     v
 }
 
+/// [`clean::clean`] of an install under `layout` that has no record of the store folders.
+fn tidy(b: &saman::Blocking, layout: &Layout, say: &mut dyn FnMut(&str)) -> clean::Cleaned {
+    let state = layout.root.parent().unwrap().join("state");
+    let stores = Stores::at(&layout.root, state.join("hub"), Numbers::WITHOUT_STATE_FILE);
+    clean::clean(b, layout, &state, &stores, None, say).unwrap()
+}
+
 #[test]
 fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
     saman::entry(|b| {
@@ -1761,10 +2353,7 @@ fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
         swap(b, &layout, "v7").unwrap();
         swap(b, &layout, "v8").unwrap();
         let mut said = Vec::new();
-        let out = clean::clean(b, &layout, &d.path().join("state"), &mut |l| {
-            said.push(l.to_string())
-        })
-        .unwrap();
+        let out = tidy(b, &layout, &mut |l| said.push(l.to_string()));
         // current v8, previous v7 (held), and of the older ones the newest four: v6, v5, v4, v3
         assert_eq!(
             names(b, &layout.versions()),
@@ -1795,7 +2384,7 @@ fn update_clean_uses_the_version_rule() {
         // the rollback target is an older version than the newest four
         swap(b, &layout, "v2").unwrap();
         swap(b, &layout, "v8").unwrap();
-        let out = clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        let out = tidy(b, &layout, &mut |_| {});
         // current v8; previous v2 (held); v9 is newer, so it stays; the older ones keep their newest four: v7 v6 v5 v4
         assert_eq!(
             names(b, &layout.versions()),
@@ -1825,7 +2414,7 @@ fn clean_deletes_the_oldest_backup_set_while_sets_use_more_than_5_gib() {
         for (i, name) in ["pre-c1", "pre-c2", "pre-c3"].iter().enumerate() {
             big_set(b, &layout, name, 2 * gib, i as u64 + 1);
         }
-        clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        tidy(b, &layout, &mut |_| {});
         assert_eq!(
             names(b, &layout.backup_root()),
             ["pre-c2", "pre-c3"].map(String::from)
@@ -1834,7 +2423,7 @@ fn clean_deletes_the_oldest_backup_set_while_sets_use_more_than_5_gib() {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
         big_set(b, &layout, "pre-c1", 6 * gib, 1);
-        clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        tidy(b, &layout, &mut |_| {});
         assert_eq!(names(b, &layout.backup_root()), ["pre-c1".to_string()]);
     })
     .unwrap();
@@ -1845,12 +2434,11 @@ fn clean_lists_then_removes_the_old_debris_once() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
-        let state = d.path().join("state");
         let debris = [layout.root.join("aside-1")];
         // the user's own backups of the flat layout: update did not make them, so it never removes them
         let theirs = [
             layout.root.join("ratatoskr.bak-20261101"),
-            layout.root.join("bin/ratatoskr.bak-20261101"),
+            layout.root.join("bin").join(format!("{OLD}.bak-20261101")),
             layout.root.join("bundle/x86_64.bak-20261101"),
         ];
         for p in debris.iter().chain(&theirs) {
@@ -1858,7 +2446,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
             eitri::fs::write(b, p, "old").unwrap();
         }
         let mut said = Vec::new();
-        let out = clean::clean(b, &layout, &state, &mut |l| said.push(l.to_string())).unwrap();
+        let out = tidy(b, &layout, &mut |l| said.push(l.to_string()));
         assert_eq!(out.debris.len(), debris.len(), "{out:?}");
         for p in &debris {
             assert!(!eitri::fs::present(b, p), "{}", p.display());
@@ -1878,7 +2466,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
         // once: a file of that kind made later stays
         let later = layout.root.join("aside-2");
         eitri::fs::write(b, &later, "again").unwrap();
-        let out = clean::clean(b, &layout, &state, &mut |_| {}).unwrap();
+        let out = tidy(b, &layout, &mut |_| {});
         assert!(out.debris.is_empty());
         assert!(eitri::fs::present(b, &later));
     })
@@ -1889,8 +2477,8 @@ fn clean_lists_then_removes_the_old_debris_once() {
 
 #[test]
 fn version_json_names_runner_proto_and_schemas() {
-    let v = ratatoskr::version::json();
-    assert_eq!(v["runner_proto"], sleipnir::proto::PROTO_VERSION);
+    let v = holl::version::json();
+    assert_eq!(v["runner_proto"], hofr::PROTO_VERSION);
     let schemas = v["schemas"].as_object().expect("a map");
     for kind in ["work.db", "runtime.db"] {
         assert!(schemas.get(kind).is_some_and(Value::is_u64), "{kind}: {v}");
@@ -1905,10 +2493,10 @@ fn bundles_follows_a_symlinked_current() {
         let layout = Layout::new(&d.path().join("data"));
         eitri::fs::create_dir_all(b, layout.version("v1").join("bin")).unwrap();
         eitri::fs::create_dir_all(b, layout.version("v1").join("bundle")).unwrap();
-        eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+        eitri::fs::write(b, layout.version("v1").join("bin").join(OLD), "x").unwrap();
         swap(b, &layout, "v1").unwrap();
         // the stable path is a link through `current`: the bundle is the version's, not one beside the link
-        let found = manifest::bundle_set(b, &layout.stable(), "c1", 2).dir;
+        let found = manifest::bundle_set(b, &layout.stable_of(b), "c1", 2).dir;
         assert_eq!(
             found,
             eitri::fs::canonicalize(b, layout.version("v1").join("bundle")).unwrap()
@@ -1932,17 +2520,14 @@ fn a_bundle_of_another_build_is_foreign_to_the_hub() {
             .runner_proto;
         // the hub that runs c1 has its own bundle; one that runs c2, or another runner protocol, has not
         assert_eq!(
-            manifest::bundle_set(b, &layout.stable(), "c1", proto).foreign,
+            manifest::bundle_set(b, &layout.stable_of(b), "c1", proto).foreign,
             None
         );
         for (commit, proto) in [("c2", proto), ("c1", proto + 1)] {
-            let why = manifest::bundle_set(b, &layout.stable(), commit, proto)
+            let why = manifest::bundle_set(b, &layout.stable_of(b), commit, proto)
                 .foreign
                 .unwrap_or_default();
-            assert!(
-                why.contains("run ratatoskr update"),
-                "{commit} {proto}: {why}"
-            );
+            assert!(why.contains("run drgnx update"), "{commit} {proto}: {why}");
         }
     })
     .unwrap();
@@ -1955,24 +2540,24 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
         let env = env_in(d.path());
         let layout = Layout::new(&paths::data_dir(&env));
         eitri::fs::create_dir_all(b, layout.version("v1").join("bin")).unwrap();
-        eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+        eitri::fs::write(b, layout.version("v1").join("bin").join(OLD), "x").unwrap();
         swap(b, &layout, "v1").unwrap();
         // the supervisor's unit names the stable path, so a swap of `current` is what its restart starts
-        let exe = eitri::fs::canonicalize(b, layout.stable()).unwrap();
+        let exe = eitri::fs::canonicalize(b, layout.stable_of(b)).unwrap();
         assert_eq!(
-            ratatoskr::supervise::unit_exe(b, &env, &exe),
-            layout.stable()
+            holl::supervise::unit_exe(b, &env, &exe),
+            layout.stable_of(b)
         );
         // a binary outside the install gets the stable path too, whatever binary asked; only a data folder with no install
         // keeps the path of the binary that runs (a development tree)
-        let dev = d.path().join("target/ratatoskr");
+        let dev = d.path().join("target/drgnx");
         assert_eq!(
-            ratatoskr::supervise::unit_exe(b, &env, &dev),
-            layout.stable()
+            holl::supervise::unit_exe(b, &env, &dev),
+            layout.stable_of(b)
         );
         let bare = tempfile::tempdir().unwrap();
         assert_eq!(
-            ratatoskr::supervise::unit_exe(b, &env_in(bare.path()), &dev),
+            holl::supervise::unit_exe(b, &env_in(bare.path()), &dev),
             dev
         );
     })
@@ -1993,7 +2578,7 @@ fn a_fresh_home_gets_a_link_for_every_command_the_build_ships() {
         let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
         let end = fake.update(b, &fake.from(&b1));
         assert!(matches!(end, UpdateEnd::Done { warnings: 0 }), "{end:?}");
-        for name in ["ratatoskr", "drgnx"] {
+        for name in ["drgnx", "drgnx-editor"] {
             let link = user_bin(d.path()).join(name);
             assert_eq!(
                 eitri::fs::read_link(b, &link).unwrap(),
@@ -2028,7 +2613,7 @@ fn a_file_that_is_not_ours_in_the_bin_folder_is_kept_and_named() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
-        let mine = user_bin(d.path()).join("ratatoskr");
+        let mine = user_bin(d.path()).join("drgnx");
         eitri::fs::create_dir_all(b, mine.parent().unwrap()).unwrap();
         eitri::fs::write(b, &mine, "#!/bin/sh\necho mine\n").unwrap();
         let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
@@ -2042,15 +2627,15 @@ fn a_file_that_is_not_ours_in_the_bin_folder_is_kept_and_named() {
         let said = fake.said();
         let fix = format!(
             "ln -sfn {} {}",
-            layout_bin(&fake, "ratatoskr").display(),
+            layout_bin(&fake, "drgnx").display(),
             mine.display()
         );
         assert!(said.contains(&fix), "{said}");
         assert!(matches!(end, UpdateEnd::Done { warnings: 1 }), "{end:?}");
         // the other command is still linked
-        assert!(eitri::fs::read_link(b, user_bin(d.path()).join("drgnx")).is_ok());
+        assert!(eitri::fs::read_link(b, user_bin(d.path()).join("drgnx-editor")).is_ok());
         // a link to another place is foreign too
-        let other = user_bin(d.path()).join("drgnx");
+        let other = user_bin(d.path()).join("drgnx-editor");
         eitri::fs::remove_file(b, &other).unwrap();
         eitri::fs::symlink(b, "/usr/bin/true", &other).unwrap();
         let b2 = build_with_editor(b, d.path(), "c2", 0, "fine");
@@ -2080,14 +2665,20 @@ fn a_bin_folder_outside_path_is_said_with_the_line_that_adds_it() {
         assert!(fake.said().contains(&line), "{}", fake.said());
         assert!(matches!(end, UpdateEnd::Done { warnings: 1 }), "{end:?}");
         // the doctor says the same, and reads only
-        let report = ratatoskr::update::links::inspect(b, &fake.env, &fake.layout);
+        let report = holl::update::links::inspect(b, &fake.env, &fake.layout);
         assert!(
             report.warnings().iter().any(|w| w.contains(&line)),
             "{report:?}"
         );
         // a shell profile is never edited
         assert!(!eitri::fs::present(b, d.path().join("home/.profile")));
-        assert!(!eitri::fs::present(b, d.path().join("home/.bashrc")));
+        let system = stig::places::system(b);
+        let places = stig::places::Places::resolve(&[], system, &fake.env);
+        for shell in ["bash", "zsh"] {
+            let rc = places.user_rc(shell, None).unwrap();
+            assert!(rc.starts_with(d.path().join("home")), "{}", rc.display());
+            assert!(!eitri::fs::present(b, &rc), "{}", rc.display());
+        }
     })
     .unwrap();
 }
@@ -2114,7 +2705,7 @@ fn the_command_links_survive_update_back() {
         );
         assert!(matches!(end, UpdateEnd::Done { .. }), "{end:?}");
         assert_eq!(fake.current_commit(b), "c1");
-        for name in ["ratatoskr", "drgnx"] {
+        for name in ["drgnx", "drgnx-editor"] {
             let link = user_bin(d.path()).join(name);
             assert_eq!(
                 eitri::fs::read_link(b, &link).unwrap(),
@@ -2171,6 +2762,7 @@ fn a_foreign_manifest_is_named() {
         runner_proto: proto,
         records: 2,
         schemas: Default::default(),
+        state_form: 0,
         sha256: Default::default(),
     };
     assert_eq!(
@@ -2181,170 +2773,18 @@ fn a_foreign_manifest_is_named() {
     assert_eq!(manifest::foreign_reason(Some(&m("c1", 1)), "c1", 1), None);
     for other in [m("c0", 1), m("c1", 0)] {
         let why = manifest::foreign_reason(Some(&other), "c1", 1).unwrap();
-        assert!(why.contains("run ratatoskr update"), "{why}");
+        assert!(why.contains("run drgnx update"), "{why}");
     }
 }
 
-// ---- store plan
-
-/// Every file under DIR with its bytes.
-fn tree(b: &saman::Blocking, dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut out = Vec::new();
-    if let Ok(entries) = eitri::fs::read_dir(b, dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if eitri::fs::is_dir(b, e.path()) {
-                out.extend(tree(b, &e.path()));
-            } else if !name.ends_with("-wal") && !name.ends_with("-shm") {
-                // a read-only open of a WAL file makes its side files; they are no store content
-                out.push((e.path(), eitri::fs::read(b, e.path()).unwrap_or_default()));
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-#[test]
-fn plan_writes_nothing() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(d.path());
-        old_file(b, &env);
-        let before = (
-            tree(b, &d.path().join("data")),
-            tree(b, &d.path().join("state")),
-        );
-        let plan = plan::plan_with(b, &env, &[&AT_2], &|at| plan::free_bytes(b, at), 0).unwrap();
-        assert_eq!(plan.rows.len(), 1);
-        let after = (
-            tree(b, &d.path().join("data")),
-            tree(b, &d.path().join("state")),
-        );
-        assert_eq!(before, after, "not a file made, changed or deleted");
-        // the registered stores too, in a folder that has none: still nothing made
-        let empty = tempfile::tempdir().unwrap();
-        plan::plan_all(b, &env_in(empty.path()), 0).unwrap();
-        assert!(tree(b, empty.path()).is_empty());
-    })
-    .unwrap();
-}
-
-static E_NEW: Schema = schema("e.db", 1, &TO_3, Class::Source);
-static E_OLD: Schema = schema("e.db", 1, &TO_2, Class::Source);
-static MADE: Schema = schema("m.db", 1, &[], Class::Source);
-static KEPT: Schema = schema("k.db", 1, &[], Class::Source);
-static LOSES: Schema = schema("l.db", 2, &[], Class::Source);
-static LOSES_OLD: Schema = schema("l.db", 1, &[], Class::Source);
-static MIGRATES: Schema = schema("g.db", 1, &TO_2, Class::Source);
-static MIGRATES_OLD: Schema = schema("g.db", 1, &[], Class::Source);
-
-/// A file of SCHEMA's kind made at the schema OLD names.
-fn made_at(b: &saman::Blocking, env: &Env, old: &Schema) {
-    let path = plan::files_of(b, env, old).remove(0);
-    eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
-    let (conn, _) = urdr::schema::open(b, old, &path, &install_of(env)).unwrap();
-    drop(conn);
-}
-
-#[test]
-fn plan_shows_each_action() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(d.path());
-        made_at(b, &env, &KEPT);
-        made_at(b, &env, &MIGRATES_OLD);
-        made_at(b, &env, &LOSES_OLD);
-        made_at(b, &env, &E_NEW);
-        let all = [&MADE, &KEPT, &MIGRATES, &LOSES, &E_OLD];
-        let plan = plan::plan_with(b, &env, &all, &|at| plan::free_bytes(b, at), 0).unwrap();
-        let act = |file: &str| plan.rows.iter().find(|r| r.file == file).unwrap().act;
-        assert_eq!(act("m.db"), Act::Make);
-        assert_eq!(act("k.db"), Act::Keep);
-        assert_eq!(act("g.db"), Act::Migrate);
-        assert_eq!(act("l.db"), Act::RebuildLosesData);
-        assert_eq!(act("e.db"), Act::RefusedNewer);
-        let text = plan::text(&plan);
-        for word in [
-            "make",
-            "keep",
-            "migrate 1 step",
-            "rebuild (loses data)",
-            "refused (newer)",
-        ] {
-            assert!(text.contains(word), "{word}: {text}");
-        }
-        assert_eq!(plan.warnings().count(), 2);
-        assert!(text.contains("WARNING"), "{text}");
-        // the source files that change are backed up first
-        let backed: Vec<&str> = plan.backups().map(|r| r.file.as_str()).collect();
-        assert!(
-            backed.contains(&"g.db") && backed.contains(&"l.db"),
-            "{backed:?}"
-        );
-        assert_eq!(plan::exit_code(&plan), 0);
-    })
-    .unwrap();
-}
-
-#[test]
-fn plan_stops_when_the_backups_do_not_fit() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(d.path());
-        made_at(b, &env, &MIGRATES_OLD);
-        let nothing_free = |_: &Path| 0;
-        let plan = plan::plan_with(b, &env, &[&MIGRATES], &nothing_free, 0).unwrap();
-        assert!(plan.backup_bytes > 0);
-        assert!(!plan.enough_space);
-        assert_eq!(plan::exit_code(&plan), 5);
-        assert!(plan::text(&plan).contains("NOT ENOUGH SPACE"));
-        // the new version's own size counts too
-        let roomy = |_: &Path| plan.backup_bytes + 10;
-        let ok = plan::plan_with(b, &env, &[&MIGRATES], &roomy, 0).unwrap();
-        assert_eq!(plan::exit_code(&ok), 0);
-        let big = plan::plan_with(b, &env, &[&MIGRATES], &roomy, 100).unwrap();
-        assert_eq!(plan::exit_code(&big), 5);
-    })
-    .unwrap();
-}
-
-/// [D] pure (a file): the update's store step compacts a file it migrated (the hub is down), keeps its rows, and does
-/// not compact a file it only keeps.
-#[test]
-fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(d.path());
-        let path = old_file(b, &env);
-        let c = urdr::open_fixture(&path).unwrap();
-        {
-            let tx = c.unchecked_transaction().unwrap();
-            for i in 0..3000 {
-                tx.execute("insert into t values (?1)", [i]).unwrap();
-            }
-            tx.commit().unwrap();
-        }
-        // the bulk lives in a second table, then goes: free pages for the compaction to return
-        c.execute_batch("create table junk(x text)").unwrap();
-        let tx = c.unchecked_transaction().unwrap();
-        for _ in 0..3000 {
-            tx.execute("insert into junk values (?1)", ["y".repeat(2000)])
-                .unwrap();
-        }
-        tx.commit().unwrap();
-        c.execute_batch("drop table junk; pragma wal_checkpoint(TRUNCATE);")
-            .unwrap();
-        drop(c);
-        let big = eitri::fs::metadata(b, &path).unwrap().len();
-        // only keeping (the file is at the target): the size stays
-        plan::apply_with(b, &env, &[&AT_1], "c1", false).unwrap();
-        assert_eq!(eitri::fs::metadata(b, &path).unwrap().len(), big);
-        // migrating: smaller afterwards, the rows are there
-        let done = plan::apply_with(b, &env, &[&AT_2], "c1", false).unwrap();
-        assert_eq!(done[0].outcome, "migrated");
-        assert!(eitri::fs::metadata(b, &path).unwrap().len() < big / 2);
-        assert_eq!(look(b, &path), (Some(2), 3001));
-    })
-    .unwrap();
-}
+mod crash;
+mod editor;
+mod in_use;
+mod killed;
+#[cfg(feature = "test-hooks")]
+mod log_kept;
+mod rename;
+#[cfg(feature = "test-hooks")]
+mod review;
+mod sets;
+mod store_plan;

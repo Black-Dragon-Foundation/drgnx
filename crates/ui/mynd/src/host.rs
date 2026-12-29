@@ -2,6 +2,7 @@
 //! their blocks. A document function runs once per instance ([`Documents::open`]); [`Documents::sync`] builds and drops
 //! the children of `when`, `switch`, `each` and `list` as their formulas change, and the frame runs it.
 
+use crate::focus::Same;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -38,6 +39,18 @@ impl Args {
 
     pub fn with_list<T: Model>(mut self, l: List<T>) -> Args {
         self.0.push(Arg::List(l.erase()));
+        self
+    }
+
+    /// An object whose type is known by name only (Luau's) as the next argument.
+    pub(crate) fn with_any_obj(mut self, o: AnyObj) -> Args {
+        self.0.push(Arg::Obj(o));
+        self
+    }
+
+    /// A collection whose type is known by name only (Luau's) as the next argument.
+    pub(crate) fn with_any_list(mut self, l: AnyList) -> Args {
+        self.0.push(Arg::List(l));
         self
     }
 
@@ -78,7 +91,7 @@ pub struct Placement {
     pub rect: LpRect,
 }
 
-type DocFn = Rc<dyn Fn(&mut Ui, &Args) -> villa::Result<()>>;
+pub(crate) type DocFn = Rc<dyn Fn(&mut Ui, &Args) -> villa::Result<()>>;
 
 /// A live instance: its document's name, its slab, its root block, where it is, its key path (the named states'
 /// path) and its arguments (a rebuild runs the document on them again).
@@ -108,6 +121,8 @@ pub struct Documents {
     pub(crate) text: crate::view::Texts,
     /// The states shared by every instance of a document (`Ui::state_shared`), kept across a rebuild.
     pub(crate) shared: crate::ui::Shared,
+    /// The agent API's subscriptions and the log of commands that ran (`crate::agent`).
+    pub(crate) agent: crate::agent::State,
 }
 
 impl Documents {
@@ -123,6 +138,11 @@ impl Documents {
         }
     }
 
+    /// The commands' titles by id (the host's registry): a button built in Rust says its command's title.
+    pub fn set_command_titles(&mut self, titles: std::collections::HashMap<String, String>) {
+        self.shared.titles = titles;
+    }
+
     /// Document NAME is built by F (an error, such as an argument of the wrong type, fails the open). A later
     /// registration of the same name replaces it for new instances.
     pub fn register(
@@ -131,6 +151,11 @@ impl Documents {
         f: impl Fn(&mut Ui, &Args) -> villa::Result<()> + 'static,
     ) {
         self.docs.insert(Arc::from(name), Rc::new(f));
+    }
+
+    /// Document NAME is registered (a view that a host embeds is made).
+    pub fn has(&self, name: &str) -> bool {
+        self.docs.contains_key(name)
     }
 
     /// T's presentation and menu, from its `Present` impl.
@@ -156,7 +181,7 @@ impl Documents {
     }
 
     /// Document NAME is gone: no new instance opens it (the open ones stay as they are).
-    pub(crate) fn unregister(&mut self, name: &str) {
+    pub fn unregister(&mut self, name: &str) {
         self.docs.remove(name);
     }
 
@@ -213,6 +238,8 @@ impl Documents {
                 path,
                 parent: root,
                 shared: &mut self.shared,
+                docs: &self.docs,
+                depth: 0,
             };
             if let Err(err) = f(&mut ui, &args) {
                 tracing::warn!("the document `{name}` failed to build again: {err}");
@@ -288,6 +315,8 @@ impl Documents {
                 path: path.clone(),
                 parent: root,
                 shared: &mut self.shared,
+                docs: &self.docs,
+                depth: 0,
             };
             f(&mut ui, &args)
         };
@@ -323,6 +352,12 @@ impl Documents {
         let Some(x) = self.instances.get_mut(i.0 as usize).and_then(Option::take) else {
             return;
         };
+        self.end_overlay(i);
+        // the document is gone, not built again: its windows have no focus, and the next autofocus block takes it
+        let tree = &self.tree;
+        self.inp
+            .focus
+            .retain(|_, f| tree.get(f.block).is_none_or(|n| n.key.instance != i));
         self.drop_blocks(e, x.root);
         e.drop_slab(x.slab);
     }
@@ -331,6 +366,8 @@ impl Documents {
     /// built here is synced in the same pass). How many blocks were built.
     pub fn sync(&mut self, e: &mut Engine) -> usize {
         let mut built = 0;
+        // the arms that are built again while the focus is in them: the focus goes to the new blocks, after the pass
+        let mut had_focus = Vec::new();
         let mut stack: Vec<BlockId> = self
             .instances
             .iter()
@@ -339,12 +376,41 @@ impl Documents {
             .rev()
             .collect();
         while let Some(b) = stack.pop() {
+            had_focus.extend(self.focus_under(e, b));
             built += self.reconcile(e, b);
             if let Some(n) = self.tree.get(b) {
                 stack.extend(n.children.iter().rev().copied());
             }
         }
+        for (window, b, same, given, held) in had_focus {
+            if held {
+                self.refocus_back(window, b, &same, given);
+            } else {
+                self.refocus(window, b, &same, given);
+            }
+        }
         built
+    }
+
+    /// The windows whose focus is under branch block B, when B is about to build another arm: the focus itself, and the
+    /// one that an overlay holds back (the last value: true). Each with what its block was, and whether it was given.
+    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId, Same, bool, bool)> {
+        let Some(Kind::Branch { key, shown, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return Vec::new();
+        };
+        if shown.is_none_or(|k| k == e.pull(*key)) {
+            return Vec::new();
+        }
+        let under = self.tree.subtree(b);
+        let now = self.inp.focus.iter().map(|(w, f)| (*w, *f, false));
+        let back = self.inp.overlay.iter();
+        let back = back.filter_map(|(w, o)| Some((*w, o.back?, true)));
+        now.chain(back)
+            .filter(|(_, f, _)| under.contains(&f.block))
+            .filter_map(|(window, f, held)| {
+                Some((window, b, self.sameness(f.block)?, f.given, held))
+            })
+            .collect()
     }
 
     /// Bring structure block B's children to its formula: a branch to its key's arm, a list to its rows.
@@ -468,12 +534,14 @@ impl Documents {
             path,
             parent: b,
             shared: &mut self.shared,
+            docs: &self.docs,
+            depth: 0,
         };
         f(&mut ui);
     }
 
     /// The document name of B's instance.
-    fn doc_of(&self, b: BlockId) -> Arc<str> {
+    pub(crate) fn doc_of(&self, b: BlockId) -> Arc<str> {
         self.tree
             .get(b)
             .and_then(|n| self.instance(n.key.instance))
@@ -590,6 +658,18 @@ impl Documents {
         parts.join(" ")
     }
 
+    /// The rows that the view blocks under B drew in the last frame, in order: the code a user sees there. The empty line
+    /// after a view's last newline is left out.
+    pub fn rows_under(&self, b: BlockId) -> Vec<String> {
+        self.tree
+            .subtree(b)
+            .into_iter()
+            .filter_map(|x| self.text.drawn.get(&x))
+            .flat_map(|d| &d.rows[..d.rows.len() - usize::from(d.tail)])
+            .map(|row| row.1.clone())
+            .collect()
+    }
+
     /// Block B's own text (not its children's): a text's value, a button's label, a field's value.
     pub(crate) fn own_text(&self, e: &mut Engine, b: BlockId) -> Option<String> {
         match &self.tree.get(b)?.kind {
@@ -642,6 +722,13 @@ impl Documents {
         if let Some(Kind::Each { view, .. }) = self.tree.get(b).map(|n| &n.kind) {
             let view = *view;
             e.write(Origin::User, |w| view.set(w, (first, count)));
+        }
+    }
+
+    /// Column B has the room NOW ([`crate::Ui::room`]; the layout writes it).
+    pub(crate) fn set_room(&mut self, e: &mut Engine, b: BlockId, now: (usize, usize)) {
+        if let Some(room) = self.tree.get(b).and_then(|n| n.mods.room.clone()) {
+            e.write(Origin::User, |w| room.now.set(w, now));
         }
     }
 }

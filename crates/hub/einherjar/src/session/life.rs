@@ -16,6 +16,7 @@ use super::turn_core::{HoldSource, KillWhy, TurnCore, TurnEffect, TurnEvent};
 use runstav::methods::agents::SessionStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use stjorn::cleared::Draft;
 
 /// The hub's clock, in milliseconds.
 pub type Stamp = u64;
@@ -103,7 +104,7 @@ pub enum How {
     Resume,
     /// A new conversation, told this first (a manager's restart or rotation; a resume that could not restore its
     /// conversation: the notice and the summary of what the old one left).
-    Fresh(String),
+    Fresh(Box<Draft>),
     /// A fork (a rewind).
     Fork(Box<ForkHow>),
 }
@@ -114,8 +115,8 @@ pub enum How {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForkHow {
     pub attach: Attach,
-    pub told: Option<String>,
-    pub summary: String,
+    pub told: Option<Draft>,
+    pub summary: Draft,
     pub message: Option<String>,
 }
 
@@ -218,6 +219,8 @@ pub enum ErrorKind {
     Prompt,
     /// The turn was cancelled (a pause landed, the agent cancelled it).
     Cancelled,
+    /// The prompt could not go to the agent ([`TurnEvent::NotSent`]): it is at the front of the queue.
+    NotSent,
 }
 
 /// Who asked a pause (stofn's [`HoldSource`], ordered for the set), or the user's Stop.
@@ -339,6 +342,8 @@ pub struct Row {
     /// says, the same after a restart that keeps the state.
     pub since: Stamp,
     pub turn: TurnMark,
+    /// A prompt of the session reached an agent ([`TurnCore::was_ever_told`]); it never goes back to false.
+    pub told: bool,
     pub holds: Holds,
     /// The waiting prompts, behind an unsent turn's ([`TurnCore::kept`]).
     pub queue: Queue,
@@ -355,6 +360,7 @@ impl Row {
             life: Life::Starting { epoch: 1 },
             since: 0,
             turn: TurnMark::Idle,
+            told: false,
             holds: Holds::new(),
             queue: Queue::default(),
             relaunches: Vec::new(),
@@ -420,7 +426,12 @@ pub enum LaunchFail {
     Refused { why: String },
     /// The recorded conversation cannot be restored (WHY): the next attempt starts a new one, told NOTICE first.  Of a
     /// launch that was not a plain resume it is a refusal.
-    Unrestorable { why: String, notice: String },
+    Unrestorable {
+        why: String,
+        /// Not stored: the next attempt takes it at once.
+        #[serde(skip)]
+        notice: Option<Box<Draft>>,
+    },
 }
 
 /// What happens to a session.
@@ -727,6 +738,7 @@ impl Row {
         if process(&self.life).is_some() {
             self.turn = core.mark();
         }
+        self.told |= core.was_ever_told();
         self.holds = core.holds();
         self.queue = core.kept();
     }
@@ -877,7 +889,14 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             // the recorded conversation cannot be restored: the next attempt, at once and under a new epoch, starts a
             // new one told what happened; of any other launch it is a refusal
             let why = match (why, &how, &cause) {
-                (LaunchFail::Unrestorable { notice, .. }, How::Resume, Some(cause)) => {
+                (
+                    LaunchFail::Unrestorable {
+                        notice: Some(notice),
+                        ..
+                    },
+                    How::Resume,
+                    Some(cause),
+                ) => {
                     let epoch = epoch + 1;
                     // the fallback is not a failed try: the budget counts the launches that are refused
                     row.life = Life::Resuming {
@@ -935,10 +954,18 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             }]
         }
         Event::Wake { job, item } => {
+            // one that waits in the queue already is not queued twice; a closed session is brought back for it
+            let queued = item.key.as_deref().is_some_and(|k| core.queue().has_key(k));
+            if queued && !matches!(row.life, Life::Closed { .. }) {
+                return Vec::new();
+            }
             // a job's result lifts the hub's own hold on the queue whatever the session's life is (the core of a session
             // with no process takes it too), unless the session has ended
             if !matches!(row.life, Life::Ended { .. }) {
                 core.lift_for_wake();
+            }
+            if queued {
+                return resume(row, ResumeCause::Wake(job));
             }
             // a wake brings a closed session back; an exited one waits for the user, its wake queued
             let back = if matches!(row.life, Life::Closed { .. }) {
@@ -1213,7 +1240,11 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
 /// the hub's start): its queue and holds.  The core then lives as long as the cell, across launches
 /// ([`TurnCore::launched`]).
 pub fn core_of(row: &Row) -> TurnCore {
-    TurnCore::restored(row.queue.clone(), row.holds.clone())
+    let mut core = TurnCore::restored(row.queue.clone(), row.holds.clone());
+    if row.told {
+        core.mark_told();
+    }
+    core
 }
 
 /// What ROW (with CORE) waits on, derived, never stored; none while a turn runs and asks nothing.  JOBS: a job the

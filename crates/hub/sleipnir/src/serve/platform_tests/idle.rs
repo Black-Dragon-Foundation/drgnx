@@ -278,17 +278,27 @@ fn a_watched_unit_is_looked_at_on_its_own_word_not_on_the_timer() {
 /// [D] The pump asks `unit_look` (not the timer) whether to look at an attempt's unit. In a loop with a folder watch, a
 /// unit that no watch covers is looked at at each pass, whatever the timer says; a watched unit only when its own word
 /// came, whatever the timer says. A pump that took the timer's flag as it is would fail both halves.
-#[cfg(target_os = "linux")]
 #[test]
 fn the_pump_looks_at_a_unit_as_unit_look_says() {
     use super::super::watch::Watch;
     saman::entry(|b| {
+        // a platform with no file watch says so, typed: there is no watched loop to look at
+        let probe = tempfile::tempdir().unwrap();
+        let (tx0, _rx0) = std::sync::mpsc::channel();
+        let (folder, unit) = (
+            super::super::Event::Changed,
+            super::super::Event::UnitChanged,
+        );
+        if let Err(e) = Watch::new(probe.path(), tx0, folder, unit) {
+            assert_eq!(e.kind(), std::io::ErrorKind::Unsupported, "{e}");
+            return;
+        }
         let result = |d: &Path| attempts::dir(&d.join("root"), "j1", 1).join(RESULT);
         // a watched loop, the unit covered by no watch: looked at though the timer says no
         let d = tempfile::tempdir().unwrap();
         let (mut s, _, _, up) = running_j1(b, d.path());
         let (tx, _rx) = std::sync::mpsc::channel();
-        s.watch = Some(Watch::new(&d.path().join("root"), tx).unwrap());
+        s.watch = Some(Watch::new(&d.path().join("root"), tx, folder, unit).unwrap());
         saman::lock(&up).clear();
         assert!(s.pump(b, false) == Next::Go);
         assert!(
@@ -300,7 +310,7 @@ fn the_pump_looks_at_a_unit_as_unit_look_says() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, _, _, up) = running_j1(b, d.path());
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut w = Watch::new(&d.path().join("root"), tx).unwrap();
+        let mut w = Watch::new(&d.path().join("root"), tx, folder, unit).unwrap();
         let events = d.path().join("cgroup.events");
         eitri::replace_file(b, &events, b"populated 1\n").unwrap();
         w.add_unit(key(), &events).unwrap();
@@ -413,10 +423,9 @@ fn a_refused_end_gives_the_lent_pool_folders_back_to_its_attempt() {
         let mut s = running_j1(b, d.path()).0;
         let k = ("j1".to_string(), 1);
         let lent = || {
-            std::sync::Mutex::new(Some(crate::serve::PoolLent {
-                leases: vec![],
-                worktree: "w".into(),
-                tree: vec![],
+            std::sync::Mutex::new(Some(crate::serve::results::Starts {
+                starts: vec![],
+                tree: vec![("w".into(), "1".into())],
             }))
         };
         assert!(s.live[&k].pool.is_none(), "the attempt lent none yet");
@@ -428,7 +437,7 @@ fn a_refused_end_gives_the_lent_pool_folders_back_to_its_attempt() {
             .get_mut(&k)
             .and_then(|l| l.pool.take())
             .expect("the lent folders came back");
-        assert_eq!(back.worktree, "w");
+        assert_eq!(back.tree.len(), 1);
         // the work ran and took them: nothing comes back
         let taken = lent();
         saman::lock(&taken).take();
@@ -475,6 +484,53 @@ fn a_good_end_clears_the_failure_count() {
         assert_eq!(s.end_tries.get(&k), Some(&(END_TRIES - 1)));
         s.end_done_for_test(b, &k);
         assert!(!s.end_tries.contains_key(&k), "a good end clears the count");
+    })
+    .unwrap();
+}
+
+/// [D] (the allocator design, 5.3.4; audit fault 4) While the controller acts it arms one bounded re-read: the calm that
+/// lets it thaw a job is no event (a pressure trigger fires when pressure rises, never when it falls). An idle runner waits
+/// for its ping; with a re-read armed it wakes at it, and waits for its ping again once the re-read is disarmed. No beat.
+#[test]
+fn an_armed_re_read_is_the_one_wake_of_an_acting_controller() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let mut s = idle(b, d.path());
+        assert!(s.next_wait() > super::super::READY_EVERY, "idle: no beat");
+        // the controller's `Ctl` is the deadline's one store (L7 of the 2026-12-21 old-code audit)
+        s.link.ctl = Some(forseti::control::Ctl {
+            state: forseti::control::State::Fill,
+            settle_until_ms: None,
+            under_windows: 0,
+            reread_at_ms: Some(super::super::control_link::ctl_ms() + 1000),
+            slowed: vec![],
+            unended: vec![],
+            refused: vec![],
+            tokens: 1,
+            sent: None,
+            empty_since_ms: None,
+            with_jobs_mib: None,
+            above: None,
+            disk_windows: 0,
+            disk_work: Default::default(),
+            disk_window: None,
+            pause: None,
+        });
+        assert!(
+            s.next_wait() <= Duration::from_secs(1),
+            "the re-read wakes: {:?}",
+            s.next_wait()
+        );
+        if let Some(c) = s.link.ctl.as_mut() {
+            c.reread_at_ms = None;
+        }
+        assert!(
+            s.next_wait() > super::super::READY_EVERY,
+            "no re-read, no wake"
+        );
     })
     .unwrap();
 }

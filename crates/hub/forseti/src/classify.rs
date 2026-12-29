@@ -11,6 +11,9 @@ pub mod infra {
     pub const DISK: &str = "disk";
     pub const KEY_NOT_DELIVERED: &str = "key not delivered";
     pub const SETUP: &str = "setup";
+    /// The recorder of a traced job (its helper) ended before the job did: the recording is gone, so the run is not a fair
+    /// sample for a recorded key. The runner's fault, never the job's.
+    pub const RECORDER: &str = "recorder";
     pub const KILLED: &str = "killed";
     /// Only with a `systemd-oomd` line that names the kill ([`oomd_line_matches`](super::oomd_line_matches)).
     pub const OOMD_KILLED: &str = "oomd/killed";
@@ -21,11 +24,57 @@ pub mod infra {
     /// runner's, so never a strike. The same text is the detail of the runner's error that says so.
     pub const PACK: &str = "pack";
     /// The progress guard stopped the job for the `stall` rule: no new output, no CPU and no disk IO for the stall limit
-    /// (`sleipnir::linux::progress`; its `verdict_text` is this text). An artifact build that ends so is run once more.
+    /// (`jord::linux::progress`; its `verdict_text` is this text). An artifact build that ends so is run once more.
     pub const STUCK_STALL: &str = "stuck (stall)";
-    /// The ladder froze the job for another program's memory load and the job's own time limit ran out while it was
-    /// frozen: the machine's, never the job's, and no strike for the runner.
+    /// The job was frozen (by the user or by its runner's controller) when the hub's deadline of the freeze passed: the
+    /// machine's, never the job's, and no strike for the runner.
     pub const EXTERNAL_LOAD: &str = "external-load";
+    /// A fetch's step failed on the network (no name, no route, a time-out, a reset, a TLS fault), as a line of its
+    /// output that its preset's `net-errors` names says ([`fetch_network`](super::fetch_network)): the network's fault,
+    /// never the fetch's content, so no final red. The reason is `network: LINE`.
+    pub const NETWORK: &str = "network";
+    /// The job starts from its build's result and may not compile, and its tool compiled: its runner stopped it. The job
+    /// runs one time more, as a build with a build's reservation. No strike for the runner.
+    pub const NOT_FRESH: &str = "not fresh";
+}
+
+/// A stage's listing of its units failed or named none: the detail of the runner's error that says so, and the first words of
+/// the red that the attempt ends with. The stage's fault (its command said no), never the runner's.
+pub const LISTING: &str = "listing failed";
+
+/// VERDICT of a fetch whose step left TAIL, judged by its preset's network lines PATTERNS (`[fetch] net-errors`, plain
+/// substrings): a `Red` whose tail has a line that holds a pattern is [`infra::NETWORK`] with that line; any other
+/// verdict, and a red that names no network fault, stays as it is. The patterns are the preset's, so this code holds
+/// no tool's words.
+pub fn fetch_network(verdict: Verdict, tail: &[String], patterns: &[String]) -> Verdict {
+    if verdict != Verdict::Red {
+        return verdict;
+    }
+    let net = tail.iter().rev().find(|l| {
+        patterns
+            .iter()
+            .any(|p| !p.is_empty() && l.contains(p.as_str()))
+    });
+    match net {
+        Some(line) => Verdict::Infra(format!("{}: {}", infra::NETWORK, line.trim())),
+        None => verdict,
+    }
+}
+
+/// How a line of the runner's own begins, which it writes at the end of a job's log (a report that the job did not write).
+pub const RUNNER_NOTE: &str = "sleipnir job-exec: ";
+
+/// The last line of TAIL (what a job that failed left; blank lines and the runner's own do not count) when it holds one of
+/// PATTERNS, plain substrings of a preset (`[results] compile-errors`: the tree does not compile). Only the last line: a
+/// test may print the same words, and its run goes on after them. The patterns are the preset's, so this code holds no
+/// tool's words.
+pub fn last_line_says(tail: &[String], patterns: &[String]) -> Option<String> {
+    let last = (tail.iter().rev().map(|l| l.trim()))
+        .find(|l| !l.is_empty() && !l.starts_with(RUNNER_NOTE))?;
+    patterns
+        .iter()
+        .any(|p| !p.is_empty() && last.contains(p.as_str()))
+        .then(|| last.to_string())
 }
 
 /// What is known about how a job's process ended.
@@ -36,8 +85,11 @@ pub struct ExitEvidence {
     /// The reason written before a kill by us (the disk guard, the ladder, a setup refusal, a key not delivered),
     /// with or without its `infra: ` prefix.
     pub kill_reason: Option<String>,
-    /// The job slice's `memory.events` `oom_kill` grew.
+    /// The kernel ended the job at its own limit: the job slice's `memory.events` `oom` grew (or its `oom_kill` grew with
+    /// no crowd's stop behind it).
     pub oom_kill_grew: bool,
+    /// The job slice's `oom_kill` grew, its own `oom` did not, and the work slice's `oom` did: a crowd's stop.
+    pub contention_oom: bool,
     /// A `systemd-oomd` journal line naming the job's cgroup, when the journal is readable.
     pub oomd_line: Option<String>,
     /// The job's cgroup (or one under it) carries the xattrs `systemd-oomd` sets on a cgroup it kills (`user.oomd_kill`,
@@ -74,9 +126,10 @@ pub fn killed_from_outside(who: Option<&str>) -> String {
 
 /// The verdict, first match wins:
 ///
-/// 1. we evicted it → `Evicted`;
+/// 1. we shed it → `Shed`;
 /// 2. a reason was written before our kill → `Infra(reason)`;
-/// 3. `oom_kill` grew → `Oom` (re-run once at × 1.5);
+/// 3. `oom_kill` grew → `Oom` (re-run once at × 1.5), or `ContentionOom` when the kernel ended it in a crowd's stop at the
+///    work slice and not at its own limit ([`ExitEvidence::contention_oom`]);
 /// 4. oomd's xattrs on the job's cgroup, or an oomd line that killed or marked it → `Infra("oomd/killed")`; else a SIGKILL (exit 137) that nothing of ours
 ///    sent and no `oom_kill` counted → `Infra("killed from outside: WHO")`, or `(sender unknown)` ([`killed_from_outside`]);
 /// 5. SIGSEGV or SIGABRT (exit 139 or 134) → `Crash`;
@@ -85,7 +138,7 @@ pub fn killed_from_outside(who: Option<&str>) -> String {
 ///    `Red`.
 pub fn classify(ev: &ExitEvidence) -> Verdict {
     if ev.evicted {
-        return Verdict::Evicted;
+        return Verdict::Shed;
     }
     if let Some(reason) = &ev.kill_reason {
         let reason = reason.trim();
@@ -94,6 +147,9 @@ pub fn classify(ev: &ExitEvidence) -> Verdict {
     }
     if ev.oom_kill_grew {
         return Verdict::Oom;
+    }
+    if ev.contention_oom {
+        return Verdict::ContentionOom;
     }
     if ev.oomd_marked || ev.oomd_line.as_deref().is_some_and(oomd_line_matches) {
         return Verdict::Infra(infra::OOMD_KILLED.into());
@@ -147,6 +203,53 @@ mod tests {
         );
     }
 
+    /// [D] pure (the manager, 2026-12-22: a Red fetch is final, so a network fault must not read as Red): a fetch's red
+    /// whose tail holds a line of its preset's network patterns is `infra: network: LINE`; a red that names no network
+    /// fault stays red, and a pass stays a pass
+    #[test]
+    fn a_fetch_red_on_a_network_line_is_infra_network() {
+        let pats = vec![
+            "Could not resolve host".to_string(),
+            "Connection timed out".to_string(),
+        ];
+        let tail = |l: &str| vec!["Cloning".to_string(), l.to_string()];
+        let dns =
+            "fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com";
+        assert_eq!(
+            fetch_network(Verdict::Red, &tail(dns), &pats),
+            Verdict::Infra(format!("{}: {dns}", infra::NETWORK))
+        );
+        assert_eq!(
+            fetch_network(Verdict::Red, &tail("fatal: not a git repository"), &pats),
+            Verdict::Red
+        );
+        assert_eq!(
+            fetch_network(Verdict::Pass, &tail(dns), &pats),
+            Verdict::Pass
+        );
+        assert_eq!(fetch_network(Verdict::Red, &tail(dns), &[]), Verdict::Red);
+    }
+
+    /// [D] pure: only the last line of a failed job's output says that the tree does not compile: the same words from a test,
+    /// before the end, and a preset with no such line say nothing
+    #[test]
+    fn the_last_line_of_a_failed_job_says_why() {
+        let pats = vec![String::new(), "does not compile".to_string()];
+        let tail = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let note = format!("{RUNNER_NOTE}the stage's report was not written");
+        let red = tail(&[
+            "error[E0432]: x",
+            " this tree does not compile: E0432 ",
+            &note,
+            "",
+        ]);
+        let said = "this tree does not compile: E0432";
+        assert_eq!(last_line_says(&red, &pats).as_deref(), Some(said));
+        let printed = tail(&["this tree does not compile", "1 test failed"]);
+        assert_eq!(last_line_says(&printed, &pats), None);
+        assert_eq!(last_line_says(&red, &[]), None);
+    }
+
     fn ev() -> ExitEvidence {
         ExitEvidence::default()
     }
@@ -164,7 +267,7 @@ mod tests {
                     kill_reason: Some("infra: disk".into()),
                     ..ev()
                 },
-                Verdict::Evicted,
+                Verdict::Shed,
             ),
             // a written infra: disk beats an exit 1
             (

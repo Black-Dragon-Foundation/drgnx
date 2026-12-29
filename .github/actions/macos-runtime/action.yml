@@ -1,14 +1,10 @@
 # What every macOS job needs before its own steps (the tests, the conformance shards, the perf baseline run as separate
 # jobs so each fits its limit): the image's rustup with clippy, the cargo caches, the git draugr trusts, the model
-# files, the plugin fixtures, Zig and libghostty-vt's tarballs, vttest and, with `nidhogg: true`, Nidhogg
-# (DRGNX_EMACS). The caller sets DRGNX_TEST_MODELS from the `test-models` output: the action writes no environment file.
+# files, the plugin fixtures, Zig and libghostty-vt's tarballs and vttest. The caller sets DRGNX_TEST_MODELS from the
+# `test-models` output: the action writes no environment file.
 # docs/develop/ci.md
 name: macOS runtime setup
 description: The toolchain, caches and test inputs of the macOS jobs
-inputs:
-  nidhogg:
-    description: "true: install Nidhogg 31.1 (writes DRGNX_EMACS to the environment)"
-    default: "false"
 outputs:
   registry-hit:
     description: "true: the cargo registry cache was restored by its exact key"
@@ -91,23 +87,3 @@ runs:
     - name: vttest (the terminal's conformance rows)
       shell: bash
       run: brew install vttest
-    # the pinned release tarball, kept by the hash of nidhogg.sh (which holds the version and the checksums; the
-    # tarball is checked against them on every use); main saves it once per pin, every run restores it
-    - id: nidhogg-tarball
-      if: ${{ inputs.nidhogg == 'true' }}
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/nidhogg-downloads
-        key: nidhogg-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/container/nidhogg.sh') }}
-    - name: Nidhogg 31.1 (writes DRGNX_EMACS to the environment)
-      id: nidhogg
-      if: ${{ inputs.nidhogg == 'true' }}
-      shell: bash
-      env:
-        NIDHOGG_DOWNLOADS: ${{ runner.temp }}/nidhogg-downloads
-      run: /bin/bash test/container/nidhogg.sh macos
-    - if: ${{ inputs.nidhogg == 'true' && env.CACHE_SAVE == 'true' && steps.nidhogg.outcome == 'success' && steps.nidhogg-tarball.outputs.cache-hit != 'true' }}
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/nidhogg-downloads
-        key: ${{ steps.nidhogg-tarball.outputs.cache-primary-key }}

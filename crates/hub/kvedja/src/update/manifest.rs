@@ -24,6 +24,10 @@ pub struct Manifest {
     pub records: u32,
     /// The schema number each store file kind has in this build.
     pub schemas: BTreeMap<String, u32>,
+    /// The newest form of the state file that this build reads ([`runstav::install::FORM`]); 0: a build from before the
+    /// state file, which opens the stores at number 0 only.
+    #[serde(default)]
+    pub state_form: u32,
     /// The sha256 of each file, by its path under the build's folder.
     pub sha256: BTreeMap<PathBuf, String>,
 }
@@ -35,6 +39,11 @@ fn hex(bytes: &[u8]) -> String {
         annall::done(write!(s, "{b:02x}"), "hex");
         s
     })
+}
+
+/// The sha256 of BYTES, as the manifest writes one.
+pub(super) fn sha256_of(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 /// The sha256 of the file at PATH, read in chunks.
@@ -93,12 +102,13 @@ impl Manifest {
             .map(|s| (s.file.to_string(), s.target()))
             .collect();
         Ok(Manifest {
-            commit: crate::version::COMMIT.to_string(),
+            commit: crate::version::commit().to_string(),
             build_id: build_id.to_string(),
             hub_proto: crate::version::PROTO,
-            runner_proto: sleipnir::proto::PROTO_VERSION,
+            runner_proto: hofr::PROTO_VERSION,
             records: crate::version::RECORDS,
             schemas,
+            state_form: runstav::install::FORM,
             sha256,
         })
     }
@@ -159,7 +169,7 @@ pub fn foreign_reason(
     let m = manifest?;
     if m.commit != commit || m.runner_proto != runner_proto {
         return Some(format!(
-            "the hub's bundle is not its own build (bundle {} proto {}, hub {commit} proto {runner_proto}): run ratatoskr update",
+            "the hub's bundle is not its own build (bundle {} proto {}, hub {commit} proto {runner_proto}): run drgnx update",
             m.commit, m.runner_proto
         ));
     }
@@ -185,12 +195,7 @@ pub fn bundle_set(b: &saman::Blocking, exe: &Path, commit: &str, runner_proto: u
 
 /// [`bundle_set`] for this process.
 pub fn own_bundle_set(b: &saman::Blocking, exe: &Path) -> BundleSet {
-    bundle_set(
-        b,
-        exe,
-        crate::version::COMMIT,
-        sleipnir::proto::PROTO_VERSION,
-    )
+    bundle_set(b, exe, crate::version::commit(), hofr::PROTO_VERSION)
 }
 
 /// [`foreign_reason`] for this process: the manifest beside the running binary.

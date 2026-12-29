@@ -1,6 +1,6 @@
 //! Live: what-if forks of Python and JS programs in Gleipnir's full tier, through the hub's [`Forks`] with the real
 //! trees and seal. Run alone, in the adapter image with bwrap (`test/container/Containerfile.debug`, `ctr.sh
-//! --sandbox`), the hub built beside the tests (`cargo build --bin ratatoskr`):
+//! --sandbox`), the hub built beside the tests (`cargo build --bin drgnx`):
 //! `ratatoskr-* --ignored --test-threads=1 debug::tests_fork_live`. `DRGNX_DEBUG_LIVE_PYTHON` (default
 //! `python3`, with debugpy) and `DRGNX_DEBUG_LIVE_JS_DEBUG` (default `/opt/js-debug/src/dapDebugServer.js`) say where
 //! the adapters are; the tests give them a tools folder of their own, as Debug: Install Adapter would.
@@ -51,7 +51,7 @@ impl Runs for OneRun {
 
 /// The hub built beside the tests is the sandbox's helper (as `exec::tests` does).
 fn pin_hub(b: &saman::Blocking) {
-    let hub = skuld::workspace_bin("ratatoskr", None, None);
+    let hub = skuld::workspace_bin("drgnx", None, None);
     assert!(
         eitri::fs::is_file(b, &hub),
         "{} is not built",
@@ -66,7 +66,7 @@ fn pin_hub(b: &saman::Blocking) {
 /// would not find the venv it names, since python looks for `pyvenv.cfg` beside the path it was started by, and
 /// debugpy is copied in.
 fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
-    let python = std::env::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|_| "python3".into());
+    let python = stig::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|| "python3".into());
     let out = crate::proc::Command::new(&python)
         .args([
             "-c",
@@ -109,8 +109,8 @@ fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
         .status(b)
         .unwrap();
     assert!(copied.success(), "cp -r {pkg} {}", site.display());
-    let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
-        .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
+    let js = stig::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
+        .unwrap_or_else(|| "/opt/js-debug/src/dapDebugServer.js".into());
     let release = Path::new(&js).parent().unwrap().parent().unwrap();
     eitri::fs::symlink(b, release, t.join("js-debug")).unwrap();
     t
@@ -179,7 +179,10 @@ async fn fixture_at(
         .await
         .unwrap();
     let checkpoints = base.as_path().join("checkpoints");
-    let (cp, r) = (checkpoints.clone(), root.clone());
+    let (cp, r) = (
+        eykt::snapshot::Checkpoints::unguarded(checkpoints.clone()),
+        root.clone(),
+    );
     let tree = crate::clock::blocking(move |b| {
         crate::timeline::snapshot::tree_now(b, &cp, &r, &r, &[]).unwrap()
     })
@@ -237,7 +240,7 @@ async fn fixture_at(
         hits,
         imported: false,
     };
-    let path_env = std::env::var("PATH").unwrap();
+    let path_env = stig::var("PATH").unwrap();
     let env = runstav::paths::Env::new(
         &[
             (stig::HOME_VAR, home.to_str().unwrap()),
@@ -254,7 +257,12 @@ async fn fixture_at(
     let forks = Forks::new(
         events.clone(),
         Arc::new(OneRun(run)),
-        Arc::new(DirTrees::new(base.as_path().join("runs/debug-forks"))),
+        Arc::new(DirTrees::new(
+            base.as_path().join("runs/debug-forks"),
+            Some(eykt::snapshot::Checkpoints::unguarded(
+                base.as_path().join("checkpoints"),
+            )),
+        )),
         Arc::new(Sealed {
             env,
             path: std::env::split_paths(&path_env).collect(),
@@ -801,12 +809,11 @@ struct Debugpy;
 impl Launcher for Debugpy {
     fn connect(&self) -> BoxFut<'_, villa::Result<Connected>> {
         Box::pin(async move {
-            let python =
-                std::env::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|_| "python3".into());
+            let python = stig::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|| "python3".into());
             let mut child = draugr::spawn(draugr::Spec {
                 program: PathBuf::from(python),
                 args: vec!["-m".into(), "debugpy.adapter".into()],
-                env: std::env::vars_os().collect(),
+                env: stig::vars(),
                 cwd: None,
                 stdin_null: false,
                 pass_fds: vec![],
@@ -850,7 +857,9 @@ fn a_recorded_python_run_is_forked_end_to_end() {
             let dbg = super::Debug::new(ev.clone(), Arc::new(NoTerms));
             let rec = dbg.record_into(super::record::Opts::new(
                 d.path().join("runs"),
-                d.path().join("checkpoints"),
+                Some(eykt::snapshot::Checkpoints::unguarded(
+                    d.path().join("checkpoints"),
+                )),
             ));
             let (r, p, t) = (root_s.clone(), path.clone(), text.clone());
             super::tests_record::on_rec(&rec, move |b, rec| {
@@ -956,7 +965,7 @@ fn a_recorded_python_run_is_forked_end_to_end() {
             assert_eq!(info.stops.len(), 1);
 
             // forked from its stop, sealed, to the end: every hit before the point matched
-            let path_env = std::env::var("PATH").unwrap();
+            let path_env = stig::var("PATH").unwrap();
             let env = runstav::paths::Env::new(
                 &[
                     (stig::HOME_VAR, home.to_str().unwrap()),
@@ -972,7 +981,12 @@ fn a_recorded_python_run_is_forked_end_to_end() {
             let forks = Forks::new(
                 fev.clone(),
                 rec.clone(),
-                Arc::new(DirTrees::new(d.path().join("runs/debug-forks"))),
+                Arc::new(DirTrees::new(
+                    d.path().join("runs/debug-forks"),
+                    Some(eykt::snapshot::Checkpoints::unguarded(
+                        d.path().join("checkpoints"),
+                    )),
+                )),
                 Arc::new(Sealed {
                     env,
                     path: std::env::split_paths(&path_env).collect(),

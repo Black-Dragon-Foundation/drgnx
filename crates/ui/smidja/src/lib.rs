@@ -1,8 +1,8 @@
 //! Smiðja ("smithy, workshop"): drgnx's workbench model (design §4).
 //!
 //! One placement authority: features state intents (open, select, show context, navigate, overlays, layout) and the
-//! model decides regions, groups, tabs, selection and focus; Emacs realises what it says. Pure Rust with no I/O, no
-//! Emacs types and no drawing: it knows logical sizes (columns on a terminal) and decides what fits. Kinds, places and
+//! model decides regions, groups, tabs, selection and focus; the host realises what it says. Pure Rust with no I/O, no
+//! host types and no drawing: it knows logical sizes (columns on a terminal) and decides what fits. Kinds, places and
 //! pages are data the hub and Lisp declare. Persistence is text in and out; the glue reads and writes the files.
 //!
 //! `smidja` draws nothing and hit-tests nothing: the caller's documents draw the chrome and say what is under the

@@ -67,7 +67,8 @@ impl TaskDoc {
         self.body_span = self.body_span.start..self.body_span.start + b.len();
         self.body = b;
         let f = fields(&self.body);
-        (self.model, self.files, self.interfaces, self.steps) = (f.0, f.1, f.2, f.3);
+        (self.model, self.files, self.interfaces) = (f.0, f.1, f.2);
+        self.steps = f.3.into_iter().map(|(_, s)| s).collect();
     }
 }
 
@@ -135,7 +136,7 @@ pub fn parse(text: &str) -> PlanDoc {
                 model: f.0,
                 files: f.1,
                 interfaces: f.2,
-                steps: f.3,
+                steps: f.3.into_iter().map(|(_, s)| s).collect(),
                 body_span: h.line_end..span.end,
                 level: h.level,
                 heading: raw_heading,
@@ -236,7 +237,8 @@ pub struct TaskRewrite<'a> {
     /// The prose under the heading: it replaces the task's prose paragraphs; the `**Label:**` paragraphs (role,
     /// depends, files, interfaces…) and the steps stay unless STEPS says otherwise.
     pub body: Option<&'a str>,
-    /// The task's steps: they replace its step paragraphs.
+    /// The task's steps.  A step whose text the task has keeps its lines, with only its box set; the others are
+    /// written, added or taken out where they are.  All other lines stay as they are.
     pub steps: Option<&'a [(bool, String)]>,
 }
 
@@ -252,6 +254,139 @@ fn paragraphs(body: &str) -> Vec<String> {
     }
     if !cur.is_empty() {
         out.push(cur);
+    }
+    out
+}
+
+/// A step's text as two readings of it compare: each line trimmed, a nested box unticked.  `done` ticks the nested
+/// boxes in the file, and a caller's text from before that must not write the step again.
+fn compared(text: &str) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let l = l.trim();
+            match l
+                .strip_prefix("- [x] ")
+                .or_else(|| l.strip_prefix("- [X] "))
+            {
+                Some(rest) => format!("- [ ] {rest}"),
+                None => l.to_owned(),
+            }
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// The longest run of equal entries of A and B in order: their places in each.
+fn common(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+    let mut len = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            len[i][j] = if a[i] == b[j] {
+                len[i + 1][j + 1] + 1
+            } else {
+                len[i + 1][j].max(len[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            out.push((i, j));
+            i += 1;
+            j += 1;
+        } else if len[i + 1][j] >= len[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// The lines of the step (DONE, TEXT), written in place of the lines OLD (empty: a new step) with EOL between them.
+/// A line of TEXT that OLD has keeps OLD's indent.
+fn step_text(old: &str, eol: &str, (done, text): &(bool, String)) -> String {
+    let mut lines = text.split('\n');
+    let mark = if *done { "x" } else { " " };
+    let mut out = vec![format!("- [{mark}] {}", lines.next().unwrap_or(""))];
+    out.extend(lines.map(|l| {
+        old.lines()
+            .skip(1)
+            .find(|o| o.trim() == l.trim())
+            .map_or_else(|| format!("  {l}"), str::to_owned)
+    }));
+    let mut out = out.join(eol);
+    if old.is_empty() || old.ends_with('\n') {
+        out.push_str(eol);
+    }
+    out
+}
+
+/// BODY with its steps made NEW: see [`TaskRewrite::steps`].
+fn with_steps(body: &str, new: &[(bool, String)]) -> String {
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let old = fields(body).3;
+    if old.is_empty() {
+        if new.is_empty() {
+            return body.to_owned();
+        }
+        let list: String = new.iter().map(|s| step_text("", eol, s)).collect();
+        let content = body.trim_end_matches(['\n', '\r']);
+        let tail = &body[content.len()..];
+        return if content.is_empty() {
+            format!("{eol}{list}{}", tail.strip_prefix(eol).unwrap_or(""))
+        } else {
+            let tail = if tail.is_empty() { eol } else { tail };
+            let list = list.trim_end_matches(['\r', '\n']);
+            format!("{content}{eol}{eol}{list}{tail}")
+        };
+    }
+    let was: Vec<String> = old.iter().map(|(_, s)| compared(&s.text)).collect();
+    let is: Vec<String> = new.iter().map(|(_, t)| compared(t)).collect();
+    // the changes, in the order of the body
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    // where an added step goes: after the last step passed, else before the first
+    let mut at = old[0].0.start;
+    let (mut i, mut j) = (0, 0);
+    for (pi, pj) in common(&was, &is)
+        .into_iter()
+        .chain([(old.len(), new.len())])
+    {
+        while i < pi || j < pj {
+            if i < pi && j < pj {
+                let span = old[i].0.clone();
+                at = span.end;
+                edits.push((span.clone(), step_text(&body[span], eol, &new[j])));
+                (i, j) = (i + 1, j + 1);
+            } else if i < pi {
+                let span = old[i].0.clone();
+                at = span.end;
+                edits.push((span, String::new()));
+                i += 1;
+            } else {
+                let mut text = step_text("", eol, &new[j]);
+                if at > 0 && !body[..at].ends_with('\n') {
+                    text = format!("{eol}{}", text.trim_end_matches(['\r', '\n']));
+                }
+                edits.push((at..at, text));
+                j += 1;
+            }
+        }
+        if let Some((span, step)) = old.get(pi) {
+            let done = new[pj].0;
+            if step.done != done {
+                // the box of `- [ ] `
+                let mark = span.start + 3;
+                edits.push((mark..mark + 1, if done { "x" } else { " " }.to_owned()));
+            }
+            at = span.end;
+            (i, j) = (pi + 1, pj + 1);
+        }
+    }
+    let mut out = body.to_owned();
+    for (range, text) in edits.into_iter().rev() {
+        out.replace_range(range, &text);
     }
     out
 }
@@ -272,33 +407,21 @@ pub fn rewrite_task(raw: &str, e: &TaskRewrite) -> String {
         };
         t.heading = format!("{hashes} Task {}: {title}{eol}", t.number);
     }
-    if e.body.is_some() || e.steps.is_some() {
+    if let Some(list) = e.steps {
+        t.body = with_steps(&t.body, list);
+    }
+    if let Some(b) = e.body {
         let mut labels = String::new();
-        let mut prose = String::new();
         let mut steps = String::new();
         for p in paragraphs(&t.body) {
             let first = p.lines().next().unwrap_or("");
-            if p.trim().is_empty() {
-                continue;
-            } else if is_step(first) {
+            if is_step(first) {
                 steps.push_str(&p);
             } else if is_label(first) {
                 labels.push_str(&p);
-            } else {
-                prose.push_str(&p);
             }
         }
-        if let Some(b) = e.body {
-            prose = b.trim_matches('\n').to_string();
-            prose.push_str("\n\n");
-        }
-        if let Some(list) = e.steps {
-            steps = list
-                .iter()
-                .map(|(d, x)| format!("- [{}] {x}\n", if *d { "x" } else { " " }))
-                .collect();
-            steps.push('\n');
-        }
+        let prose = format!("{}\n\n", b.trim_matches('\n'));
         let mut body = String::from("\n");
         for chunk in [labels, prose, steps] {
             if chunk.is_empty() {
@@ -336,10 +459,15 @@ pub fn render(doc: &PlanDoc) -> String {
     out
 }
 
-type Fields = (Option<String>, Vec<String>, Option<String>, Vec<Step>);
+type Fields = (
+    Option<String>,
+    Vec<String>,
+    Option<String>,
+    Vec<(Range<usize>, Step)>,
+);
 
 /// Lines of `body` that are not inside a code fence, with their text (terminator removed).
-fn plain_lines(body: &str) -> Vec<&str> {
+pub(crate) fn plain_lines(body: &str) -> Vec<&str> {
     let mut fenced = false;
     let mut out = Vec::new();
     for line in body.lines() {
@@ -355,12 +483,18 @@ fn plain_lines(body: &str) -> Vec<&str> {
     out
 }
 
+/// The fields of a task's BODY; each step with the bytes of BODY that are its lines.
 fn fields(body: &str) -> Fields {
     let lines = plain_lines(body);
+    // where each line starts, and the end of the last
+    let mut starts = vec![0];
+    for l in body.split_inclusive('\n') {
+        starts.push(starts[starts.len() - 1] + l.len());
+    }
     let mut model = None;
     let mut files = Vec::new();
     let mut interfaces: Option<String> = None;
-    let mut steps: Vec<Step> = Vec::new();
+    let mut steps: Vec<(Range<usize>, Step)> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
@@ -403,7 +537,7 @@ fn fields(body: &str) -> Fields {
                 text.push_str(lines[j].trim_start());
                 j += 1;
             }
-            steps.push(Step { done, text });
+            steps.push((starts[i]..starts[j], Step { done, text }));
             i = j;
             continue;
         }

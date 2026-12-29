@@ -1,10 +1,10 @@
 //! The timing tests of the log (real time is what they measure): append p99, a journal that never waits on a stalled
 //! reader (Review Focus 2), and the log's overhead on opening a 100 MB document (Review Focus 1). The stalled-reader
-//! test runs in the gate; the two bars marked `K-perf` run on the perf island.
+//! test runs in the gate; the bars marked `K-perf` run on the perf island.
 //!
 //! test-pattern: timing (real time on purpose; files in the sandbox's temp HOME).
 
-mod scene;
+use crate::scene;
 
 use skra::{DocId, Event, EventId, Journal, JournalPos, Op, Record, Segment, Version, WriterId};
 
@@ -60,6 +60,32 @@ fn append_p99_under_50us() {
 }
 
 #[test]
+#[ignore = "K-perf: a timing bar"]
+fn append_p99_under_50us_with_a_stalled_reader() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = dir(b, &sb, "perf-reader");
+        let j = Journal::open(b, &root, DocId(1)).expect("open");
+        let seg_path = root.join(format!("{:016x}", 1)).join("0000.seg");
+        // a reader that holds the file open and reads nothing
+        let held = eitri::open_read(b, &seg_path).expect("the reader's handle");
+        let mut us = Vec::with_capacity(20_000);
+        for i in 0..20_000 {
+            let t = stund::real::Instant::now();
+            j.append(b, &ev(i, "a typed character")).expect("append");
+            us.push(t.elapsed().as_secs_f64() * 1e6);
+            if i % 1_000 == 999 {
+                j.sync(b).expect("sync");
+            }
+        }
+        let p = p99(us);
+        assert!(p < 50.0, "append p99 is {p} us with a stalled reader");
+        drop(held);
+    })
+    .unwrap();
+}
+
+#[test]
 fn append_never_waits_on_a_stalled_reader() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
@@ -68,7 +94,6 @@ fn append_never_waits_on_a_stalled_reader() {
         let seg_path = root.join(format!("{:016x}", 1)).join("0000.seg");
         // a reader that holds the file open and reads nothing
         let held = eitri::open_read(b, &seg_path).expect("the reader's handle");
-        sb.advance(std::time::Duration::from_secs(2));
         let mut us = Vec::with_capacity(10_000);
         for i in 0..10_000 {
             let t = stund::real::Instant::now();
@@ -79,8 +104,10 @@ fn append_never_waits_on_a_stalled_reader() {
             }
         }
         j.sync(b).expect("sync");
+        // A stall bound, not a speed bar: this row runs in the gate, beside every other test, and a wait for a reader
+        // that reads nothing does not end. The speed of an append is `append_p99_under_50us`, on the perf island.
         let p = p99(us);
-        assert!(p < 50.0, "append p99 is {p} us with a stalled reader");
+        assert!(p < 250_000.0, "append p99 is {p} us with a stalled reader");
         let (events, pos) =
             Journal::read_from(b, &root, DocId(1), JournalPos::default()).expect("read");
         assert_eq!(events.len(), 10_000, "a later read gets every event");
@@ -109,8 +136,8 @@ fn history_open_overhead_within_10ms_every_rep() {
         metrics.insert("overhead_max_s".to_string(), worst);
         let report = vag::Report {
             name: "history_open_overhead".into(),
-            commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),
-            machine: std::env::var("DRGNX_MACHINE").unwrap_or_else(|_| "unknown".into()),
+            commit: stig::var("DRGNX_COMMIT").unwrap_or_else(|| "unknown".into()),
+            machine: stig::var("DRGNX_MACHINE").unwrap_or_else(|| "unknown".into()),
             metrics,
         };
         report

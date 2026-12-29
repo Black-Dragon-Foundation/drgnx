@@ -1,0 +1,694 @@
+//! What the user does in a Clipboard view: its commands, its keys, and where the keys go. A press waits in
+//! [`super::view::Views`] until the turn has the token for a paste ([`App::run_clipboard`]).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use lykill::{KeyCode, KeyEvent, Named};
+use mynd::view::ViewModel;
+use mynd::{Obj, Taken};
+use serde_json::json;
+use skra::pieces::Origin;
+use smidja::{FocusTarget, How, OpenOpts, Ref, TabId};
+use tafl::AnyObj;
+use tidindi::{DedupTag, Level, Notice};
+
+use super::owner::Act;
+use super::page;
+use super::rows::{Filter, Kind, RowId};
+use super::view::{OUTSIDE, Press, View, lines_of, name_of};
+use crate::frame::{App, Changed};
+use crate::keys::typed;
+
+/// The kind of the page ([`crate::workbench::declarations`]).
+pub(crate) const PAGE: &str = "clipboard";
+
+const AGAIN: &str = "The text changed here. Look again.";
+
+/// Whether the command ID is one of these.
+pub(crate) fn is_act(id: &str) -> bool {
+    id.starts_with("clipboard.") || id == "history.pause"
+}
+
+impl App {
+    /// The command ID on the object ARG was pressed in window OS: the turn does it.
+    pub(crate) fn clip_press(&mut self, os: u64, id: &str, arg: Option<AnyObj>) -> Changed {
+        let count = self.presses.get(&os).map_or(1, |p| p.count());
+        self.clip.presses.push_back(Press {
+            os,
+            id: id.to_owned(),
+            arg,
+            count: if id == "clipboard.choose" { count } else { 1 },
+        });
+        self.all_dirty()
+    }
+
+    /// The presses that wait are done, in order.
+    pub(crate) fn run_clipboard(&mut self, b: &saman::Blocking) -> Changed {
+        let mut out = Changed::Nothing;
+        while let Some(p) = self.clip.presses.pop_front() {
+            let done = self.clip_act(b, p.os, &p.id, p.arg, p.count);
+            let did = done.unwrap_or_else(|e| self.command_failed_in(p.os, &p.id, &e));
+            if did != Changed::Nothing {
+                out = did;
+            }
+        }
+        out
+    }
+
+    /// The command ID of the Clipboard in window OS.
+    pub(crate) fn clip_command(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        id: &str,
+    ) -> villa::Result<Changed> {
+        self.clip_act(b, os, id, None, 1)
+    }
+
+    fn clip_act(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        id: &str,
+        arg: Option<AnyObj>,
+        count: u32,
+    ) -> villa::Result<Changed> {
+        match id {
+            "clipboard.open" => return self.open_clipboard(b, os),
+            "history.pause" => {
+                let on = !self.pieces.paused();
+                self.pieces.take(Act::Pause(on));
+                self.sync_chrome();
+                return Ok(self.all_dirty());
+            }
+            "clipboard.outside-switch" => {
+                let on: bool = self.settings().get(OUTSIDE)?;
+                return self.change_setting(b, OUTSIDE, json!(!on));
+            }
+            _ => {}
+        }
+        for v in self.clip.open.values_mut().filter(|v| v.os == os) {
+            v.opened = false;
+        }
+        // an act is on what is selected and asked now
+        self.sync_clipboard(b);
+        let Some(tab) = self.clip_tab(os) else {
+            return Err(villa::Error::invalid(
+                "The Clipboard is not open in this window.",
+            ));
+        };
+        match id {
+            "clipboard.choose" if count == 2 => return self.paste_piece(b, os, tab, false),
+            "clipboard.choose" => {}
+            "clipboard.paste" | "clipboard.paste-stay" => {
+                let stay = id == "clipboard.paste-stay";
+                let waits = self.clip.open.get_mut(&tab).filter(|v| v.waits());
+                if let Some(v) = waits {
+                    // the rows of the words that were typed before the key are on their way
+                    v.enter = Some(stay);
+                    return Ok(Changed::Nothing);
+                }
+                return self.paste_piece(b, os, tab, stay);
+            }
+            "clipboard.copy" => return self.copy_piece(os, tab),
+            "clipboard.bring-back" => self.bring_back(os, tab, arg),
+            "clipboard.show-place" => return self.go_to_place(os, tab),
+            "clipboard.back" => self.step_back(os, tab),
+            "clipboard.next" | "clipboard.previous" => {
+                let way = if id == "clipboard.next" {
+                    Named::Down
+                } else {
+                    Named::Up
+                };
+                let ev = KeyEvent::plain(KeyCode::Named(way));
+                self.docs.documents().key(b, &mut self.engine, os, ev);
+            }
+            _ => self.view_act(os, tab, id)?,
+        }
+        Ok(self.all_dirty())
+    }
+
+    /// The commands that change only what the view of tab TAB shows, and the delete.
+    fn view_act(&mut self, os: u64, tab: u64, id: &str) -> villa::Result<()> {
+        let Some(v) = self.clip.open.get_mut(&tab) else {
+            return Ok(());
+        };
+        match id {
+            "clipboard.filter-all" => v.filter = Filter::All,
+            "clipboard.filter-copied" => v.filter = Filter::Copied,
+            "clipboard.filter-deleted" => v.filter = Filter::Deleted,
+            "clipboard.filter-outside" => v.filter = Filter::Outside,
+            "clipboard.all-projects" => v.here = false,
+            "clipboard.this-project" => v.here = true,
+            "clipboard.filters" => v.filters_open = !v.filters_open,
+            "clipboard.more" => v.more_open = !v.more_open,
+            "clipboard.text-back" => {
+                v.text_open = false;
+                self.docs.documents().want_list(os, &page::tag(tab));
+            }
+            "clipboard.delete" | "clipboard.delete-yes" => {
+                self.delete_piece(os, tab, id == "clipboard.delete-yes");
+            }
+            "clipboard.delete-no" => {
+                v.asks = None;
+                self.docs.documents().want_list(os, &page::tag(tab));
+            }
+            _ => return Err(villa::Error::unavailable("The editor cannot do this yet.")),
+        }
+        Ok(())
+    }
+
+    /// The tab of the Clipboard view in window OS: the one with the keys, else the one that is open.
+    fn clip_tab(&self, os: u64) -> Option<u64> {
+        let mut open = self.clip.open.iter();
+        self.clip_at(os)
+            .or_else(|| open.find(|(_, v)| v.os == os).map(|(tab, _)| *tab))
+    }
+
+    /// The Clipboard view of window OS shows and has the keys.
+    fn open_clipboard(&mut self, b: &saman::Blocking, os: u64) -> villa::Result<Changed> {
+        // a window has one of each page, and no layout is saved: the page needs no key
+        let page = Ref::Page {
+            page_kind: PAGE.to_owned(),
+            key: None,
+        };
+        self.intent(os, |d, w| {
+            let opts = OpenOpts::default();
+            d.open(w, page, How::Pin, opts, smidja::Origin::User)
+                .map(|_| ())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        self.copies.opened = true;
+        self.sync_clipboard(b);
+        let tab = self.current_tab(os);
+        self.keys_to(os, tab);
+        Ok(self.all_dirty())
+    }
+
+    /// Window OS works in tab TAB from now on; the keys stay where they are.
+    pub(crate) fn work_in_tab(&mut self, os: u64, tab: TabId) {
+        let to = FocusTarget::Tab(tab);
+        let done = self.intent(os, |d, w| d.focus(w, to, smidja::Origin::User).map(|_| ()));
+        if let Err(r) = done {
+            tracing::debug!("a tab was not chosen: {r}");
+        }
+    }
+
+    /// The keys of window OS go to the Clipboard view of tab TAB: to its list, or to its search when there is no row.
+    pub(crate) fn keys_to_clipboard(&mut self, os: u64, tab: TabId) {
+        let rows = self.clip.open.get(&tab.0).is_some_and(View::has_rows);
+        let docs = self.docs.documents();
+        if rows {
+            docs.want_list(os, &page::tag(tab.0));
+        } else {
+            docs.focus_field(os, &page::tag(tab.0));
+        }
+    }
+
+    /// The keys go back to the text TAB of window OS.
+    fn go_back_to(&mut self, os: u64, tab: TabId) {
+        self.work_in_tab(os, tab);
+        self.keys_to(os, Some(tab));
+    }
+
+    /// The selected piece goes in at the cursors of the target; STAY: the keys stay here. One that is deleted comes back,
+    /// and with no target it is copied.
+    fn paste_piece(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        tab: u64,
+        stay: bool,
+    ) -> villa::Result<Changed> {
+        // a question waits: only its buttons answer it
+        let v = self.clip.open.get(&tab).filter(|v| v.asks.is_none());
+        let Some(row) = v.and_then(View::row).cloned() else {
+            return Ok(Changed::Nothing);
+        };
+        if row.kind == Kind::Gone {
+            self.bring_back(os, tab, None);
+            return Ok(self.all_dirty());
+        }
+        let Some(target) = self.clip_target(os) else {
+            return self.copy_piece(os, tab);
+        };
+        if let Some(why) = target.off {
+            self.tell(tab, why);
+            return Ok(self.all_dirty());
+        }
+        // the user sees the text that the piece goes into
+        self.end_compare(target.tab);
+        if !row.has_text() {
+            // the row is what the clipboard has, and the turn asks the desktop for it, as for any paste
+            self.end_kill();
+            self.paste = Some((os, target.view));
+        } else if self.docs.documents().preview_touched(target.view) {
+            if let Some(v) = self.clip.open.get_mut(&tab) {
+                v.preview_again();
+            }
+            self.tell(tab, AGAIN.to_owned());
+            return Ok(self.all_dirty());
+        } else {
+            self.end_preview_of(tab);
+            let parts = row.part_texts();
+            let docs = self.docs.documents();
+            let place = docs.paste_place(target.view)?;
+            let mut later = self.pastes.places();
+            later.extend(self.later.places());
+            let text = (&*row.text, parts.as_deref());
+            if docs.paste_parts(b, &mut self.engine, &place, text, &mut later)?
+                && let Some(v) = self.clip.open.get_mut(&tab)
+            {
+                v.say(format!("Pasted {} into {}.", lines_of(&row), target.name));
+            }
+            self.edited(os, target.view);
+        }
+        if !stay {
+            self.go_back_to(os, target.tab);
+        }
+        Ok(self.all_dirty())
+    }
+
+    /// The view of tab TAB says WHY in the line under its text.
+    fn tell(&mut self, tab: u64, why: String) {
+        if let Some(v) = self.clip.open.get_mut(&tab) {
+            v.line.clone_from(&why);
+            v.say(why);
+        }
+    }
+
+    /// The clipboard has the selected piece, or the part of its text that is selected.
+    pub(crate) fn copy_piece(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
+        let docs = self.docs.docs();
+        let own = self.piece_view(TabId(tab));
+        let own = own.filter(|v| docs.keys_view(os) == Some(*v));
+        let row = self.clip.open.get(&tab).and_then(View::row);
+        let Some(row) = row.filter(|r| r.has_text()).cloned() else {
+            return Ok(Changed::Nothing);
+        };
+        let docs = self.docs.documents();
+        let part = match own {
+            Some(view) => docs.copy_selection(view)?,
+            None => None,
+        };
+        let whole = part.is_none();
+        let mut origin = row.origin.clone().unwrap_or(Origin::Field);
+        let taken = match part {
+            Some(part) => {
+                if let Origin::File { line, .. } = &mut origin {
+                    *line += part.line as u64;
+                }
+                part
+            }
+            None => {
+                let parts = row.part_texts();
+                let parts = parts.unwrap_or_else(|| vec![row.text.to_string()]);
+                let taken = Taken::of(parts, 0);
+                docs.on_clipboard(&taken);
+                taken
+            }
+        };
+        match row.id {
+            RowId::Piece(id) if whole => self.copied_piece(os, id, &origin, &taken),
+            _ => self.copied_from(os, skra::pieces::How::Copied, origin, &taken),
+        };
+        Ok(self.all_dirty())
+    }
+
+    /// The selected piece goes. A pinned one goes only when the user said YES to the question.
+    fn delete_piece(&mut self, os: u64, tab: u64, yes: bool) {
+        let Some(v) = self.clip.open.get_mut(&tab) else {
+            return;
+        };
+        let Some(row) = v.row().cloned() else {
+            return;
+        };
+        match row.id {
+            RowId::Piece(id) if row.kind != Kind::Gone => {
+                if row.pinned && !yes {
+                    if v.asks != Some(row.id) {
+                        v.asks = Some(row.id);
+                        // the answer that changes nothing takes the keyboard
+                        self.docs.documents().clear_focus(os);
+                    }
+                    return;
+                }
+                v.asks = None;
+                v.say("Deleted. Enter brings it back.".to_owned());
+                self.pieces.take(Act::Delete { id, os });
+                self.uncopy(os, &row.text);
+                if yes {
+                    self.docs.documents().want_list(os, &page::tag(tab));
+                }
+            }
+            RowId::Deletion(..) if self.pieces.left().iter().any(|r| r.id == row.id) => {
+                v.say("Deleted.".to_owned());
+                self.pieces.take(Act::DeleteLeft(row.id));
+            }
+            RowId::Deletion(..) => {
+                let name = row.place().1.map(name_of).unwrap_or_default();
+                let why = format!("Not deleted: this text is still in the undo steps of {name}.");
+                self.tell(tab, why);
+            }
+            RowId::Piece(_) | RowId::NotKept => {}
+        }
+    }
+
+    /// The deleted piece of the row ARG, or the selected one, is in the list again.
+    fn bring_back(&mut self, os: u64, tab: u64, arg: Option<AnyObj>) {
+        let Some(v) = self.clip.open.get_mut(&tab) else {
+            return;
+        };
+        let row = match arg {
+            Some(it) => v.row_of(it),
+            None => v.row().map(|r| r.id),
+        };
+        if let Some(RowId::Piece(id)) = row
+            && let Some(id) = self.pieces.take(Act::BringBack { id, os })
+        {
+            v.picked = Some(RowId::Piece(id));
+            v.select = true;
+        }
+    }
+
+    /// The file that the selected piece is from opens at its line.
+    fn go_to_place(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
+        let row = self.clip.open.get(&tab).and_then(View::row);
+        let Some(row) = row.filter(|r| r.has_text()) else {
+            return Ok(Changed::Nothing);
+        };
+        let Some(Origin::File {
+            project,
+            path,
+            line,
+            ..
+        }) = &row.origin
+        else {
+            return Ok(Changed::Nothing);
+        };
+        let (path, line): (PathBuf, _) = (project.join(path), *line as usize);
+        // a text that was cut or deleted is not there, and nobody has to say so
+        let text = (row.kind == Kind::Copied).then(|| Arc::clone(&row.text));
+        let done = self.open_for_user(os, &path, How::Pin)?;
+        self.clip.place = self.current_tab(os).map(|t| (t, line, text));
+        Ok(done)
+    }
+
+    /// The place that [`App::go_to_place`] asked for shows, when its file is read; whether it does now.
+    pub(super) fn show_place(&mut self) -> bool {
+        let Some((tab, line, text)) = self.clip.place.take() else {
+            return false;
+        };
+        let Some(view) = self.view_of_tab(tab) else {
+            // a file that could not be read says so in its place
+            if self.first_read(tab).is_some() {
+                self.clip.place = Some((tab, line, text));
+            }
+            return false;
+        };
+        let docs = self.docs.documents();
+        docs.goto_line(&mut self.engine, view, line, 0);
+        let first = text
+            .as_deref()
+            .and_then(|t| t.lines().next())
+            .map(str::trim);
+        if let (Some(first), Some(doc)) = (first, self.doc_of_tab(tab)) {
+            let there = self.docs.docs().text_doc(doc, |d| {
+                let text = d.buffer();
+                text.line_chars(line)
+                    .is_some_and(|at| text.slice(at).contains(first))
+            });
+            if !there.unwrap_or(false) {
+                self.notices.post(Notice {
+                    source: "clipboard".into(),
+                    level: Level::Info,
+                    title: "This text is not there now.".to_owned(),
+                    text: "The cursor is at the line where it was.".to_owned(),
+                    key: Some(DedupTag("clipboard:place".to_owned())),
+                    ..Notice::default()
+                });
+            }
+        }
+        self.sync_chrome();
+        true
+    }
+
+    /// Esc: the last thing that opened closes, then the search is empty, then the keys go back to the target.
+    fn step_back(&mut self, os: u64, tab: u64) {
+        let Some(v) = self.clip.open.get_mut(&tab) else {
+            return;
+        };
+        let words = v.core.words;
+        if v.asks.take().is_some() || std::mem::take(&mut v.text_open) {
+            self.docs.documents().want_list(os, &page::tag(tab));
+        } else if v.filters_open || v.more_open {
+            (v.filters_open, v.more_open) = (false, false);
+        } else if !self.engine.peek(words).is_empty() {
+            self.engine
+                .write(tafl::Origin::User, |w| words.set(w, String::new()));
+        } else if let Some(target) = self.clip_target(os) {
+            self.go_back_to(os, target.tab);
+        }
+    }
+
+    /// The key EV in window OS, when its keys are in a Clipboard view; none when the view does nothing of its own with it.
+    pub(crate) fn clip_key(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        ev: KeyEvent,
+    ) -> Option<Changed> {
+        if self.palette.at.is_some() {
+            return None;
+        }
+        let tab = self.clip_at(os)?;
+        let group = page::tag(tab);
+        let v = self.clip.open.get_mut(&tab)?;
+        // any key ends what was said, and the wait of an Enter
+        v.line.clear();
+        v.enter = None;
+        v.opened = false;
+        let cell = v.core.text.clone();
+        let reads = v.row().is_some_and(|r| r.has_text());
+        let rows = v.has_rows();
+        let docs = self.docs.documents();
+        let nowhere = docs.focused(os).is_none() && docs.keys_view(os).is_none();
+        if nowhere && !docs.focus_list(os, &group) {
+            // the view is not drawn yet, and it gets the keys then
+            let did = self.run_chord(b, os, ev);
+            return Some(did.unwrap_or(Changed::Nothing));
+        }
+        let at = docs.focused(os).and_then(|b| docs.tag(b));
+        let has = |tag: String| at.is_some_and(|t| *t == tag);
+        let alone = has(page::alone(tab));
+        let in_list = alone || has(page::list(tab));
+        let on_button = has(page::button(tab));
+        let in_field = docs.text_focused(os);
+        let in_text = docs.keys_view(os).is_some();
+        let plain = !ev.ctrl && !ev.alt && !ev.sup;
+        let named = match ev.key {
+            KeyCode::Named(n) if plain => Some(n),
+            _ => None,
+        };
+        match named {
+            Some(Named::Enter) if !ev.shift && (in_list || in_field || in_text) => {
+                // only on what was on the screen
+                if docs.focus_unseen(os) {
+                    return Some(Changed::Nothing);
+                }
+                return Some(self.run_id(b, os, "clipboard.paste", serde_json::Value::Null));
+            }
+            Some(Named::Down) if !ev.shift && in_field && rows => {
+                docs.focus_list(os, &group);
+                return Some(self.all_dirty());
+            }
+            Some(Named::Tab) if !ev.shift && alone && reads => {
+                docs.focus_view(os, cell);
+                if let Some(v) = self.clip.open.get_mut(&tab) {
+                    v.text_open = true;
+                }
+                return Some(self.all_dirty());
+            }
+            Some(Named::Tab) => return None,
+            Some(way @ (Named::Left | Named::Right)) if on_button => {
+                let back = way == Named::Left;
+                docs.walk_focus(os, back);
+                let on = docs.focused(os).and_then(|b| docs.tag(b));
+                if on.is_none_or(|t| *t != page::button(tab)) {
+                    docs.walk_focus(os, !back);
+                }
+                return Some(self.all_dirty());
+            }
+            _ => {}
+        }
+        // it marks a row in a later step, and it is no letter of a search
+        if in_list && typed(&ev).is_some_and(|t| t == " ") {
+            return Some(Changed::Nothing);
+        }
+        self.run_chord(b, os, ev)
+    }
+
+    /// Whether VIEW shows the text of a piece, which takes no edit and has no file.
+    pub(crate) fn is_piece(&self, view: Obj<ViewModel>) -> bool {
+        self.tab_of_piece(view).is_some()
+    }
+}
+
+macro_rules! clip_command {
+    ($id:literal, $title:literal, $doc:literal, $exposure:ident) => {
+        bod::command! {
+            id: $id,
+            title: $title,
+            doc: $doc,
+            args: bod::ArgSpec::NONE,
+            exposure: bod::Exposure::$exposure,
+            handler: |_cx, _args| Ok(json!({ "clipboard": $id })),
+        }
+    };
+}
+
+clip_command!(
+    "clipboard.open",
+    "Open the Clipboard",
+    "Show what you copied, cut and deleted, in a tab of this window. The keys go to its list.",
+    Palette
+);
+clip_command!(
+    "history.pause",
+    "Keep nothing new, or keep again",
+    "Stop keeping what you copy, cut and delete, in all windows, or start again. The end of drgnx ends the pause too.",
+    Palette
+);
+clip_command!(
+    "clipboard.paste",
+    "Paste the piece",
+    "Put the selected piece in at the cursors of the text that you worked in last, and go there. A deleted piece comes back. With no such text the piece is copied.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.paste-stay",
+    "Paste the piece and stay",
+    "Put the selected piece in at the cursors of the text that you worked in last. The keys stay in the Clipboard.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.choose",
+    "Select the piece",
+    "Select the piece that was clicked. A double click pastes it.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.copy",
+    "Copy the piece",
+    "Put the selected piece on the clipboard, or the part of its text that is selected.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.delete",
+    "Delete the piece",
+    "Take the selected piece away, from the disk too. It can come back until you close the Clipboard.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.delete-yes",
+    "Delete the pinned piece",
+    "Say yes to the question before a pinned piece goes.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.delete-no",
+    "Keep the pinned piece",
+    "Say no to the question before a pinned piece goes.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.bring-back",
+    "Bring back",
+    "Put the deleted piece in the list again.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.show-place",
+    "Show the place",
+    "Open the file that the selected piece is from, at its line.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.back",
+    "Leave the Clipboard",
+    "Close what is open in the Clipboard, then empty its search, then go back to the text that you worked in last.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.next",
+    "Next piece",
+    "Select the piece below.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.previous",
+    "Previous piece",
+    "Select the piece above.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.filters",
+    "Show the filters",
+    "Show or hide the filters of a narrow Clipboard.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.more",
+    "Show more buttons",
+    "Show or hide the other buttons of a narrow Clipboard.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.text-back",
+    "Back to the list",
+    "Show the list of a narrow Clipboard again, in place of the text of the piece.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.filter-all",
+    "All pieces",
+    "Show all the pieces in the Clipboard.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.filter-copied",
+    "Copied pieces",
+    "Show only what was copied or cut.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.filter-deleted",
+    "Deleted text",
+    "Show only what was deleted.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.filter-outside",
+    "Pieces from outside",
+    "Show only what came from other programs.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.all-projects",
+    "Pieces of all projects",
+    "Show the pieces of all projects in the Clipboard.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.this-project",
+    "Pieces of this project",
+    "Show only the pieces of the project of this window.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.outside-switch",
+    "Keep the copies of other programs",
+    "Also keep the newest copy of other programs when you come back to drgnx, or stop that. It changes the setting `clipboard.outside`.",
+    KeyOnly
+);

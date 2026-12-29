@@ -32,7 +32,7 @@ pub fn context_of(doc: &Document, view: ViewKind, pane: PaneId, f: &Features) ->
         .with("language", &doc.language.0)
         .with("view", view.name())
         .with("pane", &pane.0.to_string())
-        .with_flag("readonly", doc.read_only);
+        .with_flag("readonly", doc.read_only());
     for (name, on) in f.states() {
         cx = cx.with_flag(name, on);
     }

@@ -2,10 +2,11 @@
 //! Each `tests/<name>.rs` is a module below, so the lib links once, not once per file. A file that needs a
 //! process of its own is a `[[test]]` of its own in Cargo.toml, with the reason there, and is named in `APART`.
 
-mod active;
 mod builtin;
 mod format;
 mod job;
+mod sources;
+mod state;
 
 /// The test files that are binaries of their own (Cargo.toml says why).
 const APART: &[&str] = &["registry"];

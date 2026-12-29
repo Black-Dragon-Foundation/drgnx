@@ -4,11 +4,8 @@
 //! tree.  A checkpoint is restored into a tree ([`restore_into`]) by mode, through `eitri` (no link followed), never
 //! over a protected path, a `.git` or a secret file (`history::tree::restorable`).
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-
-/// Names that never enter a snapshot, besides the sandbox's secret files ([`gleipnir::toolchain::SECRET_FILES`]).
-pub const ALSO_SECRET: &[&str] = &["secrets.env", "*.pem", "*.key", "id_rsa", "id_ed25519"];
+use std::sync::Arc;
 
 /// What [`prune`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +72,22 @@ fn git_bytes(
     index: Option<&Path>,
     args: &[&str],
 ) -> villa::Result<Vec<u8>> {
+    let out = git_command(repo, worktree, index)
+        .args(args)
+        .output(b)
+        .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
+    if !out.status.success() {
+        return Err(villa::Error::invalid(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// GIT for the repository REPO, with the snapshots' environment.
+fn git_command(repo: &Path, worktree: Option<&Path>, index: Option<&Path>) -> crate::proc::Command {
     let mut c = crate::proc::Command::new("git");
     c.env("GIT_DIR", repo)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -90,18 +103,7 @@ fn git_bytes(
     if let Some(i) = index {
         c.env("GIT_INDEX_FILE", i);
     }
-    let out = c
-        .args(args)
-        .output(b)
-        .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
-    if !out.status.success() {
-        return Err(villa::Error::invalid(format!(
-            "git {}: {}",
-            args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(out.stdout)
+    c
 }
 
 /// PATH's bytes in TREE of WORKTREE's shadow repository (the worktree is not looked at).
@@ -142,6 +144,44 @@ pub fn blob_id(
     .filter(|s| !s.is_empty())
 }
 
+/// What a tree says of a path of its worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// The tree has it.
+    Yes,
+    /// The worktree had no such file when the tree was made.
+    No,
+    /// The tree cannot say: git ignores the path, its name is a secret's, it is in a repository of its own, or git does
+    /// not answer.
+    NotTold,
+}
+
+/// What TREE of WORKTREE says of PATH.
+pub fn held(b: &saman::Blocking, root: &Path, worktree: &Path, tree: &str, path: &str) -> Held {
+    let repo = repo_of(root, worktree);
+    match git(b, &repo, None, None, &["ls-tree", tree, "--", path]) {
+        Ok(listed) if !listed.is_empty() => return Held::Yes,
+        Ok(_) => {}
+        Err(_) => return Held::NotTold,
+    }
+    let nested = Path::new(path)
+        .ancestors()
+        .skip(1)
+        .filter(|a| !a.as_os_str().is_empty())
+        .any(|a| eitri::fs::present(b, worktree.join(a).join(".git")));
+    if stig::secret::named(path) || nested {
+        return Held::NotTold;
+    }
+    // exit 1: no rule ignores the path
+    let ignored = git_command(&repo, Some(worktree), None)
+        .args(["check-ignore", "-q", "--no-index", "--", path])
+        .output(b);
+    match ignored {
+        Ok(out) if out.status.code() == Some(1) => Held::No,
+        _ => Held::NotTold,
+    }
+}
+
 /// The unified diff of PATH between FROM_TREE and TO_TREE of WORKTREE's shadow repository.
 pub fn patch(
     b: &saman::Blocking,
@@ -170,17 +210,12 @@ pub fn patch(
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// The pathspecs that leave the secret files out: the fixed names, EXTRA (the secrets table's paths, relative to
-/// the worktree) and the usual key files, anywhere in the tree.
+/// The pathspecs that leave the secret files out: the names of secrets ([`stig::secret::globs`]) in the tree, and EXTRA
+/// (the secrets table's paths, relative to the worktree).
 pub fn excludes(extra: &[String]) -> Vec<String> {
-    let mut names: BTreeSet<String> = gleipnir::toolchain::SECRET_FILES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    names.extend(ALSO_SECRET.iter().map(|s| (*s).to_string()));
-    let mut out: Vec<String> = names
+    let mut out: Vec<String> = stig::secret::globs()
         .into_iter()
-        .map(|n| format!(":(exclude,glob)**/{n}"))
+        .map(|g| format!(":(exclude,icase,glob){g}"))
         .collect();
     out.extend(extra.iter().map(|p| {
         format!(
@@ -191,11 +226,85 @@ pub fn excludes(extra: &[String]) -> Vec<String> {
     out
 }
 
+/// What the trees of a hub's checkouts must not hold ([`Checkpoints`]). The rule is the one of `files/private`, so
+/// there is one list.
+pub trait KeepOut: Send + Sync {
+    /// Whether a file under WORKTREE can be kept out. When none can, the files of a tree are not listed.
+    fn reaches(&self, b: &saman::Blocking, worktree: &Path) -> villa::Result<bool>;
+    /// For each of PATHS, relative to WORKTREE, whether it is kept out. An error: nobody knows now.
+    fn kept_out(
+        &self,
+        b: &saman::Blocking,
+        worktree: &Path,
+        paths: &[PathBuf],
+    ) -> villa::Result<Vec<bool>>;
+}
+
+/// The checkpoints folder of a hub, with the rule of what its trees must not hold. A tree is written only through it,
+/// so no caller can leave the rule out.
+#[derive(Clone)]
+pub struct Checkpoints {
+    dir: PathBuf,
+    keep_out: Option<Arc<dyn KeepOut>>,
+}
+
+impl Checkpoints {
+    /// The same rule, for trees kept in another folder (a scratch folder, or the one a stored record names).
+    pub fn at(&self, dir: PathBuf) -> Checkpoints {
+        Checkpoints {
+            dir,
+            keep_out: self.keep_out.clone(),
+        }
+    }
+
+    pub fn new(dir: PathBuf, keep_out: Arc<dyn KeepOut>) -> Checkpoints {
+        Checkpoints {
+            dir,
+            keep_out: Some(keep_out),
+        }
+    }
+
+    /// One of a test, which keeps nothing out. No product build has it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unguarded(dir: PathBuf) -> Checkpoints {
+        Checkpoints {
+            dir,
+            keep_out: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Checkpoints {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl AsRef<Path> for Checkpoints {
+    fn as_ref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl std::fmt::Debug for Checkpoints {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Checkpoints").field(&self.dir).finish()
+    }
+}
+
+/// The same folder.
+impl PartialEq for Checkpoints {
+    fn eq(&self, other: &Checkpoints) -> bool {
+        self.dir == other.dir
+    }
+}
+impl Eq for Checkpoints {}
 /// A tree of WORKTREE, kept as `refs/drgnx/s/<SID>/<SEQ>` in its shadow repository under ROOT; answers the tree id.
 /// EXTRA are more paths to leave out (relative to the worktree).  Blocking: callers run it off the async threads.
 pub fn take(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     worktree: &Path,
     sid: &str,
     seq: u64,
@@ -236,7 +345,7 @@ fn turn_ref(sid: &str) -> String {
 /// between does not remove it.
 pub fn turn_tree(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     worktree: &Path,
     sid: &str,
 ) -> villa::Result<String> {
@@ -267,7 +376,7 @@ fn write_refs(sid: &str) -> String {
 /// [`put_write_tree`] keeps it as a step's.
 pub fn write_tree_before(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     worktree: &Path,
     sid: &str,
 ) -> villa::Result<String> {
@@ -327,7 +436,7 @@ fn put_held(
 /// session's other refs); answers the tree id.  Blocking.
 pub fn take_held(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     worktree: &Path,
     sid: &str,
 ) -> villa::Result<String> {
@@ -341,7 +450,7 @@ pub fn take_held(
 /// own, never the step writer's, kept nowhere).  Blocking.
 pub fn diff_now(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     worktree: &Path,
     sid: &str,
     from_tree: &str,
@@ -352,7 +461,17 @@ pub fn diff_now(
         &repo,
         None,
         None,
-        &["diff-tree", "-p", "-r", "--no-renames", from_tree, &tree],
+        // a path with other than ASCII letters is written as it is: who reads the headers must know the file
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff-tree",
+            "-p",
+            "-r",
+            "--no-renames",
+            from_tree,
+            &tree,
+        ],
     )?;
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
@@ -361,13 +480,13 @@ pub fn diff_now(
 /// tree id.
 fn write_tree(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     worktree: &Path,
     key: &str,
     extra: &[String],
 ) -> villa::Result<(PathBuf, String)> {
     let repo = repo_of(root, worktree);
-    let tree = write_tree_in(b, &repo, worktree, key, extra)?;
+    let tree = write_tree_in(b, &repo, root.keep_out.as_deref(), worktree, key, extra)?;
     Ok((repo, tree))
 }
 
@@ -375,20 +494,163 @@ fn write_tree(
 fn write_tree_in(
     b: &saman::Blocking,
     repo: &Path,
+    rule: Option<&dyn KeepOut>,
     worktree: &Path,
     key: &str,
     extra: &[String],
 ) -> villa::Result<String> {
     made(b, repo)?;
     let index = repo.join(format!("index-{}", safe(key)));
-    let mut add: Vec<String> = ["add", "-A", "--ignore-errors", "--", "."]
+    // asked before git reads a file: what it adds is an object of the shadow repository from then on
+    let kept = kept_files(b, repo, rule, worktree, &index, extra)?;
+    let mut add: Vec<String> = ["add", "-A", "--ignore-errors"]
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    add.extend(excludes(extra));
+    let mut specs = vec![".".to_owned()];
+    specs.extend(excludes(extra));
+    if kept.is_empty() {
+        add.push("--".to_owned());
+        add.append(&mut specs);
+    } else {
+        // a file of them, for their number has no bound
+        let list = repo.join(format!("kept-{}", safe(key)));
+        let mut bytes = Vec::new();
+        for spec in &specs {
+            bytes.extend_from_slice(spec.as_bytes());
+            bytes.push(0);
+        }
+        for path in &kept {
+            bytes.extend_from_slice(b":(exclude,literal)");
+            bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            bytes.push(0);
+        }
+        eitri::fs::write(b, &list, &bytes)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", list.display())))?;
+        add.push(format!("--pathspec-from-file={}", list.display()));
+        add.push("--pathspec-file-nul".to_owned());
+    }
     let add: Vec<&str> = add.iter().map(String::as_str).collect();
-    git(b, repo, Some(worktree), Some(&index), &add)?;
+    if let Err(e) = git(b, repo, Some(worktree), Some(&index), &add) {
+        // a hub that stopped while git wrote the index leaves its lock, and with it this session never gets a tree again
+        if !drop_left_lock(b, &index.with_added_extension("lock")) {
+            return Err(e);
+        }
+        git(b, repo, Some(worktree), Some(&index), &add)?;
+    }
+    mark_no_copy(b, repo, worktree, &index, &kept)?;
     git(b, repo, Some(worktree), Some(&index), &["write-tree"])
+}
+
+/// The entry of a tree for a file that it has no copy of: a commit entry that names no commit. It has no bytes, and a
+/// diff of two trees shows it on its side, so a restore leaves the file alone.
+const NO_COPY: &str = "0000000000000000000000000000000000000001";
+
+/// The files of WORKTREE that RULE keeps out of its next tree.
+fn kept_files(
+    b: &saman::Blocking,
+    repo: &Path,
+    rule: Option<&dyn KeepOut>,
+    worktree: &Path,
+    index: &Path,
+    extra: &[String],
+) -> villa::Result<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(rule) = rule else {
+        return Ok(Vec::new());
+    };
+    if !rule.reaches(b, worktree)? {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<String> = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        ".",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    args.extend(excludes(extra));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = git_bytes(b, repo, Some(worktree), Some(index), &args)?;
+    let mut paths: Vec<PathBuf> = out
+        .split(|c| *c == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p)))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    let kept = rule.kept_out(b, worktree, &paths)?;
+    Ok(paths
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(path, kept)| kept.then_some(path))
+        .collect())
+}
+
+/// Each of KEPT as INDEX has it from here: [`NO_COPY`] while the file is there, nothing when it is not.
+fn mark_no_copy(
+    b: &saman::Blocking,
+    repo: &Path,
+    worktree: &Path,
+    index: &Path,
+    kept: &[PathBuf],
+) -> villa::Result<()> {
+    let (there, gone): (Vec<&PathBuf>, Vec<&PathBuf>) = kept
+        .iter()
+        .partition(|p| eitri::fs::symlink_metadata(b, worktree.join(p)).is_ok());
+    let run = |args: Vec<std::ffi::OsString>| -> villa::Result<()> {
+        let out = git_command(repo, Some(worktree), Some(index))
+            .args(&args)
+            .output(b)
+            .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
+        match out.status.success() {
+            true => Ok(()),
+            false => Err(villa::Error::invalid(format!(
+                "git update-index: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))),
+        }
+    };
+    // in parts: a command line has a limit
+    for part in there.chunks(256) {
+        let mut args: Vec<std::ffi::OsString> =
+            vec!["update-index".into(), "--add".into(), "--replace".into()];
+        for path in part {
+            args.push("--cacheinfo".into());
+            args.push(format!("160000,{NO_COPY},").into());
+            if let Some(entry) = args.last_mut() {
+                entry.push(path.as_os_str());
+            }
+        }
+        run(args)?;
+    }
+    for part in gone.chunks(256) {
+        let mut args: Vec<std::ffi::OsString> =
+            vec!["update-index".into(), "--force-remove".into(), "--".into()];
+        args.extend(part.iter().map(|p| p.as_os_str().to_owned()));
+        run(args)?;
+    }
+    Ok(())
+}
+
+/// How old a lock of an index is before no git can be holding it.
+const LEFT_LOCK_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Removes LOCK when it is older than [`LEFT_LOCK_AFTER`]; whether it did.
+fn drop_left_lock(b: &saman::Blocking, lock: &Path) -> bool {
+    let left = eitri::fs::metadata(b, lock)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| {
+            crate::clock::wall()
+                .duration_since(at)
+                .is_ok_and(|age| age >= LEFT_LOCK_AFTER)
+        });
+    left && eitri::fs::remove_file(b, lock).is_ok()
 }
 
 /// WORKTREE's shadow repository under ROOT, made when it is missing: its path (a sent debug run's files go in).
@@ -441,7 +703,12 @@ fn made(b: &saman::Blocking, repo: &Path) -> villa::Result<()> {
 /// The tree of WORKTREE as it is when it is made, kept as `refs/drgnx/base/<hash>` in its shadow repository: the base
 /// the interim diffs measure from (an agent's own tree never runs git for it). KEY names the index it is written
 /// through (its branch or session). None when it cannot be taken.
-pub fn take_base(b: &saman::Blocking, root: &Path, worktree: &Path, key: &str) -> Option<String> {
+pub fn take_base(
+    b: &saman::Blocking,
+    root: &Checkpoints,
+    worktree: &Path,
+    key: &str,
+) -> Option<String> {
     let (repo, tree) = write_tree(b, root, worktree, &format!("base-{key}"), &[])
         .map_err(|e| tracing::warn!("base snapshot not taken: {e}"))
         .ok()?;
@@ -566,8 +833,12 @@ pub struct TreeChange {
     pub from_mode: u32,
     pub to_mode: u32,
     pub to_blob: Option<String>,
+    /// One side holds no copy of the file ([`KeepOut`]): a restore never touches it.
+    pub no_copy: bool,
 }
 
+/// The paths that differ between FROM and TO of WORKTREE's shadow repository, with both sides' modes
+/// (`diff-tree -r -z --raw --no-renames`, in the shadow repository only: the worktree is never looked at).
 /// The paths that differ between FROM and TO of WORKTREE's shadow repository, with both sides' modes
 /// (`diff-tree -r -z --raw --no-renames`, in the shadow repository only: the worktree is never looked at).
 pub fn changed(
@@ -598,7 +869,7 @@ pub fn changed(
         };
         let meta = String::from_utf8_lossy(meta);
         let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-        let [from_mode, to_mode, _, to_blob, _] = f[..] else {
+        let [from_mode, to_mode, from_blob, to_blob, _] = f[..] else {
             return Err(villa::Error::invalid(format!(
                 "diff-tree: an unknown line {meta:?}"
             )));
@@ -610,6 +881,7 @@ pub fn changed(
             from_mode: mode(from_mode),
             to_mode,
             to_blob: (to_mode != 0).then(|| to_blob.to_string()),
+            no_copy: from_blob == NO_COPY || to_blob == NO_COPY,
         });
     }
     Ok(v)
@@ -624,7 +896,7 @@ pub struct Restored {
 }
 
 /// REL's missing folders made beneath DIR, one component at a time through `eitri` (a link in any is refused).
-fn make_parents(
+pub fn make_parents(
     b: &saman::Blocking,
     dir: std::os::fd::BorrowedFd<'_>,
     rel: &Path,
@@ -664,7 +936,7 @@ fn make_parents(
 /// runs in the shadow repository only, with TARGET as its work tree), less the secret files and EXTRA.
 pub fn tree_now(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     source: &Path,
     target: &Path,
     extra: &[String],
@@ -676,6 +948,7 @@ pub fn tree_now(
     write_tree_in(
         b,
         &repo_of(root, source),
+        root.keep_out.as_deref(),
         target,
         &format!("restore-{key}"),
         extra,
@@ -704,7 +977,7 @@ pub fn keep(
 /// shadow repository under ROOT, so it is never pruned (a debug run's launch snapshot); answers the tree id. Blocking.
 pub fn take_kept(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     worktree: &Path,
     key: &str,
     name: &str,
@@ -748,7 +1021,7 @@ pub struct Restore<'a> {
 /// does).  Nothing is chmodded through a path; a write that fails is listed, not fatal.
 pub fn restore_into(
     b2: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     source: &Path,
     target: &Path,
     what: &Restore<'_>,
@@ -775,7 +1048,7 @@ pub fn restore_into(
         if only.is_some_and(|o| !o.contains(&c.path)) {
             continue;
         }
-        if !restorable(&c.path) {
+        if c.no_copy || !restorable(&c.path) {
             r.skipped.push((c.path, "protected".into()));
             continue;
         }
@@ -937,7 +1210,10 @@ mod tests {
     fn timeline_snapshot_after_an_edit() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
             eitri::fs::create_dir_all(b, &wt).unwrap();
             eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
             let t1 = take(b, &root, &wt, "s1", 1, &[]).unwrap();
@@ -967,7 +1243,10 @@ mod tests {
         saman::entry(|b| {
             for round in 0..6 {
                 let d = tempfile::tempdir().unwrap();
-                let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+                let (root, wt) = (
+                    Checkpoints::unguarded(d.path().join("cp")),
+                    d.path().join("wt"),
+                );
                 eitri::fs::create_dir_all(b, &wt).unwrap();
                 eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
                 let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
@@ -1000,7 +1279,10 @@ mod tests {
     fn the_base_is_a_ref_of_its_own() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
             eitri::fs::create_dir_all(b, &wt).unwrap();
             eitri::fs::write(b, wt.join("a.txt"), "one\n").unwrap();
             let base = take_base(b, &root, &wt, "job/1-1").unwrap();
@@ -1026,7 +1308,10 @@ mod tests {
     fn timeline_snapshot_skips_secret_files() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
             eitri::fs::create_dir_all(b, wt.join("sub")).unwrap();
             for f in [
                 "a.txt",
@@ -1047,11 +1332,95 @@ mod tests {
         .unwrap();
     }
 
+    /// The snapshot leaves out by git's globs just what the one list names, also at the edges of its two exceptions.
+    #[test]
+    fn the_snapshot_and_the_one_list_of_secret_names_agree() {
+        let mut names: Vec<String> = [
+            "a.txt",
+            "A.PEM",
+            "x.Env",
+            ".env.x",
+            "envx",
+            "credentials",
+            "auth.json",
+            "credentials.json",
+            // a project's own data of such a name, and the settings of a tool
+            "locales/en/auth.json",
+            "app/credentials.json",
+            ".config/composer/auth.json",
+            "a/.tool/b/credentials.json",
+            ".env.example",
+            "app/.env.sample",
+            ".env.template",
+            ".env.dist",
+            ".env.dis",
+            ".env.distx",
+            ".env.examples",
+            ".env.local.example",
+            // a folder of such a name, and the source and the example beside it
+            "src/credentials/mod.rs",
+            "web/auth.json/a.ts",
+            "lib/credentials.json/one",
+            "src/credentials.rs",
+            "auth.json.example",
+            "dist/a.tar.gz.asc",
+            "n/etc/npmrc",
+            "myetc/npmrc",
+            ".ssh/known",
+            "ssh/known",
+            "id_rsa",
+            "id_rsa.pub",
+            "id_rsa_b",
+            "id_rsa.pu",
+            "id_rsa.puc",
+            "id_rsa.xub",
+            "id_dsa-cert.pub",
+            "id_ecdsa.old",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        for stem in ["netrc", "a.authinfo", "_netrc", "xnetrc", "netrc_netrc"] {
+            for end in [
+                "", "~", "~1", ".", ".e", ".el", ".elc", ".elx", ".elcx", ".py", ".pyc", ".p",
+                ".js", ".ts", ".rb", ".rs", ".r", ".go", ".g", ".c", ".h", ".md", ".mdx", ".m",
+                ".org", ".or", ".bak", ".py.bak", "x", "-1",
+            ] {
+                names.push(format!("d/{stem}{end}"));
+            }
+        }
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
+            for f in &names {
+                let p = wt.join(f);
+                eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+                eitri::fs::write(b, p, "x").unwrap();
+            }
+            let t = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            let mut kept: Vec<&str> = names
+                .iter()
+                .map(String::as_str)
+                .filter(|n| !stig::secret::named(n))
+                .collect();
+            kept.sort_unstable();
+            let mut listed = listing(b, &repo_of(&root, &wt), &t);
+            listed.sort_unstable();
+            assert_eq!(listed, kept);
+        })
+        .unwrap();
+    }
+
     #[test]
     fn timeline_cap_prunes_finished_first() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
             eitri::fs::create_dir_all(b, &wt).unwrap();
             eitri::fs::write(b, wt.join("big"), noise(1, 60_000)).unwrap();
             take(b, &root, &wt, "old", 1, &[]).unwrap();
@@ -1181,8 +1550,8 @@ mod tests {
     #[test]
     fn head_of_in_a_child_without_path() {
         saman::entry(|b| {
-            if let Some(wt) = std::env::var_os(CHILD) {
-                assert_eq!(std::env::var_os("PATH").unwrap_or_default(), "");
+            if let Some(wt) = stig::var_os(CHILD) {
+                assert_eq!(stig::var_os("PATH").unwrap_or_default(), "");
                 annall::out_line(&format!(
                     "head={}",
                     head_of(b, Path::new(&wt)).unwrap_or_default()
@@ -1353,7 +1722,10 @@ mod tests {
     fn timeline_cap_with_nothing_finished_stops_with_a_notice() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
             eitri::fs::create_dir_all(b, &wt).unwrap();
             eitri::fs::write(b, wt.join("big"), noise(3, 60_000)).unwrap();
             take(b, &root, &wt, "live", 1, &[]).unwrap();
@@ -1375,10 +1747,40 @@ mod tests {
     /// Pattern D: the tree taken before a write is held by a ref of its own until a step keeps it, then only the step's
     /// ref holds it; a finished session's held trees go with its refs at the cap.
     #[test]
+    fn a_lock_that_a_stopped_hub_left_does_not_end_the_trees() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
+            eitri::fs::create_dir_all(b, &wt).unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
+            write_tree_before(b, &root, &wt, "s1").unwrap();
+            let lock = repo_of(&root, &wt).join("index-write-s1.lock");
+            eitri::fs::write(b, &lock, "").unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
+            // a young lock can be of a git that runs
+            assert!(write_tree_before(b, &root, &wt, "s1").is_err());
+            let aged = crate::proc::Command::new("touch")
+                .args(["-d", "2020-01-01"])
+                .arg(&lock)
+                .status(b)
+                .unwrap();
+            assert!(aged.success());
+            write_tree_before(b, &root, &wt, "s1").unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn write_tree_before_is_held_until_its_step_keeps_it() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
             eitri::fs::create_dir_all(b, &wt).unwrap();
             eitri::fs::write(b, wt.join("a.txt"), "agent").unwrap();
             let t = write_tree_before(b, &root, &wt, "s1").unwrap();
@@ -1414,7 +1816,10 @@ mod tests {
         saman::entry(|b| {
             for n in [100usize, 1_000, 10_000] {
                 let d = tempfile::tempdir().unwrap();
-                let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+                let (root, wt) = (
+                    Checkpoints::unguarded(d.path().join("cp")),
+                    d.path().join("wt"),
+                );
                 for i in 0..n {
                     let p = wt.join(format!("d{}/f{i}.txt", i / 100));
                     eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
@@ -1443,7 +1848,10 @@ mod tests {
         saman::entry(|b2| {
             use std::os::unix::fs::PermissionsExt;
             let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
             eitri::fs::create_dir_all(b2, &wt).unwrap();
             eitri::fs::write(b2, wt.join("edit.txt"), "one").unwrap();
             eitri::fs::write(b2, wt.join("gone.txt"), "x").unwrap();
@@ -1509,6 +1917,136 @@ mod tests {
             );
             assert_eq!(tree_at(b2, &root, &wt, "s1", 0), None);
             assert_eq!(tree_at(b2, &root, &wt, "s2", 3), None);
+        })
+        .unwrap();
+    }
+
+    /// A rule that keeps out the files with these names.
+    struct Named(std::sync::Mutex<Vec<&'static str>>);
+
+    impl KeepOut for Named {
+        fn reaches(&self, _: &saman::Blocking, _: &Path) -> villa::Result<bool> {
+            Ok(!saman::lock(&self.0).is_empty())
+        }
+
+        fn kept_out(
+            &self,
+            _: &saman::Blocking,
+            _: &Path,
+            paths: &[PathBuf],
+        ) -> villa::Result<Vec<bool>> {
+            let names = saman::lock(&self.0);
+            if names.contains(&"?") {
+                return Err(villa::Error::unavailable("the deny list is not known"));
+            }
+            Ok(paths
+                .iter()
+                .map(|p| names.iter().any(|n| p.ends_with(n)))
+                .collect())
+        }
+    }
+
+    /// A checkout with `a.txt` and `made-up.txt`, and its checkpoints folder with the rule.
+    fn kept_fixture(b: &saman::Blocking, d: &Path) -> (Checkpoints, PathBuf, Arc<Named>) {
+        let (root, wt) = (d.join("checkpoints"), d.join("wt"));
+        eitri::fs::create_dir_all(b, &wt).unwrap();
+        eitri::fs::write(b, wt.join("a.txt"), "one\n").unwrap();
+        eitri::fs::write(b, wt.join("made-up.txt"), "made-up value 1\n").unwrap();
+        let rule = Arc::new(Named(std::sync::Mutex::new(vec![])));
+        (Checkpoints::new(root, rule.clone()), wt, rule)
+    }
+
+    /// Whether WT's shadow repository under ROOT has the bytes TEXT as an object.
+    fn has_blob(b: &saman::Blocking, root: &Path, wt: &Path, at: &Path, text: &str) -> bool {
+        eitri::fs::write(b, at, text).unwrap();
+        let id = fixture_git(
+            b,
+            at.parent().unwrap(),
+            &["hash-object", &at.to_string_lossy()],
+        );
+        let repo = repo_of(root, wt);
+        git(b, &repo, None, None, &["cat-file", "-e", id.trim()]).is_ok()
+    }
+
+    #[test]
+    fn a_tree_holds_no_copy_of_what_the_rule_keeps_out() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt, rule) = kept_fixture(b, d.path());
+            let scratch = d.path().join("scratch");
+            saman::lock(&rule.0).push("made-up.txt");
+            let t1 = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            assert!(!has_blob(b, &root, &wt, &scratch, "made-up value 1\n"));
+            assert!(blob(b, &root, &wt, &t1, "made-up.txt").is_err());
+            assert_eq!(blob(b, &root, &wt, &t1, "a.txt").unwrap(), b"one\n");
+            // allowed again: the next tree of the same index holds it, and the two differ with no copy on one side
+            saman::lock(&rule.0).clear();
+            let t2 = take(b, &root, &wt, "s1", 2, &[]).unwrap();
+            assert_eq!(
+                blob(b, &root, &wt, &t2, "made-up.txt").unwrap(),
+                b"made-up value 1\n"
+            );
+            let changes = changed(b, &root, &wt, &t1, &t2).unwrap();
+            assert!(
+                matches!(&changes[..], [c] if c.no_copy && c.path.ends_with("made-up.txt")),
+                "{changes:?}"
+            );
+            // kept out again, after it was held: the next tree holds no copy of its new text
+            saman::lock(&rule.0).push("made-up.txt");
+            eitri::fs::write(b, wt.join("made-up.txt"), "made-up value 2\n").unwrap();
+            let t3 = take(b, &root, &wt, "s1", 3, &[]).unwrap();
+            assert!(!has_blob(b, &root, &wt, &scratch, "made-up value 2\n"));
+            assert!(blob(b, &root, &wt, &t3, "made-up.txt").is_err());
+            let changes = changed(b, &root, &wt, &t2, &t3).unwrap();
+            assert!(matches!(&changes[..], [c] if c.no_copy), "{changes:?}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_restore_never_touches_a_file_with_no_copy() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt, rule) = kept_fixture(b, d.path());
+            saman::lock(&rule.0).push("made-up.txt");
+            let cp = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            saman::lock(&rule.0).clear();
+            eitri::fs::write(b, wt.join("made-up.txt"), "made-up value 2\n").unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "two\n").unwrap();
+            let what = Restore {
+                to: &cp,
+                only: None,
+                extra: &[],
+                restorable: &|_| true,
+            };
+            let r = restore_into(b, &root, &wt, &wt, &what).unwrap();
+            assert_eq!(r.written, [PathBuf::from("a.txt")]);
+            assert_eq!(
+                r.skipped,
+                [(PathBuf::from("made-up.txt"), "protected".to_owned())]
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, wt.join("made-up.txt")).unwrap(),
+                "made-up value 2\n"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn no_tree_is_taken_while_the_rule_cannot_answer() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt, rule) = kept_fixture(b, d.path());
+            saman::lock(&rule.0).push("?");
+            assert!(take(b, &root, &wt, "s1", 1, &[]).is_err());
+            assert!(!has_blob(
+                b,
+                &root,
+                &wt,
+                &d.path().join("scratch"),
+                "made-up value 1\n"
+            ));
         })
         .unwrap();
     }

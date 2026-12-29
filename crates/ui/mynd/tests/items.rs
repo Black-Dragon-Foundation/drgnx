@@ -3,7 +3,7 @@
 //! ellipsis cut that tracks use.
 //! test-pattern: run a frame, change one thing, run the next, and read the content layer's damage.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

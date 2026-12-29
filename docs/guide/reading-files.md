@@ -1,0 +1,59 @@
+# Read a file
+
+The editor shows the text of a file with line numbers and syntax colours. To change the text, see
+[type in a file](typing.md).
+
+## Open a file
+
+- Click a file in the Explorer, or press `Enter` on it.
+- Pick a file in quick open ([the palette](palette.md)).
+- Give its path on the command line: `drgnx PATH` ([projects and files](projects.md)).
+
+A click in the Explorer shows the file in the preview tab, which the next file replaces. `view.keep` in the palette
+keeps the tab.
+
+## Move in a file
+
+| To | Do this |
+|---|---|
+| scroll | turn the wheel, drag the scroll bar, or press `ctrl+up` and `ctrl+down` |
+| move the cursor | press the arrow keys; with `ctrl` it moves by words |
+| go to the start or the end of a line | press `home` and `end` |
+| move one page | press `pageup` and `pagedown` |
+| go to the start or the end of the file | press `ctrl+home` and `ctrl+end` |
+| go to a line | press `ctrl+g`, type the number, and press `Enter` |
+| put the cursor | click in the text |
+
+Press `shift` with any of these keys to select. You can also drag in the text. Click two times to select a word, and
+three times to select a line. `ctrl+a` selects all, and `ctrl+c` copies the selection. One copy takes at most 8 MiB.
+
+These are the keys of the VS Code profile. The Emacs profile has its own keys ([text pane](../develop/text-pane.md)).
+
+## What you see in special cases
+
+| What you see | Why |
+|---|---|
+| "This file is not text." | the file has bytes that are not text |
+| "You do not have permission to read this file." | the system refuses the read |
+| "The file is not there." | the path has no file |
+| "NAME was deleted. The editor shows the last text that it read." | the file was deleted while its tab showed it |
+| "The file is shorter now. It was read again." | a different program cut the file |
+| an empty row with the number 1 | the file is empty |
+| "Waiting for PATH", with "Try again" and "Cancel" | the editor still reads the file. "Try again" starts a new read; "Cancel" closes the tab |
+| a line that stops a little before the right edge | the line is longer than the pane is wide |
+| "This file is read only" | you pressed a key that changes text, and the file takes none ([why](typing.md)) |
+
+A very large file shows its first lines before the editor has read all of it ([large files](large-files.md)).
+
+When a file is a link and the folder of its target is removed and made again, the pane does not see it: close the tab and
+open the file again.
+
+The Explorer marks the file of the active tab. When that file is in a closed folder, the folder has a soft mark and stays
+closed; open it and the mark goes to the file.
+
+When a file that shows is deleted, its name in the tab is crossed out, a warning says so, and the last text stays. The
+line goes away when the file is there again.
+
+## Not built yet
+
+A later version can find text in a file.

@@ -13,12 +13,20 @@
 //! A landed merge whose landing commit is no longer in its target (the branch was reset) stays landed: the watcher
 //! leaves a `rule` note on it, once, and lands nothing again.  The same write ends the gating and ready merges past
 //! their bound (`norn::lifecycle::merge::on_start`, the hub's timer too).
+//!
+//! [`follow`] keeps this up for each project that the hub has open: a project that closes and opens again has a new
+//! watcher, so its refs are followed again from the new opening on.
 
+use crate::host::{Host, OpenProject, Projects};
 use crate::records::git_out;
 use norn::lifecycle::merge::{self as lifecycle, RefuseWhy, State as MergeState};
 use norn::store::{CoordDb, CoordError};
 use norn::write::merges;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use straumr::{Cursor, Delivery};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use urdr::graph::entity;
 use urdr::graph::{Class, TxMeta};
 
@@ -41,10 +49,7 @@ pub async fn on_git_event(
     branches: &[String],
 ) -> villa::Result<Vec<Landed>> {
     let internal = |e: CoordError| villa::Error::internal(e.to_string());
-    // the lanes' heads and uncommitted counts follow their worktrees
-    if let Err(e) = crate::lanes::refresh_all(db).await {
-        tracing::warn!("refs: the lanes were not refreshed: {e}");
-    }
+    refresh_lanes(db).await;
     let queue = db.read(|c| Ok(merges::list(c)?)).await.map_err(internal)?;
     let (repo, branches) = (repo.to_path_buf(), branches.to_vec());
     let acts = crate::clock::blocking(move |b| acts(b, &repo, &branches, &queue))
@@ -75,91 +80,220 @@ pub async fn on_git_event(
     .map_err(internal)
 }
 
-/// The repositories whose ref watcher runs: one watcher each. The front holds the one the hub has.
-#[derive(Default)]
-pub struct RefWatches(std::sync::Mutex<Vec<std::path::PathBuf>>);
-
-impl RefWatches {
-    /// The ref watcher of the repository REPO (a project's main checkout): RX is a reader of its project's watcher
-    /// (`Project::tap`); each second in which a git event (or an overflow) came, [`on_git_event`] runs with the
-    /// `work.integration-branches` of SETTINGS.  Once per repository; it ends with the hub.
-    pub fn watch(
-        &self,
-        repo: std::path::PathBuf,
-        rx: std::sync::mpsc::Receiver<hrafn::WatchEvent>,
-        db: CoordDb,
-        settings: std::sync::Arc<hattr::Settings>,
-    ) {
-        {
-            let mut w = saman::lock(&self.0);
-            if w.contains(&repo) {
-                return;
-            }
-            w.push(repo.clone());
-        }
-        watch_repo(repo, rx, db, settings);
+/// The lanes' heads and uncommitted counts follow their worktrees.
+async fn refresh_lanes(db: &CoordDb) {
+    if let Err(e) = crate::lanes::refresh_all(db).await {
+        tracing::warn!("refs: the lanes were not refreshed: {e}");
     }
 }
 
-fn watch_repo(
-    repo: std::path::PathBuf,
-    rx: std::sync::mpsc::Receiver<hrafn::WatchEvent>,
+/// [`on_git_event`] of REPO with the integration branches that SETTINGS give its project now. When they cannot be read,
+/// the answer is an error and no merge moves (judged by other branches, a merge would be refused for good); the lanes
+/// follow all the same.
+async fn look(
+    db: &CoordDb,
+    repo: &Path,
+    settings: &Arc<hattr::Settings>,
+) -> villa::Result<Vec<Landed>> {
+    match settings.integration_branches_in(repo).await {
+        Ok(branches) => on_git_event(db, repo, &branches).await,
+        Err(e) => {
+            refresh_lanes(db).await;
+            Err(e)
+        }
+    }
+}
+
+/// The ref watcher of the hub HOST, a task that runs as long as the hub: the refs of each open project are followed, from
+/// each of its openings on ([`Following`]). It wakes when the list of open projects changes, and when a setting does.
+pub async fn follow(host: Weak<dyn Host>) {
+    let Some((mut news, mut me)) = host.upgrade().map(|h| {
+        let stores = [straumr::PROJECTS, hattr::BUS_STORE];
+        (
+            h.bus().subscribe(stores.map(|s| Cursor::start(s.into()))),
+            Following::new(h.tools().db().clone(), h.settings().clone()),
+        )
+    }) else {
+        return;
+    };
+    loop {
+        // the first deliveries are the heads of the two stores: what was open before is followed too
+        let mut settings_moved = of_settings(&news.next().await);
+        while let Some(more) = news.try_next() {
+            settings_moved |= of_settings(&more);
+        }
+        let Some(h) = host.upgrade() else { return };
+        me.step(h.projects(), settings_moved).await;
+    }
+}
+
+fn of_settings(d: &Delivery) -> bool {
+    let store = match d {
+        Delivery::Change(c) => &c.store,
+        Delivery::Resync(r) => &r.store,
+    };
+    store.as_str() == hattr::BUS_STORE
+}
+
+/// The projects whose refs are followed now, by id.
+struct Following {
     db: CoordDb,
-    settings: std::sync::Arc<hattr::Settings>,
-) {
-    // The watcher's own events are the wake: one thread owns the blocking read and hands each event on, so the task
-    // waits on a channel (parked, never inside a real wait that a barrier would wait out).
-    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-    if let Err(e) = saman::spawn_thread("refs:tap", move |b| {
-        while let Ok(ev) = saman::recv(b, &rx) {
-            if tx.send(ev).is_err() {
-                return;
+    settings: Arc<hattr::Settings>,
+    repos: BTreeMap<String, Repo>,
+}
+
+/// One opening of a project. Dropped, its task ends.
+struct Repo {
+    epoch: u64,
+    /// The integration branches that the last look was asked with (none: they could not be read).
+    branches: Option<Vec<String>>,
+    /// The branches the project's watcher watches by their refs.
+    watched: BTreeSet<String>,
+    wake: UnboundedSender<Wake>,
+    /// Held, never read: its drop ends the task.
+    _task: crate::clock::Shots,
+}
+
+/// What the task of a repository waits for.
+enum Wake {
+    /// The project's watcher reports a ref (or lost events).
+    Ref,
+    /// The integration branches are others now.
+    Branches,
+    /// The project closed: no event comes any more.
+    Ended,
+}
+
+impl Following {
+    fn new(db: CoordDb, settings: Arc<hattr::Settings>) -> Following {
+        Following {
+            db,
+            settings,
+            repos: BTreeMap::new(),
+        }
+    }
+
+    /// The projects of PROJECTS that are open now are the ones followed. A new opening is looked at once: what moved
+    /// while nobody watched is judged then. When SETTINGS_MOVED, each one whose integration branches are others now is
+    /// looked at again, so a repaired settings file moves a waiting merge with no ref event.
+    async fn step(&mut self, projects: &dyn Projects, settings_moved: bool) {
+        let open = projects.open();
+        self.repos
+            .retain(|id, r| open.iter().any(|p| p.id == *id && p.epoch == r.epoch));
+        for p in open {
+            let known = self.repos.contains_key(&p.id);
+            if known && !settings_moved {
+                continue;
+            }
+            let branches = match self.settings.integration_branches_in(&p.root).await {
+                Ok(branches) => Some(branches),
+                Err(e) => {
+                    tracing::warn!(repo = %p.root.display(), "refs: the integration branches are not watched: {e}");
+                    None
+                }
+            };
+            if !known {
+                // before the first look: a ref that moves after it is an event
+                let Some(events) = projects.events(&p.id, p.epoch).await else {
+                    // it closed meanwhile, and the list says so next
+                    continue;
+                };
+                match self.start(&p, events) {
+                    Ok(repo) => drop(self.repos.insert(p.id.clone(), repo)),
+                    Err(e) => {
+                        tracing::warn!(repo = %p.root.display(), "refs: the repository runs unwatched: {e}");
+                        continue;
+                    }
+                }
+            }
+            let Some(repo) = self.repos.get_mut(&p.id) else {
+                continue;
+            };
+            let new: Vec<String> = branches
+                .iter()
+                .flatten()
+                .filter(|b| !repo.watched.contains(*b))
+                .cloned()
+                .collect();
+            if !new.is_empty() {
+                repo.watched.extend(new.iter().cloned());
+                projects.watch_refs(&p.id, p.epoch, new).await;
+            }
+            if !known || repo.branches != branches {
+                repo.branches = branches;
+                saman::delivered(repo.wake.send(Wake::Branches), "a look at the merges");
             }
         }
-    }) {
-        tracing::warn!(repo = %repo.display(), "refs: the repository runs unwatched: {e}");
-        return;
     }
-    crate::clock::spawn("refs:watch", async move {
-        // a debounce: a burst of ref events is one look, a second after it began
-        let mut burst = stund::Schedule::every(
-            "a burst of ref events is one look",
-            std::time::Duration::from_secs(1),
-        );
-        loop {
-            // the watcher's own event ends the wait: nothing is looked at until one comes
-            let Some(first) = events.recv().await else {
-                // the watcher ended
-                return;
-            };
-            let is_ref = |e: &hrafn::WatchEvent| {
-                matches!(
-                    e,
+
+    /// The task of the project P, whose watcher's events are EVENTS.
+    fn start(
+        &self,
+        p: &OpenProject,
+        events: std::sync::mpsc::Receiver<hrafn::WatchEvent>,
+    ) -> villa::Result<Repo> {
+        let (wake, wakes) = tokio::sync::mpsc::unbounded_channel();
+        // The watcher's own events are the wake: one thread owns the blocking read and hands each one on, so the task
+        // waits on a channel (parked, never inside a real wait that a barrier would wait out).
+        let tx = wake.clone();
+        saman::spawn_thread("refs:tap", move |b| {
+            while let Ok(ev) = saman::recv(b, &events) {
+                let is_ref = matches!(
+                    ev,
                     hrafn::WatchEvent::Git { .. }
                         | hrafn::WatchEvent::Ref { .. }
                         | hrafn::WatchEvent::Overflow
-                )
-            };
-            if !is_ref(&first) {
-                continue;
-            }
-            burst.next().await;
-            // every event that came meanwhile is drained: the burst is one look
-            let mut drained = 0usize;
-            while events.try_recv().is_ok() {
-                drained += 1;
-            }
-            tracing::trace!(drained, "refs: the burst is one look");
-            let branches = settings.values_for(None).work_integration_branches;
-            match on_git_event(&db, &repo, &branches).await {
-                Ok(l) if !l.is_empty() => {
-                    tracing::info!(repo = %repo.display(), "refs: {} merges landed", l.len())
+                );
+                if is_ref && tx.send(Wake::Ref).is_err() {
+                    return;
                 }
-                Ok(_) => {}
-                Err(e) => tracing::warn!(repo = %repo.display(), "refs: {e}"),
             }
+            saman::delivered(tx.send(Wake::Ended), "the end of a project's events");
+        })?;
+        let task = crate::clock::Shots::unowned();
+        let (db, settings) = (self.db.clone(), self.settings.clone());
+        task.spawn("refs:watch", watch(p.root.clone(), wakes, db, settings));
+        Ok(Repo {
+            epoch: p.epoch,
+            branches: None,
+            watched: BTreeSet::new(),
+            wake,
+            _task: task,
+        })
+    }
+}
+
+/// The task of the repository REPO: a [`look`] for each wake, and one for each burst of ref events.
+async fn watch(
+    repo: PathBuf,
+    mut wakes: UnboundedReceiver<Wake>,
+    db: CoordDb,
+    settings: Arc<hattr::Settings>,
+) {
+    // a debounce: a burst of ref events is one look, a second after it began
+    let mut burst = stund::Schedule::every(
+        "a burst of ref events is one look",
+        std::time::Duration::from_secs(1),
+    );
+    let mut ended = false;
+    while !ended {
+        match wakes.recv().await {
+            None | Some(Wake::Ended) => return,
+            Some(Wake::Branches) => {}
+            Some(Wake::Ref) => burst.next().await,
         }
-    });
+        // what came meanwhile is in this look too
+        while let Ok(more) = wakes.try_recv() {
+            ended |= matches!(more, Wake::Ended);
+        }
+        match look(&db, &repo, &settings).await {
+            Ok(l) if !l.is_empty() => {
+                tracing::info!(repo = %repo.display(), "refs: {} merges landed", l.len())
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(repo = %repo.display(), "refs: {e}"),
+        }
+    }
 }
 
 /// What the watcher does to one merge.

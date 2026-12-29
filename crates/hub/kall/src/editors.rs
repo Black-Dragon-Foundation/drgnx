@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use norn::tools::EditorAnswer;
-use runstav::methods::settings::{Explain, Proposed, SettingScope};
+use runstav::methods::settings::{EditorAnswer, Explain, Proposed, SettingScope};
+use runstav::methods::ui::UiCall;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -18,6 +18,20 @@ use crate::attention::Attention;
 use crate::event_line;
 use crate::outbox::Outbox;
 use crate::wire::Pacer;
+
+/// What an agent's UI call came to ([`Editors::ui_call`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiAnswer {
+    /// No editor is attached to the session: none shows it, or the one that did is gone.
+    NoEditor,
+    /// The editor had the call and did not answer in time.
+    TimedOut,
+    /// The editor's result, or its error text.
+    Answered(Result<Value, String>),
+}
+
+/// A UI call waiting for its answer: the connection it went to, and where the answer goes.
+type UiWaiter = (u64, oneshot::Sender<Result<Value, String>>);
 
 /// The subscribers and the answers waited for.
 #[derive(Default)]
@@ -31,6 +45,8 @@ pub struct Editors {
     explains: Mutex<HashMap<u64, oneshot::Sender<Vec<Value>>>>,
     /// The gives waiting for the editor's `agents/wheel/saved`, by request.
     saves: Mutex<HashMap<u64, oneshot::Sender<Vec<String>>>>,
+    /// The agents' UI calls waiting for the editor's `ui/answered`, by request.
+    ui_calls: Mutex<HashMap<u64, UiWaiter>>,
     next: AtomicU64,
     /// What waits on the user across the sessions, derived from their snapshots (`agents-attention`).
     attention: Mutex<Attention>,
@@ -346,6 +362,50 @@ impl Editors {
         got.ok().and_then(Result::ok).unwrap_or_default()
     }
 
+    /// `ui-call` CALL to the editor that session SID is attached to (the connection that shows its entries, which the
+    /// editor asked for with `agents/entries/subscribe`; the first of them that is connected), and its `ui/answered`
+    /// waited for at most WAIT. Never another connection: a session no editor shows has no editor.
+    pub async fn ui_call(&self, sid: &str, call: UiCall, wait: Duration) -> UiAnswer {
+        let conn = {
+            let subs = lock(&self.subscribers);
+            self.entry_subscribers(sid)
+                .into_iter()
+                .find(|c| subs.contains_key(c))
+        };
+        let Some(conn) = conn else {
+            return UiAnswer::NoEditor;
+        };
+        let req = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let (s, rx) = oneshot::channel();
+        // waited for before it is sent, so an answer never comes before its waiter
+        lock(&self.ui_calls).insert(req, (conn, s));
+        let call = UiCall { req, ..call };
+        if !self.send_to(conn, "ui-call", json!(call)) {
+            lock(&self.ui_calls).remove(&req);
+            return UiAnswer::NoEditor;
+        }
+        let got = crate::clock::timeout(wait, rx).await;
+        lock(&self.ui_calls).remove(&req);
+        match got {
+            Ok(Ok(a)) => UiAnswer::Answered(a),
+            _ => UiAnswer::TimedOut,
+        }
+    }
+
+    /// The editor's `ui/answered` for REQ, from connection CONN: true when a tool was waiting for it. Only the
+    /// connection the call went to may answer it: another's answer is dropped and the call keeps waiting.
+    pub fn ui_answered(&self, conn: u64, req: u64, answer: Result<Value, String>) -> bool {
+        let mut calls = lock(&self.ui_calls);
+        match calls.get(&req) {
+            Some((to, _)) if *to == conn => {}
+            _ => return false,
+        }
+        match calls.remove(&req) {
+            Some((_, s)) => s.send(answer).is_ok(),
+            None => false,
+        }
+    }
+
     /// The editor's `agents/wheel/saved` for REQ: true when a give was waiting for it.
     pub fn wheel_saved(&self, req: u64, unsaved: Vec<String>) -> bool {
         match lock(&self.saves).remove(&req) {
@@ -466,6 +526,106 @@ mod tests {
             assert!(lock(&e.confirms).is_empty());
             e.gone(7);
             assert!(!e.present());
+        })
+    }
+
+    fn ui_call(command: &str) -> UiCall {
+        UiCall {
+            req: 0,
+            agent: "agent:s1".into(),
+            grants: vec!["file.*".into()],
+            command: command.into(),
+            args: json!({}),
+        }
+    }
+
+    #[test]
+    fn an_agent_ui_call_is_routed_to_the_owning_editor() {
+        saman::block_on_current(async move {
+            let e = Arc::new(Editors::default());
+            // no editor shows the session: a typed answer, and nothing waits
+            assert_eq!(
+                e.ui_call("s1", ui_call("ui.panes"), Duration::from_secs(5))
+                    .await,
+                UiAnswer::NoEditor
+            );
+            // two editors; the second one shows session s1 (it asked for its entries), the first does not
+            let (first, second) = (Arc::new(Outbox::new(1)), Arc::new(Outbox::new(2)));
+            e.subscribe(1, first.clone());
+            e.subscribe(2, second.clone());
+            e.subscribe_entries("s1", 2);
+            // a session no editor shows has no editor, though two are connected: never "the oldest connection"
+            assert_eq!(
+                e.ui_call("s9", ui_call("ui.panes"), Duration::from_secs(5))
+                    .await,
+                UiAnswer::NoEditor
+            );
+            let waiting = {
+                let e = e.clone();
+                crate::clock::spawn_untracked(module_path!(), async move {
+                    e.ui_call("s1", ui_call("ui.panes"), Duration::from_secs(10))
+                        .await
+                })
+            };
+            tokio::task::yield_now().await;
+            // the editor of s1 has the call, with the agent, its grants and a request number; the other has none
+            let sent = lines(&second);
+            let call = sent
+                .iter()
+                .find(|l| l["event"] == "ui-call")
+                .expect("the call");
+            assert_eq!(call["data"]["command"], "ui.panes");
+            assert_eq!(call["data"]["agent"], "agent:s1");
+            assert_eq!(call["data"]["grants"], json!(["file.*"]));
+            assert!(lines(&first).iter().all(|l| l["event"] != "ui-call"));
+            let req = call["data"]["req"].as_u64().unwrap();
+            assert!(
+                !e.ui_answered(2, req + 1, Ok(json!({}))),
+                "another request's answer"
+            );
+            assert!(
+                !e.ui_answered(1, req, Ok(json!({ "panes": ["not yours"] }))),
+                "an editor that did not get the call cannot answer it"
+            );
+            assert!(e.ui_answered(2, req, Ok(json!({ "panes": [] }))));
+            assert_eq!(
+                waiting.await.unwrap(),
+                UiAnswer::Answered(Ok(json!({ "panes": [] })))
+            );
+            // the editor's refusal is the answer
+            let refused = {
+                let e = e.clone();
+                crate::clock::spawn_untracked(module_path!(), async move {
+                    e.ui_call("s1", ui_call("ui.run"), Duration::from_secs(10))
+                        .await
+                })
+            };
+            tokio::task::yield_now().await;
+            let req = lines(&second)
+                .iter()
+                .rev()
+                .find(|l| l["event"] == "ui-call")
+                .and_then(|l| l["data"]["req"].as_u64())
+                .unwrap();
+            assert!(e.ui_answered(2, req, Err("not granted".into())));
+            assert_eq!(
+                refused.await.unwrap(),
+                UiAnswer::Answered(Err("not granted".into()))
+            );
+            // no answer in time: said so, and the waiter is gone
+            assert_eq!(
+                e.ui_call("s1", ui_call("ui.panes"), Duration::from_millis(20))
+                    .await,
+                UiAnswer::TimedOut
+            );
+            assert!(lock(&e.ui_calls).is_empty());
+            // the editor that showed the session is gone: no editor again
+            e.gone(2);
+            assert_eq!(
+                e.ui_call("s1", ui_call("ui.panes"), Duration::from_secs(5))
+                    .await,
+                UiAnswer::NoEditor
+            );
         })
     }
 

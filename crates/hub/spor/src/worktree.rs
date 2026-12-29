@@ -186,7 +186,7 @@ pub(crate) fn read_state(c: &Connection, s: StreamId) -> villa::Result<WorktreeS
 impl Store {
     /// The state of stream `s`'s worktree.
     pub fn worktree_state(&self, s: StreamId) -> villa::Result<WorktreeState> {
-        read_state(&self.conn, s)
+        read_state(self.owned.conn(), s)
     }
 
     /// Applies `ev` to stream `s`'s worktree (one commit); the state after it. A change that the state does not allow is a
@@ -199,7 +199,8 @@ impl Store {
     /// Every stream whose worktree is not `Absent` or `Dropped`.
     pub fn worktrees(&self) -> villa::Result<Vec<(StreamId, WorktreeState)>> {
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select stream, state_json from stream_worktree order by stream")
             .map_err(db)?;
         let rows = st

@@ -1,6 +1,6 @@
 //! The machine-wide vector cache (Hrafn redesign §7.1, MP-6/7/21): one SQLite file per fingerprint,
 //! `<state>/vectors/<fingerprint-hex16>.db`, written by one process (the hub) and read by every repo store's connection,
-//! which attaches it read-only as `vc` (`store::ensure_vc`).
+//! which attaches it read-only as `vc` (`store::attach_vc`).
 //!
 //! - **Tables.** `chunk_vec` and `path_vec` `(key, bits, vec, scale, last_used)`, one per [`KeyKind`]; `meta` holds the
 //!   full fingerprint and its record (a file whose `fingerprint` is another is refused, so two fingerprints with the
@@ -10,17 +10,17 @@
 //!   around it ([`quantize_around`]: the stored rows' and the query's). The int8 values and the scale are the vector's
 //!   own, so the rerank is unchanged. A vector that comes in the stored form of another source (a pack, a server) has
 //!   its sign bits taken again from its int8 values.
-//! - **One writer.** [`VectorCache::open_writer`] takes an exclusive lock on `<db>.writer` (it holds the writer's PID);
-//!   a second writer is refused with [`StoreError::Busy`]. Readers ([`VectorCache::open`], and the stores' `vc`) never
-//!   block: WAL.
+//! - **One writer.** [`VectorCache::open_writer`] opens a writable `urdr::Store`, which takes the file's one lease,
+//!   `<db>.writer` (it holds the writer's PID; urdr owns it): a writer in another process is refused with
+//!   [`StoreError::Busy`], and one of this process is waited for until its end. Readers ([`VectorCache::open`], and the
+//!   stores' `vc`) never block: WAL.
 //! - **Collection.** A key is kept while a live holder holds it; of the rest, the most recently used are kept up to a
 //!   cap in bytes ([`default_cap`]: twice the held keys' bytes, at least [`MIN_CAP`]). `last_used` is a logical clock,
 //!   moved by a write and by a holder's taking or dropping the key.
 
 use crate::store::{KeyKind, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -121,6 +121,18 @@ fn recentre(vec: &mut [u8], scale: f64, centre: &[f32]) {
         } else {
             vec[i >> 3] &= !(1 << (i & 7));
         }
+    }
+}
+
+/// V, the vector of KEY, in the stored form: its sign bits around zero, then one byte a dimension.
+pub fn quant_row(key: [u8; 32], v: &[f32]) -> QuantRow {
+    let (mut vec, ints, scale) = urdr::graph::search::vec::quantize(v);
+    vec.extend(ints.iter().map(|&i| i as u8));
+    QuantRow {
+        key,
+        bits: 8,
+        vec,
+        scale,
     }
 }
 
@@ -227,9 +239,6 @@ pub struct VectorCache {
     handle: Handle,
     path: PathBuf,
     fp_hex: String,
-    /// The writer's lock (`<db>.writer`): released by [`VectorCache::close`] once the cache's thread is gone, else with
-    /// the last holder of the cache.
-    lock: Mutex<Option<File>>,
 }
 
 impl VectorCache {
@@ -263,7 +272,10 @@ impl VectorCache {
             b,
             StoreSpec {
                 path: path.clone(),
-                mode: Mode::ReadOnly,
+                mode: Mode::ReadOnly {
+                    readers: urdr::READERS,
+                },
+                must_exist: false,
                 schema: None,
             },
         )?;
@@ -272,12 +284,12 @@ impl VectorCache {
             handle,
             path,
             fp_hex: fp_hex.to_string(),
-            lock: Mutex::new(None),
         })
     }
 
-    /// The writer of FP_HEX's cache in DIR, created (0600, WAL) when there is none. Refused while another holds
-    /// `<db>.writer` ([`StoreError::Busy`]), and for a file of another fingerprint.
+    /// The writer of FP_HEX's cache in DIR, created (0600, WAL) when there is none. Refused while a writer in another
+    /// process holds the file's lease ([`StoreError::Busy`]; one of this process is waited for), and for a file of
+    /// another fingerprint.
     pub fn open_writer(
         b: &saman::Blocking,
         dir: &Path,
@@ -300,16 +312,24 @@ impl VectorCache {
             .mode(0o700)
             .create(dir)?;
         let path = Self::file_of(dir, fp_hex);
-        let lock = writer_lock(b, &path)?;
         if eitri::fs::present(b, &path) {
             check_fingerprint(&path, fp_hex)?;
         }
         let spec = || StoreSpec {
             path: path.clone(),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&CACHE_SCHEMA),
         };
-        let (store, handle) = Store::spawn_on(b, spec(), disks)?;
+        // the store takes the file's one lease (urdr's): a writer in another process refuses it, naming its PID
+        let (store, handle) = Store::spawn_on(b, spec(), disks, saman::beat::Health::Shown)
+            .map_err(|e| match e {
+                urdr::Error::Leased { holder, .. } => StoreError::Busy {
+                    holder,
+                    file: path.clone(),
+                },
+                other => other.into(),
+            })?;
         // a new file's identity is the store thread's first request (the caller needs no runtime): the file has one
         // writer from its first statement
         let (fp, record) = (fp_hex.to_string(), record_json.to_string());
@@ -329,12 +349,16 @@ impl VectorCache {
             handle,
             path,
             fp_hex: fp_hex.to_string(),
-            lock: Mutex::new(Some(lock)),
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The version of the vectors now ([`urdr::Handle::version`]): what is made from them is kept under it.
+    pub fn version(&self) -> urdr::Version {
+        self.handle.version()
     }
 
     /// What the cache's store thread says of its disk now (`urdr::pressure`): the vectors tier 2 writes land here.
@@ -345,6 +369,11 @@ impl VectorCache {
     /// The thread's readings for a producer that waits on them (read the value, then wait for a change).
     pub fn pressure_watch(&self) -> urdr::pressure::Watch {
         self.handle.pressure_watch()
+    }
+
+    /// The cache's disk and the store that holds it ([`urdr::Handle::disk_view`]).
+    pub fn disk_view(&self) -> Option<urdr::disk::DiskView> {
+        self.handle.disk_view()
     }
 
     /// The cache thread's pressure is the fact `store-pressure/vectors/<file>` on BUS from now on.
@@ -416,20 +445,7 @@ impl VectorCache {
                 v.len()
             ))));
         }
-        let rows: Vec<QuantRow> = rows
-            .iter()
-            .map(|(key, v)| {
-                let (bits, ints, scale) = urdr::graph::search::vec::quantize(v);
-                let mut vec = bits;
-                vec.extend(ints.iter().map(|&i| i as u8));
-                QuantRow {
-                    key: *key,
-                    bits: 8,
-                    vec,
-                    scale,
-                }
-            })
-            .collect();
+        let rows: Vec<QuantRow> = rows.iter().map(|(key, v)| quant_row(*key, v)).collect();
         self.put_quantized(kind, &rows).await
     }
 
@@ -662,6 +678,39 @@ impl VectorCache {
             .await?)
     }
 
+    /// STORE_ID holds KEYS of KIND no more and nothing may keep what they were made of (the deny-list names their files):
+    /// their vectors go now, not at the next collection. A key that another live holder holds keeps its vector (the same
+    /// text is in a file that is allowed there). How many vectors went.
+    pub async fn forget(
+        &self,
+        store_id: &str,
+        kind: KeyKind,
+        keys: &[[u8; 32]],
+    ) -> Result<u32, StoreError> {
+        let (id, keys) = (store_id.to_string(), keys.to_vec());
+        Ok(self
+            .handle
+            .write(move |c| {
+                let k = kind.as_i64();
+                let mut unhold =
+                    c.prepare("delete from held where holder = ?1 and kind = ?2 and key = ?3")?;
+                let mut held = c.prepare(
+                    "select 1 from held h join holder o on o.id = h.holder
+                     where h.kind = ?1 and h.key = ?2 and o.live = 1",
+                )?;
+                let mut del = c.prepare(&format!("delete from {} where key = ?1", table(kind)))?;
+                let mut n = 0u32;
+                for key in &keys {
+                    unhold.execute(params![id, k, key.as_slice()])?;
+                    if !held.exists(params![k, key.as_slice()])? {
+                        n += del.execute([key.as_slice()])? as u32;
+                    }
+                }
+                Ok(n)
+            })
+            .await?)
+    }
+
     /// Whether a live holder holds each of KEYS.
     pub async fn referenced(
         &self,
@@ -774,59 +823,25 @@ impl VectorCache {
         {
             tracing::warn!("a vector cache's end: {e}");
         }
-        drop(saman::lock(&self.lock).take());
     }
 
     /// Whether [`VectorCache::close`] ended the cache's thread.
     pub fn is_closed(&self) -> bool {
         saman::lock(&self.store).is_none()
     }
-}
 
-/// The lock of PATH's one writer, `<path>.writer`, taken (it then holds this process's PID); a second writer is
-/// refused, saying whose PID holds it.
-fn writer_lock(b: &saman::Blocking, path: &Path) -> Result<File, StoreError> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".writer");
-    let mut f = eitri::open_lock(b, &PathBuf::from(name), 0o600)
-        .map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
-    match f.try_lock() {
-        Ok(()) => {
-            f.set_len(0)?;
-            f.rewind()?;
-            write!(f, "{}", std::process::id())?;
-            Ok(f)
-        }
-        Err(std::fs::TryLockError::WouldBlock) => {
-            let mut pid = String::new();
-            // the holder's PID only names who it is; an unreadable lock file names nobody
-            f.read_to_string(&mut pid).unwrap_or_default();
-            Err(StoreError::Busy {
-                holder: pid.trim().to_string(),
-                file: path.to_path_buf(),
-            })
-        }
-        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
-    }
-}
-
-impl VectorCache {
-    /// Ends when no writer holds FILE's cache any more (`<file>.writer`): the holder's exit, or its close of the cache,
-    /// is the event, so a refused writer ([`StoreError::Busy`]) waits for it and tries again, with no clock. Blocking:
-    /// run it on a thread of its own, never on a worker. The lock is not kept: the caller opens the writer itself.
+    /// Ends when no writer holds FILE's lease any more (urdr's `<file>.writer`): the holder's exit, or its close of the
+    /// cache, is the event, so a refused writer ([`StoreError::Busy`]) waits for it and tries again, with no clock.
+    /// Blocking: run it on a thread of its own, never on a worker. The lease is not kept: the caller opens the writer
+    /// itself.
     pub fn writer_released(b: &saman::Blocking, file: &Path) -> Result<(), StoreError> {
-        let mut name = file.as_os_str().to_owned();
-        name.push(".writer");
-        let f = eitri::open_lock(b, &PathBuf::from(name), 0o600)
-            .map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
-        f.lock()?;
-        Ok(())
+        Ok(urdr::wait_lease_free(b, file)?)
     }
 }
 
 /// PATH's `meta.fingerprint`, read without a write, must be FP_HEX (a file not stamped yet passes).
 fn check_fingerprint(path: &Path, fp_hex: &str) -> Result<(), StoreError> {
-    let c = urdr::open_readonly(path)?;
+    let c = urdr::open_probe(path)?;
     match urdr::meta(&c, "fingerprint")? {
         Some(f) if f != fp_hex => Err(StoreError::Mismatch(format!(
             "{} holds the vectors of fingerprint {f}, not {fp_hex}",

@@ -4,12 +4,14 @@
 
 use crate::cli::Command;
 use crate::{
-    agents_cli, bridge, door_cli, embed_serve, graph_cli, job_cli, jobs_cli, machines_cli,
-    outside_cli, packs_cli, plugins_cli, recording_cli, runner_cli, search_cli, settings_cli,
-    setups_cli, stacks_cli, store_cli, supervise, update, version,
+    agents_cli, bridge, door_cli, embed_serve, eval, graph_cli, job_cli, jobs_cli, machines_cli,
+    outside_cli, packs_cli, plugins_cli, recording_cli, runner_cli, search_cli, services_cli,
+    settings_cli, setups_cli, stacks_cli, store_cli, supervise, trust_cli, update, version,
+    workbench_cli,
 };
 use runstav::paths::Env;
 use std::process::ExitCode;
+use stofn::exit::Exit;
 
 /// An exit status as the process's exit code.
 fn code(c: i32) -> ExitCode {
@@ -34,6 +36,15 @@ pub fn run_client(
             ExitCode::SUCCESS
         }
         Command::VersionManifest { dir } => code(update::run_manifest(b2, &dir, build_id)),
+        Command::VersionStamp {
+            src,
+            out,
+            commit,
+            build_id,
+            checkout,
+        } => code(crate::stamp::run(
+            b2, &src, &out, &commit, &build_id, &checkout,
+        )),
         // No runtime: the update drives the hub and the runners through the commands the user would type.
         Command::Update(args) => code(update::host::run(b2, &env(), &args)),
         Command::Methods { markdown: false } => {
@@ -48,6 +59,7 @@ pub fn run_client(
         Command::Stop { timeout } => code(supervise::stop(b2, &env(), timeout)),
         // No runtime, and never the hub's socket: a signal to the hub the lock names, then the file it writes.
         Command::DebugStacks => code(stacks_cli::run(b2, &env())),
+        Command::DebugMemory { json } => code(crate::heap_cli::run(b2, &env(), json)),
         // No runtime: threads per started Chromium. It refuses to run outside the browser layer.
         Command::BrowserHost { args } => code(kanna::host_main(b2, args)),
         // Its own single-threaded runtime; it reads no environment variable but, outside, the data dir's.
@@ -56,10 +68,13 @@ pub fn run_client(
         Command::Graph(g) => code(graph_cli::run(b2, &env(), g)),
         // The same: one call to the running hub.
         Command::Outside(o) => code(outside_cli::run(b2, &env(), o)),
+        // The same: one call to the running hub.
+        Command::Workbench(w) => code(workbench_cli::run(b2, &env(), w)),
         // A blocking client too; the hook never starts a hub.
         Command::Agents(a) => code(agents_cli::run(b2, &env(), a)),
         Command::Setups(s) => code(setups_cli::run(b2, &env(), s)),
         Command::Settings(s) => code(settings_cli::run(b2, &env(), s)),
+        Command::Trust(t) => code(trust_cli::run(b2, &env(), t)),
         Command::Door(d) => code(door_cli::run(b2, &env(), d)),
         // Its own current-thread runtime for the download; never started but by this command.
         Command::Browser(b) => code(kanna::run(b2, &env(), b, || {
@@ -72,6 +87,7 @@ pub fn run_client(
         Command::Runner(r) => code(runner_cli::run(b2, &env(), r)),
         Command::Packs(p) => code(packs_cli::run(b2, p)),
         Command::Plugins(p) => code(plugins_cli::run(b2, &env(), p)),
+        Command::Services(s) => code(services_cli::run(b2, &env(), s)),
         // Hrafn from a terminal.
         Command::Search(s) => code(search_cli::run(b2, &env(), s)),
         // The vector server lives in the hub: one call to it.
@@ -80,6 +96,14 @@ pub fn run_client(
         Command::Recording(r) => code(recording_cli::run(b2, &r)),
         // No hub either: the file's one writer must not run, and the command backs the file up first.
         Command::Store(s) => code(store_cli::run(b2, &env(), s)),
+        // No hub to reach for `tasks` and `report`; `claude --live` drives a running hub through a client.
+        Command::Eval(args) => match eval::run(b2, &env(), args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                annall::err_line(&format!("drgnx: {e}"));
+                ExitCode::from(Exit::Usage as u8)
+            }
+        },
         other => return Err(Box::new(other)),
     })
 }

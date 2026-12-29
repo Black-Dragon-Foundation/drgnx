@@ -1,6 +1,6 @@
 //! Slabs are freed whole: an instance made and dropped again and again leaves no cell behind.
 
-mod common;
+use crate::common;
 
 use tafl::{Origin, Stage};
 

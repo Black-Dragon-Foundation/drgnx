@@ -40,14 +40,29 @@ impl Folder {
         targets: &[&Path],
         exit: Option<(i32, Duration)>,
     ) -> villa::Result<Folder> {
+        Folder::toward_under(dir, targets, None, exit)
+    }
+
+    /// [`Folder::toward`], and a word too for any change at or under UNDER (a hub's log folder: its start's progress).
+    pub fn toward_under(
+        dir: &Path,
+        targets: &[&Path],
+        under: Option<&Path>,
+        exit: Option<(i32, Duration)>,
+    ) -> villa::Result<Folder> {
         let targets = targets.iter().map(|t| t.to_path_buf()).collect();
-        Folder::build(dir, true, Some(targets), exit)
+        Folder::build(
+            dir,
+            true,
+            Some((targets, under.map(Path::to_path_buf))),
+            exit,
+        )
     }
 
     fn build(
         dir: &Path,
         recursive: bool,
-        targets: Option<Vec<PathBuf>>,
+        targets: Option<(Vec<PathBuf>, Option<PathBuf>)>,
         exit: Option<(i32, Duration)>,
     ) -> villa::Result<Folder> {
         let (tx, rx) = channel();
@@ -57,7 +72,12 @@ impl Folder {
             recursive,
         };
         let os = watch_into(spec, tx.clone(), move |ev| match &targets {
-            Some(ts) if !ts.iter().any(|t| t.starts_with(&ev.path)) => None,
+            Some((ts, under))
+                if !ts.iter().any(|t| t.starts_with(&ev.path))
+                    && !under.as_ref().is_some_and(|u| ev.path.starts_with(u)) =>
+            {
+                None
+            }
             _ => Some(Heard::Word),
         })?;
         if let Some((pid, within)) = exit {

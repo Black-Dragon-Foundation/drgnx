@@ -72,8 +72,7 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
                 .await;
             assert!(journal.is_ok(), "streams/journal: {journal:?}");
             let journal = journal.unwrap();
-            // the answer gives the editor what it cannot know alone: the user's writer and the id of each path's document
-            assert_eq!(journal.writer.len(), 32, "the writer, 16 bytes in hex");
+            // the answer gives the editor what it cannot know alone: the id of each path's document
             assert_eq!(
                 journal.docs,
                 [JournalDoc {
@@ -96,6 +95,7 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
             // the editor, the journal's one writer, types
             let w = WriterId([7; 16]);
             let doc = DocId(1);
+            support::name_journal(b, &folder, doc, &proj.join("a.rs"));
             let j = EditorJournal::open(b, &folder, doc).unwrap();
             let create = Event {
                 id: EventId { writer: w, seq: 0 },
@@ -122,20 +122,23 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
             j.append(b, &create).unwrap();
             j.append(b, &insert).unwrap();
             j.sync(b).unwrap();
-            match next(&changes, "the change of the take").await {
-                Delivery::Change(c) => {
-                    assert_eq!(c.store, StoreId::from("streams"));
-                    match c.delta {
-                        Delta::Streams { streams, docs } => {
-                            assert!(
-                                !streams.is_empty() && !docs.is_empty(),
-                                "{streams:?} {docs:?}"
-                            );
+            // the record that names the file may be a take of its own, which has no document
+            loop {
+                match next(&changes, "the change of the take").await {
+                    Delivery::Change(c) => {
+                        assert_eq!(c.store, StoreId::from("streams"));
+                        match c.delta {
+                            Delta::Streams { streams, docs } => {
+                                assert!(!streams.is_empty(), "{docs:?}");
+                                if !docs.is_empty() {
+                                    break;
+                                }
+                            }
+                            other => panic!("a stream change names its streams: {other:?}"),
                         }
-                        other => panic!("a stream change names its streams: {other:?}"),
                     }
+                    other => panic!("a take is one change: {other:?}"),
                 }
-                other => panic!("a take is one change: {other:?}"),
             }
             let events = link
                 .call::<_, Events>(

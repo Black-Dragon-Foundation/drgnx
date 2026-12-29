@@ -699,7 +699,7 @@ impl MacShell {
     pub(super) fn maybe_raise(&mut self) {
         let sig = std::mem::take(&mut self.signal_in_pump);
         if sig != 0 {
-            // SAFETY: raise sends a signal to this thread; Emacs's handler runs here, inside the glue call
+            // SAFETY: raise sends a signal to this thread; the host's handler runs here, inside the glue call
             unsafe { libc::raise(sig) };
         }
         if std::mem::take(&mut self.raise_in_pump) {

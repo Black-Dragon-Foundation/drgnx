@@ -3,9 +3,7 @@
 //! errors (`invalid_grab`, `not_the_topmost_popup`) as protocol errors, which end the connection.  The harness is
 //! `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use skel::api::*;
 use skel::event::*;
 use skel::wayland::WaylandShell;

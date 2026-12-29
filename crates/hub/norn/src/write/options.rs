@@ -16,7 +16,7 @@
 use runstav::methods::settings::{OptionChange, RecordParams};
 use serde_json::{Map, Value};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin, Update};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin, Update};
 use urdr::graph::{Tx, TxMeta, WriteError};
 
 use crate::options::parse_id;
@@ -139,7 +139,7 @@ pub fn record(tx: &mut Tx<'_>, changes: &[OptionChange]) -> Result<(), WriteErro
                     EntityNew {
                         id: c.id.to_string(),
                         kind: "option".into(),
-                        project,
+                        home: project.map_or(Home::HUB, Home::project),
                         title: None,
                         status: None,
                         body: None,
@@ -167,6 +167,45 @@ pub fn record(tx: &mut Tx<'_>, changes: &[OptionChange]) -> Result<(), WriteErro
                 if let Update::Conflict { .. } = entity::update(tx, cur.n, None, changes)? {
                     return Err(refused(format!("{} changed meanwhile", cur.id)));
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An agent's one setting (the `settings_change` tool): VALUE into the option ID (made in PROJECT when new; a
+/// retired one comes back), in TX. The store's rule for kind `option` checks the author's grant on the write.
+pub fn put_value(tx: &mut Tx<'_>, id: &str, home: Home, value: &str) -> Result<(), WriteError> {
+    match entity::by_id(tx.sql(), id)? {
+        None => {
+            entity::create(
+                tx,
+                EntityNew {
+                    id: id.into(),
+                    kind: "option".into(),
+                    home,
+                    title: None,
+                    status: None,
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data: serde_json::json!({ "value": value }),
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+        }
+        Some(cur) if cur.kind != "option" => {
+            return Err(refused(format!("{id} is stored as a {}", cur.kind)));
+        }
+        Some(cur) => {
+            entity::unretire(tx, cur.n)?;
+            let changes = Changes {
+                data_patch: Some(serde_json::json!({ "value": value, "redacted": null })),
+                ..Changes::default()
+            };
+            if let Update::Conflict { .. } = entity::update(tx, cur.n, None, changes)? {
+                return Err(refused(format!("{id} changed meanwhile")));
             }
         }
     }
@@ -318,7 +357,7 @@ mod tests {
                 EntityNew {
                     id: "option:global:x".into(),
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: None,
                     status: None,
                     body: None,
@@ -362,7 +401,7 @@ mod tests {
                 EntityNew {
                     id: shared.clone(),
                     kind: "option".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: None,
                     status: None,
                     body: None,
@@ -397,7 +436,6 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
             let w = db.graph_writer().unwrap().clone();
-            w.tick().await;
             let p = params(
                 json!({"changes": [change("option:global:fill-column", Some("80"), Some(3))],
                               "tool": "file:settings.el", "req": "stamp-1"}),

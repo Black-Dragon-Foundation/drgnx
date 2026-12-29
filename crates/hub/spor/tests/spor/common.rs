@@ -9,6 +9,14 @@ use skra::{DocId, Event, EventId, Op, StreamId, TaskId, Version, WriterId};
 use spor::{Cause, Store, TakeFrom, WriterKind, WriterSpec};
 use straumr::Bus;
 
+/// Branch `name` of the one repository of these tests.
+pub fn on(name: &str) -> spor::RepoBranch {
+    spor::RepoBranch {
+        repo: PathBuf::from("/repo"),
+        name: name.to_owned(),
+    }
+}
+
 pub fn key() -> Secret<[u8; 32]> {
     Secret::new([7; 32])
 }
@@ -43,6 +51,16 @@ pub fn fresh_writer(st: &mut Store, next: &mut u64) -> WriterId {
     let name = format!("w{}", *next);
     *next += 1;
     writer(st, &name)
+}
+
+/// A writer of an editor run: what a journal may name.
+pub fn editor(st: &mut Store, name: &str) -> WriterId {
+    st.writer(WriterSpec {
+        kind: WriterKind::Person,
+        name: name.into(),
+        machine: "editor".into(),
+    })
+    .expect("a writer")
 }
 
 pub fn take(b: &saman::Blocking, st: &mut Store, s: StreamId, evs: &[Event]) -> spor::Taken {
@@ -109,6 +127,11 @@ impl Author {
         ev
     }
 
+    /// The next event gets number `seq` (the store's next one for this writer).
+    pub fn number_from(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
     /// This author has seen `evs` (its own are seen already): later events have them as parents.
     pub fn see(&mut self, evs: &[Event]) {
         for ev in evs {
@@ -144,6 +167,24 @@ impl Author {
 
     pub fn insert(&mut self, doc: DocId, pos: usize, text: &str) -> Event {
         let parents = self.front.get(&doc).cloned().unwrap_or_default();
+        self.emit(
+            parents,
+            Op::Insert {
+                doc,
+                pos,
+                text: text.into(),
+            },
+        )
+    }
+
+    /// An insert after `parents`: the document as a stream has it, whatever this author saw.
+    pub fn insert_after(
+        &mut self,
+        doc: DocId,
+        pos: usize,
+        text: &str,
+        parents: Vec<EventId>,
+    ) -> Event {
         self.emit(
             parents,
             Op::Insert {
@@ -373,7 +414,7 @@ pub fn offline_hour(b: &saman::Blocking, st: &mut Store, each: usize, seed: u64)
     let wa = writer(st, "a");
     let wb = writer(st, "b");
     let wo = writer(st, "origin");
-    let trunk = st.trunk("main").expect("a trunk");
+    let trunk = st.trunk(&on("main")).expect("a trunk");
     let mut origin = Author::new(wo);
     let (doc, evs) = origin.create("src/big.rs", &join(&base));
     take(b, st, trunk, &evs);

@@ -1,9 +1,8 @@
-//! T1 test of closing the shell after the display went: nothing it opened stays behind.  Alone in its binary, so that
-//! the process's descriptor and thread counts are this test's own.  The harness is `common/mod.rs`.
+//! T1 test of closing the shell after the display went: nothing it opened stays behind.  nextest runs each test in a
+//! process of its own, so the process's descriptor and thread counts are this test's own.  The harness is
+//! `common/mod.rs`.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use skel::api::{ShellBackend, ShellError};
 use std::time::Duration;
 use stund::Instant;

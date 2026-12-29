@@ -1,0 +1,6 @@
+{"scenario": "editor/explorer-marks-in-a-subfolder-project", "requires": ["v1"], "doc": "A project that is a subfolder of a repository has git marks: explorer/list with repo set to the project marks the entries from the status of the repository that holds them. It proves that the hub finds that repository itself, and that it matches the paths from the top of the repository, not from the project."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/w/sub && cd $ROOT/w && git init -q -b main && echo one > sub/tracked.txt && git add sub && git -c user.name=t -c user.email=t@t commit -q -m init && echo two >> sub/tracked.txt && echo new > sub/untracked.txt"], "expect_code": 0}
+{"do": "poll", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w/sub", "repo": "$ROOT/w/sub", "watch": true}}, "expect": {"id": 2, "result": {"entries": [{"name": "tracked.txt", "folder": false, "git": "modified"}, {"name": "untracked.txt", "folder": false, "git": "untracked"}], "total": 2}}, "within_ms": 10000, "label": "marks"}

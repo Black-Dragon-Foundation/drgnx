@@ -486,6 +486,35 @@ fn changed_scans_only_the_named_files() {
     .unwrap();
 }
 
+/// A store's record types are in its owner's crate, which a change need not touch: a `--changed` run finds them there,
+/// and refuses an untyped field in them all the same.
+#[test]
+fn changed_reads_a_stores_records_in_a_crate_it_does_not_touch() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let table = ws.path().join("standards.toml");
+        let mut text = get(b, &table).unwrap();
+        text.push_str(
+            "\n[[store]]\nname = \"s\"\nowner = \"owner\"\nclass = \"source\"\nwriters = []\nversion = \"v\"\n\
+             restart = \"r\"\nrecords = [\"Job\"]\n",
+        );
+        put(b, &table, text).unwrap();
+        let lib = ws.path().join("crates/owner/src/lib.rs");
+        let owned = get(b, &lib).unwrap();
+        // a changed file of another crate, with nothing to find in it
+        put(b, ws.path().join("crates/app/src/clean.rs"), "pub fn nothing() {}\n").unwrap();
+        let changed = ["--changed", "crates/app/src/clean.rs"];
+        put(b, &lib, format!("{owned}\npub struct Job {{\n    pub name: u32,\n}}\n")).unwrap();
+        let (code, out) = run(b, ws.path(), &changed);
+        assert_eq!(code, 0, "{out}");
+        put(b, &lib, format!("{owned}\npub struct Job {{\n    pub raw: serde_json::Value,\n}}\n")).unwrap();
+        let (code, out) = run(b, ws.path(), &changed);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("`Job.raw` is a `serde_json::Value`"), "{out}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn commit_msg_freezes_a_crate_not_clean() {
     saman::entry(|b| {
@@ -820,6 +849,83 @@ fn a_system_place_literal_fails_on_a_crate_marked_places() {
                 .any(|l| l.starts_with("crates/villa/") && l.contains("no-system-place")),
             "the owner is not scanned for its own rule: {out}"
         );
+    })
+    .unwrap();
+}
+
+/// `cfg(not(feature = ..))` code (in `cfg`, `cfg_attr` and `cfg!`, also under `all` and `any`) in a crate not marked
+/// `lean` is a finding of `feature-off-built`; a crate marked `lean` has none; a `cfg(feature = ..)` and a `not` of
+/// something else are no finding.
+#[test]
+fn feature_off_code_fails_in_a_crate_not_marked_lean() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/feature_off.rs",
+            "[standards/feature-off-built]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["1", "3", "5", "8"], "{out}");
+        assert_eq!(code, 1, "{out}");
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "bad = { clean = true }",
+                "bad = { clean = true, lean = true }",
+            ),
+        )
+        .unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(!out.contains("feature-off-built"), "{out}");
+    })
+    .unwrap();
+}
+
+/// In a crate marked `platform`, a condition on the system (`target_os`, `target_family`, `target_vendor`, `unix`,
+/// `windows`, in `cfg`, `cfg_attr` and `cfg!`, tests too) is a finding of `platform-boundary` in a plain file; the same
+/// in a file under a `linux` or `platform` folder is none, and neither is a `cfg(..) mod linux;` or `use` line of a
+/// `lib.rs`; a `feature` or `test` condition is none; a crate not marked is not read.
+#[test]
+fn an_os_condition_outside_a_platform_module_fails_in_a_platform_crate() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        let rule = "[platform/platform-boundary]";
+        let hits = lines(&out, "crates/plat/src/plain.rs", rule);
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["1", "4", "7", "11", "19"], "{out}");
+        for quiet in [
+            "crates/plat/src/lib.rs",
+            "crates/plat/src/linux/mod.rs",
+            "crates/plat/src/nested/platform/x.rs",
+            "crates/plat/src/nested/mod.rs",
+        ] {
+            assert!(lines(&out, quiet, rule).is_empty(), "{quiet}: {out}");
+        }
+        assert!(
+            !out.lines()
+                .any(|l| l.contains(rule) && !l.starts_with("crates/plat/")),
+            "a crate not marked is not read: {out}"
+        );
+        assert_eq!(code, 1, "{out}");
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "plat = { clean = true, platform = true }",
+                "plat = { clean = true }",
+            ),
+        )
+        .unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(!out.contains("platform-boundary"), "{out}");
     })
     .unwrap();
 }
@@ -1162,9 +1268,13 @@ fn state_lines(out: &str, file: &str, rule: &str) -> Vec<String> {
     let id = if [
         "one-writer",
         "one-door",
+        "store-path",
         "raw-graph-write",
         "no-sqlite-open",
         "no-checkpoint-outside-sync",
+        "no-raw-connection",
+        "no-pragma",
+        "reopen-without-end",
     ]
     .contains(&rule)
     {
@@ -1456,6 +1566,28 @@ fn a_file_two_stores_share_is_named_by_the_owner_of_either() {
     .unwrap();
 }
 
+/// The path of a store whose folder has a number: a literal, a constant of its name or its folder, joined outside the one
+/// owner of the paths. The store's own modules are no exception, but for the database in a folder that was given.
+#[test]
+fn a_store_path_is_built_only_by_the_owner_of_the_paths() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let found = |file: &str| state_lines(&out, file, "store-path");
+        assert_eq!(
+            found("store_path_bad.rs"),
+            ["3", "4", "5", "6", "14"],
+            "{out}"
+        );
+        assert_eq!(found("store_path_maker_bad.rs"), ["3", "6", "9"], "{out}");
+        for pass in ["paths.rs", "store_path_kit.rs", "store_path_start.rs"] {
+            assert!(found(pass).is_empty(), "{out}");
+        }
+        assert_eq!(found("logs.rs"), ["5"], "the folder itself: {out}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn raw_graph_writes_come_only_from_the_graphs_writers_and_a_kind_from_its_own() {
     saman::entry(|b| {
@@ -1582,7 +1714,27 @@ fn a_sqlite_file_is_opened_only_through_urdr() {
         let (_, out) = run(b, ws.path(), &[]);
         assert_eq!(
             state_lines(&out, "sqlite.rs", "no-sqlite-open"),
-            ["4", "8"],
+            ["4", "8", "12"],
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// Product code looks at a file it holds no store on through `open_probe`: `urdr::open_readonly` is a finding (line 12 of
+/// the fixture), `open_probe` is not (line 16), and a test may still use `open_readonly` (the test module of
+/// `test_open.rs` has one, and only its `rusqlite` open is a finding).
+#[test]
+fn a_probe_is_open_probe_and_never_open_readonly() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let at = state_lines(&out, "sqlite.rs", "no-sqlite-open");
+        assert!(at.contains(&"12".to_string()), "{out}");
+        assert!(!at.contains(&"16".to_string()), "{out}");
+        assert_eq!(
+            state_lines(&out, "test_open.rs", "no-sqlite-open"),
+            ["5"],
             "{out}"
         );
     })
@@ -1654,7 +1806,7 @@ fn the_store_rules_take_their_owner_from_the_store_row() {
         assert!(!out.contains("opened through `owner`"), "{out}");
         assert_eq!(
             state_lines(&out, "sqlite.rs", "no-sqlite-open"),
-            ["4", "8"],
+            ["4", "8", "12"],
             "{out}"
         );
         put(b, &table, own("stately")).unwrap();
@@ -1856,7 +2008,7 @@ fn the_store_page_is_generated_from_the_store_map() {
 /// The exit code of `cargo clippy ARGS` on the feature-gate fixture (its own temp target dir).
 fn clippy_on_feature_gate(b: &saman::Blocking, args: &[&str]) -> i32 {
     let target = tempfile::tempdir().unwrap();
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let cargo = stig::var("CARGO").unwrap_or_else(|| "cargo".into());
     let out = Command::new(cargo)
         .args(["clippy", "--offline", "--manifest-path"])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/feature_gate/Cargo.toml"))
@@ -1911,6 +2063,73 @@ fn a_flush_outside_the_files_owner_is_refused() {
     .unwrap();
 }
 
+/// In a module that writes files of a project, only the safe write writes: each other write is a finding, a test's is not.
+#[test]
+fn a_write_past_the_safe_write_is_refused_in_a_module_that_writes_project_files() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/project_write.rs",
+            "[files/project-write-past-safe-write]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["9", "10", "11", "12", "14"], "{out}");
+    })
+    .unwrap();
+}
+
+/// In a module that holds files with texts, only the one function removes a file.
+#[test]
+fn a_removal_outside_the_one_function_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/removal.rs",
+            "[files/project-write-past-safe-write]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["10", "15", "19", "23", "27"], "{out}");
+    })
+    .unwrap();
+}
+
+/// The seccomp listener is njosn's alone: each name of one is a finding outside the owner.
+#[test]
+fn no_listener_outside_owner_refuses_each_pattern() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let hits = lines(
+            &out,
+            "crates/bad/src/listener.rs",
+            "[seccomp-listener/no-listener-outside-owner]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        // the flag, the answer, the ioctl, the continue flag, the add-fd flag, the number, and rustix's `pidfd_getfd`
+        assert_eq!(at, ["3", "4", "5", "6", "7", "8", "13"], "{out}");
+    })
+    .unwrap();
+}
+
+/// A filter that has no listener uses none of the names.
+#[test]
+fn a_filter_without_a_listener_stays_allowed() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("crates/bad/src/listener_free.rs")),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
 /// A WAL checkpoint is the store owner's sync thread's, in its one file (`sync.rs` of the owner's crate): the text
 /// `wal_checkpoint` in the code of another file is a finding, in the owner's own crate too. A test may name it.
 #[test]
@@ -1932,6 +2151,147 @@ fn a_wal_checkpoint_outside_the_owners_sync_file_is_refused() {
             .is_empty(),
             "{out}"
         );
+    })
+    .unwrap();
+}
+
+/// Only tests turn a test feature (`test-support`, `test-hooks`) on: a normal or build dependency that turns one on, and
+/// a product feature that names `<dep>/test-support` or `<dep>/test-hooks`, are findings at their manifest lines. A
+/// dev-dependency and the crate's own test features (which may forward to either name) are not, nor is any line of a
+/// crate that is only ever a dev-dependency (a test harness such as raun): all of it is test code.
+#[test]
+fn a_test_support_feature_turned_on_outside_the_tests_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        let found = lines(
+            &out,
+            "crates/hub/stately/Cargo.toml",
+            "[standards/no-test-support-in-deps]",
+        );
+        let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+        assert_eq!(at, ["11", "14", "23", "24"], "{out}");
+        // owner: its own test features; fuzzy: only a dev-dependency, so all of it is test code
+        for clean in ["crates/owner/Cargo.toml", "crates/fuzzy/Cargo.toml"] {
+            assert!(
+                lines(&out, clean, "[standards/no-test-support-in-deps]").is_empty(),
+                "{clean}: {out}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// Only the store owner depends on `rusqlite`: a crate's own dependency on it is a finding at its manifest's line, the
+/// owner's is not.
+#[test]
+fn a_crate_but_the_store_owner_that_depends_on_rusqlite_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        let found = lines(
+            &out,
+            "crates/hub/stately/Cargo.toml",
+            "[store/no-sqlite-dep]",
+        );
+        let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+        assert_eq!(at, ["10"], "{out}");
+        assert!(
+            lines(&out, "crates/owner/Cargo.toml", "[store/no-sqlite-dep]").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// A struct field, a `static` or a typed `let` that holds a `Connection` (rusqlite's or urdr's, by path, `use` or inside
+/// another type) is a finding outside the store owner; a borrowed one (`&Connection`), another crate's `Connection` and
+/// test code are not. Test code includes code that only `test-support` builds (`no-test-support-in-deps` keeps it out
+/// of a product build); a cfg that also holds outside the tests (`any(test, unix)`) is product code.
+#[test]
+fn a_connection_held_outside_the_store_owner_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "conn.rs", "no-raw-connection"),
+            ["5", "6", "10", "13", "43"],
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// SQL text that starts with `pragma` (any case, after blanks) is a finding outside the store owner: the owner sets a
+/// store's pragmas. A `pragma_…` table function inside a query, the owner's own text and test code are not.
+#[test]
+fn a_pragma_outside_the_store_owner_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "pragma.rs", "no-pragma"),
+            ["2", "3"],
+            "{out}"
+        );
+        assert!(
+            lines(&out, "crates/owner/src/sync.rs", "[store/no-pragma]").is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// A test opens a store on one path a second time only after the first one's end (the lease review: "restart = end,
+/// then open"; a drop on a runtime asks the store thread to stop and frees the lease later). The open is the call, or a
+/// helper of the file that opens and does not end; the path is the call's argument text. A drop between is no end; an
+/// end, another file, a helper that ends its own store, product code and the store owner's tests are not findings.
+#[test]
+fn a_test_that_opens_a_store_again_with_no_end_between_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        assert_eq!(
+            state_lines(&out, "reopen.rs", "reopen-without-end"),
+            ["29", "41"],
+            "{out}"
+        );
+        assert!(
+            lines(
+                &out,
+                "crates/owner/src/reopen_own.rs",
+                "[store/reopen-without-end]"
+            )
+            .is_empty(),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+/// `reopen-without-end` is enforced in every crate, marked `state` or not: a crate not marked `state` fails on each of
+/// its findings, which go when the file goes.
+#[test]
+fn reopen_without_end_is_enforced_on_a_crate_not_marked_state() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "stately = { clean = true, state = true }",
+                "stately = { clean = true }",
+            ),
+        )
+        .unwrap();
+        let (_, with) = run(b, ws.path(), &[]);
+        eitri::fs::remove_file(b, ws.path().join("crates/hub/stately/src/reopen.rs")).unwrap();
+        let (_, without) = run(b, ws.path(), &[]);
+        assert_eq!(enforced(&with), enforced(&without) + 2, "{with}");
     })
     .unwrap();
 }

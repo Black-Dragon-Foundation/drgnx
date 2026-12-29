@@ -81,12 +81,58 @@ fn is_read(m: &Msg) -> bool {
 
 /// The next request of METHOD (the ones before it are dropped).
 async fn until(stub: &mut Stub, method: &str) -> Value {
-    loop {
-        let r = stub.next().await;
-        if r["method"] == method {
-            return r;
+    // one bound: a request that never comes fails the test with its name, never a wait with no end
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let r = stub.next().await;
+            if r["method"] == method {
+                return r;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the hub stub never got a `{method}` request"))
+}
+
+/// The next request that is the index's: the Explorer's (`explorer/list`, the follow of its bus store) is the Explorer's own
+/// test's (`tests/explorer.rs`), and the start page's (`status`) is the start page's. They arrive in no fixed order beside
+/// the index's.
+async fn next_index(stub: &mut Stub) -> Value {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let r = stub.next().await;
+            if !is_other(&r) {
+                return r;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the hub stub never got a request of the index's"))
+}
+
+/// A request that is not the index's: the Explorer's listing, the start page's read of the hub's status, or a subscription
+/// (the link sends every followed store's cursor again each time a store joins, so the store the index follows may be any of
+/// its cursors).
+fn is_other(r: &Value) -> bool {
+    r["method"] == "explorer/list" || r["method"] == "status" || r["method"] == "bus/subscribe"
+}
+
+/// Whether the request R subscribes to STORE (among its cursors).
+fn follows(r: &Value, store: &str) -> bool {
+    r["method"] == "bus/subscribe"
+        && r["params"]["cursors"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| c["store"] == store))
+}
+
+/// No more of the index's requests wait (the others are left out).
+fn no_more_index(stub: &mut Stub) -> bool {
+    while let Some(r) = stub.try_next() {
+        if !is_other(&r) {
+            return false;
         }
     }
+    true
 }
 
 /// `search/status`'s answer with STATE.
@@ -148,7 +194,7 @@ fn opened(
     let root = folder(b, dir, "proj");
     stub.answer("search/status", status(state, 3));
     let mut app = app_at(b, rt, dir, stub.socket());
-    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    assert!(app.open_now(b, &root).unwrap().redraws());
     // the first read answered: the state shows, and the store is followed after the list
     rt.drive(told(b, &mut app, is_read));
     assert!(app.index_state().is_ok());
@@ -157,10 +203,12 @@ fn opened(
             until(stub, "search/status").await["params"]["root"],
             root.to_string_lossy().as_ref()
         );
-        assert_eq!(
-            until(stub, "bus/subscribe").await["params"]["cursors"][0]["store"],
-            STORE
-        );
+        // the subscription that names the index's store (`hrafn-state/<id>`), whatever other stores it names too
+        loop {
+            if follows(&until(stub, "bus/subscribe").await, STORE) {
+                break;
+            }
+        }
     });
     (app, root)
 }
@@ -193,17 +241,14 @@ fn the_project_id_comes_from_the_hub(b) {
     answer["id"] = json!("main7");
     stub.answer("search/status", answer);
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    assert!(app.open_now(b, &root).unwrap().redraws());
     let methods = rt.block_on(async {
         let mut methods = Vec::new();
         loop {
             let r = stub.next().await;
             methods.push(r["method"].as_str().unwrap_or_default().to_owned());
-            // the settings follow subscribes first; the index's store is the one named `hrafn-state/<id>`
-            if r["method"] == "bus/subscribe"
-                && r["params"]["cursors"][0]["store"] != "settings"
-            {
-                assert_eq!(r["params"]["cursors"][0]["store"], "hrafn-state/main7");
+            // the subscription that names the index's store `hrafn-state/<id>`, of the hub's own id
+            if follows(&r, "hrafn-state/main7") {
                 break methods;
             }
         }
@@ -229,6 +274,30 @@ fn pause_calls_search_pause_for_the_project_root(b) {
     (stub, app, rt)
 }
 
+fn pause_resume_stop_delete_run_their_commands(b) {
+    // the document's buttons press the commands of the palette, with the controls as their object
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let (mut app, root) = opened(b, &rt, &mut stub, dir.path(), json!({"kind": "idle"}));
+    let controls = app.models().index.controls().erase();
+    for (id, method) in [
+        ("index.pause", "search/pause"),
+        ("index.resume", "search/resume"),
+        ("index.stop", "search/stop"),
+    ] {
+        assert_eq!(app.press(W, id, Some(controls)), Changed::Nothing);
+        let sent = rt.block_on(until(&mut stub, method));
+        assert_eq!(sent["params"]["root"], root.to_string_lossy().as_ref(), "{id}");
+    }
+    // the delete asks first: with the headless answer it keeps the index, so it sends nothing (`delete_still_asks`)
+    assert_eq!(app.press(W, "index.delete", Some(controls)), Changed::Nothing);
+    // the controls show the state the hub read: the read at open said idle
+    let m = app.models();
+    assert_eq!(m.index.shown(m.engine).state, "idle");
+    (stub, app, rt)
+}
+
 fn a_bus_change_of_the_root_rereads_the_status_once(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
@@ -238,8 +307,8 @@ fn a_bus_change_of_the_root_rereads_the_status_once(b) {
     stub.answer("search/status", status(json!({"kind": "running"}), 4));
     stub.push(&change(1));
     rt.block_on(told(b, &mut app, is_read));
-    assert_eq!(rt.block_on(stub.next())["method"], "search/status");
-    assert!(stub.try_next().is_none(), "one change is one read");
+    assert_eq!(rt.block_on(next_index(&mut stub))["method"], "search/status");
+    assert!(no_more_index(&mut stub), "one change is one read");
     let v = app.index_state().unwrap();
     assert_eq!(v.state, IndexState::Running);
     assert_eq!(v.files, 4);
@@ -271,8 +340,8 @@ fn a_resync_rereads_the_status_and_an_older_answer_is_dropped(b) {
     stub.answer("search/status", status(json!({"kind": "stopped"}), 7));
     stub.push(&resync(9));
     rt.block_on(told(b, &mut app, is_read));
-    assert_eq!(rt.block_on(stub.next())["method"], "search/status");
-    assert!(stub.try_next().is_none());
+    assert_eq!(rt.block_on(next_index(&mut stub))["method"], "search/status");
+    assert!(no_more_index(&mut stub));
     let v = app.index_state().unwrap();
     assert_eq!(v.state, IndexState::Stopped);
     assert_eq!(v.version, Some(at("i1", 9)));
@@ -286,14 +355,14 @@ fn no_hub_says_why(b) {
     let mut app = app_at(b, &rt, dir.path(), dir.path().join("none.sock"));
     assert_eq!(app.index_state().unwrap_err(), Missing::NoProject);
     let root = folder(b, dir.path(), "proj");
-    app.open_path(b, &root).unwrap();
+    app.open_now(b, &root).unwrap();
     match app.index_state() {
         Err(Missing::Hub(s)) => assert!(!s.is_ready(), "{s:?}"),
         other => panic!("the hub's own state says why: {other:?}"),
     }
     // an app with no hub link at all cannot change an index, and says so
     let mut alone = App::new(b).unwrap();
-    alone.open_path(b, &root).unwrap();
+    alone.open_now(b, &root).unwrap();
     assert!(alone.index_command("index.pause").is_err());
     let mut none = App::new(b).unwrap();
     assert!(none.index_command("index.pause").is_err(), "no project is open");
@@ -315,7 +384,12 @@ impl spurn::Presenter for Answers {
 }
 
 /// The index commands with a user who answers ANSWER to the question; what the stub saw of `search/delete`.
-fn delete_with(b: &saman::Blocking, answer: &'static str) -> (Vec<Value>, Vec<String>) {
+/// BUTTON: the delete is the document's button (a press with the controls as its object), not the command.
+fn delete_with(
+    b: &saman::Blocking,
+    answer: &'static str,
+    button: bool,
+) -> (Vec<Value>, Vec<String>) {
     // the question's pool is not the app's
     let ask_pool = Arc::new(saman::Executor::new(1).unwrap());
     let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
@@ -331,7 +405,15 @@ fn delete_with(b: &saman::Blocking, answer: &'static str) -> (Vec<Value>, Vec<St
     let mut stub = rt.drive(Stub::start(false));
     let (mut app, root) = opened(b, &rt, &mut stub, dir.path(), json!({"kind": "idle"}));
     app.set_ask(ask);
-    assert_eq!(app.index_command("index.delete").unwrap(), Changed::Nothing);
+    if button {
+        let controls = app.models().index.controls().erase();
+        assert_eq!(
+            app.press(W, "index.delete", Some(controls)),
+            Changed::Nothing
+        );
+    } else {
+        assert_eq!(app.index_command("index.delete").unwrap(), Changed::Nothing);
+    }
     // a later call is the barrier: what the stub saw before it is all that the delete sent
     let mut seen = Vec::new();
     let mut questions = Vec::new();
@@ -350,7 +432,10 @@ fn delete_with(b: &saman::Blocking, answer: &'static str) -> (Vec<Value>, Vec<St
                 if r["method"] == "search/pause" {
                     break;
                 }
-                seen.push(r);
+                // the reads that the link makes by itself are not what the delete sent
+                if r["method"] == "search/delete" {
+                    seen.push(r);
+                }
             }
         });
     }
@@ -376,7 +461,7 @@ fn delete_asks_and_is_never_agent_exposed() {
         assert_eq!(e.kind(), villa::Kind::Refused, "{id}");
     }
     // the user says yes: the question was asked, and the delete carries `confirm: true`
-    let (seen, asked) = saman::entry(|b| delete_with(b, "delete")).unwrap();
+    let (seen, asked) = saman::entry(|b| delete_with(b, "delete", false)).unwrap();
     assert_eq!(
         asked,
         ["Delete the index?"],
@@ -385,7 +470,24 @@ fn delete_asks_and_is_never_agent_exposed() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0]["params"]["confirm"], true);
     // the user says no: nothing is sent
-    let (seen, asked) = saman::entry(|b| delete_with(b, "keep")).unwrap();
+    let (seen, asked) = saman::entry(|b| delete_with(b, "keep", false)).unwrap();
+    assert_eq!(asked, ["Delete the index?"]);
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+#[test]
+fn delete_still_asks() {
+    // the index document's button asks as the command does: the question first, then `confirm: true` on a yes, nothing
+    // on a no
+    let (seen, asked) = saman::entry(|b| delete_with(b, "delete", true)).unwrap();
+    assert_eq!(
+        asked,
+        ["Delete the index?"],
+        "asked before anything was sent"
+    );
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["params"]["confirm"], true);
+    let (seen, asked) = saman::entry(|b| delete_with(b, "keep", true)).unwrap();
     assert_eq!(asked, ["Delete the index?"]);
     assert!(seen.is_empty(), "{seen:?}");
 }

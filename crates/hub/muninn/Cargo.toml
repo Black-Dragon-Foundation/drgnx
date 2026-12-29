@@ -1,21 +1,30 @@
 [package]
 name = "muninn"
-description = "Muninn, the hub's memory: Hrafn in the hub (the index of each project, its tiers, sources, engine and caches), the entity embedder, the vector server, the parse worker and the eval command, without the search method handlers"
+description = "Muninn, the hub's memory: Hrafn in the hub (the index of each project, its tiers, sources, engine and caches), the entity embedder, the vector server, the search method handlers, the parse worker and the eval command"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
 
+autotests = false  # tests/main.rs is the one binary of the test files
+
+[[test]]
+name = "it"
+path = "tests/main.rs"
+
 [features]
 # The hub's test-only surfaces: the power root, the tier-2 permits, the parse worker's in-process fixture and the
 # sandbox's test hooks. `ratatoskr/test-hooks` forwards to it.
-test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hrafn/test-hooks"]
+test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hrafn/test-hooks", "skald/test-grammars"]
+# The openers that take only a folder: only dev-dependencies turn it on.
+test-support = ["runstav/test-support"]
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }  # runtime.db and its kv (the consents, the remote pins)
+hefill = { path = "../hefill", version = "0.1.0" }  # the seen ledger of a read (`workbench`)
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings the index and the embedder read (the embed chain)
 dromi = { path = "../dromi", version = "0.1.0" }  # the parse worker's sandbox
 runstav = { path = "../runstav", version = "0.1.0" }
@@ -31,8 +40,10 @@ draugr = { path = "../draugr", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 skald = { path = "../skald", version = "0.1.0" }  # the language packs the parse worker loads
 skynja = { path = "../skynja", version = "0.1.0" }  # the engine's look at the GPU, read in this process (no `nvidia-smi`)
-huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
+toml.workspace = true  # .drgnx/searches.toml
+toml_edit.workspace = true  # sharing a search keeps the file's comments and rows
 annall.workspace = true
+hulda.workspace = true  # a vectors provider's token
 saman.workspace = true
 villa.workspace = true
 stig.workspace = true
@@ -44,7 +55,6 @@ lexopt.workspace = true
 libc.workspace = true
 rustix.workspace = true
 sha2.workspace = true
-rusqlite.workspace = true  # the history store's SQL (its tables are muninn's own, beside hrafn's)
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
@@ -60,12 +70,18 @@ subtle.workspace = true  # the vector server's token, compared in constant time
 inventory.workspace = true  # the commit history's `Schema` in urdr's registry
 
 [dev-dependencies]
-eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+runstav = { path = "../runstav", version = "0.1.0", features = ["test-support"] }  # `Stores::under`: a test's stores in one folder
+vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # the openers that take a folder
+proptest.workspace = true  # tests/search_{engine,manage}.rs: the state types over random events
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }  # `open_fixture`: a test's outside write
+eitri ={ path = "../eitri", version = "0.1.0", features = ["test-support"] }  # `fs::disk`: a delete held on one store file
+eykt ={ path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 tokio = { workspace = true, features = ["test-util"] }
 stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: a reading that goes stale on a clock a test moves
 saman ={ workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
 tempfile.workspace = true
+annall = { workspace = true, features = ["test-support"] }  # `daily::capture`: the log line of a slow question
 norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `schema::make_file`: a test puts a work.db in place
 
 [lints]

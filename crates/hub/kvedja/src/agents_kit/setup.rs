@@ -92,6 +92,11 @@ pub struct Change {
     pub what: Vec<String>,
     /// The file's new text; none: the file goes (it held only drgnx's entries).
     pub text: Option<String>,
+    /// The id of the text that the plan was made from; none when there was no file.
+    pub seen: Option<eitri::safe::Id>,
+    /// The file holds comments or trailing commas (JSONC, as Zed's settings): a rewrite would lose them, so the change
+    /// is the user's to make by hand and [`apply`] writes nothing.
+    pub by_hand: bool,
 }
 
 /// What a hook's command runs: the mark of drgnx's own hook entry, whatever binary it names or event it answers.
@@ -102,7 +107,8 @@ const HOOK_MARK: &str = " agents hook ";
 const CLAUDE_HOOKS: &[(&str, Option<&str>, &str)] = &[
     ("PreToolUse", Some("Bash"), "pre-bash"),
     ("PreToolUse", Some("Monitor"), "pre-monitor"),
-    ("PreToolUse", Some("Grep|Glob"), "pre-grep"),
+    ("PreToolUse", Some("Grep|Glob|Read"), "pre-grep"),
+    ("PreToolUse", Some("mcp__drgnx__.*"), "pre-mcp"),
     (
         "PreToolUse",
         Some("Edit|Write|MultiEdit|NotebookEdit"),
@@ -399,10 +405,30 @@ pub fn kinds_set_up(
     Ok(out)
 }
 
+/// Whether the agent of KIND (the hook's `--kind` word) has drgnx's server for the session in PROJECT: in the user's files
+/// or in the project's own. A kind the setup does not know has none.
+pub fn serves_kind(b: &saman::Blocking, home: &Path, project: &Path, kind: &str) -> bool {
+    let Ok(kind) = Kind::parse(kind) else {
+        return false;
+    };
+    [Scope::User, Scope::Project(project.to_path_buf())]
+        .into_iter()
+        .any(|scope| {
+            let s = Setup {
+                kind,
+                scope,
+                home: home.to_path_buf(),
+                bin: PathBuf::new(),
+                code: Vec::new(),
+            };
+            serves(b, &s).unwrap_or(false)
+        })
+}
+
 /// Whether S's kind is set up in its scope: drgnx's server is in the kind's servers file.
 fn serves(b: &saman::Blocking, s: &Setup) -> villa::Result<bool> {
     let w = s.wanted();
-    let (_, m) = read_json(b, &w.servers_file)?;
+    let (_, m, _) = read_json(b, &w.servers_file)?;
     Ok(m.get(w.servers_key).and_then(|v| v.get(SERVER)).is_some())
 }
 
@@ -414,7 +440,7 @@ const AGENTS_BLOCK: &str = "agents, for opencode and Zed";
 /// TEXT between the markers, each on its own line; the first names the block.
 fn block(name: &str, text: &str) -> String {
     format!(
-        "{BEGIN} {name} (ratatoskr agents setup writes this block; --remove takes it out) -->\n{}\n{END}\n",
+        "{BEGIN} {name} (drgnx agents setup writes this block; --remove takes it out) -->\n{}\n{END}\n",
         text.trim_end()
     )
 }
@@ -443,7 +469,7 @@ fn opencode_plugin(hooks: &[(&str, String)]) -> String {
     PLUGIN.replace("HOOKS_JSON", &Value::Object(map).to_string())
 }
 
-const PLUGIN: &str = r#"// drgnx's agent hooks for opencode: `ratatoskr agents setup` writes this file; --remove takes it out.
+const PLUGIN: &str = r#"// drgnx's agent hooks for opencode: `drgnx agents setup` writes this file; --remove takes it out.
 import { spawnSync } from "node:child_process";
 
 const HOOKS = HOOKS_JSON;
@@ -503,10 +529,15 @@ fn read(b: &saman::Blocking, p: &Path) -> villa::Result<Option<String>> {
     }
 }
 
-/// The JSON object at P (an empty one when the file is not there).
-fn read_json(b: &saman::Blocking, p: &Path) -> villa::Result<(Option<String>, Map<String, Value>)> {
+/// The JSON object at P (an empty one when the file is not there), and whether the file is JSONC: comments or trailing
+/// commas, as Zed's settings and VS Code's files allow. Such a file reads, but a rewrite would lose its comments, so
+/// its changes are the user's ([`Change::by_hand`]).
+fn read_json(
+    b: &saman::Blocking,
+    p: &Path,
+) -> villa::Result<(Option<String>, Map<String, Value>, bool)> {
     let Some(text) = read(b, p)? else {
-        return Ok((None, Map::new()));
+        return Ok((None, Map::new(), false));
     };
     let not = |why: String| {
         villa::Error::invalid(format!(
@@ -514,11 +545,44 @@ fn read_json(b: &saman::Blocking, p: &Path) -> villa::Result<(Option<String>, Ma
             p.display()
         ))
     };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(m)) => Ok((Some(text), m)),
-        Ok(_) => Err(not("not an object".into())),
-        Err(e) => Err(not(e.to_string())),
+    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+        return match v {
+            Value::Object(m) => Ok((Some(text), m, false)),
+            _ => Err(not("not an object".into())),
+        };
     }
+    // comments and trailing commas, nothing looser: the one JSONC reader (the one Zed and VS Code files need)
+    match skyggna::launch::jsonc(&text) {
+        Ok(Value::Object(m)) => Ok((Some(text), m, true)),
+        Ok(_) => Err(not("not an object".into())),
+        Err(e) => Err(not(format!("line {e}"))),
+    }
+}
+
+/// The JSON files of W that read as JSONC: its servers file when SERVERS, its hook file when HOOK.
+fn jsonc_files(w: &Wanted, servers: bool, hook: bool) -> Vec<&Path> {
+    let mut out = vec![];
+    if servers {
+        out.push(w.servers_file.as_path());
+    }
+    if let (true, Some((p, _))) = (hook, &w.hook) {
+        out.push(p.as_path());
+    }
+    out
+}
+
+/// CHANGES with those of the JSONC files JSONC marked as the user's to make by hand, each saying why.
+fn by_hand(mut changes: Vec<Change>, jsonc: &[&Path]) -> Vec<Change> {
+    for c in &mut changes {
+        if jsonc.contains(&c.path.as_path()) {
+            c.by_hand = true;
+            c.what.push(
+                "make this change by hand: the file holds comments or trailing commas, which a rewrite would lose"
+                    .into(),
+            );
+        }
+    }
+    changes
 }
 
 fn json_text(m: &Map<String, Value>) -> String {
@@ -613,6 +677,8 @@ fn change(p: &Path, old: Option<&str>, new: Option<String>, what: Vec<String>) -
         path: p.to_path_buf(),
         what,
         text: new,
+        seen: old.map(|o| eitri::safe::id(o.as_bytes())),
+        by_hand: false,
     })
 }
 
@@ -632,7 +698,7 @@ pub fn plan_with(
     let mut out = Vec::new();
     // every file is read before any change is planned: one that does not read stops the setup
     let first = s.wanted();
-    let (old, mut m) = read_json(b2, &first.servers_file)?;
+    let (old, mut m, servers_jsonc) = read_json(b2, &first.servers_file)?;
     // the tier the user set on drgnx's entry is theirs: a rewrite keeps it
     let kept = tier.or_else(|| {
         m.get(first.servers_key)
@@ -644,6 +710,7 @@ pub fn plan_with(
         Some((p, _)) => Some(read_json(b2, p)?),
         None => None,
     };
+    let jsonc = jsonc_files(&w, servers_jsonc, hook.as_ref().is_some_and(|h| h.2));
     let block_old = match &w.block {
         Some((p, _)) => read(b2, p)?,
         None => None,
@@ -684,7 +751,7 @@ pub fn plan_with(
         ));
     }
 
-    if let (Some((p, entries)), Some((old, mut st))) = (&w.hook, hook) {
+    if let (Some((p, entries)), Some((old, mut st, _))) = (&w.hook, hook) {
         let hooks = object(&mut st, "hooks");
         let mut what = Vec::new();
         let mut events: Vec<&str> = Vec::new();
@@ -719,7 +786,7 @@ pub fn plan_with(
             let ours: Vec<Value> = list.iter().filter(|e| has_our_hook(e)).cloned().collect();
             if ours != wanted {
                 what.push(format!(
-                    "{} the shell hooks of {agent_event} (ratatoskr agents hook)",
+                    "{} the shell hooks of {agent_event} (drgnx agents hook)",
                     if ours.is_empty() { "add" } else { "update" },
                 ));
                 without_our_hook(list);
@@ -758,18 +825,19 @@ pub fn plan_with(
             vec![what.into()],
         ));
     }
-    Ok(out)
+    Ok(by_hand(out, &jsonc))
 }
 
 /// The changes `--remove` makes: drgnx's entries out, the user's own kept.
 pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>> {
     let w = s.wanted();
     let mut out = Vec::new();
-    let (old, mut m) = read_json(b, &w.servers_file)?;
+    let (old, mut m, servers_jsonc) = read_json(b, &w.servers_file)?;
     let hook = match &w.hook {
         Some((p, _)) => Some(read_json(b, p)?),
         None => None,
     };
+    let jsonc = jsonc_files(&w, servers_jsonc, hook.as_ref().is_some_and(|h| h.2));
     let block_old = match &w.block {
         Some((p, _)) => read(b, p)?,
         None => None,
@@ -801,7 +869,7 @@ pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>>
         }
     }
 
-    if let (Some((p, _)), Some((Some(old), mut st))) = (&w.hook, hook) {
+    if let (Some((p, _)), Some((Some(old), mut st, _))) = (&w.hook, hook) {
         let mut changed = false;
         if let Some(hooks) = st.get_mut("hooks").and_then(Value::as_object_mut) {
             let events: Vec<String> = hooks.keys().cloned().collect();
@@ -857,37 +925,191 @@ pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>>
             vec!["remove drgnx's block".into()],
         ));
     }
-    Ok(out)
+    Ok(by_hand(out, &jsonc))
 }
 
-/// Writes CHANGES (each file replaced whole, through a rename; a file with no text removed).
-pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
+/// Writes CHANGES, each by the safe write over the text that the plan was made from (a file with no text is removed):
+/// what to tell of the texts that the writes set aside.
+pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<Vec<String>> {
+    // a JSONC file is never rewritten: nothing is written at all, so a setup is never half done
+    if let Some(c) = changes.iter().find(|c| c.by_hand) {
+        return Err(villa::Error::invalid(format!(
+            "{} holds comments or trailing commas, which a rewrite would lose: make its changes by hand ({}); nothing was written",
+            c.path.display(),
+            c.what
+                .iter()
+                .filter(|w| !w.starts_with("make this change by hand"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    let mut kept = Vec::new();
     for c in changes {
-        match &c.text {
-            Some(t) => {
-                if let Some(dir) = c.path.parent() {
-                    eitri::fs::create_dir_all(b, dir)?;
-                }
-                eitri::fs::write_atomic(b, &c.path, t)?;
+        if let (Some(_), Some(dir)) = (&c.text, c.path.parent()) {
+            eitri::fs::create_dir_all(b, dir)?;
+        }
+        let note = write_over(b, c)?;
+        kept.extend(note.map(|note| format!("{}: {note}", c.path.display())));
+        // drgnx's own folder (a skill's, `.opencode/drgnx`) goes when it is left empty
+        if c.text.is_none()
+            && let Some(dir) = c.path.parent()
+            && dir
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("drgnx"))
+        {
+            annall::done(eitri::fs::remove_dir(b, dir), "an emptied drgnx folder");
+        }
+    }
+    Ok(kept)
+}
+
+/// The file of change C written, when it still holds what the plan was made from: what to tell of a text set aside.
+fn write_over(b: &saman::Blocking, c: &Change) -> villa::Result<Option<String>> {
+    let new = c.text.as_deref().map(str::as_bytes);
+    let request = eitri::safe::Request {
+        path: &c.path,
+        expected: c.seen,
+        new,
+        mode: None,
+        op: "agents-setup",
+        // a settings file can be a link into another folder of the user's
+        root: Some(Path::new("/")),
+    };
+    match eitri::safe::write(b, &request) {
+        Ok(done) => Ok(eitri::safe::kept_note(&done.into_parts().1)),
+        Err(r) if new.is_some_and(|n| r.is_saved_already(eitri::safe::id(n))) => Ok(None),
+        Err(r) if new.is_none() && r.why == eitri::safe::Why::Gone && r.kept.is_empty() => Ok(None),
+        Err(r) => Err((*r).into()),
+    }
+}
+
+/// The program of drgnx's server entry in S's servers file, when it is an absolute path.
+fn entry_program(b: &saman::Blocking, s: &Setup) -> Option<PathBuf> {
+    let w = s.wanted();
+    let (_, m, _) = read_json(b, &w.servers_file).ok()?;
+    let command = m.get(w.servers_key)?.get(SERVER)?.get("command")?;
+    // the program, or (opencode) the list that starts with it
+    let program = command.get(0).unwrap_or(command).as_str()?;
+    Some(PathBuf::from(program)).filter(|p| p.is_absolute())
+}
+
+/// Each kind's user files that drgnx wrote, with the program FROM in them made TO: only the path of drgnx's own
+/// entries changes. A kind with nothing to change is not in the answer.
+pub fn repoint(
+    b: &saman::Blocking,
+    home: &Path,
+    from: &Path,
+    to: &Path,
+) -> Vec<(Kind, villa::Result<Vec<Change>>)> {
+    [Kind::Claude, Kind::Opencode, Kind::Zed]
+        .into_iter()
+        .map(|kind| {
+            let s = Setup {
+                kind,
+                scope: Scope::User,
+                home: home.to_path_buf(),
+                bin: to.to_path_buf(),
+                code: Vec::new(),
+            };
+            (kind, repoint_kind(b, &s, from))
+        })
+        .filter(|(_, changes)| !matches!(changes, Ok(c) if c.is_empty()))
+        .collect()
+}
+
+/// [`repoint`] of one kind: S is its user setup with the new program.
+fn repoint_kind(b: &saman::Blocking, s: &Setup, from: &Path) -> villa::Result<Vec<Change>> {
+    let w = s.wanted();
+    let (from, to) = (from.display().to_string(), s.bin.display().to_string());
+    let mut out = Vec::new();
+    let mut jsonc = Vec::new();
+
+    let (old, mut m, commented) = read_json(b, &w.servers_file)?;
+    let mut what = Vec::new();
+    if let Some(servers) = m.get_mut(w.servers_key).and_then(Value::as_object_mut) {
+        for (name, entry) in servers.iter_mut() {
+            if name != SERVER && !older_server(name) {
+                continue;
             }
-            None => {
-                match eitri::fs::remove_file(b, &c.path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
-                // drgnx's own folder (a skill's, `.opencode/drgnx`) goes when it is left empty
-                if let Some(dir) = c.path.parent()
-                    && dir
-                        .file_name()
-                        .is_some_and(|n| n.to_string_lossy().starts_with("drgnx"))
-                {
-                    annall::done(eitri::fs::remove_dir(b, dir), "an emptied drgnx folder");
-                }
+            let Some(command) = entry.get_mut("command") else {
+                continue;
+            };
+            // the program, or (opencode) the list that starts with it
+            let program = match command {
+                Value::Array(words) => words.first_mut(),
+                word => Some(word),
+            };
+            if let Some(program) = program.filter(|p| p.as_str() == Some(from.as_str())) {
+                *program = json!(to);
+                what.push(format!("the MCP server {name}: run {to}"));
             }
         }
     }
-    Ok(())
+    if !what.is_empty() {
+        out.extend(change(
+            &w.servers_file,
+            old.as_deref(),
+            Some(json_text(&m)),
+            what,
+        ));
+        jsonc.extend(commented.then_some(w.servers_file.as_path()));
+    }
+
+    // drgnx's hook is the command that starts with the program and `agents hook`: a hook of the user's that only
+    // holds those words somewhere stays
+    let mark = |program: &str| format!("{} agents hook ", sh(program));
+    let (from_mark, to_mark) = (mark(&from), mark(&to));
+    if let Some((path, _)) = &w.hook {
+        let (old, mut settings, commented) = read_json(b, path)?;
+        let mut what = Vec::new();
+        if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
+            for (event, list) in hooks.iter_mut() {
+                let entries = list.as_array_mut().into_iter().flatten();
+                for hook in entries
+                    .filter_map(|e| e.get_mut("hooks").and_then(Value::as_array_mut))
+                    .flatten()
+                {
+                    let moved = hook
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .and_then(|c| c.strip_prefix(&from_mark))
+                        .map(|rest| format!("{to_mark}{rest}"));
+                    if let Some(command) = moved {
+                        hook["command"] = json!(command);
+                        what.push(format!("the hook of {event}: run {to}"));
+                    }
+                }
+            }
+        }
+        if !what.is_empty() {
+            out.extend(change(
+                path,
+                old.as_deref(),
+                Some(json_text(&settings)),
+                what,
+            ));
+            jsonc.extend(commented.then_some(path.as_path()));
+        }
+    }
+
+    // opencode's plugin holds the same commands, each a JSON string
+    let quoted = |mark: &str| {
+        let text = json!(mark).to_string();
+        text[..text.len() - 1].to_owned()
+    };
+    for (path, _) in &w.files {
+        if !path.ends_with("plugin/drgnx-hook.js") {
+            continue;
+        }
+        let Some(old) = read(b, path)?.filter(|t| t.starts_with("// drgnx's agent hooks")) else {
+            continue;
+        };
+        let new = old.replace(&quoted(&from_mark), &quoted(&to_mark));
+        let what = vec![format!("the hooks: run {to}")];
+        out.extend(change(path, Some(&old), Some(new), what));
+    }
+    Ok(by_hand(out, &jsonc))
 }
 
 /// CHANGES as the plan's text: each file, then what changes in it.
@@ -939,7 +1161,7 @@ pub fn report(
                 Ok(b) => b,
                 Err(_) => {
                     out.push(format!(
-                        "agents: {} in {where_}: {} does not read (ratatoskr agents setup --kind {} {flag} --check)",
+                        "agents: {} in {where_}: {} does not read (drgnx agents setup --kind {} {flag} --check)",
                         kind.name(),
                         s.wanted().servers_file.display(),
                         kind.name()
@@ -950,6 +1172,14 @@ pub fn report(
             if !set_up {
                 continue;
             }
+            if let Some(program) = entry_program(b2, &s).filter(|p| !eitri::fs::present(b2, p)) {
+                out.push(format!(
+                    "agents: {} in {where_}: the program of its entry is missing: {} (drgnx agents setup --kind {} {flag})",
+                    kind.name(),
+                    program.display(),
+                    kind.name()
+                ));
+            }
             let stale = plan(b2, &s).map(|c| {
                 c.into_iter()
                     .filter(|c| c.what.iter().any(|w| !w.starts_with("remove")))
@@ -958,7 +1188,7 @@ pub fn report(
             out.push(match stale {
                 Ok(0) => format!("agents: {} in {where_}: current", kind.name()),
                 _ => format!(
-                    "agents: {} in {where_}: out of date (ratatoskr agents setup --kind {} {flag} --check)",
+                    "agents: {} in {where_}: out of date (drgnx agents setup --kind {} {flag} --check)",
                     kind.name(),
                     kind.name()
                 ),
@@ -967,9 +1197,11 @@ pub fn report(
     }
     if out.is_empty() {
         out.push(
-            "agents: no agent CLI is set up to use drgnx's tools (ratatoskr agents setup)"
-                .to_owned(),
+            "agents: no agent CLI is set up to use drgnx's tools (drgnx agents setup)".to_owned(),
         );
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

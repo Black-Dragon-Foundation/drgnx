@@ -221,7 +221,7 @@ fn the_compiled_in_manifests_are_the_packs_folder() {
         assert_eq!(compiled, folders);
         for (name, text) in skald::builtin::SOURCES {
             let on_disk =
-                eitri::read_string(b, &packs_dir().join(name).join("pack.eld"), 1 << 24).unwrap();
+                eitri::read_string(b, &packs_dir().join(name).join("pack.toml"), 1 << 24).unwrap();
             assert_eq!(*text, on_disk, "{name}");
             assert_eq!(skald::builtin::get(name).unwrap().pack, *name);
         }

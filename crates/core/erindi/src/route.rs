@@ -13,12 +13,18 @@ use stund::Instant;
 pub(crate) enum Outcome {
     /// The hub's result.
     Answer(Value),
-    /// The hub's error (its wire code and sentence).
-    Error { code: String, message: String },
+    /// The hub's error (its wire code and sentence, and its `data` when it has one).
+    Error {
+        code: String,
+        message: String,
+        data: Option<Value>,
+    },
     /// The deadline passed first.
     Timeout,
     /// The connection ended (or the link was closed) before an answer.
     Lost,
+    /// The call was never sent: the connection is of a hub that does not take it.
+    Refused,
 }
 
 /// A call that left the table.
@@ -77,6 +83,25 @@ impl<T> Route<T> {
     ) {
         self.waiting
             .push_front(Call::new(token, method, params, due, bytes));
+    }
+
+    /// Every queued call whose method fails TAKEN, as refused: it is not sent.
+    pub(crate) fn refuse_waiting(&mut self, taken: impl Fn(&str) -> bool) -> Vec<Done<T>> {
+        let mut out = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.waiting.len());
+        for c in self.waiting.drain(..) {
+            if taken(&c.method) {
+                kept.push_back(c);
+            } else {
+                out.push(Done {
+                    token: c.token,
+                    bytes: c.bytes,
+                    outcome: Outcome::Refused,
+                });
+            }
+        }
+        self.waiting = kept;
+        out
     }
 
     /// Every queued call, in order, now sent: its id, method and params.
@@ -246,7 +271,7 @@ mod tests {
                         let outcome = if ok {
                             Outcome::Answer(json!(id))
                         } else {
-                            Outcome::Error { code: "e".into(), message: String::new() }
+                            Outcome::Error { code: "e".into(), message: String::new(), data: None }
                         };
                         if let Some(d) = route.answer(id, outcome) {
                             prop_assert_eq!(Some(&d.token), ids.get(&id), "an answer reached another call");

@@ -299,6 +299,7 @@ impl Sandbox {
     #[cfg(target_os = "macos")]
     fn run_on(
         &self,
+        b: &saman::Blocking,
         spec: ValidSpec,
         command: Vec<String>,
         browser_hub: Option<OwnedFd>,
@@ -311,13 +312,14 @@ impl Sandbox {
             (BackendKind::Seatbelt, Some(p)) => p,
             _ => return Err(none::refusal("not on this system")),
         };
-        macos::prepare(&spec, &self.mac, program, &command).map(seatbelt_prepared)
+        macos::prepare(b, &spec, &self.mac, program, &command).map(seatbelt_prepared)
     }
 
     // Android and every other target: no backend; fails closed.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn run_on(
         &self,
+        _b: &saman::Blocking,
         spec: ValidSpec,
         command: Vec<String>,
         browser_hub: Option<OwnedFd>,
@@ -374,10 +376,12 @@ fn seatbelt_prepared(run: macos::Run) -> Prepared {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Probed {
     /// A root-owned bwrap, and the version it prints.
+    #[cfg(target_os = "linux")]
     Found(PathBuf, (u32, u32, u32)),
     /// None is root-owned, or its version cannot be read.
     Absent,
     /// Its `--version` did not finish in time: nothing is known of the bwrap (we stopped waiting).
+    #[cfg(target_os = "linux")]
     Late,
 }
 
@@ -389,18 +393,19 @@ pub(crate) fn host_bwrap(b: &saman::Blocking, only: Option<&std::path::Path>) ->
 
 /// The bwrap this host has: none off Linux.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn host_bwrap(_only: Option<&std::path::Path>) -> Probed {
+pub(crate) fn host_bwrap(_b: &saman::Blocking, _only: Option<&std::path::Path>) -> Probed {
     Probed::Absent
 }
 
 /// Whether this host is macOS, and then whether `/usr/bin/sandbox-exec` is there where only root can change it.
-pub(crate) fn host_macos() -> (bool, bool) {
+pub(crate) fn host_macos(b: &saman::Blocking) -> (bool, bool) {
     #[cfg(target_os = "macos")]
     {
-        (true, macos::find().is_ok())
+        (true, macos::find(b).is_ok())
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _only_when_used_elsewhere = b;
         (false, false)
     }
 }
