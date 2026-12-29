@@ -476,7 +476,7 @@ fn find_once(
     if old.is_empty() {
         return Err(RefuseWhy::OldEmpty);
     }
-    if old.trim_end_matches('\n').split('\n').count() > OLD_LINES {
+    if old.strip_suffix('\n').unwrap_or(&old).split('\n').count() > OLD_LINES {
         return Err(RefuseWhy::OldTooLong);
     }
     match place_in(lines, 0, lines.len(), &Find::Old(old.clone()), new) {

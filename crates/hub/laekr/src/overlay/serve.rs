@@ -69,6 +69,8 @@ pub struct Call<'a> {
     pub tool: &'a str,
     pub op: &'a str,
     pub args: Value,
+    /// The name of the checkout, for the line of a write of a call that did not name it.
+    pub named: Option<String>,
 }
 
 /// CALL, made by BY.
@@ -80,6 +82,7 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
         tool,
         op,
         args,
+        named,
     } = call;
     let Some(key) = session else {
         return refused("a change belongs to a session, and this call has none");
@@ -145,7 +148,7 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
     let answer = done.unwrap_or_else(|e| refused(e.to_string()));
     match write {
         Some(write) if !answer.refused => {
-            write_now(f, by, &svc, &seat, answer, write.message).await
+            write_now(f, by, &svc, &seat, answer, write.message, named).await
         }
         _ => answer,
     }
@@ -192,7 +195,13 @@ async fn write_now(
     seat: &Seat,
     mut answer: WorkbenchAnswer,
     message: Option<String>,
+    named: Option<String>,
 ) -> WorkbenchAnswer {
+    // the line of a write starts with its word; no other text of the answer is looked at
+    let in_named = |line: String| match &named {
+        Some(name) => line.replacen("written: ", &format!("written in {name}: "), 1),
+        None => line,
+    };
     let made = saman::lock(&seat.made).take();
     let Some(made) = made else {
         answer
@@ -203,13 +212,13 @@ async fn write_now(
     match write_made(f, by, svc, seat, &made, message).await {
         Ok(rest) => match &made.plain {
             // the call did what it asked: its own words, the other files that went with them, and what the commit said
-            Some(plain) => answer.text = written_line(plain, &made.also(), &rest),
+            Some(plain) => answer.text = in_named(written_line(plain, &made.also(), &rest)),
             None => {
                 let paths: Vec<&str> = made.texts.keys().map(String::as_str).collect();
                 answer.text.push('\n');
                 answer
                     .text
-                    .push_str(&written_line(&paths.join(", "), &[], &rest));
+                    .push_str(&in_named(written_line(&paths.join(", "), &[], &rest)));
             }
         },
         Err((why, written)) => {
@@ -298,14 +307,16 @@ async fn write_made(
 pub(super) fn earlier(made: &super::Touched) -> Option<String> {
     let held: Vec<&str> = made
         .held
-        .difference(&made.allowed)
-        .map(String::as_str)
+        .iter()
+        .filter(|(path, _)| !made.allowed.contains(*path))
+        .map(|(_, what)| what.as_str())
         .collect();
     (!held.is_empty()).then(|| {
         format!(
-            "your overlay already held a change of {} from an earlier call: `tx op=check`, then `tx op=commit` \
-             writes all of it",
-            held.join(", ")
+            "your overlay already held a change of {} from an earlier call (it can be of another agent of your \
+             session), and this call's text is in the overlay beside it. `tx op=commit` writes BOTH: look with \
+             `tx op=check` first, or drop both with `tx op=discard`",
+            held.join("; ")
         )
     })
 }
@@ -459,6 +470,7 @@ pub async fn wire(
         tool,
         op,
         args,
+        named: None,
     };
     Ok(serve(f, By::User, call).await)
 }

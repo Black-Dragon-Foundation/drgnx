@@ -70,8 +70,8 @@ pub struct Seat {
 /// other call's change can come between.
 #[derive(Debug)]
 pub struct Touched {
-    /// Those of the touched files of which the overlay already held a change.
-    held: BTreeSet<String>,
+    /// Those of the touched files of which the overlay already held a change, each with the lines of that change.
+    held: BTreeMap<String, String>,
     /// The files of the call's token, when the overlay held exactly its texts as the call changed them.
     allowed: BTreeSet<String>,
     /// The text of each file that the call writes: of the files that it touched, and of the files of its token.
@@ -588,6 +588,26 @@ enum Handles {
 }
 
 /// The edit of SEAT's overlay, on the store's thread: all the changes of the call, or none when one of them is refused.
+/// PATH and the lines of BEFORE, the text of the overlay, that are not the text of DISK.
+fn changed_lines(path: &str, before: Option<&String>, disk: Option<&String>) -> String {
+    let (Some(before), Some(disk)) = (before, disk) else {
+        return path.to_owned();
+    };
+    let new: Vec<&str> = before.split_inclusive('\n').collect();
+    let old: Vec<&str> = disk.split_inclusive('\n').collect();
+    let head = new.iter().zip(&old).take_while(|(a, b)| a == b).count();
+    let tail = new[head..]
+        .iter()
+        .rev()
+        .zip(old[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    match (head + 1, new.len() - tail) {
+        (first, last) if last > first => format!("{path}, lines {first}-{last}"),
+        (first, _) => format!("{path}, line {first}"),
+    }
+}
+
 fn edit_in<T>(
     b: &saman::Blocking,
     st: &mut Store,
@@ -687,7 +707,14 @@ fn edit_in<T>(
             held: touched
                 .iter()
                 .filter(|(path, _)| base.contains_key(path))
-                .map(|(path, _)| path.clone())
+                .map(|(path, _)| {
+                    let what = changed_lines(
+                        path,
+                        before.get(path),
+                        disk.get(path).and_then(Option::as_ref),
+                    );
+                    (path.clone(), what)
+                })
                 .collect(),
             allowed,
             texts: left,

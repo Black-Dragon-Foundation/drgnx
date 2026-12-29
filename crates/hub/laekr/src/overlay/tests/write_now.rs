@@ -65,7 +65,8 @@ fn a_call_writes_what_it_changed_and_nothing_that_was_there_before() {
         // the overlay holds the first change now: a second call may not write it with its own
         let second = made(&svc, &s, vec![line("a.txt", 5, "FIVE\n")]).await;
         let why = earlier(&second).expect("the first change is not this call's");
-        assert!(why.contains("a.txt"), "{why}");
+        assert!(why.contains("a.txt, line 1"), "{why}");
+        assert!(why.contains("writes BOTH"), "{why}");
     });
 }
 

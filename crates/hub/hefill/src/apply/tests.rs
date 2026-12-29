@@ -592,6 +592,10 @@ fn an_old_text_of_more_than_forty_lines_is_refused() {
     assert_eq!(text, lines);
     assert_eq!(refused_why(&out), Some(&RefuseWhy::OldTooLong));
     assert!(out.line(&MAIN).contains("more than 40 lines"), "{out:?}");
+    // empty lines at its end are lines of it too
+    let padded = format!("line 1\n{}", "\n".repeat(40));
+    let (_, out) = old_new(&padded, &padded, "x\n");
+    assert_eq!(refused_why(&out), Some(&RefuseWhy::OldTooLong));
     let forty: String = (1..=40).map(|i| format!("line {i}\n")).collect();
     let (text, _) = old_new(&forty, &forty, "x\n");
     assert_eq!(text, "x\n");

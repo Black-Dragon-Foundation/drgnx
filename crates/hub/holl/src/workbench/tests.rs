@@ -183,6 +183,67 @@ fn repo_in(b: &saman::Blocking, dir: &std::path::Path, name: &str) -> std::path:
     eitri::fs::canonicalize(b, r).unwrap()
 }
 
+/// What `checkouts_of` says of a repository with one commit after PREPARE, for a write of PATHS from it.
+fn checkouts_after(
+    paths: &[&str],
+    prepare: impl FnOnce(&saman::Blocking, &std::path::Path),
+) -> Result<Option<(String, Vec<String>)>, ()> {
+    let d = tempfile::tempdir().unwrap();
+    let paths = paths.iter().map(|p| (*p).to_owned()).collect();
+    saman::entry(|b| {
+        let repo = repo_in(b, d.path(), "p");
+        prepare(b, &repo);
+        saman::block_on_current(tree::checkouts_of(repo, paths))
+    })
+    .unwrap()
+}
+
+/// A linked worktree of the repository at DIR, in `.claude/worktrees/NAME`.
+fn worktree_in(b: &saman::Blocking, dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let at = dir.join(".claude/worktrees").join(name);
+    let ok = crate::proc::Command::new("git")
+        .args(["worktree", "add", "-q", "-b", name])
+        .arg(&at)
+        .current_dir(dir)
+        .status(b)
+        .unwrap()
+        .success();
+    assert!(ok, "git worktree add {name}");
+    at
+}
+
+#[test]
+fn a_worktree_whose_folder_is_gone_is_no_checkout() {
+    let there = checkouts_after(&[], |b, repo| {
+        worktree_in(b, repo, "w");
+    });
+    assert_eq!(there, Ok(Some(("p".to_owned(), vec!["w".to_owned()]))));
+    let gone = checkouts_after(&[], |b, repo| {
+        let at = worktree_in(b, repo, "w");
+        eitri::fs::remove_dir_all(b, at).unwrap();
+    });
+    assert_eq!(gone, Ok(None));
+}
+
+#[test]
+fn a_path_in_a_nested_repository_asks_for_its_checkouts() {
+    let said = checkouts_after(&["sub/README"], |b, repo| {
+        worktree_in(b, repo, "w");
+        let sub = repo_in(b, repo, "sub");
+        worktree_in(b, &sub, "n");
+    });
+    assert_eq!(said, Ok(Some(("sub".to_owned(), vec!["n".to_owned()]))));
+}
+
+#[test]
+fn a_repository_that_its_files_do_not_show_has_an_unknown_count_of_checkouts() {
+    let said = checkouts_after(&[], |b, repo| {
+        let config = repo.join(".git/config");
+        let text = eitri::read_string(b, &config, 1 << 16).unwrap();
+        eitri::fs::write(b, &config, format!("{text}[include]\n\tpath = /dev/null\n")).unwrap();
+    });
+    assert_eq!(said, Err(()));
+}
 /// An agent process of KIND (a `sleep`) working in DIR: the child and its bridge identity `ext:KIND:PID-HASH`.
 fn agent_in(b: &saman::Blocking, kind: &str, dir: &std::path::Path) -> (draugr::StdChild, AgentId) {
     let kid = crate::proc::Command::new("sleep")
@@ -504,6 +565,22 @@ fn each_argument_of_the_workbench_is_known_to_hold_a_place_or_none() {
                 op.op,
             );
         }
+    }
+}
+
+/// A definition with a proof is the proof of a rename, a change of a signature and a move; a name is none.
+#[test]
+fn a_proven_definition_is_the_proof_of_the_changes_of_it() {
+    let handle = "H:src/a.rs:1-2@186b349f0dfd.3.e3836c2c~9d902ca33be1";
+    for op in ["rename", "signature", "move"] {
+        assert!(
+            tree::proven(op, &serde_json::json!({"def": handle, "to": "x"})),
+            "{op}"
+        );
+        assert!(
+            !tree::proven(op, &serde_json::json!({"def": "src/a.rs:1-2", "to": "x"})),
+            "{op}"
+        );
     }
 }
 
