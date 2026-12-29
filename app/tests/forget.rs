@@ -33,6 +33,8 @@ fn files_with(b: &saman::Blocking, dir: &Path, text: &str) -> Vec<PathBuf> {
                 folders.push(e.path());
             } else if kind.is_file() {
                 let bytes = eitri::fs::read(b, e.path()).unwrap();
+                // a pack of the history is compressed; the other files are not
+                let bytes = skra::history::unpacked(&bytes).unwrap_or(bytes);
                 if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
                     out.push(e.path());
                 }

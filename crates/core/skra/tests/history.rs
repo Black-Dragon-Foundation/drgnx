@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use skra::history::{Entry, Gone, History, Limits, Why};
+use skra::history::{Entry, Gone, History, Limits, Why, unpacked};
 use skra::{
     DocId, EventId, Journal, JournalPos, Keep, Made, Settled, Step, StepEdit, StepKind, Version,
     WriterId, content_hash, doc_id_of,
@@ -189,7 +189,7 @@ impl Bed {
     fn packed(&self, b: &saman::Blocking) -> Vec<u8> {
         packs(b, &self.folder())
             .iter()
-            .flat_map(|p| eitri::fs::read(b, p).expect("a pack"))
+            .flat_map(|p| unpacked(&eitri::fs::read(b, p).expect("a pack")).expect("zstd"))
             .collect()
     }
 
@@ -309,7 +309,7 @@ fn a_secret_that_was_typed_key_by_key_is_in_no_pack() {
         bed.save(b, "c");
         let packed: Vec<u8> = packs(b, &bed.folder())
             .iter()
-            .flat_map(|p| eitri::fs::read(b, p).expect("a pack"))
+            .flat_map(|p| unpacked(&eitri::fs::read(b, p).expect("a pack")).expect("zstd"))
             .collect();
         assert!(!packed.is_empty());
         assert!(!packed.windows(4).any(|w| w == b"AKIA"));
@@ -602,7 +602,7 @@ fn a_forgotten_text_is_in_no_pack() {
         assert_eq!((done.cleaned, done.failed.len()), (1, 0));
         let packed: Vec<u8> = packs(b, &bed.folder())
             .iter()
-            .flat_map(|p| eitri::fs::read(b, p).expect("a pack"))
+            .flat_map(|p| unpacked(&eitri::fs::read(b, p).expect("a pack")).expect("zstd"))
             .collect();
         assert!(!packed.windows(8).any(|w| w == b"the-word"));
         history.end(b);

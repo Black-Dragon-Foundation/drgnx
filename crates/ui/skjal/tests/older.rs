@@ -228,6 +228,8 @@ fn found(b: &saman::Blocking, dir: &Path, what: &str) -> usize {
             n += found(b, &path, what);
         } else {
             let bytes = eitri::fs::read(b, &path).expect("a file");
+            // a pack is compressed; the other files are not
+            let bytes = skra::history::unpacked(&bytes).unwrap_or(bytes);
             n += usize::from(bytes.windows(what.len()).any(|w| w == what.as_bytes()));
         }
     }
@@ -267,12 +269,12 @@ fn measure_the_open_of_a_file_with_a_long_history() {
             }
         }
         ed.save(b, &mut d);
-        let lap = stund::Lap::start();
+        let from = stund::real::Instant::now();
         let list = Timeline::read(b, &ed.history, &ed.path).expect("the list");
-        let read = lap.secs();
-        let lap = stund::Lap::start();
+        let read = from.elapsed().as_secs_f64();
+        let from = stund::real::Instant::now();
         let d = ed.restart(b, d);
-        let open = lap.secs();
+        let open = from.elapsed().as_secs_f64();
         annall::cli_out(&format!(
             "a history of {} changes: the list in {read:.3} s, the open of the file in {open:.3} s",
             list.changes.len()

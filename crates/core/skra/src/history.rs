@@ -814,6 +814,14 @@ fn packs_in(b: &saman::Blocking, folder: &Path) -> villa::Result<Vec<(u32, PathB
     Ok(packs)
 }
 
+/// The level of zstd that a pack is compressed with.
+const LEVEL: i32 = 3;
+
+/// The framed entries of the bytes of a pack. A pack is one zstd stream.
+pub fn unpacked(bytes: &[u8]) -> villa::Result<Vec<u8>> {
+    Ok(zstd::stream::decode_all(bytes)?)
+}
+
 fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
     let bytes = match eitri::fs::read_capped(b, path, MOST) {
         Ok(bytes) => bytes,
@@ -821,6 +829,7 @@ fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
+    let bytes = unpacked(&bytes)?;
     let mut at = 0;
     let mut entries = Vec::new();
     while let Some((payload, n)) = unframe(&bytes[at..]) {
@@ -843,7 +852,7 @@ fn write_pack(b: &saman::Blocking, path: &Path, entries: &[Entry]) -> villa::Res
     for e in entries {
         e.put(&mut bytes);
     }
-    put_file(b, path, &bytes)
+    put_file(b, path, &zstd::bulk::compress(&bytes, LEVEL)?)
 }
 
 /// The places of the secret characters in the text after the entries, as ranges of characters.
@@ -1206,9 +1215,8 @@ impl Owner {
             None => cut(&self.cuts, &path, new, !packs.is_empty()),
         };
         said_once(&pack, &mut new);
-        // a history begins with text
-        let text = |e: &Entry| matches!(e, Entry::Step(_) | Entry::Other(_));
-        let adds = !(new.is_empty() || packs.is_empty() && !new.iter().any(text));
+        // with nothing before it, a gap for what is not kept at all says nothing; a change that was too large does
+        let adds = !(new.is_empty() || why.is_some() && packs.is_empty());
         if !adds && !masked_old {
             return Ok(());
         }

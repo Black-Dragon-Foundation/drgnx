@@ -114,7 +114,8 @@ writes it.
 The file `gone` of a folder says why its oldest changes are gone: their age or the size limit. The words of the undo say
 which of the two.
 
-The packs are not compressed.
+A pack is one zstd stream (level 3). The limit of a pack (256 KB) counts the changes before compression; the limits of
+the disk count the files.
 
 ## Crashes
 
