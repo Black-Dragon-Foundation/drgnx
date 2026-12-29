@@ -76,18 +76,20 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                 .width(Size::Fill(1.0))
                 .max_height(size::CODE_MOST)
                 .reader();
-            ui.row(|ui| {
-                ui.icon(|_| mynd::Icon("shield"))
-                    .width(Lp(size::CHEVRON))
-                    .height(Lp(size::KEY))
-                    .colour(T::Muted);
-                ui.label(&c.reason)
-                    .style(Style::Label)
-                    .colour(T::Muted)
-                    .width(Size::Fill(1.0))
-                    .wrap();
-            })
-            .gap(Lp(size::TREE_GAP));
+            if !c.reason.is_empty() {
+                ui.row(|ui| {
+                    ui.icon(|_| mynd::Icon("shield"))
+                        .width(Lp(size::CHEVRON))
+                        .height(Lp(size::KEY))
+                        .colour(T::Muted);
+                    ui.label(&c.reason)
+                        .style(Style::Label)
+                        .colour(T::Muted)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                })
+                .gap(Lp(size::TREE_GAP));
+            }
             ui.row(move |ui| {
                 ui.each(core.choices, choice);
             })

@@ -344,6 +344,20 @@ fn the_buttons_are_the_options_of_the_agent() {
     );
 }
 
+// Proves: a question that asks for no permission says nothing of a grant.
+#[test]
+fn a_question_with_its_own_answers_says_nothing_of_a_grant() {
+    let row = made(
+        "s",
+        json!({ "requests": [{
+            "id": 1,
+            "title": "Which name?",
+            "options": [{ "id": "a", "name": "ledger_row", "kind": "" }],
+        }] }),
+    );
+    assert_eq!(ask_reason("Claude", &row.requests[0]), "");
+}
+
 // Proves: a command of several lines keeps them, and a file that its title names is not there twice.
 #[test]
 fn a_question_shows_the_whole_command() {

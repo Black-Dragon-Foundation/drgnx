@@ -665,7 +665,8 @@ pub(crate) fn answers(ask: &RowRequest) -> Vec<Answer> {
     out
 }
 
-/// Why the user is asked, and what the second button does when ASK has it.
+/// Why the user is asked, and what the second button does when ASK has it. Empty for a question that asks for no
+/// permission: it has nothing to do with a grant.
 pub(crate) fn ask_reason(name: &str, ask: &RowRequest) -> String {
     let always = ask.options.iter().any(|o| o.kind == "allow_always");
     if always {
@@ -677,8 +678,10 @@ pub(crate) fn ask_reason(name: &str, ask: &RowRequest) -> String {
                 "steps"
             }
         )
-    } else {
+    } else if ask.options.iter().any(|o| o.kind == "allow_once") {
         "Outside its grant.".to_owned()
+    } else {
+        String::new()
     }
 }
 
