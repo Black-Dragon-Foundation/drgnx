@@ -27,6 +27,9 @@ keeps the tab.
 Press `shift` with any of these keys to select. You can also drag in the text. Click two times to select a word, and
 three times to select a line. `ctrl+a` selects all, and `ctrl+c` copies the selection. One copy takes at most 8 MiB.
 
+The pointer is a text cursor over text that you can select or change, an arrow over rows, buttons and tabs, and a double
+arrow over a divider that you can drag.
+
 These are the keys of the VS Code profile. The Emacs profile has its own keys ([text pane](../develop/text-pane.md)).
 
 ## What you see in special cases

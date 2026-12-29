@@ -8,7 +8,7 @@ use glitnir::prim::Prim;
 use kvardi::Lp;
 use mot::Token;
 use mynd::kit::{State, Tone, size};
-use mynd::{Args, BoxFact, Documents};
+use mynd::{Args, BoxFact, Documents, Style, Under};
 
 /// The boxes of a document that shows BUILD's parts.
 fn boxes(build: impl Fn(&mut mynd::Ui) + 'static) -> Vec<BoxFact> {
@@ -148,6 +148,48 @@ fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
         docs.click_focus(&mut e, 1, off);
         assert!(docs.focused(1).is_some());
         assert_eq!(docs.focus_press(1), None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn only_a_link_that_can_be_pressed_is_a_link_to_the_pointer() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", |ui, _| {
+            ui.list_row(|ui| {
+                ui.label("name");
+                ui.label("link").style(Style::Link).press("a.run", None);
+                ui.label("words").style(Style::Link);
+            })
+            .press("a.run", None);
+            ui.list_row(|ui| {
+                ui.label("off").style(Style::Link).press("a.run", None);
+            })
+            .disabled();
+            ui.label("shown");
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        for (word, under) in [
+            ("name", Under::Other),
+            ("link", Under::Link),
+            ("words", Under::Other),
+            ("off", Under::Other),
+            ("shown", Under::Other),
+        ] {
+            let r = text(&all, word).rect;
+            let middle = (Lp(r.x.0 + r.w.0 / 2.0), Lp(r.y.0 + r.h.0 / 2.0));
+            assert_eq!(docs.under(1, middle), under, "{word}");
+        }
+        assert_eq!(docs.under(1, (Lp(399.0), Lp(599.0))), Under::Other);
+        assert_eq!(docs.under(2, (Lp(1.0), Lp(1.0))), Under::Other);
     })
     .unwrap();
 }

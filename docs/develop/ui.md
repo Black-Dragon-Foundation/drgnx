@@ -568,6 +568,36 @@ Drags of tabs and dividers work in device px, on the card rectangles as they are
 by its painted place. A touchpad's distance is in window px; two presses are one gesture when they are at most 4 window
 px apart.
 
+### The shape of the pointer
+
+A view says nothing of the pointer's shape. `App::pointer_shape` (`app/src/pointer.rs`) is the one place that decides it,
+and it keeps nothing: the shape follows from what the last built frame has at the pointer. The first rule that fits wins:
+
+| What | Shape |
+|---|---|
+| A held divider, wherever the pointer is | resize, along its axis |
+| A held selection of text | text |
+| A held tab or scroll bar's thumb | default |
+| A divider between cards (`smidja`'s 2 px of slack too), when the palette is not over the window | resize, east-west or north-south |
+| The text of a file's view, or a field (`mynd::Under::Text`) | text |
+| Words with `Style::Link` or `Style::LinkSmall` and a `press` (`Under::Link`) | pointer |
+| All the rest: rows, buttons, tabs, line numbers, a scroll bar, text that is only shown, a disabled part | default |
+
+`Documents::under` reads the block tree, so a new view gets the right shape with no line of its own. A new kind of block
+that takes a text cursor is one line there.
+
+The run loop asks at two times. After the events of a step, when one of them was the pointer's, the shape goes out before
+the turn and before any frame. At the end of each step it is asked again: a scroll, a closed tab, the palette or a moved
+divider changes what is under a pointer that stays still. The shell drops a shape that the desktop shows already
+(`window_set_cursor` compares the enter serial, the shape and the scale), so a pointer that moves over one text sends
+nothing. There is no timer.
+
+A new enter has no shape on Wayland until the client says one: the desktop shows the shape of the surface before. The
+shell's reader thread therefore sends the default shape at the enter, with no wait for the UI thread, and the UI thread's
+shape follows it. A desktop without `wp_cursor_shape_v1` gets the UI thread's shape only, from the Xcursor theme.
+
+The edges of the window are the desktop's (it draws the frame and resizes), and so are their shapes. On macOS the shell's
+own band at the edges has its cursors (`crates/ui/skel/src/macos/resize.rs`).
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file

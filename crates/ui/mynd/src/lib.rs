@@ -35,6 +35,7 @@ mod scroll;
 pub mod spatial;
 mod store;
 mod ui;
+mod under;
 mod value;
 pub mod view;
 mod why;
@@ -57,6 +58,7 @@ pub use skuggsja::highlight::{HighlightOff, Told};
 pub use store::{DiskLook, DocStore};
 pub use tafl::{List, Obj, Rd, model};
 pub use ui::{BlockRef, Field, ListBlock, Track, Ui};
+pub use under::Under;
 pub use value::Icon;
 pub use view::{
     Erase, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked, Motion, PASTE_MAX,

@@ -213,8 +213,9 @@ pub struct App {
     pub(crate) palette: crate::palette::Models,
     /// Quick open's request and answer: [`crate::quick`] writes it.
     pub(crate) quick: crate::quick::Quick,
-    /// Where the pointer is, per window: a wheel step says no place of its own.
-    pub(crate) pointer: BTreeMap<u64, kvardi::WindowPos>,
+    /// The window that has the pointer, and where it is there: a wheel step says no place of its own, and the shape of
+    /// the pointer is what is there ([`App::pointer_shape`]).
+    pub(crate) pointer: Option<(u64, kvardi::WindowPos)>,
     /// The modifier keys that are held, as the shell said last: a press of the pointer says none of its own.
     pub(crate) mods: u32,
     /// The block the primary button went down on, and its window: a release elsewhere is no click.
@@ -482,7 +483,7 @@ impl App {
             welcome,
             palette,
             quick: Default::default(),
-            pointer: BTreeMap::new(),
+            pointer: None,
             mods: 0,
             pressed: None,
             embedder: None,
@@ -1107,6 +1108,7 @@ impl App {
         self.close_clipboards(id);
         self.end_view_drag(id);
         self.presses.remove(&id);
+        self.pointer = self.pointer.filter(|(os, _)| *os != id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
@@ -1193,13 +1195,13 @@ impl App {
             // wheel says none of its own.
             ShellEvent::PointerEnter(p) | ShellEvent::PointerMotion(p) => {
                 let at = self.window_pos(ev.window, p.at());
-                self.pointer.insert(ev.window, at);
+                self.pointer = Some((ev.window, at));
                 let got = self.pointer_move(ev.window, at);
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Button(p) => {
                 let at = self.window_pos(ev.window, p.at());
-                self.pointer.insert(ev.window, at);
+                self.pointer = Some((ev.window, at));
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
                     // a press ends what the status bar said of the last key
                     let scaled = if self.hush(ev.window) {
@@ -1288,6 +1290,7 @@ impl App {
             ShellEvent::PointerLeave(_) => {
                 let gone = self.docs.documents().hover(ev.window, None);
                 w.dirty |= gone;
+                self.pointer = self.pointer.filter(|(os, _)| *os != ev.window);
                 self.end_view_drag(ev.window);
                 gone
             }
@@ -1363,9 +1366,10 @@ impl App {
 
     /// The wheel turned over window OS: the list under the pointer moves. A wheel's notch is three rows.
     fn scroll(&mut self, os: u64, s: &skel::event::ScrollEv) -> Changed {
-        let Some(at) = self.pointer.get(&os).map(|p| self.lp_at(os, *p)) else {
+        let Some((_, at)) = self.pointer.filter(|(over, _)| *over == os) else {
             return Changed::Nothing;
         };
+        let at = self.lp_at(os, at);
         let by = if s.v120y != 0 {
             mynd::Wheel::Rows(s.v120y as f32 / 120.0 * 3.0)
         } else {

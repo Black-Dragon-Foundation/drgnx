@@ -97,20 +97,9 @@ impl NhWindow {
         }
     }
 
-    /// Whether the band applies: a resizable window, not in full screen.
-    fn resizable(&self) -> bool {
-        let style = self.styleMask();
-        style.contains(NSWindowStyleMask::Resizable)
-            && !style.contains(NSWindowStyleMask::FullScreen)
-    }
-
     /// The edges a pointer at `ev`'s location grabs, if the band applies.
     fn band(&self, ev: &NSEvent) -> Option<Edges> {
-        if !self.resizable() {
-            return None;
-        }
-        let p = self.convertPointToScreen(ev.locationInWindow());
-        resize::hit(rect(self.frame()), (p.x, p.y), BAND)
+        edges_at(self, self.convertPointToScreen(ev.locationInWindow()))
     }
 
     /// The smallest frame: the content's minimum (`set_min_size`) with the title bar.
@@ -170,6 +159,17 @@ impl NhWindow {
             _ => false,
         }
     }
+}
+
+/// The edges of `window` that a press at `p` (screen points) grabs: none when it is not resizable or in full screen.
+pub fn edges_at(window: &NSWindow, p: NSPoint) -> Option<Edges> {
+    let style = window.styleMask();
+    if !style.contains(NSWindowStyleMask::Resizable)
+        || style.contains(NSWindowStyleMask::FullScreen)
+    {
+        return None;
+    }
+    resize::hit(rect(window.frame()), (p.x, p.y), BAND)
 }
 
 /// The system's resize cursor for `edges`: `frameResizeCursorFromPosition:inDirections:` where AppKit has it, the

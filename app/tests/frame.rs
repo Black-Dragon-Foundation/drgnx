@@ -993,6 +993,91 @@ mod window {
         .unwrap();
     }
 
+    impl Recorder {
+        fn pointer(&self, b: &saman::Blocking, at: (f32, f32)) {
+            self.control(
+                b,
+                &format!(r#"{{"cmd":"pointer","pos":[{},{}]}}"#, at.0, at.1),
+            );
+        }
+
+        /// The first pointer shape that the editor asked for since the entry SEQ of the input log, and its own entry's
+        /// number; 10 s only ends an editor that asks for none.
+        fn shape_after(&self, b: &saman::Blocking, seq: u64) -> (String, u64) {
+            let got = self.control(
+                b,
+                &format!(
+                    r#"{{"cmd":"wait","for":"input","req":"set_shape","since":{},"timeout_ms":10000}}"#,
+                    seq + 1
+                ),
+            );
+            let got: serde_json::Value = serde_json::from_str(&got).unwrap();
+            let entry = &got["entry"];
+            (
+                entry["shape"].as_str().expect("a shape").to_owned(),
+                entry["seq"].as_u64().expect("a number"),
+            )
+        }
+    }
+
+    /// The middles of the file's text, of the divider beside the Explorer and of a button, in a window at the start size.
+    fn places(b: &saman::Blocking) -> [(f32, f32); 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::explorer::pool();
+        let (stub, mut app, file) =
+            crate::pane::started(b, &rt, dir.path(), ("a.txt", b"one\ntwo\n", false));
+        crate::pane::read_done(b, &rt, &mut app, &file);
+        let view = crate::thumb::views(&mut app)[0];
+        let button = crate::common::middle(&mut app, 1, "Maximise");
+        let cards = app.cards(1);
+        drop((app, stub, rt));
+        let y = view.y.0 + view.h.0 / 2.0;
+        [
+            (view.x.0 + view.w.0 / 2.0, y),
+            ((cards[0].x.0 + cards[0].w.0 + cards[1].x.0) / 2.0, y),
+            button,
+        ]
+    }
+
+    /// Proves: the editor tells the desktop each new shape of the pointer once, and all of them again after a new enter.
+    #[test]
+    fn the_desktop_gets_each_new_shape_of_the_pointer_once() {
+        saman::entry(|b| {
+            let [text, divider, button] = places(b);
+            let dir = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let file = dir.path().join("a.txt");
+            eitri::fs::write(b, &file, b"one\ntwo\n").unwrap();
+            let rec = Recorder::start_auto("mutter");
+            let ed = editor(&rec, home.path(), &[], &[file.as_os_str()]);
+            rec.on(&ed, home.path()).frame(b, 1, "the first one");
+            rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
+            // the enter gives the default shape; the file's text can come later than the pointer, which stays still
+            rec.pointer(b, text);
+            let (mut shape, mut seq) = rec.shape_after(b, 0);
+            assert_eq!(shape, "default");
+            while shape != "text" {
+                (shape, seq) = rec.shape_after(b, seq);
+            }
+            for i in 0..50 {
+                rec.pointer(b, (text.0 + i as f32, text.1));
+            }
+            // the next shape is the divider's: the motions over the text sent none
+            for (at, want) in [(divider, "ew-resize"), (button, "default")] {
+                rec.pointer(b, at);
+                (shape, seq) = rec.shape_after(b, seq);
+                assert_eq!(shape, want);
+            }
+            rec.pointer(b, (5000.0, 5000.0));
+            rec.pointer(b, text);
+            for want in ["default", "text"] {
+                (shape, seq) = rec.shape_after(b, seq);
+                assert_eq!(shape, want, "after a new enter");
+            }
+            close(b, &rec, ed);
+        })
+        .unwrap();
+    }
     #[test]
     fn a_change_is_drawn_when_the_compositor_discards_each_feedback() {
         saman::entry(|b| {
