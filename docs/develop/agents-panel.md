@@ -74,7 +74,8 @@ saved one: each page reads the file again.
 | `agents/talk/close {holder}` | the view holds nothing now. The end of the connection does the same for all its views |
 | `agents/talk/focus {holder}` | the user's last key or click was in this view |
 
-The event `agent-talk {session, epoch, seq, from?, blocks, tail?, reset}` goes to the connections with a view, at most
+The event `agent-talk {session, epoch, seq, from?, blocks, tail?, reset}` goes to the connections with a view (a
+connection gets events once it has sent `subscribe`), at most
 once in 50 ms for a session. The blocks from `from` on are `blocks` now. `reset: true`: the change does not fit one
 event, or the epoch is new, so the view asks again. An event of an old epoch is dropped.
 

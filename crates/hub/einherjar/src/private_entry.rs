@@ -121,12 +121,15 @@ fn words(text: &str, output: bool) -> impl Iterator<Item = &str> {
     .filter(|w| !w.is_empty() && !w.contains("://") && *w != "-")
 }
 
-/// Every string under V.
+/// Every string under V, without the `type` words that only say which kind of block it is.
 fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
     match v {
         Value::String(s) => out.push(s),
         Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
-        Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+        Value::Object(o) => o
+            .iter()
+            .filter(|(k, _)| *k != "type")
+            .for_each(|(_, v)| strings(v, out)),
         _ => {}
     }
 }
