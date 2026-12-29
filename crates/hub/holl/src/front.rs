@@ -1612,11 +1612,15 @@ impl Front {
             | Params::LspHold(_)
             | Params::ServersList(_)
             | Params::ServersStart(_)
-            | Params::ServersStop(_)) => arm!(
-                crate::language_servers::serve(self, s.conn, p)
-                    .await
-                    .unwrap_or_else(|_| unserved(method))
-            ),
+            | Params::ServersStop(_)) => {
+                // the arm's future takes what it names: the number, not the session
+                let conn = s.conn;
+                arm!(
+                    crate::language_servers::serve(self, conn, p)
+                        .await
+                        .unwrap_or_else(|_| unserved(method))
+                )
+            }
             // the language packs (`packs/*`)
             p @ (Params::PacksList(_)
             | Params::PacksAdd(_)
