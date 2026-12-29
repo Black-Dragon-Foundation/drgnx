@@ -349,12 +349,14 @@ impl Hub {
         if let Some(said) = stalled_in(b, &self.stalls)
             && !self.stalls_expected
         {
-            // all that names the first stalled beat: the whole stall file, and the hub's stderr, which holds every
-            // warning and error of its log (annall's stderr layer) and its panics
+            // all that names the first stalled beat: the whole stall file, the hub's stderr, which holds every warning
+            // and error of its log (annall's stderr layer) and its panics, and its state folder: the stack dumps say
+            // what each thread and task did, and the folder goes with the test
             let file = eitri::fs::read_to_string(b, &self.stalls).unwrap_or_default();
             panic!(
-                "the hub stalled: {said}\nthe stall file:\n{file}\nthe hub's stderr (its log's warnings and errors):\n{}",
-                self.stderr_text(b)
+                "the hub stalled: {said}\nthe stall file:\n{file}\nthe hub's stderr (its log's warnings and errors):\n{}\n{}",
+                self.stderr_text(b),
+                files_evidence(b, &self.root.join("s"))
             );
         }
     }
