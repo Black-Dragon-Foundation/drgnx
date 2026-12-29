@@ -392,16 +392,15 @@ fn one_old_fault_stands_for_one_fault_only() {
 fn deep(body: String) -> String {
     let text = format!("fn gap(raw: &S) {{ let _ = &raw.field; }}\n{body}\n");
     let files = [changed("src/a.rs", None, Some(&text))];
-    saman::spawn_thread_with_stack("hub-sized", Some(2 << 20), move |b| {
+    let thread = saman::spawn_thread_with_stack("hub-sized", Some(2 << 20), move |b| {
         let set = muninn::parse_worker::test_set(b);
         let view = Texts(Default::default());
         check(b, &set, &view, &files, &Commands::default())
             .unwrap()
             .text()
     })
-    .unwrap()
-    .join()
-    .unwrap()
+    .unwrap();
+    saman::entry(|b| saman::join(b, thread).unwrap()).unwrap()
 }
 
 /// A file that nests too deeply for the Rust parser gives an answer: tree-sitter's own, which says that it stands alone.

@@ -938,15 +938,13 @@ fn nesting(root: Node<'_>) -> usize {
     }
 }
 
-/// Whether `syn` reads TEXT, on a thread of its own; none: the system gave no thread.
-fn rust_reads(text: &str) -> Option<bool> {
+/// Whether `syn` reads TEXT, on a thread of its own; none: the system gave no thread, or `syn` panicked.
+fn rust_reads(b: &saman::Blocking, text: &str) -> Option<bool> {
     let text = text.to_owned();
-    saman::spawn_thread_with_stack("rust-parse", Some(SYN_STACK), move |_| {
+    let thread = saman::spawn_thread_with_stack("rust-parse", Some(SYN_STACK), move |_| {
         syn::parse_file(&text).is_ok()
-    })
-    .ok()?
-    .join()
-    .ok()
+    });
+    saman::join(b, thread.ok()?).ok()
 }
 
 /// The nodes under ROOT that have an error or are missing. A loop: a file can nest deeper than a stack holds.
@@ -986,7 +984,12 @@ fn faults_of(root: Node<'_>) -> Vec<ParseFault> {
 }
 
 /// The faults of the tree of TEXT, a file of LANG: none when LANG has no grammar in SET.
-pub fn parse_faults(set: &ParserSet, lang: Lang, text: &str) -> Option<Faults> {
+pub fn parse_faults(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    lang: Lang,
+    text: &str,
+) -> Option<Faults> {
     let language = crate::structural::language(set, lang)?;
     let mut parser = Parser::new();
     parser.set_language(&language).ok()?;
@@ -999,7 +1002,7 @@ pub fn parse_faults(set: &ParserSet, lang: Lang, text: &str) -> Option<Faults> {
         if nesting(root) > SYN_NESTING_MAX {
             unconfirmed = Some("nested too deeply");
         } else {
-            match rust_reads(text) {
+            match rust_reads(b, text) {
                 Some(true) => {
                     return Some(Faults {
                         list: Vec::new(),
@@ -1007,7 +1010,7 @@ pub fn parse_faults(set: &ParserSet, lang: Lang, text: &str) -> Option<Faults> {
                     });
                 }
                 Some(false) => {}
-                None => unconfirmed = Some("no thread for it"),
+                None => unconfirmed = Some("it did not run"),
             }
         }
     }

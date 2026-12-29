@@ -273,15 +273,16 @@ fn paired(faults: Vec<ParseFault>, mut old: Vec<ParseFault>) -> Vec<(ParseFault,
 /// did not confirm them, if it did not; none: LANG has no grammar in SET. No filter by the changed lines: the parser
 /// reports a brace too few or too many where it stops, not at the edit.
 fn parse_problems(
+    b: &saman::Blocking,
     set: &ParserSet,
     lang: Lang,
     c: &Changed,
     after: &str,
 ) -> Option<(Vec<Problem>, Option<&'static str>)> {
-    let faults = parse_faults(set, lang, after)?;
+    let faults = parse_faults(b, set, lang, after)?;
     let mut old = Vec::new();
     if let Some(before) = c.before.as_deref() {
-        old = parse_faults(set, lang, before)?.list;
+        old = parse_faults(b, set, lang, before)?.list;
         move_faults(&mut old, before, after);
     }
     let problem = |(fault, old): (ParseFault, bool)| Problem::Parse {
@@ -322,7 +323,7 @@ pub fn check(
             continue;
         };
         let (lang, _) = hrafn::files::classify(&c.path, after.as_bytes());
-        let Some((parse, why)) = parse_problems(set, lang, c, after) else {
+        let Some((parse, why)) = parse_problems(b, set, lang, c, after) else {
             not_checked.push((c.path.clone(), no_parser_for(lang)));
             continue;
         };
