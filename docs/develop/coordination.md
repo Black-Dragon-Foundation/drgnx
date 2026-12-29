@@ -855,6 +855,13 @@ proposal).
   `RunGit::task_worktree` (async, with a deadline), then starts the session (role `worker`, the task's profile, its
   lock and sandbox as any worker's), claims the task for it, registers the agent and sends the task prompt. A failure
   raises the task's `agent` card. The server sets `HubGit` with `Runs::set_git`; `BasicGit` (plain worktrees, no merge gate) is only the default of a bare `Runs`.
+- **May the agent have the task?** The hub asks the user's deny list before the worker starts and again before its prompt
+  (`brief::Asked`): `Yes`; `No` (the list keeps the task out, the deny file has a problem, or the task has no brief), which
+  ends a started worker and makes the `agent` card; `NotNow`, when the look at the list or a read of the store failed. That
+  is no refusal: no card, no kill, a line in the hub's log with the words of what failed, and the start asks again after the
+  runner's next step (`runner::waits::Steps`). The task shows `starting` meanwhile. A stop of the job, a block, or the end
+  of the worker ends the wait. A task's reviewer and a manager's worker start in the same way. Tests:
+  `a_start_that_cannot_be_judged_now_waits_and_its_worker_lives`, `a_question_that_cannot_be_asked_is_no_word_of_the_list`.
 - **Order, block:** `job/order` moves a task among the open tasks; `job/block` keeps a task from getting an agent
   (reason: one line, control and bidi characters replaced, 500 characters); `job/unblock` lets it run again.
 - **Hooks:** `Runs::set_hooks` takes the `Hooks` (`runner::review::PlanHooks`, set by the server), called after each

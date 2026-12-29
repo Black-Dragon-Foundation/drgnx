@@ -4,10 +4,12 @@
 //! [`super::Hooks`].
 
 use super::{
-    GitError, GitFuture, RunGit, START_TRIES, TaskTree, TreeMode, TrialResult, agent_slots,
+    GitError, GitFuture, RunGit, START_TRIES, Steps, TaskTree, TreeMode, TrialResult, agent_slots,
     changed, clash, data_for, data_of, fallback, internal, load, ordered, profile_of, put_in,
-    raise_card, service, settle_cards, update_data, user,
+    raise_card, service, settle_cards, update_data, user, waits,
 };
+use crate::brief::Asked;
+use crate::cleared::Out;
 use crate::coord::fail;
 use crate::host::Host;
 use crate::matrix_gate::Gate;
@@ -38,6 +40,7 @@ pub async fn run(front: Arc<dyn Host>) {
             () = front.runs().woken() => {}
         }
         once(&front).await;
+        front.runs().stepped();
     }
 }
 
@@ -472,9 +475,21 @@ pub async fn start(
         return Ok(());
     };
     // judged first: the task's title and brief are the worker's prompt
-    if let Some(why) = crate::brief::task_held(front.as_ref(), tid).await {
-        raise_card(front, &svc, job, Some(tid), "agent", why, json!({})).await?;
-        return Ok(());
+    let mut steps = Steps::of(runs);
+    loop {
+        match crate::brief::task_asked(front.as_ref(), tid).await {
+            Asked::Yes(()) => break,
+            Asked::No(why) => {
+                raise_card(front, &svc, job, Some(tid), "agent", &why, json!({})).await?;
+                return Ok(());
+            }
+            Asked::NotNow(why) => {
+                steps.next(tid, &why).await;
+                if !waits::still_at(front.as_ref(), job, tid, "ready").await {
+                    return Ok(());
+                }
+            }
+        }
     }
     let data = data_of(&l.job);
     let repo = PathBuf::from(l.job.repo.clone().unwrap_or_default());
@@ -606,18 +621,49 @@ pub async fn start(
         .await
         .map_err(fail)?;
     let notes = data_for(&data, "notes", tid).and_then(Value::as_str);
-    let body = match crate::brief::for_dispatch(front.as_ref(), tid, Some(&sid)).await {
-        Ok(body) => body,
-        Err(why) => {
-            tracing::warn!(
-                task = tid,
-                "a task's worker is ended, it has no brief: {why}"
-            );
-            annall::done(front.agents().kill(&sid).await, "tick");
-            let why = format!("no brief for its worker: {why}");
-            raise_card(front, &svc, job, Some(tid), "agent", &why, json!({})).await?;
-            return Ok(());
+    let out = loop {
+        match worker_prompt(front.as_ref(), task, &sid, handover, notes).await {
+            Asked::Yes(out) => break out,
+            Asked::No(why) => {
+                tracing::warn!(
+                    task = tid,
+                    "a task's worker is ended, it has no brief: {why}"
+                );
+                annall::done(front.agents().kill(&sid).await, "tick");
+                let why = format!("no brief for its worker: {why}");
+                raise_card(front, &svc, job, Some(tid), "agent", &why, json!({})).await?;
+                return Ok(());
+            }
+            // the worker stays: it gets its prompt when there is an answer
+            Asked::NotNow(why) => {
+                steps.next(tid, &why).await;
+                if !waits::still_has(front.as_ref(), job, tid, &sid).await {
+                    return Ok(());
+                }
+            }
         }
+    };
+    front
+        .agents()
+        .prompt(&sid, out, Origin::Hub)
+        .map_err(|e| internal(format!("the task's prompt: {}", e.message)))?;
+    Ok(())
+}
+
+/// The first prompt of worker SID of TASK, as the user's deny list lets it go now. HANDOVER and NOTES: what the agent before
+/// it left, and what the reviewer asked for.
+async fn worker_prompt(
+    front: &dyn Host,
+    task: &Task,
+    sid: &str,
+    handover: Option<&str>,
+    notes: Option<&str>,
+) -> Asked<Out> {
+    let tid = task.row.id.as_str();
+    let body = match crate::brief::dispatched(front, tid, Some(sid)).await {
+        Asked::Yes(body) => body,
+        Asked::No(why) => return Asked::No(why),
+        Asked::NotNow(why) => return Asked::NotNow(why),
     };
     let prompt = format!(
         "[drgnx task {tid}] {}\n\n{body}\n\n{}{}First call {read} (the job's decision log). Work only in this \
@@ -633,21 +679,7 @@ pub async fn start(
         records: vec![crate::brief::record_of_task(tid)],
         ..Default::default()
     };
-    let Some(out) = crate::cleared::judged(front.as_ref(), facts, prompt).await else {
-        tracing::warn!(
-            task = tid,
-            "a task's worker is ended: the deny list keeps the task from agents, or it cannot be asked"
-        );
-        annall::done(front.agents().kill(&sid).await, "tick");
-        let why = "no brief for its worker: the deny list keeps this task from agents, or it cannot be asked";
-        raise_card(front, &svc, job, Some(tid), "agent", why, json!({})).await?;
-        return Ok(());
-    };
-    front
-        .agents()
-        .prompt(&sid, out, Origin::Hub)
-        .map_err(|e| internal(format!("the task's prompt: {}", e.message)))?;
-    Ok(())
+    crate::cleared::asked(front, facts, prompt).await
 }
 
 /// Worktrees by plain `git`, until Task 17's `HubGit` replaces it ([`super::Runs::set_git`]): the task's tree
