@@ -2607,3 +2607,33 @@ fn the_merges_of_a_pass_wait_for_a_saturated_disk_and_never_hold_the_pass() {
     })
     .unwrap()
 }
+
+/// Pattern D. The merger gives the allocator's free pages back after a merge, and not after a look that found nothing to
+/// merge: each save asks for a look, and a trim holds every thread that needs memory. A save adds one live segment of the
+/// lowest tier, so a merge ran when their number did not grow.
+#[test]
+fn the_merger_gives_free_pages_back_after_a_merge_and_not_after_a_look() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let _tx = quiet_watch(b, &p);
+            p.merged().await;
+            let (mut looks, mut merges) = (0, 0);
+            for i in 0..10 {
+                let (live, trims) = (live_tier_0(&p).await, p.merge_trims());
+                edit(b, &f.root, "core/f0.el", &format!("trimmed-fn-{i}"));
+                p.refresh_now().await.unwrap();
+                p.merged().await;
+                let merged = live_tier_0(&p).await <= live;
+                assert_eq!(p.merge_trims() > trims, merged, "save {i}");
+                if merged {
+                    merges += 1;
+                } else {
+                    looks += 1;
+                }
+            }
+            assert!(looks > 0 && merges > 0, "{looks} looks, {merges} merges");
+        })
+    })
+    .unwrap()
+}

@@ -1,0 +1,32 @@
+{"scenario": "agents/stop-of-a-turn-from-before-a-restart", "requires": ["v1", "test-hooks"], "doc": "The number of a session's turn goes on over a restart of the hub, so a stop of a turn from before it stops no later turn. A message whose sender did not hear the answer before the restart is not sent again after it."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agent = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"] } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agent", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "hold $ROOT/never"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "/never", "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "working": true, "turn": 1}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "later", "request": "s-1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "poll", "conn": "c2", "json": {"id": 902, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 902, "result": {"rows": [{"id": "$sid", "life": {"state": "live"}, "working": false, "turn": 3, "queue": []}]}}, "within_ms": 20000}
+{"do": "send", "conn": "c2", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "later", "request": "s-1"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 4, "result": true}}
+{"do": "send", "conn": "c2", "json": {"id": 5, "method": "agents/send", "params": {"id": "$sid", "text": "hold $ROOT/go"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 5, "result": true}}
+{"do": "poll", "conn": "c2", "json": {"id": 903, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 903, "result": {"rows": [{"id": "$sid", "working": true, "turn": 4, "queue": []}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c2", "json": {"id": 6, "method": "agents/stop", "params": {"id": "$sid", "turn": 1}}}
+{"do": "expect", "conn": "c2", "json": {"id": 6, "result": false}}
+{"do": "send", "conn": "c2", "json": {"id": 7, "method": "agents/rows", "params": {"ids": ["$sid"]}}}
+{"do": "expect", "conn": "c2", "json": {"id": 7, "result": {"rows": [{"id": "$sid", "life": {"state": "live"}, "working": true, "turn": 4, "holds": []}]}}}
+{"do": "send", "conn": "c2", "json": {"id": 8, "method": "agents/stop", "params": {"id": "$sid", "turn": 4}}}
+{"do": "expect", "conn": "c2", "json": {"id": 8, "result": true}}
+{"do": "poll", "conn": "c2", "json": {"id": 904, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 904, "result": {"rows": [{"id": "$sid", "life": {"state": "live"}, "working": false, "holds": [{"hold": "stopped", "pausing": false}]}]}}, "within_ms": 15000}

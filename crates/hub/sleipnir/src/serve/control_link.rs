@@ -219,9 +219,6 @@ pub(super) struct Link {
     mode: Option<forseti::ceiling::Mode>,
     /// What rode beside the last frame sent.
     side: Option<Side>,
-    /// The last job refused for memory or pressure, until it is admitted or withdrawn: the controller holds for it while
-    /// it does not fit (the pull replaces it).
-    pub(super) next: Option<NextJob>,
     version: Version,
     /// The job whose offer armed the settle (`Ctl::settle_until_ms`): if a later check refuses it, nothing started and the
     /// settle goes.
@@ -292,7 +289,6 @@ impl Link {
             last: None,
             mode: None,
             side: None,
-            next: None,
             version: Version::first(e),
             armed_by: None,
             window_at: None,
@@ -355,9 +351,6 @@ impl Link {
         }
         self.disk_waits.remove(job);
         self.pressure_waits.remove(job);
-        if self.next.as_ref().is_some_and(|n| n.job.0 == job) {
-            self.next = None;
-        }
         self.waits.remove(job)
     }
 
@@ -371,13 +364,12 @@ impl Link {
         }
     }
 
-    /// A hello of the hub: what it wanted for an earlier link it gives again; its pull and waiting job were the old
-    /// link's, and the new hub hears a pull again at the next state.
+    /// A hello of the hub: what it wanted for an earlier link it gives again; its pull and its word of a waiting job
+    /// were the old link's, and the new hub hears a pull again at the next state.
     pub(super) fn forget_waits(&mut self) {
         self.waits.clear();
         self.disk_waits.clear();
         self.pressure_waits.clear();
-        self.next = None;
         self.pulled = None;
         self.waiting = false;
     }
@@ -387,9 +379,6 @@ impl Link {
     fn pressure_under(&mut self) {
         for j in std::mem::take(&mut self.pressure_waits) {
             self.waits.remove(&j);
-            if self.next.as_ref().is_some_and(|n| n.job.0 == j) {
-                self.next = None;
-            }
         }
     }
 }
@@ -512,9 +501,7 @@ impl<W: Write + 'static> Serve<W> {
         next: Option<NextJob>,
     ) -> Option<(Vec<Action>, Next)> {
         let last = self.link.last.clone()?;
-        // while a refused job waits, every look is judged for it: the controller holds until it fits
         let offered = next.is_some();
-        let next = next.or_else(|| self.link.next.clone());
         let facts = self.facts(&last, next);
         let ctl = self.link.ctl.take().unwrap_or_else(|| {
             let mut c = Ctl::start(&facts);
@@ -529,30 +516,20 @@ impl<W: Write + 'static> Serve<W> {
             c
         });
         let sizing = self.control_sizing();
-        let (mut ctl, acts) = step(&ctl, &facts, &e, &self.link.targets, &sizing);
+        let (ctl, acts) = step(&ctl, &facts, &e, &self.link.targets, &sizing);
         if let Some(w) = ctl.disk_window {
             self.link
                 .disk_minutes
                 .window(now_ms(), w, self.link.win.long_ms);
         }
-        // a look that finds the refused job fitting starts nothing (the hub offers it again, and that offer's own
-        // judging starts it): it arms no settle
-        let acts: Vec<Action> = if offered {
-            acts
-        } else {
-            if !matches!(
+        if !offered
+            && !matches!(
                 &ctl.state,
                 forseti::control::State::Hold(forseti::control::Reason::Over { .. })
-            ) {
-                self.link.pressure_under();
-            }
-            if acts.iter().any(|a| matches!(a, Action::ArmSettle { .. })) {
-                ctl.settle_until_ms = None;
-            }
-            acts.into_iter()
-                .filter(|a| !matches!(a, Action::ArmSettle { .. }))
-                .collect()
-        };
+            )
+        {
+            self.link.pressure_under();
+        }
         // a state that holds for one window (a start, a change of mode) ends at the next window, which no event brings on an
         // idle runner: a look is due then
         self.link.window_at = match &ctl.state {
@@ -702,7 +679,7 @@ impl<W: Write + 'static> Serve<W> {
     /// look yet.
     fn free_now(&self) -> Option<i64> {
         let last = self.link.last.as_ref()?;
-        let facts = self.facts(last, self.link.next.clone());
+        let facts = self.facts(last, None);
         Some(forseti::control::free_for_jobs(&facts, &self.control_sizing()).0)
     }
 

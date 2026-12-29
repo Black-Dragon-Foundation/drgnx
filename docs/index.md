@@ -44,6 +44,8 @@ The kit's components: [the dock](kit/dock.md) (`smidja`). The workbench's one st
 How a writing style reaches each agent: [`develop/writing-style.md`](develop/writing-style.md). Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
 some of them still describe that version's Emacs side, and they are revised as the new editor replaces it.
 
+The hub's part of the Agents panel: [develop/agents-panel.md](develop/agents-panel.md).
+
 User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
 codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [the agent workbench](guide/workbench.md) (one session for each outside agent process, joined to its hooks); [your agent's tools](guide/agents.md) (`drgnx agents setup`, and the hook that points an agent from

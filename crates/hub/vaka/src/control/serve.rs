@@ -1,4 +1,4 @@
-//! The control thread's loop: the socket, its clients, the eight methods, the fd reserve, and, each turn, the watchdog's
+//! The control thread's loop: the socket, its clients, the nine methods, the fd reserve, and, each turn, the watchdog's
 //! look and the stop's clock. Nothing here waits: sockets are non-blocking, the poll has a 100 ms timeout, and a client
 //! that takes no answer or sends too much is closed. One that sends nothing leaves when another needs its place.
 
@@ -366,7 +366,7 @@ impl Server {
     fn serve_clients(&mut self) {
         for (mut c, line) in lines(&mut self.clients) {
             match memory_id(&line) {
-                Some(id) => self.memory(c.stream, id),
+                Some((id, allocator)) => self.memory(c.stream, id, allocator),
                 None => {
                     let answer = self.answer(&line);
                     // one answer, written at once: a client that cannot take it is closed
@@ -376,9 +376,9 @@ impl Server {
         }
     }
 
-    /// `memory`, counted and answered on a thread of its own, one at a time: it takes each arena's lock, and an owner
-    /// may wait for its own.
-    fn memory(&self, mut stream: UnixStream, id: Value) {
+    /// `memory` and `memory-own`, counted and answered on a thread of its own, one at a time: `memory` takes each
+    /// arena's lock, and an owner may wait for its own.
+    fn memory(&self, mut stream: UnixStream, id: Value, allocator: bool) {
         if self.counting.swap(true, Ordering::SeqCst) {
             let busy = ("busy", "another memory report runs".to_owned());
             return write_line(&mut stream, &answer_line(&id, Err(busy)));
@@ -387,7 +387,7 @@ impl Server {
         let counting = Counting(self.counting.clone());
         let published = self.published.clone();
         let spawned = saman::spawn_thread("hub-memory", move |b| {
-            let line = answer_line(&id, memory_report(b, &published));
+            let line = answer_line(&id, memory_report(b, &published, allocator));
             // the client may be slow to read: this thread waits for it, and not forever
             let set = stream
                 .set_nonblocking(false)
@@ -534,11 +534,6 @@ impl Server {
             // the `Service` beats that stand still now (a store, the runners' queue, a child, a link): the hub lives, and
             // the part is stuck until it moves or the user restarts the hub
             "degraded": self.degraded,
-            // the hub's own work that holds the runtime (a task dump): never a silent excuse
-            "own_work": crate::stacks::own::own_json(
-                saman::stall::own_now(stund::real::instant()),
-                &saman::stall::own_counts(),
-            ),
             "hang_restarts_in_the_last_hour": self.hangs.recent(wall_secs()),
             "log_lines_dropped": self.log.dropped(),
         })
@@ -667,36 +662,52 @@ impl Server {
     }
 }
 
-/// The id of LINE when it asks for `memory`.
-fn memory_id(line: &[u8]) -> Option<Value> {
+/// The id of LINE when it asks for a report of memory, and whether the allocator is asked: `memory` asks it,
+/// `memory-own` does not.
+fn memory_id(line: &[u8]) -> Option<(Value, bool)> {
     let req: Value = serde_json::from_slice(line).ok()?;
-    (req.get("method")?.as_str()? == "memory")
-        .then(|| req.get("id").cloned().unwrap_or(Value::Null))
+    let allocator = match req.get("method")?.as_str()? {
+        "memory" => true,
+        "memory-own" => false,
+        _ => return None,
+    };
+    Some((req.get("id").cloned().unwrap_or(Value::Null), allocator))
 }
 
-/// What `memory` answers: the numbers of the process and of the owners on its list. Names and sizes only.
+/// What `memory` and `memory-own` answer: the numbers of the process and of the owners on its list, and with ALLOCATOR
+/// what the allocator says. Names and sizes only.
 fn memory_report(
     b: &saman::Blocking,
     published: &Published,
+    allocator: bool,
 ) -> Result<Value, (&'static str, String)> {
     // the owners first: what their count allocates is not theirs, and is small
     let owners = published.memory.counted();
-    let usage = draugr::heap::usage(b).map_err(|e| ("unavailable", e.to_string()))?;
+    let usage = if allocator {
+        draugr::heap::usage(b)
+    } else {
+        draugr::heap::own(b)
+    }
+    .map_err(|e| ("unavailable", e.to_string()))?;
     let named: u64 = owners.iter().filter_map(|(_, bytes)| *bytes).sum();
     let rows: Vec<Value> = owners
         .into_iter()
         .map(|(name, bytes)| json!({"name": name, "bytes": bytes}))
         .collect();
-    Ok(json!({
+    let mut report = json!({
         "pid": published.pid,
         "private": usage.private,
         "swap": usage.swap,
         "peak": usage.peak,
-        "in_use": usage.in_use,
         "owners": rows,
-        "not_named": usage.in_use.map(|all| all.saturating_sub(named)),
-        "outside": usage.in_use.map(|all| usage.private.saturating_sub(all)),
-    }))
+    });
+    if allocator {
+        report["in_use"] = json!(usage.in_use);
+        report["free"] = json!(usage.free);
+        report["not_named"] = json!(usage.in_use.map(|all| all.saturating_sub(named)));
+        report["outside"] = json!(usage.in_use.map(|all| usage.private.saturating_sub(all)));
+    }
+    Ok(report)
 }
 
 /// What C has sent: read until a newline, at most [`MAX_LINE`] bytes.

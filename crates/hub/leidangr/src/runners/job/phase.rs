@@ -174,7 +174,7 @@ pub enum Why {
 }
 
 impl Why {
-    /// The wait ends when jobs ahead of it end (a machine's room, the head's reservation, a drain): it has no deadline
+    /// The wait ends when jobs ahead of it end (a machine's room, a room kept for another job, a drain): it has no deadline
     /// (`jobs.wait-limit` bounds only a wait that may never be met: a gap, a priority ahead, a machine that never
     /// comes, a refusal no card answers).
     pub fn bounded_by_others(&self) -> bool {

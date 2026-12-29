@@ -125,6 +125,19 @@ pub async fn serve(
     }
     Ok(match p {
         Params::AgentsList(p) => arm!(answer(agents::session::list(f, c, p).await)),
+        Params::AgentsRows(p) => arm!(answer(agents::agents_list::rows(f, p).await)),
+        Params::AgentsProfiles(_) => {
+            arm!(answer(Ok(agents::agents_list::profiles(f).await)))
+        }
+        Params::AgentsForget(p) => arm!(answer(
+            agents::agents_list::forget(f, p.session.as_str()).await
+        )),
+        Params::AgentsConversationList(p) => {
+            arm!(answer(agents::agents_list::conversations(f, p).await))
+        }
+        Params::AgentsConversationDelete(p) => {
+            arm!(answer(agents::agents_list::delete(f, p).await))
+        }
         Params::AgentsStart(p) => arm!(answer(agents::session::start(f, c, p).await)),
         Params::AgentsGet(p) => arm!(answer(agents::session::get(f, c, p).await)),
         Params::AgentsSend(p) => arm!(answer(agents::session::send(f, c, p).await)),

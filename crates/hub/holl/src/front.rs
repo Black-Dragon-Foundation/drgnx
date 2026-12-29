@@ -278,6 +278,12 @@ impl Front {
         let records = crate::records::Mirrors::default();
         records.set_reanchor(Arc::new(reanchor));
         records.bind_settings(settings.clone());
+        // the Agents panel's rows: the sessions say their changes, and so does each outside agent that comes or goes
+        let agents = crate::agents::Hub::default();
+        agents.list.publish_to(bus.bus(), urdr::new_instance());
+        let outside = crate::outside::Bound::default();
+        let list = agents.list.clone();
+        outside.on_change(move |id| list.changed([id.to_owned()]));
         Front {
             cap,
             pid: std::process::id(),
@@ -309,6 +315,8 @@ impl Front {
             stores: OnceLock::new(),
             shell_env: crate::shell_env::ShellEnv::default(),
             core: crate::agent_core::Core {
+                agents,
+                outside,
                 budgets,
                 matrix,
                 presence,
@@ -1448,6 +1456,11 @@ impl Front {
             | Params::RunnersSwitch(_)
             | Params::RunnersAudit(_) => unserved(method),
             p @ (Params::AgentsList(_)
+            | Params::AgentsRows(_)
+            | Params::AgentsProfiles(_)
+            | Params::AgentsForget(_)
+            | Params::AgentsConversationList(_)
+            | Params::AgentsConversationDelete(_)
             | Params::AgentsStart(_)
             | Params::AgentsGet(_)
             | Params::AgentsSend(_)

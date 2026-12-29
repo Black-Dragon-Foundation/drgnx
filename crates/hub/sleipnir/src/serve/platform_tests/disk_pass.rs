@@ -276,3 +276,79 @@ fn a_read_only_refusal_is_followed_by_the_disk_report_and_each_disk_event_report
     })
     .unwrap();
 }
+
+/// A job folder that was last used at the epoch, with its attempt's record; COLLECTED: the hub took its result.
+fn old_folder(b: &saman::Blocking, d: &Path, job: &str, collected: bool) -> PathBuf {
+    let rel = format!("jobs/{job}.1");
+    put(b, d, &rel, ItemKind::JobFolder, 0);
+    let dir = d.join("root").join(rel);
+    attempts::write_meta(b, &dir, &attempts::tests::meta(job, None, collected)).unwrap();
+    eitri::replace_file(b, &dir.join(RESULT), b"{}").unwrap();
+    dir
+}
+
+/// [D] (the desktop, 2026-12-29: 504 job folders on a full disk, and a pass of 208 s) A disk event of a busy runner with a free
+/// disk takes the job folders past their `keep`, pass after pass until none is left. One that the hub did not collect stays,
+/// and so does the folder of the job that runs.
+#[test]
+fn a_job_end_takes_the_old_job_folders_while_another_job_runs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        offer(b, &mut s);
+        assert!(!s.live.is_empty(), "a job runs: {:?}", out.take());
+        let root = d.path().join("root");
+        let mut p = forseti::disk::policy::resolve(
+            1000 * GB,
+            MachineRole::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0;
+        p.max_removals = 2;
+        Register::open(b, &root).unwrap().set_policy(b, &p).unwrap();
+        let old: Vec<PathBuf> = (0..5)
+            .map(|n| old_folder(b, d.path(), &format!("old{n}"), true))
+            .collect();
+        let waits = old_folder(b, d.path(), "waits", false);
+        out.take();
+        assert!(s.disk_event() == Next::Go);
+        let passes: Vec<usize> = out
+            .take()
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Evicted { done, .. } => Some(done.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(passes, [2, 2, 1], "small steps");
+        assert!(old.iter().all(|dir| !eitri::fs::present(b, dir)));
+        assert!(eitri::fs::present(b, &waits), "its hub did not collect it");
+        assert!(eitri::fs::present(b, attempts::dir(&root, "j1", 1)));
+        assert!(!s.disk.event_owed, "nothing is left to do");
+    })
+    .unwrap();
+}
+
+/// [D] While a pass runs, `serve` answers the hub's ping.
+#[test]
+fn a_ping_is_answered_while_a_pass_runs() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        put(b, d.path(), "artifacts/old", ItemKind::Artifact, 0);
+        s.calls.defer();
+        assert!(s.guard_pass_now() == Next::Go);
+        assert!(s.disk.pass.running());
+        out.take();
+        assert!(s.handle(b, Frame::Ping { at: 7, ms: 7000 }) == Next::Go);
+        let frames = out.take();
+        assert!(
+            matches!(frames[..], [Frame::Pong { at: 7, .. }]),
+            "{frames:?}"
+        );
+    })
+    .unwrap();
+}

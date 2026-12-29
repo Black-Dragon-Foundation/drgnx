@@ -312,9 +312,6 @@ pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Res
     // the kernel ends a service before the hub, and leaves what the service starts as the hub's own children are
     saman::entry(|b| draugr::oom::raise(b, OOM_SCORE))
         .map_err(|e| villa::Error::io(e.to_string()))?;
-    // after the line above, which writes a file of `/proc` that a hardened process may not write, and before the hello:
-    // the hub sends secrets only to a service that said it. One that cannot be hardened gets none: it does not start
-    crate::server::harden()?;
     // before any task starts, as the hub's (`serve --test-clock`)
     #[cfg(feature = "test-hooks")]
     if stig::var(test_clock::VAR).as_deref() == Some(name) {
@@ -327,6 +324,10 @@ pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Res
             .on_thread_park(crate::clock::worker_parks)
             .on_thread_unpark(crate::clock::worker_unparks);
     })?;
+    // after the oom score, which writes a file of `/proc` that a hardened process may not write; after the runtime's workers
+    // started, so that the stall judge has the kernel's files about them; and before the hello: the hub sends secrets only to
+    // a service that said it. One that cannot be hardened gets none: it does not start
+    crate::server::harden()?;
     let (dir, socket) = (dir.to_path_buf(), socket.to_path_buf());
     runtime.block_on(async move {
         let at = dir.clone();
@@ -358,6 +359,7 @@ pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Res
         }
         let stop = Arc::new(vaka::control::Stop::new());
         let published = vaka::control::Published::new(crate::version::commit());
+        let _owners = owners(service, &published.memory);
         let asked = stop.clone();
         let control = crate::clock::blocking(move |b| {
             vaka::control::start(b, &socket, &dir, asked, published, true)
@@ -393,6 +395,28 @@ pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Res
             .map_err(|e| villa::Error::io(e.to_string()))?;
         served
     })
+}
+
+/// The names of SERVICE's own memory in its report (`drgnx debug memory`), while the list holds them (`sqlite` is the
+/// control plane's own).
+fn owners(service: Service, list: &draugr::heap::Owners) -> Vec<draugr::heap::Owner> {
+    let owner = |name, bytes: fn() -> u64| list.owner(name, move || Some(bytes()));
+    match service {
+        Service::Index => vec![
+            owner("search graph", hrafn::graph::kept_graph_bytes),
+            owner("search overlays", muninn::search::overlay_bytes),
+            owner("search signs", hrafn::kept_sign_bytes),
+            owner("search snapshots", hrafn::kept_snapshot_bytes),
+        ],
+        Service::Runners => vec![
+            owner(
+                "artifact lists",
+                leidangr::runners::job::artifact_list_bytes,
+            ),
+            owner("job queue", leidangr::runners::job::job_queue_bytes),
+            owner("job records", leidangr::runners::job::job_record_bytes),
+        ],
+    }
 }
 
 /// The handler of SERVICE, whose log folder is DIR, for the stores in the folders that NUMBERS says. A test build runs the

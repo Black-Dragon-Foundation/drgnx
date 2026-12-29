@@ -1,0 +1,27 @@
+{"scenario": "agents/rows-without-a-name-and-a-delete-cut-off", "requires": ["v1"], "doc": "The Agents panel after a start of the hub: a session whose row has no name (it is older than the names) gets one, and a conversation whose delete was cut off by a crash is gone with its row."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "request": "r-1", "message": "keep"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:kept", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "request": "r-2", "message": "go away"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:gone", "name": "$string"}}}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/get", "params": {"id": "$kept"}}, "expect": {"id": 901, "result": {"session": {"status": "idle"}, "entries": [{"type": "user", "text": "keep"}, {"type": "agent"}, {"type": "stop"}]}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$gone"}}, "expect": {"id": 902, "result": {"session": {"status": "idle"}, "entries": [{"type": "user", "text": "go away"}, {"type": "agent"}, {"type": "stop"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/kill", "params": {"id": "$kept"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/kill", "params": {"id": "$gone"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/conversation/list", "params": {}}, "expect": {"id": 903, "result": {"count": 2, "conversations": [{"lives": false}, {"lives": false}]}}, "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "sqlite", "path": "$STATE/hub/runtime.db", "sql": ["update asession set meta = json_remove(meta, char(36) || '.label') where sid = '$kept'", "update asession set meta = json_set(meta, char(36) || '.deleting', json('true')) where sid = '$gone'"], "query": "select count(*) from asession where meta like '%\"deleting\":true%' or meta not like '%\"label\"%'", "expect": [[2]]}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "poll", "conn": "c2", "json": {"id": 904, "method": "agents/rows", "params": {}}, "expect": {"id": 904, "result": {"rows": [{"id": "$kept", "name": "$string", "sign": "$string", "number": "$number", "life": {"state": "ended"}}]}}, "within_ms": 10000}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from asession where sid = '$kept' and meta like '%\"label\"%'", "rows": [[1]], "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 5, "method": "agents/conversation/list", "params": {}}}
+{"do": "expect", "conn": "c2", "json": {"id": 5, "result": {"count": 1, "conversations": [{"session": "$kept", "title": "keep"}]}}}

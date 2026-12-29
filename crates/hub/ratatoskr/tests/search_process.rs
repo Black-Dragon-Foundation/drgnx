@@ -7,6 +7,7 @@
 
 use crate::search_deny::{Asks, project, ready};
 use crate::support::{FAILED_AFTER, Root};
+use kvedja::control::client::{ask, ctl_of};
 use serde_json::{Value, json};
 use std::io::BufRead as _;
 use std::path::Path;
@@ -105,6 +106,39 @@ fn only_the_process_of_the_search_has_its_stores_open() {
         assert!(has(&of_hub, "/runtime.db"), "{of_hub:?}");
         let both = of_hub.iter().any(|at| of_search.contains(at));
         assert!(!both, "the hub: {of_hub:?}, its search: {of_search:?}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// Pattern C. The report of the process of the search names the graph that it keeps: none before a map, some after it, and
+/// none once a save moved the index.
+#[test]
+fn the_index_names_its_graph_after_a_map() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root);
+        let (hub, c) = ready(b, &root);
+        let mut asks = Asks::new(c);
+        running(&mut asks, 0);
+        asks.indexed(&proj, "quokka_dig");
+        let ctl = ctl_of(&runstav::paths::service_socket(&root.socket(b), "index"));
+        let named = |name: &str| {
+            skuld::wait_until("the search says its memory", FAILED_AFTER.as_secs(), || {
+                let said = ask(b, &ctl, "memory-own", FAILED_AFTER).ok()?;
+                let owners = said["owners"].as_array()?;
+                owners.iter().find(|o| o["name"] == name)?["bytes"].as_u64()
+            })
+        };
+        // the owner is in the report; its list is empty until the first fold (hrafn's own test counts its bytes)
+        named("search snapshots");
+        assert_eq!(named("search graph"), 0, "before a map");
+        let map = asks.call("search/map", json!({"root": proj, "budget": 4000}));
+        assert!(map["result"].to_string().contains("quokka_dig"), "{map}");
+        assert!(named("search graph") > 0, "after a map");
+        eitri::fs::write(b, proj.join("src/new.rs"), "pub fn stoat_leap() {}\n").unwrap();
+        asks.indexed(&proj, "stoat_leap");
+        assert_eq!(named("search graph"), 0, "after a save");
         hub.end(b);
     })
     .unwrap();

@@ -12,6 +12,7 @@ use forseti::{Limits, MachineRole, MachineState};
 use hofr::{Facts, Missing};
 use jord::linux::unit::UnitState;
 use jord::ownvar::OwnVar;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -361,6 +362,21 @@ pub trait Platform: Send + Sync {
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
     /// [`Platform::active`] with a look that failed told apart: a platform that cannot fail the look answers as it does.
     fn unit_state(&self, b: &saman::Blocking, unit: &str) -> UnitState;
+    /// Which of UNITS are still up, by one look where the platform has one for many (`systemctl is-active` of all). None: the
+    /// look failed, and says nothing of any of them.
+    fn units_up(&self, b: &saman::Blocking, units: &[&str]) -> Option<BTreeSet<String>> {
+        let mut up = BTreeSet::new();
+        for unit in units {
+            match self.unit_state(b, unit) {
+                UnitState::Up => {
+                    up.insert((*unit).to_string());
+                }
+                UnitState::Down => {}
+                UnitState::Unknown => return None,
+            }
+        }
+        Some(up)
+    }
     /// Kills job ID's command (its attempt's folder is DIR); job-exec sees it end and writes the verdict the reason
     /// written before names. A job with no container of its own (a host job: an image build) is stopped by job-exec, which
     /// sees the reason at once and stops the job's slice: only the slice's limit goes here.

@@ -15,6 +15,7 @@
 use forseti::{Expected, Grant, JobSpec, Priority};
 use hofr::{AttemptInfo, AttemptState, JobRef};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -211,8 +212,9 @@ impl Found {
 
 /// The freeze the folder DIR says the attempt is under, from its record ([`jobexec::Control`](crate::linux::jobexec::Control),
 /// the one store of both): the user's (`jobs pause`, `by_user` with who) or the controller's (with the figures of the
-/// freeze). The record's freeze ends when the attempt goes on, so one that stands is a freeze that stands. The seconds of
-/// the time box left are what its record says from its start, with the frozen and the paused time left out.
+/// freeze). The record's freeze ends when the attempt goes on, so one that stands is a freeze that stands. The time box
+/// left is the whole box here: a folder says nothing of how long the job ran on the clock that its job-exec counts, and
+/// the `serve` that holds the attempt says its own figure (`Serve::on_the_jobs_clock`).
 pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<hofr::FrozenInfo> {
     use crate::linux::jobexec;
     let ctl = jobexec::Control::read(b, dir);
@@ -220,40 +222,47 @@ pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<hofr::F
     if by.is_none() && ctl.frozen_since_ms.is_none() {
         return None;
     }
-    let now = super::now_s();
-    let started = meta.started().unwrap_or(now);
-    let frozen_s = ctl.frozen_total_ms(jobexec::wall_ms()) / 1000;
     Some(hofr::FrozenInfo {
         by,
         need_mib: ctl.need_mib,
         signal: ctl.signal,
         pct: ctl.pct,
         since_ms: ctl.frozen_since_ms.unwrap_or(0),
-        box_left_s: (meta.spec.timeout_s + frozen_s)
-            .saturating_sub(now.saturating_sub(started))
-            .max(1),
+        box_left_s: meta.spec.timeout_s.max(1),
         disk_mbs: ctl.disk_mbs,
     })
 }
 
-/// The state of the attempt in DIR with META: finished once its `result.json` is there, running while its unit is
-/// active (ACTIVE asks systemd), and, before it has a unit, while this `serve` holds it (HELD: admitted here, not yet
-/// launched; a restarted `serve` holds nothing, so such an attempt is lost), lost otherwise.
-pub fn state(
+/// Which of the units it is given run, asked of the machine once for all of them; none: the look failed.
+pub type UnitsUp<'a> = &'a dyn Fn(&[&str]) -> Option<BTreeSet<String>>;
+
+/// A scan's progress: how many folders it has read, and of how many. False: the scan stops, and gives what it has.
+pub type Progress<'a> = &'a mut dyn FnMut(usize, usize) -> bool;
+
+/// Whether the attempt in DIR has its result.
+fn has_result(b: &saman::Blocking, dir: &Path) -> bool {
+    eitri::fs::present(b, dir.join(crate::jobs::result::RESULT))
+}
+
+/// The state of the attempt in DIR with META, which had no result when it was read: running while its unit is up (UP; none:
+/// the look failed, and an attempt is not lost for it) and, before it has a unit, while this `serve` holds it (HELD:
+/// admitted here, not yet launched; a restarted `serve` holds nothing, so such an attempt is lost). An attempt that is not
+/// alive may have ended since: its result is looked for again, and without one it is lost.
+fn state_of(
     b: &saman::Blocking,
     dir: &Path,
     meta: &Meta,
-    active: &dyn Fn(&str) -> bool,
+    up: Option<&BTreeSet<String>>,
     held: bool,
 ) -> AttemptState {
     let alive = match meta.unit.as_deref() {
-        Some(unit) => active(unit),
+        Some(unit) => up.is_none_or(|up| up.contains(unit)),
         None => held,
     };
-    if eitri::fs::present(b, dir.join(crate::jobs::result::RESULT)) {
-        AttemptState::Finished
-    } else if alive {
+    if alive {
         AttemptState::Running
+    } else if has_result(b, dir) {
+        AttemptState::Finished
     } else {
         AttemptState::Lost
     }
@@ -264,39 +273,66 @@ pub fn state(
 /// A read: the records stand as they are written. The `serve` that holds the attempts settles them
 /// ([`scan_held`]); a reader that does not hold them (the cleanup, the disk pass) must not end a starting attempt that
 /// its owner has not yet given a unit.
-pub fn scan(b: &saman::Blocking, root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
-    scan_with(b, root, active, &|_| false, false)
+pub fn scan(b: &saman::Blocking, root: &Path, up: UnitsUp<'_>) -> Vec<Found> {
+    scan_with(b, root, up, &|_| false, false, &mut |_, _| true)
 }
 
 /// [`scan`] by the `serve` that holds the attempts HELD says (its own memory of what it admitted): one of those with
-/// no unit yet is running ([`state`]). What the folders say settles the records (the restart's one rule), and what it
-/// changed is written back.
+/// no unit yet is running. What the folders say settles the records (the restart's one rule), and what it changed is
+/// written back. PROGRESS hears each folder.
 pub fn scan_held(
     b2: &saman::Blocking,
     root: &Path,
-    active: &dyn Fn(&str) -> bool,
+    up: UnitsUp<'_>,
     held: &dyn Fn(&JobRef) -> bool,
+    progress: Progress<'_>,
 ) -> Vec<Found> {
-    scan_with(b2, root, active, held, true)
+    scan_with(b2, root, up, held, true, progress)
 }
 
+/// The folders are read first, and the machine is asked once, for the units of the attempts that have no result: most of the
+/// folders are of attempts that ended long ago, and each one cost a `systemctl`.
 fn scan_with(
     b2: &saman::Blocking,
     root: &Path,
-    active: &dyn Fn(&str) -> bool,
+    up: UnitsUp<'_>,
     held: &dyn Fn(&JobRef) -> bool,
     settled: bool,
+    progress: Progress<'_>,
 ) -> Vec<Found> {
     let Ok(rd) = eitri::fs::read_dir(b2, jobs(root)) else {
         return vec![];
     };
     let now = stund::wall();
-    let mut out: Vec<Found> = rd
-        .flatten()
-        .filter_map(|e| {
-            let dir = e.path();
-            let mut meta = read_meta(b2, &dir).ok()?;
-            let state = state(b2, &dir, &meta, active, held(&meta.r));
+    let dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    let all = dirs.len();
+    let mut read: Vec<(PathBuf, Meta, bool)> = Vec::with_capacity(all);
+    for (n, dir) in dirs.into_iter().enumerate() {
+        if !progress(n, all) {
+            return vec![];
+        }
+        if let Ok(meta) = read_meta(b2, &dir) {
+            let ended = has_result(b2, &dir);
+            read.push((dir, meta, ended));
+        }
+    }
+    let units: Vec<&str> = read
+        .iter()
+        .filter(|(_, _, ended)| !ended)
+        .filter_map(|(_, meta, _)| meta.unit.as_deref())
+        .collect();
+    let up = match units.is_empty() {
+        true => None,
+        false => up(&units),
+    };
+    let mut out: Vec<Found> = read
+        .into_iter()
+        .take_while(|_| progress(all, all))
+        .map(|(dir, mut meta, ended)| {
+            let state = match ended {
+                true => AttemptState::Finished,
+                false => state_of(b2, &dir, &meta, up.as_ref(), held(&meta.r)),
+            };
             // what the folder says (its result, its unit asked of systemd) settles the record: the restart's one rule,
             // and what it changed is written back, so the file says what this scan found
             let before = meta.record.phase;
@@ -334,7 +370,7 @@ fn scan_with(
             } else {
                 Default::default()
             };
-            Some(Found {
+            Found {
                 frozen,
                 control,
                 state,
@@ -344,9 +380,106 @@ fn scan_with(
                 age_s,
                 dir,
                 meta,
-            })
+            }
         })
         .collect();
     out.sort_by(|a, b| a.dir.cmp(&b.dir));
     out
+}
+
+/// test-pattern: [D] real folders under a temp root; the machine's answer is a closure of the test.
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use forseti::attempt::{Attempt, Phase, Release};
+    use std::cell::RefCell;
+
+    /// The record of attempt 1 of JOB that runs in UNIT; COLLECTED: the hub took its result.
+    pub(in crate::serve) fn meta(job: &str, unit: Option<&str>, collected: bool) -> Meta {
+        let mut meta = Meta {
+            hub_id: "hubA".into(),
+            r: JobRef {
+                job: job.into(),
+                attempt: 1,
+                nonce: hofr::Nonce([1; 16]),
+            },
+            spec: crate::serve::tests_spec(),
+            priority: Priority::P3,
+            grant: Grant {
+                cores: 1,
+                mem_cap_mib: 256,
+                reserve_mib: 128,
+            },
+            jobs: 1,
+            expected: None,
+            est: Default::default(),
+            bundle: "v1".into(),
+            unit: unit.map(str::to_string),
+            record: Attempt::restored("j", 1, 0, 0, Some(0)),
+            input_key: String::new(),
+            slot: None,
+            no_trace: None,
+            test_job: false,
+        };
+        if collected {
+            meta.record.phase = Phase::Closed {
+                why: Release::Collected,
+            };
+        }
+        meta
+    }
+
+    /// [D] (the desktop, 2026-12-29: a start asked systemd for each of 500 folders, and each question read the whole process
+    /// list) A scan asks the machine once, and only for the units of the attempts that have no result; a look that fails
+    /// loses no attempt. The scan says how far it is, and it stops when it is told to.
+    #[test]
+    fn a_scan_asks_the_machine_once_and_only_for_attempts_with_no_result() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            for job in ["ended1", "ended2", "gone", "runs"] {
+                let at = dir(d.path(), job, 1);
+                eitri::fs::create_dir_all(b, &at).unwrap();
+                write_meta(b, &at, &meta(job, Some(&format!("unit-{job}")), false)).unwrap();
+                if job.starts_with("ended") {
+                    let result = at.join(crate::jobs::result::RESULT);
+                    eitri::replace_file(b, &result, b"{}").unwrap();
+                }
+            }
+            let asked = RefCell::new(vec![]);
+            let states = |answer: Option<&str>| -> Vec<(String, AttemptState)> {
+                let up = |units: &[&str]| {
+                    let mut units: Vec<String> = units.iter().map(|u| u.to_string()).collect();
+                    units.sort();
+                    asked.borrow_mut().push(units);
+                    answer.map(|u| BTreeSet::from([u.to_string()]))
+                };
+                scan(b, d.path(), &up)
+                    .into_iter()
+                    .map(|f| (f.meta.r.job, f.state))
+                    .collect()
+            };
+            let found = |gone: AttemptState| {
+                vec![
+                    ("ended1".to_string(), AttemptState::Finished),
+                    ("ended2".to_string(), AttemptState::Finished),
+                    ("gone".to_string(), gone),
+                    ("runs".to_string(), AttemptState::Running),
+                ]
+            };
+            assert_eq!(states(Some("unit-runs")), found(AttemptState::Lost));
+            assert_eq!(states(None), found(AttemptState::Running), "a failed look");
+            let once = vec!["unit-gone".to_string(), "unit-runs".to_string()];
+            assert_eq!(*asked.borrow(), [once.clone(), once]);
+
+            let mut heard = vec![];
+            let none = |_: &[&str]| -> Option<BTreeSet<String>> { panic!("it stopped before") };
+            let stopped = scan_held(b, d.path(), &none, &|_| false, &mut |n, of| {
+                heard.push((n, of));
+                n < 2
+            });
+            assert!(stopped.is_empty());
+            assert_eq!(heard, [(0, 4), (1, 4), (2, 4)]);
+        })
+        .unwrap();
+    }
 }

@@ -243,8 +243,8 @@ pub struct Placement {
     /// Who moved the job to its machine (`jobs move`): `user`, or `agent NAME (session SID)`; none: nobody did.
     pub moved_by: Option<String>,
     /// Who started it past a soft hold (`jobs start --force`): the same words as [`Placement::moved_by`]; none: nobody
-    /// did. While it is set, placement passes the soft holds of this job (the head's reservation, a pressure and the
-    /// battery) and the machine's admission is told so.
+    /// did. While it is set, placement passes the soft holds of this job (a pressure and the battery; not the room that a
+    /// machine keeps for another job) and the machine's admission is told so.
     pub forced_by: Option<String>,
     /// Each `jobs move --restart` of this job: who, when, and the attempt it ended.
     pub restarts: Vec<RestartNote>,
@@ -1540,6 +1540,13 @@ impl Queue {
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
         let store = jb::Store::open_writer_at(b, &cfg.store, cfg.store_must_exist, &cfg.disks)
             .map_err(|e| Self::store_refused(&cfg, &e))?;
+        // what the load used and freed goes back once, here, while no other thread of the queue waits for memory
+        match draugr::heap::trim() {
+            Err(e) if e.kind() != villa::Kind::Unavailable => {
+                tracing::warn!("runners: {}", e.message());
+            }
+            _ => {}
+        }
         Self::over(cfg, store, keys)
     }
 

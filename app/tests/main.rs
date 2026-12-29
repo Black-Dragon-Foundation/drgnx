@@ -27,6 +27,7 @@ mod many;
 mod many_lines;
 mod marks;
 mod markup;
+mod memory_rows;
 mod models;
 mod moved;
 mod no_c_abi;

@@ -5837,6 +5837,8 @@ dependencies = [
 name = "saman"
 version = "0.1.0"
 dependencies = [
+ "backtrace",
+ "libc",
  "pollster",
  "rustix",
  "stund",
@@ -6457,6 +6459,7 @@ dependencies = [
 name = "spor"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "eitri",
  "hulda",
  "inventory",

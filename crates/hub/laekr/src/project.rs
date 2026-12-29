@@ -9,7 +9,7 @@
 //!
 //! [`UserMap`] is the base → user half, shared by every agent projected onto one buffer from one base.
 
-use similar::{Algorithm, DiffOp, DiffTag, TextDiff};
+use similar::{DiffOp, DiffTag};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -48,11 +48,8 @@ fn lf(s: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn ops(a: &str, b: &str) -> Vec<DiffOp> {
-    TextDiff::configure()
-        .algorithm(Algorithm::Myers)
-        .diff_lines(a, b)
-        .ops()
-        .to_vec()
+    use spor::diff::lines;
+    spor::diff::line_ops(&lines(a), &lines(b), None)
 }
 
 fn to_u32(n: usize) -> u32 {

@@ -5,6 +5,7 @@
 //! ([`exec`]), the permissions matrix ([`matrix`]), plans, briefs and reports ([`plans`]), records ([`records`]) and
 //! time, budgets and the supervisor ([`timeline`]); the Extensions view's catalog ([`extensions`]).  [`crate::registry`] puts them in one sorted table.
 
+pub mod agent_rows;
 pub mod agents;
 pub mod bus;
 pub mod comments;
@@ -225,11 +226,16 @@ params! {
     AgentsStart(agents::StartParams),
     AgentsGet(agents::GetParams),
     AgentsSend(agents::SendParams),
-    AgentsStop(agents::ById),
+    AgentsStop(agents::StopParams),
     AgentsKill(agents::ById),
     AgentsResume(agents::ById),
     AgentsPermission(agents::PermissionParams),
     AgentsDo(agents::DoParams),
+    AgentsRows(agent_rows::RowsParams),
+    AgentsProfiles(Empty),
+    AgentsForget(agent_rows::ForgetParams),
+    AgentsConversationList(agent_rows::ConversationsParams),
+    AgentsConversationDelete(agent_rows::DeleteParams),
     PastSearch(past::PastSearch),
     PastOpen(past::PastRef),
     PastResume(past::PastResume),
@@ -620,6 +626,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(mcp::methods());
     v.extend(gateway::methods());
     v.extend(agents::methods());
+    v.extend(agent_rows::methods());
     v.extend(jobs::methods());
     v.extend(exec::methods());
     v.extend(orch::methods());

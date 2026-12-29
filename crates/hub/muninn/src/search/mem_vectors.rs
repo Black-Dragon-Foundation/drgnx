@@ -42,6 +42,9 @@ fn cost(row: &QuantRow) -> usize {
     row.vec.len() + OVERHEAD
 }
 
+/// The bytes of the unsaved texts and their vectors that this process keeps (the memory's owner `search overlays`).
+pub(super) static OVERLAY_BYTES: draugr::heap::Tally = draugr::heap::Tally::new();
+
 /// The vectors, and the paths that want them.
 #[derive(Debug)]
 pub struct MemVectors {
@@ -51,6 +54,8 @@ pub struct MemVectors {
     stored: HashMap<(Fingerprint, Key), QuantRow>,
     /// The bytes of the last vector that did not fit.
     refused: Option<usize>,
+    /// `used`, as [`OVERLAY_BYTES`] counts it.
+    counted: draugr::heap::Held,
 }
 
 impl MemVectors {
@@ -62,6 +67,7 @@ impl MemVectors {
             wanted: BTreeMap::new(),
             stored: HashMap::new(),
             refused: None,
+            counted: OVERLAY_BYTES.hold(0),
         }
     }
 
@@ -113,6 +119,7 @@ impl MemVectors {
             return Put::Full;
         }
         self.used = used;
+        self.counted.resize(used);
         self.stored.insert(at, row);
         Put::Stored
     }
@@ -138,6 +145,7 @@ impl MemVectors {
             }
             kept
         });
+        self.counted.resize(self.used);
     }
 
     /// The bytes of the vectors held.

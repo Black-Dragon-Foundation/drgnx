@@ -27,12 +27,14 @@ pub(super) struct Loaded {
     pub jobs: BTreeMap<String, Entry>,
     /// What stays of the ended jobs: each is packed as it is read, so a start holds no more than the hub does later.
     pub ended: BTreeMap<String, Arc<Gone>>,
+    /// The packs of their artifact lists.
+    pub shelf: super::listed::Shelf,
     /// The jobs set aside, each with why: a row of it cannot be read.
     pub unread: BTreeMap<String, String>,
     pub cmds: HashMap<(String, String), Kept>,
     pub waiting_on: BTreeMap<String, BTreeSet<String>>,
     pub fitness: BTreeMap<String, Fitness>,
-    pub units: HashMap<String, Arc<Vec<forseti::passkey::TreeFile>>>,
+    pub units: super::unit_files::UnitFiles,
     pub plans: HashMap<String, Listed>,
     pub frozen: HashMap<String, Arc<Frozen>>,
     pub checks: BTreeSet<String>,
@@ -83,6 +85,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     let mut bad = vec![];
     // the jobs, each with its rev; each list a job's row names is read once
     let mut lists = HashMap::new();
+    let mut shelf = super::listed::Shelf::default();
     let q = Rows {
         table: "job",
         keys: 1,
@@ -93,7 +96,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
         let job = super::blobs::decode_job(c, &r.col::<String>(1)?, &mut lists)?;
         let (id, rev) = (job.id.clone(), r.col::<i64>(2)?.max(0) as u64);
         let row = if job.phase.ended().is_some() {
-            Err(Gone::of(job, rev))
+            Err(Gone::of(job, rev, &mut shelf))
         } else {
             Ok(Entry {
                 job: Arc::new(job),
@@ -141,11 +144,12 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     })?
     .into_iter()
     .collect();
-    let mut units: HashMap<String, _> =
+    let mut units = super::unit_files::UnitFiles::default();
+    for (job, files) in
         bodies::<Vec<forseti::passkey::TreeFile>>(c, "job_units", &live, &mut aside)?
-            .into_iter()
-            .map(|(job, files)| (job, Arc::new(files)))
-            .collect();
+    {
+        units.insert(job, Arc::new(files));
+    }
     // the listings stay with the ended jobs (`jobs green` reads them), so each live job's is asked for by its key: the
     // others are most of the table, and no start needs them
     let mut plans: HashMap<String, Listed> = HashMap::new();
@@ -225,6 +229,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
         version,
         jobs,
         ended,
+        shelf,
         unread,
         cmds,
         waiting_on,

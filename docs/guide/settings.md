@@ -265,7 +265,8 @@ user file alone.
   build's result of this many parts becomes one flat folder of links, so the parts of older builds can go; a file system that
   stacks fewer lowers it), `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
   share), `disk.report-paths` (paths to size and show, never to remove).
-- **Pace.** `disk.max-removals`, `disk.max-pass`, `disk.pace-io`, `disk.pace-max`, `disk.idle-delay`,
+- **Pace.** `disk.max-removals` and `disk.max-pass` (a removal pass stops at this many items, or after its next item when
+  it is over this time; the next pass goes on), `disk.pace-io`, `disk.pace-max`, `disk.idle-delay`,
   `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time). `disk.first-check` (default 60 s) is when a
   runner's first free-space check comes after its start; `disk.measure-budget` (5 s) bounds the time one check spends
   sizing new items (the rest wait for the next), and `disk.foreign-budget` (5 s) the time a report spends sizing
@@ -273,7 +274,8 @@ user file alone.
 - **Kinds.** `disk.kinds.<kind>.style` (`value`, `lru` or `never`), `.max`, `.max-age`, `.keep-newest`, `.keep`,
   `.min-age`, `.half-life`, `.cost-prior`, and `.share` for the kinds that stand for a budget class. The kinds are the
   ones `drgnx runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
-  `vector-cache`, ...).
+  `vector-cache`, ...). A finished job's folder goes at the end of a later job once it is older than
+  `disk.kinds.job-folder.keep` (a day), also while other jobs run.
 - **Backups.** The `disk.kinds.store-backup` keys set the one rotation of every backup copy drgnx keeps (the nightly
   copies of the work database, the records backups, the update's backup sets): `.keep-newest` is the newest daily copies
   (default 7), `.keep-weekly` the Sundays besides them (4), `.keep-sets` the update's sets (3) and `.max` what those sets

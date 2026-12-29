@@ -484,7 +484,10 @@ mod tests {
                 .collect();
             let mut want = vec![
                 "agents/config",
+                // conversations deleted and a row left the list
+                "agents/conversation/delete",
                 "agents/do",
+                "agents/forget",
                 "agents/grants/revoke",
                 // a past session resumed: a session starts
                 "agents/history/resume",

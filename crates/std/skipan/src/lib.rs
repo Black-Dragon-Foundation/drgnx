@@ -610,8 +610,20 @@ pub struct Changed {
 /// How the bytes of a settings file are read: its bytes, or none for a file that is not there. A level's reader
 /// replaces the default one ([`Settings::read_files_with`]), so the owner can check a file its own way. It runs in
 /// [`Settings::reload`], with that call's blocking token.
+///
+/// An error of the kind [`villa::Kind::Unavailable`] says "not now" (a program is writing the file): a reload leaves the
+/// level as it was, with no problem, and names the file in [`Reloaded::waits`]. Any other error is a problem of the file.
 pub type FileReader =
     Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<Option<Vec<u8>>> + Send + Sync>;
+
+/// What a [`Settings::reload_all`] found.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Reloaded {
+    /// Each file that could not be read, each entry that could not be read, and each entry a restriction skipped.
+    pub problems: Vec<String>,
+    /// The files that their reader could not give now ([`FileReader`]): nothing of them was taken.
+    pub waits: Vec<PathBuf>,
+}
 
 struct Inner {
     cur: Arc<SettingsSnapshot>,
@@ -658,7 +670,8 @@ fn fs_error(path: &Path, e: eitri::FsError) -> villa::Error {
     .with_detail(e.to_string())
 }
 
-fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
+/// PATH's bytes as a level with no reader of its own is read: a link is refused, and so is a file over 1 MiB.
+pub fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
     use std::os::fd::AsFd;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(villa::Error::invalid("A settings path names no file.")
@@ -1209,6 +1222,11 @@ impl Settings {
     /// it was and is reported; so is each entry that could not be read, and each entry a restriction skipped. Watchers
     /// hear of every key that changed, for the global stack and for each project.
     pub fn reload(&self, b: &saman::Blocking) -> villa::Result<Vec<String>> {
+        self.reload_all(b).map(|r| r.problems)
+    }
+
+    /// [`Settings::reload`], with the files that could not be given now.
+    pub fn reload_all(&self, b: &saman::Blocking) -> villa::Result<Reloaded> {
         // the whole reload is one turn: no set writes a file between this read and the commit
         let _turn = self.turn.enter(b);
         // a short copy of what the reads need; the lock ends before the first read
@@ -1223,11 +1241,16 @@ impl Settings {
             )
         };
         let mut problems = Vec::new();
+        let mut waits = Vec::new();
         let mut read = Vec::new();
         let mut refused = Vec::new();
         for ((level, tag), spec) in files {
             let text = match read_text(b, readers.get(&level), &spec.path) {
                 Ok(t) => t,
+                Err(e) if e.kind() == villa::Kind::Unavailable => {
+                    waits.push(spec.path);
+                    continue;
+                }
                 Err(e) => {
                     let problem = format!("{}: {e}", spec.path.display());
                     problems.push(problem.clone());
@@ -1322,7 +1345,7 @@ impl Settings {
             // no value moved, but whether the files say the same did: no new generation, and nobody is told
             g.cur = Arc::new(next);
         }
-        Ok(problems)
+        Ok(Reloaded { problems, waits })
     }
 }
 

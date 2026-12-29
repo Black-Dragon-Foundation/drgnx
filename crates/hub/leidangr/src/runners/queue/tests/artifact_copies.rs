@@ -165,6 +165,46 @@ fn build_passes(q: &Queue, runner: &str, c: char, variant: Variant, kind: &str, 
     finished_on(q, runner, &b, "Pass", now);
 }
 
+// [D] pure (F3 of the review, 2026-12-29): the build that a consumer's inputs start in a pass is placed after the others
+// of it, and beside a kept room it is counted like them
+#[test]
+fn a_build_placed_late_is_counted_beside_a_kept_room() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            say_state(&q, "r1", 100, false, None, |s| {
+                s.free_mib = 12_000;
+                s.ceiling_mib = 30_000;
+                s.when_empty = Some(forseti::control::WhenEmpty {
+                    free_mib: 30_000,
+                    settled: false,
+                });
+            });
+            q.submit_on_owner(job("big", Priority::P2, 20_000), 100);
+            q.tick(100);
+            let stage = consumer("x2", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&stage, "command");
+            q.submit_on_owner(stage, 101);
+            q.tick(101);
+            let build = building(&q, 'c', v, "r1");
+            let (kept, beside) = q.core(|st| {
+                let kept = st.rooms["r1"].kept.as_ref().expect("a kept room");
+                let beside: Vec<String> = kept.beside.iter().map(|(j, _)| j.0.clone()).collect();
+                (kept.job.0.clone(), beside)
+            });
+            assert_eq!(kept, "big");
+            assert!(
+                beside.contains(&build),
+                "{build} runs beside {kept}: {beside:?}, {:?}",
+                phase(&q, &build)
+            );
+        })
+    })
+    .unwrap();
+}
+
 // ---- Task 4: the store, its frames, restart and hello
 
 // [D] pure (spec §12, Review Focus 4): a frame read on a link the runner's newer link replaced is old news: it changes

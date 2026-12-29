@@ -307,21 +307,16 @@ fn changed_lines(
 ) {
     // the changed lines only (so the unchanged text keeps its authors), last first so an earlier position is not
     // moved by a later change; one causal chain from the version the text was read at
-    use similar::{DiffOp, TextDiff};
-    let (old_lines, new_lines): (Vec<&str>, Vec<&str>) = (
-        old.split_inclusive('\n').collect(),
-        text.split_inclusive('\n').collect(),
-    );
+    use similar::DiffOp;
+    let (old_lines, new_lines) = (spor::diff::lines(old), spor::diff::lines(text));
     let mut start = vec![0usize];
     for l in &old_lines {
         start.push(start[start.len() - 1] + l.chars().count());
     }
     let mut edits: Vec<(usize, String, String)> = Vec::new();
     // a time limit: when it ends, the changes come out coarser and still give `text`
-    let mut by = TextDiff::configure();
-    by.timeout(DIFF_LIMIT);
-    for op in by.diff_lines(old, text).ops() {
-        match *op {
+    for op in spor::diff::line_ops(&old_lines, &new_lines, Some(DIFF_LIMIT)) {
+        match op {
             DiffOp::Equal { .. } => {}
             DiffOp::Delete {
                 old_index, old_len, ..

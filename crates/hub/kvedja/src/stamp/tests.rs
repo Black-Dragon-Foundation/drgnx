@@ -141,3 +141,13 @@ fn the_command_writes_a_copy_and_refuses_a_file_without_the_block() {
     })
     .unwrap();
 }
+
+/// [D] pure: a program may be larger than the limit of a text file. The hub's program was 267 MB on 2026-12-29, 1 MB under
+/// that limit; the test holds the room to twice the size it had then.
+#[test]
+fn a_program_may_be_larger_than_a_text_file() {
+    const {
+        assert!(PROGRAM_MAX > eitri::fs::MAX_TEXT);
+        assert!(PROGRAM_MAX >= 2 * 267_405_584);
+    }
+}

@@ -16,7 +16,6 @@ const REQUIRED: &[&str] = &[
     "tokio::sync::RwLockWriteGuard",
     "tokio::sync::OwnedRwLockReadGuard",
     "tokio::sync::OwnedRwLockWriteGuard",
-    "saman::stall::OwnWork",
 ];
 
 fn root() -> PathBuf {

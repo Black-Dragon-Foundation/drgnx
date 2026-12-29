@@ -9,7 +9,7 @@ pub fn find_profile(front: &dyn Host, name: &str) -> Option<AgentProfile> {
 
 /// REC kept before the launch ([`store::record_first`]); true when this start made the row (none was there), so a start
 /// that fails takes it away again.
-async fn record_first(db: &urdr::Handle, rec: store::Record) -> bool {
+async fn record_first(db: &urdr::Handle, rec: store::Record, naming: store::Naming) -> bool {
     let sid = rec.sid.clone();
     let had = match store::recorded_who(db, &sid).await {
         Ok(row) => row.is_some(),
@@ -18,7 +18,7 @@ async fn record_first(db: &urdr::Handle, rec: store::Record) -> bool {
             true
         }
     };
-    if let Err(e) = store::record_first(db, rec).await {
+    if let Err(e) = store::record_first(db, rec, Some(naming)).await {
         tracing::warn!(
             sid,
             "cannot record a session in runtime.db before its launch: {e}"
@@ -843,6 +843,7 @@ pub async fn open_with(
     // nothing of its start is told to the editors before the start answers
     cell.quiet();
     hub.insert_cell_first(cell.clone());
+    let workspace = norn::project::folder::workspace_of(front.tools().db(), &cwd).await;
     // who the session is goes in its row before the launch opens its socket: the socket's role, and each tool call's,
     // is read from the row (F6), so nothing it does before the launch is done is judged as another role's
     let first_row = match hub.db() {
@@ -860,7 +861,12 @@ pub async fn open_with(
                 parent: parent.clone(),
                 at: now(),
             };
-            record_first(db, rec).await
+            let naming = store::Naming {
+                project: workspace.clone(),
+                base: crate::agent_names::base_of(&profile),
+                request: p.request.as_ref().map(|r| r.0.clone()),
+            };
+            record_first(db, rec, naming).await
         }
         None => false,
     };
@@ -908,7 +914,6 @@ pub async fn open_with(
         document: p.document.as_ref().map(|d| PathBuf::from(d.as_str())),
     };
     let level = l.level;
-    let workspace = norn::project::folder::workspace_of(front.tools().db(), &ident.cwd).await;
     let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
     let Some(first) = s.landed(1, None, false) else {
         // a stop or a kill reached the session while its agent launched, as for a relaunch

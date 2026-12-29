@@ -789,6 +789,96 @@ mod tools {
         .unwrap()
     }
 
+    /// Pattern D. A long note comes back whole, by its id and in the task's notes; one over the limit is refused with its
+    /// size and the limit, and writes nothing. A task's body has the same rule.
+    ///
+    /// Fault: `clean_text` that cuts the text.
+    #[test]
+    fn a_long_text_is_kept_whole_or_refused_with_both_numbers() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b).await;
+                let h = w.place(b, "pa");
+                let a = w.agent("a1", &h);
+                let task = id_of(&create(&w, &a, "a review").await);
+                let whole = format!("{}the end", "a line of a review\n".repeat(1100));
+                assert!(whole.len() > 20_000);
+                let made = w
+                    // what a terminal would obey is a space in it, and the space around it goes
+                    .call(
+                        &a,
+                        "note_add",
+                        json!({"about": task, "text": format!("\u{7}{whole} ")}),
+                    )
+                    .await;
+                assert!(!made.err, "{}", made.text);
+                let note = made.structured["note"]["id"].as_str().unwrap().to_owned();
+                let o = w
+                    .call(&a, "task_read", json!({"op": "get", "id": note}))
+                    .await;
+                assert_eq!(o.structured["note"]["body"]["text"], whole.as_str());
+                let args = json!({"op": "get", "id": task, "include": ["notes"]});
+                let o = w.call(&a, "task_read", args).await;
+                let notes = &o.structured["task"]["notes"];
+                assert_eq!(notes[0]["body"]["text"], whole.as_str());
+
+                let max = norn::tracker::TEXT_MAX;
+                let over = "é".repeat(max + 1);
+                let entities = w.count("select count(*) from entity");
+                for (tool, args) in [
+                    ("note_add", json!({"about": task, "text": over})),
+                    (
+                        "task_write",
+                        json!({"op": "create", "title": "long", "body": over}),
+                    ),
+                ] {
+                    let o = w.call(&a, tool, args).await;
+                    assert!(o.err, "{tool}: {}", o.text);
+                    for n in [max, max + 1] {
+                        assert!(o.text.contains(&n.to_string()), "{tool}: {}", o.text);
+                    }
+                }
+                assert_eq!(w.count("select count(*) from entity"), entities);
+            })
+        })
+        .unwrap()
+    }
+
+    /// Pattern D. A task that is read by its id has its text, in the structured answer and in the text, with no word asked;
+    /// `detail: false` is the short form, and a list has no texts.
+    ///
+    /// Fault: `get` with `detail.unwrap_or(false)`.
+    #[test]
+    fn a_task_read_by_its_id_has_its_text() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b).await;
+                let h = w.place(b, "pa");
+                let a = w.agent("a1", &h);
+                let args = json!({"op": "create", "title": "t", "body": "what to do", "acceptance": "when done"});
+                let id = id_of(&w.call(&a, "task_write", args).await);
+                let o = w
+                    .call(&a, "task_read", json!({"op": "get", "id": id}))
+                    .await;
+                let t = &o.structured["task"];
+                assert_eq!(t["body"]["text"], "what to do");
+                assert_eq!(t["acceptance"]["text"], "when done");
+                assert!(t.get("links").is_none(), "{t}");
+                assert!(o.text.contains("what to do"), "{}", o.text);
+                assert!(o.text.contains("when done"), "{}", o.text);
+
+                let args = json!({"op": "get", "id": id, "detail": false});
+                let o = w.call(&a, "task_read", args).await;
+                assert!(o.structured["task"].get("body").is_none(), "{}", o.text);
+                assert!(!o.text.contains("what to do"), "{}", o.text);
+
+                let o = w.call(&a, "task_read", json!({"op": "ready"})).await;
+                assert_eq!(o.structured["tasks"][0]["id"], id.as_str());
+                assert!(o.structured["tasks"][0].get("body").is_none());
+            })
+        })
+        .unwrap()
+    }
     /// `note_add` about a `file:` or `sym:` id nobody recorded makes it a bare entity of the caller's project, so the
     /// note has an end; any other unknown id is refused and writes nothing. A new note tells the hub once, its replay
     /// never.

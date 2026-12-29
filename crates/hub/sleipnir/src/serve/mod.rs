@@ -24,6 +24,7 @@ mod admission;
 pub mod admit;
 #[cfg(test)]
 mod admitted_tests;
+mod aged;
 pub mod attempts;
 mod calls;
 pub mod cleanup;
@@ -923,7 +924,9 @@ impl<W: Write + 'static> Serve<W> {
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(b, i)?;
         }
-        s.load_running(b);
+        if !s.load_running(b, start) {
+            return Err(link_gone());
+        }
         // what an earlier `serve` left paused with no record of the controller's and no mark of the user's goes on
         s.resume_left(b);
         // and a job it slowed runs at its full speed again: a new controller slows it again when the memory is short
@@ -956,11 +959,17 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Takes on this hub's running attempts (another `serve` started them), so admission counts them.
-    /// Its last start too: the gap between starts holds across `serve` processes.
-    fn load_running(&mut self, b: &saman::Blocking) {
+    /// Its last start too: the gap between starts holds across `serve` processes. False: START was stopped.
+    fn load_running(&mut self, b: &saman::Blocking, start: &mut dyn starting::Starting) -> bool {
         let ctx = self.ctx();
-        let found = ctx.ours(b, &self.held());
-        let lent = ctx.lent_again(b, &found);
+        let found = ctx.ours(b, &self.held(), &mut |n, of| start.goes_on(n, of));
+        if !start.step("the build results of the running attempts") {
+            return false;
+        }
+        let lent = ctx.lent_again(b, &found, &mut |n, of| start.goes_on(n, of));
+        if !start.step("what the last serve left") {
+            return false;
+        }
         // an attempt whose record closed just before the last `serve` ended has its scratch still
         self.scratch_owed.extend(
             found
@@ -970,6 +979,7 @@ impl<W: Write + 'static> Serve<W> {
         );
         self.look_due = true;
         self.take_running(found, lent);
+        true
     }
 
     /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them, with the pool folders LENT
@@ -1262,14 +1272,14 @@ impl<W: Write + 'static> Serve<W> {
             "hello",
             None,
             move |b| {
-                let found = ctx.ours(b, &held);
+                let found = ctx.ours(b, &held, &mut |_, _| true);
                 Hello {
                     missing: {
                         let mut m = ctx.platform.contract(b).err().unwrap_or_default();
                         m.extend(disk::unreadable_state(b, &ctx.cfg.root));
                         m
                     },
-                    lent: ctx.lent_again(b, &found),
+                    lent: ctx.lent_again(b, &found, &mut |_, _| true),
                     found,
                     boot_id: ctx.platform.boot_id(b),
                     linger: ctx.platform.survives_link(b),
@@ -1290,13 +1300,17 @@ impl<W: Write + 'static> Serve<W> {
     fn helloed(&mut self, b: &saman::Blocking, h: Hello) -> Next {
         // a record closed with the hub (it took the result, or no hub wants it) is the runner's own to clean: the hub forgot
         // the job and has nothing to say of it (proof run ipf7: 25 old folders listed, each logged and ignored)
-        let attempts = h
+        let listed: Vec<_> = h
             .found
             .iter()
             .filter(|f| !f.settled_with_hub())
             .map(attempts::Found::info)
             .collect();
         self.take_running(h.found, h.lent);
+        let attempts = listed
+            .into_iter()
+            .map(|a| self.on_the_jobs_clock(a))
+            .collect();
         // the pool writes the jobs' slice's ceiling at each hello; the runner slice's weights are the mode's, written at
         // the first look and at each change of mode (5.3.6), never here
         if h.ceiling_mib > 0 {
@@ -1671,7 +1685,7 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 let mut closed = BTreeMap::new();
-                for f in ctx.ours(b, &held) {
+                for f in ctx.ours(b, &held, &mut |_, _| true) {
                     let key = (f.meta.r.job.clone(), f.meta.r.attempt);
                     if live.contains(&key)
                         || !matches!(f.meta.record.phase, Phase::Kept { .. })

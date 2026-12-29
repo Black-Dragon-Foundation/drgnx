@@ -419,25 +419,18 @@ fn disk_refuses(
 
 /// The three-way merge of the lines: OURS and THEIRS both changed BASE. None when a change of one meets a change of the other.
 fn merge3(base: &str, ours: &str, theirs: &str) -> Option<String> {
-    use similar::{DiffOp, TextDiff};
     if ours == theirs || base == theirs {
         return Some(ours.to_owned());
     }
     if base == ours {
         return Some(theirs.to_owned());
     }
-    let lines = |t: &str| {
-        t.split_inclusive('\n')
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    let base_lines = lines(base);
+    let base_lines = spor::diff::lines(base);
     let hunks = |other: &str| -> Vec<(usize, usize, String)> {
-        let other_lines = lines(other);
-        TextDiff::from_lines(base, other)
-            .ops()
-            .iter()
-            .filter(|op| !matches!(op, DiffOp::Equal { .. }))
+        let other_lines = spor::diff::lines(other);
+        spor::diff::line_ops(&base_lines, &other_lines, None)
+            .into_iter()
+            .filter(|op| op.tag() != similar::DiffTag::Equal)
             .map(|op| {
                 let (old, new) = (op.old_range(), op.new_range());
                 (old.start, old.end, other_lines[new].concat())

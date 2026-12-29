@@ -1,0 +1,412 @@
+//! What the Agents panel reads and does (docs/develop/agents-panel.md): the rows of the agents of a project (live,
+//! ended and connected from outside), the profiles that can be started, the removal of a row from the list and the
+//! saved conversations.
+
+use super::agents::RpcId;
+use super::{Empty, invalid, method};
+use crate::registry::Method;
+use crate::types::{AbsPath, Bounded, Id};
+use crate::wire::Error;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The bus store of the rows (`bus/subscribe`, event `bus/change` with delta kind `agents`).
+pub const STORE: &str = "agents";
+
+/// `agents/rows`: the rows of the project that PROJECT is in (every project when absent); with IDS, of these sessions
+/// only (an id with no row is one that left the list).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct RowsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<AbsPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Bounded<Vec<Id>, 256>>,
+}
+
+/// The rows and the place of the store they are at.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_1000)]
+pub struct Rows {
+    /// The run of the hub; a copy of another run is stale.
+    pub instance: String,
+    /// The version of the store before the rows were read: an older answer than the copy's is dropped.
+    pub version: u64,
+    /// The project's id (none when `project` was not given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub rows: Vec<AgentRow>,
+    /// The other projects where an agent needs you.
+    pub others: Vec<Elsewhere>,
+}
+
+/// Another project where agents need you.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Elsewhere {
+    pub project: String,
+    /// One of the agents' folders there.
+    pub folder: String,
+    pub needs_you: u32,
+}
+
+/// One agent of the list.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct AgentRow {
+    pub id: String,
+    /// "Claude", "Claude 2": kept with the session, and not given again while its row is in the list.
+    pub name: String,
+    /// One or two letters.
+    pub sign: String,
+    pub number: u32,
+    /// The project's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub folder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub life: RowLife,
+    /// The holds on its queue, the one that shows first, first.
+    pub holds: Vec<RowHold>,
+    /// The turn's number (`agents/stop` takes it).
+    pub turn: u64,
+    /// A turn runs.
+    pub working: bool,
+    /// When it entered its state (seconds since the epoch).
+    pub since: f64,
+    /// What the step running does (none between steps).  A private file's path is never in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
+    /// The jobs it waits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
+    /// The files that the last turn changed.
+    pub files: u32,
+    /// The questions that wait, the oldest first.
+    pub requests: Vec<RowRequest>,
+    /// The messages that wait, the next one first.
+    pub queue: Vec<RowQueued>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// An agent of another program that is connected to the hub.
+    pub outside: bool,
+    /// A question waits, or the budget is used up.
+    pub needs_you: bool,
+}
+
+/// Where the session is.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+#[schemars(transform = crate::cap::lists_256)]
+pub enum RowLife {
+    Starting,
+    Live,
+    /// The old program is cut off and the new conversation is not here yet.
+    Changes {
+        swap: RowSwap,
+    },
+    /// It starts again: ATTEMPT of OF.
+    StartsAgain {
+        attempt: u32,
+        of: u32,
+    },
+    /// No program; a message starts it.
+    Closed {
+        why: RowClosed,
+    },
+    /// Its program ended; LAST is its last error lines (at most 4, secrets left out).
+    ProgramEnded {
+        code: i64,
+        last: Vec<String>,
+    },
+    DidNotStart {
+        why: String,
+    },
+    Ended {
+        reason: RowEnded,
+    },
+}
+
+/// Why the conversation is swapped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowSwap {
+    Rewind,
+    Rotate,
+    Move,
+}
+
+/// Why a session rests with no program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowClosed {
+    IdleOnJob,
+    /// The new conversation of a swap did not come.
+    Detached,
+}
+
+/// Why a session ended.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "why", rename_all = "kebab-case")]
+pub enum RowEnded {
+    UserStop,
+    UserKill,
+    LockBroken { detail: String },
+    AgentExit { code: i64 },
+    ResumeFailed { tries: u32, detail: String },
+    ProfileGone { name: String },
+    Unreadable { detail: String },
+}
+
+/// One hold on the queue.  The order of the variants is the order in which they show: first what only you can end.
+/// PAUSING: the turn running stops after its step.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "hold", rename_all = "kebab-case")]
+pub enum RowHold {
+    /// You took the wheel over.
+    TookOver { pausing: bool },
+    /// The budget is used up.
+    Budget { pausing: bool },
+    /// The message was not sent, or the turn was cut.
+    Failed { kind: RowFail },
+    /// You stopped it.
+    Stopped { pausing: bool },
+    /// Its manager or the supervisor paused it.
+    Paused { by: RowPauser, pausing: bool },
+    /// drgnx moves it, or puts files back.
+    Moves { why: RowMoves, pausing: bool },
+    /// Only a job's result lifts it.
+    WaitsForJob { pausing: bool },
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowFail {
+    NotSent,
+    Cut,
+    Refused,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowPauser {
+    Manager,
+    Supervisor,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowMoves {
+    Move,
+    Revert,
+}
+
+/// A question that waits.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct RowRequest {
+    /// `agents/permission`'s `request`.
+    pub id: RpcId,
+    pub title: String,
+    /// The files or the command it names, secrets left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The answers the agent offers.
+    pub options: Vec<RowOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RowOption {
+    pub id: String,
+    pub name: String,
+    /// The agent's word: `allow_once`, `allow_always`, `reject_once`, `reject_always`, or its own.
+    pub kind: String,
+}
+
+/// A message that waits; ITEM is `agents/do`'s `item`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RowQueued {
+    pub item: u64,
+    pub text: String,
+}
+
+/// `agents/profiles`: what can be started.  No program is started.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_1000)]
+pub struct Profiles {
+    pub profiles: Vec<ProfileRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileRow {
+    pub name: String,
+    /// Whose program it starts (`claude`, `codex`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The profile a new agent gets when none is chosen.
+    pub default: bool,
+    /// The program is on this machine.  Whether it can work is known only at a start.
+    pub installed: bool,
+}
+
+/// `agents/forget`: the row leaves the list; its conversation stays.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ForgetParams {
+    pub session: Id,
+}
+
+/// `agents/conversation/list`: the saved conversations of a project, of no project (`none`), or all.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ConversationsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<AbsPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub none: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_1000)]
+pub struct Conversations {
+    /// The newest first.
+    pub conversations: Vec<Conversation>,
+    /// How many there are; the list holds at most 1000.
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Conversation {
+    pub session: String,
+    /// Its first message.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The project's id; none for a conversation with no stored row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// When it was last written (seconds since the epoch).
+    pub at: f64,
+    /// Its session has not ended: it cannot be deleted.
+    pub lives: bool,
+}
+
+/// `agents/conversation/delete`: exactly one of SESSIONS, PROJECT and ALL.  COUNT is the number of conversations the
+/// question showed; with another number nothing is deleted.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DeleteParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Bounded<Vec<Id>, 1000>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<AbsPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Deleted {
+    pub deleted: u32,
+}
+
+/// The `data` of a refused `agents/conversation/delete` whose count was another.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum RefusalData {
+    CountChanged {
+        count: u32,
+    },
+    /// The question was answered already, or ended.
+    AlreadyAnswered {
+        by: AnsweredBy,
+        what: AnsweredWhat,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnsweredBy {
+    /// You, in this window or another.
+    You,
+    /// A card of the matrix, answered elsewhere.
+    Rules,
+    /// The turn ended.
+    Turn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnsweredWhat {
+    AllowedOnce,
+    AllowedAlways,
+    Denied,
+    Ended,
+}
+
+fn check_delete(p: &DeleteParams) -> Result<(), Error> {
+    let chosen = usize::from(p.sessions.is_some())
+        + usize::from(p.project.is_some())
+        + usize::from(p.all == Some(true));
+    if chosen != 1 {
+        return Err(invalid("sessions", "one of sessions, project and all"));
+    }
+    Ok(())
+}
+
+pub(crate) fn methods() -> Vec<Method> {
+    vec![
+        method!(
+            "agents/rows", AgentsRows(RowsParams) -> Rows,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the rows of the agents of a project (live, ended and connected from outside), with the bus place they are at and the other projects that need you; a change is `bus/change` of the store `agents`",
+        ),
+        method!(
+            "agents/profiles", AgentsProfiles(Empty) -> Profiles,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the profiles that can be started, and whether each program is on this machine; no program is started",
+        ),
+        method!(
+            "agents/forget", AgentsForget(ForgetParams) -> bool,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "an ended session's row leaves the list; its conversation stays; refused for a session that has not ended",
+        ),
+        method!(
+            "agents/conversation/list", AgentsConversationList(ConversationsParams) -> Conversations,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the saved conversations of a project, of no project (none) or all, the newest first",
+        ),
+        method!(
+            "agents/conversation/delete", AgentsConversationDelete(DeleteParams) -> Deleted,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "conversations deleted for good (sessions, a project's or all); refused when their number is not count",
+            check: check_delete,
+        ),
+    ]
+}

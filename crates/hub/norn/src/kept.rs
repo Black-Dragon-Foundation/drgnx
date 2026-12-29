@@ -686,34 +686,76 @@ pub async fn kept_out(db: &CoordDb, deny: &SharedDeny) -> Result<KeptOut, CoordE
     Ok(kept_by(db, list))
 }
 
-/// Whether one of the files PATHS (a relative one lies under ROOT) must not go to an agent now.
-pub async fn held_paths(deny: &SharedDeny, root: Option<String>, paths: Vec<String>) -> bool {
-    if paths.is_empty() {
-        return false;
+/// What the doors say of some records or files at one moment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Said {
+    /// These must not go to an agent now.
+    pub kept: BTreeSet<String>,
+    /// Why `kept` is not the word of the user's list: the list, or the store that says what it is about, could not be asked. A
+    /// later question can have another answer. In the words of what failed.
+    pub not_now: Option<String>,
+}
+
+impl Said {
+    /// Nobody could be asked, for the reason WHY: all of IDS are kept.
+    pub fn not_now(ids: Vec<String>, why: String) -> Said {
+        Said {
+            kept: ids.into_iter().collect(),
+            not_now: Some(why),
+        }
     }
-    let list = deny.look().await.door();
-    saman::blocking::FS
+
+    /// KEPT, after a look that FAILED for a reason or did not. A failed look that keeps nothing is an answer.
+    fn after(kept: BTreeSet<String>, failed: Option<&str>) -> Said {
+        let not_now = failed
+            .filter(|_| !kept.is_empty())
+            .map(|why| format!("the deny list cannot be asked: {why}"));
+        Said { kept, not_now }
+    }
+}
+
+/// What the list says now of the files PATHS (a relative one lies under ROOT): all of them are kept when one is.
+pub async fn paths_now(deny: &SharedDeny, root: Option<String>, paths: Vec<String>) -> Said {
+    if paths.is_empty() {
+        return Said::default();
+    }
+    let looked = deny.look().await;
+    let list = looked.door();
+    let asked = paths.clone();
+    let held = saman::blocking::FS
         .run("files-kept-out", move |b| {
-            let ties: Vec<Tied> = paths
+            let ties: Vec<Tied> = asked
                 .iter()
                 .map(|p| under(Path::new(p), root.as_deref(), false))
                 .collect();
             Judged::new(list, Vec::new()).why(b, &ties).is_some()
         })
-        .await
-        .unwrap_or(true)
+        .await;
+    match held {
+        Ok(false) => Said::default(),
+        Ok(true) => Said::after(paths.into_iter().collect(), looked.failed()),
+        Err(e) => Said::not_now(paths, format!("the files cannot be looked at: {e}")),
+    }
 }
 
-/// Which of the records IDS must not go to an agent now, by id. A list that cannot be asked keeps out all of them.
-pub async fn held_of(db: &CoordDb, deny: &SharedDeny, ids: Vec<String>) -> BTreeSet<String> {
-    let kept = match kept_out(db, deny).await {
-        Ok(kept) => kept,
-        Err(_) => return ids.into_iter().collect(),
-    };
-    if kept.judge(ids.clone()).await.is_err() {
-        return ids.into_iter().collect();
+/// What the list says now of the records IDS, by id.
+pub async fn records_now(db: &CoordDb, deny: &SharedDeny, ids: Vec<String>) -> Said {
+    let looked = deny.look().await;
+    let kept = kept_by(db, looked.door());
+    if let Err(e) = kept.judge(ids.clone()).await {
+        return Said::not_now(ids, format!("the store of the records cannot be read: {e}"));
     }
-    ids.into_iter().filter(|id| kept.keeps(id)).collect()
+    let kept = ids.into_iter().filter(|id| kept.keeps(id)).collect();
+    Said::after(kept, looked.failed())
+}
+
+/// Which of the records IDS must not go to an agent now, by id. A list or a store that cannot be asked keeps them out.
+pub async fn held_of(db: &CoordDb, deny: &SharedDeny, ids: Vec<String>) -> BTreeSet<String> {
+    let said = records_now(db, deny, ids).await;
+    if let Some(why) = said.not_now {
+        tracing::warn!("{} records are kept from an agent: {why}", said.kept.len());
+    }
+    said.kept
 }
 
 /// [`held_of`] one record.
