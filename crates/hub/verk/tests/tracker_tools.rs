@@ -804,7 +804,12 @@ mod tools {
                 let whole = format!("{}the end", "a line of a review\n".repeat(1100));
                 assert!(whole.len() > 20_000);
                 let made = w
-                    .call(&a, "note_add", json!({"about": task, "text": whole}))
+                    // what a terminal would obey is a space in it, and the space around it goes
+                    .call(
+                        &a,
+                        "note_add",
+                        json!({"about": task, "text": format!("\u{7}{whole} ")}),
+                    )
                     .await;
                 assert!(!made.err, "{}", made.text);
                 let note = made.structured["note"]["id"].as_str().unwrap().to_owned();

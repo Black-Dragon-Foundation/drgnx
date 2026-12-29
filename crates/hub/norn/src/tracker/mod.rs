@@ -832,18 +832,19 @@ pub(crate) fn clean_title(text: &str) -> Result<String, WriteError> {
     Ok(t)
 }
 
-/// A body, acceptance or note, whole: no secret, at most [`TEXT_MAX`]. A longer one is refused with both numbers, because
-/// a reader of a text that was cut does not know that something is missing.
+/// A body, acceptance or note, whole: no secret, no control character, at most [`TEXT_MAX`]. A longer one is refused with
+/// both numbers, because a reader of a text that was cut does not know that something is missing.
 pub(crate) fn clean_text(field: &str, text: &str) -> Result<String, WriteError> {
     no_secret(field, text)?;
-    let size = text.chars().count();
+    let clean = runstav::text::cut(text, usize::MAX).0;
+    let size = clean.chars().count();
     if size > TEXT_MAX {
         return Err(refused(format!(
             "the {field} has {size} characters, the limit is {TEXT_MAX}: nothing was written. Make it shorter, or write \
              it in parts"
         )));
     }
-    Ok(text.to_owned())
+    Ok(clean)
 }
 
 /// Labels: no secret, each one line of at most [`LABEL_MAX`], empty ones dropped, each once.
