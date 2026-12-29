@@ -165,14 +165,14 @@ fn a_granted_agent_runs_a_ui_command_and_an_ungranted_one_is_refused() {
         preset(&f, "autonomous").await;
         let (got, seen) =
             call_answered(&f, "s1", "ui.run", 1, &out, json!({"ran": "file.open"})).await;
-        assert_eq!(got.unwrap(), json!({"ran": "file.open"}));
+        assert_eq!(got.unwrap(), json!({"ran": "file.open", "editor": 1}));
         let seen = seen.expect("the editor got the call");
         assert_eq!(seen["agent"], "s1");
         assert_eq!(seen["command"], "ui.run");
         assert_eq!(seen["grants"], json!(["*"]));
         // a read carries no grant
         let (got, seen) = call_answered(&f, "s1", "ui.panes", 1, &out, json!({"panes": []})).await;
-        assert_eq!(got.unwrap(), json!({"panes": []}));
+        assert_eq!(got.unwrap(), json!({"panes": [], "editor": 1}));
         assert_eq!(seen.unwrap()["grants"], json!([]));
         // Cautious never lets a worker run: the typed refusal, and the editor hears nothing
         preset(&f, "cautious").await;
@@ -203,7 +203,7 @@ fn a_call_goes_to_the_editor_its_session_is_attached_to() {
         let (older, newer) = (editor(&f, 1, &["s1"]), editor(&f, 2, &["s2"]));
         let (got, seen) =
             call_answered(&f, "s2", "ui.panes", 2, &newer, json!({"panes": ["n"]})).await;
-        assert_eq!(got.unwrap(), json!({"panes": ["n"]}));
+        assert_eq!(got.unwrap(), json!({"panes": ["n"], "editor": 2}));
         assert_eq!(seen.unwrap()["agent"], "s2");
         assert!(
             calls(&older).is_empty(),
@@ -211,7 +211,7 @@ fn a_call_goes_to_the_editor_its_session_is_attached_to() {
         );
         let (got, seen) =
             call_answered(&f, "s1", "ui.panes", 1, &older, json!({"panes": ["o"]})).await;
-        assert_eq!(got.unwrap(), json!({"panes": ["o"]}));
+        assert_eq!(got.unwrap(), json!({"panes": ["o"], "editor": 1}));
         assert_eq!(seen.unwrap()["agent"], "s1");
         assert!(calls(&newer).is_empty());
         // a session no editor shows has no editor, though two are connected

@@ -9,9 +9,11 @@
 //! rename): the queue only moves where it runs.
 
 use std::collections::VecDeque;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 type Job = Box<dyn FnOnce(&saman::Blocking) -> std::io::Result<()> + Send>;
+type Later = Pin<Box<dyn Future<Output = Job> + Send>>;
 type Report = Arc<dyn Fn(&str, std::io::Error) + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -20,7 +22,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Default)]
 struct Pending {
-    jobs: VecDeque<(String, Job)>,
+    jobs: VecDeque<(String, Later)>,
     /// The task is running them.
     running: bool,
     /// Writes queued so far.
@@ -62,8 +64,22 @@ impl Ordered {
         what: impl Into<String>,
         write: impl FnOnce(&saman::Blocking) -> std::io::Result<()> + Send + 'static,
     ) {
+        let write: Job = Box::new(write);
+        self.push_after(what, std::future::ready(write));
+    }
+
+    /// [`Ordered::push`] for a write that is made of what PREPARE gives: it is awaited in the write's place in the
+    /// queue, so no later write passes it.
+    pub fn push_after<W>(
+        &self,
+        what: impl Into<String>,
+        prepare: impl Future<Output = W> + Send + 'static,
+    ) where
+        W: FnOnce(&saman::Blocking) -> std::io::Result<()> + Send + 'static,
+    {
+        let later: Later = Box::pin(async move { Box::new(prepare.await) as Job });
         let mut p = lock(&self.pending);
-        p.jobs.push_back((what.into(), Box::new(write)));
+        p.jobs.push_back((what.into(), later));
         p.queued += 1;
         if p.running {
             return;
@@ -74,7 +90,7 @@ impl Ordered {
             (self.pending.clone(), self.done.clone(), self.report.clone());
         crate::clock::spawn(self.task, async move {
             loop {
-                let (what, job) = {
+                let (what, later) = {
                     let mut p = lock(&pending);
                     match p.jobs.pop_front() {
                         Some(j) => j,
@@ -84,6 +100,7 @@ impl Ordered {
                         }
                     }
                 };
+                let job = later.await;
                 match crate::clock::blocking(job).await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => report(&what, e),

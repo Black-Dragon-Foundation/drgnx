@@ -3,7 +3,6 @@
 //! jobs).
 
 use hattr::host::Boxed;
-use runstav::methods::files::Privacy;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -32,9 +31,6 @@ pub trait Host: einherjar::host::Host {
     /// force. `None`: it is not. One look for all of them. An error says that nobody knows what the list keeps out now:
     /// then none of them is read or written, and none of them is called denied.
     fn refusals<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>>;
-    /// What each of PATHS is, asked anew at each call: the user's list, the names of secret files and git. The hub
-    /// keeps no text of a file that is not [`Privacy::Normal`].
-    fn private<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Vec<Privacy>>>;
     /// Moves when another deny list is in force, the list got a problem or lost it, or a look at it has an answer again.
     /// None: this host has no word of it.
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>>;
@@ -72,9 +68,6 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn refusals<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>> {
         (**self).refusals(paths)
-    }
-    fn private<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Vec<Privacy>>> {
-        (**self).private(paths)
     }
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         (**self).deny_changes()

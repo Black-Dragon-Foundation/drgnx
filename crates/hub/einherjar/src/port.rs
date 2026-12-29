@@ -2,7 +2,7 @@
 
 use crate::session::Session;
 use hattr::host::Boxed;
-use runstav::methods::agents::{DoParams, SessionStatus, Snapshot};
+use runstav::methods::agents::{DoParams, SessionStatus, Slice, Snapshot};
 use runstav::methods::matrix::Role;
 use runstav::wire::Error;
 use std::collections::HashSet;
@@ -70,6 +70,9 @@ impl AgentSession for Held {
             .into_iter()
             .map(|(number, entry)| NumberedEntry { number, entry })
             .collect()
+    }
+    fn for_an_agent(&self, slice: Slice) -> Boxed<'_, Slice> {
+        Box::pin(self.0.for_an_agent(slice))
     }
     fn prompt(&self, text: Out, origin: Origin) -> Result<(), Error> {
         self.0.prompt(text, origin)

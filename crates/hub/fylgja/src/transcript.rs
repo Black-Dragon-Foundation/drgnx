@@ -2,13 +2,16 @@
 //! line `{"n": INDEX, "entry": ENTRY}` per entry (the session's queue, holds and notes are its `asession` row's).
 //! Every string of an entry goes through `runstav::secrets::looks_like_secret` before it is written: a hit is
 //! replaced by `[redacted: KIND]`, so a key the agent saw or the user pasted never rests in a file.  A restarted hub
-//! reads the transcript back, so nothing the session said is lost.
+//! reads the transcript back, so nothing the session said is lost.  The caller gives a step on a private file without
+//! its text ([`Store::append`] then takes the earlier lines of that entry out of the file).
 
 use runstav::methods::agents::{Entry, EntryType};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub use runstav::secrets::redact;
 
@@ -31,13 +34,16 @@ pub fn redact_value(v: &mut Value) {
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
+    /// One write of a file at a time: the hub's own, shared by every [`Store`] of it.
+    writes: Arc<saman::Serial>,
 }
 
 impl Store {
-    /// `<hub dir>/transcripts`.
-    pub fn new(hub_dir: &std::path::Path) -> Store {
+    /// `<hub dir>/transcripts`, written in turns of WRITES.
+    pub fn new(hub_dir: &std::path::Path, writes: Arc<saman::Serial>) -> Store {
         Store {
             dir: hub_dir.join("transcripts"),
+            writes,
         }
     }
 
@@ -54,6 +60,7 @@ impl Store {
 
     /// Append ENTRIES (index, entry), redacted.  A batch after the first starts on a line of its own (a blank line
     /// between batches, which [`Store::load`] skips), so a line a hub left torn when it died never swallows the next.
+    /// When an entry is private now and an earlier line of it holds its text, the file is written again instead.
     pub fn append(
         &self,
         b: &saman::Blocking,
@@ -64,17 +71,32 @@ impl Store {
             return Ok(());
         }
         self.ensure()?;
+        let _turn = self.writes.enter(b);
+        let hidden: BTreeSet<u64> = entries
+            .iter()
+            .filter(|(_, e)| private(e))
+            .map(|(n, _)| *n)
+            .collect();
+        if !hidden.is_empty()
+            && let Some(old) = self.text(b, sid)?
+            && old
+                .lines()
+                .filter_map(read_line)
+                .any(|(n, e)| hidden.contains(&n) && !private(&e))
+        {
+            return self.rewrite(b, sid, &old, entries);
+        }
         let mut f = eitri::open_append(b, &self.file(sid, "jsonl"), Some(0o600))
             .map_err(std::io::Error::from)?;
         let mut buf = String::new();
         if f.metadata()?.len() > 0 {
             buf.push('\n');
+        } else {
+            buf.push_str(JUDGED);
+            buf.push('\n');
         }
         for (n, e) in entries {
-            let mut v = serde_json::json!({"n": n, "entry": e});
-            redact_value(&mut v);
-            buf.push_str(&v.to_string());
-            buf.push('\n');
+            buf.push_str(&line(*n, e));
         }
         f.write_all(buf.as_bytes())
     }
@@ -133,6 +155,46 @@ impl Store {
         }
     }
 
+    /// The entries of SID's file when it was written before the hub asked about each file ([`JUDGED`] is not its first
+    /// line), by number; none for a newer file and for a session with no file.
+    pub fn old_entries(
+        &self,
+        b: &saman::Blocking,
+        sid: &str,
+    ) -> std::io::Result<Option<Vec<(u64, Entry)>>> {
+        Ok(self
+            .text(b, sid)?
+            .filter(|t| t.lines().next() != Some(JUDGED))
+            .map(|t| newest(&t).into_iter().collect()))
+    }
+
+    /// SID's old file written again, once, with only the newest line of each entry: each of JUDGED takes the place of
+    /// the entry it was made of, and an entry that changed since then stays as it is now. The file is then marked as a
+    /// newer one. A temporary file and a rename: a crash leaves the old file or the new one.
+    pub fn clean(
+        &self,
+        b: &saman::Blocking,
+        sid: &str,
+        judged: &[(u64, Entry, Entry)],
+    ) -> std::io::Result<()> {
+        let _turn = self.writes.enter(b);
+        let Some(old) = self.text(b, sid)? else {
+            return Ok(());
+        };
+        let mut by = newest(&old);
+        for (n, was, now) in judged {
+            if by.get(n) == Some(was) {
+                by.insert(*n, now.clone());
+            }
+        }
+        let mut out = format!("{JUDGED}\n");
+        for (n, e) in by {
+            out.push_str(&line(n, &e));
+        }
+        eitri::replace_file_mode(b, &self.file(sid, "jsonl"), out.as_bytes(), 0o600)
+            .map_err(std::io::Error::from)
+    }
+
     /// The entries written so far, in index order (a later line for an index replaces the earlier one: an entry that
     /// changed after it was written is appended again as its revision; a line that does not parse, a torn one or a
     /// blank one, is skipped).
@@ -141,29 +203,96 @@ impl Store {
     }
 
     /// [`Store::load`] for a caller that must not take a file it cannot read for an empty one; a session with no file
-    /// yet has no entries.
+    /// yet has no entries. An entry keeps its number: the place of a line that could not be read holds an
+    /// [`EntryType::Lost`] entry.
     pub fn try_load(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Vec<Entry>> {
-        let text = match eitri::fs::read_to_string(b, self.file(sid, "jsonl")) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let mut by: std::collections::BTreeMap<u64, Entry> = std::collections::BTreeMap::new();
-        for line in text.lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let (Some(n), Some(e)) = (
-                v.get("n").and_then(Value::as_u64),
-                v.get("entry")
-                    .and_then(|e| serde_json::from_value::<Entry>(e.clone()).ok()),
-            ) else {
-                continue;
-            };
-            by.insert(n, e);
-        }
-        Ok(by.into_values().collect())
+        Ok(self.try_read(b, sid)?.unwrap_or_default())
     }
+
+    /// [`Store::try_load`] that says a session with no file (none) apart from one whose file holds no entry.
+    pub fn try_read(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Option<Vec<Entry>>> {
+        let Some(text) = self.text(b, sid)? else {
+            return Ok(None);
+        };
+        let mut out: Vec<Entry> = Vec::new();
+        for (n, e) in newest(&text) {
+            // a number far past the end is no torn line: the file says something else than was written
+            let gap = usize::try_from(n).unwrap_or(usize::MAX);
+            while out.len() < gap && gap - out.len() <= LOST_MOST {
+                out.push(Entry {
+                    kind: EntryType::Lost,
+                    rest: Map::new(),
+                });
+            }
+            out.push(e);
+        }
+        Ok(Some(out))
+    }
+
+    fn text(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Option<String>> {
+        match eitri::fs::read_to_string(b, self.file(sid, "jsonl")) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// SID's file again with only the newest line of each entry, ENTRIES (redacted) among them: no line that held the
+    /// text of an entry that is private now stays. A temporary file and a rename: the old file or the new one.
+    fn rewrite(
+        &self,
+        b: &saman::Blocking,
+        sid: &str,
+        old: &str,
+        entries: &[(u64, Entry)],
+    ) -> std::io::Result<()> {
+        let mut by = newest(old);
+        for (n, e) in entries {
+            by.insert(*n, e.clone());
+        }
+        let mut out = String::new();
+        if old.lines().any(|l| l == JUDGED) {
+            out.push_str(JUDGED);
+            out.push('\n');
+        }
+        for (n, e) in by {
+            out.push_str(&line(n, &e));
+        }
+        eitri::replace_file_mode(b, &self.file(sid, "jsonl"), out.as_bytes(), 0o600)
+            .map_err(std::io::Error::from)
+    }
+}
+
+/// The first line of a file that was written with the word about each file: what is in it needs no second look.
+pub const JUDGED: &str = "{\"judged\":1}";
+/// The most places that are filled for lines that could not be read.
+const LOST_MOST: usize = 1000;
+
+/// Whether E is written without the text of a private file.
+fn private(e: &Entry) -> bool {
+    e.rest.get("private").and_then(Value::as_bool) == Some(true)
+}
+
+/// The number and the entry of one line; none for a line that is torn, blank or the first line.
+fn read_line(line: &str) -> Option<(u64, Entry)> {
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    let n = v.get("n").and_then(Value::as_u64)?;
+    let e = serde_json::from_value::<Entry>(v.get("entry")?.clone()).ok()?;
+    Some((n, e))
+}
+
+/// The newest line of each entry in TEXT, by number.
+fn newest(text: &str) -> BTreeMap<u64, Entry> {
+    text.lines().filter_map(read_line).collect()
+}
+
+/// Entry N as its line, redacted.
+fn line(n: u64, e: &Entry) -> String {
+    let mut v = serde_json::json!({"n": n, "entry": e});
+    redact_value(&mut v);
+    let mut out = v.to_string();
+    out.push('\n');
+    out
 }
 
 #[cfg(test)]
@@ -211,7 +340,7 @@ mod tests {
     fn the_file_is_private_redacted_and_read_back() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let s = Store::new(dir.path());
+            let s = Store::new(dir.path(), Default::default());
             s.append(
                 b,
                 "a1",
@@ -246,7 +375,7 @@ mod tests {
     fn an_append_after_a_torn_tail_starts_on_its_own_line() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let s = Store::new(dir.path());
+            let s = Store::new(dir.path(), Default::default());
             s.append(b, "a1", &[(0, entry(EntryType::User, "first"))])
                 .unwrap();
             let path = dir.path().join("transcripts/a1.jsonl");
@@ -262,6 +391,46 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [json!("first"), json!("second")]
             );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_path_that_comes_late_takes_the_text_out_of_the_file() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let s = Store::new(dir.path(), Default::default());
+            s.append(b, "a1", &[(0, entry(EntryType::Tool, "SECRETWORD"))])
+                .unwrap();
+            s.append(b, "a1", &[(1, entry(EntryType::Agent, "kept"))])
+                .unwrap();
+            let mut late = entry(EntryType::Tool, "");
+            late.rest.insert("private".into(), json!(true));
+            s.append(b, "a1", &[(0, late)]).unwrap();
+            let path = dir.path().join("transcripts/a1.jsonl");
+            let text = eitri::fs::read_to_string(b, &path).unwrap();
+            assert!(!text.contains("SECRETWORD"), "{text}");
+            assert_eq!(s.load(b, "a1").len(), 2);
+            let mode = eitri::fs::metadata(b, &path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        })
+        .unwrap();
+    }
+
+    /// A torn line loses its entry, never the place of the ones after it.
+    #[test]
+    fn a_torn_line_does_not_move_the_later_entries() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let s = Store::new(dir.path(), Default::default());
+            s.append(b, "a1", &[(0, entry(EntryType::User, "first"))])
+                .unwrap();
+            s.append(b, "a1", &[(2, entry(EntryType::Agent, "third"))])
+                .unwrap();
+            let back = s.load(b, "a1");
+            assert_eq!(back.len(), 3);
+            assert_eq!(back[1].kind, EntryType::Lost);
+            assert_eq!(back[2].rest["text"], json!("third"));
         })
         .unwrap();
     }

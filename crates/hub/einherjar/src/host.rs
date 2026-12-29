@@ -3,6 +3,7 @@
 //! `ratatoskr::Front` implements them.  Each port method returns owned values or `Arc`s, never a guard.
 
 use hattr::host::Boxed;
+use runstav::methods::files::Privacy;
 use runstav::methods::mcp::{SessionAnswer, SessionParams};
 use runstav::wire::Error;
 use std::path::{Path, PathBuf};
@@ -66,6 +67,9 @@ pub trait Host: starf::host::Host {
     fn past(&self) -> &Arc<fylgja::past::History>;
     /// The hub's disks, so that the index's scan waits while one is saturated.
     fn past_disks(&self) -> urdr::disk::Disks;
+    /// What each of PATHS is, asked anew at each call: the user's list, the names of secret files and git. The hub
+    /// keeps no text of a file that is not [`Privacy::Normal`].
+    fn private<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Vec<Privacy>>>;
 }
 
 /// The job runner's unit helpers a session's launch uses ([`Host::session_units`]): plain functions, so a launch takes
@@ -135,6 +139,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn past_disks(&self) -> urdr::disk::Disks {
         (**self).past_disks()
+    }
+    fn private<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Vec<Privacy>>> {
+        (**self).private(paths)
     }
 }
 

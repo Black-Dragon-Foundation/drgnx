@@ -40,6 +40,7 @@ mod permission;
 mod resume;
 mod spawn;
 mod steps;
+mod talk;
 pub mod tool;
 mod turn;
 
@@ -51,6 +52,7 @@ pub use permission::*;
 pub use resume::*;
 pub use spawn::*;
 pub use steps::*;
+pub use talk::{talk_block, talk_close, talk_focus, talk_open, talk_page};
 
 use super::launch;
 use super::lock as plock;
@@ -104,9 +106,6 @@ pub const DISK_WITHIN: Duration = Duration::from_secs(30);
 // a session's network, its budget scope and a new id: in `stjorn::runner` (the plan runner and the hook points read
 // them too)
 pub use stjorn::runner::{SESSION_NET, new_sid, scope_of};
-/// How long a give waits for the editor's `agents/wheel/saved`.
-const WHEEL_SAVE_WAIT: Duration = Duration::from_secs(5);
-
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     saman::lock(m)
 }
@@ -261,6 +260,8 @@ struct State {
     /// The agent message still streaming, as Markdown blocks.
     md: Option<MdMessage>,
     permissions: Vec<Pending>,
+    /// The conversation's fold, while a view holds it.
+    talk: Option<Box<talk::Live>>,
     /// The requests answered or ended, the newest last: who answered each and how.
     answered: VecDeque<(RpcId, AnsweredBy, AnsweredWhat)>,
     usage: Option<Usage>,
@@ -941,17 +942,34 @@ impl Session {
         );
     }
 
-    /// The entries not yet in the transcript file, written (redacted) next, off the hub's workers ([`crate::disk`]); a turn
-    /// not yet sent to the agent waits.  Queued under the state's lock, so the ranges land in order.
+    /// The entries not yet in the transcript file, written next, off the hub's workers ([`crate::disk`]): each private
+    /// one without its text ([`crate::private_entry`]) and all redacted; a turn not yet sent to the agent waits.  Queued
+    /// under the state's lock, so the ranges land in order.
     fn flush_transcript(&self) {
         let Some(store) = &self.store else { return };
         let mut st = lock(&self.state);
         let fresh = st.take_flush();
+        if fresh.is_empty() {
+            return;
+        }
         let (store, sid) = (store.clone(), self.id.clone());
-        self.disk
-            .push(format!("session {sid}: transcript not written"), move |b| {
-                store.append(b, &sid, &fresh)
-            });
+        let (hub, cwd) = (self.hub.clone(), self.cwd.clone());
+        self.disk.push_after(
+            format!("session {sid}: transcript not written"),
+            async move {
+                let host = hub.get();
+                let fresh = crate::private_entry::judged(host.as_deref(), Some(cwd), fresh).await;
+                move |b: &saman::Blocking| store.append(b, &sid, &fresh)
+            },
+        );
+    }
+
+    /// The user went back to an earlier step, and this launch goes on from there: the conversation says so.
+    pub(crate) fn note_cut(self: &Arc<Self>) {
+        let mut rest = Map::new();
+        rest.insert("at".into(), json!(now_ms() as f64 / 1000.0));
+        lock(&self.state).push(EntryType::Cut, rest);
+        self.changed();
     }
 
     /// The row written, as the core keeps it now ([`SessionCell::sealed`]); returns once it has landed (write-ahead: what
@@ -1057,9 +1075,10 @@ impl Session {
     }
 
     fn emit(&self) {
-        let (seq, entries) = {
+        let (seq, entries, changed) = {
             let mut st = lock(&self.state);
             let idx: Vec<usize> = std::mem::take(&mut st.dirty).into_iter().collect();
+            let changed = idx.first().copied();
             let mut entries: Vec<(u64, Entry)> = idx
                 .into_iter()
                 .filter_map(|i| st.entries.get(i).map(|e| (i as u64, e.clone())))
@@ -1078,13 +1097,14 @@ impl Session {
                 }
                 m.patch.clear();
             }
-            (st.seq, entries)
+            (st.seq, entries, changed)
         };
         let snapshot = self.snapshot();
         self.editors.broadcast_agent(
             &self.id,
             json!({"id": self.id, "seq": seq, "session": snapshot}),
         );
+        self.talk_emit(changed);
         if entries.is_empty() {
             return;
         }
@@ -1586,6 +1606,8 @@ impl Session {
     /// the give, and once no turn runs the wheel is held.  A second take changes nothing.  Answered once the hold is
     /// in the session's row (a hub killed right after the answer still holds the wheel when it starts again).
     pub async fn wheel_take(self: &Arc<Self>) -> Result<(), Error> {
+        // a give that waits for a silent editor ends: the user keeps the wheel
+        self.editors.cancel_wheel_save(&self.id);
         let stepped = {
             let done = self
                 .cell
@@ -1645,10 +1667,19 @@ impl Session {
         };
         let snapshot = if wheel::saves_on_give(self.role()) {
             let cwd = self.cwd.to_string_lossy().into_owned();
-            let unsaved = self
-                .editors
-                .wheel_save(&self.id, &cwd, WHEEL_SAVE_WAIT)
-                .await;
+            let unsaved = match self.editors.wheel_save(&self.id, &cwd).await {
+                kall::editors::Saved::Unsaved(files) => files,
+                kall::editors::Saved::EditorGone => {
+                    return Err(refuse(
+                        "not given back: the editor closed its connection before it said that its files are saved",
+                    ));
+                }
+                kall::editors::Saved::Cancelled => {
+                    return Err(refuse(
+                        "not given back: this give was cancelled (the wheel was taken again, or given once more)",
+                    ));
+                }
+            };
             if !unsaved.is_empty() {
                 return Err(refuse(&format!(
                     "not given back: save these files first: {}",

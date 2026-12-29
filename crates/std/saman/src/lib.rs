@@ -264,7 +264,7 @@ impl Executor {
 
 /// A way to spawn on one pool from outside it: the pool the caller was started on ([`Handle::current`]) or one's
 /// [`Executor::handle`]. [`spawn`] goes to the runtime the caller is running in; a handle goes to the one it names.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Handle(tokio::runtime::Handle);
 
 impl Handle {

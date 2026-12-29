@@ -632,6 +632,38 @@ proptest! {
     }
 }
 
+/// Pattern D. A look starts for a question on a runtime of its own (`saman::apart`), as the trees of the agents' steps
+/// ask. That runtime ends while the look runs: the question that came meanwhile still gets the list.
+#[test]
+fn a_look_outlives_the_short_runtime_of_its_first_question() {
+    run(async |b| {
+        let f = Fx::new(b);
+        f.denies(b, &["a"]);
+        let deny = SharedDeny::load(b, &f.home, &f.config);
+        let (comes, go, _) = held_at(&deny, Step::Stamps);
+        let (enough, was_enough) = tokio::sync::oneshot::channel::<()>();
+        let first = deny.clone();
+        let short = saman::spawn_blocking("test-first", move |b| {
+            saman::apart(b, "first", async move {
+                tokio::select! {
+                    _ = first.look() => {}
+                    _ = was_enough => {}
+                }
+            })
+            .unwrap();
+        });
+        word(comes).await;
+        let mut second = Box::pin(deny.look());
+        begun(&mut second).await;
+        enough.send(()).unwrap();
+        short.await.unwrap();
+        go.send(()).unwrap();
+        let looked = second.await;
+        assert_eq!(looked.failed(), None);
+        assert_eq!(f.out(b, &looked), ["a"]);
+    });
+}
+
 #[test]
 fn an_answer_does_not_leave_while_the_list_cannot_be_asked() {
     run(async |_| {

@@ -327,6 +327,14 @@ impl Session {
             .map(|(i, e)| (i as u64, super::super::wire::with_blocks(e.clone())))
             .collect()
     }
+
+    /// SLICE of this session as a manager agent is told it ([`crate::private_entry::told`]).
+    pub async fn for_an_agent(
+        &self,
+        slice: runstav::methods::agents::Slice,
+    ) -> runstav::methods::agents::Slice {
+        crate::private_entry::told(self.hub.get().as_deref(), self.cwd.clone(), slice).await
+    }
 }
 
 /// Why one attempt of a launch did not give a running session.

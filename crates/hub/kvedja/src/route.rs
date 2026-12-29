@@ -30,6 +30,7 @@ pub const COMMANDS: &[&str] = &[
     "debug",
     "version",
     "update",
+    "transcripts",
     "methods",
     "sandbox-inner",
     "relay",

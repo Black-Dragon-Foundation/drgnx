@@ -73,17 +73,19 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
     let denied = f.search.refusals(paths.clone()).await.ok();
     let asked = paths.clone();
     let questions = f.git_questions.clone();
-    let (named, git) = crate::clock::blocking(move |b| {
+    let (named, git, gone) = crate::clock::blocking(move |b| {
         let named: Vec<bool> = asked.iter().map(|p| secret_name(b, p)).collect();
-        (named, git_says(b, &questions, &asked))
+        let gone: Vec<bool> = asked.iter().map(|p| folder_gone(b, p)).collect();
+        (named, git_says(b, &questions, &asked), gone)
     })
     .await
     .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
     let files = named
         .into_iter()
         .zip(git)
+        .zip(gone)
         .enumerate()
-        .map(|(i, (named, git))| {
+        .map(|(i, ((named, git), gone))| {
             let listed = denied
                 .as_ref()
                 .map(|d| d.get(i).is_some_and(Option::is_some));
@@ -91,7 +93,7 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
                 Privacy::Denied
             } else if git == Git::Ignored {
                 Privacy::Ignored
-            } else if listed.is_none() || git == Git::NotKnown {
+            } else if listed.is_none() || git == Git::NotKnown || gone {
                 Privacy::NotKnown
             } else {
                 Privacy::Normal
@@ -99,6 +101,12 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
         })
         .collect();
     Ok(files)
+}
+
+/// Whether the folder of PATH is gone: what was in it cannot be judged, so its file is not called normal.
+fn folder_gone(b: &saman::Blocking, path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|dir| !dir.as_os_str().is_empty() && !eitri::fs::present(b, dir))
 }
 
 /// Whether PATH, as written or as [`names`] gives it (a link leads to its file), has the name of a secret file. Where a
@@ -272,6 +280,17 @@ mod tests {
             assert_eq!(saman::join(b, first).unwrap(), 1);
             assert_eq!(saman::join(b, second).unwrap(), 1);
             assert_eq!(questions.ask(1, || 3), 3, "nothing is kept");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_path_in_a_worktree_that_is_gone_is_private() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(!folder_gone(b, &dir.path().join("a.rs")));
+            assert!(folder_gone(b, &dir.path().join("removed/a.rs")));
+            assert!(!folder_gone(b, Path::new("a.rs")));
         })
         .unwrap();
     }

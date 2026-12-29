@@ -477,7 +477,8 @@ The app serves them as the `bod` commands `ui.panes`, `ui.read`, `ui.commands`, 
 (`holl::ui_agent`) first checks the matrix for the calling session: the row `ui.read` gates the reads, the row
 `ui.run` gates `ui.commands` and `ui.run` (see the matrix in [coordination](coordination.md)). A call that a row refuses
 gets the typed refusal, or waits on its card, and never reaches an editor. A call that it allows is sent as `ui-call` to
-the editor the session is attached to (the connection that shows its entries), with the grant `*` for `ui.run` and
+the editor of the session (one with a view of its conversation or that shows its entries; the session keeps it, see
+[the list of agents](agents-panel.md), "An agent's call to the editor"), with the grant `*` for `ui.run` and
 none for a read, and its `ui/answered` is waited for at most 5 s. A session that no editor shows is told that no editor
 is attached; another editor never hears of the call, and only the editor that got a call can answer it.
 

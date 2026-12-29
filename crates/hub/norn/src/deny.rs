@@ -50,6 +50,8 @@ struct Shared {
     origin: Origin,
     turns: Mutex<look::Turns>,
     done: watch::Sender<look::Done>,
+    /// The pool that the list was made on: the looks run there.
+    home: Option<saman::Handle>,
 }
 
 /// What [`SharedDeny`] holds. In the hub it is always `Told`: there the user's files say it.
@@ -278,6 +280,8 @@ impl SharedDeny {
             origin,
             turns,
             done,
+            // none where no pool is: a look runs on its first question's then
+            home: saman::Handle::current().ok(),
         }))
     }
 

@@ -324,6 +324,22 @@ pub fn group_rows(
             format!("  {}", one_line(str_of(entry, "text").unwrap_or(""), 80)),
             FaceId::AgentPanelSubtle.name(),
         ),
+        EntryType::Answered => plain(
+            format!(
+                "  {}: {}",
+                one_line(str_of(entry, "title").unwrap_or(""), 70),
+                one_line(str_of(entry, "answer").unwrap_or(""), 20)
+            ),
+            FaceId::AgentPanelSubtle.name(),
+        ),
+        EntryType::Cut => plain(
+            "  — went back to an earlier step".into(),
+            FaceId::AgentPanelSubtle.name(),
+        ),
+        EntryType::Lost => plain(
+            "  — one entry could not be read".into(),
+            FaceId::AgentPanelSubtle.name(),
+        ),
     }
 }
 
@@ -696,6 +712,30 @@ fn conv_rows(
             let mut b = row(0);
             b.push(
                 &format!("  ↳ Queued for its next step: {}", one_line(text, 80)),
+                Some(FaceId::AgentPanelSubtle.name()),
+            );
+            out.push(b.finish());
+        }
+        B::Answered { title, answer, .. } => {
+            let mut b = row(0);
+            b.push(
+                &format!("  {}: {}", one_line(title, 70), one_line(answer, 20)),
+                Some(FaceId::AgentPanelSubtle.name()),
+            );
+            out.push(b.finish());
+        }
+        B::Cut { .. } => {
+            let mut b = row(0);
+            b.push(
+                "  — went back to an earlier step",
+                Some(FaceId::AgentPanelSubtle.name()),
+            );
+            out.push(b.finish());
+        }
+        B::Lost => {
+            let mut b = row(0);
+            b.push(
+                "  — one entry could not be read",
                 Some(FaceId::AgentPanelSubtle.name()),
             );
             out.push(b.finish());

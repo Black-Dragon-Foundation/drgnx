@@ -279,6 +279,11 @@ impl TurnCore {
         self.told
     }
 
+    /// Whether turn TURN is still to send: nothing has put its prompt back or taken it.
+    pub fn is_unsent(&self, turn: u64) -> bool {
+        turn == self.turn && self.unsent.is_some()
+    }
+
     /// The row of the session says that a prompt of it reached an agent.
     pub fn mark_told(&mut self) {
         self.told = true;
