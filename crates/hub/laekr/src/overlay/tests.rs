@@ -44,6 +44,7 @@ async fn seat(svc: &Service, root: &Path, key: &str) -> Seat {
         root: root.to_owned(),
         branch: "main".to_owned(),
         checkout: hefill::handle::Checkout::main(),
+        made: Default::default(),
     }
 }
 
@@ -802,6 +803,7 @@ async fn needs_card(root: &Path, files: Vec<String>) -> bool {
 mod places;
 mod review;
 mod states;
+mod write_now;
 
 /// A shell environment with no login shell to read: git runs with the test's own environment.
 fn no_login() -> stofn::shell_env::ShellEnv {

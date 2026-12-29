@@ -2,6 +2,7 @@
 //! caller's session in the folder it works in. The tools (`verk::change`, `verk::tx`) check the call's shape and ask the hub
 //! ([`verk::Hub::workbench`]); the hub's CLI and its methods call the same function.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
@@ -103,11 +104,25 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
         root,
         branch,
         checkout,
+        made: Default::default(),
     };
     // a commit that no call runs any more is ended before this one reads the state
     if let Err(e) = svc.overlay_settle(&seat).await {
         return refused(e.to_string());
     }
+    let mut args = args;
+    let write = match Write::take(tool, &mut args) {
+        Ok(write) => write,
+        Err(why) => return refused(why),
+    };
+    // before the call changes a text: what the token of a refusal lets this call write
+    let allowed = match write.as_ref().and_then(|w| w.token.as_deref()) {
+        Some(token) => match of_token(&svc, &seat, token).await {
+            Ok(files) => files,
+            Err(e) => return refused(e.to_string()),
+        },
+        None => BTreeSet::new(),
+    };
     // what the key was sent is no proof of what this caller saw: a place must carry its own
     let shared = by == By::Agent && hefill::ledger::may_serve_many(&seat.key);
     let done = match (tool, op) {
@@ -135,7 +150,166 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
         ("tx", "status") => status(&svc, &seat).await,
         _ => return refused(format!("{tool} has no op {op}")),
     };
-    done.unwrap_or_else(|e| refused(e.to_string()))
+    let answer = done.unwrap_or_else(|e| refused(e.to_string()));
+    match write {
+        Some(write) if !answer.refused => {
+            write_now(f, by, &svc, &seat, answer, &allowed, write.message).await
+        }
+        _ => answer,
+    }
+}
+
+/// `commit: true` of a `change`: the call checks and writes what it changed, and nothing else.
+struct Write {
+    /// The token of a refusal: the overlay held exactly its texts, so this call may write them with its correction.
+    token: Option<String>,
+    message: Option<String>,
+}
+
+impl Write {
+    /// Takes `commit`, `token` and `message` out of the arguments of TOOL.
+    fn take(tool: &str, args: &mut Value) -> Result<Option<Write>, String> {
+        let Some(args) = args.as_object_mut().filter(|_| tool == "change") else {
+            return Ok(None);
+        };
+        let commit = match args.remove("commit") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => b,
+            Some(_) => return Err("commit: true or false".to_owned()),
+        };
+        let mut text = |key: &str| match args.remove(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s)),
+            Some(_) => Err(format!("{key}: a text")),
+        };
+        let (token, message) = (text("token")?, text("message")?);
+        if !commit && (token.is_some() || message.is_some()) {
+            return Err("token and message go with commit: true".to_owned());
+        }
+        Ok(commit.then_some(Write { token, message }))
+    }
+}
+
+/// The files of TOKEN while the overlay of SEAT holds exactly the texts that its check saw; else none.
+pub(super) async fn of_token(
+    svc: &Service,
+    seat: &Seat,
+    token: &str,
+) -> villa::Result<BTreeSet<String>> {
+    let Ok(files) = svc.overlay_token_files(seat, token).await? else {
+        return Ok(BTreeSet::new());
+    };
+    let mut held = svc.overlay_files(seat).await?;
+    held.retain(|c| files.contains(&c.path));
+    let same = spor::overlay::overlay_hash(&super::check::texts_of(&held)) == token;
+    Ok(match same {
+        true => files.into_iter().collect(),
+        false => BTreeSet::new(),
+    })
+}
+
+/// ANSWER of a `change` that asked to be written: the check and the commit of exactly the texts that this call left,
+/// by the same two steps as `tx check` and `tx commit`. Where one of them says no, the change stays in the overlay and
+/// the answer says why.
+async fn write_now(
+    f: &dyn Host,
+    by: By,
+    svc: &Service,
+    seat: &Seat,
+    mut answer: WorkbenchAnswer,
+    allowed: &BTreeSet<String>,
+    message: Option<String>,
+) -> WorkbenchAnswer {
+    let made = saman::lock(&seat.made).take();
+    let Some(made) = made else {
+        answer
+            .text
+            .push_str("\nnothing to write: the call changed no file");
+        return answer;
+    };
+    match write_made(f, by, svc, seat, made, allowed, message).await {
+        Ok(written) => {
+            answer.text.push('\n');
+            answer.text.push_str(&written);
+        }
+        Err(why) => {
+            answer.refused = true;
+            answer.text.push_str(&format!(
+                "\nthe change is in your overlay and is NOT written: {why}"
+            ));
+        }
+    }
+    answer
+}
+
+/// The line `written: …` for MADE, or why nothing is written.
+async fn write_made(
+    f: &dyn Host,
+    by: By,
+    svc: &Service,
+    seat: &Seat,
+    made: super::Touched,
+    allowed: &BTreeSet<String>,
+    message: Option<String>,
+) -> Result<String, String> {
+    if let Some(why) = earlier(&made, allowed) {
+        return Err(why);
+    }
+    let paths: Vec<String> = made.texts.keys().cloned().collect();
+    let verdict = verdict_of(f, svc, seat, Some(paths.clone()))
+        .await
+        .map_err(|e| e.to_string())??;
+    if let Some(why) = stands(&made, &verdict) {
+        return Err(why);
+    }
+    let mut args = serde_json::json!({"token": verdict.token});
+    if let Some(message) = message {
+        args["message"] = serde_json::json!(message);
+    }
+    let done = commit(f, by, svc, seat, &args)
+        .await
+        .map_err(|e| e.to_string())?;
+    if done.refused {
+        return Err(done.text);
+    }
+    let rest = done
+        .text
+        .strip_prefix(&format!("committed {} files", paths.len()))
+        .unwrap_or("");
+    Ok(format!("written: {}{rest}", paths.join(", ")))
+}
+
+/// Why MADE is not written for what the overlay held before the call: a file of it, but the ones of ALLOWED, had a change
+/// that this call did not make, and no write takes that change with it.
+pub(super) fn earlier(made: &super::Touched, allowed: &BTreeSet<String>) -> Option<String> {
+    let held: Vec<&str> = made.held.difference(allowed).map(String::as_str).collect();
+    (!held.is_empty()).then(|| {
+        format!(
+            "your overlay already held a change of {} from an earlier call: `tx op=check`, then `tx op=commit` \
+             writes all of it",
+            held.join(", ")
+        )
+    })
+}
+
+/// Why VERDICT does not let MADE be written: the check saw other texts than the ones that the call left, or it found a
+/// problem that was not there before.
+pub(super) fn stands(made: &super::Touched, verdict: &super::check::Verdict) -> Option<String> {
+    // the check is of the overlay as it is now: another call of the same session can have changed a file since
+    if spor::overlay::overlay_hash(&made.texts) != verdict.token {
+        let paths: Vec<&str> = made.texts.keys().map(String::as_str).collect();
+        return Some(format!(
+            "another call changed {} while this one ran: read it again, then `tx op=check` and `tx op=commit`",
+            paths.join(", ")
+        ));
+    }
+    verdict.problems.iter().any(|p| !p.old()).then(|| {
+        format!(
+            "{}correct it, and send the change with commit: true and token: {}",
+            verdict.text(),
+            verdict.token
+        )
+    })
 }
 
 /// `tx/holds`: whether the file of P is in an overlay of one of the processes of P's agent kind (`ext:KIND:PID[-HASH]`).
@@ -184,6 +358,7 @@ pub async fn wire(
     p: WorkbenchParams,
     checkout: Checkout,
 ) -> Result<WorkbenchAnswer, Error> {
+    let write = (p.commit, p.token.clone(), p.message.clone());
     // the tool's own arguments: the keys that this op takes
     let args = match op {
         "edit" => serde_json::json!({"changes": p.changes.unwrap_or_default()}),
@@ -241,6 +416,18 @@ pub async fn wire(
         "check" | "discard" => serde_json::json!({"paths": p.paths}),
         _ => serde_json::json!({}),
     };
+    let mut args = args;
+    if tool == "change" {
+        let (commit, token, message) = write;
+        if let Some(commit) = commit {
+            args["commit"] = serde_json::json!(commit);
+        }
+        for (key, value) in [("token", token), ("message", message)] {
+            if let Some(value) = value {
+                args[key] = serde_json::json!(value);
+            }
+        }
+    }
     let root = PathBuf::from(&p.root);
     if !root.is_absolute() {
         return Err(
@@ -265,19 +452,31 @@ async fn check(
     args: &Value,
 ) -> villa::Result<WorkbenchAnswer> {
     let only = paths_of(args)?;
+    Ok(match verdict_of(f, svc, seat, only).await? {
+        Ok(verdict) => ok(verdict.text()),
+        Err(why) => refused(why),
+    })
+}
+
+/// The check of the overlay of SEAT (of the files ONLY of it), or why the door keeps a file of it out.
+async fn verdict_of(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    only: Option<Vec<String>>,
+) -> villa::Result<Result<super::check::Verdict, String>> {
     let commands = Commands {
         format: f.settings().workbench_format_command(),
         rules: f.settings().workbench_file_rules_command(),
         dir: Some(seat.root.clone()),
     };
     if let Err(why) = door_of_files(f, svc, seat, only.as_deref()).await {
-        return Ok(refused(why));
+        return Ok(Err(why));
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
-    let verdict = svc
-        .overlay_check(seat, f.parser_set(), commands, unsaved, only)
-        .await?;
-    Ok(ok(verdict.text()))
+    svc.overlay_check(seat, f.parser_set(), commands, unsaved, only)
+        .await
+        .map(Ok)
 }
 
 async fn discard(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<WorkbenchAnswer> {
@@ -708,9 +907,8 @@ async fn commit(
                     )
                 };
                 ok(format!(
-                    "committed {} files: {}{git}{stayed}{notice}",
-                    done.files.len(),
-                    done.files.join(", ")
+                    "committed {} files{git}{stayed}{notice}",
+                    done.files.len()
                 ))
             }
             // the files are on the disk: they are reported as an edit, and the answer says that they are not committed

@@ -35,6 +35,13 @@ const FORMS: &[(&str, &[&str], &str)] = &[
     ("change", &["edit"], PLACES),
     (
         "change",
+        &OPS,
+        "commit: true checks and writes what this call changed, in this one call (message: a git commit too). It writes \
+         nothing where the check finds a new problem or your overlay already held a change of one of the files; to \
+         correct a refused one, send the correction with commit: true and the token of the refusal.",
+    ),
+    (
+        "change",
         &["replace"],
         "handles: a handle of a code answer (H:src/a.rs:3-9@…), path:line@hash (src/a.rs:12@1a2b3c) or path:all (every \
          match in the file).",
@@ -94,7 +101,7 @@ impl Tool<Ctx> for Change {
                 "op": {"type": "string", "enum": with_help(&OPS)},
                 "args": {
                     "type": "object",
-                    "description": "op=help lists each op's arguments"
+                    "description": "edit: changes; patch: patch; replace: handles, old, new, word, pattern, rewrite, partial; rename, move: def, to; signature: def, edits; imports: add, remove, prune. All take worktree, and commit (check and write), message, token. op=help has the forms"
                 }
             },
             "required": ["op"],

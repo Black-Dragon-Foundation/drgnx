@@ -60,7 +60,22 @@ pub struct Seat {
     pub branch: String,
     /// The checkout that the answers' handles and places are for.
     pub checkout: Checkout,
+    /// What the call's change left in the overlay: set by the one step that writes it.
+    pub made: Made,
 }
+
+/// What one call of `change` left in the overlay, as the store's thread saw it in the step that wrote it, so that no
+/// other call's change can come between.
+#[derive(Debug)]
+pub struct Touched {
+    /// Those of the touched files of which the overlay already held a change.
+    held: BTreeSet<String>,
+    /// The text that the call left for each file that it touched.
+    texts: BTreeMap<String, Option<String>>,
+}
+
+/// See [`Seat::made`].
+pub type Made = Arc<std::sync::Mutex<Option<Touched>>>;
 
 /// An overlay that stays after its session ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -638,6 +653,17 @@ fn edit_in<T>(
         touched.push((path.clone(), hash));
     }
     if !touched.is_empty() {
+        *saman::lock(&seat.made) = Some(Touched {
+            held: touched
+                .iter()
+                .filter(|(path, _)| base.contains_key(path))
+                .map(|(path, _)| path.clone())
+                .collect(),
+            texts: touched
+                .iter()
+                .map(|(path, _)| (path.clone(), texts.get(path).cloned()))
+                .collect(),
+        });
         st.overlay_event(s, &OverlayEvent::Changed { paths: touched })?;
     }
     Ok((out, extra))
