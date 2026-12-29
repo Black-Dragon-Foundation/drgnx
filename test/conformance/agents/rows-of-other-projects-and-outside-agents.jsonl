@@ -19,5 +19,5 @@
 {"do": "send", "conn": "b", "json": {"id": 2, "method": "mcp/attach", "params": {"kind": "claude"}}}
 {"do": "expect", "conn": "b", "json": {"id": 2, "result": {"identity": "$capture:who"}}}
 {"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/rows", "params": {"project": "$ROOT/work"}}, "expect": {"id": 902, "result": {"rows": [{"id": "$who", "name": "$string", "number": 1, "folder": "$ROOT/work", "life": {"state": "live"}, "working": false, "outside": true, "holds": [], "requests": [], "queue": [], "needs_you": false}]}}, "within_ms": 10000}
-{"do": "close", "conn": "b"}
+{"do": "send", "conn": "b", "raw": "", "no_newline": true, "eof": true}
 {"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/rows", "params": {"project": "$ROOT/work"}}, "expect": {"id": 903, "result": {"rows": []}}, "within_ms": 10000}
