@@ -315,7 +315,7 @@ impl Cx<'_> {
             return;
         };
         n.above = Some(above);
-        if let Some(cand) = self.cand().0
+        if let Some(cand) = self.cand()
             && self.fit(cand).is_ok()
         {
             self.pull(n, acts, cand);

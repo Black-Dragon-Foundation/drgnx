@@ -523,7 +523,7 @@ fn only_a_more_important_job_starts_beside_a_paused_one() {
     let fr = sent(&a);
     assert_eq!(fr.above, Some(Priority::P3));
     assert!(fr.takes_pulls(), "{fr:?}");
-    let held = |p| holds_for(&fr, &id("n"), p, &est(500), true);
+    let held = |p| holds_for(&fr, p, &est(500), true);
     assert_eq!(held(Priority::P2), None);
     for p in [Priority::P3, Priority::P4] {
         assert_eq!(

@@ -330,15 +330,6 @@ fn a_job_whose_memory_reads_zero_is_never_slowed() {
     let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
     assert!(a.contains(&Action::Slow { job: id("old") }), "{a:?}");
     assert_eq!(n.slowed, vec![id("old")]);
-    // the priority room's slow skips it too
-    let mut f = room_facts();
-    f.running[0].need_mib = 0;
-    let (_, a) = run(
-        &ctl_in(&f, State::Fill),
-        &f,
-        Event::Head(head_of(Priority::P1)),
-    );
-    assert_eq!(room_acts(&a), vec![&Action::Slow { job: id("b") }], "{a:?}");
 }
 
 #[test]
@@ -1440,13 +1431,13 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
         "an IO hold still pulls a light job: {fr:?}"
     );
     let p3 = Priority::P3;
-    assert_eq!(holds_for(&fr, &id("fmt"), p3, &est(100), false), None);
-    assert!(holds_for(&fr, &id("b4"), p3, &est(100), true).is_some());
-    assert!(holds_for(&fr, &id("new"), p3, &no_rows(), false).is_some());
+    assert_eq!(holds_for(&fr, p3, &est(100), false), None);
+    assert!(holds_for(&fr, p3, &est(100), true).is_some());
+    assert!(holds_for(&fr, p3, &no_rows(), false).is_some());
     // a present user is protected from a light job's reads too, and no other hold lets one in
     fr.mode = Mode::Present;
     assert!(!fr.takes_pulls());
-    assert!(holds_for(&fr, &id("fmt"), p3, &est(100), false).is_some());
+    assert!(holds_for(&fr, p3, &est(100), false).is_some());
     fr.mode = Mode::Away;
     fr.state = State::Hold(Reason::Over {
         signal: Signal::MemSomeSystem,
@@ -1454,7 +1445,7 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
         target: 2.0,
     });
     assert!(!fr.takes_pulls());
-    assert!(holds_for(&fr, &id("fmt"), p3, &est(100), false).is_some());
+    assert!(holds_for(&fr, p3, &est(100), false).is_some());
     // no job of ours runs: the IO is someone else's, and the hold would only leave the machine idle
     let mut idle = f.clone();
     idle.running.clear();
