@@ -1231,9 +1231,10 @@ The answer is `{asked, held}`: the sync threads asked, and the ones that wait in
 only it has `jobs.db` open.
 
 `tests/drill_fsync.rs` puts every sync thread of both processes in the hold, sees each one held, then asks: the control
-socket's `ping` and `status` answer within 100 ms; the main socket's `ping`, `status`, `jobs/status`, a settings write and
-the start of a job (a write of `jobs.db`) answer; the bridge's `hub op=status` answers; the control `status` says no stall
-and no degraded store. An answer that is not there at its bound leaves the evidence of that moment in the row's output:
+socket's `ping` and `status` answer; the main socket's `ping`, `status`, `jobs/status`, a settings write and the start of
+a job (a write of `jobs.db`) answer; the bridge's `hub op=status` answers; the control `status` says no stall and no
+degraded store. After each answer the row sees every flush still held: that order is the proof, and no time is. An answer
+that is late leaves the evidence of that moment in the row's output:
 `/proc/pressure` of the CPU, the disk and memory, and the name, the state and the kernel's wait of each thread of the hub
 and of its services (`Hub::watched`). The limit of the drill: the flushes of `eitri::sync` are outside every request and
 control path by the rule `no-fsync-outside-owner`, and the drill does not hold them.
