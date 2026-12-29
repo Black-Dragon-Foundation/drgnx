@@ -600,19 +600,18 @@ impl App {
                     Some(Privacy::Denied | Privacy::Ignored) => Unkept::Private,
                     _ => Unkept::NotKnown,
                 });
-                self.ask_once_more(doc, losing);
-                true
+                matches!(self.ask_once_more(doc, losing), Changed::Redraw(_))
             }
         }
     }
 
     /// The strip of DOC asks whether the text of LOSING, which no copy would be kept of, is to go.
-    fn ask_once_more(&mut self, doc: DocId, losing: Losing) {
+    fn ask_once_more(&mut self, doc: DocId, losing: Losing) -> Changed {
         let (os, tab) = (losing.window, losing.tab);
         self.changed.losing.insert(doc, losing);
         self.sync_chrome();
         self.keys_to_strip(os, tab);
-        self.all_dirty();
+        self.all_dirty()
     }
 
     /// The user chose CHOICE for the file PATH, whose document DOC asks ASK. A second choice waits for nothing: the first
