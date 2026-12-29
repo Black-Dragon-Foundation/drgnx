@@ -144,7 +144,9 @@ struct Kill(mpsc::UnboundedSender<()>);
 impl Control for Kill {
     fn kill(&self) {
         // the process that is gone takes nothing
-        drop(self.0.send(()));
+        if self.0.send(()).is_err() {
+            tracing::debug!("a language server's process is gone already");
+        }
     }
 }
 

@@ -986,11 +986,12 @@ impl<H: Host> Service<H> {
 /// Ends every list of V at [`LIST_MAX`]; whether one was cut.
 fn cut_lists(v: &mut Value) -> bool {
     match v {
-        Value::Object(all) => all.values_mut().fold(false, |cut, v| cut_lists(v) || cut),
+        // `|`, not `any`: every list is ended, also after the first one that was cut
+        Value::Object(all) => all.values_mut().fold(false, |cut, v| cut | cut_lists(v)),
         Value::Array(all) => {
             let long = all.len() > LIST_MAX;
             all.truncate(LIST_MAX);
-            all.iter_mut().fold(long, |cut, v| cut_lists(v) || cut)
+            all.iter_mut().fold(long, |cut, v| cut | cut_lists(v))
         }
         _ => false,
     }
