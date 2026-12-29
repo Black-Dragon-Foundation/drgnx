@@ -32,7 +32,7 @@ const INLINE: f32 = 420.0;
 const LINES: f32 = 52.0;
 const ORIGIN: f32 = 176.0;
 const ORIGIN_MOST: f32 = 118.0;
-const TIME: f32 = 34.0;
+const TIME: f32 = 35.0;
 /// The width of the switch's words.
 const SWITCH: f32 = 530.0;
 /// The room of a blank in a small text.
