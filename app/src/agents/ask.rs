@@ -93,7 +93,7 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
             ui.row(move |ui| {
                 ui.each(core.choices, choice);
             })
-            .gap(Lp(size::S2))
+            .gap(Lp(size::TREE_GAP))
             .pad(ABOVE)
             .flow();
             let (yes, no) = (c.yes.clone(), c.no.clone());
