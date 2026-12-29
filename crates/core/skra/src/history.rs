@@ -950,9 +950,10 @@ struct Owner {
 impl Owner {
     /// What a run before this one left: a pause that was open ends now, and what a crash left of a write goes.
     fn open(&mut self, b: &saman::Blocking) {
-        let read = cuts_in(b, &self.dir);
-        self.said(&read.as_ref().map(|_| ()).map_err(Clone::clone));
-        self.cuts = read.unwrap_or_default();
+        match cuts_in(b, &self.dir) {
+            Ok(cuts) => self.cuts = cuts,
+            Err(e) => self.said(&Err(e)),
+        }
         if self.end_pauses(now_ms()) {
             self.save_cuts(b);
         }
