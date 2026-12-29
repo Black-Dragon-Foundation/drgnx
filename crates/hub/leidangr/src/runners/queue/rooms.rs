@@ -2,7 +2,7 @@
 //! for [`forseti::room::step`], the one writer of [`Core::rooms`], and the log of what changed. Not stored: after a
 //! restart of the hub the first look makes it again, and no job starts on a runner before that runner has said a state.
 
-use forseti::room::{self, Change, Event, Lacks, Seat, Waiter};
+use forseti::room::{self, Change, Event, Kept, Lacks, Seat, Waiter};
 
 use super::*;
 
@@ -122,6 +122,120 @@ impl Queue {
         st.rooms = rooms;
         for change in &changes {
             say(change, &seats);
+        }
+    }
+
+    /// `jobs why` for the queued job Q, whose phase says PHASE: the room that is kept for it and the jobs that it waits
+    /// for, or what it lacks on a runner where it does not fit even alone. With neither: PHASE.
+    pub(super) fn room_words(st: &Core, q: &QJob, phase: String) -> String {
+        let id = JobId(q.id.clone());
+        let kept = st
+            .rooms
+            .iter()
+            .find_map(|(name, room)| Some((name, room.kept.as_ref().filter(|k| k.job == id)?)));
+        if let Some((name, kept)) = kept {
+            return Self::kept_words(st, name, kept, phase);
+        }
+        let passed: Vec<String> = st
+            .rooms
+            .iter()
+            .filter_map(|(name, room)| Some(Self::passed_words(st, name, room.passed.get(&id)?)))
+            .collect();
+        if passed.is_empty() {
+            phase
+        } else if passed.len() == st.rooms.len() {
+            passed.join(" ")
+        } else {
+            format!("{phase}. {}", passed.join(" "))
+        }
+    }
+
+    fn kept_words(st: &Core, name: &str, kept: &Kept, phase: String) -> String {
+        let need = kept.claim.need_mib;
+        let free = st
+            .runners
+            .get(name)
+            .and_then(|r| r.ready.as_ref())
+            .map(|rd| rd.state.free_for_jobs_mib);
+        // a room can also wait for the ceiling or for a pull: then the phase says why
+        let first = match free {
+            Some(free) if i128::from(free) < i128::from(need) => {
+                format!("needs {need} MiB of memory; {free} MiB is free for jobs")
+            }
+            _ => phase,
+        };
+        let mut text = format!(
+            "{first}. Room is kept for it on {name} since {}.",
+            jb::render::clock(kept.since_s)
+        );
+        let running: Vec<String> = st
+            .ours_on(name)
+            .iter()
+            .filter_map(|j| st.job(&j.0))
+            .map(|j| Self::running_words(st, name, &j))
+            .collect();
+        match running.len() {
+            0 => {}
+            1 => text.push_str(&format!(" It waits for 1 running job: {}.", running[0])),
+            n => text.push_str(&format!(
+                " It waits for {n} running jobs: {}.",
+                running.join(", ")
+            )),
+        }
+        text
+    }
+
+    /// A running job that a kept room waits for: its id, its name, and its usual and longest time.
+    fn running_words(st: &Core, name: &str, j: &QJob) -> String {
+        let mut parts = vec![j.spec.name.clone()];
+        let est = st.estimate_on(&j.spec, j.place.sizing.as_ref(), name, j.evictions, false);
+        if let Some(usual) = est.wall_p50_s {
+            parts.push(format!("usually {:.0} min", (usual / 60.0).ceil()));
+        }
+        if j.spec.timeout_s > 0 {
+            parts.push(format!("at most {} min", j.spec.timeout_s.div_ceil(60)));
+        }
+        format!("{} ({})", j.id, parts.join(", "))
+    }
+
+    fn passed_words(st: &Core, name: &str, lacks: &Lacks) -> String {
+        match *lacks {
+            Lacks::Memory {
+                need_mib,
+                free_mib,
+                at_s,
+            } => {
+                let now = st
+                    .runners
+                    .get(name)
+                    .and_then(|r| r.ready.as_ref())
+                    .and_then(|rd| rd.state.when_empty);
+                // the figure can be too small while jobs run there
+                let about = if st.ours_on(name).is_empty() {
+                    ""
+                } else {
+                    "about "
+                };
+                let now = now.map_or(String::new(), |w| {
+                    format!(
+                        ", and would have {about}{} MiB now without our jobs",
+                        w.free_mib
+                    )
+                });
+                format!(
+                    "needs {need_mib} MiB. {name} had {free_mib} MiB for jobs when it was last empty ({}){now}: other programs and the reserve hold the rest. Other jobs go on. It gets its room when that much is there; there is no time limit for this wait.",
+                    jb::render::clock(at_s)
+                )
+            }
+            Lacks::Ceiling {
+                need_mib,
+                ceiling_mib,
+            } => format!(
+                "needs {need_mib} MiB; the ceiling for one job on {name} is {ceiling_mib} MiB. Other jobs go on. It cannot start there until the ceiling or its need changes."
+            ),
+            Lacks::Disk { need_mib, free_mib } => format!(
+                "needs {need_mib} MiB of disk; {name} has {free_mib} MiB free. Other jobs go on. It cannot start there until the free disk or its need changes."
+            ),
         }
     }
 
