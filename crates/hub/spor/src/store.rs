@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hulda::Secret;
 use skra::{
@@ -36,6 +37,16 @@ use crate::{db, writers};
 
 /// Events in a segment before the log rolls to the next.
 const SEGMENT_EVENTS: u32 = 65_536;
+
+/// What the store of this process held in memory of its streams at the end of its last job.
+static HELD: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes of the events and engines of the streams that the store holds in memory (the memory's owner
+/// `edit streams`).
+#[must_use]
+pub fn held_bytes() -> u64 {
+    HELD.load(Ordering::Relaxed)
+}
 
 /// An effect row of the outbox, as a reader sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +170,8 @@ pub struct Store {
     crash: Option<Crash>,
     /// The notices [`Store::tell_once`] has put since the store opened.
     told: HashSet<String>,
+    /// The streams whose row the last job could not read: the log has each once, until its row reads again.
+    unread: HashSet<StreamId>,
 }
 
 /// The document an op is about, for the ops that name one.
@@ -441,6 +454,7 @@ impl Store {
             armed: None,
             crash: None,
             told: HashSet::new(),
+            unread: HashSet::new(),
         };
         st.restart()?;
         Ok(st)
@@ -449,11 +463,70 @@ impl Store {
     /// Runs one job of the store's owner: F, then the file's upkeep. The commits of the job go to the file's pressure, and a
     /// WAL past the soft limit asks urdr's sync thread for a checkpoint (the checkpoint is never this thread's wait).
     /// An owner loop runs every job through here, so no job can leave the WAL without its checkpoint: the hub's only
-    /// owner is `laekr::streams`.
+    /// owner is `laekr::streams`. At the end of the job the streams that ended leave the memory ([`Store::let_go`]).
     pub fn run_job<R>(&mut self, f: impl FnOnce(&mut Store) -> R) -> R {
         let out = f(self);
         self.owned.committed();
+        self.let_go();
         out
+    }
+
+    /// A stream that ended (or has no row) is in the memory only while the job that reads it runs: its log, its prefix,
+    /// its engines and its path index go here, at the end of that job, and the next read loads them from the disk again.
+    /// The store's thread runs one job at a time, so no reader can be in the middle of them.
+    fn let_go(&mut self) {
+        let loaded: HashSet<StreamId> = self
+            .logs
+            .keys()
+            .chain(self.prefixes.keys())
+            .chain(self.pathidx.keys())
+            .copied()
+            .chain(self.engines.keys().map(|k| k.0))
+            .collect();
+        let mut held = 0;
+        for s in loaded {
+            // bytes that no commit holds are in the log alone: it stays
+            let staged = self.logs.get(&s).is_some_and(Log::staged);
+            // a row that cannot be read keeps its stream: the next read of it says the error
+            let ended = match read_stream(self.owned.conn(), s) {
+                Ok(row) => {
+                    self.unread.remove(&s);
+                    row.is_none_or(|row| !matches!(row.state, StreamState::Open { .. }))
+                }
+                Err(e) => {
+                    if self.unread.insert(s) {
+                        annall::log_error(&villa::Error::invalid(format!(
+                            "streams: the row of stream {} cannot be read, so its events stay in memory: {}",
+                            s.0,
+                            e.message()
+                        )));
+                    }
+                    false
+                }
+            };
+            if ended && !staged {
+                self.logs.remove(&s);
+                self.prefixes.remove(&s);
+                self.pathidx.remove(&s);
+                self.engines.retain(|k, _| k.0 != s);
+                continue;
+            }
+            held += self.logs.get(&s).map_or(0, |l| l.bytes);
+            // a fork's prefix shares its events with the parent's log; they are counted there while it is held
+            if let Some(p) = self.prefixes.get(&s) {
+                held += (p.events.len() * size_of::<Arc<Event>>()) as u64;
+            }
+        }
+        held += self.engines.values().map(DocEngine::bytes).sum::<u64>();
+        HELD.store(held, Ordering::Relaxed);
+    }
+
+    /// The streams whose events are in the memory now, ascending.
+    #[must_use]
+    pub fn loaded_streams(&self) -> Vec<StreamId> {
+        let mut ids: Vec<StreamId> = self.logs.keys().copied().collect();
+        ids.sort_unstable_by_key(|s| s.0);
+        ids
     }
 
     /// The file's pressure as the commits and the checkpoints have moved it (`urdr::Owned::reading`).

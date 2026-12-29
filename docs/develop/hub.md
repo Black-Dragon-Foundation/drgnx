@@ -324,8 +324,9 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 
 **Freed memory.** The hub and its services live long and have many threads, and glibc keeps freed memory in an arena
 for each thread group. `draugr::heap` holds the two answers: a process of `serve` or `service` takes at most two arenas
-from its start, and the search gives the free pages back (`malloc_trim`, about 10 ms) at two events: the index's merge
-after a pass ended, and a project closed. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest before,
+from its start, and the free pages go back (`malloc_trim`, about 10 ms) at three events: in the search, after an index
+merge that took steps and after a project closed; in the jobs service, once, after the load of the job store and before
+it serves. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest before,
 96 with two arenas, 40 after a trim; the index and a question took the same time. Another system says `unavailable`.
 
 - **The clients** (the editor, the `ratatoskr` CLI, the MCP bridge): everything they need to talk to a hub is the
@@ -746,19 +747,39 @@ place of that service, and `DRGNX_TEST_STORE_NUMBERS` gives the hub and the comm
 
 The control socket's method `memory` (`vaka::control`) answers what the process that is asked holds: `pid`,
 `private` (its anonymous memory in RAM and in swap), `swap`, `peak` (the most that was resident), `in_use` (what
-glibc's allocator has given out; null with another allocator), `owners` (the large owners by name, each with its bytes;
-null when the owner's lock was busy), `not_named` (`in_use` less the owners) and `outside` (`private` less `in_use`:
-what the allocator keeps free, the threads' stacks and the maps made without it). The allocator cannot say who asked
-for a byte, so what no owner names stays visible as `not_named`. The report holds names and sizes only, and it stays on
-the machine.
+glibc's allocator has given out; null with another allocator), `free` (what it holds free in its arenas), `owners`
+(the large owners by name, each with its bytes; null when the owner's lock was busy), `not_named` (`in_use` less the
+owners) and `outside` (`private` less `in_use`: what the allocator keeps free, the threads' stacks and the maps made
+without it). `free` is an upper bound of what could go back: a trim does not lower it. The allocator cannot say who
+asked for a byte, so what no owner names stays visible as `not_named`. The report holds names and sizes only, and it
+stays on the machine.
 
 Each process has one list of owners (`draugr::heap::Owners`, in the control plane's `Published`). An owner joins it
 with `owner(name, count)` and leaves it when the value drops. `count` runs only
-when somebody asks: nothing counts on a timer. The control plane names `sqlite` (SQLite's own number for all the
-connections of the process).
+when somebody asks: nothing counts on a timer. It adds up lengths, or reads a count that the holders of the bytes
+keep (`draugr::heap::Tally`). The names:
+
+| Process | Owner | What it holds |
+|---|---|---|
+| all | `sqlite` | SQLite's own number for all the connections of the process |
+| hub | `bus` | the changes that the bus keeps for late readers |
+| hub | `edit streams` | the events and engines of the streams in memory |
+| index | `search graph` | the cached graphs |
+| index | `search overlays` | unsaved texts and their vectors |
+| index | `search signs` | the sign bits of the vectors |
+| index | `search snapshots` | the file lists of the open projects and their worktrees |
+| runners | `artifact lists` | the packed artifact lists of ended jobs |
+| runners | `job queue` | the file listings of the unit jobs that have not ended |
+| runners | `job records` | the packed records of ended jobs |
+
+The grammars have no owner: a grammar is a library that the system maps from its file, so it is not in `in_use`.
 
 The method is counted on a thread of its own (`hub-memory`), one report at a time (a second one is refused as `busy`):
 it takes the lock of each arena, and an owner may wait for its own lock, so it must never hold the control thread.
+That lock holds every thread that needs memory while the allocator reads its free blocks, and with a heap in swap that
+can take a quarter of a second. So `memory-own` answers `pid`, `private`, `swap`, `peak` and `owners` without a
+question to the allocator; `drgnx doctor` asks it, and shows for each process its own memory, the part in swap and
+the three largest owners.
 
 `drgnx debug memory [--json]` asks the hub, the search process (`hub-HASH.index.ctl.sock`) and the jobs service
 (`hub-HASH.runners.ctl.sock`). A process that does not answer has its reason in its place, and the command exits with 1
@@ -4884,7 +4905,7 @@ value in one level's file, both user class). The hub's own readers of the store'
 `hattr::migrate::move_user_file` (the old user file) are the start's install migration. An edit of a file while
 the hub runs applies when the OS says the file changed (`settings::watch`: the task waits on the OS watch of the files'
 folders, with no timer; on an event it checks the stamps, then `refresh_settings`; a file that does not parse keeps the
-last good values). A repository's `.drgnx/settings.toml` also comes in as parsed
+last good values, and a file that a program is writing in place is read when it is closed). A repository's `.drgnx/settings.toml` also comes in as parsed
 `option:shared/…` entities through `graph/put-parsed` (`norn::parsed`). The code is
 the `hattr` crate, `crates/hub/hattr/src/` (`lib.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
 reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`.
@@ -5493,7 +5514,8 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
 
 **The link session** (`runners/link.rs`). `Session::start(runner, Link, Channels, route, events)` reads and writes the
 control channel with the protocol's codec (a frame's line, then the chunk its `len` announces), pings every `ping-s`
-(10 s), answers the runner's pings, and reports the link lost (`LinkEvent::Lost`) after `lost-s` (45 s) without a frame
+(10 s), answers the runner's pings, and reports the link lost (`LinkEvent::Lost`) after `lost-s` (45 s) without a byte: a
+big frame that still comes is a sign of life before its end
 (the machine's `jobs.sizing.link`, read when the link starts: `Queue::link_of`; the runner gets the same table in the
 `machine` frame and keeps the same two timers on its side), at an EOF without `bye`, or at a channel error; a `bye` is `LinkEvent::Bye`. A `log` frame is appended
 to the file `Route::log_path(runner, r)` names, only for an attempt the route accepts (placed there, with its nonce),
@@ -5544,9 +5566,12 @@ and only a run needs it. Two of its words stay, the stage name and the compile w
 The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the
 readers that cannot ask the owner, each entry with the number of the batch that ended it) until `prune` drops it (`jobs.ended-days`).
 An entry there is not the record (`job/gone.rs`, `Gone`): it is the facts that the owner asks for (its end, attempt, kind,
-session, stage, keys, red ends), the shared list of its artifacts, and the record packed with zstd. A reader that needs one
+session, stage, keys, red ends), the list of its artifacts packed (`job/listed.rs`: one pack for every ended job that used
+the same list, kept while such a job is kept), and the record packed with zstd. A reader that needs one
 fact takes a `Store` accessor for it; only `Store::record`, the writes to an ended job and the restart reads of
-`exec/finish.rs` unpack. So 7,500 ended jobs hold about 20 MiB (291 with whole records; `exec/tests/memory.rs`).
+`exec/finish.rs` unpack, the list with the record. So 7,500 ended jobs hold about 20 MiB (291 with whole records;
+`exec/tests/memory.rs`). A question about one ended job costs what it did before: `jobs why` and `jobs log` of an
+acknowledged job read `jobs.db`; a reader of the store's copy unpacks one record and one list (some ten KiB).
 The map that every owner turn changes, and that each batch's snapshot shares, so does not grow with the days the store keeps
 ended jobs, and `next_due`, `run_due` and the per-frame looks (`thaw_frozen`, `move_frozen`, `review_held_on`) read the live jobs
 only. `get`, `rev` and `jobs` read both maps.
@@ -7010,6 +7035,12 @@ segments, `seal.key`); the journals and the worktrees are in `Places::home`, als
 starts the service, gives it the hooks that read the graph (the task's `files` list, and a note
 on the task for a write outside it) and adds `StreamsSource` to the disk register.
 
+- **Memory.** The store holds the events and engines of an open stream from its first read. A stream that was merged or
+  closed is in memory only while a job reads it: at the end of each job (`Store::run_job`) its log, prefix, engines and
+  path index go, and the next question loads them from the disk again. The store's one thread runs one job at a time,
+  so no reader can lose them in the middle. A late change (a redaction, a compaction) and a restart need nothing more:
+  the disk is the truth. A stream whose row cannot be read stays in memory, and the log says why once, until the row
+  reads again. The bytes held are the memory's owner `edit streams` (`spor::held_bytes`).
 - **Methods.** `streams/open` makes the branch's trunk once and answers the bus cursor to follow; `streams/fork`,
   `merge`, `undo`, `resolve` and `settings-set` take a request key `req`, which the store keeps with the change, so a repeat
   of the same `(caller, req)` answers the first outcome and changes nothing. `streams/list`, `status`, `events`, `text`,

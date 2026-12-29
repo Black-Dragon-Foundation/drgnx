@@ -394,6 +394,31 @@ fn a_queue_owner_dropped_without_end_panics() {
     .unwrap();
 }
 
+// a load reads and packs every ended job, and what it freed goes back to the system once, before the queue works
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn the_load_of_the_queue_gives_its_free_pages_back() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = QueueCfg {
+            hub_id: "loaded".into(),
+            exec_root: dir.path().to_path_buf(),
+            local: LocalRunner::new(
+                b,
+                super::super::super::local::Admission::Fixed(1),
+                dir.path(),
+            ),
+            store: dir.path().join("jobs.db"),
+            store_must_exist: false,
+            disks: urdr::disk::Disks::default(),
+        };
+        let before = draugr::heap::trims();
+        let (owner, _rx) = Queue::open(b, cfg).unwrap();
+        assert!(draugr::heap::trims() > before, "no trim after the load");
+        assert!(owner.end(b).is_some());
+    })
+    .unwrap();
+}
 // a store's end is for its own file: `open_after` with the end of another file is refused
 #[test]
 fn an_end_of_another_file_does_not_open_this_one() {

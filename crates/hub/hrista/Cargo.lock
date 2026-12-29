@@ -6457,6 +6457,7 @@ dependencies = [
 name = "spor"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "eitri",
  "hulda",
  "inventory",

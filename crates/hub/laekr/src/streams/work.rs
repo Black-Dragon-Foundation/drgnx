@@ -130,10 +130,7 @@ pub fn own_edits(
 /// A unified diff of `rel` from `old` to `new`.
 fn unified(rel: &str, old: &str, new: &str) -> String {
     let (a, b) = (format!("a/{rel}"), format!("b/{rel}"));
-    let body = similar::TextDiff::from_lines(old, new)
-        .unified_diff()
-        .header(&a, &b)
-        .to_string();
+    let body = spor::diff::unified(old, new, 3, Some((&a, &b)));
     format!("diff --git {a} {b}\n{body}")
 }
 

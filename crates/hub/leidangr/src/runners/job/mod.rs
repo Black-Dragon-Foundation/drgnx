@@ -11,6 +11,9 @@ pub(crate) mod columns;
 pub mod due;
 pub mod gone;
 pub use gone::EndedFacts;
+pub(crate) mod listed;
+pub use gone::job_record_bytes;
+pub use listed::artifact_list_bytes;
 pub mod load;
 pub mod owed;
 pub mod passes;
@@ -26,6 +29,8 @@ pub mod store;
 pub mod tables;
 pub(crate) mod testrows;
 pub mod transition;
+pub(crate) mod unit_files;
+pub use unit_files::job_queue_bytes;
 pub mod writer;
 
 pub use passes::{Evidence, Reused, RowCounts, StageRef, UnitResult};
@@ -51,6 +56,8 @@ mod frozen_tests;
 mod kill_tests;
 #[cfg(test)]
 mod lost_rows_tests;
+#[cfg(test)]
+mod memory_rows;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]

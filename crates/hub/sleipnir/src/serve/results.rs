@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use forseti::classify::infra;
+use forseti::classify::{RUNNER_NOTE, infra};
 use forseti::phase_row::name;
 use forseti::results::{Depth, HeldResult, Name, Part, Results, State};
 use forseti::{JobSpec, WaitReason};
@@ -31,7 +31,8 @@ const STARTS_FILE: &str = "starts.json";
 /// The most bytes of [`STARTS_FILE`]: it names every file of the job's tree, some of them twice.
 const STARTS_MAX: u64 = 256 << 20;
 
-/// The last line of a stage that may not compile and whose tool compiled: this, then the unit and the tool's reason.
+/// The last line of a stage that may not compile and whose tool compiled: this, then the unit and the tool's reason. Only the
+/// runner's own notes ([`forseti::classify::RUNNER_NOTE`]) may come after it.
 const NOT_FRESH_LINE: &str = "drgnx: not fresh: ";
 /// How much of a log's end is read for its last line.
 const TAIL: u64 = 8 << 10;
@@ -119,26 +120,29 @@ pub(super) fn command(spec: &JobSpec) -> Vec<String> {
 }
 
 /// The red RESULT of the attempt in DIR becomes `infra: not fresh` when its job was stopped at a unit that is not fresh: the
-/// last line of its log says so. Only for a job that ran with [`jord::ownvar::NO_COMPILE`]: any other can print the line.
+/// last line that its log has from the job says so. Only for a job that ran with [`jord::ownvar::NO_COMPILE`]: any other can
+/// print the line. True: it was stopped.
 pub(super) fn not_fresh(
     b: &saman::Blocking,
     dir: &Path,
     spec: &JobSpec,
     result: &mut serde_json::Value,
-) {
+) -> bool {
     if !may_not_compile(spec) || result["verdict"].as_str() != Some("Red") {
-        return;
+        return false;
     }
     let tail = match tail(b, &dir.join(attempts::LOG)) {
         Ok(t) => t,
         Err(e) => {
             annall::eline!("sleipnir serve: {}: the end of its log: {e}", dir.display());
-            return;
+            return false;
         }
     };
-    let last = tail.lines().rev().find(|l| !l.trim().is_empty());
-    let Some(unit) = last.and_then(|l| l.trim().strip_prefix(NOT_FRESH_LINE)) else {
-        return;
+    // the runner adds a line of its own when the stage left no report, and a stage that was stopped leaves none
+    let mut lines = tail.lines().rev().map(str::trim);
+    let last = lines.find(|l| !l.is_empty() && !l.starts_with(RUNNER_NOTE));
+    let Some(unit) = last.and_then(|l| l.strip_prefix(NOT_FRESH_LINE)) else {
+        return false;
     };
     annall::eline!(
         "sleipnir serve: {}: its build's result is not fresh for it: {unit}",
@@ -154,6 +158,7 @@ pub(super) fn not_fresh(
             serde_json::json!(format!("infra: {}: {unit}", infra::NOT_FRESH)),
         );
     }
+    true
 }
 
 /// The last [`TAIL`] bytes of the file AT, as text.
@@ -288,6 +293,22 @@ impl Ctx {
         let reason = outputs::Private::Io;
         self.record_lend(b, dir, meta, &Lend::Private { reason });
         Ok(None)
+    }
+
+    /// The results that a job of SPEC was to run over cannot serve it: they are lost, so no other job gets the same files and
+    /// the next one that names them makes the build run again.
+    pub(super) fn lose_results(&self, b: &saman::Blocking, spec: &JobSpec) {
+        let Some(from) = &spec.derived.start_from else {
+            return;
+        };
+        let results = Store::records(&self.cfg.root);
+        for d in &spec.derived.outputs {
+            // another job over the same result may have said it already
+            note(
+                "a result that is not fresh for its job",
+                results.lost(b, &Name::new(&from.job, &d.name)),
+            );
+        }
     }
 
     /// The end of the attempt of SPEC that worked on GOT, with RESULT: a build that ended by itself leaves its result, except

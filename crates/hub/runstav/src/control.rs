@@ -3,7 +3,7 @@
 //! socket's runtime is blocked.
 //!
 //! These are not the hub's methods: the main socket never serves them, and the registry ([`crate::registry`]) lists
-//! the main socket's methods only. This table is the control plane's own: the eight methods, and the two MCP tools
+//! the main socket's methods only. This table is the control plane's own: the nine methods, and the two MCP tools
 //! (`hub_status`, `hub_stacks`) that an outside agent's bridge answers itself, from this socket.
 //!
 //! One request per line, `{"id": N, "method": M}` (`"params"` too, for a method that has some), and one answer per line,
@@ -57,9 +57,16 @@ pub const ROWS: &[Row] = &[
     Row {
         name: "memory",
         kind: Kind::Method,
-        doc: "The memory of the process: what is its own, what its allocator has given out, and the large owners by name, with their sizes. One report at a time, counted on a thread of its own.",
+        doc: "The memory of the process: what is its own, what its allocator has given out and holds free, and the large owners by name, with their sizes. One report at a time, counted on a thread of its own.",
         params: "{}",
-        result: "{pid: integer, private: integer, swap: integer, peak: integer, in_use: integer|null, owners: {name: string, bytes: integer|null}[], not_named: integer|null, outside: integer|null}",
+        result: "{pid: integer, private: integer, swap: integer, peak: integer, in_use: integer|null, free: integer|null, owners: {name: string, bytes: integer|null}[], not_named: integer|null, outside: integer|null}",
+    },
+    Row {
+        name: "memory-own",
+        kind: Kind::Method,
+        doc: "The process's own memory and its large owners, with no question to the allocator, which can hold every thread for a moment when the heap is in swap.",
+        params: "{}",
+        result: "{pid: integer, private: integer, swap: integer, peak: integer, owners: {name: string, bytes: integer|null}[]}",
     },
     Row {
         name: "note",
@@ -205,9 +212,9 @@ pub fn markdown_table() -> String {
 mod tests {
     use super::*;
 
-    // the table is the contract: eight methods and two tools, sorted inside each group, no name twice
+    // the table is the contract: nine methods and two tools, sorted inside each group, no name twice
     #[test]
-    fn the_table_holds_eight_methods_and_two_tools() {
+    fn the_table_holds_nine_methods_and_two_tools() {
         let methods: Vec<&str> = ROWS
             .iter()
             .filter(|r| r.kind == Kind::Method)
@@ -216,7 +223,15 @@ mod tests {
         assert_eq!(
             methods,
             [
-                "health", "memory", "note", "ping", "restart", "stacks", "status", "stop"
+                "health",
+                "memory",
+                "memory-own",
+                "note",
+                "ping",
+                "restart",
+                "stacks",
+                "status",
+                "stop"
             ]
         );
         assert_eq!(tool_names(), ["hub_stacks", "hub_status"]);

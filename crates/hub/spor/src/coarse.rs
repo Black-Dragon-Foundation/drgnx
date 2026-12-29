@@ -7,7 +7,9 @@
 
 use std::ops::Range;
 
-use similar::{Algorithm, DiffOp, capture_diff_slices};
+use similar::{DiffOp, DiffTag};
+
+use crate::diff::{line_ops, lines};
 
 /// The setting `merge.coarse-above` when nothing sets it: 8 MiB. It must equal `settings/defaults.toml`.
 pub const COARSE_ABOVE_DEFAULT: u64 = 8 << 20;
@@ -69,41 +71,15 @@ struct Hunk {
     new: Range<usize>,
 }
 
-fn lines(s: &str) -> Vec<&str> {
-    s.split_inclusive('\n').collect()
-}
-
 fn hunks(base: &[&str], side: &[&str]) -> Vec<Hunk> {
-    capture_diff_slices(Algorithm::Myers, base, side)
+    let hunk = |op: DiffOp| Hunk {
+        old: op.old_range(),
+        new: op.new_range(),
+    };
+    line_ops(base, side, None)
         .into_iter()
-        .filter_map(|op| match op {
-            DiffOp::Equal { .. } => None,
-            DiffOp::Delete {
-                old_index,
-                old_len,
-                new_index,
-            } => Some(Hunk {
-                old: old_index..old_index + old_len,
-                new: new_index..new_index,
-            }),
-            DiffOp::Insert {
-                old_index,
-                new_index,
-                new_len,
-            } => Some(Hunk {
-                old: old_index..old_index,
-                new: new_index..new_index + new_len,
-            }),
-            DiffOp::Replace {
-                old_index,
-                old_len,
-                new_index,
-                new_len,
-            } => Some(Hunk {
-                old: old_index..old_index + old_len,
-                new: new_index..new_index + new_len,
-            }),
-        })
+        .filter(|op| op.tag() != DiffTag::Equal)
+        .map(hunk)
         .collect()
 }
 

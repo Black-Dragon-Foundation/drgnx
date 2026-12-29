@@ -120,6 +120,31 @@ fn below_s_everything_but_active_and_user_pins_goes_never_last() {
     assert!(got[0].score.is_some_and(|s| s > 0.0));
 }
 
+/// [D] pure: the job folders past their `keep` are due while other jobs run, all of them; what runs, what a queued job or the
+/// user holds, a folder within its `keep` and an item of another kind are not.
+#[test]
+fn the_job_folders_past_their_keep_are_due_on_a_busy_machine() {
+    let mut p = pol();
+    p.max_removals = 1;
+    let kind = ItemKind::JobFolder;
+    let items = [
+        e("run", kind, 1, OLD, 1.0),
+        e("queued", kind, 1, OLD, 1.0),
+        e("user", kind, 1, OLD, 1.0),
+        e("today", kind, 1, NOW - DAY_S + 1, 1.0),
+        e("cache", ItemKind::Cache, 1, OLD, 1.0),
+        e("a", kind, 1, OLD, 1.0),
+        e("b", kind, 1, NOW - DAY_S, 2.0),
+    ];
+    let held = pins(&["run"], &["queued"], &["user"]);
+    let got = aged(&pass(90, false), &items, &held, &p, kind);
+    let mut due = ids(&got);
+    due.sort_unstable();
+    assert_eq!(due, ["a", "b"]);
+    assert!(got.iter().all(|x| (x.step, &x.why) == (6, &Why::Keep)));
+    assert!(run(&pass(90, false), &items, &held, &p).is_empty());
+}
+
 /// [D] pure (runner content store): the blob store is never a candidate, at any step, even below the stop floor: it goes
 /// only by the removal event of the artifact copies that hold its files, and trashing it would free nothing (each blob
 /// is a link of a file of a copy) while the plan counted its bytes as freed.

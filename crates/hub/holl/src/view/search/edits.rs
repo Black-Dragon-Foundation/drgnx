@@ -388,11 +388,10 @@ pub(super) fn preview(
             similar::ChangeTag::Equal => {}
         }
     }
-    let hunks = diff
-        .grouped_ops(CONTEXT)
+    let hunks = spor::diff::hunks(&diff, CONTEXT)
         .iter()
-        .filter_map(|ops| {
-            let (first, last) = (ops.first()?, ops.last()?);
+        .filter_map(|hunk| {
+            let (first, last) = (hunk.ops().first()?, hunk.ops().last()?);
             let (old, new) = (
                 first.old_range().start..last.old_range().end,
                 first.new_range().start..last.new_range().end,
@@ -428,11 +427,7 @@ pub(super) fn preview(
             })
         })
         .collect();
-    let unified = diff
-        .unified_diff()
-        .context_radius(CONTEXT)
-        .header(&path, &path)
-        .to_string();
+    let unified = spor::diff::unified(&text, &new, CONTEXT, Some((&path, &path)));
     (
         Some(PreviewAnswer {
             path,

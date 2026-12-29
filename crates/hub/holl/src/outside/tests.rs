@@ -21,6 +21,7 @@ use verk::Hub as _;
 
 mod intake;
 mod repos;
+mod starts;
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ok = crate::proc::Command::new("git")

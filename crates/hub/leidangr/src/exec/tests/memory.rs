@@ -34,8 +34,9 @@ fn held_mib(b: &saman::Blocking) -> u64 {
     status_mib(b, "RssAnon:") + status_mib(b, "VmSwap:")
 }
 
-/// Fills the store beside EXEC with [`JOBS`] copies of its ended job ID, each about 14 KB as the hub's jobs are (a
-/// command and a start of many short words), with the folder its record is in.
+/// Fills the store beside EXEC with [`JOBS`] copies of its ended job ID, each about 17 KB as the hub's jobs are (a
+/// command and a start of many short words, and a list of artifacts that no other job has), with the folder its record
+/// is in.
 fn fill(b: &saman::Blocking, exec: &Path, id: &str) {
     let words = json!(vec!["--a-flag-of-20-bytes"; 300]).to_string();
     let store = crate::runners::job::store::file_beside(exec);
@@ -49,6 +50,21 @@ fn fill(b: &saman::Blocking, exec: &Path, id: &str) {
         (JOBS as i64, &words, id),
     )
     .unwrap();
+    c.execute("begin", ()).unwrap();
+    for i in 1..=JOBS {
+        let uses: Vec<_> = (0..20)
+            .map(|a| {
+                json!({"name": format!("job{i}-art{a}"), "kind": "image", "use_": "image",
+                    "key": format!("{i:032x}{a:032x}")})
+            })
+            .collect();
+        c.execute(
+            "update job set body = json_set(body, '$.spec.artifacts', json(?1)) where id = ?2",
+            (json!(uses).to_string(), format!("{id}-{i}")),
+        )
+        .unwrap();
+    }
+    c.execute("commit", ()).unwrap();
     let record = eitri::read_string(b, &exec.join(id).join(RECORDED), eitri::SMALL_FILE).unwrap();
     for i in 1..=JOBS {
         let dir = exec.join(format!("{id}-{i}"));

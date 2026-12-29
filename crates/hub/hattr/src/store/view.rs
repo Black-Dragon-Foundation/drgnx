@@ -62,7 +62,7 @@ impl View {
     pub fn new(data: &Value) -> villa::Result<View> {
         let data = Data::deserialize(data)
             .map_err(|_| villa::Error::invalid("the settings data does not read"))?;
-        let stack = load::build_stack(&load::Kv::default())
+        let stack = load::build_stack(&load::Kv::default(), &Default::default())
             .snapshot()
             .with_entries(&data.entries, &data.refused, data.generation)?;
         let mut values = defaults().values.clone();

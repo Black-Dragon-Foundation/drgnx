@@ -6,6 +6,7 @@
 //! go, and may come back (a new home has no config folder).
 
 use eitri::watch::{Kinds, Spec, Watch, watch_with};
+use hattr::writing::Writing;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -85,6 +86,8 @@ struct At {
 /// every change in folders that others own.
 pub struct Aim {
     dir: PathBuf,
+    /// Where the events of a settings folder are told ([`Aim::of_settings`]).
+    writing: Option<Arc<Writing>>,
     at: Option<At>,
     /// The last failure said, so one that stays is said once.
     failed: Option<String>,
@@ -95,8 +98,18 @@ impl Aim {
     pub fn new(dir: PathBuf) -> Aim {
         Aim {
             dir,
+            writing: None,
             at: None,
             failed: None,
+        }
+    }
+
+    /// The watch of DIR, a folder of settings files: each event is told to WRITING first, then comes the word. The close of
+    /// a written file is a word too.
+    pub fn of_settings(dir: PathBuf, writing: Arc<Writing>) -> Aim {
+        Aim {
+            writing: Some(writing),
+            ..Aim::new(dir)
         }
     }
 
@@ -114,7 +127,7 @@ impl Aim {
         if self.holds() {
             return;
         }
-        let failed = match aimed(b, &self.dir, self.at.take(), tx) {
+        let failed = match aimed(b, &self.dir, self.at.take(), tx, self.writing.as_ref()) {
             Ok(at) => {
                 self.at = Some(at);
                 None
@@ -186,6 +199,7 @@ fn aimed(
     dir: &Path,
     mut held: Option<At>,
     tx: &UnboundedSender<()>,
+    writing: Option<&Arc<Writing>>,
 ) -> villa::Result<At> {
     loop {
         let near = nearest_folder(b, dir)
@@ -195,7 +209,12 @@ fn aimed(
         }
         // the old watch ends before the new one begins: they may be of the same path
         held = None;
-        match watch_one(&near, dir, tx) {
+        if let Some(w) = writing {
+            // the old watch's last words are told first, so none of them comes after this
+            eitri::watch::flush();
+            w.begins();
+        }
+        match watch_one(&near, dir, tx, writing) {
             // looked at once more: a folder further down may have come before the watch did
             Ok(at) => held = Some(at),
             Err(e) if nearest_folder(b, dir).as_ref() == Some(&near) => return Err(e),
@@ -206,7 +225,12 @@ fn aimed(
 }
 
 /// A watch on NEAR, which is DIR or a folder above it.
-fn watch_one(near: &Path, dir: &Path, tx: &UnboundedSender<()>) -> villa::Result<At> {
+fn watch_one(
+    near: &Path,
+    dir: &Path,
+    tx: &UnboundedSender<()>,
+    writing: Option<&Arc<Writing>>,
+) -> villa::Result<At> {
     let over = Arc::new(AtomicBool::new(false));
     // the next name on the way down to DIR; none in DIR itself, where every entry counts
     let next = dir
@@ -214,14 +238,24 @@ fn watch_one(near: &Path, dir: &Path, tx: &UnboundedSender<()>) -> villa::Result
         .ok()
         .and_then(|rest| rest.components().next())
         .map(|name| near.join(name));
+    // the files of a folder above are not the settings'
+    let writing = writing.filter(|_| next.is_none()).cloned();
+    let kinds = if writing.is_some() {
+        hattr::writing::KINDS
+    } else {
+        Kinds::CHANGES
+    };
     let (path, tx, ended) = (near.to_path_buf(), tx.clone(), over.clone());
     let os = watch_with(
         Spec {
             path: near.to_path_buf(),
-            kinds: Kinds::CHANGES,
+            kinds,
             recursive: false,
         },
         move |ev| {
+            if let Some(w) = &writing {
+                w.heard(&ev);
+            }
             let ends = ev.kinds.intersects(Kinds::OVERFLOW)
                 || (ev.path == path && ev.kinds.intersects(Kinds::REMOVE_SELF));
             if ends {

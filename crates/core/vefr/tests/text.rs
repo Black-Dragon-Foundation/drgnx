@@ -164,21 +164,10 @@ fn big_file(b: &saman::Blocking, home: &Path, name: &str, mib: usize) -> PathBuf
     path
 }
 
-/// The process's anonymous resident bytes (Linux).
+/// The process's own memory, in RAM and in swap (Linux): a page that was swapped out still counts.
 #[cfg(target_os = "linux")]
-fn rss_anon() -> u64 {
-    let status = PathBuf::from(format!("/proc/{}/status", std::process::id()));
-    let s = eitri::read_under_string(Path::new("/proc"), &status, 1 << 20).expect("status");
-    let kb = s
-        .lines()
-        .find_map(|l| l.strip_prefix("RssAnon:"))
-        .expect("RssAnon")
-        .trim()
-        .trim_end_matches("kB")
-        .trim()
-        .parse::<u64>()
-        .expect("a number");
-    kb * 1024
+fn own_memory(b: &saman::Blocking) -> u64 {
+    raun::memory::usage(b).expect("status").private
 }
 
 #[cfg(target_os = "linux")]
@@ -190,12 +179,12 @@ fn a_mapped_file_edits_without_copying_the_base() {
         let mut b = Buffer::open_mapped(b2, &path).expect("mapped");
         let len = b.len_chars();
         assert!(len > 60 << 20, "the whole file is indexed");
-        let before = rss_anon();
+        let before = own_memory(b2);
         for i in 0..1_000usize {
             let at = (i * 65_537) % len;
             edit(&mut b, at, 0, "x", i as u64);
         }
-        let grown = rss_anon().saturating_sub(before);
+        let grown = own_memory(b2).saturating_sub(before);
         assert!(
             grown < 1 << 20,
             "1,000 edits grew the anonymous memory by {grown} bytes: the base was copied"

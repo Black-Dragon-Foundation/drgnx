@@ -263,6 +263,8 @@ pub fn report(
         .as_ref()
         .map_or(crate::browser::resolve::Hub::None, |r| r.browser.clone());
     if let Some(r) = running {
+        // each process's own memory and largest owners; the allocator is not asked (`drgnx debug memory` asks it)
+        v["memory"] = kvedja::heap_cli::own_section(b, env);
         v["running"] = json!({"pid": r.pid, "commit": r.commit});
         if let Some(g) = r.gateway {
             v["gateway"] = json!({
@@ -1205,6 +1207,7 @@ fn text(v: &Value, sandbox: &Check) -> String {
         }
     ));
     out.push_str(&format!("\njob agents: {}", t(&v["job_agents"])));
+    out.push_str(&kvedja::heap_cli::own_lines(&v["memory"]));
     out.push_str(&format!(
         "\nfiles run after writing: {}",
         exe_mode_line(&v["exe_mode"])
