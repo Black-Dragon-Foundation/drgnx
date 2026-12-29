@@ -9,7 +9,7 @@
 
 mod forget;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{Permissions, TryLockError};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -18,10 +18,11 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use crate::event::{Event, EventId, Reader, Record, decode, encode, put_bytes, put_var};
 use crate::frame::{frame, unframe};
-use crate::journal::now_ms;
+use crate::journal::{Journal, now_ms};
 use crate::step::{Step, StepEdit, StepKind, decode_step, encode_step};
 
-pub use self::forget::{FileWithText, Places};
+pub(crate) use self::forget::has;
+pub use self::forget::{Damaged, FileWithText, Places};
 
 /// What stands in a pack for each character of a secret text. The side of the change has its secret bit too.
 pub const MASK: char = '\0';
@@ -484,7 +485,7 @@ pub(crate) struct Take {
 
 enum Job {
     Take(Box<Take>, mpsc::Sender<bool>),
-    ForgetText(String, mpsc::Sender<Forgot>),
+    ForgetText(String, Option<HashSet<PathBuf>>, mpsc::Sender<Forgot>),
     ForgetFile(PathBuf, mpsc::Sender<bool>),
     ForgetUnder(PathBuf, mpsc::Sender<bool>),
     Renamed(PathBuf, PathBuf, mpsc::Sender<bool>),
@@ -624,8 +625,25 @@ impl History {
 
     /// Masks `text` in every pack: the characters are gone from the disk, and an undo stops where they were.
     pub fn forget_text(&self, b: &saman::Blocking, text: &str) -> Forgot {
-        self.ask(b, |t| Job::ForgetText(text.to_owned(), t))
-            .unwrap_or_default()
+        self.forget_text_of(b, text, None)
+    }
+
+    /// [`History::forget_text`] in the packs of the files `of` only.
+    pub fn forget_text_in(&self, b: &saman::Blocking, text: &str, of: &[PathBuf]) -> Forgot {
+        self.forget_text_of(b, text, Some(of.iter().cloned().collect()))
+    }
+
+    fn forget_text_of(
+        &self,
+        b: &saman::Blocking,
+        text: &str,
+        of: Option<HashSet<PathBuf>>,
+    ) -> Forgot {
+        let done = self.ask(b, |t| Job::ForgetText(text.to_owned(), of, t));
+        done.unwrap_or_else(|| Forgot {
+            cleaned: 0,
+            failed: vec![(self.shared.dir.clone(), "the history has ended".to_owned())],
+        })
     }
 
     /// Which files have `text` in their older changes or in their journal. It changes nothing.
@@ -670,15 +688,27 @@ impl History {
         read(b, &self.shared.dir, &self.shared.journals, path)
     }
 
-    /// The files that have a history in packs, for a view that asks for more files than the open ones.
+    /// The files that have a history, in packs or in their journal, for a view that asks for more files than the open
+    /// ones. In the order of their paths.
     pub fn files(&self, b: &saman::Blocking) -> Vec<PathBuf> {
-        let Ok(folders) = eitri::fs::read_dir(b, self.shared.dir.join("files")) else {
-            return Vec::new();
-        };
-        folders
+        let folders = eitri::fs::read_dir(b, self.shared.dir.join("files"))
+            .into_iter()
+            .flatten();
+        let packs = folders
             .filter_map(|f| eitri::fs::read_to_string(b, f.ok()?.path().join(NAME)).ok())
-            .map(PathBuf::from)
-            .collect()
+            .map(PathBuf::from);
+        let root = &self.shared.journals;
+        let docs = Journal::documents(b, root).unwrap_or_default();
+        let journals = docs
+            .into_iter()
+            .filter_map(|doc| Journal::file_of(b, root, doc));
+        let all: BTreeSet<PathBuf> = packs.chain(journals).collect();
+        all.into_iter().collect()
+    }
+
+    /// Waits until a reader of the disk sees all that this process has given its journals so far.
+    pub fn caught_up(&self, b: &saman::Blocking) -> villa::Result<()> {
+        crate::syncer::flush(b)
     }
 }
 
@@ -1028,10 +1058,13 @@ impl Owner {
                 };
                 tell.send(done).unwrap_or_default();
             }
-            Job::ForgetText(text, tell) => {
+            Job::ForgetText(text, of, tell) => {
                 let mut out = Forgot::default();
-                if kept && !text.is_empty() {
-                    self.forget_text(b, &text, &mut out);
+                if !kept {
+                    let why = "another drgnx has the history";
+                    out.failed.push((self.dir.clone(), why.to_owned()));
+                } else if !text.is_empty() {
+                    self.forget_text(b, &text, of.as_ref(), &mut out);
                 }
                 drop(tell.send(out));
             }
@@ -1267,9 +1300,19 @@ impl Owner {
         *saman::lock(&self.shared.trouble) = trouble;
     }
 
-    fn forget_text(&self, b: &saman::Blocking, text: &str, out: &mut Forgot) {
+    /// `of`: only the packs of these files.
+    fn forget_text(
+        &self,
+        b: &saman::Blocking,
+        text: &str,
+        of: Option<&HashSet<PathBuf>>,
+        out: &mut Forgot,
+    ) {
         for (folder, path) in self.files(b) {
             let path = path.unwrap_or_else(|| folder.clone());
+            if of.is_some_and(|of| !of.contains(&path)) {
+                continue;
+            }
             match forget_in(b, &folder, text) {
                 Ok(true) => out.cleaned += 1,
                 Ok(false) => {}

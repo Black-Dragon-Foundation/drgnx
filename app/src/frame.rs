@@ -263,6 +263,8 @@ pub struct App {
     pub(crate) clip: crate::clipboard::view::Views,
     /// How copies and kills reach the pieces, and what the next paste takes (`app::clipboard::copies`).
     pub(crate) copies: crate::clipboard::copies::Copies,
+    /// The pages that delete a text (`app::forget`).
+    pub(crate) forgets: crate::forget::Forgets,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -365,6 +367,7 @@ impl App {
             files.pieces.clone(),
         )?;
         app.keep_texts_in(&files.streams);
+        app.forgets.backups.clone_from(&files.backups);
         // the pieces and the history are in one folder of the state
         if let Some(dir) = files.pieces.as_deref().and_then(std::path::Path::parent) {
             app.keep_history(b, dir, &files.streams)?;
@@ -535,6 +538,7 @@ impl App {
             pieces,
             clip: Default::default(),
             copies: Default::default(),
+            forgets: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -908,6 +912,7 @@ impl App {
                     self.quick_hub();
                     self.ask_private();
                     self.ask_copies();
+                    self.forget_typing();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -1112,6 +1117,7 @@ impl App {
         self.end_open(id);
         self.end_composition(id);
         self.close_clipboards(id);
+        self.close_forgets(id);
         self.end_view_drag(id);
         self.presses.remove(&id);
         if self.palette.at == Some(id) {

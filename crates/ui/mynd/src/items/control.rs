@@ -99,14 +99,21 @@ impl Emit<'_> {
                     self.edge(name.item(10), r, round, 2 * line, Token::Focus);
                 }
             }
-            Control::Mark(on) => {
+            Control::Mark(on) | Control::Check(on) => {
                 let round = Lp(size::MARK_ROUND).to_px_f32(s);
                 if on {
                     // a mark is a little larger than its empty box, in the same place
-                    let more = Lp(size::MARK_MORE).to_px(s).0;
+                    let more = match what {
+                        Control::Mark(_) => Lp(size::MARK_MORE).to_px(s).0,
+                        _ => 0,
+                    };
                     let (x, y) = (Px(r.x - more), Px(r.y - more));
                     let rect = Rect::new(x, y, Px(r.w + 2 * more), Px(r.h + 2 * more));
                     self.surface(name.item(3), rect, round, Token::AccentFill);
+                    // the fill of a check is near the tint of the row with the keys: a line parts the two
+                    if matches!(what, Control::Check(_)) && self.selected_under(b) {
+                        self.edge(name.item(4), rect, round, line, Token::Fg);
+                    }
                 } else {
                     let ink = if self.selected_under(b) || hovered {
                         Token::Fg

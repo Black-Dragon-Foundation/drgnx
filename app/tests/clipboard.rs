@@ -529,7 +529,7 @@ fn copied(origin: Origin, text: &str, private: Private) -> Act {
 
 /// The rows that QUESTION has, each as its words.
 fn found(bench: &Bench, question: &Question) -> Vec<String> {
-    let all = rows::gather(&bench.pieces, WINDOW, &[], &[]);
+    let all = rows::gather(&bench.pieces, WINDOW, Vec::new(), &[]);
     let found = question.pick(&all, &saman::Cancel::new()).expect("no stop");
     let here = Here::default();
     found.iter().map(|r| here.words(r)).collect()
@@ -575,7 +575,7 @@ fn a_search_finds_each_word_in_the_text_the_file_or_the_project() {
         // a search that is given up has no rows
         let stop = saman::Cancel::new();
         stop.cancel();
-        let all = rows::gather(&bench.pieces, WINDOW, &[], &[]);
+        let all = rows::gather(&bench.pieces, WINDOW, Vec::new(), &[]);
         assert!(ask("retry").pick(&all, &stop).is_none());
     })
     .unwrap();
@@ -608,7 +608,7 @@ fn each_row_has_spoken_words() {
             day: stund::local(1_800_000_000).day,
         };
         let says = |bench: &Bench, here: &Here| {
-            let all = rows::gather(&bench.pieces, WINDOW, &[], &[]);
+            let all = rows::gather(&bench.pieces, WINDOW, Vec::new(), &[]);
             here.says(&all[0])
         };
         let long = format!("\n  {}\nlast", "x".repeat(100));

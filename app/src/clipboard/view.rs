@@ -21,6 +21,7 @@ use tafl::{AnyObj, Engine, SlabId, Splice};
 use vefr::Bias;
 
 use super::change::Edit;
+use super::closed::Closed;
 use super::marks::{Marks, ordinal};
 use super::owner::{Act, now_ms};
 use super::page::{self, Core, Mark, Page, PieceRow};
@@ -30,6 +31,7 @@ use super::target::Target;
 use crate::frame::App;
 use crate::link::Msg;
 use crate::models::Keep;
+use crate::parts::ENTER;
 
 /// A search through more bytes than this runs on a thread of its own.
 const SEARCH_HERE: usize = 256 << 10;
@@ -92,12 +94,14 @@ pub(crate) struct Views {
     spare_marks: Vec<Obj<Mark>>,
     slab: Option<SlabId>,
     texts: BTreeMap<DocId, Texts>,
-    /// Another number after each change of `texts`.
-    deletions: u64,
+    /// The deletions of the files that are not open.
+    pub(crate) closed: Closed,
+    /// Another number after each change of `texts` and `closed`.
+    pub(super) deletions: u64,
     /// The marked rows of each window.
     pub(super) marks: BTreeMap<u64, Marks>,
     /// The texts of each window that had the keys, the last one last ([`super::target`]).
-    pub(super) targets: BTreeMap<u64, Vec<TabId>>,
+    pub(crate) targets: BTreeMap<u64, Vec<TabId>>,
     pub(super) presses: VecDeque<Press>,
     came: (mpsc::Sender<Find>, mpsc::Receiver<Find>),
     /// The last number that a search or a text has.
@@ -118,6 +122,7 @@ impl Default for Views {
             slab: None,
             texts: BTreeMap::new(),
             deletions: 0,
+            closed: Closed::default(),
             marks: BTreeMap::new(),
             targets: BTreeMap::new(),
             presses: VecDeque::new(),
@@ -156,6 +161,15 @@ impl Preview {
     }
 }
 
+/// What goes when the user says yes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asks {
+    /// The pinned row.
+    Row(RowId),
+    /// Each piece that has no pin.
+    All,
+}
+
 /// One view.
 pub(super) struct View {
     pub os: u64,
@@ -176,8 +190,8 @@ pub(super) struct View {
     pub indent: bool,
     /// The search came here with the row that was selected in another view: that row stays selected.
     pub brings: bool,
-    /// The pinned row that the user is asked about before it goes.
-    pub asks: Option<RowId>,
+    /// What the user is asked about before it goes.
+    pub asks: Option<Asks>,
     /// The user pressed Enter while a search ran; true when the keys stay.
     pub enter: Option<bool>,
     /// What the user has to know now; the next key ends it.
@@ -254,11 +268,13 @@ fn blank_page() -> Page {
         from: String::new(),
         place: false,
         note: String::new(),
+        everywhere: false,
         act: "Paste".to_owned(),
         act_cmd: "clipboard.paste",
         act_off: true,
         no_text: true,
         asks: String::new(),
+        asks_all: false,
         outside: false,
         desktop: String::new(),
         filters_open: false,
@@ -275,7 +291,7 @@ fn blank_page() -> Page {
         older_key: String::new(),
         indent_key: String::new(),
         replace_key: String::new(),
-        act_key: page::ENTER.to_owned(),
+        act_key: ENTER.to_owned(),
         edit_key: String::new(),
         pin_key: String::new(),
         pinned: false,
@@ -411,6 +427,19 @@ impl View {
     pub fn rows(&self) -> &[Row] {
         &self.listed
     }
+
+    /// What the user has to know of ROW, a deleted piece or a deletion: that a file has its text in its history.
+    pub fn still_in(&self, row: &Row) -> Option<String> {
+        let file = match row.kind {
+            Kind::Deleted => row.place().1,
+            Kind::Gone => {
+                let mut deleted = self.all.iter().filter(|r| r.kind == Kind::Deleted);
+                deleted.find(|r| r.text.contains(&*row.text))?.place().1
+            }
+            _ => None,
+        };
+        file.map(|f| format!("It is still in the history of {}.", name_of(f)))
+    }
 }
 
 /// A stable number for a row: it keeps its object while it is in the list.
@@ -519,6 +548,13 @@ impl Views {
             name: e.state(slab, String::new()),
             text: Rc::new(Cell::new(None)),
         }
+    }
+
+    /// The deletions of all files are read again: a text was deleted from them.
+    pub(crate) fn read_again(&mut self) {
+        self.texts.clear();
+        self.closed.clear();
+        self.deletions += 1;
     }
 
     /// The deletions of the open texts are from TIME_MS, for a picture that is the same at each time of the day.
@@ -729,6 +765,8 @@ impl App {
                         Some(row) => row.clone(),
                         None => Row::deletion(id, &x, &place.0, &place.1),
                     })
+                    // the text with a token in it is still in the undo steps, but the list does not show it
+                    .filter(|r| !stig::secret::content(r.text.as_bytes()))
                     .collect();
                 Some((version, rows))
             });
@@ -751,9 +789,11 @@ impl App {
         if self.clip.open.is_empty() {
             // the texts can be large, and nobody reads them now
             self.clip.texts.clear();
+            self.clip.closed.clear();
             return shown;
         }
         self.read_deletions();
+        self.read_all_closed();
         let mut changed = shown;
         let tabs: Vec<u64> = self.clip.open.keys().copied().collect();
         for tab in tabs {
@@ -782,7 +822,10 @@ impl App {
     /// The threads of the views have something: whether a row or a text came. An Enter that waited for the rows is a
     /// press now.
     pub(crate) fn take_clip_finds(&mut self) -> bool {
-        let mut some = false;
+        let mut closed = std::mem::take(&mut self.clip.closed);
+        let mut some = closed.take(|path| self.is_private(path));
+        self.clip.closed = closed;
+        self.clip.deletions += u64::from(some);
         while let Ok((tab, number, came)) = self.clip.came.1.try_recv() {
             let Some(v) = self.clip.open.get_mut(&tab) else {
                 continue;
@@ -827,9 +870,11 @@ impl App {
         let seen = (self.pieces.revision(), self.clip.deletions, here.clone());
         let fresh = v.seen.as_ref() != Some(&seen);
         if fresh {
-            let deleted = self.clip.texts.values().flat_map(|t| t.rows.iter());
-            let deleted: Vec<Row> = deleted.cloned().collect();
-            v.all = rows::gather(&self.pieces, tab, &deleted, &v.all);
+            let texts = &self.clip.texts;
+            let open = |path: &Path| texts.values().any(|t| t.place.1 == path);
+            let mut deleted = self.clip.closed.rows(self.pieces.limits(), open);
+            deleted.extend(texts.values().flat_map(|t| t.rows.iter().cloned()));
+            v.all = rows::gather(&self.pieces, tab, deleted, &v.all);
             v.seen = Some(seen);
             if let Some(marks) = self.clip.marks.get_mut(&v.os) {
                 let all: HashSet<RowId> = v
@@ -1319,11 +1364,22 @@ impl App {
             (None, _) => (paste(target), "clipboard.paste", true),
         };
         let off = target.and_then(|t| t.off.clone());
+        let still = row.and_then(|r| v.still_in(r));
         let note = Some(v.line.clone()).filter(|l| !l.is_empty());
         let note = note
+            .or_else(|| still.clone().filter(|_| kind == Some(Kind::Gone)))
             .or_else(|| row.and_then(rows::note))
             .or_else(|| off.filter(|_| text.is_some()));
-        let asks = row.filter(|r| v.asks == Some(r.id));
+        let asks = match (v.asks, row) {
+            (Some(Asks::Row(id)), Some(r)) if r.id == id => {
+                format!("Delete \u{201c}{}\u{201d}?", here.words(r))
+            }
+            (Some(Asks::All), _) => match self.pieces.unpinned().len() {
+                1 => "Delete the 1 piece that is not pinned? It does not come back.".to_owned(),
+                n => format!("Delete all {n} pieces? They do not come back. Pinned pieces stay."),
+            },
+            _ => String::new(),
+        };
         let (none, none_more) = self.why_none(v);
         let (from, when) = text.map(|r| here.from_line(r)).unwrap_or_default();
         let desktop = match self.clip.desktop.as_str() {
@@ -1351,14 +1407,14 @@ impl App {
             from,
             when,
             place: text.is_some_and(|r| matches!(r.origin, Some(Origin::File { .. }))),
+            everywhere: still.is_some() && note == still,
             note: note.unwrap_or_default(),
             act,
             act_cmd,
             act_off,
             no_text: text.is_none(),
-            asks: asks.map_or_else(String::new, |r| {
-                format!("Delete \u{201c}{}\u{201d}?", here.words(r))
-            }),
+            asks,
+            asks_all: v.asks == Some(Asks::All),
             outside: self.settings().get(OUTSIDE).unwrap_or_default(),
             desktop: format!("On this desktop{desktop}, drgnx cannot see their older copies."),
             filters_open: v.filters_open,
@@ -1370,10 +1426,9 @@ impl App {
             delete_key: self.chord_of("clipboard.delete").replace("Delete", "Del"),
             back_key: self.chord_of("clipboard.back").replace("Escape", "Esc"),
             act_key: if v.edit.is_some() {
-                self.chord_of("clipboard.paste")
-                    .replace("Enter", page::ENTER)
+                self.chord_of("clipboard.paste").replace("Enter", ENTER)
             } else {
-                page::ENTER.to_owned()
+                ENTER.to_owned()
             },
             edit_key: self.chord_of("clipboard.edit"),
             pin_key: self.chord_of("clipboard.pin"),
@@ -1409,14 +1464,21 @@ impl App {
             };
             return (words, more.to_owned());
         }
-        const STAYS: &str = "Deleted text stays here until drgnx closes.";
+        let stays = match self.settings().get::<i64>("history.days") {
+            Ok(days) => format!(
+                "Deleted text stays here for {}.",
+                plural(days.unsigned_abs() as usize, "day")
+            ),
+            Err(_) => String::new(),
+        };
+        let stays = stays.as_str();
         match (v.filter, v.here) {
             (Filter::All, false) => none("", ""),
             (Filter::All, true) => none("Nothing from this project yet.", ""),
             (Filter::Copied, false) => none("Nothing copied yet.", ""),
             (Filter::Copied, true) => none("Nothing copied in this project yet.", ""),
-            (Filter::Deleted, false) => none("Nothing deleted yet.", STAYS),
-            (Filter::Deleted, true) => none("Nothing deleted in this project yet.", STAYS),
+            (Filter::Deleted, false) => none("Nothing deleted yet.", stays),
+            (Filter::Deleted, true) => none("Nothing deleted in this project yet.", stays),
             (Filter::Outside, false) => none("Nothing from outside yet.", ""),
             (Filter::Outside, true) => none("Nothing from outside in this project yet.", ""),
             (Filter::Pinned, false) => none("Nothing pinned yet.", ""),

@@ -109,6 +109,10 @@ fn stored(
     (stub, app)
 }
 
+/// The file NAME of the project of [`stored`].
+fn project_file(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
+    eitri::fs::canonicalize(b, dir.join("proj").join(name)).unwrap()
+}
 run!(
     enter_pastes_the_piece_where_the_cursor_was_and_the_keys_go_back,
     "one\ntwo",
@@ -163,11 +167,7 @@ run!(
         assert_eq!(app.window_rows(1), ["one"]);
         shows(&mut app, 1, "Deleted from long.txt, line 1");
         keys(&mut app, b, &["shift+delete"]);
-        shows(
-            &mut app,
-            1,
-            "Not deleted: this text is still in the undo steps of long.txt.",
-        );
+        shows(&mut app, 1, "It is still in the history of long.txt.");
         assert_eq!(clipboard_acts(), 0);
         // an undo takes the row away
         keys(&mut app, b, &["escape", "ctrl+z", OPEN]);
@@ -175,43 +175,54 @@ run!(
     }
 );
 
-run!(
-    a_deletion_stays_after_a_save_and_after_its_tab_closes,
-    "one\ntwo",
-    |b, rt, app, file| {
+// Proves: a deletion is in the list after a save, and after its tab closed it comes from the history of the file; there it
+// is not deleted alone.
+#[test]
+fn a_deletion_stays_after_a_save_and_after_its_tab_closes() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app) = stored(b, &rt, dir.path(), ("a.txt", "one\ntwo"));
+        stub.answer(ASKS, says("normal"));
         keys(&mut app, b, &["shift+end", "delete"]);
         save(b, &rt, &mut app);
         keys(&mut app, b, &[OPEN]);
         assert_eq!(app.window_rows(1), ["one"], "after a save");
-        app.close_file_tab(1, &file).unwrap();
-        common::turn(&mut app, b, 1);
-        assert_eq!(app.window_rows(1), ["one"], "after the close");
-        shows(&mut app, 1, "Deleted from long.txt, line 1");
+        app.close_file_tab(1, &project_file(b, dir.path(), "a.txt"))
+            .unwrap();
+        until_app(b, &rt, &mut app, |app| {
+            common::turn(app, b, 1);
+            app.window_rows(1) == ["one"]
+        });
+        shows(&mut app, 1, "Deleted from a.txt, line 1");
         // no text of the window is there for a paste: Enter copies
         keys(&mut app, b, &["enter"]);
         assert_eq!(common::clipboard(), Some(("one".to_owned(), false)));
-        // and a deletion of a closed text can go
         command(&mut app, b, 1, "clipboard.filter-deleted");
         keys(&mut app, b, &["shift+delete"]);
-        // a screen reader says only that it is gone: it cannot come back
-        shows(&mut app, 1, "Deleted.");
-        hides(&mut app, 1, "Enter brings it back");
-        shows(&mut app, 1, "Nothing deleted yet.");
-        assert!(app.pieces().left().is_empty());
-    }
-);
+        shows(&mut app, 1, "It is still in the history of a.txt.");
+        assert_eq!(app.window_rows(1), ["one"]);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
 
-run!(
-    the_pause_keeps_nothing_and_hands_nothing_over,
-    "one\ntwo",
-    |b, rt, app, file| {
+// Proves: with the pause nothing that is typed gets into the history or among the pieces.
+#[test]
+fn the_pause_keeps_nothing() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app) = stored(b, &rt, dir.path(), ("a.txt", "one\ntwo"));
+        stub.answer(ASKS, says("normal"));
         command(&mut app, b, 1, "history.pause");
         keys(&mut app, b, &["shift+end", "ctrl+c", "delete"]);
         let copied = Some(("one".to_owned(), false));
         assert_eq!(common::clipboard(), copied, "a copy is a copy");
-        app.close_file_tab(1, &file).unwrap();
+        save(b, &rt, &mut app);
+        app.close_file_tab(1, &project_file(b, dir.path(), "a.txt"))
+            .unwrap();
         common::turn(&mut app, b, 1);
-        assert!(app.pieces().left().is_empty());
         assert_eq!(texts(&app), [""; 0]);
         common::set_clipboard("theirs");
         command(&mut app, b, 1, "clipboard.open");
@@ -219,8 +230,10 @@ run!(
         assert_eq!(texts(&app), [""; 0]);
         command(&mut app, b, 1, "history.pause");
         hides(&mut app, 1, "Nothing new is kept now.");
-    }
-);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
 
 run!(
     the_deleted_filter_says_how_long_a_text_stays,
@@ -229,7 +242,7 @@ run!(
         keys(&mut app, b, &["shift+end", "ctrl+c", OPEN]);
         command(&mut app, b, 1, "clipboard.filter-deleted");
         shows(&mut app, 1, "Nothing deleted yet.");
-        shows(&mut app, 1, "Deleted text stays here until drgnx closes.");
+        shows(&mut app, 1, "Deleted text stays here for 90 days.");
     }
 );
 
@@ -739,24 +752,83 @@ fn a_copied_token_is_in_no_file_of_the_store() {
     .unwrap();
 }
 
-// Proves: a deletion that holds a secret is not handed over when its text closes.
+// Proves: a deletion that holds a secret is no row, while its text is open and after it closed. The one that stands beside
+// it is.
 #[test]
-fn a_deleted_token_is_not_handed_over() {
+fn a_deleted_token_is_never_in_the_list() {
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
-        let text = format!("{KEY}\na line of twenty letters and more");
+        let line = "a line of twenty letters and more";
+        let text = format!("{KEY}\n{line}");
         let (stub, mut app) = stored(b, &rt, dir.path(), ("a.txt", &text));
         stub.answer(ASKS, says("normal"));
         keys(&mut app, b, &["shift+end", "delete", "down", "home"]);
         keys(&mut app, b, &["shift+end", "delete"]);
         save(b, &rt, &mut app);
-        let file = eitri::fs::canonicalize(b, dir.path().join("proj/a.txt")).unwrap();
-        app.close_file_tab(1, &file).unwrap();
-        common::turn(&mut app, b, 1);
-        let left = app.pieces().left().iter();
-        let left: Vec<String> = left.map(|r| r.text.to_string()).collect();
-        assert_eq!(left, ["a line of twenty letters and more"]);
+        command(&mut app, b, 1, "clipboard.open");
+        command(&mut app, b, 1, "clipboard.filter-deleted");
+        shows(&mut app, 1, line);
+        hides(&mut app, 1, KEY);
+        app.close_file_tab(1, &project_file(b, dir.path(), "a.txt"))
+            .unwrap();
+        until_app(b, &rt, &mut app, |app| {
+            common::turn(app, b, 1);
+            app.window_rows(1) == [line]
+        });
+        hides(&mut app, 1, KEY);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Proves: a text that was read from another program before its paste into a private file stays as a piece: the user took it
+// there, and not from that file.
+#[test]
+fn an_outside_text_that_was_a_piece_before_its_paste_into_a_private_file_stays() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app) = stored(b, &rt, dir.path(), ("plan.md", "x"));
+        stub.answer(ASKS, says("denied"));
+        common::set_clipboard("a-line-of-a-page");
+        common::offer(&mut app, b, 1);
+        // the list reads it
+        keys(&mut app, b, &[OPEN]);
+        assert_eq!(texts(&app), ["a-line-of-a-page"]);
+        keys(&mut app, b, &["escape", "ctrl+v"]);
+        rows_are(b, &rt, &mut app, &["a-line-of-a-pagex"]);
+        until_app(b, &rt, &mut app, |app| !app.pieces().waits());
+        let rows = app.pieces().rows();
+        assert!(rows.iter().all(|p| !app.pieces().asked(p.id)));
+        assert_eq!(texts(&app), ["a-line-of-a-page"]);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Proves: "Delete all pieces" asks one time with the number; the pinned ones stay.
+#[test]
+fn delete_all_pieces_asks_one_time_and_leaves_the_pinned_ones() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app) = stored(b, &rt, dir.path(), ("a.txt", TWO));
+        stub.answer(ASKS, says("normal"));
+        copy_two(&mut app, b);
+        keys(&mut app, b, &["home", "shift+right", "ctrl+c", OPEN]);
+        assert_eq!(texts(&app), ["g", "gamma", "alpha beta"]);
+        command(&mut app, b, 1, "clipboard.pin");
+        command(&mut app, b, 1, "clipboard.delete-all");
+        shows(&mut app, 1, "2 pieces");
+        // the answer that changes nothing has the keyboard
+        keys(&mut app, b, &["enter"]);
+        assert_eq!(texts(&app).len(), 3);
+        command(&mut app, b, 1, "clipboard.delete-all");
+        keys(&mut app, b, &["tab", "enter"]);
+        until_app(b, &rt, &mut app, |app| texts(app) == ["g"]);
+        app.end_pieces(b);
+        assert!(!bytes_have(b, &store(dir.path()), "alpha beta"));
         drop((stub, app, rt));
     })
     .unwrap();
@@ -819,15 +891,17 @@ fn the_text_of_a_normal_file_is_on_the_disk_after_the_answer() {
     .unwrap();
 }
 
+// Proves: the list never shows a deletion of a closed file that the hub calls private, whether its word comes before the
+// close or after it.
 #[test]
-fn no_deletion_of_a_denied_or_ignored_file_is_handed_over() {
+fn no_deletion_of_a_closed_private_file_stays_in_the_list() {
     saman::entry(|b| {
         for word in ["denied", "ignored"] {
-            // the word comes after the close, or it is known before it
             for known in [false, true] {
                 let rt = pool();
                 let dir = tempfile::tempdir().unwrap();
-                let (mut stub, mut app, file) = in_file(b, &rt, dir.path(), "TOKEN=abc");
+                let (mut stub, mut app) = stored(b, &rt, dir.path(), ("a.txt", "TOKEN=abc"));
+                let file = project_file(b, dir.path(), "a.txt");
                 if known {
                     stub.answer(ASKS, says(word));
                     common::type_keys(&mut app, b, 1, "my ");
@@ -837,12 +911,11 @@ fn no_deletion_of_a_denied_or_ignored_file_is_handed_over() {
                     stub.hold(ASKS);
                 }
                 keys(&mut app, b, &["shift+end", "delete"]);
-                // a text with changes that are not saved stays after its tab
                 save(b, &rt, &mut app);
+                command(&mut app, b, 1, "clipboard.open");
+                command(&mut app, b, 1, "clipboard.filter-deleted");
                 app.close_file_tab(1, &file).unwrap();
                 common::turn(&mut app, b, 1);
-                let left = app.pieces().left().len();
-                assert_eq!(left, usize::from(!known), "{word}, known: {known}");
                 // the word for each ask that waits
                 stub.answer(ASKS, says(word));
                 let hub = std::cell::RefCell::new(&mut stub);
@@ -853,7 +926,9 @@ fn no_deletion_of_a_denied_or_ignored_file_is_handed_over() {
                             hub.push(&json!({ "id": ask["id"], "result": says(word) }));
                         }
                     }
-                    app.pieces().left().is_empty()
+                    app.flush_io();
+                    common::turn(app, b, 1);
+                    app.journals_asked() == 0 && app.window_text(1).contains("Nothing deleted yet.")
                 });
                 drop((stub, app, rt));
             }
@@ -948,24 +1023,34 @@ run!(
     }
 );
 
-run!(
-    a_text_that_the_user_lets_go_hands_its_deletions_over,
-    "one\ntwo",
-    |b, rt, app, file| {
+// Proves: a text that the user lets go leaves its deletions in the list: they are in the history of its file.
+#[test]
+fn the_deletions_of_a_text_that_the_user_lets_go_are_in_the_list() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app) = stored(b, &rt, dir.path(), ("a.txt", "one\ntwo"));
+        stub.answer(ASKS, says("normal"));
+        let file = project_file(b, dir.path(), "a.txt");
         keys(&mut app, b, &["shift+end", "delete"]);
+        save(b, &rt, &mut app);
+        common::type_keys(&mut app, b, 1, "my ");
         eitri::fs::write(b, &file, b"\x00\x01\xff").unwrap();
         until_app(b, &rt, &mut app, |app| {
             app.window_text(1).contains("It is not text now.")
         });
-        command(&mut app, b, 1, "file.keep-disk");
-        until_app(b, &rt, &mut app, |app| {
-            !app.window_text(1).contains("It is not text now.")
-        });
         command(&mut app, b, 1, "clipboard.open");
         command(&mut app, b, 1, "clipboard.filter-deleted");
-        assert_eq!(app.window_rows(1), ["one"]);
-    }
-);
+        command(&mut app, b, 1, "file.keep-disk");
+        until_app(b, &rt, &mut app, |app| {
+            app.flush_io();
+            common::turn(app, b, 1);
+            app.unsaved_tabs().is_empty() && app.window_rows(1) == ["one"]
+        });
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
 
 #[test]
 fn a_pinned_piece_asks_before_it_goes() {

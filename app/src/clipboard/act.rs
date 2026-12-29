@@ -18,7 +18,7 @@ use super::marks::Goes;
 use super::owner::{Act, Private};
 use super::page;
 use super::rows::{Filter, Kind, Row, RowId};
-use super::view::{OUTSIDE, Press, View, is_small, lines_of, name_of};
+use super::view::{Asks, OUTSIDE, Press, View, is_small, lines_of};
 use crate::frame::{App, Changed};
 use crate::keys::typed;
 use crate::paste::AskPaste;
@@ -94,6 +94,7 @@ impl App {
     ) -> villa::Result<Changed> {
         match id {
             "clipboard.open" => return self.open_clipboard(b, os),
+            "clipboard.delete-all" => return self.ask_delete_all(b, os),
             "history.pause" => {
                 let on = !self.pieces.paused();
                 self.pieces.take(Act::Pause(on));
@@ -159,6 +160,7 @@ impl App {
             "clipboard.name-yes" => self.name_it(os, tab),
             "clipboard.edit" => return self.edit_piece(b, os, tab),
             "clipboard.show-place" => return self.go_to_place(os, tab),
+            "clipboard.delete-everywhere" => return self.delete_everywhere(os, tab),
             "clipboard.back" => self.step_back(os, tab),
             "clipboard.next" | "clipboard.previous" => {
                 let way = if id == "clipboard.next" {
@@ -195,6 +197,7 @@ impl App {
                 v.text_open = false;
                 self.docs.documents().want_list(os, &page::tag(tab));
             }
+            "clipboard.delete-yes" if v.asks == Some(Asks::All) => self.delete_all(os, tab),
             "clipboard.delete" | "clipboard.delete-yes" => {
                 self.delete_piece(os, tab, id == "clipboard.delete-yes");
             }
@@ -261,7 +264,7 @@ impl App {
     }
 
     /// The keys go back to the text TAB of window OS.
-    pub(super) fn go_back_to(&mut self, os: u64, tab: TabId) {
+    pub(crate) fn go_back_to(&mut self, os: u64, tab: TabId) {
         self.work_in_tab(os, tab);
         self.keys_to(os, Some(tab));
     }
@@ -508,8 +511,8 @@ impl App {
         match row.id {
             RowId::Piece(id) if row.kind != Kind::Gone => {
                 if row.pinned && !yes {
-                    if v.asks != Some(row.id) {
-                        (v.asks, v.naming) = (Some(row.id), None);
+                    if v.asks != Some(Asks::Row(row.id)) {
+                        (v.asks, v.naming) = (Some(Asks::Row(row.id)), None);
                         // the answer that changes nothing takes the keyboard
                         self.docs.documents().clear_focus(os);
                     }
@@ -523,17 +526,61 @@ impl App {
                     self.docs.documents().want_list(os, &page::tag(tab));
                 }
             }
-            RowId::Deletion(..) if self.pieces.left().iter().any(|r| r.id == row.id) => {
-                v.say("Deleted.".to_owned());
-                self.pieces.take(Act::DeleteLeft(row.id));
-            }
             RowId::Deletion(..) => {
-                let name = row.place().1.map(name_of).unwrap_or_default();
-                let why = format!("Not deleted: this text is still in the undo steps of {name}.");
-                self.tell(tab, why);
+                if let Some(why) = v.still_in(&row) {
+                    self.tell(tab, why);
+                }
             }
             RowId::Piece(_) | RowId::NotKept => {}
         }
+    }
+
+    /// The user is asked one time before each piece with no pin goes.
+    fn ask_delete_all(&mut self, b: &saman::Blocking, os: u64) -> villa::Result<Changed> {
+        self.open_clipboard(b, os)?;
+        let none = self.pieces.unpinned().is_empty();
+        let Some(tab) = self.clip_tab(os) else {
+            return Ok(self.all_dirty());
+        };
+        if none {
+            self.tell(tab, "There is no piece to delete.".to_owned());
+        } else if let Some(v) = self.clip.open.get_mut(&tab) {
+            (v.asks, v.naming) = (Some(Asks::All), None);
+            // the answer that changes nothing takes the keyboard
+            self.docs.documents().clear_focus(os);
+        }
+        Ok(self.all_dirty())
+    }
+
+    /// Each piece with no pin goes, and nothing brings it back.
+    fn delete_all(&mut self, os: u64, tab: u64) {
+        let gone = self.pieces.unpinned();
+        for (id, text) in &gone {
+            self.pieces.take(Act::Joined(*id));
+            self.uncopy(os, text);
+        }
+        let open: Vec<u64> = self.clip.open.keys().copied().collect();
+        for view in open {
+            self.pieces.take(Act::ViewClosed(view));
+        }
+        if let Some(v) = self.clip.open.get_mut(&tab) {
+            v.asks = None;
+            v.say("All pieces are deleted.".to_owned());
+        }
+        self.docs.documents().want_list(os, &page::tag(tab));
+    }
+
+    /// The page that deletes the text of the selected row everywhere.
+    fn delete_everywhere(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
+        let row = self.clip.open.get(&tab).and_then(View::row);
+        let Some(row) = row.filter(|r| r.has_text()) else {
+            return Ok(Changed::Nothing);
+        };
+        let (text, from) = (row.text.to_string(), row.place().1.map(PathBuf::from));
+        if is_small(tab) {
+            self.close_small(os);
+        }
+        self.open_forget(os, Some(text), from)
     }
 
     /// The deleted piece of the row ARG, or the selected one, is in the list again.
@@ -849,14 +896,26 @@ clip_command!(
 );
 clip_command!(
     "clipboard.delete-yes",
-    "Delete the pinned piece",
-    "Say yes to the question before a pinned piece goes.",
+    "Say yes to the delete",
+    "Say yes to the question before a pinned piece goes, or before all pieces go.",
     KeyOnly
 );
 clip_command!(
     "clipboard.delete-no",
-    "Keep the pinned piece",
-    "Say no to the question before a pinned piece goes.",
+    "Say no to the delete",
+    "Say no to the question before a pinned piece goes, or before all pieces go.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.delete-all",
+    "Delete all pieces",
+    "Delete each piece of the clipboard that is not pinned, from the disk too. drgnx asks one time, with their number.",
+    Palette
+);
+clip_command!(
+    "clipboard.delete-everywhere",
+    "Delete the text everywhere",
+    "Show each place where drgnx has the text of the selected row, and delete it at the places that you select.",
     KeyOnly
 );
 clip_command!(

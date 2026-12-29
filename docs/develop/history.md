@@ -21,7 +21,9 @@ it removes no segment. The folder has mode 0700 and the files have mode 0600.
 `app.history()` is the handle. It can:
 
 - `forget_file`, `forget_project`: remove the history of a file or of a folder;
-- `forget_text`: mask a text in each pack;
+- `find_text`: the files whose packs, journals or parts that were set aside have a text, and the damaged journals;
+- `forget_text`, `forget_text_in`: mask a text in each pack, or in the packs of some files;
+- `caught_up`: what the journals gave so far is on the disk;
 - `renamed`: the history goes with a file that has a new name;
 - `pause`: keep nothing for a time, and leave a gap;
 - `files`, `read`: the files that have a history, and the changes of one.
@@ -50,7 +52,30 @@ snapshots have the text: these cannot be cleaned. The text is a `hulda::Secret`,
   the file. Remove it from the file first.
 - `clean: false`: a reader still had the old pages of the database. Call again.
 - `writer` and `from_seq` in place of a text: what one run of the editor typed from an event on. "Lose my text" uses it
-  for a file that has a secret inside.
+  (below).
+
+## Delete a text
+
+The page `Delete a text` (`app/src/forget.rs`; the user's guide: [history.md](../guide/history.md)) is the one way to delete a
+text everywhere. A window has one, in a tab. `Stores::look` finds the places on a thread of its own, then the hub is asked. The
+delete runs in this order, so that no place gives the text back to one that was cleaned before:
+
+1. The pieces of the Clipboard, the last kill and paste, and the clipboard of the desktop when drgnx put the text there.
+2. The journal of each file gives its saved changes to the history (`skjal::hand_over_in`, `hand_over_closed`). The journal of a
+   file with a text that is not saved starts again with that text, and its older segments go.
+3. The packs (`History::forget_text_in`). The text is masked with the sign of a secret. It is found also when it was typed
+   key by key: the search goes through the text before and after each change, and not only through the changes.
+4. The undo steps in memory (`Document::forget_undo`): a step that has the text, and all steps before it.
+5. Damaged journals, kept texts and the copies of the safe write, when the user selected them.
+6. The records of the hub.
+
+Then the page looks at all places again: its rows are never from the memory of what was deleted. What it cannot clean, it
+names. The text is a `hulda::Secret`. It is in no message and in no log.
+
+**"Lose my text"** for a file whose text has a secret inside goes the same way without the page (`App::choose_text`): the
+history takes the saved changes, the journal forgets everything (the parts that were set aside too), and the hub deletes what
+it took from the first event that no save has. The hub took a private file's typing too when it judged the file before the
+file was private, so it is asked for each lost text. With no hub, the request waits in memory for the next connection.
 
 ## What is not kept
 

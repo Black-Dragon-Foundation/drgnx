@@ -1614,6 +1614,7 @@ dependencies = [
  "erindi",
  "glitnir",
  "hlidskjalf",
+ "hulda",
  "kvardi",
  "laekr",
  "logi",

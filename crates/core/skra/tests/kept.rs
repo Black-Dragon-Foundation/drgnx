@@ -1,5 +1,5 @@
-//! Kept texts (docs/develop/streams.md, "Kept texts"): what a list says of them, what is in them, and that nothing
-//! removes one. test-pattern: a real folder in a `raun` sandbox.
+//! Kept texts (docs/develop/streams.md, "Kept texts"): what a list says of them, what is in them, and that nothing but
+//! the user's own delete removes one. test-pattern: a real folder in a `raun` sandbox.
 
 use skra::{Head, KeptBase, KeptHead, KeptText, WhyKept, content_hash};
 use std::path::Path;
@@ -83,6 +83,31 @@ fn a_damaged_kept_text_is_named_and_hides_no_other() {
         assert_eq!(all.texts, [(id.clone(), whole.what.clone())]);
         assert_eq!(all.unread, [torn]);
         assert_eq!(KeptText::read(b, &root, &id).expect("read"), whole);
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_user_can_delete_a_kept_text_and_finds_those_with_a_text() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journal");
+        let mine = kept("/p/a.rs", 7, "the word\n");
+        let id = mine.put(b, &root).expect("kept");
+        let other = kept("/p/b.rs", 9, "two\n").put(b, &root).expect("kept");
+        let torn = root.join("kept/0-torn.text");
+        eitri::replace_file(b, &torn, b"no frame").expect("written");
+        let found = KeptText::with_text(b, &root, "word").expect("a look");
+        assert_eq!(found.texts, [(id.clone(), mine.what.clone())]);
+        let unread: Vec<_> = found.unread.iter().map(|(path, _)| path).collect();
+        assert_eq!(unread, [&torn], "it is named, not left out");
+        // the text of the file that it was made on counts too
+        let both = KeptText::with_text(b, &root, "one\n").expect("a look");
+        assert_eq!(both.texts.len(), 2);
+        KeptText::delete(b, &root, &id).expect("deleted");
+        let left: Vec<_> = KeptText::list(b, &root).expect("the list").texts;
+        assert_eq!(left.iter().map(|(id, _)| id).collect::<Vec<_>>(), [&other]);
+        assert!(KeptText::read(b, &root, &id).is_err());
     })
     .unwrap();
 }

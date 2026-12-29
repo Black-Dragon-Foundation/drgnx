@@ -388,7 +388,7 @@ impl Documents {
         match self.tree.get(b).and_then(|n| n.mods.control) {
             Some(Control::Part(_)) => return false,
             Some(Control::Choice) => return true,
-            Some(Control::Switch(_) | Control::Mark(_)) | None => {}
+            Some(Control::Switch(_) | Control::Mark(_) | Control::Check(_)) | None => {}
         }
         // the row of an item is its list's, and what stands in it too: Tab stops at the list, and Enter there runs what the
         // selected item does

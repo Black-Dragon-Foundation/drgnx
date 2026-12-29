@@ -35,7 +35,8 @@ pub use document::{
     JournalSync, KEEP_MINE, Keeping, Kept, LANGUAGE_KEY, LanguageId, Merge, Merged, NewStep,
     OnDisk, SaveFailed, SaveJob, SaveReceipt, Slot, Staged, StagedDisk, Took, Undone, Unread,
     WhyUnread, edit_in, forget_saved, give_back_in, hand_over_closed, hand_over_in, keep_in,
-    keep_mine_in, scratch_stream, step_in, take_in, undo_in, unsaved_files, waiting,
+    keep_mine_in, scratch_stream, step_in, take_in, undo_in, unsaved_files, unsaved_typing,
+    waiting,
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};

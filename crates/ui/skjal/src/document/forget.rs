@@ -1,10 +1,11 @@
 //! A text that the user deletes everywhere, in a document: its undo steps in memory, and its journal, whose saved changes
 //! the history takes first (`skra::history`), so that one owner cleans them.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use skra::{Journal, Settled, Start};
+use skra::{Aside, EventId, Journal, Settled, Start, WriterId};
 
 use super::replay::{has, nothing};
 use super::{Document, Slot, keep_in};
@@ -68,14 +69,15 @@ impl Document {
 
 /// The history takes the saved changes that the journal of the document in `slot` has, and the journal keeps only the text
 /// that is not saved. False when some of it could not be done now: the journal cannot be written, an edit came meanwhile,
-/// or the journal has a text of the user that was set aside. It waits on the disk, with no lock held.
-pub fn hand_over_in<S: Slot>(b: &saman::Blocking, slot: &S) -> villa::Result<bool> {
+/// or the journal has a text of the user that was set aside, and `aside` keeps it. It waits on the disk, with no lock
+/// held.
+pub fn hand_over_in<S: Slot>(b: &saman::Blocking, slot: &S, aside: Aside) -> villa::Result<bool> {
     if !slot.with(|d| Ok(d.has_journal()))? {
         let (root, path) = slot.with(|d| Ok((d.journal_root.clone(), d.binding.clone())))?;
         let (Some(root), Some(path)) = (root, path) else {
             return Ok(true);
         };
-        let done = hand_over_closed(b, &root, &path)?;
+        let done = hand_over_closed(b, &root, &path, aside)?;
         // the look at the folder was before this: the first step looks again
         slot.with(|d| {
             d.probed(None);
@@ -98,17 +100,46 @@ pub fn hand_over_in<S: Slot>(b: &saman::Blocking, slot: &S) -> villa::Result<boo
         }
     };
     match journal {
-        Ok(journal) => journal.hand_over_older(b),
-        Err((journal, settled)) => journal.hand_over(b, settled),
+        Ok(journal) => journal.hand_over_older(b, aside),
+        Err((journal, settled)) => journal.hand_over(b, settled, aside),
     }
+}
+
+/// The events of the file `path` that no save wrote, as its journal under `root` has them: each writer with the number of
+/// its first one. `since` is the first one that the document knows of. Its journals must be on the disk
+/// (`mynd::DocStore::sync_journals`).
+pub fn unsaved_typing(
+    b: &saman::Blocking,
+    root: &Path,
+    path: &Path,
+    since: Option<EventId>,
+) -> villa::Result<Vec<(WriterId, u64)>> {
+    let unsaved = Journal::read_unsaved(b, root, skra::doc_id_of(path), &|hash| {
+        Ok(has(b, path, hash))
+    })?;
+    let mut first: BTreeMap<WriterId, u64> = BTreeMap::new();
+    // the events before a whole text are in no record: then the last one of them says who typed
+    let over = unsaved.over.as_ref().and_then(|o| o.upto);
+    let events = unsaved.aside.iter().chain(&unsaved.events).map(|e| e.id);
+    for id in events.chain(since).chain(over) {
+        let at = first.entry(id.writer).or_insert(id.seq);
+        *at = id.seq.min(*at);
+    }
+    Ok(first.into_iter().collect())
 }
 
 /// [`hand_over_in`] for the file `path`, which no document of this program has. False when it has text that is not saved,
 /// or when someone has its journal open.
-pub fn hand_over_closed(b: &saman::Blocking, root: &Path, path: &Path) -> villa::Result<bool> {
+pub fn hand_over_closed(
+    b: &saman::Blocking,
+    root: &Path,
+    path: &Path,
+    aside: Aside,
+) -> villa::Result<bool> {
     let id = skra::doc_id_of(path);
     if !eitri::fs::present(b, Journal::folder(root, id)) {
         return Ok(true);
     }
-    Journal::hand_over_left(b, root, id, &|hash| Ok(has(b, path, hash)), &nothing)
+    let file_has = |hash: &[u8; 32]| Ok(has(b, path, hash));
+    Journal::hand_over_left(b, (root, id), &file_has, &nothing, aside)
 }

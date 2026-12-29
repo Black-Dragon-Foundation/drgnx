@@ -120,10 +120,11 @@ A platform whose shell does not send this event must send it when its clipboard 
 `clipboard.outside` at each new offer. A text with the mark of a secret is not read, except for a paste. A text that goes into
 a secret file makes no piece. A text that is pasted into a file has no word for the disk of its own: the hub is asked about
 that file, as for a copy from it, and the piece is in memory until the word comes. A text that is already in the list stays
-as it was. In the pause only a paste reads.
+as it was: also after a paste into a private file, because the user did not take it from there. In the pause only a paste
+reads.
 
 **What a text holds** is judged at the one door, `Pieces::take`: a text in which `stig::secret::content` finds a key or a
-token is `NotKept::Secret`, whatever its file, and a deletion with one is not taken from a closed text.
+token is `NotKept::Secret`, whatever its file.
 
 **A deleted piece** also leaves the clipboard, when this editor put its text there, and it is not the next kill any more.
 
@@ -141,6 +142,7 @@ own, with its own search and filter, over the one list of pieces. Its parts:
 | `act.rs` | The commands `clipboard.*` and `history.pause`, and the keys of the view. |
 | `marks.rs` | The marks of a window, and `App::goes`: what a paste puts in. |
 | `change.rs` | A pin, a name and an edited text. |
+| `closed.rs` | The deletions of the files that are not open. |
 | `copies.rs` | `Copies`: how copies, kills and the texts of other programs reach the pieces, the last kill and the last paste. |
 | `small.rs`, `small_page.rs` | The small list over a text, and what it draws. |
 
@@ -149,11 +151,15 @@ of the pieces, of the deletions, of the words) and does nothing when none change
 than 256 KiB of text, and the text of a large piece, are made on a thread of their own; `Msg::Clipboard` says that one is
 ready, and an Enter waits for it.
 
-**Deletions** are read from the undo steps of the open texts (`Document::deletions`). They are not pieces: a delete never
-touches the clipboard. What came from the disk, and the choice "Keep mine", are no deletions of the user. When the undo
-steps of a file go (its last tab closes, or it is read anew), `App::leave_deletions` gives its deletions to `Pieces`
-(`Act::Left`): in memory only, within the limits of the pieces, and not in the pause. A file with a secret name or a private
-word of the hub leaves nothing, and when that word comes later, what the file left goes.
+**Deletions** are read, never handed over. Those of an open text are in its undo steps (`Document::deletions`); those of a
+closed file are in its history (`closed.rs`: `skjal::deletions_of`, on a thread of its own). All files are read when the first
+view opens. A file is read again when its text closes and when its history goes. With no view open nothing is kept. They are
+not pieces: a delete never touches the clipboard. What came from the disk, and the choice "Keep mine", are no deletions of
+the user. A text with a secret inside is no row, and a file with the name of a secret has none. When the hub says that a file
+is private, its history goes and so do its rows.
+
+A deletion is not deleted alone: it is a part of the history. The row says so, and the link `Delete it everywhere…` opens the
+page of [history.md](history.md) (`clipboard.delete-everywhere`).
 
 **The selection is an id, not a row number,** so a new piece does not move it. Only while the text of another program is
 still read after the open, and the user did nothing yet, the newest row is selected (`View::opened`).
@@ -181,8 +187,8 @@ a row that goes takes its mark with it. `App::goes` is the one answer to "what d
 else the marked rows, else the selected one. The paste, the preview, the copy and the words of the button ask it. The small list
 pastes one marked row at a time and counts those that are done.
 
-**A pin or a name of a deletion** makes a piece of it first (`App::keep_piece`), because a deletion is only in the undo steps. The
-clipboard stays as it is.
+**A pin or a name of a deletion** makes a piece of it first (`App::keep_piece`), because a deletion is only in the history of
+its file. The clipboard stays as it is.
 
 **An edit** is a document with no file and no journal (`View::edit`), so nothing of it is on the disk before it is a piece. While
 it has the keys, the keymap has the flag `clipboardEdit` in the place of `clipboard`: all keys are those of a text, but

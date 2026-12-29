@@ -314,13 +314,21 @@ pub struct FileWithText {
     pub aside: bool,
 }
 
+/// A journal that could not be read and was moved out of the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Damaged {
+    pub folder: PathBuf,
+    /// Its file, when a record that can be read names it.
+    pub path: Option<PathBuf>,
+}
+
 /// Where a text is ([`super::History::find_text`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Places {
     /// In the order of their paths.
     pub files: Vec<FileWithText>,
-    /// The folders of journals that could not be read and were moved out of the way, which have it.
-    pub damaged: Vec<PathBuf>,
+    /// The damaged journals that have it.
+    pub damaged: Vec<Damaged>,
     /// What could not be read, and why: it may have the text.
     pub unread: Vec<(PathBuf, String)>,
 }
@@ -344,7 +352,7 @@ impl Places {
     }
 }
 
-fn has(bytes: &[u8], needle: &str) -> bool {
+pub(crate) fn has(bytes: &[u8], needle: &str) -> bool {
     let needle = needle.as_bytes();
     !needle.is_empty() && bytes.windows(needle.len()).any(|w| w == needle)
 }
@@ -435,9 +443,10 @@ pub(super) fn find(b: &saman::Blocking, dir: &Path, journals: &Path, needle: &st
     }
     for folder in journal::damaged(b, journals) {
         let (records, bytes) = journal::left_of(b, &folder);
+        let path = records.iter().find_map(journal::path_in);
         let (entries, whole) = of_journal(records, needle);
         if whole || has(&bytes, needle) || count(&entries, needle) > 0 {
-            out.damaged.push(folder);
+            out.damaged.push(Damaged { folder, path });
         }
     }
     out

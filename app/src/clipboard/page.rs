@@ -17,6 +17,7 @@ use tafl::{List, Rd, State};
 
 use super::rows::Filter;
 use crate::models::Keep;
+use crate::parts::{ENTER, SIDE, foot_row, heading, out, rule};
 
 /// From here on the filters are not behind a button.
 const CHOICES: f32 = 420.0;
@@ -32,18 +33,10 @@ const LINES: f32 = 52.0;
 const ORIGIN: f32 = 176.0;
 const ORIGIN_MOST: f32 = 118.0;
 const TIME: f32 = 34.0;
-/// The room at the sides of the parts under the list, the height of a heading, of the foot, and the width of the switch's
-/// words.
-pub(super) const SIDE: f32 = 14.0;
-const HEADING: f32 = 28.0;
-const FOOT: f32 = 46.0;
+/// The width of the switch's words.
 const SWITCH: f32 = 530.0;
 /// The room of a blank in a small text.
 const WORD_GAP: f32 = 3.0;
-
-/// The key that a button shows for Enter.
-pub(super) const ENTER: &str = "\u{21b5}";
-
 tafl::model! {
     /// A row as it is drawn.
     pub struct PieceRow {
@@ -96,14 +89,17 @@ tafl::model! {
         pub place: bool,
         /// What the user has to know about the piece before a paste.
         pub note: String,
+        /// The note says that a history has the text: it can be deleted there too.
+        pub everywhere: bool,
         /// The button that does the first thing: its words, its command, and whether it does nothing now.
         pub act: String,
         pub act_cmd: &'static str,
         pub act_off: bool,
         /// No piece is selected, or its text is not kept.
         pub no_text: bool,
-        /// The question before a pinned piece goes (empty: there is none).
+        /// The question before a pinned piece goes, or before all pieces go (empty: there is none).
         pub asks: String,
+        pub asks_all: bool,
         /// The newest copy of other programs is taken when the user comes back.
         pub outside: bool,
         /// What the desktop lets drgnx see.
@@ -232,8 +228,18 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
                             .role(Role::Status)
                             .width(Size::Fill(1.0))
                             .wrap();
+                        ui.when(
+                            move |r| p.everywhere(r),
+                            move |ui| {
+                                ui.label("Delete it everywhere\u{2026}")
+                                    .style(Style::LinkSmall)
+                                    .press("clipboard.delete-everywhere", None);
+                            },
+                        );
                     })
                     .pad(Pad::xy(SIDE, size::S1))
+                    .gap(Lp(size::S3))
+                    .centre()
                     .width(Size::Fill(1.0));
                 },
             );
@@ -259,13 +265,6 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
         .user_only();
         Ok(())
     });
-}
-
-fn rule(ui: &mut Ui) {
-    ui.row(|_| {})
-        .width(Size::Fill(1.0))
-        .height(Lp(1.0))
-        .fill(T::BorderSubtle);
 }
 
 /// The search, the filters and the projects. WIDE is how many steps of width the tile has; OPEN: the user opened the
@@ -515,14 +514,7 @@ pub(super) fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
     ui.column(move |ui| {
         ui.when(
             move |r| !it.heading(r).is_empty(),
-            move |ui| {
-                ui.row(move |ui| {
-                    ui.text(move |r| it.heading(r)).style(Style::Group);
-                })
-                .pad(Pad::xy(SIDE, 0.0))
-                .height(Lp(HEADING))
-                .centre();
-            },
+            move |ui| heading(ui, move |r| it.heading(r)),
         );
         ui.row(move |ui| {
             ui.item_row(
@@ -844,8 +836,8 @@ fn outside(ui: &mut Ui, p: Obj<Page>) {
 /// What the foot has now.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Foot {
-    /// The question before a pinned piece goes.
-    Question(String),
+    /// The question before a pinned piece goes, or before all pieces go.
+    Question(String, bool),
     /// The field for a name.
     Name,
     /// The text of the piece is edited.
@@ -857,7 +849,7 @@ enum Foot {
 impl Foot {
     fn of(p: Obj<Page>, r: &Rd, narrow: bool) -> Foot {
         if !p.asks(r).is_empty() {
-            Foot::Question(p.asks(r))
+            Foot::Question(p.asks(r), p.asks_all(r))
         } else if p.naming(r) {
             Foot::Name
         } else if p.editing(r) {
@@ -872,14 +864,15 @@ impl Foot {
 fn foot(ui: &mut Ui, core: &Core, tab: u64, what: &Foot, back: &str) {
     let (p, tag) = (core.page, button(tab));
     match what {
-        Foot::Question(asks) => {
-            let (asks, back) = (asks.clone(), back.to_owned());
+        Foot::Question(asks, all) => {
+            let (asks, back, all) = (asks.clone(), back.to_owned(), *all);
             foot_row(ui, SIDE, move |ui| {
                 ui.label(&asks)
                     .role(Role::Alert)
                     .width(Size::Fill(1.0))
                     .cut();
-                out(ui, "clipboard.delete-no", "Keep it", &back, &tag).autofocus();
+                let keep = if all { "Keep them" } else { "Keep it" };
+                out(ui, "clipboard.delete-no", keep, &back, &tag).autofocus();
                 ui.command_button("clipboard.delete-yes")
                     .words("Delete")
                     .tag(&tag);
@@ -908,16 +901,6 @@ fn foot(ui: &mut Ui, core: &Core, tab: u64, what: &Foot, back: &str) {
         }
         Foot::Acts(narrow, more) => acts(ui, p, &tag, (*narrow, *more)),
     }
-}
-
-/// The button CMD with the WORDS, which changes nothing.
-fn out<'a>(ui: &'a mut Ui, cmd: &str, words: &str, back: &str, tag: &str) -> mynd::BlockRef<'a> {
-    let mut b = ui.command_button(cmd);
-    b.words(words).tag(tag);
-    if !back.is_empty() {
-        b.key_hint(back);
-    }
-    b
 }
 
 /// The field with the name of the piece, WORDS.
@@ -1004,21 +987,6 @@ fn main(ui: &mut Ui, p: Obj<Page>, tag: &str) {
             }
         },
     );
-}
-
-/// The row of the foot. LEFT is its room at the left: a flat button there has room of its own.
-fn foot_row(ui: &mut Ui, left: f32, f: impl FnOnce(&mut Ui)) {
-    ui.row(f)
-        .pad(Pad {
-            left,
-            top: 0.0,
-            right: SIDE,
-            bottom: 0.0,
-        })
-        .gap(Lp(size::S2))
-        .height(Lp(FOOT))
-        .centre()
-        .width(Size::Fill(1.0));
 }
 
 /// The flat button CMD with the WORDS and its KEY, which goes at ORDER when there is no room.

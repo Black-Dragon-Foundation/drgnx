@@ -8,6 +8,7 @@
 
 mod clipboard;
 mod disk;
+mod forget;
 mod kit;
 mod made;
 mod many;
@@ -47,8 +48,10 @@ use std::sync::mpsc;
 /// `file-beside` the notice of a text that a save set aside. `file-lose` is a strip that asks once more before a private
 /// file's text goes (`file-lose-secret`: a text with a secret inside). `file-unkept-narrow` and `file-notsaved-narrow`
 /// are the same states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md
-/// names its states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 288] = [
+/// names its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
+/// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
+/// before a whole set of backups goes. A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 297] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -334,6 +337,15 @@ pub const SCENES: [(&str, &str); 288] = [
     ("clipboard-narrowedit-dark", "dark"),
     ("clipboard-smallmarks-dark", "dark"),
     ("clipboard-smallnaming-dark", "dark"),
+    ("forget-light", "light"),
+    ("forget-dark", "dark"),
+    ("forget-hc", "high-contrast"),
+    ("forget-asks-dark", "dark"),
+    ("forget-looks-dark", "dark"),
+    ("forget-many-dark", "dark"),
+    ("forget-failed-dark", "dark"),
+    ("forget-done-dark", "dark"),
+    ("forget-set-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -361,10 +373,13 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
 
-/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar.
+/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, and the page
+/// that deletes a text is drawn in a small window.
 fn size_of(name: &str) -> (i32, i32) {
     if name.split('-').nth(2) == Some("narrow") {
         (640, SIZE.1)
+    } else if name.starts_with("forget") {
+        (900, 700)
     } else {
         SIZE
     }
@@ -543,9 +558,17 @@ pub fn render(
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let made_up = ["start", "explorer", "file", "goto-line", "clipboard", "kit"]
-        .iter()
-        .any(|p| name.starts_with(p));
+    let made_up = [
+        "start",
+        "explorer",
+        "file",
+        "goto-line",
+        "clipboard",
+        "forget",
+        "kit",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p));
     let mut app = if made_up {
         // the state is set by hand: no hub, nothing read from disk
         App::new(b)?
@@ -579,6 +602,9 @@ pub fn render(
     }
     if name.starts_with("clipboard") {
         clipboard::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("forget") {
+        forget::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

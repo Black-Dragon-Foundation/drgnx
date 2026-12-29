@@ -288,23 +288,25 @@ impl App {
         Ok(out)
     }
 
-    /// What the keymap's conditions read in window OS: `fileView`, no field and no list of the Clipboard takes the keys;
+    /// What the keymap's conditions read in window OS: `fileView`, no field and no list of a page takes the keys;
     /// `fileText`, a text has them; `clipboard`, a Clipboard view has them; `clipboardEdit`, in place of that, the text of a
-    /// piece that is edited has them.
+    /// piece that is edited has them; `forget`, the page that deletes a text has them.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none();
         let text = docs.keys_view(os).is_some();
         let edit = self.edits_piece(os);
         let clipboard = !edit && self.clip_at(os).is_some();
+        let forget = self.forget_at(os).is_some();
         KeyContext::new()
             .with_flag(
                 "fileView",
-                free && !docs.text_focused(os) && (text || !clipboard),
+                free && !docs.text_focused(os) && (text || !(clipboard || forget)),
             )
             .with_flag("fileText", free && text)
             .with_flag("clipboard", free && clipboard)
             .with_flag("clipboardEdit", free && edit)
+            .with_flag("forget", free && forget)
     }
 
     /// EV in window OS ends a chord, whose command runs, or is one of its first keys, which wait for the next one; none
@@ -382,6 +384,9 @@ impl App {
         }
         // 3. a Clipboard view that has the keys: its own keys and commands
         if let Some(did) = self.clip_key(b, os, ev) {
+            return did;
+        }
+        if let Some(did) = self.forget_key(b, os, ev) {
             return did;
         }
         // 4. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
@@ -608,6 +613,11 @@ impl App {
             i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
             "edit.paste-older" => self.paste_older(b, os),
             "edit.yank-older" => self.yank_older(b, os),
+            "history.forget-text" => self.forget_command(os),
+            "forget.next" | "forget.previous" => {
+                Ok(self.forget_step(b, os, id == "forget.previous"))
+            }
+            i if i.starts_with("forget.") => self.forget_act(os, i, None),
             i if i.starts_with("history.") => self.history_command(os, i),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),

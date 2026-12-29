@@ -378,6 +378,14 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
         )],
     ),
     (
+        "history",
+        &[
+            S::Path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"),
+            S::Path("M3 3v5h5"),
+            S::Path("M12 7v5l4 2"),
+        ],
+    ),
+    (
         "inbox",
         &[
             S::Poly(&[

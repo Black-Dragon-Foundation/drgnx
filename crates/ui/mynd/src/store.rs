@@ -746,9 +746,14 @@ impl DocStore {
 
     /// The history takes what the journal of document DOC has of saved changes, and the journal keeps only the text that is
     /// not saved ([`skjal::hand_over_in`]). False when some of it could not be done now.
-    pub fn hand_over(&self, b: &saman::Blocking, doc: DocId) -> villa::Result<bool> {
+    pub fn hand_over(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        aside: skra::Aside,
+    ) -> villa::Result<bool> {
         let _turn = self.shared.writer.enter(b);
-        skjal::hand_over_in(b, &Door { store: self, doc })
+        skjal::hand_over_in(b, &Door { store: self, doc }, aside)
     }
 
     /// Whether an undo step of document DOC has TEXT. The steps are looked through with no lock held.

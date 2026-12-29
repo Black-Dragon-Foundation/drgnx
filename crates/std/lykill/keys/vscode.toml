@@ -471,3 +471,14 @@ when = "clipboardEdit"
 command = "clipboard.back"
 keys = "escape"
 when = "clipboardEdit"
+
+# The page that deletes a text.
+[[bind]]
+command = "forget.yes"
+keys = "ctrl+enter"
+when = "forget"
+
+[[bind]]
+command = "forget.back"
+keys = "escape"
+when = "forget"

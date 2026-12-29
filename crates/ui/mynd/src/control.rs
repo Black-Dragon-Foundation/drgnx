@@ -23,6 +23,8 @@ pub(crate) enum Control {
     Switch(bool),
     /// The box of a row, and whether the row is marked.
     Mark(bool),
+    /// The box of a row that is chosen or not, and whether it is.
+    Check(bool),
 }
 
 /// The measures of the parts of a choice: the room at the sides of the words, the height, and the letters.
@@ -128,6 +130,32 @@ impl Ui<'_> {
             .label(&name)
             .press(cmd, arg)
             .control(Control::Mark(number.is_some()));
+        b
+    }
+
+    /// The box of a row that is chosen or not, named NAME; a click on it runs CMD on ARG.
+    pub fn check_box(
+        &mut self,
+        on: bool,
+        name: &str,
+        cmd: &str,
+        arg: Option<AnyObj>,
+    ) -> BlockRef<'_> {
+        let mut b = self.row(|ui| {
+            if on {
+                ui.spacer();
+                ui.icon(|_| crate::Icon("check"))
+                    .width(Lp(size::MARK_CHECK))
+                    .colour(Token::OnAccent);
+                ui.spacer();
+            }
+        });
+        b.width(Lp(size::MARK))
+            .height(Lp(size::MARK))
+            .centre()
+            .label(name)
+            .press(cmd, arg)
+            .control(Control::Check(on));
         b
     }
 }

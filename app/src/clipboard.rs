@@ -4,6 +4,7 @@
 
 pub(crate) mod act;
 mod change;
+mod closed;
 pub(crate) mod copies;
 mod marks;
 pub mod owner;

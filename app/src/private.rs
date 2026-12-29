@@ -196,6 +196,12 @@ impl App {
             {
                 self.forget_journal(path.clone());
             }
+            if keep == Keep::Nothing {
+                // after the jobs above: a Clipboard that is open shows no text of it any more
+                let path = path.clone();
+                let read = move |app: &mut App, _| app.read_closed(Some(path));
+                self.work_then("app:deletions", |_| Ok(()), read);
+            }
         }
         if again {
             self.ask_private();
@@ -203,7 +209,7 @@ impl App {
     }
 
     /// The journal of AFTER keeps KEEP, off this thread, when all of the text is still saved.
-    fn settle_journal(&self, after: skjal::AfterSave, keep: Keep, taken: JournalPos) {
+    pub(crate) fn settle_journal(&self, after: skjal::AfterSave, keep: Keep, taken: JournalPos) {
         self.io.run("app:journal", move |b| {
             if let Err(e) = after.run(b, keep, Some(taken)) {
                 tracing::warn!("a journal keeps more than it needs: {e}");

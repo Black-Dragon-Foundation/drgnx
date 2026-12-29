@@ -76,6 +76,8 @@ pub mod size {
     pub const MARK: f32 = 14.0;
     pub const MARK_MORE: f32 = 1.0;
     pub const MARK_ROUND: f32 = 4.0;
+    /// The sign in the box of a chosen row.
+    pub const MARK_CHECK: f32 = 10.0;
     /// The room between the words of a button and its key.
     pub const BUTTON_KEY_GAP: f32 = 10.0;
 }

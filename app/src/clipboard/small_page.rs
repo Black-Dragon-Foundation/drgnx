@@ -7,9 +7,10 @@ use mynd::kit::size;
 use mynd::{Level, Obj, Pad, Role, Size, Style, Ui};
 use tafl::State;
 
-use super::page::{self, Core, ENTER, Page, SIDE};
+use super::page::{self, Core, Page};
 use super::rows::Filter;
 use super::small::TOP;
+use crate::parts::{ENTER, SIDE};
 
 /// The height of the head and of the foot.
 pub(super) const HEAD: f32 = 30.0;

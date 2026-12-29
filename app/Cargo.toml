@@ -30,6 +30,7 @@ villa.workspace = true
 annall.workspace = true
 stig.workspace = true
 saman.workspace = true
+hulda.workspace = true  # the text that the page `Delete a text` looks for
 stund.workspace = true
 kvardi.workspace = true
 bod.workspace = true

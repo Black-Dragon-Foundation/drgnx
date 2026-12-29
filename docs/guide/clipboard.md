@@ -92,8 +92,8 @@ of the piece in the place of the list. **Back to the list** or `Esc` goes back.
 ## Deleted text
 
 Text that you deleted from a file is in the list too, when it was a selection, a whole line, or 20 characters or more. A
-delete does not change the clipboard of your desktop. Deleted text stays here until drgnx closes, also when you close the
-file. A closed file with a secret name, on your private list or ignored by git leaves nothing here.
+delete does not change the clipboard of your desktop. Deleted text stays here for 90 days (`history.days`), also after you
+close the file and drgnx. A file with a secret name, on your private list or ignored by git leaves nothing here.
 
 With Emacs keys, `C-k`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and-indents): the text is in the list too, and
 `C-y` puts it in again.
@@ -101,9 +101,13 @@ With Emacs keys, `C-k`, `M-d` and `M-backspace` [kill](typing.md#words-lines-and
 ## Delete a piece
 
 `Shift+Delete` takes the piece out of the list and out of the files of drgnx. When its text is on the clipboard and drgnx put
-it there, the clipboard is empty then. `Enter` on its row brings it back, until you close the Clipboard. While a file is open,
-its deleted texts are in its undo steps, so they cannot be deleted here. When it is closed, they can, and they do not come
-back.
+it there, the clipboard is empty then. `Enter` on its row brings it back, until you close the Clipboard.
+
+Deleted text is a part of the history of its file, so it does not go alone. The row says `It is still in the history of
+gateway.rs.`, and so does a piece whose text a file had. **Delete it everywhere…** shows each place that has the text and
+deletes it there ([the history of your files](history.md)).
+
+The command **Delete all pieces** asks one time and says how many. Pinned pieces stay. The pieces do not come back.
 
 For a pinned piece drgnx asks first. The keys are then on **Keep it**: `Enter` or `Esc` keeps the piece. Press the right
 arrow and `Enter` to delete it.
@@ -113,8 +117,8 @@ arrow and `Enter` to delete it.
 - A text of a file with a secret name or on your private list (`.env`, for example) is never kept. While it is on the
   clipboard, the first row says `Secret text · not kept`, and you can still paste it.
 - A text that holds a key or a token that drgnx knows (a private key block, a cloud key id, a GitHub or a Slack token) is
-  treated the same way, whatever its file, also when it comes from another program. A deletion that holds one does not stay
-  in the list after its file closes.
+  treated the same way, whatever its file, also when it comes from another program. A deletion that holds one is not in
+  the list.
 - A text of a file that git ignores stays until drgnx closes, and is on no disk.
 - A text that you paste from another program into a file goes by that file: into a private one it is not kept, and into
   one that git ignores it stays until drgnx closes.

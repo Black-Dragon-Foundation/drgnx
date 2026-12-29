@@ -34,10 +34,10 @@ pub use event::{
 };
 pub use frame::{FRAME, frame, unframe};
 pub use journal::{
-    BadRecord, BadWhy, Begin, Draft, Intake, Journal, JournalPos, Keep, Mark, MarkWhat, Over,
-    Probe, SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
+    Aside, BadRecord, BadWhy, Begin, Draft, Intake, Journal, JournalPos, Keep, Mark, MarkWhat,
+    Over, Probe, SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
 };
-pub use kept::{KeptBase, KeptHead, KeptId, KeptList, KeptText, WhyKept};
+pub use kept::{KeptBase, KeptHead, KeptId, KeptList, KeptText, KeptWithText, WhyKept};
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment, Told, Trouble, refuse_writes_under};
 pub use step::{Caret, Made, Step, StepEdit, StepKind};

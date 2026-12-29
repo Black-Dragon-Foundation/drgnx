@@ -214,5 +214,6 @@ strip asks the same when drgnx cannot tell whether the file is private, and when
 started from, has a secret inside (a key or a token), whatever the file's name is.
 
 For a text with a secret inside, the strip says: "So drgnx does not keep your unsaved text for you, and it will be lost.
-The history on this computer can still hold parts of what you typed." The history took your typing before it was known
-that the text has a secret.
+drgnx deletes what you typed from its history too." The history took your typing before it was known that the text has a
+secret, so "Lose my text" also deletes it there: from the journal of the file, from the parts that were set aside, and from
+the hub. When the hub is not there, drgnx asks it again at the next connection of this window.

@@ -255,11 +255,24 @@ fn thousand() -> Vec<Piece> {
         .collect()
 }
 
+/// What was deleted in closed files in the scene SCENE.
+fn closed(scene: &str) -> Vec<Row> {
+    let retry = deleted(1, "src/gateway.rs", 120, RETRY, (0, 14, 31));
+    match scene {
+        // in some the scene deletes a line of the open file
+        "empty" | "on" | "many" | "nodeleted" | "heredeleted" | "undo" | "nohere" => Vec::new(),
+        "deleted" => {
+            let old = "let old = cfg.clone();\ncfg.merge(new);";
+            vec![retry, deleted(2, "src/config.rs", 88, old, (0, 10, 15))]
+        }
+        _ => vec![retry],
+    }
+}
+
 /// What the pieces are in the scene SCENE.
 fn made(scene: &str) -> Made {
     let mut out = Made {
         pieces: pieces(),
-        left: vec![deleted(1, "src/gateway.rs", 120, RETRY, (0, 14, 31))],
         ..Made::default()
     };
     let of = |n| PieceId([n; 16]);
@@ -275,11 +288,6 @@ fn made(scene: &str) -> Made {
             out.paused = true;
             let cut = out.pieces.iter().position(|p| p.id == of(CUT));
             out.gone.extend(cut.map(|at| out.pieces.remove(at)));
-        }
-        "deleted" => {
-            let old = "let old = cfg.clone();\ncfg.merge(new);";
-            out.left
-                .push(deleted(2, "src/config.rs", 88, old, (0, 10, 15)));
         }
         "search" | "marks" | "unequal" => {
             let from = |line| file(ROOT, "src/gateway.rs", line);
@@ -303,14 +311,11 @@ fn made(scene: &str) -> Made {
         "full" => out.no_disk = Some(NoDisk::Trouble(Trouble::DiskFull)),
         "other" => out.no_disk = Some(NoDisk::OtherProgram),
         "newer" => out.no_disk = Some(NoDisk::Newer { version: 2 }),
-        // the scene deletes a line of the open file
-        "nodeleted" | "heredeleted" | "undo" => out.left.clear(),
         "nocopied" => out.pieces.clear(),
         "nooutside" => out
             .pieces
             .retain(|p| !matches!(p.used.origin, Origin::Outside { .. })),
         "nohere" => {
-            out.left.clear();
             out.pieces.retain(|p| match &p.used.origin {
                 Origin::File { project, .. } | Origin::Terminal { project } => {
                     project != Path::new(ROOT)
@@ -408,6 +413,7 @@ pub(super) fn draw(
     })
     .map_err(refused)?;
     app.pieces.hold_made(made(scene));
+    app.clip.closed.hold(closed(scene));
     app.clip.desktop = "GNOME".to_owned();
     if scene == "on" {
         // for this picture only: no file and no hub has it

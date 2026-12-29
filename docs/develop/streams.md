@@ -184,6 +184,11 @@ on the file (`Journal::settle`, `Keep`):
 `Journal::forget_left` does the same for a journal that nobody has open. Each file that was edited once keeps one small
 folder with its lock. Who knows which file is private is in [the documents](documents.md).
 
+**When the user deletes a text everywhere,** the history takes the saved changes first, and then the journal has none of them:
+`Journal::hand_over` when all is saved, `hand_over_older` after a new start with the text that is not saved, and
+`hand_over_left` for a journal that nobody has open. A text that was set aside stays (`Aside::Stays`) unless the user selected
+it. `Journal::remove_damaged` removes a journal that could not be read, as a whole.
+
 **One place for a file.** The journal of a file is in one folder for each user, whichever project opened the file
 (`runstav::paths::file_journals_in`). So two projects, or two programs, cannot have two journals of one file.
 
@@ -198,7 +203,8 @@ or not known gives no text, only its name and the reason.
 **Kept texts.** A text that the user did not save and that left its window is a file of its own, `kept/<id>.text` beside the
 journals (`skra::KeptText`): the file's path, the git head, why and when, how many lines are different, the text that it was
 made on, and the text. It is on the disk before its document lets go of it. A list reads only the first frame of each file. A
-text that is back in its document gets the ending `.back` and is in no list. Nothing deletes a kept text.
+text that is back in its document gets the ending `.back` and is in no list. Only the user deletes one, on the page that
+deletes a text everywhere (`KeptText::with_text`, `KeptText::delete`; [history.md](history.md)).
 
 A private file has no kept text: the editor asks `files/private` before it keeps one, and keeps one only for a `normal`
 file ([text pane](text-pane.md), "The strip"). So the text that it was made on is that of a normal file. A text with a

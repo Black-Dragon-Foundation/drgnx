@@ -65,6 +65,14 @@ pub fn declarations() -> Vec<Decl> {
             selects: None,
             view: None,
         },
+        Decl::PageKind {
+            kind: crate::forget::PAGE.into(),
+            title: "Delete a text".into(),
+            icon: "trash-2".into(),
+            place: None,
+            selects: None,
+            view: None,
+        },
     ]
 }
 
@@ -165,6 +173,7 @@ pub(crate) fn install_documents(
     palette.install(docs);
     crate::views::install_agents(docs);
     docs.present::<crate::clipboard::PieceRow>();
+    docs.present::<crate::forget::ForgetRow>();
     docs.present::<crate::pane::CompareRow>();
 }
 
@@ -325,6 +334,9 @@ impl App {
             // the small list is over the text, and is no tab
             return self.is_page_tab(tab).then_some((TabId(tab), true));
         }
+        if let Some(tab) = self.forget_at(os) {
+            return Some((TabId(tab), true));
+        }
         let (_, arg) = self.docs.docs().focus_press(os)?;
         let arg = arg?;
         let strip = arg
@@ -349,6 +361,9 @@ impl App {
     pub(crate) fn keys_to(&mut self, os: u64, tab: Option<TabId>) {
         if let Some(tab) = tab.filter(|t| self.is_clipboard(*t)) {
             return self.keys_to_clipboard(os, tab);
+        }
+        if let Some(tab) = tab.filter(|t| self.forget_tabs().contains(&t.0)) {
+            return self.keys_to_forget(os, tab);
         }
         match tab.and_then(|t| self.view_cell(t)) {
             Some(view) => self.docs.documents().focus_view(os, view),
@@ -827,6 +842,7 @@ impl App {
             "file.open-folder" if self.project.is_none() => self.welcome_press(os, id, arg),
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
             i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
+            i if i.starts_with("forget.") => self.forget_press(os, i, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
         }

@@ -37,6 +37,7 @@ use tafl::{Obj, Origin};
 use tidindi::{DedupTag, Level, Notice, Notices};
 
 use crate::frame::{App, Changed};
+use crate::inbox::Post;
 use crate::link::Msg;
 use crate::looks::Ends;
 use crate::unsaved::is_unsaved;
@@ -766,6 +767,21 @@ fn waiting(ui: &mut mynd::Ui, model: Obj<Source>) {
     );
 }
 
+/// What a work on another thread gives goes to the UI thread through this.
+#[derive(Clone)]
+pub(crate) struct Back {
+    tx: mpsc::Sender<Read>,
+    post: Post<Msg>,
+}
+
+impl Back {
+    /// THEN runs in a later turn of the UI thread.
+    pub(crate) fn run(&self, then: impl FnOnce(&mut App) + Send + 'static) {
+        saman::delivered(self.tx.send(Read::Done(Box::new(then))), "what a work gave");
+        self.post.send(Msg::Pane);
+    }
+}
+
 impl App {
     /// The tab whose place is PLACE.
     pub(crate) fn tab_of_place(&self, place: tafl::AnyObj) -> Option<TabId> {
@@ -800,16 +816,21 @@ impl App {
         work: impl FnOnce(&saman::Blocking) -> villa::Result<T> + Send + 'static,
         then: impl FnOnce(&mut App, villa::Result<T>) + Send + 'static,
     ) {
-        let (tx, post) = (self.panes.tx.clone(), self.post.clone());
+        let back = self.back_here();
         self.io.run(name, move |b| {
             let got = work(b);
-            let done = Read::Done(Box::new(move |app: &mut App| then(app, got)));
-            saman::delivered(tx.send(done), "what a work gave");
-            post.send(Msg::Pane);
+            back.run(move |app| then(app, got));
             Ok(())
         });
     }
-    /// The first tab that shows PATH: window OS's own when it has one.
+
+    /// The way back to this thread, for work on another one.
+    pub(crate) fn back_here(&self) -> Back {
+        Back {
+            tx: self.panes.tx.clone(),
+            post: self.post.clone(),
+        }
+    }
     fn tab_showing(&self, os: u64, path: &Path) -> villa::Result<TabId> {
         let shows = |t: &&Tab| t.path.as_deref() == Some(path);
         let tabs = &self.panes.tabs;
@@ -1246,13 +1267,24 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.forget_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_forget(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for (id, os, path) in shown {
             let page = parts.tabs.get(&TabId(id)).map(|t| &t.r);
             match page {
+                // the place of a window that is not here yet is made when it is
+                Some(Ref::Page { page_kind, .. }) if !self.windows.contains_key(&os) => {
+                    tracing::debug!("the page {page_kind} waits for its window");
+                }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::clipboard::act::PAGE => {
-                    if self.windows.contains_key(&os) {
-                        self.bind_clipboard(id, os, &source_name(id));
-                    }
+                    self.bind_clipboard(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::forget::PAGE => {
+                    self.bind_forget(id, os, &source_name(id));
                 }
                 _ => self.bind_tab(id, os, path),
             }
@@ -1308,6 +1340,7 @@ impl App {
             self.docs.documents().set_highlighting(h);
         }
         self.clipboard_again(source_name);
+        self.forget_again(source_name);
     }
 
     /// The files that no tab shows and that have nothing to keep are let go: a save ended, or the places were made again.
@@ -1412,13 +1445,13 @@ impl App {
             }
             self.clear_place(model);
         }
-        if let Shows::Text(doc) = &file.shows {
-            self.leave_deletions(&path, *doc);
-        }
         let doc = match file.shows {
             Shows::Text(doc) => self.docs.documents().close_text(doc),
             Shows::Nothing | Shows::Why(_) => None,
         };
+        if doc.is_some() {
+            self.read_closed(Some(path));
+        }
         // the word that it is closed goes last
         (self.panes.closer)(Box::new((file.watches, doc, closed)));
     }
@@ -1447,9 +1480,9 @@ impl App {
             self.clear_place(model);
         }
         if let Shows::Text(doc) = old {
-            self.leave_deletions(path, doc);
             let doc = self.docs.documents().close_text(doc);
             (self.panes.closer)(Box::new(doc));
+            self.read_closed(Some(path.to_path_buf()));
         }
         if tabs.is_empty() {
             self.release(Some(path.to_path_buf()));
@@ -2044,9 +2077,6 @@ impl App {
                     file.tries = 0;
                 }
                 let size = doc.buffer().len_bytes();
-                if let Some(id) = old {
-                    self.leave_deletions(&path, id);
-                }
                 let docs = self.docs.documents();
                 let (id, cut) = match old {
                     Some(id) => {

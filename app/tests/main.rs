@@ -16,6 +16,7 @@ mod explorer;
 mod first_frame;
 mod folds;
 mod fonts;
+mod forget;
 mod frame;
 mod index;
 mod kept;

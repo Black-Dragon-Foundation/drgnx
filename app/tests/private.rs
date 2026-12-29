@@ -254,8 +254,10 @@ fn a_text_with_a_secret_inside_is_kept_nowhere() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let rt = pool();
-        let (stub, mut app, file) = in_file(b, &rt, dir, SECRET);
+        let (mut stub, mut app, file) = in_file(b, &rt, dir, SECRET);
         stub.answer(ASKS, says("normal"));
+        let gone = json!({ "files": [], "commits": [], "snapshots": [], "clean": true });
+        stub.answer("history/forget-text", gone);
         // first only the file's text has it, then only the user's
         for (typed, theirs) in [("mine", "clean"), (SECRET, "other")] {
             keys(&mut app, b, &["ctrl+a"]);
@@ -268,7 +270,7 @@ fn a_text_with_a_secret_inside_is_kept_nowhere() {
             let said = app.window_text(1);
             for words in [
                 "So drgnx does not keep your unsaved text for you",
-                "can still hold parts of what you typed.",
+                "drgnx deletes what you typed from its history too.",
             ] {
                 assert!(said.contains(words), "{words}: {said}");
             }
@@ -278,6 +280,13 @@ fn a_text_with_a_secret_inside_is_kept_nowhere() {
             rows_are(b, &rt, &mut app, &[theirs]);
             until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
             assert_eq!(kept_bases(b, dir), Vec::<Vec<u8>>::new(), "{theirs}");
+            // what the journal and the hub took of the typing goes too
+            until_gone(b, &rt, &mut app, (dir, &file), typed);
+            let ask = rt.block_on(until(&mut stub, "history/forget-text"));
+            let params = &ask["params"];
+            assert_eq!(params["delete"], json!(true));
+            assert_eq!(params["writer"].as_str().map(str::len), Some(32));
+            assert!(params["from_seq"].as_u64().is_some(), "{params}");
         }
         drop((stub, app, rt, file));
     })
@@ -402,6 +411,31 @@ fn keep_the_files_from_the_clipboard_is_of_the_file_that_shows_its_strip() {
         run(&mut app, "clipboard.open");
         run(&mut app, "file.keep-disk");
         until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        drop((stub, app, rt, file));
+    })
+    .unwrap();
+}
+
+/// A Clipboard tab that covers the file counts for its strip too: a file is open, and "Keep the file's" is of that one.
+#[test]
+fn keep_the_files_is_of_the_file_that_the_clipboard_covers() {
+    const GONE: &str = "You cannot get it back.";
+    saman::entry(|b| {
+        let temp = tempfile::tempdir().unwrap();
+        let rt = pool();
+        let (stub, mut app, file) = in_file(b, &rt, temp.path(), "TOKEN=abc");
+        stub.answer(ASKS, says("denied"));
+        put(b, &mut app, "mine");
+        eitri::fs::write(b, &file, "TOKEN=def").unwrap();
+        says_in_strip(b, &rt, &mut app, "See both");
+        app.run_id(b, 1, "clipboard.open", Value::Null);
+        crate::common::turn(&mut app, b, 1);
+        assert!(!app.window_text(1).contains("See both"), "it is covered");
+        app.run_id(b, 1, "file.keep-disk", Value::Null);
+        assert!(!app.window_text(1).contains("No file is open"));
+        keys(&mut app, b, &["escape"]);
+        says_in_strip(b, &rt, &mut app, GONE);
+        assert_eq!(app.unsaved_tabs(), ["long.txt"]);
         drop((stub, app, rt, file));
     })
     .unwrap();

@@ -21,11 +21,10 @@ use std::sync::{Arc, OnceLock, mpsc};
 use mynd::view::ViewModel;
 use mynd::{Erase, Obj, Taken};
 use runstav::methods::files::Privacy;
-use skra::DocId;
 use skra::pieces::{How, Keep, Origin, PieceId, PieceState};
 
 use super::owner::{Act, Private};
-use super::rows::{Row, RowId};
+use super::rows::RowId;
 use super::view::OUTSIDE;
 use crate::frame::{App, Changed, WindowAct};
 use crate::link::Msg;
@@ -70,8 +69,6 @@ enum Asker {
     /// The mark of the next copy only.
     Mark,
     Piece(PieceId),
-    /// The deletions that the file left when it closed.
-    Deletions,
 }
 
 #[derive(Default)]
@@ -430,14 +427,8 @@ impl App {
                     continue;
                 }
             };
-            match asker {
-                Asker::Piece(piece) => {
-                    self.pieces.take(Act::Answered(piece, private));
-                }
-                Asker::Deletions if private != Private::Normal => {
-                    self.pieces.take(Act::NoneLeftOf(path));
-                }
-                Asker::Deletions | Asker::Mark => {}
+            if let Asker::Piece(piece) = asker {
+                self.pieces.take(Act::Answered(piece, private));
             }
         }
         left.append(&mut self.copies.waits);
@@ -536,31 +527,10 @@ impl App {
         })
     }
 
-    /// The text DOC of the file PATH closes, and its undo steps go: the pieces take what the user deleted there, in memory
-    /// only. A private file leaves nothing.
-    pub(crate) fn leave_deletions(&mut self, path: &Path, doc: DocId) {
-        let ignored = self.copies.said.get(path) == Some(&Privacy::Ignored);
-        if ignored || self.copies.is_secret(path) || self.pieces.paused() {
-            return;
-        }
-        let project = self.project_of(path);
-        let largest = self.pieces.limits().largest as usize;
-        let rows = self.docs.docs().text_doc(doc, |d| {
-            // a text above the limit is not even joined
-            let fits = |x: &skjal::Deletion<'_>| {
-                x.parts.iter().map(|p| p.len() + 1).sum::<usize>() <= largest + 1
-            };
-            let made = d.deletions().filter(fits);
-            made.map(|x| Row::deletion(doc, &x, &project, path))
-                .collect::<Vec<_>>()
-        });
-        let rows = rows.unwrap_or_default();
-        if !rows.is_empty() {
-            self.pieces.take(Act::Left(rows));
-            self.ask_copy(path.to_path_buf(), Asker::Deletions);
-        }
+    /// Whether the hub or its name says that the file PATH is private.
+    pub(super) fn is_private(&self, path: &Path) -> bool {
+        self.copies.said.get(path) == Some(&Privacy::Ignored) || self.copies.is_secret(path)
     }
-
     /// The run of kills ends: its text is whole, and the hub is asked if the disk may have it.
     fn end_run(&mut self) {
         let run = self.copies.kill.as_mut().and_then(|k| k.run.take());
@@ -595,6 +565,22 @@ impl App {
             self.end_kill();
         }
         if self.pieces.on_clipboard(text) {
+            self.pieces.take(Act::ClipboardLost);
+            self.shell_act(os, WindowAct::Uncopy);
+        }
+    }
+
+    /// TEXT is deleted everywhere: what the next paste takes has it no more. Window OS asks.
+    pub(crate) fn forget_copies(&mut self, os: u64, text: &str) {
+        let kill = self.copies.kill.as_ref();
+        if kill.is_some_and(|k| k.taken.text.contains(text)) {
+            self.end_kill();
+        }
+        let chosen = self.copies.chosen.as_ref();
+        if chosen.is_some_and(|t| t.text.contains(text)) {
+            self.copies.chosen = None;
+        }
+        if self.pieces.clipboard_holds(text) {
             self.pieces.take(Act::ClipboardLost);
             self.shell_act(os, WindowAct::Uncopy);
         }
@@ -659,7 +645,18 @@ impl App {
     /// the next look either.
     fn outside_piece(&mut self, text: &str, secret: bool, into: Option<PathBuf>) {
         self.copies.outside = (!text.is_empty()).then(|| hash(text));
-        // the file that got it says if the disk may have it, as for a copy from it
+        if secret {
+            // a piece that a look made of this text before it went into the private file
+            let rows = self.pieces.rows();
+            let known = rows.iter().find(|p| {
+                *p.text == *text
+                    && p.state != PieceState::Pinned
+                    && matches!(p.used.origin, Origin::Outside { .. })
+            });
+            if let Some(id) = known.map(|p| p.id) {
+                self.pieces.take(Act::Joined(id));
+            }
+        }
         let private = match &into {
             _ if secret => Some(Private::Denied),
             Some(_) => None,

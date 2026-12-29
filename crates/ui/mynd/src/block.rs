@@ -67,6 +67,8 @@ pub enum Style {
     Muted,
     Subtle,
     Code,
+    /// A text of a file as the title of a page (code font, 13.5 px, 600).
+    CodeStrong,
     /// A line of a compare view: the code font, 12.5 px.
     Compare,
     Heading,

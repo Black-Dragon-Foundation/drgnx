@@ -1,7 +1,7 @@
 //! The rows of the Clipboard view: what each says, their order, and the search. All of it is worked out from the pieces
 //! and the deletions; nothing here is kept.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -212,23 +212,20 @@ impl Row {
     }
 }
 
-/// The rows of the view with the number VIEW, the newest first: the pieces, those that this view deleted, the DELETIONS of
-/// the open texts, and the ones of closed texts. The pinned ones are not apart yet ([`Question::pick`]). OLD are the rows
-/// before these: a text that is still there is not read again.
-pub fn gather(pieces: &Pieces, view: u64, deletions: &[Row], old: &[Row]) -> Vec<Row> {
+/// The rows of the view with the number VIEW, the newest first: the pieces, those that this view deleted, and the DELETIONS
+/// of files. The pinned ones are not apart yet ([`Question::pick`]). OLD are the rows before these: a text that is still
+/// there is not read again.
+pub fn gather(pieces: &Pieces, view: u64, deletions: Vec<Row>, old: &[Row]) -> Vec<Row> {
     let known: HashMap<RowId, &Row> = old.iter().map(|r| (r.id, r)).collect();
     let kind = |p: &Piece| match p.used.how {
         How::Cut | How::Killed => Kind::Cut,
         How::Copied | How::Pasted | How::Edited => Kind::Copied,
     };
     let kept = pieces.rows();
-    // a text that is open again has its undo steps itself
-    let open: HashSet<RowId> = deletions.iter().map(|r| r.id).collect();
-    let left = pieces.left().iter().filter(|r| !open.contains(&r.id));
     let mut more: Vec<Row> = pieces
         .deleted_in(view)
         .map(|p| Row::of(p, Kind::Gone, pieces, &known))
-        .chain(deletions.iter().chain(left).cloned())
+        .chain(deletions)
         .collect();
     more.sort_by_key(|r| std::cmp::Reverse(r.time_ms));
     let mut more = more.into_iter().peekable();

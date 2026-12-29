@@ -35,7 +35,7 @@ pub use disk::{
     CameLines, FileText, Found, Given, Giving, Keeping, Merge, Merged, OnDisk, StagedDisk, Took,
     give_back_in, keep_mine_in, take_in, waiting,
 };
-pub use forget::{hand_over_closed, hand_over_in};
+pub use forget::{hand_over_closed, hand_over_in, unsaved_typing};
 pub use replay::{Kept, Unread, WhyUnread, forget_saved, unsaved_files};
 
 /// The settings key a document's language is saved under (`Level::Document`).

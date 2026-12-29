@@ -23,7 +23,7 @@ use runstav::path_text;
 use serde_json::json;
 use skjal::head::place;
 use skjal::{Conflict, DocState, Unreadable};
-use skra::{DocId, Head, WhyKept};
+use skra::{DocId, EventId, Head, WhyKept, WriterId};
 use smidja::{GroupId, How, Parts, Ref, TabId, WorkbenchRead as _};
 use tidindi::{Action, DedupTag, Level, Notice, NoticeId};
 
@@ -245,13 +245,32 @@ impl Choice {
 }
 
 /// What the job of a choice did.
-#[derive(PartialEq, Eq)]
 enum Done {
     /// An earlier choice was the answer.
     Before,
-    Made,
+    /// It is made. Of a text that is lost: each writer of it, with the number of its first event.
+    Made(Vec<(WriterId, u64)>),
     /// A text that was to be kept holds a secret: nothing was done, and the user is asked.
     Secret,
+}
+
+/// What a choice does with the user's text.
+enum Fate {
+    /// It stays in the window.
+    Stays,
+    /// It is kept first: the hub let this choice through.
+    Kept(Losing),
+    /// The user chose once more, after the warning: it is gone.
+    Lost(Unkept),
+}
+
+/// The first event of a text that the file does not have.
+fn since(state: &DocState) -> Option<EventId> {
+    match state {
+        DocState::Dirty { since } => Some(*since),
+        DocState::Saving { since, .. } | DocState::Conflicted { since, .. } => *since,
+        _ => None,
+    }
 }
 
 /// A choice that takes the user's text out of the window and is not made yet: the hub is asked whether the file is private,
@@ -279,9 +298,9 @@ enum Unkept {
 
 /// The warning of a choice whose text is gone with it.
 const GONE: &str = "Your unsaved text will be lost. You cannot get it back.";
-/// The warning for a text with a secret inside: the hub's history took the typing before anybody knew of the secret.
-const SECRET_GOES: &str = "So drgnx does not keep your unsaved text for you, and it will be lost. The history on \
-                           this computer can still hold parts of what you typed.";
+/// The warning for a text with a secret inside: what the histories took of the typing before anybody knew of it goes too.
+const SECRET_GOES: &str = "So drgnx does not keep your unsaved text for you, and it will be lost. drgnx deletes \
+                           what you typed from its history too.";
 
 /// The strip that asks before the text of the file NAME goes for good.
 fn lose_strip(name: String, choice: Choice, why: Unkept) -> Strip {
@@ -325,6 +344,8 @@ pub(crate) struct Told {
     notice: Option<NoticeId>,
     /// The choices that are not made yet, until the question of their file ends.
     losing: BTreeMap<DocId, Losing>,
+    /// The typing of lost texts that the hub may have still: a writer from an event on, in a document.
+    typed: Vec<(DocId, WriterId, u64)>,
 }
 
 pub(crate) fn name_of(path: &Path) -> String {
@@ -473,15 +494,24 @@ impl App {
         true
     }
 
-    /// The tab of window OS whose strip shows and asks something, when there is just one.
+    /// The tab of window OS whose strip shows and asks something, when there is just one. Under a Clipboard that covers it,
+    /// the text that the user worked in last counts as shown.
     fn asking_tab(&mut self, os: u64) -> Option<TabId> {
         let w = self.wins.get(&os).copied()?;
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
         let groups = draft.groups(w);
+        let last = self.clip.targets.get(&os);
         let front: Vec<TabId> = groups
             .into_iter()
-            .filter_map(|g| snap.parts().groups.get(&g)?.active)
+            .filter_map(|g| {
+                let active = snap.parts().groups.get(&g)?.active?;
+                if !self.is_clipboard(active) {
+                    return Some(active);
+                }
+                let tabs = draft.tabs_of(g);
+                last?.iter().rev().copied().find(|t| tabs.contains(t))
+            })
             .collect();
         let asks = |t: &TabId| self.doc_of_tab(*t).and_then(|d| self.file_ask(d)).is_some();
         let mut asking = front.into_iter().filter(asks);
@@ -542,7 +572,7 @@ impl App {
             }
             "file.keep-mine" => {
                 self.changed.losing.remove(&doc);
-                self.choose_text(&path, doc, ask, Choice::Mine, None)?;
+                self.choose_text(&path, doc, ask, Choice::Mine, Fate::Stays)?;
                 self.keys_to(os, Some(tab));
             }
             _ => {
@@ -554,9 +584,9 @@ impl App {
                 let before = before.filter(|l| l.ask == ask && l.choice == choice);
                 match before.map(|l| l.warns) {
                     // chosen once more, with the warning before the user: the text goes
-                    Some(Some(_)) => {
+                    Some(Some(why)) => {
                         self.changed.losing.remove(&doc);
-                        self.choose_text(&path, doc, ask, choice, None)?;
+                        self.choose_text(&path, doc, ask, choice, Fate::Lost(why))?;
                         self.keys_to(os, Some(tab));
                     }
                     // the hub is being asked
@@ -624,8 +654,10 @@ impl App {
             Some(Privacy::Normal) => {
                 self.changed.losing.remove(&doc);
                 let (os, tab, choice) = (losing.window, losing.tab, losing.choice);
+                let ask = losing.ask;
                 let path = losing.path.clone();
-                if let Err(e) = self.choose_text(&path, doc, losing.ask, choice, Some(losing)) {
+                let fate = Fate::Kept(losing);
+                if let Err(e) = self.choose_text(&path, doc, ask, choice, fate) {
                     self.command_failed(choice.command(), &e);
                     return true;
                 }
@@ -652,64 +684,127 @@ impl App {
     }
 
     /// The user chose CHOICE for the file PATH, whose document DOC asks ASK. A second choice waits for nothing: the first
-    /// one is the answer. With KEPT, the choice that the hub let through, a text that leaves its window is kept first;
-    /// one with a secret inside is not, and the user is asked.
+    /// one is the answer. A text that leaves its window goes as FATE says: it is kept first, and one with a secret inside is
+    /// not, and the user is asked; or it is lost, and then what the journal, the histories and the hub have of it goes too.
     fn choose_text(
         &mut self,
         path: &Path,
         doc: DocId,
         ask: Ask,
         choice: Choice,
-        kept: Option<Losing>,
+        fate: Fate,
     ) -> villa::Result<()> {
-        let keep = kept.is_some();
+        let keep = matches!(fate, Fate::Kept(_));
         let root = self.unsaved.journals.clone();
         if keep && root.is_none() {
             return Err(villa::Error::unavailable(
                 "The editor has no folder to keep your text in, so your text stays.",
             ));
         }
+        let lost = match fate {
+            Fate::Lost(why) => Some(why),
+            _ => None,
+        };
         let why = match ask {
             Ask::Branch | Ask::Absent => WhyKept::ShowedFile,
             Ask::Gone => WhyKept::Deleted,
             Ask::Disk | Ask::Text | Ask::Read | Ask::Save => WhyKept::KeptFile,
         };
         let store = self.docs.docs().store();
+        let at = path.to_path_buf();
+        let of = at.clone();
         let work = move |b: &saman::Blocking| {
+            let state = store.doc_state(doc)?;
             // the jobs run one after the other: an earlier choice was the answer
-            if ask_of(&store.doc_state(doc)?) != Some(ask) {
+            if ask_of(&state) != Some(ask) {
                 return Ok(Done::Before);
             }
             if choice == Choice::Mine {
                 store.keep_mine(b, doc)?;
-            } else {
-                let root = root.as_deref().filter(|_| keep);
-                if !store.take_file(b, doc, root.map(|root| (root, why)))? {
-                    return Ok(Done::Secret);
+                return Ok(Done::Made(Vec::new()));
+            }
+            let mut typed = Vec::new();
+            if let (Some(root), Some(why)) = (root.as_deref(), lost) {
+                store.sync_journals(b)?;
+                typed = skjal::unsaved_typing(b, root, &of, since(&state))?;
+                // the history of a normal file has its saved changes before the journal forgets all of the text
+                if why == Unkept::Secret {
+                    store.hand_over(b, doc, skra::Aside::Goes)?;
                 }
             }
-            Ok(Done::Made)
+            let root = root.as_deref().filter(|_| keep);
+            if !store.take_file(b, doc, root.map(|root| (root, why)))? {
+                return Ok(Done::Secret);
+            }
+            Ok(Done::Made(typed))
         };
-        let at = path.to_path_buf();
         self.work_then("app:choice", work, move |app, got| {
             let got = match got {
                 Ok(Done::Secret) => {
                     let asks = app.file_ask(doc) == Some(ask) && app.text_at(&at) == Some(doc);
-                    if let Some(mut losing) = kept.filter(|_| asks) {
+                    if let Fate::Kept(mut losing) = fate
+                        && asks
+                    {
                         losing.warns = Some(Unkept::Secret);
                         app.ask_once_more(doc, losing);
                     }
                     return;
                 }
-                got => got.map(|done| done == Done::Made),
+                Ok(Done::Before) => Ok(false),
+                Ok(Done::Made(typed)) => {
+                    app.typing_lost(&at, lost, typed);
+                    Ok(true)
+                }
+                Err(e) => Err(e),
             };
-            // no copy of the text is wanted: the journal lets go of it too, when the hub says that the file is private
-            if choice != Choice::Mine && !keep && matches!(got, Ok(true)) {
-                app.journals_left([at.clone()]);
-            }
             app.text_chosen(&at, doc, (ask, choice, keep), got);
         });
         Ok(())
+    }
+
+    /// The user lost the text of the file PATH, of which no copy is kept (LOST says why): its journal lets go of it too, and
+    /// the hub of what it read of it, which is TYPED: each writer from an event on.
+    fn typing_lost(&mut self, path: &Path, lost: Option<Unkept>, typed: Vec<(WriterId, u64)>) {
+        let Some(why) = lost else {
+            return;
+        };
+        match self.after_save(path) {
+            Some(after) if why == Unkept::Secret => {
+                self.settle_journal(after, skra::Keep::Nothing, skra::JournalPos::default());
+            }
+            // the journal of a private file keeps nothing, when the hub says that it is one
+            _ => self.journals_left([path.to_path_buf()]),
+        }
+        let doc = skra::doc_id_of(path);
+        self.changed
+            .typed
+            .extend(typed.into_iter().map(|(w, n)| (doc, w, n)));
+        self.forget_typing();
+    }
+
+    /// The hub deletes the typing that the user lost. What it did not delete is asked again at the next connection.
+    pub(crate) fn forget_typing(&mut self) {
+        if self.changed.typed.is_empty() {
+            return;
+        }
+        let Some(link) = self.link.clone().filter(|l| l.connection().is_some()) else {
+            return;
+        };
+        let typed = std::mem::take(&mut self.changed.typed);
+        let back = self.back_here();
+        let pool = link.pool().clone();
+        pool.spawn("app:forget-typing", async move {
+            let mut left = Vec::new();
+            for (doc, writer, from) in typed {
+                if !crate::forget::typing_gone(&link, doc, writer, from).await {
+                    left.push((doc, writer, from));
+                }
+            }
+            if !left.is_empty() {
+                back.run(move |app| app.changed.typed.extend(left));
+            }
+        })
+        .detach("a delete ends with the hub's answer");
     }
 
     /// The choice for the file PATH is done, or was made before (false), or failed: GOT.

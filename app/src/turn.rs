@@ -89,7 +89,7 @@ impl App {
         self.read_offers(desk);
         // the Clipboard shows what all of this left, and where a paste of it goes in
         self.note_targets();
-        if self.sync_clipboard(b) {
+        if self.sync_clipboard(b) | self.sync_forgets() {
             let drawn = self.all_dirty();
             if out == Changed::Nothing {
                 out = drawn;
