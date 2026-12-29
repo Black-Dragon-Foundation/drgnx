@@ -138,13 +138,13 @@ pub async fn memory_watch(unit: String, cap: u64, high: u32, stop: impl Fn() -> 
     let file = std::path::Path::new("/sys/fs/cgroup")
         .join(cg.trim_start_matches('/'))
         .join("memory.events");
-    watch_memory_events(&file, stop).await;
+    watch_memory_events(&file, |_| stop()).await;
 }
 
-/// The watch's loop on FILE (a cgroup's `memory.events`): STOP each time its `high` count rises, when the file is
-/// changed (the kernel announces it; its folder is watched, so a file made again by a rename is seen too). It ends when
-/// FILE cannot be read (the cgroup went) or STOP says false.
-pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool) {
+/// The watch's loop on FILE (a cgroup's `memory.events`): STOP each time its `high` count rises, with the count that
+/// was read, when the file is changed (the kernel announces it; its folder is watched, so a file made again by a rename
+/// is seen too). It ends when FILE cannot be read (the cgroup went) or STOP says false.
+pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn(u64) -> bool) {
     use eitri::watch::{Kinds, Spec, watch_with};
     let (Some(dir), Some(name)) = (
         file.parent(),
@@ -186,7 +186,7 @@ pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool
         let Some(now) = read().await else { return };
         if now > seen {
             seen = now;
-            if !stop() {
+            if !stop(now) {
                 return;
             }
         }
@@ -492,10 +492,14 @@ mod tests {
             set(0).await;
             let stops = Arc::new(AtomicUsize::new(0));
             let seen = stops.clone();
+            // the count of the last stop: the watch is done with what was written when it is the last one
+            let handled = Arc::new(AtomicU64::new(0));
+            let read = handled.clone();
             let watch = crate::clock::spawn_untracked(module_path!(), {
                 let file = file.clone();
                 async move {
-                    watch_memory_events(&file, move || {
+                    watch_memory_events(&file, move |high| {
+                        read.store(high, Ordering::SeqCst);
                         seen.fetch_add(1, Ordering::SeqCst);
                         true
                     })
@@ -503,15 +507,20 @@ mod tests {
                 }
             });
             // each wait ends once the watch did what it waits for: the count is raised at each look until the watch,
-            // which may not be up yet, has seen a rise (10 s bounds a failure only)
+            // which may not be up yet, has seen a rise, and then the last count that was written (10 s bounds a failure
+            // only)
             let until = |n: usize| {
-                let (stops, count, set) = (stops.clone(), count.clone(), set.clone());
+                let (stops, handled, count, set) =
+                    (stops.clone(), handled.clone(), count.clone(), set.clone());
                 async move {
                     skuld::wait_until_async("the watch stopped the browser", 10, || {
-                        let (stops, count, set) = (stops.clone(), count.clone(), set.clone());
+                        let (stops, handled, count, set) =
+                            (stops.clone(), handled.clone(), count.clone(), set.clone());
                         async move {
                             if stops.load(Ordering::SeqCst) >= n {
-                                return Some(());
+                                return (handled.load(Ordering::SeqCst)
+                                    == count.load(Ordering::SeqCst))
+                                .then_some(());
                             }
                             set(count.load(Ordering::SeqCst) + 1).await;
                             None
