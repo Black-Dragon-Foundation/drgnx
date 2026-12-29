@@ -10,12 +10,8 @@ use std::time::Duration;
 
 use draugr::git::{GitCall, Place};
 use draugr::spawn::Spec;
-use gix::refs::transaction::PreviousValue;
-use skra::StreamId;
-use spor::Store;
 
 use crate::io_err;
-use crate::snapshot::{commit_of, tree_of};
 
 /// What a push did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,10 +62,13 @@ fn tip_of(repo: &gix::Repository, name: &str) -> villa::Result<Option<gix::Objec
 pub fn mirror(
     b: &saman::Blocking,
     repo: &gix::Repository,
-    st: &mut Store,
-    s: StreamId,
+    st: &mut spor::Store,
+    s: skra::StreamId,
     task_slug: &str,
 ) -> villa::Result<gix::ObjectId> {
+    use crate::snapshot::{commit_of, tree_of};
+    use gix::refs::transaction::PreviousValue;
+
     let name = ref_of(task_slug)?;
     let parent = tip_of(repo, &name)?;
     let tree = tree_of(b, repo, st, s, parent)?;

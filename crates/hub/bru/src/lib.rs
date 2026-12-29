@@ -10,8 +10,10 @@
 mod bytes;
 mod diff;
 mod ingest;
+#[cfg(any(test, feature = "test-hooks"))]
 mod materialise;
 mod mirror;
+#[cfg(any(test, feature = "test-hooks"))]
 mod snapshot;
 mod top;
 
@@ -27,12 +29,14 @@ pub use ingest::{
     By, Ingested, git_writer, ingest_dir, ingest_files, outside_writer, take_disk_dir,
     take_disk_files,
 };
-pub use materialise::Written;
 pub use mirror::{Pushed, push_mirror};
 // no product code can name these: the dev-dependencies of the crates whose tests call them turn the feature on
 pub use top::Top;
 #[cfg(any(test, feature = "test-hooks"))]
-pub use {ingest::ingest_commit, materialise::materialise, mirror::mirror, snapshot::snapshot};
+pub use {
+    ingest::ingest_commit, materialise::Written, materialise::materialise, mirror::mirror,
+    snapshot::snapshot,
+};
 
 /// An error of another crate as a `villa::Error` that names what failed.
 pub(crate) fn io_err<E: std::error::Error + Send + Sync + 'static>(

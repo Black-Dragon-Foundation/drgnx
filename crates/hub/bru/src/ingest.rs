@@ -8,13 +8,12 @@ use crate::Top;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use gix::objs::tree::EntryKind;
 use skra::{DocId, Event, EventId, Op, StreamId, TaskId, Version, WriterId, content_hash};
 use spor::{Cause, OnDisk, Store, TakeFrom, WriterKind, WriterSpec};
 
 use crate::bytes::{chars_of_bytes, chars_of_text};
 use crate::diff::char_edits;
-use crate::{io_err, plain};
+use crate::plain;
 
 /// What an ingest did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -391,6 +390,9 @@ pub fn ingest_commit(
     repo: &gix::Repository,
     c: gix::ObjectId,
 ) -> villa::Result<Ingested> {
+    use crate::io_err;
+    use gix::objs::tree::EntryKind;
+
     let tree = repo
         .find_commit(c)
         .map_err(io_err("reading a git commit failed"))?
