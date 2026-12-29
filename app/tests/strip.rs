@@ -357,6 +357,7 @@ fn a_text_of_another_branch_waits_for_the_user_and_comes_back_with_its_branch() 
         };
         head("main");
         let (stub, mut app, file) = in_file(b, &rt, dir.path(), "one\ntwo\n");
+        stub.answer("files/private", serde_json::json!({ "files": ["normal"] }));
         common::type_keys(&mut app, b, 1, "my ");
         let switch = |branch: &str, text: &str| {
             head(branch);

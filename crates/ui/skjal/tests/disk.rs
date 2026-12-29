@@ -350,33 +350,6 @@ fn keep_mine_of_a_text_with_every_step_taken_back_is_the_files_text() {
     .unwrap();
 }
 
-/// A text that was kept without the file's own text (a private file) goes back with no question while the file has that
-/// text again: its hash says so.
-#[test]
-fn a_text_kept_without_the_files_text_goes_back_clean_when_the_file_has_it_again() {
-    saman::entry(|b| {
-        let sb = raun::Sandbox::new();
-        let (mut d, path) = on_main(b, &sb, "one\ntwo\n");
-        typed(&mut d, b, 0, "1 ");
-        let keeping = d.keeping(WhyKept::KeptFile).expect("a file's text");
-        let (id, base) = keeping.run(b, &root(&sb)).expect("kept");
-        assert_eq!(base, b"one\ntwo\n");
-        undo(&mut d, b);
-        is_clean(&d);
-        d = look(b, d, &path);
-        let kept = KeptText::read(b, &root(&sb), &id).expect("reads");
-        let given = d
-            .giving_back(kept)
-            .expect("nothing unsaved")
-            .run()
-            .expect("runs");
-        (d, _) = owned(d, |one| give_back_in(b, one, ME, given).expect("goes back"));
-        assert_eq!(text(&d), "1 one\ntwo\n");
-        is_dirty(&d);
-    })
-    .unwrap();
-}
-
 /// A kept text of which nobody knows what it was made on: no merge is possible, and the document says so.
 #[test]
 fn with_no_base_keep_mine_keeps_the_whole_text() {
@@ -606,13 +579,11 @@ fn a_kept_text_goes_back_into_its_document_with_its_branch() {
             write(b, &path, "one\ntwo\n");
             head(b, &sb, "fix");
             d = look(b, d, &path);
-            // as for a normal file: kept without the file's text, which is then put in
-            let (id, base) = d
+            let id = d
                 .keeping(WhyKept::ShowedFile)
                 .expect("a file's text")
                 .run(b, &root(&sb))
                 .expect("kept");
-            KeptText::add_base(b, &root(&sb), &id, base).expect("put in");
             let merge = d.theirs().expect("a choice").run().expect("the texts");
             let took;
             (d, took) = owned(d, |one| {

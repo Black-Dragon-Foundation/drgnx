@@ -65,6 +65,12 @@ impl Drop for Closed {
     }
 }
 
+/// The hub's word on the file PATH; none when it gave none.
+pub(crate) async fn word_of(link: &Link, path: PathBuf) -> Option<Privacy> {
+    let told = answered(link, vec![path], None).await;
+    told.files.first().and_then(|(_, word)| *word)
+}
+
 /// The hub's words for FILES, and how far it has read the journals of the project ROOT when one of them is a normal file.
 async fn answered(link: &Link, files: Vec<PathBuf>, root: Option<PathBuf>) -> Answered {
     let mut said = Vec::with_capacity(files.len());
@@ -228,37 +234,6 @@ impl App {
             if let Some(doc) = doc {
                 let probe = skra::Journal::probe(b, &root, doc).unwrap_or_default();
                 post.send(Msg::Probed(doc, probe));
-            }
-            Ok(())
-        });
-    }
-
-    /// The kept text ID of the file PATH was put without the file's own text BASE. It gets it when the hub says now that the
-    /// file is a normal one; with no hub or no word it stays without. Nothing waits for this.
-    pub(crate) fn complete_kept(&mut self, path: PathBuf, id: skra::KeptId, base: Vec<u8>) {
-        let Some(link) = self.link.clone().filter(|l| l.connection().is_some()) else {
-            return;
-        };
-        link.pool()
-            .clone()
-            .spawn("app:kept", async move {
-                let told = answered(&link, vec![path], None).await;
-                if told.files[0].1 == Some(Privacy::Normal) {
-                    link.tell(Msg::KeptBase(Box::new((id, base))));
-                }
-            })
-            .detach("a question ends with the hub's answer");
-    }
-
-    /// The kept text gets the text of the file that it was made on, off this thread.
-    pub(crate) fn add_kept_base(&mut self, kept: &(skra::KeptId, Vec<u8>)) {
-        let Some(root) = self.unsaved.journals.clone() else {
-            return;
-        };
-        let (id, base) = kept.clone();
-        self.io.run("app:kept", move |b| {
-            if let Err(e) = skra::KeptText::add_base(b, &root, &id, base) {
-                tracing::warn!("a kept text stays without its file's text: {e}");
             }
             Ok(())
         });

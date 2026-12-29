@@ -164,7 +164,8 @@ With unsaved text, the editor compares the lines:
 - "Keep my text" keeps your whole text over the file of the other branch.
 - After each of these choices nothing is written until you save.
 - "Put the file back" keeps your text too. The file is there again when you save.
-- "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first.
+- "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first, but
+  not for a private file ([Kept texts](#kept-texts)).
 - When you go back to the branch that your text was made on, and the text of that file has no other change, your text comes
   back by itself.
 
@@ -175,6 +176,7 @@ With unsaved text, the editor compares the lines:
 | keep your text | `file.keep-mine` | | |
 | keep the file's text | `file.keep-disk` | | |
 | close the tab of a file that is gone | `file.close-changed` | | |
+| keep your text, when the strip asks once more | `file.go-back` | | |
 | look at the file again | `file.look-again` | | |
 | open the files that ask and that no pane shows | `file.open-changed` | | |
 | see the kept texts | `file.show-kept` | | |
@@ -190,5 +192,7 @@ long as a file asks: click the words to open the file, or the list when there ar
 it was kept, and when. `enter` opens the file and compares the two. The key for a copy copies the text. drgnx never deletes a
 kept text. They are in the folder `kept` beside the safety copies ([drgnx's folders](folders.md)).
 
-For a private file (git ignores it, it is on your deny list, or it has the name of a secret file) a kept text holds your
-text, and no copy of the file as it was. When that file has changed meanwhile, drgnx cannot merge the two and asks you.
+A private file (git ignores it, it is on your deny list, or it has the name of a secret file) has no kept text. When you
+choose "Keep the file's", "Show the file" or "Close the tab" for such a file, the strip asks once more: your text will be
+lost, and you cannot get it back. "Go back" (or `escape`) keeps your text in the window. "Lose my text" takes it out. The
+strip asks the same when drgnx cannot tell whether the file is private.

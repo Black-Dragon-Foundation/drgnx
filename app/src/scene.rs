@@ -42,9 +42,10 @@ use std::process::ExitCode;
 /// `file-notsaved` (after a save that wrote nothing), `file-whole` (the two texts cannot be joined; `file-whole-long`: with
 /// a long name) and `file-narrow` (that in two panes) a strip, `file-compare` and `file-yours` the compare view, `file-told`
 /// and `file-several` the notice of files that do not show, `file-asks` their list, `file-kept` the list of kept texts, and
-/// `file-beside` the notice of a text that a save set aside. `file-unkept-narrow` and `file-notsaved-narrow` are the same
-/// states in a narrow window. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 211] = [
+/// `file-beside` the notice of a text that a save set aside. `file-lose` is a strip that asks once more before a private
+/// file's text goes. `file-unkept-narrow` and `file-notsaved-narrow` are the same states in a narrow window. A `kit`
+/// scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 214] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -222,6 +223,9 @@ pub const SCENES: [(&str, &str); 211] = [
     ("file-stripkeys-dark", "dark"),
     ("file-stripkeys-light", "light"),
     ("file-stripkeys-hc", "high-contrast"),
+    ("file-lose-dark", "dark"),
+    ("file-lose-light", "light"),
+    ("file-lose-hc", "high-contrast"),
     ("file-notsaved-dark", "dark"),
     ("file-notsaved-light", "light"),
     ("file-notsaved-hc", "high-contrast"),

@@ -411,19 +411,9 @@ impl Keeping {
         })
     }
 
-    /// Puts it on the disk under ROOT: only after that may the document let go of the text. The text of the file that it
-    /// was made on is left out, since the file can be a private one, and is given back here for [`KeptText::add_base`].
-    pub fn run(
-        &self,
-        b: &saman::Blocking,
-        root: &std::path::Path,
-    ) -> villa::Result<(skra::KeptId, Vec<u8>)> {
-        let mut kept = self.text()?;
-        let base = kept
-            .base
-            .as_mut()
-            .map(|base| std::mem::take(&mut base.text));
-        Ok((kept.put(b, root)?, base.unwrap_or_default()))
+    /// Puts it on the disk under ROOT: only after that may the document let go of the text.
+    pub fn run(&self, b: &saman::Blocking, root: &std::path::Path) -> villa::Result<skra::KeptId> {
+        self.text()?.put(b, root)
     }
 
     /// The version of the document that it has the text of ([`Document::version`]).
@@ -462,14 +452,6 @@ impl Giving {
         let text = String::from_utf8(self.kept.text).map_err(not)?;
         let base = self.kept.base;
         let (hash, base) = match base {
-            // kept without the file's text: it is known only when the file has it again
-            Some(base) if base.text.is_empty() && base.hash != content_hash(b"") => {
-                if content_hash(ours.as_bytes()) == base.hash {
-                    (base.hash, ours.clone())
-                } else {
-                    (content_hash(b""), String::new())
-                }
-            }
             Some(base) => (base.hash, String::from_utf8(base.text).map_err(not)?),
             // nobody knows what it was made on: the file's text is as good as none
             None => (content_hash(b""), String::new()),

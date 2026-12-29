@@ -35,6 +35,7 @@ const SCENES: [&str; 21] = [
     "asks",
     "kept",
     "beside",
+    "lose",
 ];
 
 /// The scene of this file that NAME is.
@@ -210,6 +211,14 @@ pub(super) fn state(
         look(b, app, name, found, branch)?;
     }
     match scene {
+        // the user chose the file's text, and the file is a private one: the strip asks once more
+        "lose" => {
+            app.strip_command(WINDOW, "file.keep-disk", None)?;
+            let doc = app.text_at(&at(name));
+            let doc = doc.ok_or_else(|| villa::Error::internal("The scene has no text."))?;
+            app.made_private(doc);
+            app.sync_chrome();
+        }
         "nosave" => {
             let doc = app.text_at(&at(name));
             let doc = doc.ok_or_else(|| villa::Error::internal("The scene has no text."))?;

@@ -629,35 +629,41 @@ impl DocStore {
         self.publish(doc)
     }
 
-    /// The user takes the file's text for document DOC. Its own text is on the disk before it goes: it is kept under ROOT
-    /// for the reason WHY. What is typed while this runs is kept too. None: there was nothing to choose any more. The kept
-    /// text is on the disk without the text of the file that it was made on, which comes with it here
-    /// ([`skjal::Keeping::run`]).
+    /// The user takes the file's text for document DOC. With KEEP its own text is on the disk before it goes: it is kept
+    /// under that folder for that reason, and what is typed while this runs is kept too. Without KEEP no copy of it is
+    /// made: it is gone.
     pub fn take_file(
         &self,
         b: &saman::Blocking,
         doc: DocId,
-        root: &Path,
-        why: WhyKept,
-    ) -> villa::Result<Option<(KeptId, Vec<u8>)>> {
-        let mut kept: Option<(KeptId, Vec<u8>)> = None;
+        keep: Option<(&Path, WhyKept)>,
+    ) -> villa::Result<()> {
+        let mut kept: Option<KeptId> = None;
         loop {
             let both = {
                 let s = self.state();
                 let d = s.docs.get(doc)?;
-                d.theirs().zip(d.keeping(why))
+                match keep {
+                    Some((root, why)) => {
+                        let keeping = d.keeping(why).map(|keeping| (root, keeping));
+                        d.theirs().zip(keeping.map(Some))
+                    }
+                    None => d.theirs().map(|merge| (merge, None)),
+                }
             };
             let Some((merge, keeping)) = both else {
-                return Ok(kept);
+                return Ok(());
             };
-            let made = keeping.run(b, root)?;
-            if let Some((old, _)) = kept.replace(made) {
-                // the text of now has all that this one has
-                KeptText::came_back(b, root, &old)?;
+            if let Some((root, keeping)) = keeping {
+                let id = keeping.run(b, root)?;
+                if let Some(old) = kept.replace(id) {
+                    // the text of now has all that this one has
+                    KeptText::came_back(b, root, &old)?;
+                }
             }
             let by = self.state().disk;
             if self.take_in(b, doc, by, merge.run()?)? != Took::Changed {
-                return Ok(kept);
+                return Ok(());
             }
         }
     }

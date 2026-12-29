@@ -200,12 +200,8 @@ journals (`skra::KeptText`): the file's path, the git head, why and when, how ma
 made on, and the text. It is on the disk before its document lets go of it. A list reads only the first frame of each file. A
 text that is back in its document gets the ending `.back` and is in no list. Nothing deletes a kept text.
 
-The file can be a private one, so a kept text is written without the text that it was made on: its hash stays. The editor
-then asks `files/private`, and only for a `normal` file it puts that text in (`KeptText::add_base`); nothing waits for the
-answer, and with no hub the text stays out. A kept text without it goes back with the file's text as its base when the file
-still has that hash, and else the document asks as for a text of which nobody knows what it was made on. The text that the
-user typed is kept for a private file too.
-
+A private file has no kept text: the editor asks `files/private` before it keeps one, and keeps one only for a `normal`
+file ([text pane](text-pane.md), "The strip"). So the text that it was made on is that of a normal file.
 ## Checkpoints and the open path
 
 Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,

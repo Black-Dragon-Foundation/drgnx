@@ -23,6 +23,11 @@ local answers = {
     { "file.compare", "See your text" }, { "file.look-again", "Try again" } },
   save = { cap = true,
     { "file.save", "Try again" } },
+  -- no copy of the text would be kept: the choice is asked once more, and the key with the cap goes back
+  lose = { cap = true,
+    { "file.go-back", "Go back" }, { "file.keep-disk", "Lose my text" } },
+  ["lose-tab"] = { cap = true,
+    { "file.go-back", "Go back" }, { "file.close-changed", "Lose my text" } },
 }
 
 ui.present("Strip", function(ui, s)
@@ -44,8 +49,8 @@ ui.present("Strip", function(ui, s)
           ui.text(function() return s.rest end, rest)
         end)
       end)
-      -- the warning before a choice that takes the whole file: a row of its own in a narrow pane, and never cut
-      if ask == "whole" or ask == "text" then
+      -- the warning before a choice that takes a whole text: a row of its own in a narrow pane, and never cut
+      if ask == "whole" or ask == "text" or ask == "lose" or ask == "lose-tab" then
         ui.text(function() return s.warns end, { style = "label", colour = "muted", wrap = true })
       end
       for i, b in ipairs(buttons) do

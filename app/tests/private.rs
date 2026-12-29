@@ -241,31 +241,79 @@ fn kept_bases(b: &saman::Blocking, dir: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// A text that the user lets go is kept without the file's own text, until the hub says that the file is a normal one.
+/// The strip says TEXT.
+fn says_in_strip(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, text: &str) {
+    until_app(b, rt, app, |app| app.window_text(1).contains(text));
+}
+
+/// A private file's text that the user lets go is kept nowhere: the strip asks once more and says that it is gone then, and
+/// the key with the cap goes back. A normal file's text is kept with the file's own text, and nothing asks.
 #[test]
-fn a_kept_text_of_a_private_file_has_no_copy_of_the_files_text() {
+fn the_text_of_a_private_file_is_asked_for_once_more_and_is_kept_nowhere() {
+    const GONE: &str = "You cannot get it back.";
     saman::entry(|b| {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let rt = pool();
         let (stub, mut app, file) = in_file(b, &rt, dir, "TOKEN=abc");
-        for (word, theirs) in [("denied", "TOKEN=def"), ("normal", "TOKEN=ghi")] {
-            stub.answer(ASKS, says(word));
-            common::type_keys(&mut app, b, 1, "my ");
-            eitri::fs::write(b, &file, theirs).unwrap();
-            until_app(b, &rt, &mut app, |app| {
-                app.window_text(1).contains("See both")
-            });
-            app.run_id(b, 1, "file.keep-disk", Value::Null);
-            rows_are(b, &rt, &mut app, &[theirs]);
-            until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        stub.answer(ASKS, says("denied"));
+        put(b, &mut app, "mine");
+        eitri::fs::write(b, &file, "TOKEN=def").unwrap();
+        says_in_strip(b, &rt, &mut app, "See both");
+        app.run_id(b, 1, "file.keep-disk", Value::Null);
+        says_in_strip(b, &rt, &mut app, GONE);
+        let said = app.window_text(1);
+        for words in ["is a private file.", "Go back", "Lose my text"] {
+            assert!(said.contains(words), "{words}: {said}");
         }
-        // the newer one, of the normal file, gets the text that it was made on; the answer for the older one came first
-        until_app(b, &rt, &mut app, |app| {
-            app.flush_io();
-            kept_bases(b, dir)[0] == b"TOKEN=def"
-        });
-        assert_eq!(kept_bases(b, dir)[1], b"");
+        assert_eq!(app.window_rows(1), ["mineTOKEN=abc"]);
+        // the keys are on the button that goes back, and Esc goes back too
+        for key in ["enter", "escape"] {
+            keys(&mut app, b, &[key]);
+            says_in_strip(b, &rt, &mut app, "See both");
+            assert!(!app.window_text(1).contains(GONE), "{key}");
+            assert_eq!(app.window_rows(1), ["mineTOKEN=abc"], "{key}");
+            app.run_id(b, 1, "file.keep-disk", Value::Null);
+            says_in_strip(b, &rt, &mut app, GONE);
+        }
+        app.run_id(b, 1, "file.keep-disk", Value::Null);
+        rows_are(b, &rt, &mut app, &["TOKEN=def"]);
+        until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        until_gone(b, &rt, &mut app, (dir, &file), "mine");
+        assert_eq!(kept_bases(b, dir), Vec::<Vec<u8>>::new());
+        assert!(!app.window_text(1).contains("Kept texts"));
+
+        stub.answer(ASKS, says("normal"));
+        put(b, &mut app, "more");
+        eitri::fs::write(b, &file, "TOKEN=ghi").unwrap();
+        says_in_strip(b, &rt, &mut app, "See both");
+        app.run_id(b, 1, "file.keep-disk", Value::Null);
+        rows_are(b, &rt, &mut app, &["TOKEN=ghi"]);
+        assert_eq!(kept_bases(b, dir), [b"TOKEN=def".to_vec()]);
+        drop((stub, app, rt, file));
+    })
+    .unwrap();
+}
+
+/// With no word of the hub nobody knows whether the file is private: the same is asked, also before its tab closes.
+#[test]
+fn a_file_that_nobody_can_judge_is_asked_for_before_its_tab_closes() {
+    saman::entry(|b| {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let rt = pool();
+        let (stub, mut app, file) = in_file(b, &rt, dir, "TOKEN=abc");
+        put(b, &mut app, "mine");
+        eitri::fs::remove_file(b, &file).unwrap();
+        says_in_strip(b, &rt, &mut app, "Close the tab");
+        app.run_id(b, 1, "file.close-changed", Value::Null);
+        says_in_strip(b, &rt, &mut app, "may be a private file.");
+        assert!(!app.window_text(1).contains("Close the tab"));
+        assert_eq!(app.unsaved_tabs(), ["long.txt"]);
+        app.run_id(b, 1, "file.close-changed", Value::Null);
+        until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        app.flush_io();
+        assert_eq!(kept_bases(b, dir), Vec::<Vec<u8>>::new());
         drop((stub, app, rt, file));
     })
     .unwrap();

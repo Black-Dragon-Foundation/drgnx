@@ -224,7 +224,8 @@ the file has (`OnDisk`) and what git had at that moment (`skjal::head`; it reads
 - **The two texts cannot be joined** when nobody knows the base, when it was empty, or when the comparison came to its bound (`hlidskjalf::Merge3::coarse`)
   with a conflict (`Document::keeps_whole`). Then, and for a branch, a file that is gone and one that cannot be read,
   `keep_mine_in` keeps the whole text and makes the other text the one that the next save may replace, and no other one.
-- **The file's text**: `DocStore::take_file` puts the user's text in a file of its own first (`skra::KeptText`), then takes the
+- **The file's text**: `DocStore::take_file` puts the user's text in a file of its own first (`skra::KeptText`; not for a
+  private file, [text pane](text-pane.md), "The strip"), then takes the
   file's. A text that was kept because of a branch comes back with that branch (`DocStore::give_back`) when the file is open
   and has nothing unsaved.
 
