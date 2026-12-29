@@ -482,7 +482,7 @@ mod tests {
     fn missing_names_each_shipped_pack_that_the_files_need_once() {
         let files = ["a.rs", "b.rs", "go.mod", "c.go", "notes.md", "x.unknown"];
         let got = missing(files.into_iter(), |name| name == "go");
-        assert_eq!(got, ["rust"]);
+        assert_eq!(got, ["markdown", "rust"]);
     }
 
     /// test-pattern: example rows. Only a version folder that no record names goes.

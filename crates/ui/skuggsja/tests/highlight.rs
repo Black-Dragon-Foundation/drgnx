@@ -172,11 +172,9 @@ fn parsed(g: &Grammars, pack: &str, text: &str) -> tree_sitter::Tree {
 #[test]
 fn jsonl_has_no_error_node() {
     saman::entry(|b| {
-        let t = parsed(
-            &grammars(b),
-            "json",
-            "{\"a\": 1}\n{\"a\": [true, null]}\n\"s\"\n",
-        );
+        // the grammars hold the library that the tree stands on: they live as long as it does
+        let g = grammars(b);
+        let t = parsed(&g, "json", "{\"a\": 1}\n{\"a\": [true, null]}\n\"s\"\n");
         assert!(!t.root_node().has_error(), "{}", t.root_node().to_sexp());
     })
     .unwrap();
@@ -250,47 +248,92 @@ async fn a_markdown_text_above_four_mebibytes_has_the_block_colours_only(tok) {
     assert!(!spans.iter().any(|(_, t)| *t == Token::Str), "{spans:?}");
 }
 
-async fn broken_documents_do_not_stop_the_parser(tok) {
+async fn dockerfiles_that_are_broken_do_not_stop_the_parser(tok) {
     let g = grammars(tok);
-    let dockerfile = "# syntax=docker/dockerfile:1\n# escape=`\nFROM a:1@sha256:00 AS b\nRUN <<-EOF\n\techo \"${X:-y}\"\nEOF\nRUN [\"a\", \"b\\\"]\nENV A=1 \\\n  B='2\n";
-    let markdown = "# h\n\n> - [a](b \"c\") *d **e `f\n> ```sh\n> x\n| a | b |\n|---|\n| [ | `\n<div>\n";
-    let long = |unit: &str| unit.repeat(200_000 / unit.len());
     let cases = [
-        ("dockerfile", String::new()),
-        ("dockerfile", dockerfile.to_string()),
-        ("dockerfile", "RUN <<EOF\n".to_string()),
-        ("dockerfile", "RUN <<\"".to_string()),
-        ("dockerfile", format!("RUN {}\n", long("<<A "))),
-        ("dockerfile", format!("RUN <<{}\n", long("x"))),
-        ("dockerfile", format!("RUN [{}\n", long("\"a\","))),
-        ("dockerfile", long("$")),
-        ("dockerfile", "\0\0FROM a\0\n".to_string()),
-        ("markdown", String::new()),
-        ("markdown", markdown.to_string()),
-        ("markdown", long(">")),
-        ("markdown", long("- ")),
-        ("markdown", long("*a ")),
-        ("markdown", long("[")),
-        ("markdown", long("`")),
-        ("markdown", long("| a ")),
-        ("markdown", "\0# a\0\n\0".to_string()),
+        String::new(),
+        BROKEN_DOCKERFILE.to_string(),
+        "RUN <<EOF\n".to_string(),
+        "RUN <<\"".to_string(),
+        "\0\0FROM a\0\n".to_string(),
     ];
-    for (pack, text) in &cases {
-        let b = Buffer::from_bytes(text.as_bytes());
-        let mut h = Highlighter::start(&b, pack, &g, &pool(), LIMIT);
-        settle(&mut h, &b, &format!("{pack}: {} bytes", text.len())).await;
-        h.spans(0..b.len_chars().min(4096));
+    for text in &cases {
+        survives(&g, "dockerfile", text).await;
     }
-    // cut anywhere
-    for (pack, whole) in [("dockerfile", dockerfile), ("markdown", markdown)] {
+}
+
+async fn markdown_that_is_broken_does_not_stop_the_parser(tok) {
+    let g = grammars(tok);
+    for text in ["", BROKEN_MARKDOWN, "\0# a\0\n\0"] {
+        survives(&g, "markdown", text).await;
+    }
+}
+
+async fn a_document_cut_anywhere_does_not_stop_the_parser(tok) {
+    let g = grammars(tok);
+    for (pack, whole) in [("dockerfile", BROKEN_DOCKERFILE), ("markdown", BROKEN_MARKDOWN)] {
         for end in 0..whole.len() {
-            let b = Buffer::from_bytes(&whole.as_bytes()[..end]);
-            let mut h = Highlighter::start(&b, pack, &g, &pool(), LIMIT);
-            settle(&mut h, &b, &format!("{pack} cut at {end}")).await;
-            h.spans(0..b.len_chars());
+            survives(&g, pack, &whole[..end]).await;
         }
     }
 }
+
+async fn many_heredocs_in_one_dockerfile_line(tok) {
+    survives(&grammars(tok), "dockerfile", &format!("RUN {}\n", long("<<A "))).await;
+}
+
+async fn a_very_long_heredoc_name(tok) {
+    survives(&grammars(tok), "dockerfile", &format!("RUN <<{}\n", long("x"))).await;
+}
+
+async fn a_very_long_exec_form(tok) {
+    survives(&grammars(tok), "dockerfile", &format!("RUN [{}\n", long("\"a\","))).await;
+}
+
+async fn a_very_long_line_of_dollars(tok) {
+    survives(&grammars(tok), "dockerfile", &long("$")).await;
+}
+
+async fn a_very_deep_block_quote(tok) {
+    survives(&grammars(tok), "markdown", &long(">")).await;
+}
+
+async fn a_very_deep_list(tok) {
+    survives(&grammars(tok), "markdown", &long("- ")).await;
+}
+
+async fn many_open_stars(tok) {
+    survives(&grammars(tok), "markdown", &long("*a ")).await;
+}
+
+async fn many_open_brackets(tok) {
+    survives(&grammars(tok), "markdown", &long("[")).await;
+}
+
+async fn many_backticks(tok) {
+    survives(&grammars(tok), "markdown", &long("`")).await;
+}
+
+async fn a_very_long_table_row(tok) {
+    survives(&grammars(tok), "markdown", &long("| a ")).await;
+}
+}
+
+const BROKEN_DOCKERFILE: &str = "# syntax=docker/dockerfile:1\n# escape=`\nFROM a:1@sha256:00 AS b\nRUN <<-EOF\n\techo \"${X:-y}\"\nEOF\nRUN [\"a\", \"b\\\"]\nENV A=1 \\\n  B='2\n";
+const BROKEN_MARKDOWN: &str =
+    "# h\n\n> - [a](b \"c\") *d **e `f\n> ```sh\n> x\n| a | b |\n|---|\n| [ | `\n<div>\n";
+
+/// About 200,000 bytes of UNIT, on one line.
+fn long(unit: &str) -> String {
+    unit.repeat(200_000 / unit.len())
+}
+
+/// TEXT parsed and coloured with the grammar of PACK.
+async fn survives(g: &Grammars, pack: &str, text: &str) {
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, pack, g, &pool(), LIMIT);
+    settle(&mut h, &b, &format!("{pack}: {} bytes", text.len())).await;
+    h.spans(0..b.len_chars().min(4096));
 }
 
 tests! {

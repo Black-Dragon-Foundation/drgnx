@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 use crate::common;
-use crate::cursor::keys;
+use crate::cursor::start_of;
 use crate::explorer::{Wire, app_at, pool, until};
 use crate::pane::{started, until_app};
+use crate::thumb::views;
 
 const ASKS: &str = "Install Markdown support?";
 const GUIDE: (&str, &[u8], bool) = ("guide.md", b"# Title\n\ntext\n", false);
@@ -170,13 +171,19 @@ run!(
 
 run!(a_conflict_wins_over_the_question, |b, rt, dir| {
     let (stub, mut app, file) = asked(b, &rt, dir.path(), "absent");
+    let view = views(&mut app)[0];
+    common::click(&mut app, b, 1, start_of(view, 0));
     common::type_keys(&mut app, b, 1, "my ");
     eitri::fs::write(b, &file, "theirs").unwrap();
     until_app(b, &rt, &mut app, |app| {
         app.window_text(1).contains("changed on disk.")
     });
     assert!(!app.window_text(1).contains(ASKS));
-    assert!(app.window_text(1).contains("my # Title"), "the text stays");
+    let rows = app.window_rows(1);
+    assert!(
+        rows.iter().any(|r| r.contains("my # Title")),
+        "the text stays: {rows:?}"
+    );
     drop((app, stub));
 });
 
@@ -232,9 +239,11 @@ run!(no_hub_no_question, |b, rt, dir| {
     common::configure(&mut app, 1, (1440, 900));
     app.open_now(b, &file).unwrap();
     app.open_named_file(1).unwrap();
-    keys(&mut app, b, &["down"]);
+    until_app(b, &rt, &mut app, |app| {
+        app.window_rows(1).iter().any(|r| r.contains("Title"))
+    });
     let said = app.window_text(1);
-    assert!(said.contains("Title") && !said.contains(ASKS), "{said}");
+    assert!(!said.contains(ASKS), "{said}");
 });
 
 run!(a_removed_pack_is_not_asked_about, |b, rt, dir| {

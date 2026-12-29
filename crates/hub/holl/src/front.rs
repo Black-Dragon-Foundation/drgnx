@@ -1016,6 +1016,10 @@ impl Front {
                     job: caller.job,
                     conn_id: caller.conn_id,
                 };
+                // `drgnx packs install` changed the lock: each follower is told, and the search reads the packs
+                if r.method == "search/packs-reload" {
+                    self.packs.disk_moved();
+                }
                 self.services.forward(*r, Some(caller), s.conn, out);
                 return;
             }
@@ -1654,6 +1658,7 @@ impl Front {
             | Params::SearchStop(_)
             | Params::SearchDelete(_)
             | Params::SearchForgetPin(_)
+            | Params::SearchPacksReload(_)
             | Params::EmbedServeStart(_)
             | Params::EmbedServeStop(_)
             | Params::EmbedServeToken(_)
@@ -1662,14 +1667,6 @@ impl Front {
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),
-            // `drgnx packs install` changed the packs on the disk: the search reads them, and each follower is told
-            p @ Params::SearchPacksReload(_) => arm!({
-                let answer = index::serve(self, p)
-                    .await
-                    .unwrap_or_else(|_| unserved(method));
-                self.packs.disk_moved();
-                answer
-            }),
             // debugging (`debug/*`)
             p @ (Params::DebugConfigs(_)
             | Params::DebugStart(_)

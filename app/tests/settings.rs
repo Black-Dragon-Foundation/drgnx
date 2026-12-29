@@ -50,11 +50,12 @@ fn app_at(
 }
 
 /// The next request that is not the start page's read of the hub's status (`drgnx::embedder`), which the app sends
-/// once the link is ready.
+/// once the link is ready, the reads of the language packs, or the subscription of one more store.
 async fn next_call(stub: &mut Stub) -> serde_json::Value {
+    let others = ["status", "bus/subscribe", "packs/list", "settings/get"];
     loop {
         let request = stub.next().await;
-        if request["method"] != "status" {
+        if !others.iter().any(|m| request["method"] == *m) {
             return request;
         }
     }
