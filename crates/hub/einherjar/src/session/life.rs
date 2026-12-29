@@ -342,6 +342,9 @@ pub struct Row {
     /// says, the same after a restart that keeps the state.
     pub since: Stamp,
     pub turn: TurnMark,
+    /// The number of its last turn, over every process and hub that served it.  A turn's prompt goes to the agent only
+    /// after the row with its number is on the disk, so no number names two turns that an agent worked on.
+    pub turns: u64,
     /// A prompt of the session reached an agent ([`TurnCore::was_ever_told`]); it never goes back to false.
     pub told: bool,
     pub holds: Holds,
@@ -360,6 +363,7 @@ impl Row {
             life: Life::Starting { epoch: 1 },
             since: 0,
             turn: TurnMark::Idle,
+            turns: 0,
             told: false,
             holds: Holds::new(),
             queue: Queue::default(),
@@ -482,6 +486,9 @@ pub enum Event {
     Launching { how: How },
     /// The user's wheel ([`WheelOp`]), or the base measured for the wheel held.
     Wheel(WheelOp),
+    /// The first message of its start, ITEM, that no process took: the row keeps it and says so, also a row that ended
+    /// before an agent heard anything.
+    NotTaken { item: Queued },
 }
 
 /// What the wheel asks of the session's core.
@@ -594,6 +601,19 @@ pub fn transition(
     now: Stamp,
     policy: &Policy,
 ) -> Vec<Effect> {
+    if let Event::NotTaken { item } = ev {
+        let taken = item
+            .request
+            .as_deref()
+            .is_some_and(|r| core.queue().took(r));
+        // an ended row keeps no queue: that its agent was told says that the first message went
+        if !taken && !(matches!(row.life, Life::Ended { .. }) && row.told) {
+            core.not_sent(item);
+            row.keep(core);
+            row.rev += 1;
+        }
+        return Vec::new();
+    }
     if matches!(row.life, Life::Ended { .. }) {
         return vec![Effect::Refused(Refusal::Ended)];
     }
@@ -738,6 +758,7 @@ impl Row {
         if process(&self.life).is_some() {
             self.turn = core.mark();
         }
+        self.turns = self.turns.max(core.turn());
         self.told |= core.was_ever_told();
         self.holds = core.holds();
         self.queue = core.kept();
@@ -1162,6 +1183,8 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             }
             Vec::new()
         }
+        // `transition` took it before the step
+        Event::NotTaken { .. } => Vec::new(),
     }
 }
 
@@ -1237,10 +1260,10 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
 }
 
 /// The session's turn core as the store has it, made once when its cell is made (a new session's, or one read back at
-/// the hub's start): its queue and holds.  The core then lives as long as the cell, across launches
-/// ([`TurnCore::launched`]).
+/// the hub's start): its queue, its holds and its turns' count.  The core then lives as long as the cell, across
+/// launches ([`TurnCore::launched`]).
 pub fn core_of(row: &Row) -> TurnCore {
-    let mut core = TurnCore::restored(row.queue.clone(), row.holds.clone());
+    let mut core = TurnCore::restored(row.queue.clone(), row.holds.clone(), row.turns);
     if row.told {
         core.mark_told();
     }

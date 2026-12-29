@@ -31,21 +31,25 @@ type Cols = (
     Option<i64>,
 );
 
-/// The `queue` column: the queue, and beside its own fields that no prompt of the session ever reached an agent. The
-/// version before this one reads the queue and ignores the word. A column without it is of a session that was told, or
-/// of a version that did not say, and what is not known must not end a session.
+/// The `queue` column: the queue, and beside its own fields that no prompt of the session ever reached an agent and the
+/// number of its last turn. The version before this one reads the queue and ignores both. A column without the word is of
+/// a session that was told, or of a version that did not say, and what is not known must not end a session; one without
+/// the number counts from 0.
 #[derive(Serialize)]
 struct Kept<'a> {
     #[serde(flatten)]
     queue: &'a Queue,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     never_told: bool,
+    turns: u64,
 }
 
 #[derive(Default, Deserialize)]
 struct KeptWord {
     #[serde(default)]
     never_told: bool,
+    #[serde(default)]
+    turns: u64,
 }
 
 /// Whether MARK alone says that a prompt reached the agent.
@@ -68,16 +72,16 @@ fn row_of((life, since, turn, holds, queue, relaunches, rev): Cols) -> Row {
             Some(t) => serde_json::from_str::<TurnMark>(&t)?,
             None => TurnMark::Idle,
         };
-        let never_told = match &queue {
+        let word = match &queue {
             Some(q) => serde_json::from_str::<KeptWord>(q)?,
             None => KeptWord::default(),
-        }
-        .never_told;
+        };
         Ok(Row {
             life: serde_json::from_str::<Life>(&life)?,
             since,
             turn,
-            told: !never_told || says_told(turn),
+            turns: word.turns,
+            told: !word.never_told || says_told(turn),
             holds: match holds {
                 Some(h) => serde_json::from_str::<Holds>(&h)?,
                 None => Holds::new(),
@@ -150,6 +154,7 @@ pub async fn write(
         json(&Kept {
             queue: &row.queue,
             never_told: !row.told,
+            turns: row.turns,
         })?,
         json(&row.relaunches)?,
         row.rev as i64,

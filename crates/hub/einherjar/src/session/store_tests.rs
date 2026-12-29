@@ -49,6 +49,7 @@ fn exited_row() -> Row {
     });
     r.queue.push(Out::user("later".into()), Origin::User, false);
     r.relaunches = vec![3, 5];
+    r.turns = 9;
     r.rev = 4;
     r
 }
