@@ -122,13 +122,12 @@ impl Tool<Ctx> for Code {
                 ));
             };
             let file = read_of(op, &args, &root);
-            let session = session_of(&ctx.1);
             let answer = ctx
                 .0
                 .hub()
-                .code(root, session.clone(), op.to_string(), args)
+                .code(root, session_of(&ctx.1), op.to_string(), args)
                 .await;
-            with_memories(ctx, answer, file, session).await
+            with_memories(ctx, answer, file).await
         })
     }
 }
@@ -147,14 +146,9 @@ fn read_of(op: &str, args: &Value, root: &std::path::Path) -> Option<PathBuf> {
     Some(base.join(path))
 }
 
-/// ANSWER with a line for each memory that is about FILE and that SESSION was not sent yet: the hub tells which
-/// ([`Hub::read_memories`]). An answer that failed stays as it is.
-async fn with_memories(
-    ctx: &Ctx,
-    answer: ToolResult,
-    file: Option<PathBuf>,
-    session: Option<String>,
-) -> ToolResult {
+/// ANSWER with a line for each memory that is about FILE: the hub tells which ([`Hub::read_memories`]). An answer that
+/// failed stays as it is.
+async fn with_memories(ctx: &Ctx, answer: ToolResult, file: Option<PathBuf>) -> ToolResult {
     let Some(file) = file else {
         return answer;
     };
@@ -165,7 +159,7 @@ async fn with_memories(
     else {
         return answer;
     };
-    for line in ctx.0.hub().read_memories(file, session).await {
+    for line in ctx.0.hub().read_memories(file).await {
         text.push('\n');
         text.push_str(&line);
     }

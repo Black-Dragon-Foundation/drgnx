@@ -272,13 +272,9 @@ pub trait Hub: Send + Sync {
         Box::pin(async { None })
     }
 
-    /// The lines that a `code` read of FILE (absolute) adds: one for each memory that is about it and that SESSION was
-    /// not sent yet. The default (no hub): none.
-    fn read_memories(
-        &self,
-        _file: PathBuf,
-        _session: Option<String>,
-    ) -> BoxFuture<'_, Vec<String>> {
+    /// The lines that a `code` read of FILE (absolute) adds: one for each memory that is about it. The default (no hub):
+    /// none.
+    fn read_memories(&self, _file: PathBuf) -> BoxFuture<'_, Vec<String>> {
         Box::pin(async { Vec::new() })
     }
 

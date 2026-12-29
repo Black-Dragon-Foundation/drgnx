@@ -22,7 +22,7 @@ impl Hub for OneLine {
         Box::pin(async { None::<Vec<SessionRow>> })
     }
     fn notify(&self) {}
-    fn read_memories(&self, file: PathBuf, _session: Option<String>) -> BoxFuture<'_, Vec<String>> {
+    fn read_memories(&self, file: PathBuf) -> BoxFuture<'_, Vec<String>> {
         saman::lock(&self.asked).push(file);
         Box::pin(async { vec!["memory memory:1: a fact".to_owned()] })
     }
