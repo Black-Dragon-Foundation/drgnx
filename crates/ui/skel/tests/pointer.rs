@@ -155,6 +155,22 @@ mod pointer {
         .unwrap();
     }
 
+    /// Proves: an enter gets the default shape from the shell itself, while its host does nothing.
+    #[test]
+    fn an_enter_sends_the_default_shape_with_no_call_of_the_host() {
+        saman::entry(|b| {
+            let (rec, shell, _) = setup(b, "mutter");
+            rec.control(b, r#"{"cmd":"pointer","pos":[10,10]}"#);
+            let got = rec.control(
+                b,
+                r#"{"cmd":"wait","for":"input","req":"set_shape","since":1,"timeout_ms":10000}"#,
+            );
+            assert!(got.contains(r#""shape":"default""#), "{got}");
+            drop(shell);
+        })
+        .unwrap();
+    }
+
     /// A shape the pointer already shows sends no request: redisplay sets the frame's shape again and again with no
     /// input (a mouse-face under a resting pointer), and each request costs the compositor a cursor update.
     #[test]

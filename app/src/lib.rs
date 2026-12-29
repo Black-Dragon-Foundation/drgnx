@@ -37,6 +37,7 @@ pub mod palette;
 pub mod pane;
 pub(crate) mod parts;
 pub mod paste;
+pub mod pointer;
 pub mod private;
 pub mod project;
 pub mod quick;

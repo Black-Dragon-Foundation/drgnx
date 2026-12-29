@@ -39,6 +39,7 @@ mod perf;
 mod pieces;
 mod pointer_edges;
 mod pointer_scale;
+mod pointer_shape;
 mod pool_io;
 mod private;
 mod project;
