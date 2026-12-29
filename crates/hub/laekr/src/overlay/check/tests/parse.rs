@@ -343,7 +343,8 @@ fn an_old_missing_brace_at_the_end_keeps_its_mark() {
 
 #[test]
 fn a_new_missing_brace_is_named() {
-    let t = one("src/a.rs", "fn f() {}\n", "fn f() {\n").text();
+    let before = "mod m {\n    fn a() {}\n}\n";
+    let t = one("src/a.rs", before, "mod m {\n    fn a() {}\n").text();
     assert!(t.contains(": parse error: missing `}`\n"), "{t}");
 }
 
@@ -383,4 +384,70 @@ fn one_old_fault_stands_for_one_fault_only() {
         .map(|(_, old)| old)
         .collect();
     assert_eq!(old, [true, false]);
+}
+
+/// The verdict of a new file of BODY, checked on a thread with the stack of a thread of the hub (2 MiB). The first line
+/// of the file is one that the grammar does not know, so that the Rust parser is asked about the whole file. A test that
+/// ends its process here is a red of its own: nextest gives each test a process.
+fn deep(body: String) -> String {
+    let text = format!("fn gap(raw: &S) {{ let _ = &raw.field; }}\n{body}\n");
+    let files = [changed("src/a.rs", None, Some(&text))];
+    saman::spawn_thread_with_stack("hub-sized", Some(2 << 20), move |b| {
+        let set = muninn::parse_worker::test_set(b);
+        let view = Texts(Default::default());
+        check(b, &set, &view, &files, &Commands::default())
+            .unwrap()
+            .text()
+    })
+    .unwrap()
+    .join()
+    .unwrap()
+}
+
+/// A file that nests too deeply for the Rust parser gives an answer: tree-sitter's own, which says that it stands alone.
+fn assert_too_deep(body: String) {
+    let t = deep(body);
+    assert!(
+        t.contains("not confirmed by the Rust parser: src/a.rs (nested too deeply)\n"),
+        "{t}"
+    );
+    assert!(t.contains("src/a.rs:1: parse error"), "{t}");
+}
+
+fn nested(before: &str, open: &str, mid: &str, close: &str, after: &str, n: usize) -> String {
+    format!("{before}{}{mid}{}{after}", open.repeat(n), close.repeat(n))
+}
+
+#[test]
+fn very_deep_brackets_give_an_answer() {
+    assert_too_deep(nested("fn f() { let _ = ", "(", "1", ")", "; }", 100_000));
+}
+
+#[test]
+fn very_deep_blocks_give_an_answer() {
+    assert_too_deep(nested("fn f() ", "{", "", "}", "", 100_000));
+}
+
+#[test]
+fn a_very_long_chain_of_operators_gives_an_answer() {
+    assert_too_deep(nested("fn f() { let _ = 1", " + 1", "", "", "; }", 100_000));
+}
+
+#[test]
+fn a_very_long_chain_of_else_if_gives_an_answer() {
+    let chain = " else if a {}";
+    assert_too_deep(nested(
+        "fn f(a: bool) { if a {}",
+        chain,
+        "",
+        "",
+        " }",
+        100_000,
+    ));
+}
+
+/// The walk over the imports of a file does not call itself once per brace of a `use`.
+#[test]
+fn a_very_deep_use_gives_an_answer() {
+    assert_too_deep(nested("use ", "a::{", "b", "}", ";", 5_000));
 }
