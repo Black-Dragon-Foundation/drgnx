@@ -78,8 +78,15 @@ fn renders_at_s1_and_s2(n: usize) {
                 let png = eitri::fs::read(b, out.join(format!("{name}.png"))).unwrap();
                 // a narrow window has no room for the docks: the pictures say what its status bar shows
                 let narrow = name.contains("-unkept-narrow") || name.contains("-notsaved-narrow");
-                let wide = if narrow { 640 } else { 1440 };
-                assert_eq!(png_size(&png), (wide * m, 900 * m), "{name} at {m}");
+                // the question about a forgotten text has a small window in its picture
+                let (wide, high) = if narrow {
+                    (640, 900)
+                } else if name.starts_with("forget") {
+                    (900, 700)
+                } else {
+                    (1440, 900)
+                };
+                assert_eq!(png_size(&png), (wide * m, high * m), "{name} at {m}");
                 let facts: serde_json::Value = serde_json::from_slice(
                     &eitri::fs::read(b, out.join(format!("{name}-facts.json"))).unwrap(),
                 )
@@ -117,9 +124,14 @@ fn renders_at_s1_and_s2(n: usize) {
                     .any(|p| name.starts_with(p))
                 {
                     3
-                } else if ["history-tile", "history-more"]
-                    .iter()
-                    .any(|p| name.starts_with(p))
+                } else if [
+                    "history-tile",
+                    "history-more",
+                    // the small list at the filter of the Explorer
+                    "clipboard-smallfield",
+                ]
+                .iter()
+                .any(|p| name.starts_with(p))
                     || name.starts_with("clipboard")
                         && ![
                             "clipboard-empty",
@@ -141,18 +153,20 @@ fn renders_at_s1_and_s2(n: usize) {
                 let g = 6 * m;
                 assert!(cards.len() >= shown, "{name} has {} cards", cards.len());
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
-                assert_eq!(at(0, "x"), g);
+                assert_eq!(at(0, "x"), g, "{name}");
                 if shown > 2 {
-                    assert_eq!(at(0, "w"), 248 * m);
+                    assert_eq!(at(0, "w"), 248 * m, "{name}");
                 }
                 for i in 1..shown {
-                    assert_eq!(at(i, "x"), at(i - 1, "x") + at(i - 1, "w") + g);
+                    assert_eq!(at(i, "x"), at(i - 1, "x") + at(i - 1, "w") + g, "{name}");
                 }
-                assert_eq!(at(shown - 1, "x") + at(shown - 1, "w") + g, 1440 * m);
-                assert_eq!(at(0, "y"), 38 * m, "below the title row");
+                let right = at(shown - 1, "x") + at(shown - 1, "w") + g;
+                assert_eq!(right, i64::from(wide) * m, "{name}");
+                assert_eq!(at(0, "y"), 38 * m, "{name}: below the title row");
                 // the low Clipboard is below the file
                 let low = usize::from(name.starts_with("clipboard-low"));
-                assert_eq!(at(low, "y") + at(low, "h"), (900 - 24) * m);
+                let bottom = at(low, "y") + at(low, "h");
+                assert_eq!(bottom, (i64::from(high) - 24) * m, "{name}");
             }
         }
     })
@@ -738,14 +752,14 @@ fn the_scenes_of_the_clipboard_show_their_states() {
             ("clipboard-medium-dark", "This project"),
             (
                 "clipboard-deletednohit-dark",
-                "Deletions below 20 characters are not in this list.",
+                "Deletions below 20 characters are only in History.",
             ),
             ("clipboard-nocopied-dark", "Nothing copied yet."),
             ("clipboard-nooutside-dark", "Nothing from outside yet."),
             ("clipboard-nohere-dark", "Nothing from this project yet."),
             (
                 "clipboard-undo-dark",
-                "Not deleted: this text is still in the undo steps of gateway.rs.",
+                "It is still in the history of gateway.rs.",
             ),
             // the time of the picture, not of now
             ("clipboard-undo-dark", "today 14:40"),

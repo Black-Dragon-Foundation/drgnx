@@ -151,12 +151,12 @@ run!(
         list_shows(&mut app, "Pasting from another program");
         assert_eq!(app.window_rows(1), ["alpha beta", "gamma"]);
         clip.give.send(Ok("theirs".to_owned())).unwrap();
-        // the first row is what a paste takes, so the row after it goes in
+        // the first row is what a paste takes, so the row after it goes in; its preview has the same text, so the list has
+        // to be closed
         until_app(b, &rt, &mut app, |app| {
             common::turn(app, b, 1);
-            app.window_rows(1) == ["alpha beta", "gammagamma"]
+            !is_open(app) && app.window_rows(1) == ["alpha beta", "gammagamma"]
         });
-        assert!(!is_open(&mut app));
     }
 );
 

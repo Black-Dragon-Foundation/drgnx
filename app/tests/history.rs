@@ -70,16 +70,18 @@ fn rows(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) -> Vec<String>
     app.past_rows(1).map(|(_, rows)| rows).unwrap_or_default()
 }
 
-/// Down until the selected row has WORDS.
+/// Up or down until the selected row has WORDS: a view opens at its first change, which can be below them.
 #[track_caller]
 fn pick(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, words: &str) {
     let all = rows(b, rt, app);
     for _ in 0..all.len() {
         let now = rows(b, rt, app);
-        if now.iter().any(|r| r.starts_with('>') && r.contains(words)) {
+        let on = now.iter().position(|r| r.starts_with('>'));
+        if on.is_some_and(|on| now[on].contains(words)) {
             return;
         }
-        keys(app, b, &["down"]);
+        let to = now.iter().position(|r| r.contains(words));
+        keys(app, b, &[if to < on { "up" } else { "down" }]);
     }
     panic!("no row {words}: {all:#?}");
 }
