@@ -548,7 +548,7 @@ fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
         ui.row(move |ui| {
             ui.spacer();
             ui.text(move |r| it.time(r))
-                .style(Style::Small)
+                .style(Style::Digits)
                 .colour(T::Subtle)
                 .strong_selected();
         })

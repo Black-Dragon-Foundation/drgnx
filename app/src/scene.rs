@@ -39,7 +39,7 @@ use std::sync::mpsc;
 /// notice of typing and saving, and `file-pasting` a paste that waits for its text. A `clipboard` scene is the Clipboard
 /// beside a file (docs/develop/clipboard.md names its states). A `kit` scene is every part of the kit in every state, with
 /// its name.
-pub const SCENES: [(&str, &str); 184] = [
+pub const SCENES: [(&str, &str); 185] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -215,6 +215,7 @@ pub const SCENES: [(&str, &str); 184] = [
     ("clipboard-nocopied-dark", "dark"),
     ("clipboard-nooutside-dark", "dark"),
     ("clipboard-nohere-dark", "dark"),
+    ("clipboard-heredeleted-dark", "dark"),
     ("clipboard-undo-dark", "dark"),
     ("clipboard-long-dark", "dark"),
     ("clipboard-readonly-dark", "dark"),

@@ -655,6 +655,10 @@ fn the_scenes_of_the_clipboard_show_their_states() {
             ("clipboard-name-dark", "Paste into reconnect-after-the"),
             ("clipboard-rtl-dark", "\u{645}\u{631}\u{62d}\u{628}\u{627}"),
             ("clipboard-here-dark", "All, this project"),
+            (
+                "clipboard-heredeleted-dark",
+                "Nothing deleted in this project yet.",
+            ),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             let text = facts["text"].as_str().expect("the text");

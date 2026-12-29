@@ -304,7 +304,7 @@ fn made(scene: &str) -> Made {
         "other" => out.no_disk = Some(NoDisk::OtherProgram),
         "newer" => out.no_disk = Some(NoDisk::Newer { version: 2 }),
         // the scene deletes a line of the open file
-        "nodeleted" | "undo" => out.left.clear(),
+        "nodeleted" | "heredeleted" | "undo" => out.left.clear(),
         "nocopied" => out.pieces.clear(),
         "nooutside" => out
             .pieces
@@ -354,7 +354,9 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
             };
             2
         ],
-        "nodeleted" | "nocopied" | "nooutside" | "nohere" | "undo" | "here" => Vec::new(),
+        "nodeleted" | "nocopied" | "nooutside" | "nohere" | "heredeleted" | "undo" | "here" => {
+            Vec::new()
+        }
         "secret" | "large" | "long" | "rtl" => down(3),
         "asked" | "ignored" | "failed" | "medium" | "open" => down(4),
         "narrow" => down(7),
@@ -484,14 +486,15 @@ pub(super) fn draw(
     if scene == "undo" {
         app.clip.hold_deletions_at(at((0, 14, 40)));
     }
-    let filter = match scene {
-        "deleted" | "nodeleted" | "deletednohit" | "undo" => Some("clipboard.filter-deleted"),
-        "nocopied" => Some("clipboard.filter-copied"),
-        "nooutside" => Some("clipboard.filter-outside"),
-        "nohere" | "here" => Some("clipboard.this-project"),
-        _ => None,
+    let filters: &[&str] = match scene {
+        "deleted" | "nodeleted" | "deletednohit" | "undo" => &["clipboard.filter-deleted"],
+        "nocopied" => &["clipboard.filter-copied"],
+        "nooutside" => &["clipboard.filter-outside"],
+        "nohere" | "here" => &["clipboard.this-project"],
+        "heredeleted" => &["clipboard.this-project", "clipboard.filter-deleted"],
+        _ => &[],
     };
-    if let Some(id) = filter {
+    for id in filters {
         app.clip_command(b, WINDOW, id)?;
         show(b, app, theme)?;
     }
