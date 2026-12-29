@@ -188,7 +188,10 @@ pub fn advance(
 /// Whether text of role R joins letters into ligatures: code does not, in a file and in the row of a list (the look's
 /// `.code`).
 fn ligatures(r: Role) -> bool {
-    !matches!(r, Role::Code | Role::CodeItalic | Role::ListCode)
+    !matches!(
+        r,
+        Role::Code | Role::CodeItalic | Role::ListCode | Role::ListCodeItalic
+    )
 }
 
 /// The font's glyph id inside glyph key G (the key also carries the subpixel bin).

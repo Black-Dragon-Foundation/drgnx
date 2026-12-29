@@ -32,6 +32,7 @@ use super::{Deco, Drawn, Gutter, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
 use crate::items::{Emit, Placed};
 use crate::layout::LpRect;
+use crate::layout::text::{ELLIPSIS, ellipsize};
 
 /// The other writers' tag anchors, and each anchor's name and colour by its sprite key.
 struct TagSet<'a> {
@@ -89,8 +90,11 @@ const FOLD_CHEVRON: u64 = 0xf9;
 /// The tint and the bar of a preview, and the word on it.
 pub(super) const PREVIEW: u64 = 0xf8;
 pub(super) const PREVIEW_CHIP: u64 = 0xf7;
-/// The hairline round what a search found.
+/// The hairline round what a search found, and the corner of its tint, logical px.
 const MATCH: u64 = 0xf6;
+const MATCH_RADIUS: f32 = 2.0;
+/// The edges of the row of a preview that is in the round corner of its card.
+pub(super) const PREVIEW_CORNER: u64 = 0xf5;
 
 /// The row that the scroll bar's thumb is filed under: no text has this many rows. The marks of the cursors are its
 /// piece 1.
@@ -149,6 +153,8 @@ struct Back {
 struct Shaped {
     pieces: Vec<(Arc<TextRun>, i32, Token)>,
     columns: columns::Row,
+    /// It has the letters of the code in a list.
+    small: bool,
 }
 
 /// The mark of a closed fold as it is drawn: its left and right edge and where the text that closes the fold starts and
@@ -176,12 +182,14 @@ fn on_selection(colour: Token, strong: bool) -> Token {
     }
 }
 
-/// The role of text in the colour COLOUR: the look writes a comment in italic.
-fn role_of(colour: Token) -> Role {
-    if colour == Token::Comment {
-        Role::CodeItalic
-    } else {
-        Role::Code
+/// The role of text in the colour COLOUR: the look writes a comment in italic, also in a preview, where its colour is the
+/// stronger one. SMALL: the letters of the code in a list.
+fn role_of(colour: Token, small: bool) -> Role {
+    match (matches!(colour, Token::Comment | Token::Faded), small) {
+        (false, false) => Role::Code,
+        (true, false) => Role::CodeItalic,
+        (false, true) => Role::ListCode,
+        (true, true) => Role::ListCodeItalic,
     }
 }
 
@@ -205,13 +213,15 @@ fn gaps_in(text: &str, from: u32, gaps: &[(u32, i32)]) -> Vec<(usize, i32)> {
 
 /// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it, with the room of
 /// GAPS (at which column, how many px) between them. The pieces go as far as a view WIDTH px wide with column LEFT at its
-/// edge can show. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour.
+/// edge can show. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour. SMALL: it
+/// has the letters of the code in a list. CUT: a row that does not fit ends in dots.
 fn shape_row(
     b: &saman::Blocking,
     (fonts, cache, scale): (&Fonts, &mut LineCache, &Scale),
     (line, from, cell): (&skuggsja::DisplayLine, u32, f32),
     gaps: &[(u32, i32)],
     (left, width): (u32, i32),
+    (small, cut): (bool, bool),
 ) -> Shaped {
     let text = line.text.as_str();
     let chars: Vec<usize> = text
@@ -238,9 +248,16 @@ fn shape_row(
         let from = pieces.last().map_or(0, |p| p.0.end);
         pieces.push((from..end, None));
     }
+    let dots = role_of(Token::Fg, small);
+    let dots = if cut {
+        cache.get(b, fonts, dots, ELLIPSIS, None, scale).width()
+    } else {
+        0
+    };
     let mut shaped = Shaped {
         pieces: Vec::with_capacity(pieces.len()),
         columns: columns::Row::new(from, cell),
+        small,
     };
     for (r, token) in pieces {
         let piece = &text[chars[r.start]..chars[r.end]];
@@ -248,9 +265,28 @@ fn shape_row(
             continue;
         }
         let token = token.unwrap_or(Token::Fg);
-        let run = cache.get(b, fonts, role_of(token), piece, None, scale);
+        let role = role_of(token, small);
+        let run = cache.get(b, fonts, role, piece, None, scale);
         let room = gaps.iter().find(|g| g.0 == r.start).map_or(0, |g| g.1);
         let x = shaped.columns.end().1 + room;
+        if cut {
+            let mut with = shaped.columns.clone();
+            with.piece(piece, x, &run);
+            let room = width.saturating_sub(x.saturating_sub(with.edge_of(left)));
+            // the last one can have the room of the dots
+            let rest = &text[chars[r.start]..];
+            if run.width() > room - dots
+                && cache.get(b, fonts, role, rest, None, scale).width() > room
+            {
+                let words = ellipsize(b, fonts, role, rest, room, scale);
+                if !words.is_empty() {
+                    let run = cache.get(b, fonts, role, &words, None, scale);
+                    shaped.columns.piece(&words, x, &run);
+                    shaped.pieces.push((run, x, token));
+                }
+                break;
+            }
+        }
         shaped.columns.piece(piece, x, &run);
         shaped.pieces.push((run, x, token));
         let (col, end) = shaped.columns.end();
@@ -289,10 +325,16 @@ impl Emit<'_> {
                 self.floats.len() - 1
             }
         };
+        // the card that the view is in, for its corners
+        let up = |x: &BlockId| tree.get(*x).and_then(|n| n.parent);
+        let is_card = |x: &BlockId| matches!(tree.get(*x).map(|n| &n.kind), Some(Kind::Card(_)));
+        let card = std::iter::successors(n.parent, up).find(is_card);
+        let card = card.and_then(|x| self.lay.placed.get(&x));
+        let card = card.map(|p| p.rect.to_px(self.scale));
         let drawn = match src {
             Source::View(v) => {
                 let at = Placed { r, clip };
-                self.view_rows(b2, (name, gutter), v.key(), at, vin, float)?
+                self.view_rows(b2, (name, gutter, card), v.key(), at, vin, float)?
             }
             Source::Excerpts(x) => self.excerpt_rows(b2, name, x.key(), r, clip)?,
         };
@@ -309,12 +351,13 @@ impl Emit<'_> {
             .max(1)
     }
 
-    /// Row text TEXT as item ID in its row ROW_R (device px), clipped to CLIP, in the colour COLOUR; the x after it.
+    /// Row text TEXT (SMALL: in the letters of the code in a list) as item ID in its row ROW_R (device px), clipped to CLIP,
+    /// in the colour COLOUR; the x after it.
     fn row_text(
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        text: &str,
+        (text, small): (&str, bool),
         row_r: Rect,
         clip: Rect,
         colour: Token,
@@ -322,24 +365,26 @@ impl Emit<'_> {
         if text.is_empty() {
             return Ok(row_r.x);
         }
-        let run = self
-            .cache
-            .get(b, self.fonts, role_of(colour), text, None, self.scale);
-        self.place_run(b, id, &run, row_r, clip, colour)?;
+        let role = role_of(colour, small);
+        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
+        self.place_run(b, id, (&run, small), row_r, clip, colour)?;
         Ok(row_r.x + run.width())
     }
 
-    /// The shaped text RUN as item ID from the start of ROW_R, clipped to it and to CLIP, in the colour COLOUR.
+    /// The shaped text RUN (SMALL: in the letters of the code in a list) as item ID from the start of ROW_R, clipped to it
+    /// and to CLIP, in the colour COLOUR.
     fn place_run(
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        run: &TextRun,
+        (run, small): (&TextRun, bool),
         row_r: Rect,
         clip: Rect,
         colour: Token,
     ) -> villa::Result<()> {
-        self.place_role(b, id, (run, Role::Code), row_r, clip, colour)
+        // one base line for the letters of a row, also where some of them are italic
+        let role = role_of(Token::Fg, small);
+        self.place_role(b, id, (run, role), row_r, clip, colour)
     }
 
     /// [`Emit::place_run`] for a RUN of the role ROLE: it stands in the middle of ROW_R by the height of its own letters.
@@ -387,6 +432,7 @@ impl Emit<'_> {
             }
             let at = Rect::new(Px(x), Px(row_r.y), Px(right - x), Px(row_r.h));
             let end = x.saturating_add(run.width());
+            let run = (&**run, shaped.small);
             let ink = on_selection(*token, strong);
             let over = &selected[selected.partition_point(|s| s.1 <= x)..];
             let over = &over[..over.partition_point(|s| s.0 < end)];
@@ -509,11 +555,12 @@ impl Emit<'_> {
         }
     }
 
-    /// A view of the pane with key PANE: its rows, its backgrounds, and its overlay into float FLOAT.
+    /// A view of the pane with key PANE: its rows, its backgrounds, and its overlay into float FLOAT. CARD is where the card
+    /// that it is in stands.
     fn view_rows(
         &mut self,
         b: &saman::Blocking,
-        (name, gutter_of): (BlockName, Gutter),
+        (name, gutter_of, card): (BlockName, Gutter, Option<Rect>),
         pane: tafl::Key,
         Placed { r, clip }: Placed,
         vin: &ViewIn,
@@ -522,8 +569,11 @@ impl Emit<'_> {
         let s = self.scale;
         let eff = s.effective();
         let lh = self.code_lh(b);
+        // a part of a file has the letters of the code in a list, on the lines of a file
+        let small = matches!(gutter_of, Gutter::Part { .. });
+        let letters = role_of(Token::Fg, small);
         // the advance of one column, as the shaper gives it (not rounded to a px: columns add it up)
-        let cell_px = stafr::advance(b, self.fonts, Role::Code, "0", None, s);
+        let cell_px = stafr::advance(b, self.fonts, letters, "0", None, s);
         // one read of the store for the whole view: its buffer and its cursors (no IO, nothing waits under it)
         let store = self.text.store.clone();
         let st = store.state();
@@ -770,6 +820,7 @@ impl Emit<'_> {
                     (line, from_of(line), cell_px),
                     &gaps_of(line.row),
                     (at.col, r.w),
+                    (small, false),
                 );
                 let was = u32::try_from(was).unwrap_or(u32::MAX);
                 left = shaped.columns.side(at.col, was, r.w, measure.caret());
@@ -787,6 +838,7 @@ impl Emit<'_> {
                     (line, from_of(line), cell_px),
                     &gaps_of(line.row),
                     (left, r.w),
+                    (small, small),
                 );
                 columns.insert(line.row, shaped.columns.clone());
                 shapes.insert(line.row, shaped);
@@ -843,7 +895,14 @@ impl Emit<'_> {
             };
             let closing = skuggsja::coloured(map, buf, closing, hl);
             let fonts = (self.fonts, &mut *self.cache, s);
-            let tail = shape_row(b, fonts, (&closing, 0, cell_px), &[], (0, r.w));
+            let tail = shape_row(
+                b,
+                fonts,
+                (&closing, 0, cell_px),
+                &[],
+                (0, r.w),
+                (small, false),
+            );
             let over =
                 |k: &Back| k.deco == Deco::Selection && k.from <= line.chars.end && k.to >= f.to;
             let mark = FoldMark {
@@ -936,6 +995,12 @@ impl Emit<'_> {
                     let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
                     drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
                     let fill = self.theme.colour(bk.colour).to_argb();
+                    // the corners of a match are those of a match in a text of the kit
+                    let radius = if bk.deco == Deco::Match {
+                        Lp(MATCH_RADIUS).to_px_f32(s)
+                    } else {
+                        radius
+                    };
                     let q = if bk.deco == Deco::Presented {
                         let line = Lp(1.0).to_px(s).0.max(1);
                         Prim::Quad {
@@ -1094,7 +1159,7 @@ impl Emit<'_> {
             let end = map.to_display(buf, head);
             let from = end.col.saturating_sub(skuggsja::tabs::cols(text, TAB));
             if shown(end.row) {
-                let m = self.fonts.metrics(b, Role::Code, s);
+                let m = self.fonts.metrics(b, letters, s);
                 let base = y_of(end.row) + (lh + m.ascent.0 - m.descent.0) / 2;
                 for (i, (x0, x1)) in (0..).zip(parts_of(end.row, from, end.col)) {
                     overlay.push(Prim::Quad {
@@ -1153,6 +1218,7 @@ impl Emit<'_> {
             clip: whole.intersect(&clip),
             high: lh,
             y_of: &y_of,
+            card,
         };
         p.rows = columns;
         for q in quads {
@@ -1163,7 +1229,7 @@ impl Emit<'_> {
             if let Some(number) = number {
                 let w = self
                     .cache
-                    .get(b, self.fonts, Role::Code, number, None, s)
+                    .get(b, self.fonts, letters, number, None, s)
                     .width();
                 let right = whole.x + gutter - Lp(number_gap).to_px(s).0;
                 let at = Rect::new(Px(right - w), Px(row_r.y), Px(w), Px(lh));
@@ -1174,7 +1240,8 @@ impl Emit<'_> {
                 } else {
                     Token::Subtle
                 };
-                self.row_text(b, id, number, at, whole.intersect(&clip), ink)?;
+                let words = (number.as_str(), small);
+                self.row_text(b, id, words, at, whole.intersect(&clip), ink)?;
             }
             let selected = picked.get(&line.row).map_or(&[][..], Vec::as_slice);
             let inside = r.intersect(&clip);
@@ -1429,7 +1496,7 @@ impl Emit<'_> {
             self.row_text(
                 b,
                 row_id(name, row as u64, 1),
-                &text,
+                (&text, false),
                 row_r,
                 r.intersect(&clip),
                 Token::Fg,

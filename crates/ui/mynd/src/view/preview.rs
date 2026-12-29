@@ -20,7 +20,7 @@ use stafr::Role;
 use tafl::{Engine, Obj, Origin};
 use vefr::{Buffer, Edit, Stamp};
 
-use super::rows::{PREVIEW, PREVIEW_CHIP, piece_id, self_lp};
+use super::rows::{PREVIEW, PREVIEW_CHIP, PREVIEW_CORNER, piece_id, self_lp};
 use super::{Drawn, PastePlace, ViewModel, thousands};
 use crate::block::BlockName;
 use crate::host::Documents;
@@ -391,7 +391,7 @@ impl Highlights for Colours<'_> {
             let end = chars.end.min(p.now.start + n);
             if let Some(code) = self.code.filter(|_| at < end) {
                 let a = from + (at - p.now.start);
-                take(code, a..a + (end - at), at);
+                take(&OnTint(code), a..a + (end - at), at);
             }
             if let Some(more) = &p.more {
                 let said = more.start.max(chars.start)..more.end.min(chars.end);
@@ -416,11 +416,28 @@ impl Highlights for Muted {
     }
 }
 
+/// The colours of a text on the tint of a preview: the one of a comment is too weak there.
+struct OnTint<'a>(&'a Highlighter);
+
+impl Highlights for OnTint<'_> {
+    fn spans(&self, chars: Range<usize>) -> Vec<(Range<usize>, Token)> {
+        let mut out = self.0.spans(chars);
+        for (_, token) in &mut out {
+            if *token == Token::Comment {
+                *token = Token::Faded;
+            }
+        }
+        out
+    }
+}
+
 /// Where a view's rows are, device px: the left edge of the text, the whole view, and the height of a row.
 pub(super) struct Rows<'a> {
     pub x: i32,
     pub whole: Rect,
     pub clip: Rect,
+    /// Where the card that the view is in stands.
+    pub card: Option<Rect>,
     pub high: i32,
     pub y_of: &'a dyn Fn(u64) -> i32,
 }
@@ -456,13 +473,34 @@ impl Emit<'_> {
             // the tint of a text in a line has round corners, but not at the bar
             let round = if band.alone { corner } else { 0.0 };
             let square = quad(area.x, y, (round.ceil() as i32).min(area.w));
+            // where the view is in the round lower corner of its card, the tint has that corner
+            let deep = self.theme.metric(Token::RCard).to_px_f32(s);
+            let deep_px = deep.ceil() as i32;
+            let low = rows.card.map(|c| (c.x + c.w, c.y + c.h));
+            let low = low.filter(|(x, z)| x - right < deep_px && z - (y + rows.high) < deep_px);
+            if let Some((x, z)) = low {
+                let id = |sub| piece_id(name, band.row, PREVIEW_CORNER, sub);
+                let (from_x, from_y) = (area.x - deep_px, y - deep_px);
+                self.push_content(Prim::Clip {
+                    id: id(0),
+                    rect: area.intersect(&clip),
+                });
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, band.row, PREVIEW, 0),
+                    rect: Rect::new(Px(from_x), Px(from_y), Px(x - from_x), Px(z - from_y)),
+                    radius: deep,
+                    fill: tint,
+                });
+                self.push_content(Prim::Unclip { id: id(1) });
+            }
+            let bar_at = quad(bar, y, wide);
             for (sub, rect, radius, fill) in [
                 (0, area, round, tint),
                 (2, square, 0.0, tint),
-                (1, quad(bar, y, wide), 0.0, accent),
+                (1, bar_at, 0.0, accent),
             ] {
                 let rect = rect.intersect(&clip);
-                if rect.w > 0 && rect.h > 0 {
+                if rect.w > 0 && rect.h > 0 && (sub != 0 || low.is_none()) {
                     self.push_content(Prim::Quad {
                         id: piece_id(name, band.row, PREVIEW, sub),
                         rect,
@@ -491,7 +529,7 @@ impl Emit<'_> {
             let Some(text_end) = band.first else {
                 continue;
             };
-            let run = self.cache.get(b, self.fonts, Role::Section, WORD, None, s);
+            let run = self.cache.get(b, self.fonts, Role::Tag, WORD, None, s);
             let w = run.width() + 2 * px(CHIP_PAD);
             let last = rows.whole.x + rows.whole.w - px(CHIP_RIGHT) - w;
             let after = rows.x + text_end + px(ROOM_AFTER + CHIP_AFTER);
@@ -519,7 +557,7 @@ impl Emit<'_> {
                 Px(chip.h),
             );
             let id = piece_id(name, band.row, PREVIEW_CHIP, 2);
-            self.place_role(b, id, (&run, Role::Section), at, rows.clip, Token::Fg)?;
+            self.place_role(b, id, (&run, Role::Tag), at, rows.clip, Token::Fg)?;
         }
         Ok(())
     }

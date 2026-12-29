@@ -101,6 +101,10 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::ListCode => (TextRole::ListCode, mot::Token::Fg),
         Style::Link => (TextRole::Button, mot::Token::Accent),
         Style::LinkSmall => (TextRole::ButtonSmall, mot::Token::Accent),
+        Style::Group => (TextRole::Group, mot::Token::Muted),
+        Style::State => (TextRole::State, mot::Token::Fg),
+        Style::Medium => (TextRole::UiMedium, mot::Token::Fg),
+        Style::Control => (TextRole::Button, mot::Token::Fg),
     }
 }
 

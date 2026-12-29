@@ -43,6 +43,39 @@ fn the_display_role_is_the_looks_page_title() {
     assert!(Role::ALL.contains(&Role::Display));
 }
 
+// Proves: the sizes of the Clipboard's picture, each a setting of its own; and the italic of the code in a list follows its
+// setting, as the one of the code in a file does.
+#[test]
+fn the_roles_of_the_clipboard_have_the_sizes_of_its_picture() {
+    let mut f = FontSettings::default();
+    for (role, name, want) in [
+        (Role::Group, "group", (12.0, 600, 16.0)),
+        (Role::Tag, "tag", (10.5, 600, 16.0)),
+        (Role::State, "state", (14.0, 600, 20.0)),
+        (Role::UiMedium, "ui-medium", (13.0, 500, 18.0)),
+    ] {
+        let got = f.get(role);
+        let got = (got.size.0, got.weight, got.line_height.0);
+        assert_eq!((role.name(), got), (name, want));
+        assert!(Role::ALL.contains(&role), "{name} has no setting");
+    }
+    let code = f.get(Role::Code).clone();
+    f.set(
+        Role::ListCode,
+        RoleFont::new("DejaVu Sans Mono", 11.0, 500, 17.0),
+    );
+    let want = RoleFont {
+        italic: true,
+        ..f.get(Role::ListCode).clone()
+    };
+    assert_eq!(f.get(Role::ListCodeItalic), &want);
+    let want = RoleFont {
+        italic: true,
+        ..code
+    };
+    assert_eq!(f.get(Role::CodeItalic), &want);
+}
+
 #[test]
 fn no_notdef_over_the_2000_codepoint_set() {
     saman::entry(|b| {

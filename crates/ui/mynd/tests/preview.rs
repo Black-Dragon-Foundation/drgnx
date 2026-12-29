@@ -252,6 +252,48 @@ fn a_text_in_a_line_has_room_beside_it_and_whole_lines_have_the_width_of_the_vie
     .unwrap();
 }
 
+// Proves: the tint of a preview at the bottom of a card has the round corners of the card, and stays in its rows.
+#[test]
+fn the_tint_of_a_preview_stays_in_the_round_corner_of_its_card() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "a\n\n"));
+        let high = (3 * line_h(b2, &w)) as f32;
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
+            ui.card(mynd::Level::Raised, move |ui| {
+                ui.view(v).line_numbers().width(Lp(400.0)).height(Lp(high));
+            })
+            .width(Lp(400.0));
+        });
+        docs.place_cursors(&mut e, v, &[[(1, 0), (1, 0)]]);
+        docs.show_preview(&mut e, v, ("X\nY\nZ\nZ\nZ", None), "text")
+            .expect("the preview");
+        let prims = common::content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let tint = w.theme.colour(mot::Token::AccentTint).to_argb();
+        let round = w.theme.metric(mot::Token::RCard).0;
+        let mut clip = None;
+        let mut seen = Vec::new();
+        for p in &prims {
+            match p {
+                glitnir::prim::Prim::Clip { rect, .. } => clip = Some(*rect),
+                glitnir::prim::Prim::Unclip { .. } => clip = None,
+                glitnir::prim::Prim::Quad {
+                    rect, radius, fill, ..
+                } if *fill == tint => {
+                    let shows = clip.map_or(*rect, |c| rect.intersect(&c));
+                    seen.push((shows.y, shows.y + shows.h, *radius));
+                }
+                _ => {}
+            }
+        }
+        let lh = line_h(b2, &w);
+        assert_eq!(seen, [(lh, 2 * lh, 0.0), (2 * lh, 3 * lh, round)]);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_preview_has_the_colours_of_its_language() {
     saman::entry(|b2| {
@@ -278,14 +320,20 @@ fn a_preview_has_the_colours_of_its_language() {
             });
             // the file itself is plain text: only the preview has a keyword
             let (_, i, v) = opened(b2, &sb, (&mut docs, &mut e, &mut w), "a\n\n", &[(1, 0)]);
-            docs.show_preview(&mut e, v, ("fn main() {}", None), "rust")
+            docs.show_preview(&mut e, v, ("fn main() {} // why", None), "rust")
                 .expect("the preview");
             frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
             a_turn().await;
             assert!(rx.try_recv().is_ok(), "the parse never ended");
             let runs = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
-            let kw = w.theme.colour(mot::Token::Kw).to_argb();
-            assert!(runs.iter().any(|r| r.0 == kw), "{runs:?}");
+            let has = |t: mot::Token| {
+                let ink = w.theme.colour(t).to_argb();
+                runs.iter().any(|r| r.0 == ink)
+            };
+            assert!(has(mot::Token::Kw), "{runs:?}");
+            // the colour of a comment is too weak on the tint
+            let comment = (has(mot::Token::Comment), has(mot::Token::Faded));
+            assert_eq!(comment, (false, true), "{runs:?}");
         });
     })
     .unwrap();

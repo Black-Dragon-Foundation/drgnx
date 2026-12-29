@@ -80,9 +80,12 @@ and `ui.keycap`.
 | `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
-(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `mark` (the code font, 11 px 600) and
-`list-code` (the code font, 12.5 px: code in the row of a list). `Style::Link` and `Style::LinkSmall` are words in a row that
-a click runs something on: the `button` roles in the accent.
+(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `group` (12 px 600: the heading of a
+group of rows), `tag` (10.5 px 600: the word on a tag in a text), `state` (14 px 600: the title of a page that has nothing
+to show), `ui-medium` (13 px 500: the words of a setting in a page), `mark` (the code font, 11 px 600) and `list-code`
+(the code font, 12.5 px: code in the row of a list, and the text of a view with `line_numbers_from`, on the lines of a
+file). `Style::Link` and `Style::LinkSmall` are words in a row that a click runs something on: the `button` roles in the
+accent.
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's

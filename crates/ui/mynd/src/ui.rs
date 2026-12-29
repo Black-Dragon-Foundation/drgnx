@@ -239,8 +239,8 @@ impl BlockRef<'_> {
     pub fn unseen(&mut self) -> &mut Self {
         self.mods(|m| m.unseen = true)
     }
-    /// The block's ring takes the focus colour while the focus is in it.
-    pub(crate) fn focus_within(&mut self) -> &mut Self {
+    /// The block's ring takes the focus colour while the focus is in it, with a soft line outside it.
+    pub fn focus_within(&mut self) -> &mut Self {
         self.mods(|m| m.focus_within = true)
     }
     /// The block takes the window's focus at the first frame where the window has none: the first action of a page.

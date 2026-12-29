@@ -358,6 +358,18 @@ fn a_match_has_a_hairline_or_in_high_contrast_a_line_under_it() {
             let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
             let c = |t: Token| w.theme.colour(t).to_argb();
             let wide = docs.view_decorations(view_block(&docs, i))[0].1.w.0 as i32;
+            // the corners of a match in a text of the kit: 2 px, and the hairline outside of it
+            for p in &prims {
+                match p {
+                    Prim::Quad { radius, fill, .. } if *fill == c(Token::AccentTint) => {
+                        assert_eq!(*radius, 2.0, "{theme}");
+                    }
+                    Prim::Ring { radius, argb, .. } if *argb == c(Token::Accent) => {
+                        assert_eq!(*radius, 3.0, "{theme}");
+                    }
+                    _ => {}
+                }
+            }
             let ring = prims
                 .iter()
                 .any(|p| matches!(p, Prim::Ring { argb, .. } if *argb == c(Token::Accent)));
@@ -813,6 +825,65 @@ fn a_part_of_a_file_has_the_numbers_of_the_file() {
         assert!(numbers.iter().all(|w| *w * 2 > text[0] * 4), "{runs:?}");
         let at_text = runs.iter().find(|r| r.0 == fg).map(|r| r.1);
         assert!(at_text > Some(53), "the gutter did not grow: {runs:?}");
+    })
+    .unwrap();
+}
+
+// Proves: the text of a part of a file has the smaller letters of the code in a list on the lines of a file, and a line
+// that does not fit ends in three dots with no letter cut and its beginning there, also one from right to left. The text
+// of a file has neither.
+#[test]
+fn a_part_of_a_file_has_smaller_letters_and_ends_a_long_line_in_dots() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627} ".repeat(40);
+        let text = format!("xx\n{}\n{arabic}", "x".repeat(200));
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &text));
+        let mut drawn = |part: bool| {
+            let (i, _) = editor(&mut docs, &mut e, doc, 300.0, 600.0, move |ui, v| {
+                let view = ui.view(v).width(Lp(300.0)).height(Lp(600.0));
+                if part {
+                    view.line_numbers_from(1).read_only();
+                } else {
+                    view.line_numbers();
+                }
+            });
+            let fg = w.theme.colour(Token::Fg).to_argb();
+            let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            let runs = prims.into_iter().filter_map(|p| match p {
+                Prim::Text { run, .. } if run.color == fg => Some(run),
+                _ => None,
+            });
+            runs.collect::<Vec<_>>()
+        };
+        let (file, part) = (drawn(false), drawn(true));
+        assert_eq!((file.len(), part.len()), (3, 3));
+        // the text goes from 53 to the strip of the scroll bar
+        let edge = 300 - 12;
+        let end = |r: &glitnir::text::TextRun| r.x + r.width();
+        assert!(end(&file[1]) > edge, "the line of a file is not cut");
+        let sizes = |r: &glitnir::text::TextRun| r.glyphs[0].key.size_px;
+        assert!(sizes(&part[0]) < sizes(&file[0]), "the letters");
+        assert_eq!(
+            part[1].baseline - part[0].baseline,
+            file[1].baseline - file[0].baseline,
+            "the height of a line"
+        );
+        for r in &part[1..] {
+            assert!(end(r) <= edge, "a letter is cut at {}", end(r));
+            assert!(end(r) > edge - 20, "it is too short: {}", end(r));
+            assert!(r.glyphs.iter().any(|g| g.cluster == 0), "no beginning");
+        }
+        // the last sign of the text is no letter of its words, which are there again and again; the dots of an Arabic text
+        // can have another font, so the glyph's number alone says nothing
+        for r in &part[1..] {
+            let glyph = |g: &glitnir::text::PlacedGlyph| stafr::glyph_of(&g.key);
+            let last = r.glyphs.iter().max_by_key(|g| g.cluster).expect("a glyph");
+            let same = r.glyphs.iter().filter(|g| glyph(g) == glyph(last)).count();
+            assert_eq!(same, 1, "no dots at the end");
+        }
     })
     .unwrap();
 }

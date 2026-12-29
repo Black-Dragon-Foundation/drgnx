@@ -16,6 +16,8 @@ pub enum Role {
     SmallCode,
     /// Code in a list's row (12.5 px, as the row's other text).
     ListCode,
+    /// [`Role::ListCode`] in italic, with no settings of its own.
+    ListCodeItalic,
     Heading,
     Caption,
     Title,
@@ -35,10 +37,18 @@ pub enum Role {
     Section,
     /// A git letter (the code font, 11 px, weight 600).
     Mark,
+    /// The heading of a group of rows in a list (12 px, weight 600).
+    Group,
+    /// A small word on a tag in a text (10.5 px, weight 600).
+    Tag,
+    /// The title of a page that has nothing to show (14 px, weight 600).
+    State,
+    /// The words of a setting in a page (13 px, weight 500).
+    UiMedium,
 }
 
 impl Role {
-    pub const ALL: [Role; 17] = [
+    pub const ALL: [Role; 21] = [
         Role::Ui,
         Role::UiStrong,
         Role::UiItalic,
@@ -56,6 +66,10 @@ impl Role {
         Role::Small,
         Role::Section,
         Role::Mark,
+        Role::Group,
+        Role::Tag,
+        Role::State,
+        Role::UiMedium,
     ];
 
     /// The role's name in a setting key (`font.<name>.family`).
@@ -68,6 +82,7 @@ impl Role {
             Role::CodeItalic => "code-italic",
             Role::SmallCode => "small-code",
             Role::ListCode => "list-code",
+            Role::ListCodeItalic => "list-code-italic",
             Role::Heading => "heading",
             Role::Caption => "caption",
             Role::Title => "title",
@@ -79,6 +94,10 @@ impl Role {
             Role::Small => "small",
             Role::Section => "section",
             Role::Mark => "mark",
+            Role::Group => "group",
+            Role::Tag => "tag",
+            Role::State => "state",
+            Role::UiMedium => "ui-medium",
         }
     }
 
@@ -116,9 +135,9 @@ impl RoleFont {
 /// A font for every role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
-    roles: [RoleFont; 17],
-    /// [`Role::Code`] in italic, kept by [`FontSettings::set`].
-    code_italic: RoleFont,
+    roles: [RoleFont; Role::ALL.len()],
+    /// [`Role::Code`] and [`Role::ListCode`] in italic, kept by [`FontSettings::set`].
+    italics: [RoleFont; 2],
     quality: TextQuality,
 }
 
@@ -128,11 +147,12 @@ impl Default for FontSettings {
     fn default() -> FontSettings {
         let ui = |size: f32, weight: u16, lh: f32| RoleFont::new("Adwaita Sans", size, weight, lh);
         let code = |size: f32, lh: f32| RoleFont::new("JetBrains Mono", size, 400, lh);
+        let italic = |font: RoleFont| RoleFont {
+            italic: true,
+            ..font
+        };
         FontSettings {
-            code_italic: RoleFont {
-                italic: true,
-                ..code(13.5, 21.0)
-            },
+            italics: [italic(code(13.5, 21.0)), italic(code(12.5, 18.0))],
             roles: [
                 ui(13.0, 400, 18.0),
                 ui(13.0, 600, 18.0),
@@ -154,6 +174,10 @@ impl Default for FontSettings {
                 ui(12.0, 400, 16.0),
                 ui(11.5, 600, 16.0),
                 RoleFont::new("JetBrains Mono", 11.0, 600, 15.0),
+                ui(12.0, 600, 16.0),
+                ui(10.5, 600, 16.0),
+                ui(14.0, 600, 20.0),
+                ui(13.0, 500, 18.0),
             ],
             quality: TextQuality::default(),
         }
@@ -163,21 +187,26 @@ impl Default for FontSettings {
 impl FontSettings {
     pub fn get(&self, role: Role) -> &RoleFont {
         match role {
-            Role::CodeItalic => &self.code_italic,
+            Role::CodeItalic => &self.italics[0],
+            Role::ListCodeItalic => &self.italics[1],
             _ => &self.roles[role.index()],
         }
     }
 
     pub fn set(&mut self, role: Role, font: RoleFont) {
-        if role == Role::Code {
-            self.code_italic = RoleFont {
+        let of = match role {
+            Role::Code => Some(0),
+            Role::ListCode => Some(1),
+            Role::CodeItalic | Role::ListCodeItalic => return,
+            _ => None,
+        };
+        if let Some(i) = of {
+            self.italics[i] = RoleFont {
                 italic: true,
                 ..font.clone()
             };
         }
-        if role != Role::CodeItalic {
-            self.roles[role.index()] = font;
-        }
+        self.roles[role.index()] = font;
     }
 
     /// The text quality (`text.*`): part of the fonts, so a change is a new generation and no old mask is found again.

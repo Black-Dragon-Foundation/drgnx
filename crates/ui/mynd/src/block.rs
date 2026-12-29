@@ -88,6 +88,14 @@ pub enum Style {
     /// [`Style::Small`] (12 px).
     Link,
     LinkSmall,
+    /// The heading of a group of rows in a list (12 px, 600, muted).
+    Group,
+    /// The title of a page that has nothing to show (14 px, 600).
+    State,
+    /// The words of a setting in a page (13 px, 500).
+    Medium,
+    /// The words of a control that is no command button (12.5 px, 500).
+    Control,
 }
 
 /// A track's padding, logical px.
