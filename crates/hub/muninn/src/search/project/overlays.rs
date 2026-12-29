@@ -657,6 +657,7 @@ impl Project {
             .merge_trims
             .load(std::sync::atomic::Ordering::SeqCst)
     }
+
     /// Waits until no seed, check, re-check or sweep of the trees runs, and the merges they asked for are done.
     pub async fn settle_trees(&self) {
         loop {

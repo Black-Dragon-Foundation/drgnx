@@ -1442,6 +1442,7 @@ fn a_file_that_cannot_be_given_now_leaves_its_level_as_it_was() {
     })
     .unwrap();
 }
+
 #[test]
 fn clearing_a_projects_overrides_leaves_the_others() {
     saman::entry(|b| {

@@ -237,6 +237,7 @@ impl std::fmt::Debug for Held {
         write!(f, "Held({})", self.bytes)
     }
 }
+
 #[cfg(test)]
 mod tests {
     //! test-pattern: pure (D): a status text and this process's own allocator; no clock, no wait.

@@ -1539,6 +1539,8 @@ async fn agent_start(
                 Asked::NotNow(why) => {
                     steps.next(t, &why).await;
                     if !runner::waits::lives(f, &wsid) {
+                        f.manager().st().trees.remove(&wsid);
+                        forget_delegation(f, &wsid).await;
                         return Err(villa::Error::unavailable(format!(
                             "the worker ended before it had its task: {why}"
                         )));
