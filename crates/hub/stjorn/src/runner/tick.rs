@@ -609,6 +609,10 @@ pub async fn start(
     let body = match crate::brief::for_dispatch(front.as_ref(), tid, Some(&sid)).await {
         Ok(body) => body,
         Err(why) => {
+            tracing::warn!(
+                task = tid,
+                "a task's worker is ended, it has no brief: {why}"
+            );
             annall::done(front.agents().kill(&sid).await, "tick");
             let why = format!("no brief for its worker: {why}");
             raise_card(front, &svc, job, Some(tid), "agent", &why, json!({})).await?;
@@ -630,6 +634,10 @@ pub async fn start(
         ..Default::default()
     };
     let Some(out) = crate::cleared::judged(front.as_ref(), facts, prompt).await else {
+        tracing::warn!(
+            task = tid,
+            "a task's worker is ended: the deny list keeps the task from agents, or it cannot be asked"
+        );
         annall::done(front.agents().kill(&sid).await, "tick");
         let why = "no brief for its worker: the deny list keeps this task from agents, or it cannot be asked";
         raise_card(front, &svc, job, Some(tid), "agent", why, json!({})).await?;

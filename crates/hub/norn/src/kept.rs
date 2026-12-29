@@ -706,11 +706,19 @@ pub async fn held_paths(deny: &SharedDeny, root: Option<String>, paths: Vec<Stri
 
 /// Which of the records IDS must not go to an agent now, by id. A list that cannot be asked keeps out all of them.
 pub async fn held_of(db: &CoordDb, deny: &SharedDeny, ids: Vec<String>) -> BTreeSet<String> {
-    let kept = match kept_out(db, deny).await {
-        Ok(kept) => kept,
-        Err(_) => return ids.into_iter().collect(),
-    };
-    if kept.judge(ids.clone()).await.is_err() {
+    let looked = deny.look().await;
+    if let Some(why) = looked.failed() {
+        tracing::warn!(
+            "{} records are kept from an agent: the deny list cannot be asked: {why}",
+            ids.len()
+        );
+    }
+    let kept = kept_by(db, looked.door());
+    if let Err(e) = kept.judge(ids.clone()).await {
+        tracing::warn!(
+            "{} records are kept from an agent: they cannot be judged: {e}",
+            ids.len()
+        );
         return ids.into_iter().collect();
     }
     ids.into_iter().filter(|id| kept.keeps(id)).collect()
