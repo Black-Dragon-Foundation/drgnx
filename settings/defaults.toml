@@ -489,6 +489,14 @@ kind = "list"
 default = []
 doc = "Files and folders that keep no history, as absolute paths. A folder stands for all files under it, so a project folder turns the history of that project off."
 [[setting]]
+name = "agents.panel.group-after"
+kind = "int"
+default = 10
+min = 1
+max = 1000
+doc = "With more agents than this the Agents panel puts them in groups that open and close. Only the group of the agents that need you is open at first."
+
+[[setting]]
 name = "font.ui.family"
 kind = "str"
 default = "Adwaita Sans"
@@ -1099,6 +1107,78 @@ default = 16.0
 min = 4.0
 max = 400.0
 doc = "The height of a line of a section title, in logical pixels."
+
+[[setting]]
+name = "font.time.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the times in a narrow row."
+
+[[setting]]
+name = "font.time.size"
+kind = "float"
+default = 11.5
+min = 4.0
+max = 200.0
+doc = "The size of the times in a narrow row, in logical pixels."
+
+[[setting]]
+name = "font.time.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of the times in a narrow row, 100 to 900."
+
+[[setting]]
+name = "font.time.italic"
+kind = "bool"
+default = false
+doc = "Whether the times in a narrow row are italic."
+
+[[setting]]
+name = "font.time.line-height"
+kind = "float"
+default = 16.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a time in a narrow row, in logical pixels."
+
+[[setting]]
+name = "font.sign.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the letters in an agent's disc."
+
+[[setting]]
+name = "font.sign.size"
+kind = "float"
+default = 9.0
+min = 4.0
+max = 200.0
+doc = "The size of the letters in an agent's disc, in logical pixels."
+
+[[setting]]
+name = "font.sign.weight"
+kind = "int"
+default = 700
+min = 100
+max = 900
+doc = "The weight of the letters in an agent's disc, 100 to 900."
+
+[[setting]]
+name = "font.sign.italic"
+kind = "bool"
+default = false
+doc = "Whether the letters in an agent's disc are italic."
+
+[[setting]]
+name = "font.sign.line-height"
+kind = "float"
+default = 12.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of the letters in an agent's disc, in logical pixels."
 
 [[setting]]
 name = "font.mark.family"

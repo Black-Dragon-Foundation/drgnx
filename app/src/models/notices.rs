@@ -40,7 +40,9 @@ tafl::model! {
 
 /// The commands that a notice's button runs in the window that shows it. A notice of the hub can name others: those have
 /// no button here.
-const BUTTONS: [&str; 5] = [
+const BUTTONS: [&str; 7] = [
+    "agent.next-needs-you",
+    "agent.copy-setup",
     "file.open-unsaved",
     "file.open-changed",
     "file.show-kept",

@@ -77,7 +77,9 @@ fn renders_at_s1_and_s2(n: usize) {
                 let _code = drgnx::scene::run(b, &a).unwrap();
                 let png = eitri::fs::read(b, out.join(format!("{name}.png"))).unwrap();
                 // a narrow window has no room for the docks: the pictures say what its status bar shows
-                let narrow = name.contains("-unkept-narrow") || name.contains("-notsaved-narrow");
+                let narrow = ["unkept", "notsaved", "strip", "drawer"]
+                    .iter()
+                    .any(|s| name.contains(&format!("-{s}-narrow")));
                 // the question about a forgotten text has a small window in its picture
                 let (wide, high) = if narrow {
                     (640, 900)
@@ -129,6 +131,8 @@ fn renders_at_s1_and_s2(n: usize) {
                     "history-more",
                     // the small list at the filter of the Explorer
                     "clipboard-smallfield",
+                    // the file and the panel
+                    "agents",
                 ]
                 .iter()
                 .any(|p| name.starts_with(p))

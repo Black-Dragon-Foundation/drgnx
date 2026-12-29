@@ -261,6 +261,8 @@ pub trait Agents: Send + Sync {
     /// SOURCE no longer pauses session ID's turn running (its hold on the queue stays).
     fn drop_pending(&self, id: &str, source: HoldSource) -> Result<(), Error>;
     fn cancel_after_tool(&self, id: &str, source: HoldSource) -> Result<(), Error>;
+    /// The rows IDS of the Agents panel changed in a part that is not the session's own (its budget's card or limit).
+    fn rows_changed(&self, ids: Vec<String>);
     /// A session started as CALLER (`agents/start`).
     fn start<'a>(
         &'a self,

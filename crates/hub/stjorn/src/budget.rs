@@ -23,6 +23,8 @@
 
 use crate::dispatch::Caller;
 use crate::host::Host;
+use norn::store::CoordError;
+use runstav::methods::agent_rows::RefusalData;
 use runstav::methods::matrix::{Limit, Unit};
 use runstav::methods::timeline::{
     BudgetEvent, BudgetGetParams, BudgetHeld, BudgetNode, BudgetRaiseParams, BudgetRaised,
@@ -47,6 +49,13 @@ pub const PACE_WINDOW: f64 = 24.0 * 3600.0;
 pub struct Hit {
     pub scope: BudgetScope,
     pub unit: Unit,
+    pub limit: f64,
+    pub spent: f64,
+}
+
+/// A scope's own limit, and what was spent against it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limited {
     pub limit: f64,
     pub spent: f64,
 }
@@ -355,6 +364,19 @@ fn meter_key(provider: &str, window: &str) -> String {
 
 fn is_dollars(unit: Unit) -> bool {
     matches!(unit, Unit::Usd | Unit::UsdEst)
+}
+
+/// Whether a scope's limits in A and B are the same limit: of one unit, or the two dollar limits of a JOINT scope.
+fn one_limit(joint: bool, a: Unit, b: Unit) -> bool {
+    a == b || (joint && is_dollars(a) && is_dollars(b))
+}
+
+/// KEY's own limit in UNIT.
+fn limit_of(st: &St, key: &str, unit: Unit) -> Option<f64> {
+    let joint = st.joint.contains(key);
+    let mut own = st.limits.get(key).into_iter().flatten();
+    own.find(|l| one_limit(joint, l.unit, unit))
+        .map(|l| l.amount)
 }
 
 /// What KEY spent against a limit in UNIT: that unit's spend, or for a joint scope's dollar limit the measured and
@@ -668,20 +690,36 @@ impl Budgets {
         hits
     }
 
-    /// SCOPE's LIMITS over its own: a unit LIMITS names is replaced, the others stay (a raise of `usd` keeps the
-    /// `limit-share`), and a joint scope stays joint.  The limits it still reaches are returned, as by [`Budgets::set`].
-    pub fn raise(&self, scope: &BudgetScope, limits: Vec<Limit>) -> Vec<Hit> {
-        let (mut merged, joint) = {
-            let st = self.st();
-            let k = key(scope);
-            (
-                st.limits.get(&k).cloned().unwrap_or_default(),
-                st.joint.contains(&k),
-            )
-        };
-        merged.retain(|l| !limits.iter().any(|n| n.unit == l.unit));
-        merged.extend(limits);
-        self.set_limits(scope, merged, joint)
+    /// SCOPE's limit in UNIT goes from SEEN to TO, in one step; its other units stay (a joint scope's two dollar
+    /// limits are one).  None, and nothing changed: the limit is not SEEN now.  Else the hit when TO is reached too, as
+    /// by [`Budgets::set`].  The caller saves.
+    pub fn raise(&self, scope: &BudgetScope, unit: Unit, seen: f64, to: f64) -> Option<Vec<Hit>> {
+        let k = key(scope);
+        let mut st = self.st();
+        let now = limit_of(&st, &k, unit)?;
+        // the wire's text of a number may end in another last digit
+        if (now - seen).abs() > 1e-9 * now.abs() {
+            return None;
+        }
+        let joint = st.joint.contains(&k);
+        for l in st.limits.get_mut(&k).into_iter().flatten() {
+            if one_limit(joint, l.unit, unit) {
+                l.amount = to;
+            }
+        }
+        st.hit
+            .retain(|(hk, hu)| *hk != k || !one_limit(joint, *hu, unit));
+        Some(reached(&mut st, &k, Some(unit)))
+    }
+
+    /// SCOPE's own limit in UNIT as it is now, and what it spent against it.
+    pub fn limit_now(&self, scope: &BudgetScope, unit: Unit) -> Option<Limited> {
+        let st = self.st();
+        let k = key(scope);
+        Some(Limited {
+            limit: limit_of(&st, &k, unit)?,
+            spent: spent_against(&st, &k, unit),
+        })
     }
 
     /// The nearest scope at or above SCOPE whose own limit its spend has reached: what holds SCOPE's sessions paused.
@@ -1377,11 +1415,21 @@ pub async fn set(f: &dyn Host, _: &Caller, p: BudgetSetParams) -> Result<BudgetV
     b.save();
     b.notify(hits);
     refresh_scope(f, &p.scope).await;
+    f.agents().rows_changed(sessions_under(f, &p.scope));
     Ok(b.view(&p.scope))
 }
 
-/// `budget/raise`: card P.card (an open `budget` card) is settled as a raise; its scope (the one that hit, never
-/// the run above it) gets P.limits over its other units.  With P.resume, a job's card resumes its job
+/// The sessions at or below SCOPE.
+fn sessions_under(f: &dyn Host, scope: &BudgetScope) -> Vec<String> {
+    let members = f.budgets().members(scope);
+    let sessions = members.iter().filter_map(session_of);
+    sessions.map(str::to_owned).collect()
+}
+
+/// `budget/raise`: card P.card (an open `budget` card) is settled as a raise; the limit that it is about (its scope's,
+/// the one that hit, never the run's above it) goes from P.seen to P.limit, and its other units stay.  The card and
+/// the limit change in one write, so that a second raise from the same limit changes nothing; its refusal says the
+/// limit as it is now ([`RefusalData::LimitChanged`]).  With P.resume, a job's card resumes its job
 /// ([`crate::runner::fallback::resume`]) and any other card sends each session it paused the continue ("resumed by
 /// you"), except where a limit still holds them: those are named in `held`, with the scope that holds them.
 pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<BudgetRaised, Error> {
@@ -1397,37 +1445,43 @@ pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<Bud
     if card.kind.as_deref() != Some("budget") {
         return Err(invalid(format!("Card {cid} is not a budget card")));
     }
+    let (scope, unit) =
+        about(&card).ok_or_else(|| invalid(format!("Card {cid} names no scope and unit")))?;
+    let b = f.budgets();
+    let refused = |why: String| {
+        let limit = b.limit_now(&scope, unit).map(|now| now.limit);
+        invalid(why).with_data(json!(RefusalData::LimitChanged { limit }))
+    };
     if card.state.as_deref() != Some("open") {
-        return Err(invalid(format!("Card {cid} is already settled")));
+        return Err(refused(format!("Card {cid} is already settled")));
     }
     let mut data = card.data.clone().unwrap_or(Value::Null);
-    let scope: BudgetScope = data
-        .get("scope")
-        .cloned()
-        .and_then(|s| serde_json::from_value(s).ok())
-        .ok_or_else(|| invalid(format!("Card {cid} names no scope")))?;
-    let limits = p.limits.into_inner();
-    data["raised"] = json!(limits);
-    let settled = f
+    let (seen, to) = (p.seen, p.limit);
+    data["raised"] = json!([Limit { amount: to, unit }]);
+    let (budgets, of) = (b.clone(), scope.clone());
+    let raised = f
         .writer()
         .write(c, "cards/settle", move |tx| {
-            let settled = norn::write::cards::card_settle(tx, cid, "raise", now())?;
-            if settled {
-                let set = norn::write::cards::CardSet {
-                    title: None,
-                    data: Some(data),
-                };
-                norn::write::cards::card_set(tx, cid, set, now())?;
+            if !norn::write::cards::card_settle(tx, cid, "raise", now())? {
+                return Ok(None);
             }
-            Ok(settled)
+            let set = norn::write::cards::CardSet {
+                title: None,
+                data: Some(data),
+            };
+            norn::write::cards::card_set(tx, cid, set, now())?;
+            // last, and its refusal takes the card's change back
+            let hits = budgets.raise(&of, unit, seen, to);
+            hits.map(Some)
+                .ok_or_else(|| CoordError::Refused("the limit changed".to_owned()))
         })
-        .await
-        .map_err(crate::coord::fail)?;
-    if !settled {
-        return Err(invalid(format!("Card {cid} is already settled")));
-    }
-    let b = &f.budgets();
-    let hits = b.raise(&scope, limits);
+        .await;
+    let hits = match raised {
+        Ok(Some(hits)) => hits,
+        Ok(None) => return Err(refused(format!("Card {cid} is already settled"))),
+        Err(CoordError::Refused(why)) => return Err(refused(why)),
+        Err(e) => return Err(crate::coord::fail(e)),
+    };
     b.save();
     b.notify(hits);
     refresh_scope(f, &scope).await;
@@ -1441,6 +1495,7 @@ pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<Bud
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
+    f.agents().rows_changed(paused.clone());
     let (mut resumed, mut held) = (Vec::new(), Vec::new());
     // each session the card paused: still held, or its hold lifted when LIFT (nothing above holds it) and (with
     // RESUME) sent the continue
@@ -1490,6 +1545,16 @@ pub async fn raise(f: &dyn Host, c: &Caller, p: BudgetRaiseParams) -> Result<Bud
         resumed,
         held,
     })
+}
+
+/// What a budget card is about: the scope whose limit is used up, and the limit's unit.
+pub fn about(card: &norn::read::cards::Card) -> Option<(BudgetScope, Unit)> {
+    let data = card.data.as_ref()?;
+    let part = |name: &str| data.get(name).cloned();
+    Some((
+        serde_json::from_value(part("scope")?).ok()?,
+        serde_json::from_value(part("unit")?).ok()?,
+    ))
 }
 
 pub async fn pace(f: &dyn Host, _: &Caller, p: PaceParams) -> Result<Paces, Error> {
@@ -1566,12 +1631,7 @@ pub async fn broadcast_changes(f: Arc<dyn Host>) {
 }
 
 async fn reached_limit(f: &dyn Host, h: &Hit) {
-    let sessions: Vec<String> = f
-        .budgets()
-        .members(&h.scope)
-        .iter()
-        .filter_map(|s| session_of(s).map(str::to_string))
-        .collect();
+    let sessions = sessions_under(f, &h.scope);
     for sid in &sessions {
         // a session that has exited or is unknown is not paused
         annall::done(
@@ -1605,6 +1665,7 @@ async fn reached_limit(f: &dyn Host, h: &Hit) {
                 f.broadcast("budget-limit", json!({"card": id, "data": data}));
             }
         }
+        f.agents().rows_changed(sessions);
         return;
     }
     let card = norn::write::cards::NewCard {
@@ -1627,6 +1688,7 @@ async fn reached_limit(f: &dyn Host, h: &Hit) {
         Ok(id) => {
             f.writer().signals.wrote();
             f.broadcast("budget-limit", json!({"card": id, "data": data}));
+            f.agents().rows_changed(sessions);
         }
         Err(e) => tracing::warn!("a budget card was not made: {e}"),
     }

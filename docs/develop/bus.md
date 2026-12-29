@@ -54,6 +54,9 @@ changes in a watched folder, and one for each watched folder of a repository who
 the folder, as path text that keeps every byte of its name ([the hub](hub.md), "The Explorer's listing"); the editor
 lists it again. A subscriber that resyncs lists every folder it keeps again.
 
+In the editor one task follows the store `agents` for all windows and views, and the thread of the windows gives the
+changes to the one copy of the rows ([the Agents panel](agents-panel.md)).
+
 `disk-pressure/<device>` is the pressure of one disk, the one state that every store on it shares (`urdr::disk`). The disk
 is the one owner (a `Volatile`, made when the hub gives a store of the disk a bus) and publishes one change, with the delta
 kind `disk_pressure` (`disk`, `state`, `held_by`, `why`, `at_ms`), for each move of the pressure, never a repeat.

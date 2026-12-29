@@ -195,6 +195,34 @@ impl Documents {
         let Some((b, list)) = found else {
             return false;
         };
+        self.scroll_list(e, b, list, by)
+    }
+
+    /// A key on list B that is only read: it scrolls it by a line or by what is in view; whether K is such a key.
+    pub(crate) fn read_key(&mut self, e: &mut Engine, b: BlockId, k: lykill::Named) -> bool {
+        use lykill::Named;
+        let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return false;
+        };
+        let list = *list;
+        let line = crate::kit::size::CODE_LINE;
+        let page = self.placed(b).map_or(line, |p| p.rect.h.0 - line).max(line);
+        let far = 1.0e6;
+        let by = match k {
+            Named::Down => line,
+            Named::Up => -line,
+            Named::PageDown => page,
+            Named::PageUp => -page,
+            Named::End => far,
+            Named::Home => -far,
+            _ => return false,
+        };
+        self.scroll_list(e, b, list, Wheel::Px(by));
+        true
+    }
+
+    /// Move the rows LIST of list block B by BY; whether they moved.
+    fn scroll_list(&mut self, e: &mut Engine, b: BlockId, list: tafl::AnyList, by: Wheel) -> bool {
         list.pull(e);
         let len = list.len_now(e);
         let Some(heights) = self.lay.heights.get(&b) else {

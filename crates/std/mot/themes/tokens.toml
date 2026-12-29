@@ -181,6 +181,11 @@ kind = "colour"
 doc = "attention chip background"
 
 [[token]]
+name = "attention-fg"
+kind = "colour"
+doc = "the words that say what needs the user, on the attention tint: at least 4.5:1 there"
+
+[[token]]
 name = "accent-tint"
 kind = "colour"
 doc = "accent chip background"

@@ -3,12 +3,12 @@
 
 use crate::common;
 
-use common::{at, content_prims, engine, frame, win};
+use common::{File, at, content_prims, engine, files, frame, win};
 use glitnir::prim::Prim;
 use kvardi::Lp;
 use mot::Token;
 use mynd::kit::{State, Tone, size};
-use mynd::{Args, BoxFact, Documents};
+use mynd::{Args, BoxFact, Documents, Dot, Size};
 
 /// The boxes of a document that shows BUILD's parts.
 fn boxes(build: impl Fn(&mut mynd::Ui) + 'static) -> Vec<BoxFact> {
@@ -1003,4 +1003,270 @@ fn the_box_of_a_marked_row_is_filled_and_has_its_number() {
             assert_eq!(runs(&marked)[0].2, c(Token::OnAccent), "{theme}");
         }
     }
+}
+// Proves: a row that flows puts what does not fit in the next line, with its gap between the lines too, and the lines of
+// a dialog's buttons stand at the end edge.
+#[test]
+fn a_row_that_flows_goes_on_in_the_next_line() {
+    let places = |end: bool| {
+        let all = boxes(move |ui| {
+            let mut row = ui.row(|ui| {
+                for name in ["one", "two", "three"] {
+                    ui.row(move |ui| {
+                        ui.label(name);
+                    })
+                    .width(Lp(150.0))
+                    .height(Lp(26.0));
+                }
+            });
+            row.gap(Lp(8.0)).width(Size::Fill(1.0));
+            if end {
+                row.flow_end();
+            } else {
+                row.flow();
+            }
+        });
+        let at = |t: &str| text(&all, t).rect;
+        let (one, two, three) = (at("one"), at("two"), at("three"));
+        assert_eq!(one.y, two.y);
+        assert_eq!(three.y.0 - one.y.0, 34.0);
+        [one.x.0, two.x.0, three.x.0]
+    };
+    assert_eq!(places(false), [0.0, 158.0, 0.0]);
+    assert_eq!(places(true), [92.0, 250.0, 250.0]);
+}
+
+/// The top of what stands under a list of N rows, each 30 high, in a pane 600 high whose foot takes 100. MOST: the most
+/// height of the list; none: it gives way to the foot.
+fn under_a_list(n: usize, most: Option<f32>) -> f32 {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, n);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(move |ui| {
+                let mut list = ui.list(l, |ui, f| {
+                    ui.row(move |ui| {
+                        ui.text(move |r| f.name(r).to_string());
+                    })
+                    .height(Lp(30.0));
+                });
+                match most {
+                    Some(lp) => list.max_height(lp),
+                    None => list.shrink(),
+                };
+                ui.row(|ui| {
+                    ui.label("foot");
+                })
+                .height(Lp(100.0));
+            })
+            .height(Size::Fill(1.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        // the first frame learns the heights of the rows
+        for _ in 0..2 {
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        }
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        let foot = all.iter().rfind(|x| x.kind == "row").expect("a foot");
+        assert_eq!(foot.rect.h.0, 100.0);
+        foot.rect.y.0
+    })
+    .unwrap()
+}
+
+// Proves: a list that shrinks is as high as its rows, and gives way only when its pane is full; one with a most height
+// stops there.
+#[test]
+fn a_list_is_as_high_as_its_rows_until_its_room_ends() {
+    assert_eq!(under_a_list(3, None), 90.0);
+    assert_eq!(under_a_list(40, None), 500.0);
+    assert_eq!(under_a_list(3, Some(180.0)), 90.0);
+    assert_eq!(under_a_list(40, Some(180.0)), 180.0);
+}
+
+// Proves: each state has a dot of its own: only what runs has a halo, and what is off is a ring.
+#[test]
+fn a_dot_has_the_colour_of_its_state() {
+    let of = |dot: Dot| {
+        let (prims, _, t) = drawn(move |ui| ui.dot(move |_| dot));
+        let (fills, rings) = surfaces(&prims);
+        let fills: Vec<u32> = fills.into_iter().map(|f| f.0).collect();
+        let rings: Vec<u32> = rings.into_iter().map(|r| r.0).collect();
+        (fills, rings, t)
+    };
+    for (dot, fill, ring) in [
+        (Dot::Runs, Some(Token::Accent), Some(Token::AccentTint)),
+        (Dot::Done, Some(Token::Ok), None),
+        (Dot::NeedsYou, Some(Token::Attention), None),
+        (Dot::Waits, Some(Token::Subtle), None),
+        (Dot::Failed, Some(Token::Error), None),
+        (Dot::Off, None, Some(Token::Subtle)),
+    ] {
+        let (fills, rings, t) = of(dot);
+        let c = |x: Option<Token>| -> Vec<u32> {
+            x.into_iter().map(|x| t.colour(x).to_argb()).collect()
+        };
+        assert_eq!((fills, rings), (c(fill), c(ring)), "{dot:?}");
+    }
+}
+
+// Proves: a disc with two letters is wider, and the number of a button stands on its corner in the colour of what needs
+// the user.
+#[test]
+fn a_disc_fits_its_sign_and_a_badge_stands_on_its_button() {
+    let all = boxes(|ui| {
+        ui.disc("C", Token::A1);
+        ui.disc("C2", Token::A1);
+    });
+    let discs = all.iter().filter(|x| x.kind == "row");
+    let wide: Vec<f32> = discs.map(|x| x.rect.w.0).collect();
+    assert_eq!(wide, [size::DISC, size::DISC_WIDE]);
+    let badge = |words: &'static str| {
+        let (prims, _, t) = drawn(move |ui| {
+            ui.icon_button(mynd::Icon("bot"), "Agents", "a.run")
+                .badge(words);
+        });
+        let want = t.colour(Token::Attention).to_argb();
+        surfaces(&prims).0.iter().any(|f| f.0 == want)
+    };
+    assert!(badge("3") && !badge(""));
+}
+
+// Proves: a button that ends something is drawn in the colour of an error, and has no ring at rest.
+#[test]
+fn a_button_that_ends_something_has_the_surface_of_an_error() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.command_button("a.run").danger();
+    });
+    let (fills, rings) = surfaces(&prims);
+    let radius = t.metric(Token::RBtn).0;
+    assert_eq!(fills, [(t.colour(Token::Error).to_argb(), radius)]);
+    assert!(rings.is_empty(), "{rings:?}");
+}
+
+// Proves: the box of a question has the soft line of a field with the keys only while something in it has them.
+#[test]
+fn a_box_that_asks_shows_whether_it_has_the_keys() {
+    let ask = |keys: bool| {
+        move |ui: &mut mynd::Ui| {
+            ui.ask_box(move |ui| {
+                let mut b = ui.command_button("a.run");
+                if keys {
+                    b.autofocus();
+                }
+            });
+        }
+    };
+    for keys in [false, true] {
+        let (prims, _, t) = drawn(ask(keys));
+        let soft = t.colour(Token::AccentTint).to_argb();
+        let rings = surfaces(&prims).1;
+        assert_eq!(rings.iter().any(|r| r.0 == soft), keys, "{rings:?}");
+        // high contrast has one ring: the one of the keys, or the box's own
+        let (prims, _, t) = drawn_in("high-contrast", ask(keys));
+        let own = t.colour(Token::Attention).to_argb();
+        let rings = surfaces(&prims).1;
+        assert_eq!(rings.iter().any(|r| r.0 == own), !keys, "{rings:?}");
+    }
+}
+
+// Proves: a picture before the words of a button makes it wider by its room, and the words stand after it.
+#[test]
+fn a_picture_before_the_words_of_a_button_has_its_room() {
+    let look = |lead: bool| {
+        let (prims, all, _) = drawn(move |ui| {
+            // in a row a button is as wide as what it has
+            ui.row(move |ui| {
+                let mut b = ui.command_button("a.run");
+                b.words("Go");
+                if lead {
+                    b.lead(mynd::Icon("play"));
+                }
+            });
+        });
+        let wide = all.iter().find(|x| x.kind == "button").expect("a button");
+        let picture = prims.iter().find_map(|p| match p {
+            Prim::Sprite { at, .. } => Some(at.0),
+            _ => None,
+        });
+        let words = prims.iter().find_map(|p| match p {
+            Prim::Text { run, .. } => Some(run.x),
+            _ => None,
+        });
+        (wide.rect.w.0, picture, words.expect("words"))
+    };
+    let (plain, with) = (look(false), look(true));
+    let room = size::CHEVRON + size::TREE_GAP;
+    assert_eq!(with.0 - plain.0, room);
+    assert_eq!((plain.1, with.1), (None, Some(plain.2)));
+    assert_eq!(with.2 - plain.2, room as i32);
+}
+
+// Proves: the rows of a list stand its gap apart, also where it scrolls.
+#[test]
+fn the_rows_of_a_list_stand_its_gap_apart() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 4);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.list(l, |ui, f| {
+                ui.row(move |ui| {
+                    ui.text(move |r| f.name(r).to_string());
+                })
+                .height(Lp(30.0));
+            })
+            .gap(Lp(2.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        let tops = all.iter().filter(|x| x.kind == "row").map(|x| x.rect.y.0);
+        assert_eq!(tops.collect::<Vec<_>>(), [0.0, 32.0, 64.0, 96.0]);
+    })
+    .unwrap();
+}
+
+// Proves: a dialog stands under the top of its pane with the pane around it, and its buttons at the end edge.
+#[test]
+fn a_dialog_stands_over_its_pane() {
+    let all = boxes(|ui| {
+        ui.stack(|ui| {
+            ui.column(|_| {})
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0));
+            ui.dialog(
+                "ask",
+                "End it?",
+                |ui| {
+                    ui.label("This stops.");
+                },
+                |ui| {
+                    ui.row(|ui| {
+                        ui.label("yes");
+                    })
+                    .width(Lp(60.0));
+                },
+            );
+        })
+        .width(Size::Fill(1.0))
+        .height(Size::Fill(1.0));
+    });
+    let title = text(&all, "End it?").rect;
+    assert_eq!(title.x.0, 2.0 * size::S4);
+    assert!(title.y.0 >= size::DIALOG_TOP + size::S4, "{title:?}");
+    let yes = text(&all, "yes").rect;
+    assert_eq!(yes.x.0, 400.0 - 2.0 * size::S4 - 60.0);
+    assert!(yes.y.0 > text(&all, "This stops.").rect.bottom().0);
 }

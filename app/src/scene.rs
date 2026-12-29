@@ -6,6 +6,7 @@
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
 //! statement about the live window. [`SCENES`] names them.
 
+mod agents;
 mod clipboard;
 mod disk;
 mod forget;
@@ -52,8 +53,9 @@ use std::sync::{Arc, mpsc};
 /// names its states). A `history` scene is the History of a file, or the page of its project (docs/develop/history.md names
 /// its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
-/// before a whole set of backups goes. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 318] = [
+/// before a whole set of backups goes. An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its
+/// states). A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 340] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -369,6 +371,28 @@ pub const SCENES: [(&str, &str); 318] = [
     ("history-again-dark", "dark"),
     ("history-secret-dark", "dark"),
     ("history-undone-dark", "dark"),
+    ("agents-need-dark", "dark"),
+    ("agents-quiet-dark", "dark"),
+    ("agents-states-dark", "dark"),
+    ("agents-ask-dark", "dark"),
+    ("agents-askkeys-dark", "dark"),
+    ("agents-own-dark", "dark"),
+    ("agents-gone-dark", "dark"),
+    ("agents-budget-dark", "dark"),
+    ("agents-raise-dark", "dark"),
+    ("agents-took-dark", "dark"),
+    ("agents-broken-dark", "dark"),
+    ("agents-many-dark", "dark"),
+    ("agents-menu-dark", "dark"),
+    ("agents-end-dark", "dark"),
+    ("agents-away-dark", "dark"),
+    ("agents-empty-dark", "dark"),
+    ("agents-forty-dark", "dark"),
+    ("agents-name-dark", "dark"),
+    ("agents-command-dark", "dark"),
+    ("agents-thin-dark", "dark"),
+    ("agents-strip-narrow-dark", "dark"),
+    ("agents-drawer-narrow-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -589,6 +613,7 @@ pub fn render(
         "clipboard",
         "forget",
         "history",
+        "agents",
         "kit",
     ]
     .iter()
@@ -632,6 +657,9 @@ pub fn render(
     }
     if name.starts_with("forget") {
         forget::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("agents") {
+        agents::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

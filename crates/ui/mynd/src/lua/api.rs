@@ -427,6 +427,7 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "error-tint" => T::ErrorTint,
         "info-tint" => T::InfoTint,
         "attention-tint" => T::AttentionTint,
+        "attention-fg" => T::AttentionFg,
         "accent-tint" => T::AccentTint,
         "a1" => T::A1,
         "a2" => T::A2,

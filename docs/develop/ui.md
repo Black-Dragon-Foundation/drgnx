@@ -77,6 +77,21 @@ and `ui.keycap`.
 | `field_box` | 28 | A field inside a card (a filter, a query). It has the room at the sides, a plain field in it has none. While the field has the keys the box has the focus ring and a soft line of 2 px outside it (high contrast: the ring alone) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
+| `note` | as high as its text | What is so with the thing that the pane shows, and buttons under the words. With no tone nothing is wrong: the box has no tint |
+| `ask_box` | as high as its blocks | A question that waits for the user. Its ring is the focus ring while something in it has the keys |
+| `code_box` | 18 a line | What a program said, in small code |
+| `dialog` | 400 wide, 96 under the top | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
+| `pop_menu`, `pop_row` | 190 wide; 28 | A menu over a pane, and its rows |
+| `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
+| `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |
+| `dot` | 8 | The state of a thing: `Runs` (with a halo), `Done`, `NeedsYou`, `Waits`, `Failed`, `Off` (a ring). The words beside it say the same |
+| `disc` | 16; 22 wide with two letters | One or two letters on a colour |
+| `.badge(words)` on an icon button | 14 | A small number on its upper corner; none for an empty one |
+| `.danger()` on a button | | It ends or deletes something for good |
+| `.lead(icon)` on a button | 14 | A picture before its words |
+| `.gap(lp)` on a list | | The room after each row, the last one too |
+| `.flow()`, `.flow_end()` on a row | | Blocks that do not fit go on in the next line, at the start or at the end edge |
+| `.shrink()`, `.max_height(lp)`, `.reader()` on a list | | It is as high as its rows until its pane is full, or until LP; a reader has no selection, and the keys scroll it |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |
@@ -93,8 +108,9 @@ to show), `ui-medium` (13 px 500: the words of a setting in a page), `mark` (the
 (the code font, 12.5 px: code in the row of a list, and the text of a view with `line_numbers_from`, on the lines of a
 file). `small-code` is the code font at 12 px, and `compare` the code font at 12.5 px on 21 px lines, for a compare view.
 `digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
-code it has no setting of its own. `Style::Link` and `Style::LinkSmall` are words in a row that a click runs something on:
-the `button` roles in the accent.
+code it has no setting of its own. `Style::Time` (11.5 px, digits of one width) is how long ago at the end of a row, and
+`Style::Sign` (9 px 700) the letters of a disc or a badge. `Style::Link` and `Style::LinkSmall` are words in a row that a
+click runs something on: the `button` roles in the accent.
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
@@ -371,7 +387,8 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   built again: its window's focus goes with it, and `autofocus` takes it again.
 - **A command that takes the focused part away says where the focus goes** (`Documents::focus_view`: the text of a view,
   at the frame in which it is built; `App::keys_to`; `Documents::focus_field`: the field of a group, as the Explorer's
-  filter does), in its own window only. Close of a tab (the strip's button, "Cancel"
+  filter does; `Documents::want_list`: the list of a group), in its own window only. While an overlay is open, only a
+  part inside it gets them; one under it waits until the overlay closes. Close of a tab (the strip's button, "Cancel"
   of a file that is still read): when the tab had the focus, the text of the tab that is current then in the active
   group; with no tab, the window has no focus and `autofocus` takes it. Split: the text in the new active group. A drop of
   a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it; when a dropped

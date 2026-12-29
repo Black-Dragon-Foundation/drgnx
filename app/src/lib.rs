@@ -1,6 +1,7 @@
 //! The drgnx editor: the UI thread's loop and its frames (`docs/develop/viewer.md`).
 
 pub mod agent;
+pub mod agents;
 pub mod args;
 pub mod background;
 pub mod chooser;

@@ -143,6 +143,8 @@ impl Documents {
                 (Some(Control::Part(_)), _) => AkRole::RadioButton,
                 (Some(Control::Switch(_)), _) => AkRole::Switch,
                 (Some(Control::Mark(_) | Control::Check(_)), _) => AkRole::CheckBox,
+                // the words beside a dot say what it means, and a disc's name does too
+                (Some(Control::Dot(_) | Control::Disc(_)), _) => AkRole::GenericContainer,
                 (None, Some(Role::Status)) => AkRole::Status,
                 (None, Some(Role::Heading)) => AkRole::Heading,
                 (None, Some(Role::Toolbar)) => AkRole::Toolbar,

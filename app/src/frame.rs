@@ -27,6 +27,8 @@ use skel::event::{
 
 /// The evdev code of the primary button.
 const BTN_LEFT: u32 = 0x110;
+/// The evdev code of the secondary button.
+const BTN_RIGHT: u32 = 0x111;
 
 /// How long the engine's own frame may take before a frame draws what it has (it always does at least one root).
 const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
@@ -101,6 +103,9 @@ pub struct Win {
     /// the screen: a number opens only what a shown frame has at that place.
     pub(crate) recent_drawn: Vec<std::path::PathBuf>,
     pub(crate) recent_seen: Vec<std::path::PathBuf>,
+    /// The question of an agent in the same two frames: an answer is only for the one that is on the screen.
+    pub(crate) ask_drawn: Option<crate::agents::AskKey>,
+    pub(crate) ask_seen: Option<crate::agents::AskKey>,
 }
 
 impl Win {
@@ -267,6 +272,8 @@ pub struct App {
     pub(crate) forgets: crate::forget::Forgets,
     /// The History views (`app::history::view`).
     pub(crate) past: crate::history::view::Pasts,
+    /// The Agents panel of each window, and the hub's agents that they all show (`app::agents`).
+    pub(crate) team: crate::agents::Team,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -542,6 +549,7 @@ impl App {
             copies: Default::default(),
             forgets: Default::default(),
             past: Default::default(),
+            team: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -650,6 +658,7 @@ impl App {
         self.project = Some(project);
         self.scan_unsaved();
         self.open_explorer();
+        self.open_agents();
         self.sync_chrome();
         self.all_dirty()
     }
@@ -912,6 +921,7 @@ impl App {
                     }
                     shown |= self.explorer_away();
                     shown |= self.explorer_hub();
+                    shown |= self.agents_hub();
                     self.quick_hub();
                     self.ask_private();
                     self.ask_copies();
@@ -930,6 +940,7 @@ impl App {
                     }
                 }
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
+                Msg::Agents(told) => shown |= self.agents_told(told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these
@@ -1085,6 +1096,8 @@ impl App {
                 flight: Flight::Free,
                 recent_drawn: Vec::new(),
                 recent_seen: Vec::new(),
+                ask_drawn: None,
+                ask_seen: None,
                 commits: 0,
                 configured: false,
                 maximised: false,
@@ -1099,6 +1112,8 @@ impl App {
             w.dirty = true;
         }
         self.show_unsaved();
+        // its first picture has its panel
+        self.sync_agents();
     }
 
     pub fn window(&self, id: u64) -> Option<&Win> {
@@ -1123,6 +1138,7 @@ impl App {
         self.close_clipboards(id);
         self.close_forgets(id);
         self.close_pasts(id);
+        self.unbind_agents(id);
         self.end_view_drag(id);
         self.presses.remove(&id);
         if self.palette.at == Some(id) {
@@ -1252,6 +1268,10 @@ impl App {
                     };
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
+                if p.button == BTN_RIGHT && p.state == NHSHELL_BUTTON_PRESSED {
+                    let at = self.lp_at(ev.window, at);
+                    return Ok(self.agents_secondary(ev.window, at).unwrap_or(scaled));
+                }
                 false
             }
             // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]. It can move what is under the
@@ -1262,7 +1282,7 @@ impl App {
                 if let Some(key) = lykill::KeyEvent::from_skel(&k)
                     && !(k.repeat != 0 && key.key == lykill::KeyCode::Named(lykill::Named::Enter))
                 {
-                    self.queue_key(ev.window, key);
+                    self.queue_key_of(ev.window, key, k.repeat != 0);
                 }
                 return Ok(scaled);
             }
@@ -1317,6 +1337,7 @@ impl App {
                     w.flight = Flight::Free;
                     let shown = w.commits;
                     w.recent_seen.clone_from(&w.recent_drawn);
+                    w.ask_seen.clone_from(&w.ask_drawn);
                     self.docs.documents().shown(ev.window);
                     let due = self.say_waits(ev.window, shown) || dirty;
                     // a drag beyond a view's edge goes one step for each frame callback
@@ -1495,8 +1516,10 @@ impl App {
         if idle && !acked {
             return Ok(None);
         }
+        let asks = self.agents_asks(id);
         if let Some(w) = self.windows.get_mut(&id) {
             w.commits += 1;
+            w.ask_drawn = asks;
             w.recent_drawn = self.welcome.roots().to_vec();
             w.flight = Flight::Composing;
             // the picture answers the configure that it is drawn for; a later one is the next frame's
@@ -1617,6 +1640,7 @@ impl App {
             if !asked {
                 // nothing of the picture changed, so what it holds is on the screen already
                 w.recent_seen.clone_from(&w.recent_drawn);
+                w.ask_seen.clone_from(&w.ask_drawn);
             }
         }
     }

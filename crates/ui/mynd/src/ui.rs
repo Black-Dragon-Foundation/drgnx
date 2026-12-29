@@ -15,7 +15,7 @@ use tafl::{
 };
 
 use crate::block::{
-    Axis, BlockId, BuildArm, BuildItem, Cut, InstanceId, Kind, Role, Size, Style, Tree,
+    Axis, BlockId, BuildArm, BuildItem, Cut, Flow, InstanceId, Kind, Role, Size, Style, Tree,
 };
 use crate::present::{Form, Level, Table};
 use crate::value::{Icon, Val};
@@ -143,6 +143,55 @@ impl BlockRef<'_> {
     /// The small button of a notice or a strip.
     pub fn small(&mut self) -> &mut Self {
         self.mods(|m| m.small = true)
+    }
+
+    /// A button that ends or deletes something for good: the error's surface.
+    pub fn danger(&mut self) -> &mut Self {
+        self.mods(|m| m.danger = true)
+    }
+
+    /// A row that goes on in more lines when it is too narrow for its blocks, with its gap between the lines too. A block
+    /// is never narrower than its content while that fits in a line of its own.
+    pub fn flow(&mut self) -> &mut Self {
+        self.mods(|m| m.flow = Some(Flow::Start))
+    }
+
+    /// As [`Self::flow`], with each line at the end edge (the buttons of a dialog).
+    pub fn flow_end(&mut self) -> &mut Self {
+        self.mods(|m| m.flow = Some(Flow::End))
+    }
+
+    /// A list in a column that is as high as its rows; when the column has less room than that, the list has what is left
+    /// and scrolls.
+    pub fn shrink(&mut self) -> &mut Self {
+        self.mods(|m| m.shrink = true)
+    }
+
+    /// A list that is given no height is as high as its rows, and at most LP: then it scrolls.
+    pub fn max_height(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.max_height = Some(lp))
+    }
+
+    /// A list that is only read: no row is selected, and the keys and the wheel scroll it.
+    pub fn reader(&mut self) -> &mut Self {
+        self.mods(|m| m.reader = true)
+    }
+
+    /// An icon button with a small number on its upper corner; none for an empty one.
+    pub fn badge(&mut self, words: &str) -> &mut Self {
+        let words = (!words.is_empty()).then(|| words.to_owned());
+        self.mods(|m| m.badge = words)
+    }
+
+    /// The text or the icon keeps its colour on a selection too: it stands on a surface of its own.
+    /// (A dimmed row leaves it too.)
+    pub(crate) fn own_ink(&mut self) -> &mut Self {
+        self.mods(|m| m.own_ink = true)
+    }
+
+    /// A picture before the words of a button.
+    pub fn lead(&mut self, icon: Icon) -> &mut Self {
+        self.mods(|m| m.lead = Some(icon))
     }
 
     /// The key that runs a button too, as a cap after its words. Where the button is cut, the key stays whole.
@@ -512,7 +561,7 @@ impl<'a> Ui<'a> {
     }
 
     /// A button that runs CMD with ARG, whose type is known by name only (Luau's).
-    pub(crate) fn button_any(&mut self, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
+    pub fn button_any(&mut self, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
         let label = self
             .shared
             .titles

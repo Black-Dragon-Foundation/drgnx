@@ -211,6 +211,7 @@ pub(crate) struct RowFacts {
 pub(crate) struct RequestFacts {
     pub id: RpcId,
     pub title: String,
+    pub kind: Option<String>,
     pub paths: Vec<String>,
     pub options: Vec<Value>,
 }
@@ -1229,6 +1230,10 @@ impl Session {
                 Some(RequestFacts {
                     id: p.public.id.clone()?,
                     title: p.public.title.clone().unwrap_or_default(),
+                    kind: tool
+                        .and_then(|t| t.get("kind"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     paths: tool.map(locations).unwrap_or_default(),
                     options: p.public.options.clone(),
                 })

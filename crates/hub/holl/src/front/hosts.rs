@@ -387,6 +387,9 @@ impl Agents for Front {
     fn cancel_after_tool(&self, id: &str, source: HoldSource) -> Result<(), Error> {
         self.core.agents.cancel_after_tool(id, source)
     }
+    fn rows_changed(&self, ids: Vec<String>) {
+        self.core.agents.list.changed(ids);
+    }
     fn start<'a>(
         &'a self,
         p: runstav::methods::agents::StartParams,

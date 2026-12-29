@@ -145,25 +145,6 @@ impl mynd::Present for Head {
     }
 }
 
-/// The Agent card of a project that has no agent (`agent-panel-draft.html`, the "Empty" figure): its head and the empty
-/// state. Its actions (New agent, Connect) wait for their commands.
-pub fn install_agents(docs: &mut mynd::Documents) {
-    docs.register("agents", |ui, _| {
-        ui.column(|ui| {
-            ui.pane_head(|ui| {
-                ui.label("Agents").style(mynd::Style::Strong);
-            });
-            ui.empty_state(
-                "bot",
-                "No agent is running",
-                |_| "No agent is connected to this project.".to_owned(),
-                |_| {},
-            );
-        });
-        Ok(())
-    });
-}
-
 /// The icons the head draws (Lucide, the look's set): `tests::the_icons_of_the_head_are_in_the_look_set` holds each to it.
 pub const ICONS: [&str; 4] = ["file-plus", "list-filter", "ellipsis", "unplug"];
 

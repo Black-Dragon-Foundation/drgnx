@@ -64,6 +64,8 @@ tafl::model! {
         pub right_folded: bool,
         pub right_width: u64,
         pub right_focus: bool,
+        /// The document the right dock shows, or empty for none: the folded dock has one of its own.
+        pub right_view: String,
         pub bottom: bool,
         pub bottom_height: u64,
         pub center: Obj<Slot>,
@@ -108,6 +110,10 @@ pub struct ViewSpec {
     pub right_folded: bool,
     pub right_width: u64,
     pub right_focus: bool,
+    /// [`WindowView::right_view`] (set by the caller of [`Views::sync`]).
+    pub right_view: String,
+    /// The folded right side lies open over the centre.
+    pub right_over: bool,
     pub bottom: bool,
     pub bottom_height: u64,
     pub tree: SlotSpec,
@@ -173,6 +179,8 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         right_folded: win.fold.right == SideFold::Folded,
         right_width: u64::from(win.right.width),
         right_focus: win.focus_visible && focus == Focus::Right,
+        right_view: String::new(),
+        right_over: win.fold.overlay == Some(smidja::Region::Right),
         bottom: win.bottom.visible,
         bottom_height: u64::from(win.bottom.height),
         tree,
@@ -244,6 +252,12 @@ impl Views {
         width as f32 + 6.0
     }
 
+    /// Whether window W shows its right dock, and not folded.
+    pub fn right_open(&self, w: u64) -> bool {
+        let spec = self.by_window.get(&w).map(|v| &v.spec);
+        spec.is_some_and(|s| s.right && !s.right_folded && !s.welcome)
+    }
+
     /// The view object of window W, for the `window` document's argument.
     pub fn obj(&self, w: u64) -> Option<Obj<WindowView>> {
         self.by_window.get(&w).map(|v| v.obj)
@@ -302,6 +316,7 @@ impl Views {
             right_folded: spec.right_folded,
             right_width: spec.right_width,
             right_focus: spec.right_focus,
+            right_view: spec.right_view.clone(),
             bottom: spec.bottom,
             bottom_height: spec.bottom_height,
             center,

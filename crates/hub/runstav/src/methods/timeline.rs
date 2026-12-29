@@ -381,9 +381,11 @@ pub struct BudgetView {
 pub struct BudgetRaiseParams {
     /// The `budget` card, still open.
     pub card: u64,
-    /// The new limits of the card's scope, one per unit (at most 5); the scope's other units stay as they are.
-    #[serde(default)]
-    pub limits: Bounded<Vec<Limit>, 5>,
+    /// The limit that the user saw, in the card's unit. When the limit is another one now, nothing changes and the
+    /// error's data is `{kind: "limit-changed", limit}`: a second click raises nothing.
+    pub seen: f64,
+    /// The new limit, in the card's unit; the scope's other units stay as they are.
+    pub limit: f64,
     /// Let the sessions (or the job) the card paused go on, where no other limit still holds them.
     #[serde(default)]
     pub resume: bool,
@@ -509,7 +511,11 @@ fn check_budget_set(p: &BudgetSetParams) -> Result<(), Error> {
 }
 
 fn check_budget_raise(p: &BudgetRaiseParams) -> Result<(), Error> {
-    check_limits(&p.limits)
+    if p.limit.is_finite() && p.limit > p.seen {
+        Ok(())
+    } else {
+        Err(invalid("limit", "a raise: a finite amount over `seen`"))
+    }
 }
 
 pub(crate) fn methods() -> Vec<Method> {
@@ -543,7 +549,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "budget/raise", BudgetRaise(BudgetRaiseParams) -> BudgetRaised,
             size: Small,
             classes: [User], writes: true,
-            doc: "from an open budget card: the card's scope gets LIMITS (its other units kept); with resume, what it paused goes on unless another limit holds it",
+            doc: "from an open budget card: the limit that is used up goes from SEEN to LIMIT, once (refused when it is not SEEN now); with resume, what the card paused goes on unless another limit holds it",
             check: check_budget_raise,
         ),
         method!(

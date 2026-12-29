@@ -114,9 +114,15 @@ impl Documents {
         // a window with no focus, or with a given one, has it where the topmost document's first `autofocus` block puts it
         // (a given one stays while an `autofocus` block still puts it there). A chosen focus whose block is gone keeps its
         // entry: it is nowhere until a click or a key moves it
-        let over = self.inp.overlay.contains_key(&window);
-        // the view, the field or the list a command sent the keys to ([`Documents::focus_view`]), once its block is there;
-        // under an overlay only one that is in it
+        let over = self
+            .inp
+            .overlay
+            .get(&window)
+            .and_then(|o| self.instance(o.instance))
+            .map(|x| x.root);
+        let under = |r: BlockId| over.is_none_or(|top| r == top);
+        // what a command sent the keys to ([`Documents::focus_view`]), once its block is there. Under an overlay the wish
+        // waits, unless its block is in the overlay
         if let Some(wanted) = self.inp.wanted.get(&window) {
             let is = |b: BlockId| {
                 let Some(n) = self.tree.get(b) else {
@@ -139,6 +145,7 @@ impl Documents {
             };
             let built = mine
                 .iter()
+                .filter(|r| under(r.block))
                 .flat_map(|r| self.tree.subtree(r.block))
                 .find(|b| is(*b) && self.focusable(*b) && self.is_reached(window, *b));
             if let Some(b) = built {
@@ -148,10 +155,14 @@ impl Documents {
         let held = self.inp.focus.get(&window).copied();
         let follows = held.is_none_or(|f| f.given);
         if follows
-            && (over || !self.inp.wanted.contains_key(&window))
+            && (over.is_some() || !self.inp.wanted.contains_key(&window))
             && !held.is_some_and(|f| self.asks_for(f.block))
-            && let Some(block) =
-                self.asking(mine.iter().rev().flat_map(|r| self.tree.subtree(r.block)))
+            && let Some(block) = self.asking(
+                mine.iter()
+                    .rev()
+                    .filter(|r| under(r.block))
+                    .flat_map(|r| self.tree.subtree(r.block)),
+            )
         {
             let given = true;
             self.inp
@@ -181,6 +192,10 @@ impl Documents {
                     continue;
                 };
                 let group = self.tree.get(b).and_then(|n| n.mods.group.clone());
+                // a list that is only read has no selected row
+                if self.tree.get(b).is_some_and(|n| n.mods.reader) {
+                    continue;
+                }
                 let has = focus == Some(b) || (group.is_some() && group == focus_group);
                 // a list that has the focus and no selection shows its first row as the selected one: Enter runs that row
                 // ([`Documents::activate`])
@@ -314,6 +329,16 @@ impl Documents {
     /// What the document said block B is to its host ([`crate::BlockRef::tag`]).
     pub fn tag(&self, b: BlockId) -> Option<&str> {
         self.tree.get(b)?.mods.tag.as_deref()
+    }
+
+    /// The blocks of window WINDOW that carry TAG ([`Documents::tag`]), in document order.
+    pub fn tagged(&self, window: u64, tag: &str) -> Vec<BlockId> {
+        let roots = self.instances.iter().flatten();
+        let roots = roots.filter(|x| x.at.window == window);
+        roots
+            .flat_map(|x| self.tree.subtree(x.root))
+            .filter(|b| self.tag(*b) == Some(tag))
+            .collect()
     }
 
     /// Every block under ROOT that the last frame placed, in document order, with its parent and its text: for a test of

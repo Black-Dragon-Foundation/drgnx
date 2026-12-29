@@ -765,8 +765,13 @@ async fn open_card(
     u64::try_from(id).unwrap()
 }
 
-fn raise_params(card: u64, limits: Vec<Limit>, resume: bool) -> BudgetRaiseParams {
-    serde_json::from_value(json!({"card": card, "limits": limits, "resume": resume})).unwrap()
+fn raise_params(card: u64, seen: f64, limit: f64, resume: bool) -> BudgetRaiseParams {
+    BudgetRaiseParams {
+        card,
+        seen,
+        limit,
+        resume,
+    }
 }
 
 /// Review Focus 2: a worker's own limit is reached inside a run; the card's raise is the worker's, the run's limit is
@@ -786,7 +791,7 @@ fn raise_sets_the_scope_that_hit_not_the_run() {
         let got = raise(
             &f,
             &crate::runner::service(),
-            raise_params(card, vec![lim(10.0, Unit::Usd)], false),
+            raise_params(card, 5.0, 10.0, false),
         )
         .await
         .unwrap();
@@ -837,7 +842,7 @@ fn raise_keeps_the_scopes_other_units() {
         raise(
             &f,
             &crate::runner::service(),
-            raise_params(card, vec![lim(8.0, Unit::Usd)], false),
+            raise_params(card, 5.0, 8.0, false),
         )
         .await
         .unwrap();
@@ -864,7 +869,7 @@ fn raise_without_resume_leaves_sessions_paused() {
         let got = raise(
             &f,
             &crate::runner::service(),
-            raise_params(card, vec![lim(2.0, Unit::Usd)], false),
+            raise_params(card, 1.0, 2.0, false),
         )
         .await
         .unwrap();
@@ -896,27 +901,93 @@ fn a_settled_card_is_refused() {
         let f = raise_front(dir.path()).await;
         let w = sc(json!({"worker": "w1"}));
         f.core.budgets.enroll(&w);
+        f.core.budgets.set(&w, vec![lim(1.0, Unit::Usd)]);
         let card = open_card(&f, "budget", &w, Unit::Usd, &["w1"]).await;
         let svc = crate::runner::service();
-        raise(
-            &f,
-            &svc,
-            raise_params(card, vec![lim(2.0, Unit::Usd)], false),
-        )
-        .await
-        .unwrap();
-        let e = raise(
-            &f,
-            &svc,
-            raise_params(card, vec![lim(3.0, Unit::Usd)], false),
-        )
-        .await
-        .unwrap_err();
+        raise(&f, &svc, raise_params(card, 1.0, 2.0, false))
+            .await
+            .unwrap();
+        let e = raise(&f, &svc, raise_params(card, 2.0, 3.0, false))
+            .await
+            .unwrap_err();
         assert!(e.message.contains("already settled"), "{}", e.message);
         // the refused raise set nothing
         assert_eq!(f.core.budgets.limits(&w), [lim(2.0, Unit::Usd)]);
         f.end_now().await;
     })
+}
+
+/// Two clicks (or two windows) that saw the same limit raise it once, whichever is written first.
+#[test]
+fn two_raises_of_one_card_raise_the_limit_once() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let f = raise_front(dir.path()).await;
+        let b = &f.core.budgets;
+        let w = sc(json!({"worker": "w1"}));
+        b.enroll(&w);
+        b.set(&w, vec![lim(5.0, Unit::Usd)]);
+        b.spend(&w, Unit::Usd, 5.0);
+        let card = open_card(&f, "budget", &w, Unit::Usd, &["w1"]).await;
+        let svc = crate::runner::service();
+        let once = || raise(&f, &svc, raise_params(card, 5.0, 10.0, false));
+        let (one, two) = tokio::join!(once(), once());
+        let refused = match (one, two) {
+            (Ok(_), Err(e)) | (Err(e), Ok(_)) => e,
+            both => panic!("{both:?}"),
+        };
+        assert_eq!(
+            refused.data.as_deref(),
+            Some(&json!({"kind": "limit-changed", "limit": 10.0}))
+        );
+        assert_eq!(b.limits(&w), [lim(10.0, Unit::Usd)]);
+        f.end_now().await;
+    })
+}
+
+/// A limit that moved since the user saw it: nothing changes, and the card stays open.
+#[test]
+fn a_raise_from_a_limit_that_is_not_there_now_changes_nothing() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let f = raise_front(dir.path()).await;
+        let b = &f.core.budgets;
+        let w = sc(json!({"worker": "w1"}));
+        b.enroll(&w);
+        b.set(&w, vec![lim(5.0, Unit::Usd)]);
+        let card = open_card(&f, "budget", &w, Unit::Usd, &["w1"]).await;
+        b.set(&w, vec![lim(7.0, Unit::Usd)]);
+        let svc = crate::runner::service();
+        let e = raise(&f, &svc, raise_params(card, 5.0, 10.0, false))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.data.as_deref(),
+            Some(&json!({"kind": "limit-changed", "limit": 7.0}))
+        );
+        assert_eq!(b.limits(&w), [lim(7.0, Unit::Usd)]);
+        // the card is as it was: the raise from the limit as it is now goes through
+        raise(&f, &svc, raise_params(card, 7.0, 14.0, false))
+            .await
+            .unwrap();
+        assert_eq!(b.limits(&w), [lim(14.0, Unit::Usd)]);
+        f.end_now().await;
+    })
+}
+
+/// The two dollar limits of a joint scope are one limit: a raise of either raises both, and they stay joint.
+#[test]
+fn a_raise_of_a_joint_limit_raises_both_dollars() {
+    let b = Budgets::default();
+    let p = run_scope("p");
+    b.set_joint(&p, vec![lim(5.0, Unit::Usd), lim(5.0, Unit::UsdEst)]);
+    b.spend(&p, Unit::UsdEst, 5.0);
+    assert_eq!(b.raise(&p, Unit::UsdEst, 5.0, 10.0), Some(Vec::new()));
+    assert_eq!(
+        b.limits(&p),
+        [lim(10.0, Unit::Usd), lim(10.0, Unit::UsdEst)]
+    );
+    assert_eq!(b.spend(&p, Unit::Usd, 5.0).len(), 1, "still one limit");
 }
 
 #[test]
@@ -930,7 +1001,7 @@ fn a_non_budget_card_is_refused() {
         let e = raise(
             &f,
             &crate::runner::service(),
-            raise_params(card, vec![lim(2.0, Unit::Usd)], false),
+            raise_params(card, 1.0, 2.0, false),
         )
         .await
         .unwrap_err();
@@ -956,7 +1027,7 @@ fn a_session_an_ancestor_still_holds_is_named() {
         let got = raise(
             &f,
             &crate::runner::service(),
-            raise_params(card, vec![lim(10.0, Unit::Usd)], true),
+            raise_params(card, 5.0, 10.0, true),
         )
         .await
         .unwrap();

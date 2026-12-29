@@ -561,6 +561,10 @@ impl App {
             self.palette.at = None;
         }
         self.close_small(os);
+        // one thing at a time lies over a window
+        if self.docs.drawer_root(os).is_some() {
+            self.close_agents_drawer(os);
+        }
         match mode {
             Mode::Commands => {
                 let rows = self.palette_command_rows();

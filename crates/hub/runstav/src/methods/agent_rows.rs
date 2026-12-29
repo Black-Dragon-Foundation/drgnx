@@ -3,6 +3,8 @@
 //! saved conversations.
 
 use super::agents::RpcId;
+use super::matrix::Unit;
+use super::timeline::BudgetScope;
 use super::{Empty, invalid, method};
 use crate::registry::Method;
 use crate::types::{AbsPath, Bounded, Id};
@@ -164,13 +166,18 @@ pub enum RowEnded {
 
 /// One hold on the queue.  The order of the variants is the order in which they show: first what only you can end.
 /// PAUSING: the turn running stops after its step.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "hold", rename_all = "kebab-case")]
+#[schemars(transform = crate::cap::lists_256)]
 pub enum RowHold {
     /// You took the wheel over.
     TookOver { pausing: bool },
-    /// The budget is used up.
-    Budget { pausing: bool },
+    /// The budget is used up.  LIMITS: the limits that are, each with the open card that raises it (none while the
+    /// card is not made yet).
+    Budget {
+        pausing: bool,
+        limits: Vec<RowLimit>,
+    },
     /// The message was not sent, or the turn was cut.
     Failed { kind: RowFail },
     /// You stopped it.
@@ -183,9 +190,19 @@ pub enum RowHold {
     WaitsForJob { pausing: bool },
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
-)]
+/// A limit that is used up, as it is now.  `budget/raise` takes CARD, and LIMIT as `seen`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RowLimit {
+    pub card: u64,
+    /// What the limit is set on: the agent itself, or something above it (its task, its plan, …).
+    pub scope: BudgetScope,
+    pub unit: Unit,
+    pub limit: f64,
+    pub spent: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowFail {
     NotSent,
@@ -193,18 +210,14 @@ pub enum RowFail {
     Refused,
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowPauser {
     Manager,
     Supervisor,
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowMoves {
     Move,
@@ -219,6 +232,9 @@ pub struct RowRequest {
     /// `agents/permission`'s `request`.
     pub id: RpcId,
     pub title: String,
+    /// What kind of act it is, in the agent's word (`execute`, `edit`, `delete`, `move`, `read`, `fetch`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// The files or the command it names, secrets left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -368,18 +384,19 @@ pub struct Cleaned {
     pub applied: bool,
 }
 
-/// The `data` of a refused `agents/conversation/delete` whose count was another.
+/// The `data` of a refusal that says how the thing is now.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RefusalData {
-    CountChanged {
-        count: u32,
+    /// `agents/conversation/delete`: the count was another.
+    CountChanged { count: u32 },
+    /// `budget/raise`: the limit is not the one that the user saw (none: there is no such limit now).
+    LimitChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<f64>,
     },
     /// The question was answered already, or ended.
-    AlreadyAnswered {
-        by: AnsweredBy,
-        what: AnsweredWhat,
-    },
+    AlreadyAnswered { by: AnsweredBy, what: AnsweredWhat },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

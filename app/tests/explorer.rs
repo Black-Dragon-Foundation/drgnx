@@ -256,6 +256,14 @@ impl Wire {
             queue: Vec::new(),
         }
     }
+
+    /// How many requests of METHOD are here that no wait took.
+    pub(crate) fn waiting(&mut self, method: &str) -> usize {
+        while let Some(r) = self.stub.try_next() {
+            self.queue.push(r);
+        }
+        self.queue.iter().filter(|r| r["method"] == method).count()
+    }
 }
 
 impl std::ops::Deref for Wire {

@@ -198,7 +198,7 @@ fn features(r: Role) -> Vec<Feature> {
         | Role::ListCode
         | Role::ListCodeItalic
         | Role::Compare => &[(b"liga", 0), (b"calt", 0)],
-        Role::Digits => &[(b"tnum", 1)],
+        Role::Digits | Role::Time => &[(b"tnum", 1)],
         _ => &[],
     };
     let set = set.iter();
