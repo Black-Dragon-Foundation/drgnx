@@ -397,3 +397,8 @@ edit_command!(
     "Paste an older piece in place of the last one",
     "Directly after a paste, put the next older piece in its place. The next pastes put in that piece until you copy or kill. After anything else, open the list of the pieces."
 );
+edit_command!(
+    "edit.copy-append",
+    "Copy to the end of the newest piece",
+    "Put the selected text at the end of what you copied last. The clipboard and the list of the pieces have the two as one text."
+);

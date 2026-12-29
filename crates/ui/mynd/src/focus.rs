@@ -261,6 +261,18 @@ impl Documents {
             .insert(window, Wanted::Field(group.to_owned()));
     }
 
+    /// The field of group GROUP takes window WINDOW's focus now, without the wait for a frame; false when it is not there.
+    pub fn focus_field_now(&mut self, window: u64, group: &str) -> bool {
+        let shown = self.instances.iter().flatten();
+        let shown = shown.filter(|x| x.at.window == window);
+        let field = shown.flat_map(|x| self.tree.subtree(x.root)).find(|b| {
+            self.tree.get(*b).is_some_and(|n| {
+                matches!(n.kind, Kind::Input { .. }) && n.mods.group.as_deref() == Some(group)
+            })
+        });
+        field.is_some_and(|b| self.set_focus(window, b))
+    }
+
     /// Window WINDOW's focus goes to the list of group GROUP, at the first frame in which that list is there (a dock
     /// that was hidden builds it then).
     pub fn want_list(&mut self, window: u64, group: &str) {

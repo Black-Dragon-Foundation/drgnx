@@ -420,6 +420,7 @@ when = "clipboard"
 command = "clipboard.indent"
 keys = "alt+i"
 when = "clipboard"
+
 [[bind]]
 command = "clipboard.copy"
 keys = "ctrl+c"
@@ -436,6 +437,37 @@ keys = "shift+delete"
 when = "clipboard"
 
 [[bind]]
+command = "clipboard.mark"
+keys = "insert"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.name"
+keys = "f2"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.pin"
+keys = "alt+p"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.edit"
+keys = "ctrl+e"
+when = "clipboard"
+
+[[bind]]
 command = "clipboard.back"
 keys = "escape"
 when = "clipboard"
+
+# The text of a piece that is edited has the keys of a file, and these two.
+[[bind]]
+command = "clipboard.paste"
+keys = "ctrl+enter"
+when = "clipboardEdit"
+
+[[bind]]
+command = "clipboard.back"
+keys = "escape"
+when = "clipboardEdit"

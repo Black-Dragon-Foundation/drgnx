@@ -5,6 +5,7 @@ use kvardi::Lp;
 use mot::Token as T;
 use mynd::kit::size;
 use mynd::{Level, Obj, Pad, Role, Size, Style, Ui};
+use tafl::State;
 
 use super::page::{self, Core, ENTER, Page, SIDE};
 use super::rows::Filter;
@@ -47,13 +48,16 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
                 .width(Size::Fill(1.0))
                 .height(Lp(1.0))
                 .fill(T::Border);
+            let name = core.name;
             ui.switch(
-                move |r| p.asks(r),
-                move |ui, asks| {
-                    if asks.is_empty() {
-                        foot(ui, p);
-                    } else {
+                move |r| (p.asks(r), p.naming(r)),
+                move |ui, (asks, names)| {
+                    if !asks.is_empty() {
                         question(ui, asks, &page::button(tab));
+                    } else if *names {
+                        naming(ui, name, tab);
+                    } else {
+                        foot(ui, p);
                     }
                 },
             );
@@ -208,6 +212,32 @@ fn foot(ui: &mut Ui, p: Obj<Page>) {
     })
     .pad(Pad::xy(SIDE, 0.0))
     .gap(Lp(size::S4))
+    .height(Lp(FOOT))
+    .centre()
+    .width(Size::Fill(1.0));
+}
+
+/// The field for the name of a piece, with its two answers.
+fn naming(ui: &mut Ui, words: State<String>, tab: u64) {
+    let (group, tag) = (page::name(tab), page::button(tab));
+    ui.row(move |ui| {
+        page::name_field(ui, words, &group);
+        ui.command_button("clipboard.back")
+            .words("Cancel")
+            .small()
+            .tag(&tag);
+        ui.command_button("clipboard.name-yes")
+            .words("Save the name")
+            .small()
+            .tag(&tag);
+    })
+    .pad(Pad {
+        left: SIDE,
+        top: 0.0,
+        right: size::S2,
+        bottom: 0.0,
+    })
+    .gap(Lp(size::S2))
     .height(Lp(FOOT))
     .centre()
     .width(Size::Fill(1.0));

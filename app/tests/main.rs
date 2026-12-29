@@ -23,6 +23,7 @@ mod keys;
 mod kwin;
 mod many;
 mod many_lines;
+mod marks;
 mod markup;
 mod models;
 mod moved;

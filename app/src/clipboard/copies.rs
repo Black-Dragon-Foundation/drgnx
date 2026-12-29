@@ -22,7 +22,7 @@ use mynd::view::ViewModel;
 use mynd::{Erase, Obj, Taken};
 use runstav::methods::files::Privacy;
 use skra::DocId;
-use skra::pieces::{How, Origin, PieceId};
+use skra::pieces::{How, Keep, Origin, PieceId, PieceState};
 
 use super::owner::{Act, Private};
 use super::rows::{Row, RowId};
@@ -276,25 +276,105 @@ impl App {
 
     /// TAKEN from ORIGIN goes to the pieces: the piece, and whether the text is a secret, which is no piece.
     fn new_piece(&mut self, how: How, origin: Origin, taken: &Taken) -> (Option<PieceId>, bool) {
-        let secret = match &origin {
-            Origin::File { path, .. } => self.copies.is_secret(path),
-            _ => false,
-        };
-        let private = match &origin {
-            _ if secret => Some(Private::Denied),
+        let private = self.private_of(&origin);
+        let piece = self.take_piece(how, origin, taken, private);
+        (piece, private == Some(Private::Denied))
+    }
+
+    /// If the disk may have a text from ORIGIN; none when only the hub knows.
+    pub(super) fn private_of(&self, origin: &Origin) -> Option<Private> {
+        match origin {
+            Origin::File { path, .. } if self.copies.is_secret(path) => Some(Private::Denied),
             Origin::File { .. } => None,
             Origin::Outside { .. } => Some(Private::Normal),
             // nothing says that the disk may have it
             _ => Some(Private::Ignored),
-        };
-        let piece = self.pieces.take(Act::New {
+        }
+    }
+
+    fn take_piece(
+        &mut self,
+        how: How,
+        origin: Origin,
+        taken: &Taken,
+        private: Option<Private>,
+    ) -> Option<PieceId> {
+        self.pieces.take(Act::New {
             how,
             origin,
             parts: taken.sizes(),
             text: Arc::from(taken.text.as_str()),
             private,
-        });
-        (piece, secret)
+        })
+    }
+
+    /// TAKEN from ORIGIN is a piece now, and the clipboard stays as it is. The hub is asked when PRIVATE is not known.
+    pub(super) fn keep_piece(
+        &mut self,
+        how: How,
+        origin: Origin,
+        taken: &Taken,
+        private: Option<Private>,
+    ) -> Option<PieceId> {
+        let piece = self.take_piece(how, origin.clone(), taken, private)?;
+        if let (Origin::File { path, .. }, None) = (origin, private) {
+            self.ask_copy(path, Asker::Piece(piece));
+        }
+        Some(piece)
+    }
+
+    /// The clipboard gets TAKEN from window OS, a text that the user made of pieces; PRIVATE says if the disk may have it.
+    pub(super) fn copied_made(
+        &mut self,
+        os: u64,
+        origin: Origin,
+        taken: &Taken,
+        private: Option<Private>,
+    ) -> Changed {
+        self.own_copy();
+        self.keep_piece(How::Copied, origin, taken, private);
+        let text = Arc::from(taken.text.as_str());
+        let secret = private == Some(Private::Denied);
+        self.shell_act(os, WindowAct::CopyText { text, secret })
+    }
+
+    /// `edit.copy-append` in view VIEW of window OS: the selection goes to the end of the newest piece, and the clipboard and
+    /// the list have the two as one text.
+    pub(crate) fn copy_append(&mut self, os: u64, view: Obj<ViewModel>) -> villa::Result<Changed> {
+        if self.pieces.not_kept().is_some() {
+            return Err(villa::Error::refused(
+                "The newest text is not kept, so nothing can go to its end.",
+            ));
+        }
+        let Some(taken) = self.docs.documents().copy_selection(view)? else {
+            return Ok(Changed::Nothing);
+        };
+        let old = self.pieces.rows().first().map(|p| (*p).clone());
+        let Some(old) = old else {
+            return Ok(self.copied(os, view, How::Copied, &taken));
+        };
+        let from = self.origin_of(view, taken.line);
+        let private = match self.private_of(&from) {
+            Some(Private::Denied) => Some(Private::Denied),
+            _ if old.keep == Keep::Memory => Some(Private::Ignored),
+            private => private,
+        };
+        let joined = Taken::of(vec![format!("{}{}", old.text, taken.text)], 0);
+        self.docs.documents().on_clipboard(&joined);
+        self.own_copy();
+        // the joined text begins where the old one does, but the file of the new part is the one that nobody knows yet
+        let piece = self.take_piece(How::Copied, old.used.origin, &joined, private);
+        if let Some(piece) = piece {
+            if let (Origin::File { path, .. }, None) = (from, private) {
+                self.ask_copy(path, Asker::Piece(piece));
+            }
+            if old.state != PieceState::Pinned {
+                self.pieces.take(Act::Joined(old.id));
+            }
+        }
+        let text = Arc::from(joined.text.as_str());
+        let secret = private == Some(Private::Denied);
+        Ok(self.shell_act(os, WindowAct::CopyText { text, secret }))
     }
 
     /// The hub is asked about the file PATH for ASKER.

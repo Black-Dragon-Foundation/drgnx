@@ -13,6 +13,7 @@ use smidja::TabId;
 
 use super::act::taken_of;
 use super::copies::{LastPaste, hash};
+use super::marks::Goes;
 use super::rows::{Filter, Row};
 use super::view::{View, is_small, small_of};
 use super::{page, small_page};
@@ -91,7 +92,8 @@ impl App {
         let Some(row) = v.and_then(|v| after(v.rows(), &last)).cloned() else {
             return Ok(Changed::Nothing);
         };
-        if self.take_back(b, last.view)? && self.put_piece(b, os, last.view, &row, false)? {
+        let goes = Goes::of(row.clone());
+        if self.take_back(b, last.view)? && self.put_piece(b, os, last.view, &goes, false)? {
             self.copies.chosen = Some(taken_of(&row).into());
             if let Some(v) = self.clip.open.get_mut(&id) {
                 v.choose(row.id);
@@ -112,6 +114,10 @@ impl App {
                 self.palette_close(at);
             }
             None => {}
+        }
+        if self.edits_piece(os) {
+            // the next row would end the edit
+            return Ok(Changed::Nothing);
         }
         if self.clip_at(os).is_some() {
             return self.clip_command(b, os, "clipboard.next");
@@ -286,7 +292,9 @@ impl App {
     pub(super) fn keys_to_small(&mut self, os: u64) {
         let id = small_of(os);
         let v = self.clip.open.get(&id);
-        let has = |v: &View| v.asks.is_none() && v.small.is_some_and(|s| !s.passive);
+        let has = |v: &View| {
+            v.asks.is_none() && v.naming.is_none() && v.small.is_some_and(|s| !s.passive)
+        };
         if !v.is_some_and(has) {
             return;
         }
@@ -332,7 +340,7 @@ impl App {
     }
 
     /// The Clipboard view opens with the words, the filter and the row of the small list of window OS.
-    fn whole_view(&mut self, b: &saman::Blocking, os: u64) -> villa::Result<Changed> {
+    pub(super) fn whole_view(&mut self, b: &saman::Blocking, os: u64) -> villa::Result<Changed> {
         let Some(v) = self.clip.open.get(&small_of(os)) else {
             return Ok(Changed::Nothing);
         };

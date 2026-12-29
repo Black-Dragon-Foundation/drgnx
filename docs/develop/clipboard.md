@@ -134,6 +134,8 @@ own, with its own search and filter, over the one list of pieces. Its parts:
 | `view.rs` | `Views`: what the user chose in each view. `App::sync_clipboard` brings what is drawn to the pieces of now. |
 | `target.rs` | Where a paste goes: the text that had the keys last, one for each window. |
 | `act.rs` | The commands `clipboard.*` and `history.pause`, and the keys of the view. |
+| `marks.rs` | The marks of a window, and `App::goes`: what a paste puts in. |
+| `change.rs` | A pin, a name and an edited text. |
 | `copies.rs` | `Copies`: how copies, kills and the texts of other programs reach the pieces, the last kill and the last paste. |
 | `small.rs`, `small_page.rs` | The small list over a text, and what it draws. |
 
@@ -167,6 +169,20 @@ came before a key is done before it.
 **Privacy.** No type of the page is exposed to Luau, no command of the view is one for agents, and the rows and the text of
 a piece are `user_only` in the agent API.
 
+## Marks, and changes of a piece (`marks.rs`, `change.rs`)
+
+**The marks** belong to the window (`Views::marks`), not to a view, so they stay when the Clipboard closes. They are ids of rows;
+a row that goes takes its mark with it. `App::goes` is the one answer to "what does a paste put in": the text that is edited,
+else the marked rows, else the selected one. The paste, the preview, the copy and the words of the button ask it. The small list
+pastes one marked row at a time and counts those that are done.
+
+**A pin or a name of a deletion** makes a piece of it first (`App::keep_piece`), because a deletion is only in the undo steps. The
+clipboard stays as it is.
+
+**An edit** is a document with no file and no journal (`View::edit`), so nothing of it is on the disk before it is a piece. While
+it has the keys, the keymap has the flag `clipboardEdit` in the place of `clipboard`: all keys are those of a text, but
+`Ctrl+Enter` and `Esc`. The edit ends with a paste, with Esc, when another row is selected, or with the view; only Esc drops a
+changed text. The disk may have the result only when it may have the piece that it was made of.
 ## The small list (`app/src/clipboard/small.rs`, `small_page.rs`)
 
 `edit.paste-older` opens a Clipboard view over the text of a window. It is one of `Views` too, with the number `small_of(os)`
@@ -207,3 +223,7 @@ The scenes of the small list start with `small`: `small` (as the approved pictur
 `smallreplace` (directly after a paste), `smallwait` (an Enter that waits for another program), `smalldeleted`, `smallpinned`,
 `smallasks`, `smallnohit`, `smallsearch`, `smallindent`, `smalllow` (no room over the row of the cursor), `smallfield` (over a
 field) and `smallyank` (`M-y` directly after a paste).
+
+Marks and changes: `marks` (three marks for three cursors, as the approved picture), `unequal` (two marks, one cursor),
+`pinned`, `naming` (the field for a name), `edit` and `narrowedit` (the text of a piece is edited), `smallmarks` (the small list
+starts at the first of three marks) and `smallnaming`.

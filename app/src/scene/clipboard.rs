@@ -281,7 +281,7 @@ fn made(scene: &str) -> Made {
             out.left
                 .push(deleted(2, "src/config.rs", 88, old, (0, 10, 15)));
         }
-        "search" => {
+        "search" | "marks" | "unequal" => {
             let from = |line| file(ROOT, "src/gateway.rs", line);
             let none = piece(10, How::Cut, from(64), "return None;", (0, 9, 50));
             let call = "retry_after(&headers)";
@@ -344,6 +344,16 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
     let down = |n| vec![key(Named::Down); n];
     match scene {
         "search" => "ret".chars().map(KeyEvent::ch).collect(),
+        // each hit gets a mark, and the first one is the selected one again; or two of them
+        "marks" | "unequal" => {
+            let mut out: Vec<KeyEvent> = "ret".chars().map(KeyEvent::ch).collect();
+            let marks = if scene == "marks" { 3 } else { 2 };
+            for _ in 0..marks {
+                out.extend([key(Named::Down), KeyEvent::ch(' ')]);
+            }
+            out.extend(vec![key(Named::Up); marks - 1]);
+            out
+        }
         "nohit" | "deletednohit" => "ledgr".chars().map(KeyEvent::ch).collect(),
         "empty" | "on" | "many" | "asks" => Vec::new(),
         // back over the projects to the filters
@@ -450,6 +460,25 @@ pub(super) fn draw(
                 _ => 117,
             };
             docs.goto_line(&mut app.engine, view, line, 0);
+            if let Some(doc) = tab
+                .and_then(|t| app.doc_of_tab(t))
+                .filter(|_| scene == "marks")
+            {
+                // a cursor in each empty line between two functions
+                let docs = app.docs.documents();
+                let at = docs.text_doc(doc, |d| {
+                    let starts = [117, 125, 132].map(|line| d.buffer().line_chars(line));
+                    let starts = starts.into_iter().flatten().map(|l| l.start);
+                    starts
+                        .map(|at| skjal::Sel {
+                            anchor: at,
+                            head: at,
+                        })
+                        .collect::<Vec<_>>()
+                })?;
+                let me = docs.user_writer();
+                docs.set_cursors(&mut app.engine, view, me, &at)?;
+            }
         }
         if scene == "undo" {
             // the user deletes the line
@@ -480,7 +509,9 @@ pub(super) fn draw(
         let group = group.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
         // the Clipboard is at the right, or below the file
         let (side, sizes) = match scene {
-            "narrow" | "text" | "open" | "here" | "name" => (Side::Right, [1022.0, 400.0]),
+            "narrow" | "text" | "open" | "here" | "name" | "narrowedit" => {
+                (Side::Right, [1022.0, 400.0])
+            }
             "medium" => (Side::Right, [972.0, 450.0]),
             "low" => (Side::Down, [532.0, 300.0]),
             _ => (Side::Right, [690.0, 732.0]),
@@ -519,10 +550,23 @@ pub(super) fn draw(
     let last: &[&str] = match scene {
         "asks" | "undo" => &["clipboard.delete"],
         "open" => &["clipboard.filters", "clipboard.more"],
+        "pinned" => &["clipboard.pin"],
+        "naming" => &["clipboard.name"],
+        "edit" | "narrowedit" => &["clipboard.edit"],
         _ => &[],
     };
     for id in last {
         app.clip_command(b, WINDOW, id)?;
+    }
+    show(b, app, theme)?;
+    let typed = match scene {
+        "naming" => "the imports",
+        "edit" | "narrowedit" => "// ",
+        _ => "",
+    };
+    for ch in typed.chars() {
+        app.key(b, WINDOW, KeyEvent::ch(ch));
+        app.sync_clipboard(b);
     }
     show(b, app, theme)?;
     show(b, app, theme)?;
@@ -585,9 +629,21 @@ fn small(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> vill
         app.key(b, WINDOW, key);
         app.sync_clipboard(b);
     }
+    if scene == "smallmarks" {
+        // three rows get a mark, and the next list starts at the first of them
+        for _ in 0..3 {
+            app.clip_command(b, WINDOW, "clipboard.mark")?;
+            app.key(b, WINDOW, key(Named::Down));
+            app.sync_clipboard(b);
+        }
+        app.close_small(WINDOW);
+        app.paste_older(b, WINDOW)?;
+        show(b, app, theme)?;
+    }
     let last = match scene {
         "smallasks" => "clipboard.delete",
         "smallindent" => "clipboard.indent",
+        "smallnaming" => "clipboard.name",
         _ => "",
     };
     if !last.is_empty() {

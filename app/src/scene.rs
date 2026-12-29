@@ -47,7 +47,7 @@ use std::sync::mpsc;
 /// `file-beside` the notice of a text that a save set aside. `file-unkept-narrow` and `file-notsaved-narrow` are the same
 /// states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md names its
 /// states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 269] = [
+pub const SCENES: [(&str, &str); 279] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -314,6 +314,16 @@ pub const SCENES: [(&str, &str); 269] = [
     ("clipboard-smalllow-dark", "dark"),
     ("clipboard-smallfield-dark", "dark"),
     ("clipboard-smallyank-dark", "dark"),
+    ("clipboard-marks-light", "light"),
+    ("clipboard-marks-dark", "dark"),
+    ("clipboard-marks-hc", "high-contrast"),
+    ("clipboard-unequal-dark", "dark"),
+    ("clipboard-pinned-dark", "dark"),
+    ("clipboard-naming-dark", "dark"),
+    ("clipboard-edit-dark", "dark"),
+    ("clipboard-narrowedit-dark", "dark"),
+    ("clipboard-smallmarks-dark", "dark"),
+    ("clipboard-smallnaming-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),

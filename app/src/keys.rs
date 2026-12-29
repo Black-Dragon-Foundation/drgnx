@@ -289,12 +289,14 @@ impl App {
     }
 
     /// What the keymap's conditions read in window OS: `fileView`, no field and no list of the Clipboard takes the keys;
-    /// `fileText`, a text has them; `clipboard`, a Clipboard view has them.
+    /// `fileText`, a text has them; `clipboard`, a Clipboard view has them; `clipboardEdit`, in place of that, the text of a
+    /// piece that is edited has them.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none();
         let text = docs.keys_view(os).is_some();
-        let clipboard = self.clip_at(os).is_some();
+        let edit = self.edits_piece(os);
+        let clipboard = !edit && self.clip_at(os).is_some();
         KeyContext::new()
             .with_flag(
                 "fileView",
@@ -302,6 +304,7 @@ impl App {
             )
             .with_flag("fileText", free && text)
             .with_flag("clipboard", free && clipboard)
+            .with_flag("clipboardEdit", free && edit)
     }
 
     /// EV in window OS ends a chord, whose command runs, or is one of its first keys, which wait for the next one; none
@@ -582,7 +585,10 @@ impl App {
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("view.") => self.view_command(os, i, &args),
-            i if i.starts_with("cursor.") || i.starts_with("select.") || i == "edit.copy" => {
+            i if i.starts_with("cursor.")
+                || i.starts_with("select.")
+                || crate::held::is_copy(i) =>
+            {
                 self.cursor_command(os, i)
             }
             "file.save" => self.save_command(os),

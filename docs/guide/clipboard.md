@@ -13,6 +13,7 @@ pastes and stays in the Clipboard. A double click pastes too.
 |---|---|---|
 | `Enter` | `RET` | paste, and go to the text |
 | `Shift+Enter` | `S-RET` | paste, and stay |
+| `Space` | `SPC` | give the piece a [mark](#paste-several-pieces), or take it away |
 | `Ctrl+C` | `M-w` | copy the piece, or the part of its text that you selected |
 | `F12` | `M-.` | show the file and the line that it is from |
 | `Shift+Delete` | `S-delete` | delete the piece |
@@ -51,6 +52,34 @@ The list opens in a field too. A piece of several lines goes in as one line ther
 only shows where you are then, and your next key closes it. `C-y` goes on to paste the piece that you chose, until you copy or
 kill something. After another command `M-y` opens the list.
 
+## Paste several pieces
+
+`Space` gives the selected piece a mark with a number; a second `Space` takes it away. With as many cursors as marked pieces,
+`Enter` puts one piece at each cursor, in the order of the numbers, and the previews in your text have the same numbers. With
+any other count all marked pieces go in one after the other, each on a new line. One undo takes all of them away. With no text
+to paste into, `Enter` copies them as one text.
+
+The marks stay when you close the Clipboard. In the small list `Ctrl+Shift+V` then starts at the next marked piece, and says
+which one it is (`Paste 2 of 3`), so you can paste them one after the other into different files. A paste takes the mark away.
+
+## Copy more to the end
+
+**Copy to the end of the last piece** (`edit.copy-append` in the palette; Emacs keys: `C-M-w`) puts the selection at the end of
+the newest piece. The clipboard and the list then have the two as one text.
+
+## Pin, name and edit a piece
+
+| Key | Emacs key | What it does |
+|---|---|---|
+| `Alt+P` | `C-c p` | pin the piece, or take the pin away |
+| `F2` | `F2` | give the piece a name; a named piece is pinned |
+| `Ctrl+E` | `C-c e` | edit its text |
+
+A pinned piece stays until you delete it, and has no limit of time. The search finds a name too. A deleted text that you pin or
+name is a piece from then on, and stays when drgnx closes, unless it is from a private file.
+
+In an edit the keys are those of a text. `Ctrl+Enter` (`C-RET`) pastes the result, and `Esc` (`C-g`) drops it. The result is a
+new piece, and the old one stays. When you select another row, the result is kept too. A text above 1 MiB cannot be edited here.
 ## Find a piece
 
 Type a letter in the list: it goes to the search. All words that you type must be in the text, the name or the place of the

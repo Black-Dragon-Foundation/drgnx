@@ -59,6 +59,18 @@ pub enum Act {
     ClipboardLost,
     /// The piece was copied from the list.
     Used(PieceId),
+    /// The user pins the piece, or takes its pin away.
+    Pin {
+        id: PieceId,
+        on: bool,
+    },
+    /// The user gives the piece a name, which pins it too. An empty one takes its name away.
+    Name {
+        id: PieceId,
+        name: String,
+    },
+    /// A new piece has the text of this one and more: this one goes, and nothing brings it back.
+    Joined(PieceId),
     /// The view with the number `view` ([`super::view::Views`]) deletes a piece.
     Delete {
         id: PieceId,
@@ -90,6 +102,8 @@ enum Job {
     Answered(PieceId, Private),
     Leave(PieceId),
     Top(PieceId),
+    Pin(PieceId, bool),
+    Name(PieceId, String),
     Delete(PieceId),
     BringBack {
         piece: Piece,
@@ -123,6 +137,8 @@ enum Ahead {
     /// The piece, at the place of its time.
     In(Piece),
     Top(PieceId),
+    /// The piece with this id is this one now, at its place.
+    Now(Piece),
     Out(PieceId),
 }
 
@@ -266,6 +282,25 @@ impl Pieces {
                 self.clipboard_has(has, None);
                 self.send(Job::Top(id), Some(Ahead::Top(id)));
             }
+            Act::Pin { id, on } => {
+                let state = if on {
+                    PieceState::Pinned
+                } else {
+                    PieceState::Kept
+                };
+                let ahead = self.changed(id, |p| p.state = state);
+                self.send(Job::Pin(id, on), ahead);
+            }
+            Act::Name { id, name } => {
+                let ahead = self.changed(id, |p| {
+                    p.name = (!name.is_empty()).then(|| name.clone());
+                    if p.name.is_some() {
+                        p.state = PieceState::Pinned;
+                    }
+                });
+                self.send(Job::Name(id, name), ahead);
+            }
+            Act::Joined(id) => self.send(Job::Delete(id), Some(Ahead::Out(id))),
             Act::Delete { id, view } => {
                 self.failed.remove(&id);
                 self.deleting.push((id, view));
@@ -306,6 +341,13 @@ impl Pieces {
             Act::DeleteLeft(id) => self.left.retain(|r| r.id != id),
         }
         None
+    }
+
+    /// The piece ID as CHANGE makes it, in the list before the answer.
+    fn changed(&self, id: PieceId, change: impl FnOnce(&mut Piece)) -> Option<Ahead> {
+        let mut piece = self.rows().into_iter().find(|p| p.id == id)?.clone();
+        change(&mut piece);
+        Some(Ahead::Now(piece))
     }
 
     /// The clipboard has this text, with the id of its copy, or one that is no piece for the reason NOT_KEPT.
@@ -419,6 +461,11 @@ impl Pieces {
                     if let Some(at) = rows.iter().position(|p| p.id == *id) {
                         let piece = rows.remove(at);
                         rows.push(piece);
+                    }
+                }
+                Ahead::Now(piece) => {
+                    if let Some(at) = rows.iter().position(|p| p.id == piece.id) {
+                        rows[at] = piece;
                     }
                 }
                 Ahead::Out(id) => rows.retain(|p| p.id != *id),
@@ -646,6 +693,13 @@ impl Thread {
                 }
             }
             Job::Top(id) => said(log.top(b, id, now_ms)),
+            Job::Pin(id, on) => said(log.pin(b, id, on)),
+            Job::Name(id, name) => {
+                said(log.name(b, id, &name));
+                if !name.is_empty() {
+                    said(log.pin(b, id, true));
+                }
+            }
             Job::Delete(id) => {
                 let got = log.delete(b, id);
                 return Some(Deleted { id, got });

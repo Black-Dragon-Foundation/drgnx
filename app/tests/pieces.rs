@@ -392,6 +392,10 @@ fn each_act_of_the_view_has_a_key_in_both_profiles() {
         "back",
         "replace",
         "indent",
+        "mark",
+        "name",
+        "pin",
+        "edit",
     ] {
         let row = format!("command = \"clipboard.{act}\"");
         assert!(vscode.contains(&row), "the vscode keys have no {act}");
@@ -926,5 +930,5 @@ fn no_agent_tool_wire_method_or_luau_type_reads_a_piece() {
             assert!(users, "{id} is not only the user's");
         }
     }
-    assert_eq!(acts, 27);
+    assert_eq!(acts, 32);
 }

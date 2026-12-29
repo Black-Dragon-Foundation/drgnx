@@ -159,8 +159,24 @@ impl Row {
         !matches!(self.kind, Kind::NotKept(_) | Kind::Gone)
     }
 
+    /// This row with TEXT in the place of its own; PARTS are the bytes that each cursor gets, when several get one.
+    pub fn with_text(&self, text: impl Into<Arc<str>>, parts: Vec<u64>) -> Row {
+        let text = text.into();
+        Row {
+            lines: count_lines(&text),
+            text,
+            parts,
+            ..self.clone()
+        }
+    }
+
     fn is_outside(&self) -> bool {
         matches!(self.origin, Some(Origin::Outside { .. }))
+    }
+
+    /// Whether the user made it of another piece.
+    fn is_edited(&self) -> bool {
+        matches!(self.origin, Some(Origin::Edited { .. }))
     }
 
     fn in_filter(&self, filter: Filter) -> bool {
@@ -428,6 +444,7 @@ impl Here {
             Kind::NotKept(_) => return (self.words(row), String::new()),
             Kind::Deleted => "Deleted",
             Kind::Cut => "Cut",
+            Kind::Copied | Kind::Gone if row.is_edited() => "Edited",
             Kind::Copied | Kind::Gone => "Copied",
         };
         let what = match &row.origin {
@@ -488,6 +505,7 @@ impl Here {
             Kind::Gone => return "Deleted. Enter brings it back.".to_owned(),
             Kind::Deleted => "Deleted",
             Kind::Cut => "Cut",
+            Kind::Copied if row.is_edited() => "Edited",
             Kind::Copied => "Copied",
         };
         let lines = row.lines().map(|n| format!(", {n} lines"));
@@ -505,8 +523,10 @@ impl Here {
             lines.unwrap_or_default(),
             time(row)
         );
-        if let (true, Some(name)) = (row.pinned, &row.name) {
-            out.push_str(&format!(" Pinned, {name}."));
+        match &row.name {
+            Some(name) if row.pinned => out.push_str(&format!(" Pinned, {name}.")),
+            None if row.pinned => out.push_str(" Pinned."),
+            _ => {}
         }
         if let Some(why) = note(row) {
             out.push_str(&format!(" {why}."));

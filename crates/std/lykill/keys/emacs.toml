@@ -305,6 +305,11 @@ keys = "M-y"
 command = "edit.paste-indented"
 keys = "C-c y"
 when = "fileText"
+
+[[bind]]
+command = "edit.copy-append"
+keys = "C-M-w"
+when = "fileText"
 # these kill: `C-y` puts the text in again, and the clipboard of the desktop does not change
 [[bind]]
 command = "edit.kill-word-backward"
@@ -479,6 +484,7 @@ when = "clipboard"
 command = "clipboard.indent"
 keys = "C-c i"
 when = "clipboard"
+
 [[bind]]
 command = "clipboard.copy"
 keys = "M-w"
@@ -523,3 +529,39 @@ when = "clipboard && !fileText"
 command = "clipboard.previous"
 keys = "M-p"
 when = "clipboard && !fileText"
+
+[[bind]]
+command = "clipboard.mark"
+keys = "insert"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.name"
+keys = "f2"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.pin"
+keys = "C-c p"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.edit"
+keys = "C-c e"
+when = "clipboard"
+
+# The text of a piece that is edited has the keys of a file, and these.
+[[bind]]
+command = "clipboard.paste"
+keys = "C-RET"
+when = "clipboardEdit"
+
+[[bind]]
+command = "clipboard.back"
+keys = "C-g"
+when = "clipboardEdit"
+
+[[bind]]
+command = "clipboard.back"
+keys = "escape"
+when = "clipboardEdit"
