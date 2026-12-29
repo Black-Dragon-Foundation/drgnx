@@ -942,35 +942,35 @@ fn check(
 
     // 1. a start never takes the machine over the ceiling
     // 2. no start while a hold target of the mode is over; 3. settle by effect
-    if !pulls.is_empty() {
-        if let Some(cand) = f.next.as_ref().map(|x| &x.est) {
+    if !pulls.is_empty()
+        && let Some(cand) = f.next.as_ref().map(|x| &x.est)
+    {
+        prop_assert!(
+            fits(f, s, cand),
+            "invariant 1/3: a start fits (free and ceiling)"
+        );
+        // one room formula: the job the controller pulls is never refused for room by the runner's admission,
+        // which reads the state frame the controller sends (the manager's call, 2026-12-20)
+        let frame = n.sent.as_ref().expect("a step sends its state");
+        prop_assert_eq!(
+            admit_room(cand, 0, frame),
+            Ok(()),
+            "admission and the state frame never disagree: {:?}",
+            frame
+        );
+        prop_assert!(
+            !hold_over(tg, f, s, mode, c),
+            "invariant 2: no start over a hold target"
+        );
+        if cand.mem_p95_mib.is_none() {
             prop_assert!(
-                fits(f, s, cand),
-                "invariant 1/3: a start fits (free and ceiling)"
-            );
-            // one room formula: the job the controller pulls is never refused for room by the runner's admission,
-            // which reads the state frame the controller sends (the manager's call, 2026-12-20)
-            let frame = n.sent.as_ref().expect("a step sends its state");
-            prop_assert_eq!(
-                admit_room(cand, 0, frame),
-                Ok(()),
-                "admission and the state frame never disagree: {:?}",
-                frame
+                c.settle_until_ms.is_none() || matches!(e, Event::SettleDone),
+                "invariant 3: one no-rows start per window (the settle deadline's own event ends the wait)"
             );
             prop_assert!(
-                !hold_over(tg, f, s, mode, c),
-                "invariant 2: no start over a hold target"
+                acts.iter().any(|a| matches!(a, Action::ArmSettle { .. })),
+                "invariant 3: a no-rows start arms the settle"
             );
-            if cand.mem_p95_mib.is_none() {
-                prop_assert!(
-                    c.settle_until_ms.is_none() || matches!(e, Event::SettleDone),
-                    "invariant 3: one no-rows start per window (the settle deadline's own event ends the wait)"
-                );
-                prop_assert!(
-                    acts.iter().any(|a| matches!(a, Action::ArmSettle { .. })),
-                    "invariant 3: a no-rows start arms the settle"
-                );
-            }
         }
     }
 
