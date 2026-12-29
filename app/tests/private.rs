@@ -262,6 +262,14 @@ fn a_text_with_a_secret_inside_is_kept_nowhere() {
             says_in_strip(b, &rt, &mut app, "See both");
             app.run_id(b, 1, "file.keep-disk", Value::Null);
             says_in_strip(b, &rt, &mut app, "has a secret inside.");
+            let said = app.window_text(1);
+            for words in [
+                "So drgnx does not keep your unsaved text for you",
+                "can still hold parts of what you typed.",
+            ] {
+                assert!(said.contains(words), "{words}: {said}");
+            }
+            assert!(!said.contains("keeps no copy"), "{said}");
             assert!(!app.unsaved_tabs().is_empty());
             app.run_id(b, 1, "file.keep-disk", Value::Null);
             rows_are(b, &rt, &mut app, &[theirs]);

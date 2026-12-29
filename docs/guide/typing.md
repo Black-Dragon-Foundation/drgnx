@@ -197,3 +197,7 @@ choose "Keep the file's", "Show the file" or "Close the tab" for such a file, th
 lost, and you cannot get it back. "Go back" (or `escape`) keeps your text in the window. "Lose my text" takes it out. The
 strip asks the same when drgnx cannot tell whether the file is private, and when your text, or the file's text that you
 started from, has a secret inside (a key or a token), whatever the file's name is.
+
+For a text with a secret inside, the strip says: "So drgnx does not keep your unsaved text for you, and it will be lost.
+The history on this computer can still hold parts of what you typed." The history took your typing before it was known
+that the text has a secret.

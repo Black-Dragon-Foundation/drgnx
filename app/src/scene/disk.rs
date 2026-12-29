@@ -40,7 +40,14 @@ const SCENES: [&str; 22] = [
 
 /// The scene of this file that NAME is.
 pub(super) fn scene(name: &str) -> Option<&str> {
-    let scene = name.strip_prefix("file-")?.split('-').next()?;
+    let rest = name.strip_prefix("file-")?;
+    // two states of the question before a text goes; `lose-secret-narrow` has it in two panes
+    for long in ["lose-secret-narrow", "lose-secret"] {
+        if rest.starts_with(long) {
+            return Some(long);
+        }
+    }
+    let scene = rest.split('-').next()?;
     SCENES.contains(&scene).then_some(scene)
 }
 
@@ -180,7 +187,7 @@ pub(super) fn state(
             }
             to_first_group(app)?;
         }
-        "narrow" => {
+        "narrow" | "lose-secret-narrow" => {
             app.close_file_tab(WINDOW, &at("src/main.rs"))?;
             app.split_file_tab(WINDOW, &at(name))?;
             to_first_group(app)?;
@@ -212,11 +219,11 @@ pub(super) fn state(
     }
     match scene {
         // the user chose the file's text, and the file is a private one: the strip asks once more
-        "lose" => {
+        "lose" | "lose-secret" | "lose-secret-narrow" => {
             app.strip_command(WINDOW, "file.keep-disk", None)?;
             let doc = app.text_at(&at(name));
             let doc = doc.ok_or_else(|| villa::Error::internal("The scene has no text."))?;
-            app.made_private(doc);
+            app.made_private(doc, scene != "lose");
             app.sync_chrome();
         }
         "nosave" => {

@@ -277,14 +277,25 @@ enum Unkept {
     NotKnown,
 }
 
+/// The warning of a choice whose text is gone with it.
+const GONE: &str = "Your unsaved text will be lost. You cannot get it back.";
+/// The warning for a text with a secret inside: the hub's history took the typing before anybody knew of the secret.
+const SECRET_GOES: &str = "So drgnx does not keep your unsaved text for you, and it will be lost. The history on \
+                           this computer can still hold parts of what you typed.";
+
 /// The strip that asks before the text of the file NAME goes for good.
 fn lose_strip(name: String, choice: Choice, why: Unkept) -> Strip {
-    let (says, rest) = match why {
-        Unkept::Private => ("is a private file.", "drgnx keeps no copy of its text."),
-        Unkept::Secret => ("has a secret inside.", "drgnx keeps no copy of its text."),
+    let (says, rest, warns) = match why {
+        Unkept::Private => (
+            "is a private file.",
+            "drgnx keeps no copy of its text.",
+            GONE,
+        ),
+        Unkept::Secret => ("has a secret inside.", "", SECRET_GOES),
         Unkept::NotKnown => (
             "may be a private file.",
             "drgnx cannot tell now, so it keeps no copy.",
+            GONE,
         ),
     };
     let ask = if choice == Choice::Close {
@@ -298,7 +309,7 @@ fn lose_strip(name: String, choice: Choice, why: Unkept) -> Strip {
         says: says.to_owned(),
         branch: String::new(),
         rest: rest.to_owned(),
-        warns: "Your unsaved text will be lost. You cannot get it back.".to_owned(),
+        warns: warns.to_owned(),
     }
 }
 
@@ -546,10 +557,15 @@ impl App {
         Ok(self.all_dirty())
     }
 
-    /// For a made scene, which has no hub: the strip of DOC warns as after the word that the file is private.
-    pub(crate) fn made_private(&mut self, doc: DocId) {
+    /// For a made scene, which has no hub: the strip of DOC warns as after the word that the file is private, or with
+    /// SECRET as for a text with a secret inside.
+    pub(crate) fn made_private(&mut self, doc: DocId, secret: bool) {
         if let Some(losing) = self.changed.losing.get_mut(&doc) {
-            losing.warns = Some(Unkept::Private);
+            losing.warns = Some(if secret {
+                Unkept::Secret
+            } else {
+                Unkept::Private
+            });
         }
     }
 
