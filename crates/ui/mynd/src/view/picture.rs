@@ -28,7 +28,7 @@ const SIGN_AT: f32 = 40.0;
 const BAR: f32 = 3.0;
 const UNDER: f32 = 2.0;
 const UNDER_ROOM: f32 = 1.0;
-const WORD_ROOM: f32 = 16.0;
+const WORD_ROOM: f32 = 28.0;
 /// A mark on the scroll bar: its height, and the room at its two sides.
 pub(super) const MARK_HIGH: f32 = 4.0;
 pub(super) const MARK_SIDE: f32 = 2.0;
@@ -44,14 +44,25 @@ pub(crate) struct Looks {
     pub(super) marks: Vec<(Range<usize>, Token)>,
 }
 
-/// The characters of `a` and of `b` that are between what both start with and what both end with.
+/// The characters of `a` and of `b` that are between what both start with and what both end with. A word that differs in a
+/// part of it differs as a whole.
 fn between(a: &str, b: &str) -> [Range<usize>; 2] {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let least = a.len().min(b.len());
-    let head = (0..least).take_while(|i| a[*i] == b[*i]).count();
-    let tail = (0..least - head)
+    let mut head = (0..least).take_while(|i| a[*i] == b[*i]).count();
+    let mut tail = (0..least - head)
         .take_while(|i| a[a.len() - 1 - i] == b[b.len() - 1 - i])
         .count();
+    let word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let parts = [&a[head..a.len() - tail], &b[head..b.len() - tail]];
+    let starts = parts.iter().any(|p| p.first().is_some_and(word));
+    let ends = parts.iter().any(|p| p.last().is_some_and(word));
+    if starts {
+        head -= a[..head].iter().rev().take_while(|c| word(c)).count();
+    }
+    if ends {
+        tail -= a[a.len() - tail..].iter().take_while(|c| word(c)).count();
+    }
     [head..a.len() - tail, head..b.len() - tail]
 }
 
@@ -278,11 +289,13 @@ mod tests {
 
     use super::*;
 
-    // Proves: only what is between the same start and the same end differs, and nothing of it is counted two times.
+    // Proves: only the words between the same start and the same end differ, each as a whole, and nothing is counted two
+    // times.
     #[test]
     fn what_differs_is_between_the_same_start_and_the_same_end() {
-        assert_eq!(between("min(60);", "min(300);"), [4..5, 4..6]);
-        assert_eq!(between("aa", "aaa"), [2..2, 2..3]);
+        assert_eq!(between("min(60);", "min(300);"), [4..6, 4..7]);
+        assert_eq!(between("aa", "aaa"), [0..2, 0..3]);
+        assert_eq!(between("a;", "a = 5;"), [1..1, 1..5]);
         assert_eq!(between("a", "a"), [1..1, 1..1]);
     }
 }

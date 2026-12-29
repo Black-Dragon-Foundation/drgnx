@@ -197,7 +197,9 @@ top. Rows below the anchor go down from it, and rows above it go up from it, so 
 change height do not move it. Without an anchor, row 0 is at offset 0. Built rows are measured; the others take
 `Heights`' estimate (the first row measured). When the rows in view are not the ones built, the list writes its new
 window (`set_window`), and the frame syncs and lays out again (at most 4 passes). Only the rows in view and one screen of
-overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b, key)` is a row's block.
+overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b, key)` is a row's block. A row that is
+revealed before the list has a layout (`Layout::shows`) comes into view at the first one, and a row that is in view
+there moves nothing.
 
 **Display items.** Each block's prims have stable ids, `BlockName::item(sub)`: the instance, the block's part number
 and a sub-part. A raised card is its shadow, its surface and its `sh-card-ring` ring; a text is one run; a button is its
@@ -210,7 +212,8 @@ surface and its label or icon; a field is its ring and its value or hint. A card
   the last. `split_scroll(b)` gives both offsets. Each side is clipped to its half.
 - `ui.stack(f)`: its blocks over each other at its top left. `ui.place(at, f)` in it puts F's blocks at the position
   AT computes, on a `Floating` layer of their own whose items are in the layer's own coordinates. A move is the layer's
-  `props.pos` only: no scene, no damage, nothing laid out.
+  `props.pos` only: no scene, no damage, nothing laid out. The raster keeps the layer's scene and paints it at its
+  position; the place that the layer left is painted again too.
 - `ui.canvas(label, draw)`: DRAW draws with a `Pen` (`line`, `rect`, `circle`; each shape takes `.style(token)` and
   `.present(obj)`). The label is required (an assistive technology's name; a canvas is a `Canvas` node). DRAW is a
   formula, so it runs again only when what it read changed. A rectangle and a circle are quads, a line is a

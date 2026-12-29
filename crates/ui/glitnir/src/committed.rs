@@ -4,6 +4,7 @@
 
 use crate::geom::Rect;
 use crate::prim::Prim;
+use kvardi::Px;
 use std::sync::Arc;
 
 /// One list of primitives, drawn clipped to RECT (device px).
@@ -30,6 +31,30 @@ impl Committed {
                 prims: prims.into(),
             }],
         })
+    }
+
+    /// The picture as it is in the parent of its layer, which stands at POS there.
+    pub fn moved(self: &Arc<Committed>, pos: (Px, Px)) -> Arc<Committed> {
+        let (dx, dy) = pos;
+        if (dx, dy) == (Px(0), Px(0)) {
+            return Arc::clone(self);
+        }
+        let layers = self.layers.iter().map(|l| PrimLayer {
+            id: l.id,
+            rect: l.rect.translate(dx, dy),
+            prims: l.prims.iter().map(|p| p.translated(dx.0, dy.0)).collect(),
+        });
+        Arc::new(Committed {
+            layers: layers.collect(),
+        })
+    }
+
+    /// The smallest rectangle with all that the picture may draw.
+    pub fn reach(&self) -> Rect {
+        let lists = self.layers.iter();
+        lists
+            .flat_map(|l| l.prims.iter().map(|p| p.bounds().intersect(&l.rect)))
+            .fold(Rect::default(), |all, r| all.bounds(&r))
     }
 }
 

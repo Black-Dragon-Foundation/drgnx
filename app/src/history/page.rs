@@ -387,15 +387,17 @@ fn waits(ui: &mut Ui, p: Obj<Page>, at: State<(u64, u64)>, tag: String) {
                     .words("Leave this place")
                     .key_hint(ENTER)
                     .tag(&tag)
+                    .small()
                     .autofocus();
                 ui.command_button("history.take-old")
                     .words("Take the old text")
-                    .tag(&tag);
+                    .tag(&tag)
+                    .small();
             })
             .pad(Pad {
                 left: TEXT_AT,
                 top: 0.0,
-                right: 24.0,
+                right: size::S1,
                 bottom: 0.0,
             })
             .gap(Lp(size::S2))

@@ -297,6 +297,7 @@ impl Documents {
         self.lay.runs.retain(|b, _| live(b));
         self.lay.heights.retain(|b, _| live(b));
         self.lay.anchors.retain(|b, _| live(b));
+        self.lay.shows.retain(|b, _| live(b));
         self.lay.placed.retain(|b, _| live(b));
         self.lay.splits.retain(|b, _| live(b));
         self.lay.places.retain(|b, _| live(b));
@@ -379,6 +380,7 @@ impl Documents {
 
     /// Scroll list block B so that A holds (the next frame places its rows from it).
     pub fn scroll_to(&mut self, b: BlockId, a: Anchor) {
+        self.lay.shows.remove(&b);
         self.lay.anchors.insert(b, a);
     }
 

@@ -25,7 +25,7 @@ use smidja::{FocusTarget, Origin, Region};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 /// The scenes, each with the theme it shows. A `window` scene is the editor with no project and a hub that is not there; a
 /// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
@@ -762,7 +762,11 @@ pub fn render(
             problems.join("; ")
         )));
     }
-    let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
+    let placed: Vec<Arc<Committed>> = commits
+        .iter()
+        .filter_map(|c| Some(c.scene.as_ref()?.moved(c.props.pos)))
+        .collect();
+    let layers: Vec<&Committed> = placed.iter().map(|c| &**c).collect();
     let mut backing = Backing::new(size.0, size.1);
     backing.compose_layers(&layers, theme.colour(Token::Gap).to_argb(), None);
     let px = backing.pixels().to_vec();
