@@ -242,12 +242,12 @@ impl Documents {
         let offset = match (self.placed(b), self.lay.heights.get(&b)) {
             (Some(placed), Some(heights)) => {
                 let est = heights.estimate().0.max(1.0);
+                let (a, off) = self.lay.held(e, b, list);
                 let h = |i: usize| {
                     list.key_now(e, i)
                         .map_or(est, |k| heights.get(k).0)
                         .max(1.0)
                 };
-                let (a, off) = self.lay.held(e, b, list);
                 let top = if i >= a {
                     off + (a..i).map(h).sum::<f32>()
                 } else {

@@ -613,10 +613,11 @@ impl Emit<'_> {
         // file
         let words = gutter_of == Gutter::Words;
         let words = words.then(|| self.text.words_cfg(b, (self.fonts, s), r.w as f32 / eff));
+        let code_lh = self.code_lh(b);
         let (lh, face) = match gutter_of {
             Gutter::Words => (Lp(super::words::LINE).to_px(s).0.max(1), Face::Words),
-            Gutter::Part { .. } => (self.code_lh(b), Face::List),
-            Gutter::None | Gutter::File => (self.code_lh(b), Face::Code),
+            Gutter::Part { .. } => (code_lh, Face::List),
+            Gutter::None | Gutter::File => (code_lh, Face::Code),
         };
         let letters = role_of(Token::Fg, face);
         // the advance of one column, as the shaper gives it (not rounded to a px: columns add it up)
@@ -800,7 +801,7 @@ impl Emit<'_> {
                 top_line: line,
                 left_col: 0,
             };
-            (scroll, Lp(rows * self.code_lh(b) as f32 / eff))
+            (scroll, Lp(rows * code_lh as f32 / eff))
         });
         let win = Window {
             scroll: by_row.as_ref().map_or(&view.scroll, |x| &x.0),

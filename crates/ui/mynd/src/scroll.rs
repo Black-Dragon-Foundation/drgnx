@@ -262,6 +262,7 @@ impl Documents {
             return false;
         };
         let est = heights.estimate().0.max(1.0);
+        let held = self.lay.held(e, b, list);
         let h = |i: usize| {
             list.key_now(e, i)
                 .map_or(est, |k| heights.get(k).0)
@@ -282,7 +283,6 @@ impl Documents {
             }
             (a, off)
         };
-        let held = self.lay.held(e, b, list);
         let was = at_top(held.0, held.1);
         let dy = match by {
             Wheel::Px(px) => px,
