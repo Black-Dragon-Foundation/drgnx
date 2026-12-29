@@ -363,6 +363,8 @@ fn a_stream_reaches_an_end_in_any_order() {
                 let mut at = 0u64;
                 let mut ended = false;
                 let mut said_close = 0;
+                // what each step left, for a failure: the state and whether frames wait
+                let mut trace = vec![(state(&s), s.busy(&("j1".to_string(), 1)))];
                 for op in ops.clone() {
                     match op {
                         Op::Open => {
@@ -410,6 +412,7 @@ fn a_stream_reaches_an_end_in_any_order() {
                         given(b, &mut s, ev);
                     }
                     let now = state(&s);
+                    trace.push((now, s.busy(&("j1".to_string(), 1))));
                     prop_assert!(!ended || now.is_none_or(|(_, e)| e), "{now:?}");
                     ended |= now.is_some_and(|(_, e)| e);
                     said_close += closes(&out.take())
@@ -421,12 +424,19 @@ fn a_stream_reaches_an_end_in_any_order() {
                 saman::lock(&calls).adapters[0].vanish();
                 s.handle(b, Frame::StreamOpen { r: jr() });
                 if let Some(("up" | "connected" | "waiting", _)) = state(&s) {
-                    skuld::wait_until(&format!("the stream ends after {ops:?}"), BOUND, || {
-                        while let Ok(ev) = rx.try_recv() {
-                            given(b, &mut s, ev);
-                        }
-                        state(&s).is_none_or(|(_, e)| e).then_some(())
-                    });
+                    skuld::wait_until(
+                        &format!(
+                            "the stream ends after {ops:?}, steps {trace:?}, now {:?}",
+                            state(&s)
+                        ),
+                        BOUND,
+                        || {
+                            while let Ok(ev) = rx.try_recv() {
+                                given(b, &mut s, ev);
+                            }
+                            state(&s).is_none_or(|(_, e)| e).then_some(())
+                        },
+                    );
                 }
                 // one close of the thread's, plus one answer for each open of an ended stream
                 prop_assert!(said_close <= 12, "{said_close} closes");

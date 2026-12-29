@@ -939,7 +939,10 @@ pub(super) async fn start_with<H: Host>(
         // a debugger that needs `ptrace` is refused at once where the user has not turned it on: its job would only wait
         if pl.job.features.iter().any(|f| f == "ptrace")
             && !q
-                .opted_in(jord::linux::podman::Feature::Ptrace, &project)
+                .opted_in(
+                    jord::linux::podman::Feature::Ptrace,
+                    &forseti::ProjectId::from(project.as_str()),
+                )
                 .await
                 .map_err(villa_err)?
         {
