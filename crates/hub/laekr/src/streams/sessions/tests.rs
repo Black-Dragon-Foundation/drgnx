@@ -559,6 +559,63 @@ fn a_claim_takes_no_text_of_a_private_file() {
     })
 }
 
+/// The user typed and saved `typed.txt`, and its journal cannot be read now. A step that names it with another file takes the
+/// other one only: nobody knows which lines are the user's, so none counts as the agent's.
+///
+/// Fault: `claim` makes its list of bases before it takes the typing.
+#[test]
+fn a_claim_leaves_out_a_file_whose_typing_was_not_read_beside_another() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
+        let svc = service(d.path()).await;
+        opened(&svc, &root).await;
+        let s2 = svc.clone();
+        crate::clock::blocking(move |b| {
+            let file = root.join("typed.txt");
+            let doc = skra::doc_id_of(&file);
+            let dir = skra::Journal::folder(&s2.journals(), doc);
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let seg = skra::Segment::open(b, &dir, "0000.seg").unwrap();
+            seg.append(&skra::Record::Text {
+                doc,
+                path: Some(file.clone()),
+                text: Vec::new(),
+            })
+            .unwrap();
+            seg.append(&skra::Record::End).unwrap();
+            seg.sync(b).unwrap();
+            // the journal goes on in a segment that is no file
+            eitri::fs::create_dir_all(b, &dir.join("0001.seg")).unwrap();
+            let read = skra::Journal::read_checked(b, &s2.journals(), doc, Default::default());
+            assert!(read.is_err(), "the journal cannot be read");
+            let tree = Sessions::new(s2, alive())
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            eitri::fs::write(b, &file, "the user's line\n").unwrap();
+            eitri::fs::write(b, root.join("other.txt"), "the agent's line\n").unwrap();
+            let named = ["other.txt".to_owned(), "typed.txt".to_owned()];
+            tree.claim(
+                b,
+                StepClaim {
+                    named: &named,
+                    plain_git: false,
+                    reports: &[],
+                    sid: "a1",
+                    cause: claimed("5"),
+                    end: 11.0,
+                    start: None,
+                },
+            )
+            .unwrap();
+        })
+        .await
+        .unwrap();
+        let (paths, _) = held_and_told(&svc).await;
+        assert_eq!(paths, [PathBuf::from("other.txt")]);
+    })
+}
 /// A session's write of a secret file lands, the stream takes neither the text before it nor the written one, and the
 /// user is told.
 #[test]

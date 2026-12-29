@@ -265,7 +265,8 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
 - **A session's claim.** Before a call that may write runs, the hub takes a tree of the session's folder (at the
   permission question and at `_drgnx/before_tool`; at most 2 s). The claim takes what a file held then as the disk's,
   unless the stream has a later event for it, so a change made outside before the call is not the session's. Editors'
-  journals are read and `HEAD` is read first.
+  journals are read and `HEAD` is read first. A file whose journal cannot be read is left out of the claim, also when the
+  call has other files: nobody knows which of its lines are the user's.
   A call that asked no permission is measured from the tree after an earlier step. That tree goes with the history's
   place from before its turn's prompt, never with a later one: a later place could cover a write that the tree lacks,
   and the claim would then write the old text back as the disk's and take the agent's write a second time, with no
