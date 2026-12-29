@@ -7977,6 +7977,7 @@ hand; `drgnx job` (plan jobs) is another thing than `drgnx jobs` (runner jobs).
     fits its field. The marker is two halves that are compared one after the other, so only `STAMP` holds it.
   - The install stage stamps before the manifest's sha256s and before any signing step (a macOS signature then covers
     the stamp). The file in the build folder is never changed.
+  - A program may hold at most 1 GiB (`PROGRAM_MAX`), four times the limit of a text file.
   - Unstamped: commit `unknown`, no stamped build id (the compile-time one stands).
 - **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
   reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the `warnings` of

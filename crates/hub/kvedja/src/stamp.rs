@@ -27,6 +27,10 @@ pub const CHECKOUT_LEN: usize = 256;
 /// The whole block.
 pub const TOTAL: usize = MARKER_LEN + COMMIT_LEN + BUILD_ID_LEN + CHECKOUT_LEN;
 
+/// The most a program that is stamped may hold: 1 GiB. It is not the limit of a text file ([`eitri::fs::MAX_TEXT`],
+/// 256 MiB): the hub's program grew past that one, and the install build then failed at its last step.
+pub const PROGRAM_MAX: u64 = 1 << 30;
+
 /// The block of a binary that was not stamped: the marker and empty fields.
 const fn blank() -> [u8; TOTAL] {
     let mut b = [0u8; TOTAL];
@@ -184,7 +188,7 @@ pub fn run(
     build_id: &str,
     checkout: &str,
 ) -> i32 {
-    let done = eitri::fs::read(b, src)
+    let done = eitri::read_file(b, src, PROGRAM_MAX)
         .map_err(|e| format!("{}: {e}", src.display()))
         .and_then(|mut image| {
             patch(&mut image, commit, build_id, checkout)
