@@ -322,7 +322,8 @@ impl App {
             return Some((tab, true));
         }
         if let Some(tab) = self.clip_at(os) {
-            return Some((TabId(tab), true));
+            // the small list is over the text, and is no tab
+            return self.is_page_tab(tab).then_some((TabId(tab), true));
         }
         let (_, arg) = self.docs.docs().focus_press(os)?;
         let arg = arg?;
@@ -660,6 +661,9 @@ impl App {
         if self.palette_mode(os).is_some() && self.docs.docs().hit(os, at).is_none() {
             return self.palette_close(os);
         }
+        if self.click_ends_small(os, at) {
+            return self.all_dirty();
+        }
         // a command waits for a file (the palette's choice): a click on a lit row gives it, the next `App::run_palette`
         // runs it; any other click ends the pick. The window's own buttons work as always.
         if self.docs.docs().picking().is_some() {
@@ -991,6 +995,23 @@ impl App {
         docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
     }
 
+    /// The boxes of the small list of the clipboard over window ID; none when it is not open (a test reads them).
+    pub fn small_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
+        let Some((root, _)) = self.docs.small(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
+    }
+
+    /// The text of the small list of the clipboard over window ID, in reading order.
+    pub fn small_text(&mut self, id: u64) -> String {
+        let root = self.docs.small(id);
+        let docs = self.docs.documents();
+        root.and_then(|(root, _)| docs.root(root))
+            .map(|b| docs.text(&mut self.engine, b))
+            .unwrap_or_default()
+    }
     /// The placed blocks of window ID's `window` document, in document order (the last frame's).
     pub fn window_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
         let Some(root) = self.docs.window_root(id) else {

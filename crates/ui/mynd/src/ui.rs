@@ -98,6 +98,10 @@ impl BlockRef<'_> {
         let h = h.to_string();
         self.mods(|m| m.hint = Some(h))
     }
+    /// The hint stands at the end of the field, away from the caret.
+    pub fn hint_at_end(&mut self) -> &mut Self {
+        self.mods(|m| m.hint_end = true)
+    }
     /// The block's name for an assistive technology, when its text does not say it.
     pub fn label(&mut self, l: &str) -> &mut Self {
         let l = l.to_string();

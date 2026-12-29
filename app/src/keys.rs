@@ -369,7 +369,7 @@ impl App {
             if self.palette_mode(os).is_some() {
                 return self.palette_close(os);
             }
-            if self.explorer_end_filter(os) || self.leave_strip(os) {
+            if self.end_yank(os) || self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
         }
@@ -507,6 +507,7 @@ impl App {
     pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
         // a new command ends the pick that waited for a file
         self.end_pick();
+        self.small_for(os, id);
         let said = self.hush(os);
         let docs = self.docs.documents();
         if let Some(view) = docs.keys_view(os) {
@@ -597,6 +598,8 @@ impl App {
                 Ok(self.all_dirty())
             }
             i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
+            "edit.paste-older" => self.paste_older(b, os),
+            "edit.yank-older" => self.yank_older(b, os),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),

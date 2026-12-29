@@ -24,6 +24,33 @@ When no text can take a paste, `Enter` copies the piece.
 If your text changed at the place of the preview, the Clipboard says `The text changed here. Look again.` and pastes
 nothing. Press `Enter` again to paste.
 
+## Paste an older piece without leaving the text
+
+`Ctrl+Shift+V` (Emacs keys: `M-y`) opens a small list of the pieces over your text. The first row is what `Ctrl+V` pastes
+now, and the second one is selected. Its text shows at the cursors, and is not in the file yet. `Enter` puts it in.
+
+| Key | Emacs key | What it does |
+|---|---|---|
+| `Ctrl+Shift+V`, `Down` | `M-y`, `C-n` | the next older piece |
+| `Up` | `C-p` | the next newer piece |
+| `Enter` | `RET` | paste |
+| `Alt+R` | `M-r` | directly after a paste: put this piece in the place of it |
+| `Alt+I` | `M-i`, `C-c i` | paste the lines with the indent of this place, or as they were copied |
+| `Tab`, `Shift+Tab` | `TAB`, `S-TAB` | all pieces, the deleted ones, the pinned ones |
+| `Ctrl+Enter` | `C-RET` | open the Clipboard with the same search and the same row |
+| `Esc` | `C-g` | close the list; nothing changed |
+
+Type a letter to search. A paste from the list does not change the clipboard of your desktop. When another program copied
+last, drgnx asks it for its text first; an `Enter` before the text is there waits for it.
+
+The list opens in a field too. A piece of several lines goes in as one line there.
+
+`Ctrl+K Ctrl+V` (`C-c y`) pastes with the indent of the place, without the list.
+
+**With Emacs keys**, `M-y` directly after `C-y` puts the next older piece in the place of the one that you pasted. The list
+only shows where you are then, and your next key closes it. `C-y` goes on to paste the piece that you chose, until you copy or
+kill something. After another command `M-y` opens the list.
+
 ## Find a piece
 
 Type a letter in the list: it goes to the search. All words that you type must be in the text, the name or the place of the

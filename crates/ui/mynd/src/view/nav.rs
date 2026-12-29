@@ -9,6 +9,7 @@ use tafl::{Engine, Key, Obj};
 
 use crate::block::{BlockId, Kind};
 use crate::host::Documents;
+use crate::layout::LpRect;
 
 use super::{Seen, Source, ViewModel};
 
@@ -275,6 +276,24 @@ impl Documents {
         let line = buf.line_of_char(head);
         let start = buf.line_chars(line)?.start;
         Some((line, head.saturating_sub(start)))
+    }
+
+    /// The box of view V's text in the last frame (window logical px), and in it the row of the user's main cursor; no row
+    /// while the cursor is out of the view.
+    pub fn cursor_row(&mut self, v: Obj<ViewModel>) -> Option<(LpRect, Option<LpRect>)> {
+        self.on_text(v, |t| {
+            let seen = t.seen;
+            let rect = |y: f32, h: f32| LpRect::new(Lp(seen.x), Lp(y), Lp(seen.width), Lp(h));
+            let row = t.map.to_display(t.buf, t.sels[0].head).row;
+            let down = row.checked_sub(t.top_row());
+            let row = down.map(|down| seen.y + down as f32 * seen.line_h);
+            let ends = seen.y + seen.height;
+            let shows = row.filter(|y| y + seen.line_h <= ends + 0.5);
+            (
+                rect(seen.y, seen.height),
+                shows.map(|y| rect(y, seen.line_h)),
+            )
+        })
     }
 
     /// The user has one cursor in view V, at char AT, and nothing else.

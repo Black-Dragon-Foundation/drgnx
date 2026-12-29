@@ -7,6 +7,8 @@ pub(crate) mod copies;
 pub mod owner;
 mod page;
 pub mod rows;
+mod small;
+mod small_page;
 mod target;
 pub(crate) mod view;
 

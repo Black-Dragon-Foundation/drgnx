@@ -12,6 +12,7 @@ use smidja::Origin;
 use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
+use crate::paste::AskPaste;
 
 impl App {
     /// The view that an edit in window OS is for: the one that has the keys, also before a frame shows it.
@@ -95,7 +96,10 @@ impl App {
                 }
             }
             // the turn asks the desktop for the text ([`App::turn`])
-            "edit.paste" => self.paste = Some((os, view)),
+            "edit.paste" | "edit.paste-indented" => {
+                let fit = id == "edit.paste-indented";
+                self.paste = Some(AskPaste { os, view, fit });
+            }
             "edit.undo" | "edit.redo" => {
                 let redo = id == "edit.redo";
                 match docs.undo_text(b, e, view, redo)? {
@@ -377,4 +381,19 @@ edit_command!(
     "edit.paste",
     "Paste",
     "Put the text of the clipboard in the place of the selection, or at the cursor, as one step."
+);
+edit_command!(
+    "edit.paste-indented",
+    "Paste with the indent of this place",
+    "Paste as `edit.paste` does, and move the lines to the indent of the line at the cursor. The lines keep their steps to each other."
+);
+edit_command!(
+    "edit.paste-older",
+    "Paste an older piece",
+    "Open the list of what you copied, cut and deleted, over the text. The selected piece shows at the cursors, and Enter puts it in. In the open list it goes to the next older piece."
+);
+edit_command!(
+    "edit.yank-older",
+    "Paste an older piece in place of the last one",
+    "Directly after a paste, put the next older piece in its place. The next pastes put in that piece until you copy or kill. After anything else, open the list of the pieces."
 );

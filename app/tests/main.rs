@@ -42,6 +42,7 @@ mod raster;
 mod render;
 mod scene;
 mod settings;
+mod small;
 mod start;
 mod strip;
 mod thumb;

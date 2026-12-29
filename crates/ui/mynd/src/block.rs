@@ -275,6 +275,8 @@ pub(crate) struct Mods {
     pub role: Option<Role>,
     pub drop_order: Option<u32>,
     pub hint: Option<String>,
+    /// The hint stands at the end of the field.
+    pub hint_end: bool,
     pub label: Option<String>,
     pub gap: Option<Lp>,
     pub focused: bool,

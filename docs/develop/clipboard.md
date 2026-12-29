@@ -134,7 +134,8 @@ own, with its own search and filter, over the one list of pieces. Its parts:
 | `view.rs` | `Views`: what the user chose in each view. `App::sync_clipboard` brings what is drawn to the pieces of now. |
 | `target.rs` | Where a paste goes: the text that had the keys last, one for each window. |
 | `act.rs` | The commands `clipboard.*` and `history.pause`, and the keys of the view. |
-| `copies.rs` | `Copies`: how copies, kills and the texts of other programs reach the pieces, and the last kill. |
+| `copies.rs` | `Copies`: how copies, kills and the texts of other programs reach the pieces, the last kill and the last paste. |
+| `small.rs`, `small_page.rs` | The small list over a text, and what it draws. |
 
 `App::sync_clipboard` runs at the end of each turn, and before each command of the view. It compares numbers (the revision
 of the pieces, of the deletions, of the words) and does nothing when none changed. There is no timer. A search through more
@@ -166,6 +167,28 @@ came before a key is done before it.
 **Privacy.** No type of the page is exposed to Luau, no command of the view is one for agents, and the rows and the text of
 a piece are `user_only` in the agent API.
 
+## The small list (`app/src/clipboard/small.rs`, `small_page.rs`)
+
+`edit.paste-older` opens a Clipboard view over the text of a window. It is one of `Views` too, with the number `small_of(os)`
+in the place of a tab, so its rows, its search, its preview and its acts are the ones of the view. What is different:
+
+- It is a document of its own over the window (`ChromeDocs::open_small`), at the row of the cursor: above it, or in the lower
+  right corner of the pane when there is no room. It is an overlay, so the end of it gives the focus back.
+- Its rows are in the order of the time, with no headings, and it starts at the second one: the first one is what a paste
+  takes.
+- While the text of another program is on its way (`View::opened`), no row is final: it shows no preview, and an Enter waits.
+- Each command that is not one of the list closes it before it runs (`App::small_for`). It does not open over the palette.
+
+**The last paste** (`Copies::pasted`) is there until something else is done: any other command, or a change of the text or of
+its cursors. `clipboard.replace` and `edit.yank-older` undo it and paste, and do nothing when it does not stand any more.
+
+**`edit.yank-older`** is a command of its own, because a keymap does not know which profile it is. Directly after a paste it
+puts the next older piece in, and the list is passive: it has no keys, and goes at the next command, click or Esc
+(`App::end_yanks`). The piece is then what the next pastes take (`Copies::chosen`), until a copy, a kill or a new offer.
+
+**The indent of a place** (`mynd::Documents::fitted`): the lines after the first one move so that the piece stands at the
+indent of the line of each cursor. The preview, the paste and `edit.paste-indented` use the one function.
+
 **The scenes** (`drgnx scene`, `app/src/scene/clipboard.rs`) make the pieces by hand (`Pieces::hold_made`) and give the view
 real keys. The end of a name is the theme, and each scene can be drawn in each one. `clipboard-`, `-narrow-`, `-empty-` and
 `-deleted-` (the keys on a filter) are drawn by the tests in all three, the others in one:
@@ -179,3 +202,8 @@ project), `medium` (450 wide: two rows of choices), `low` (300 high, below the f
 preview at the lower edge of the file's pane), `long` (a piece of 24 lines, more than the list's text and the preview show),
 `rtl` (a line from right to left that is cut), `readonly` (the file takes no paste) and `name` (a long file name on the
 button).
+
+The scenes of the small list start with `small`: `small` (as the approved picture), `smalllines` (a piece of several lines),
+`smallreplace` (directly after a paste), `smallwait` (an Enter that waits for another program), `smalldeleted`, `smallpinned`,
+`smallasks`, `smallnohit`, `smallsearch`, `smallindent`, `smalllow` (no room over the row of the cursor), `smallfield` (over a
+field) and `smallyank` (`M-y` directly after a paste).

@@ -247,8 +247,8 @@ pub struct App {
     pub(crate) kept: crate::kept::Kept,
     /// The files whose journals wait for the hub's word what they may keep (`app::private`).
     pub(crate) private: crate::private::Private,
-    /// The window and the view whose paste is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
-    pub(crate) paste: Option<(u64, tafl::Obj<mynd::view::ViewModel>)>,
+    /// The paste that is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
+    pub(crate) paste: Option<crate::paste::AskPaste>,
     /// The pastes whose text another program has not given yet (`app::paste`).
     pub(crate) pastes: crate::paste::Pastes,
     /// The keys that wait for a paste before them (`app::held`).

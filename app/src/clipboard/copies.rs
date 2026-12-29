@@ -25,11 +25,11 @@ use skra::DocId;
 use skra::pieces::{How, Origin, PieceId};
 
 use super::owner::{Act, Private};
-use super::rows::Row;
+use super::rows::{Row, RowId};
 use super::view::OUTSIDE;
 use crate::frame::{App, Changed, WindowAct};
 use crate::link::Msg;
-use crate::paste::{Clip, Pasted};
+use crate::paste::{AskPaste, Clip, Pasted};
 use crate::private::{Answered, answered};
 use crate::turn::Desktop;
 
@@ -92,6 +92,24 @@ pub(crate) struct Copies {
     last: u64,
     /// The newest text of another program that the pieces were told of, when nothing was copied here since.
     outside: Option<u64>,
+    /// The clipboard has the text of another program.
+    pub(crate) theirs: bool,
+    /// The last paste, until another command ([`super::small::keeps_paste`]).
+    pub(super) pasted: Option<LastPaste>,
+    /// The piece that `M-y` put in the place of the last paste: the next pastes take it, until the next copy or kill.
+    pub(super) chosen: Option<Arc<Taken>>,
+}
+
+/// A paste after which nothing was done.
+#[derive(Clone, Copy)]
+pub(super) struct LastPaste {
+    pub os: u64,
+    pub view: Obj<ViewModel>,
+    /// The text and the cursors as it left them.
+    after: (u64, u64),
+    /// The hash of its text, and the row that it is from.
+    pub same: u64,
+    pub row: Option<RowId>,
 }
 
 impl Copies {
@@ -373,6 +391,7 @@ impl App {
         let Some(mut taken) = docs.kill(b, e, view, what)? else {
             return Ok(());
         };
+        self.copies.chosen = None;
         let mut before = None;
         let old = self.copies.kill.take_if(|_| goes_on);
         let before_it = what == Erase::WordBack;
@@ -481,6 +500,8 @@ impl App {
         self.end_kill();
         self.copies.outside = None;
         self.copies.look = None;
+        self.copies.theirs = false;
+        self.copies.chosen = None;
     }
 
     /// The piece with TEXT is deleted: the clipboard and the next paste have it no more. Window OS asks.
@@ -499,18 +520,41 @@ impl App {
         }
     }
 
-    /// `edit.paste` in view VIEW of window OS: what is the newest of the clipboard and the last kill.
+    /// The paste that ASK says: what is the newest of the clipboard and the last kill, or the piece that `M-y` chose.
     pub(crate) fn paste_newest(
         &mut self,
         b: &saman::Blocking,
-        os: u64,
-        view: Obj<ViewModel>,
+        ask: AskPaste,
         desk: &mut dyn Desktop,
     ) -> Changed {
-        match self.copies.newest_kill() {
-            Some(kill) => self.paste_kill(b, os, view, &kill),
-            None => self.paste_from(b, os, view, desk.paste()),
+        let own = self.copies.chosen.clone();
+        match own.or_else(|| self.copies.newest_kill()) {
+            Some(taken) => self.paste_kill(b, ask, &taken),
+            None => self.paste_from(b, ask, desk.paste()),
         }
+    }
+
+    /// A text with the hash SAME went in at the cursors of view VIEW in window OS; ROW is its row, when a list had it.
+    pub(crate) fn note_paste(
+        &mut self,
+        os: u64,
+        view: Obj<ViewModel>,
+        same: u64,
+        row: Option<RowId>,
+    ) {
+        self.copies.pasted = self.place_of_run(view).map(|after| LastPaste {
+            os,
+            view,
+            after,
+            same,
+            row,
+        });
+    }
+
+    /// The last paste of window OS, when nothing else was done after it.
+    pub(super) fn last_paste(&self, os: u64) -> Option<LastPaste> {
+        let last = self.copies.pasted.filter(|p| p.os == os)?;
+        (self.place_of_run(last.view) == Some(last.after)).then_some(last)
     }
 
     /// TEXT of another program (SECRET: it has the mark) went in at view VIEW. OLDER is the kill that it is newer than.
@@ -556,6 +600,8 @@ impl App {
             return;
         }
         self.pieces.take(Act::ClipboardLost);
+        self.copies.theirs = true;
+        self.copies.chosen = None;
         if let Some(kill) = &mut self.copies.kill {
             kill.moved = true;
         }

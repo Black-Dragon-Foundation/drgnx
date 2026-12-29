@@ -61,6 +61,9 @@ pub mod size {
     pub const CHOICE_GAP: f32 = 2.0;
     pub const CHOICE_PART: f32 = 24.0;
     pub const CHOICE_PAD: f32 = 10.0;
+    /// The same for the parts of a small choice.
+    pub const CHOICE_SMALL_PART: f32 = 20.0;
+    pub const CHOICE_SMALL_PAD: f32 = 8.0;
     /// The corners of a choice and of its parts (logical px).
     pub const CHOICE_ROUND: f32 = 7.0;
     pub const CHOICE_PART_ROUND: f32 = 5.0;

@@ -624,6 +624,67 @@ fn the_clipboard_has_its_parts_where_the_picture_has_them() {
     .unwrap();
 }
 
+/// The small list over the row of the cursor: each part where the approved picture (`p6b`) has it.
+#[test]
+fn the_small_list_stands_over_the_row_of_the_cursor() {
+    saman::entry(|b| {
+        let facts = render(b, "clipboard-small-dark", 1, None).unwrap().facts;
+        let all = facts["small"].as_array().expect("the boxes of the list");
+        let n = |k: &str| all[0][k].as_f64().expect(k);
+        let of = |words: &str| {
+            let found = all.iter().find(|x| x["text"] == words);
+            let x = found.unwrap_or_else(|| panic!("no {words}"));
+            let at = |k: &str| x[k].as_f64().expect(k);
+            (at("x") - n("x"), at("y") - n("y") + at("h") / 2.0, at("w"))
+        };
+        near("the width of the list", n("w"), 420.0);
+        near("its height with 8 rows", n("h"), 284.0);
+        // from its left upper corner, as the picture has them
+        for (words, left, middle) in [
+            ("All", 18.0, 18.0),
+            ("Deleted", 51.0, 18.0),
+            ("store_path", 36.0, 74.0),
+            ("Paste", 14.0, 266.0),
+        ] {
+            near(words, of(words).0, left);
+            near(words, of(words).1, middle);
+        }
+        let time = of("14:36");
+        near("the time's right edge", time.0 + time.2, 406.0);
+    })
+    .unwrap();
+}
+
+/// Each state of the small list has its scene, and the scene shows the state.
+#[test]
+fn the_scenes_of_the_small_list_show_their_states() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("clipboard-small-light", "Indent as copied"),
+            ("clipboard-small-hc", "ledger.rs:14"),
+            ("clipboard-smalllines-dark", "9 lines"),
+            ("clipboard-smallreplace-dark", "Replace the last paste"),
+            ("clipboard-smallwait-dark", "Pasting from another program"),
+            ("clipboard-smalldeleted-dark", "gateway.rs:120"),
+            ("clipboard-smallpinned-dark", "licence header"),
+            ("clipboard-smallasks-dark", "Keep it"),
+            (
+                "clipboard-smallnohit-dark",
+                "No piece has \u{201c}ledgr\u{201d}.",
+            ),
+            ("clipboard-smallsearch-light", "retry_after"),
+            ("clipboard-smallindent-dark", "Indent as here"),
+            ("clipboard-smalllow-dark", "store_path"),
+            ("clipboard-smallfield-dark", "store_path"),
+            ("clipboard-smallyank-dark", "Older"),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            let all = facts["small"].to_string();
+            assert!(all.contains(said), "{name}: {all}");
+        }
+    })
+    .unwrap();
+}
 /// Each state of the Clipboard has its scene, and the scene shows the state.
 #[test]
 fn the_scenes_of_the_clipboard_show_their_states() {

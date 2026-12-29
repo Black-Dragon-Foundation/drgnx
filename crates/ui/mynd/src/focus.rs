@@ -325,6 +325,12 @@ impl Documents {
             .is_none_or(|o| o.instance.0 as usize == i)
     }
 
+    /// Whether the keys of window WINDOW can go to block B ([`Documents::reaches`]).
+    pub(crate) fn is_reached(&self, window: u64, b: BlockId) -> bool {
+        let of = self.tree.get(b).map(|n| n.key.instance.0 as usize);
+        of.is_some_and(|i| self.reaches(window, i))
+    }
+
     /// Whether window WINDOW's focus is a text field: a typed character is its text, whatever else the character would do.
     pub fn text_focused(&self, window: u64) -> bool {
         self.focused(window)

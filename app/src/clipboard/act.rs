@@ -13,21 +13,38 @@ use smidja::{FocusTarget, How, OpenOpts, Ref, TabId};
 use tafl::AnyObj;
 use tidindi::{DedupTag, Level, Notice};
 
+use super::copies::hash;
 use super::owner::Act;
 use super::page;
-use super::rows::{Filter, Kind, RowId};
-use super::view::{OUTSIDE, Press, View, lines_of, name_of};
+use super::rows::{Filter, Kind, Row, RowId};
+use super::view::{OUTSIDE, Press, View, is_small, lines_of, name_of, parts_at};
 use crate::frame::{App, Changed};
 use crate::keys::typed;
+use crate::paste::AskPaste;
 
 /// The kind of the page ([`crate::workbench::declarations`]).
 pub(crate) const PAGE: &str = "clipboard";
 
 const AGAIN: &str = "The text changed here. Look again.";
 
+/// What follows a paste of a piece: the keys go to the text, or stay in the view; or the piece takes the place of the last
+/// paste.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Go {
+    ToText,
+    Stay,
+    Replace,
+}
+
 /// Whether the command ID is one of these.
 pub(crate) fn is_act(id: &str) -> bool {
     id.starts_with("clipboard.") || id == "history.pause"
+}
+
+/// The text of ROW as a copy or a kill has it.
+pub(super) fn taken_of(row: &Row) -> Taken {
+    let parts = row.part_texts();
+    Taken::of(parts.unwrap_or_else(|| vec![row.text.to_string()]), 0)
 }
 
 impl App {
@@ -88,6 +105,9 @@ impl App {
             }
             _ => {}
         }
+        if id == "clipboard.paste" && self.waits_for_outside(os) {
+            return Ok(self.all_dirty());
+        }
         for v in self.clip.open.values_mut().filter(|v| v.os == os) {
             v.opened = false;
         }
@@ -99,20 +119,28 @@ impl App {
             ));
         };
         match id {
-            "clipboard.choose" if count == 2 => return self.paste_piece(b, os, tab, false),
+            "clipboard.choose" if count == 2 => {
+                return self.paste_piece(b, os, tab, Go::ToText);
+            }
             "clipboard.choose" => {}
-            "clipboard.paste" | "clipboard.paste-stay" => {
-                let stay = id == "clipboard.paste-stay";
+            "clipboard.paste" | "clipboard.paste-stay" | "clipboard.replace" => {
+                let go = match id {
+                    "clipboard.paste" => Go::ToText,
+                    "clipboard.replace" => Go::Replace,
+                    _ => Go::Stay,
+                };
                 let waits = self.clip.open.get_mut(&tab).filter(|v| v.waits());
-                if let Some(v) = waits {
+                if let Some(v) = waits.filter(|_| go != Go::Replace) {
                     // the rows of the words that were typed before the key are on their way
-                    v.enter = Some(stay);
+                    v.enter = Some(go == Go::Stay);
                     return Ok(Changed::Nothing);
                 }
-                return self.paste_piece(b, os, tab, stay);
+                return self.paste_piece(b, os, tab, go);
             }
-            "clipboard.copy" => return self.copy_piece(os, tab),
-            "clipboard.bring-back" => self.bring_back(os, tab, arg),
+            "clipboard.copy" => {
+                self.copy_piece(os, tab)?;
+            }
+            "clipboard.bring-back" => self.bring_back(tab, arg),
             "clipboard.show-place" => return self.go_to_place(os, tab),
             "clipboard.back" => self.step_back(os, tab),
             "clipboard.next" | "clipboard.previous" => {
@@ -126,6 +154,7 @@ impl App {
             }
             _ => self.view_act(os, tab, id)?,
         }
+        self.keys_to_small(os);
         Ok(self.all_dirty())
     }
 
@@ -139,6 +168,8 @@ impl App {
             "clipboard.filter-copied" => v.filter = Filter::Copied,
             "clipboard.filter-deleted" => v.filter = Filter::Deleted,
             "clipboard.filter-outside" => v.filter = Filter::Outside,
+            "clipboard.filter-pinned" => v.filter = Filter::Pinned,
+            "clipboard.indent" => v.indent = !v.indent,
             "clipboard.all-projects" => v.here = false,
             "clipboard.this-project" => v.here = true,
             "clipboard.filters" => v.filters_open = !v.filters_open,
@@ -158,16 +189,21 @@ impl App {
         }
         Ok(())
     }
-
     /// The tab of the Clipboard view in window OS: the one with the keys, else the one that is open.
     fn clip_tab(&self, os: u64) -> Option<u64> {
         let mut open = self.clip.open.iter();
+        let shows = |(tab, v): &(&u64, &View)| v.os == os && !is_small(**tab);
         self.clip_at(os)
-            .or_else(|| open.find(|(_, v)| v.os == os).map(|(tab, _)| *tab))
+            .or_else(|| open.find(shows).map(|(tab, _)| *tab))
     }
 
     /// The Clipboard view of window OS shows and has the keys.
-    fn open_clipboard(&mut self, b: &saman::Blocking, os: u64) -> villa::Result<Changed> {
+    pub(super) fn open_clipboard(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+    ) -> villa::Result<Changed> {
+        self.close_small(os);
         // a window has one of each page, and no layout is saved: the page needs no key
         let page = Ref::Page {
             page_kind: PAGE.to_owned(),
@@ -207,67 +243,121 @@ impl App {
     }
 
     /// The keys go back to the text TAB of window OS.
-    fn go_back_to(&mut self, os: u64, tab: TabId) {
+    pub(super) fn go_back_to(&mut self, os: u64, tab: TabId) {
         self.work_in_tab(os, tab);
         self.keys_to(os, Some(tab));
     }
 
-    /// The selected piece goes in at the cursors of the target; STAY: the keys stay here. One that is deleted comes back,
-    /// and with no target it is copied.
+    /// The selected piece goes in at the cursors of the target, and the keys GO. One that is deleted comes back, and with no
+    /// target it is copied. The small list closes.
     fn paste_piece(
         &mut self,
         b: &saman::Blocking,
         os: u64,
         tab: u64,
-        stay: bool,
+        go: Go,
     ) -> villa::Result<Changed> {
         // a question waits: only its buttons answer it
         let v = self.clip.open.get(&tab).filter(|v| v.asks.is_none());
-        let Some(row) = v.and_then(View::row).cloned() else {
+        let Some((v, row)) = v.and_then(|v| Some((v, v.row()?.clone()))) else {
             return Ok(Changed::Nothing);
         };
+        let (small, indent) = (v.small, v.indent);
         if row.kind == Kind::Gone {
-            self.bring_back(os, tab, None);
+            self.bring_back(tab, None);
             return Ok(self.all_dirty());
         }
+        if small.is_some_and(|s| s.field) {
+            return self.paste_in_field(b, os, &row);
+        }
         let Some(target) = self.clip_target(os) else {
-            return self.copy_piece(os, tab);
+            let done = self.copy_piece(os, tab);
+            if small.is_some() {
+                self.close_small(os);
+            }
+            return done;
         };
         if let Some(why) = target.off {
             self.tell(tab, why);
             return Ok(self.all_dirty());
         }
+        let last = self.last_paste(os).is_some_and(|p| p.view == target.view);
+        if go == Go::Replace && !last {
+            return Ok(Changed::Nothing);
+        }
         // the user sees the text that the piece goes into
         self.end_compare(target.tab);
-        if !row.has_text() {
-            // the row is what the clipboard has, and the turn asks the desktop for it, as for any paste
-            self.end_kill();
-            self.paste = Some((os, target.view));
-        } else if self.docs.documents().preview_touched(target.view) {
+        if row.has_text() && self.docs.documents().preview_touched(target.view) {
             if let Some(v) = self.clip.open.get_mut(&tab) {
                 v.preview_again();
             }
             self.tell(tab, AGAIN.to_owned());
             return Ok(self.all_dirty());
+        }
+        if small.is_some() {
+            self.close_small(os);
         } else {
             self.end_preview_of(tab);
-            let parts = row.part_texts();
-            let docs = self.docs.documents();
-            let place = docs.paste_place(target.view)?;
-            let mut later = self.pastes.places();
-            later.extend(self.later.places());
-            let text = (&*row.text, parts.as_deref());
-            if docs.paste_parts(b, &mut self.engine, &place, text, &mut later)?
-                && let Some(v) = self.clip.open.get_mut(&tab)
-            {
+        }
+        if go == Go::Replace && !self.take_back(b, target.view)? {
+            return Ok(self.edited(os, target.view));
+        }
+        if !row.has_text() {
+            // the row is what the clipboard has, and the turn asks the desktop for it, as for any paste
+            self.end_kill();
+            self.paste = Some(AskPaste {
+                os,
+                view: target.view,
+                fit: indent,
+            });
+        } else if self.put_piece(b, os, target.view, &row, indent)? {
+            if small.is_some_and(|s| s.yank) {
+                self.copies.chosen = Some(Arc::new(taken_of(&row)));
+            }
+            if let Some(v) = self.clip.open.get_mut(&tab) {
                 v.say(format!("Pasted {} into {}.", lines_of(&row), target.name));
             }
-            self.edited(os, target.view);
         }
-        if !stay {
+        // the small list gave the keys back, but perhaps not to the target
+        let there = small.is_some() && self.docs.docs().keys_view(os) == Some(target.view);
+        if (go != Go::Stay || small.is_some()) && !there {
             self.go_back_to(os, target.tab);
         }
         Ok(self.all_dirty())
+    }
+
+    /// The text of ROW goes in at the cursors of view VIEW in window OS, with INDENT with the indent of each; whether it did.
+    pub(super) fn put_piece(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        row: &Row,
+        indent: bool,
+    ) -> villa::Result<bool> {
+        let docs = self.docs.documents();
+        let parts = parts_at(docs, view, row, indent);
+        let place = docs.paste_place(view)?;
+        let mut later = self.pastes.places();
+        later.extend(self.later.places());
+        let text = (&*row.text, parts.as_deref());
+        let went = docs.paste_parts(b, &mut self.engine, &place, text, &mut later)?;
+        if went {
+            self.note_paste(os, view, hash(&row.text), Some(row.id));
+        }
+        self.edited(os, view);
+        Ok(went)
+    }
+
+    /// The last paste in view VIEW is undone; whether there was one to undo.
+    pub(super) fn take_back(
+        &mut self,
+        b: &saman::Blocking,
+        view: Obj<ViewModel>,
+    ) -> villa::Result<bool> {
+        let docs = self.docs.documents();
+        let done = docs.undo_text(b, &mut self.engine, view, false)?;
+        Ok(matches!(done, skjal::Undone::Done(_)))
     }
 
     /// The view of tab TAB says WHY in the line under its text.
@@ -336,7 +426,7 @@ impl App {
                 }
                 v.asks = None;
                 v.say("Deleted. Enter brings it back.".to_owned());
-                self.pieces.take(Act::Delete { id, os });
+                self.pieces.take(Act::Delete { id, view: tab });
                 self.uncopy(os, &row.text);
                 if yes {
                     self.docs.documents().want_list(os, &page::tag(tab));
@@ -356,7 +446,7 @@ impl App {
     }
 
     /// The deleted piece of the row ARG, or the selected one, is in the list again.
-    fn bring_back(&mut self, os: u64, tab: u64, arg: Option<AnyObj>) {
+    fn bring_back(&mut self, tab: u64, arg: Option<AnyObj>) {
         let Some(v) = self.clip.open.get_mut(&tab) else {
             return;
         };
@@ -365,7 +455,7 @@ impl App {
             None => v.row().map(|r| r.id),
         };
         if let Some(RowId::Piece(id)) = row
-            && let Some(id) = self.pieces.take(Act::BringBack { id, os })
+            && let Some(id) = self.pieces.take(Act::BringBack { id, view: tab })
         {
             v.picked = Some(RowId::Piece(id));
             v.select = true;
@@ -390,6 +480,9 @@ impl App {
         let (path, line): (PathBuf, _) = (project.join(path), *line as usize);
         // a text that was cut or deleted is not there, and nobody has to say so
         let text = (row.kind == Kind::Copied).then(|| Arc::clone(&row.text));
+        if is_small(tab) {
+            self.close_small(os);
+        }
         let done = self.open_for_user(os, &path, How::Pin)?;
         self.clip.place = self.current_tab(os).map(|t| (t, line, text));
         Ok(done)
@@ -434,11 +527,16 @@ impl App {
         true
     }
 
-    /// Esc: the last thing that opened closes, then the search is empty, then the keys go back to the target.
+    /// Esc: the last thing that opened closes, then the search is empty, then the keys go back to the target. The small list
+    /// closes at once.
     fn step_back(&mut self, os: u64, tab: u64) {
         let Some(v) = self.clip.open.get_mut(&tab) else {
             return;
         };
+        if v.small.is_some() && v.asks.is_none() {
+            self.close_small(os);
+            return;
+        }
         let words = v.core.words;
         if v.asks.take().is_some() || std::mem::take(&mut v.text_open) {
             self.docs.documents().want_list(os, &page::tag(tab));
@@ -464,11 +562,18 @@ impl App {
         }
         let tab = self.clip_at(os)?;
         let group = page::tag(tab);
+        let plain = !ev.ctrl && !ev.alt && !ev.sup;
+        let named = match ev.key {
+            KeyCode::Named(n) if plain => Some(n),
+            _ => None,
+        };
         let v = self.clip.open.get_mut(&tab)?;
+        let small = v.small.is_some();
         // any key ends what was said, and the wait of an Enter
         v.line.clear();
         v.enter = None;
-        v.opened = false;
+        // (an Enter in the small list waits for the text of another program)
+        v.opened &= small && named == Some(Named::Enter);
         let cell = v.core.text.clone();
         let reads = v.row().is_some_and(|r| r.has_text());
         let rows = v.has_rows();
@@ -486,11 +591,13 @@ impl App {
         let on_button = has(page::button(tab));
         let in_field = docs.text_focused(os);
         let in_text = docs.keys_view(os).is_some();
-        let plain = !ev.ctrl && !ev.alt && !ev.sup;
-        let named = match ev.key {
-            KeyCode::Named(n) if plain => Some(n),
-            _ => None,
-        };
+        if small
+            && !on_button
+            && let Some(did) = self.small_key(b, os, ev)
+        {
+            return Some(did);
+        }
+        let docs = self.docs.documents();
         match named {
             Some(Named::Enter) if !ev.shift && (in_list || in_field || in_text) => {
                 // only on what was on the screen
@@ -499,7 +606,7 @@ impl App {
                 }
                 return Some(self.run_id(b, os, "clipboard.paste", serde_json::Value::Null));
             }
-            Some(Named::Down) if !ev.shift && in_field && rows => {
+            Some(Named::Down) if !ev.shift && in_field && rows && !small => {
                 docs.focus_list(os, &group);
                 return Some(self.all_dirty());
             }
@@ -570,6 +677,18 @@ clip_command!(
     "clipboard.paste-stay",
     "Paste the piece and stay",
     "Put the selected piece in at the cursors of the text that you worked in last. The keys stay in the Clipboard.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.replace",
+    "Replace the last paste",
+    "Directly after a paste, put the selected piece in its place.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.indent",
+    "Indent as here, or as copied",
+    "Paste the lines of a piece with the indent of the place where they go in, or as they were copied.",
     KeyOnly
 );
 clip_command!(
@@ -672,6 +791,12 @@ clip_command!(
     "clipboard.filter-outside",
     "Pieces from outside",
     "Show only what came from other programs.",
+    KeyOnly
+);
+clip_command!(
+    "clipboard.filter-pinned",
+    "Pinned pieces",
+    "Show only the pieces that you pinned.",
     KeyOnly
 );
 clip_command!(

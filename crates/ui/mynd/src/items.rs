@@ -743,8 +743,15 @@ impl Emit<'_> {
                 };
                 match n.mods.hint.as_deref() {
                     Some(hint) if shown.is_empty() => {
-                        let hinted = (TextRole::Ui, Token::Subtle);
-                        self.text(b2, name.item(1), hinted, hint, Placed { r, clip }, pad)?;
+                        let (role, from) = if n.mods.hint_end {
+                            let role = TextRole::Small;
+                            let words = self.cache.get(b2, self.fonts, role, hint, None, s);
+                            (role, (r.w - pad - words.width()).max(pad))
+                        } else {
+                            (TextRole::Ui, pad)
+                        };
+                        let at = Placed { r, clip };
+                        self.text(b2, name.item(1), (role, Token::Subtle), hint, at, from)?;
                     }
                     _ => self.text(b2, name.item(1), (TextRole::Ui, Token::Fg), &shown, at, pad)?,
                 }

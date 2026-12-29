@@ -47,7 +47,7 @@ use std::sync::mpsc;
 /// `file-beside` the notice of a text that a save set aside. `file-unkept-narrow` and `file-notsaved-narrow` are the same
 /// states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md names its
 /// states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 254] = [
+pub const SCENES: [(&str, &str); 269] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -299,6 +299,21 @@ pub const SCENES: [(&str, &str); 254] = [
     ("clipboard-name-dark", "dark"),
     ("clipboard-rtl-dark", "dark"),
     ("clipboard-here-dark", "dark"),
+    ("clipboard-small-dark", "dark"),
+    ("clipboard-small-light", "light"),
+    ("clipboard-small-hc", "high-contrast"),
+    ("clipboard-smalllines-dark", "dark"),
+    ("clipboard-smallreplace-dark", "dark"),
+    ("clipboard-smallwait-dark", "dark"),
+    ("clipboard-smalldeleted-dark", "dark"),
+    ("clipboard-smallpinned-dark", "dark"),
+    ("clipboard-smallasks-dark", "dark"),
+    ("clipboard-smallnohit-dark", "dark"),
+    ("clipboard-smallsearch-light", "light"),
+    ("clipboard-smallindent-dark", "dark"),
+    ("clipboard-smalllow-dark", "dark"),
+    ("clipboard-smallfield-dark", "dark"),
+    ("clipboard-smallyank-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -415,9 +430,9 @@ fn theme_named(name: &str) -> villa::Result<Theme> {
         .find(|t| t.name() == full)
         .ok_or_else(|| villa::Error::invalid(format!("There is no theme {name}.")))
 }
-/// The placed blocks of the scene's window: a block's number is its place in the list, its parent is a number too.
-fn boxes(app: &mut App) -> Vec<Value> {
-    let boxes = app.window_boxes(WINDOW);
+
+/// The placed BOXES of a document: a block's number is its place in the list, its parent is a number too.
+fn boxes(boxes: &[mynd::BoxFact]) -> Vec<Value> {
     let number: std::collections::HashMap<mynd::BlockId, usize> =
         boxes.iter().enumerate().map(|(i, x)| (x.id, i)).collect();
     boxes
@@ -703,7 +718,9 @@ pub fn render(
         "palette": app.palette_text(WINDOW),
         // the rows of text that the views drew
         "rows": app.window_rows(WINDOW),
-        "boxes": boxes(&mut app),
+        "boxes": boxes(&app.window_boxes(WINDOW)),
+        // the small list of the clipboard: a document of its own too
+        "small": boxes(&app.small_boxes(WINDOW)),
     });
     Ok(Rendered { size, px, facts })
 }

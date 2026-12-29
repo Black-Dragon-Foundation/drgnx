@@ -34,7 +34,7 @@ const ORIGIN_MOST: f32 = 118.0;
 const TIME: f32 = 34.0;
 /// The room at the sides of the parts under the list, the height of a heading, of the foot, and the width of the switch's
 /// words.
-const SIDE: f32 = 14.0;
+pub(super) const SIDE: f32 = 14.0;
 const HEADING: f32 = 28.0;
 const FOOT: f32 = 46.0;
 const SWITCH: f32 = 530.0;
@@ -115,6 +115,14 @@ tafl::model! {
         pub place_key: String,
         pub delete_key: String,
         pub back_key: String,
+        /// The foot of the small list: the last paste can be replaced, the lines get the indent of the place, the list only
+        /// shows where the user is, and the keys.
+        pub replace: bool,
+        pub indent: bool,
+        pub passive: bool,
+        pub older_key: String,
+        pub indent_key: String,
+        pub replace_key: String,
     }
 }
 
@@ -295,23 +303,19 @@ fn head(ui: &mut Ui, p: Obj<Page>, words: State<String>, group: &str, (wide, ope
     .width(Size::Fill(1.0));
 }
 
-/// The word of FILTER on its part.
-fn word(filter: Filter) -> &'static str {
+/// The word of FILTER on its part, and the command that chooses it.
+pub(super) fn part(filter: Filter) -> (&'static str, &'static str) {
     match filter {
-        Filter::All => "All",
-        Filter::Copied => "Copied",
-        Filter::Deleted => "Deleted",
-        Filter::Outside => "From outside",
+        Filter::All => ("clipboard.filter-all", "All"),
+        Filter::Copied => ("clipboard.filter-copied", "Copied"),
+        Filter::Deleted => ("clipboard.filter-deleted", "Deleted"),
+        Filter::Outside => ("clipboard.filter-outside", "From outside"),
+        Filter::Pinned => ("clipboard.filter-pinned", "Pinned"),
     }
 }
 
 fn filters(ui: &mut Ui, p: Obj<Page>, tag: &str) {
-    let parts = [
-        ("clipboard.filter-all", word(Filter::All)),
-        ("clipboard.filter-copied", word(Filter::Copied)),
-        ("clipboard.filter-deleted", word(Filter::Deleted)),
-        ("clipboard.filter-outside", word(Filter::Outside)),
-    ];
+    let parts = Filter::ALL.map(part);
     ui.choice("Filter", &parts, move |r| p.filter(r) as usize)
         .tag(tag);
 }
@@ -331,7 +335,7 @@ fn filter_button(ui: &mut Ui, p: Obj<Page>, tag: &str) {
     ui.switch(
         move |r| (p.filter(r), p.here(r), p.filters_open(r)),
         move |ui, (at, here, open)| {
-            let on = word(Filter::ALL[*at as usize % Filter::ALL.len()]);
+            let on = part(Filter::ALL[*at as usize % Filter::ALL.len()]).1;
             let on = if *here {
                 format!("{on}, this project")
             } else {
@@ -484,7 +488,7 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
 }
 
 /// The row IT, with the heading of its group over it when it is the first of one.
-fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
+pub(super) fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
     ui.column(move |ui| {
         ui.when(
             move |r| !it.heading(r).is_empty(),
@@ -680,7 +684,7 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
 }
 
 /// The list has no row for what the user asked.
-fn none(ui: &mut Ui, p: Obj<Page>) {
+pub(super) fn none(ui: &mut Ui, p: Obj<Page>) {
     ui.column(move |ui| {
         ui.spacer();
         for more in [false, true] {

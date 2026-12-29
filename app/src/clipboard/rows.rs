@@ -43,15 +43,19 @@ pub enum Filter {
     Copied,
     Deleted,
     Outside,
+    Pinned,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 4] = [
+    pub const ALL: [Filter; 5] = [
         Filter::All,
         Filter::Copied,
         Filter::Deleted,
         Filter::Outside,
+        Filter::Pinned,
     ];
+    /// Those of the small list.
+    pub const SMALL: [Filter; 3] = [Filter::All, Filter::Deleted, Filter::Pinned];
 }
 
 /// One row. It has no `Debug`: a text of the user must not get into a log.
@@ -165,6 +169,7 @@ impl Row {
             Filter::Copied => !self.is_outside() && self.kind != Kind::Deleted,
             Filter::Deleted => self.kind == Kind::Deleted,
             Filter::Outside => self.is_outside(),
+            Filter::Pinned => self.pinned,
         }
     }
 
@@ -191,10 +196,10 @@ impl Row {
     }
 }
 
-/// The rows of the view of window OS, the newest first: the pieces, those that this view deleted, the DELETIONS of the open
-/// texts, and the ones of closed texts. The pinned ones are not apart yet ([`Question::pick`]). OLD are the rows before
-/// these: a text that is still there is not read again.
-pub fn gather(pieces: &Pieces, os: u64, deletions: &[Row], old: &[Row]) -> Vec<Row> {
+/// The rows of the view with the number VIEW, the newest first: the pieces, those that this view deleted, the DELETIONS of
+/// the open texts, and the ones of closed texts. The pinned ones are not apart yet ([`Question::pick`]). OLD are the rows
+/// before these: a text that is still there is not read again.
+pub fn gather(pieces: &Pieces, view: u64, deletions: &[Row], old: &[Row]) -> Vec<Row> {
     let known: HashMap<RowId, &Row> = old.iter().map(|r| (r.id, r)).collect();
     let kind = |p: &Piece| match p.used.how {
         How::Cut | How::Killed => Kind::Cut,
@@ -205,7 +210,7 @@ pub fn gather(pieces: &Pieces, os: u64, deletions: &[Row], old: &[Row]) -> Vec<R
     let open: HashSet<RowId> = deletions.iter().map(|r| r.id).collect();
     let left = pieces.left().iter().filter(|r| !open.contains(&r.id));
     let mut more: Vec<Row> = pieces
-        .deleted_in(os)
+        .deleted_in(view)
         .map(|p| Row::of(p, Kind::Gone, pieces, &known))
         .chain(deletions.iter().chain(left).cloned())
         .collect();
@@ -251,6 +256,8 @@ pub struct Question {
     pub filter: Filter,
     /// The project, for `This project`.
     pub project: Option<PathBuf>,
+    /// The pinned ones are not apart: the small list has the newest piece first, whatever it is.
+    pub by_time: bool,
 }
 
 impl Question {
@@ -277,8 +284,8 @@ impl Question {
         !words.is_empty() || !files.is_empty()
     }
 
-    /// The ROWS that the question has, in the order that the list shows: the pinned ones by name, then the others. None
-    /// when CANCEL came.
+    /// The ROWS that the question has, in the order that the list shows: the pinned ones by name, then the others, or all
+    /// by their time. None when CANCEL came.
     pub fn pick(&self, rows: &[Row], cancel: &Cancel) -> Option<Vec<Row>> {
         let (words, files) = self.parse();
         let search = !words.is_empty() || !files.is_empty();
@@ -296,6 +303,9 @@ impl Question {
             if here && row.in_filter(self.filter) && (!search || has(row, &words, &files)) {
                 out.push(row.clone());
             }
+        }
+        if self.by_time && self.filter != Filter::Pinned {
+            return Some(out);
         }
         // stable: the rest keep their order
         out.sort_by(|a, b| match (a.pinned, b.pinned) {

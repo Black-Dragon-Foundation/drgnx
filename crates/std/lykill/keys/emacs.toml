@@ -296,6 +296,15 @@ command = "edit.paste"
 keys = "C-y"
 when = "fileText"
 
+# directly after a paste an older piece takes its place; else the small list of the older pieces opens, also in a field
+[[bind]]
+command = "edit.yank-older"
+keys = "M-y"
+
+[[bind]]
+command = "edit.paste-indented"
+keys = "C-c y"
+when = "fileText"
 # these kill: `C-y` puts the text in again, and the clipboard of the desktop does not change
 [[bind]]
 command = "edit.kill-word-backward"
@@ -456,6 +465,20 @@ command = "clipboard.paste-stay"
 keys = "S-RET"
 when = "clipboard"
 
+[[bind]]
+command = "clipboard.replace"
+keys = "M-r"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.indent"
+keys = "M-i"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.indent"
+keys = "C-c i"
+when = "clipboard"
 [[bind]]
 command = "clipboard.copy"
 keys = "M-w"

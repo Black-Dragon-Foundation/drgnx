@@ -23,12 +23,41 @@ pub(crate) enum Control {
     Switch(bool),
 }
 
+/// The measures of the parts of a choice: the room at the sides of the words, the height, and the letters.
+type PartLook = (f32, f32, Style);
+
 impl Ui<'_> {
     /// A choice of several, named NAME: PARTS are each a command and its word, and ON computes which one is on.
     pub fn choice(
         &mut self,
         name: &str,
         parts: &[(&str, &str)],
+        on: impl Fn(&Rd) -> usize + 'static,
+    ) -> BlockRef<'_> {
+        let look = (size::CHOICE_PAD, size::CHOICE_PART, Style::Label);
+        self.choice_in(name, parts, look, on)
+    }
+
+    /// [`Ui::choice`] for the head of a small card.
+    pub fn small_choice(
+        &mut self,
+        name: &str,
+        parts: &[(&str, &str)],
+        on: impl Fn(&Rd) -> usize + 'static,
+    ) -> BlockRef<'_> {
+        let look = (
+            size::CHOICE_SMALL_PAD,
+            size::CHOICE_SMALL_PART,
+            Style::Small,
+        );
+        self.choice_in(name, parts, look, on)
+    }
+
+    fn choice_in(
+        &mut self,
+        name: &str,
+        parts: &[(&str, &str)],
+        (pad, high, style): PartLook,
         on: impl Fn(&Rd) -> usize + 'static,
     ) -> BlockRef<'_> {
         let on = Rc::new(on);
@@ -40,10 +69,10 @@ impl Ui<'_> {
                     move |ui, on| {
                         let colour = if *on { Token::Fg } else { Token::Muted };
                         ui.row(|ui| {
-                            ui.label(&word).style(Style::Label).colour(colour);
+                            ui.label(&word).style(style).colour(colour);
                         })
-                        .pad(Pad::xy(size::CHOICE_PAD, 0.0))
-                        .height(Lp(size::CHOICE_PART))
+                        .pad(Pad::xy(pad, 0.0))
+                        .height(Lp(high))
                         .centre()
                         .label(&word)
                         .press(&cmd, None)

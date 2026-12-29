@@ -248,6 +248,15 @@ command = "edit.paste"
 keys = "ctrl+v"
 when = "fileText"
 
+# the small list of the older pieces, also in a field
+[[bind]]
+command = "edit.paste-older"
+keys = "ctrl+shift+v"
+
+[[bind]]
+command = "edit.paste-indented"
+keys = "ctrl+k ctrl+v"
+when = "fileText"
 [[bind]]
 command = "edit.delete-word-backward"
 keys = "ctrl+backspace"
@@ -402,6 +411,15 @@ command = "clipboard.paste-stay"
 keys = "shift+enter"
 when = "clipboard"
 
+[[bind]]
+command = "clipboard.replace"
+keys = "alt+r"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.indent"
+keys = "alt+i"
+when = "clipboard"
 [[bind]]
 command = "clipboard.copy"
 keys = "ctrl+c"

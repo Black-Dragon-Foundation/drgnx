@@ -383,7 +383,16 @@ fn each_act_of_the_view_has_a_key_in_both_profiles() {
     let vscode = include_str!("../../crates/std/lykill/keys/vscode.toml");
     let emacs = include_str!("../../crates/std/lykill/keys/emacs.toml");
     // Enter, the arrows, Tab and the letters are keys of the view itself
-    for act in ["open", "paste-stay", "copy", "show-place", "delete", "back"] {
+    for act in [
+        "open",
+        "paste-stay",
+        "copy",
+        "show-place",
+        "delete",
+        "back",
+        "replace",
+        "indent",
+    ] {
         let row = format!("command = \"clipboard.{act}\"");
         assert!(vscode.contains(&row), "the vscode keys have no {act}");
         assert!(emacs.contains(&row), "the emacs keys have no {act}");
@@ -917,5 +926,5 @@ fn no_agent_tool_wire_method_or_luau_type_reads_a_piece() {
             assert!(users, "{id} is not only the user's");
         }
     }
-    assert_eq!(acts, 24);
+    assert_eq!(acts, 27);
 }

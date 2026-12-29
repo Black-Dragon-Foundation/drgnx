@@ -560,6 +560,7 @@ impl App {
             self.docs.close_palette(&mut self.engine, was);
             self.palette.at = None;
         }
+        self.close_small(os);
         match mode {
             Mode::Commands => {
                 let rows = self.palette_command_rows();

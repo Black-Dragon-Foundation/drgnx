@@ -82,6 +82,8 @@ struct Open {
     notices: InstanceId,
     /// The palette, while it is open over the window (the top document).
     palette: Option<InstanceId>,
+    /// The small list of the clipboard, while it is open, and where it was put.
+    small: Option<(InstanceId, LpRect)>,
 }
 
 /// The documents of every window, the two Luau states that define them, and the watch on the overrides.
@@ -617,6 +619,7 @@ impl ChromeDocs {
                 window,
                 notices,
                 palette: None,
+                small: None,
             },
         );
         Ok(())
@@ -686,6 +689,38 @@ impl ChromeDocs {
         self.open.get(&w).and_then(|o| o.palette)
     }
 
+    /// The document DOC opens at RECT over window W, as its small list; KEYS: the pointer and the keys stay in it.
+    pub(crate) fn open_small(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        doc: &str,
+        rect: LpRect,
+        keys: bool,
+    ) -> villa::Result<()> {
+        self.close_small(e, w);
+        let at = Placement { window: w, rect };
+        let i = self.docs.open(e, doc, Args::new(), at)?;
+        if keys {
+            self.docs.open_overlay(w, i);
+        }
+        if let Some(o) = self.open.get_mut(&w) {
+            o.small = Some((i, rect));
+        }
+        Ok(())
+    }
+
+    /// The small list over window W closes.
+    pub(crate) fn close_small(&mut self, e: &mut Engine, w: u64) {
+        if let Some((i, _)) = self.open.get_mut(&w).and_then(|o| o.small.take()) {
+            self.docs.close(e, i);
+        }
+    }
+
+    /// The small list over window W, and where it is.
+    pub(crate) fn small(&self, w: u64) -> Option<(InstanceId, LpRect)> {
+        self.open.get(&w).and_then(|o| o.small)
+    }
     /// The notices' document of window W.
     pub fn notices_root(&self, w: u64) -> Option<InstanceId> {
         self.open.get(&w).map(|o| o.notices)
@@ -695,10 +730,13 @@ impl ChromeDocs {
     /// its editor.
     pub fn place(&mut self, w: u64, size: (f32, f32), toasts: f32, right: f32) {
         let Some(o) = self.open.get(&w) else { return };
-        let (win, not, pal) = (o.window, o.notices, o.palette);
+        let (win, not, pal, small) = (o.window, o.notices, o.palette, o.small);
         let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
         if let Some(p) = pal {
             places.push((p, palette_rect(size)));
+        }
+        if let Some((s, rect)) = small {
+            places.push((s, inside(rect, size)));
         }
         for (i, rect) in places {
             if let Err(err) = self.docs.place(i, Placement { window: w, rect }) {
@@ -707,12 +745,14 @@ impl ChromeDocs {
         }
     }
 
-    /// The instances of window W, bottom first: its `window`, its notices and the palette (on top, while it is open).
+    /// The instances of window W, bottom first: its `window`, its notices, the small list of the clipboard and the palette
+    /// (on top, while they are open).
     pub fn roots(&self, w: u64) -> Vec<InstanceId> {
         self.open
             .get(&w)
             .map(|o| {
                 let mut v = vec![o.window, o.notices];
+                v.extend(o.small.map(|s| s.0));
                 v.extend(o.palette);
                 v
             })
@@ -729,8 +769,8 @@ impl ChromeDocs {
         if let Some(o) = self.open.remove(&w) {
             self.docs.close(e, o.window);
             self.docs.close(e, o.notices);
-            if let Some(p) = o.palette {
-                self.docs.close(e, p);
+            for over in o.palette.into_iter().chain(o.small.map(|s| s.0)) {
+                self.docs.close(e, over);
             }
         }
     }
@@ -765,6 +805,17 @@ impl ChromeDocs {
 /// The window's whole area: the `window` document fills it.
 fn whole(size: (f32, f32)) -> LpRect {
     LpRect::new(Lp(0.0), Lp(0.0), Lp(size.0), Lp(size.1))
+}
+
+/// RECT moved into a window of SIZE, and as small as it.
+fn inside(rect: LpRect, size: (f32, f32)) -> LpRect {
+    let (w, h) = (rect.w.0.min(size.0), rect.h.0.min(size.1));
+    LpRect::new(
+        Lp(rect.x.0.clamp(0.0, size.0 - w)),
+        Lp(rect.y.0.clamp(0.0, size.1 - h)),
+        Lp(w),
+        Lp(h),
+    )
 }
 
 /// The palette's area: 640 px wide (the look's palette), centred, under the title row, as tall as its field and nine rows.

@@ -71,8 +71,8 @@ impl App {
             }
             // a paste takes the clipboard after what was copied before it, and its place before the keys after it
             let pasted = self.paste.take();
-            if let Some((window, view)) = pasted {
-                did.push(self.paste_newest(b, window, view, desk));
+            if let Some(ask) = pasted {
+                did.push(self.paste_newest(b, ask, desk));
             }
             for more in did {
                 if more != Changed::Nothing && out != Changed::Quit {

@@ -1,10 +1,10 @@
 //! The `clipboard` scenes: the Clipboard beside a file, in a narrow tile, empty, with the keys on a filter, and one for each
-//! state of its rows and strips. The pieces are made by hand; the selection, the search and the preview come from keys, as
-//! the user gives them.
+//! state of its rows and strips; and the small list over a file (`small…`). The pieces are made by hand; the selection, the
+//! search and the preview come from keys, as the user gives them.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use lykill::{KeyCode, KeyEvent, Named};
 use mot::Theme;
@@ -397,7 +397,7 @@ pub(super) fn draw(
         d.side(w, Region::Right, Vis::Hide, smidja::Origin::User)
     })
     .map_err(refused)?;
-    app.pieces.hold_made(WINDOW, made(scene));
+    app.pieces.hold_made(made(scene));
     app.clip.desktop = "GNOME".to_owned();
     if scene == "on" {
         // for this picture only: no file and no hub has it
@@ -441,7 +441,14 @@ pub(super) fn draw(
             } else {
                 docs.scroll_view(view, ScrollBy::Lines(99));
             }
-            let line = if scene == "undo" { 118 } else { 117 };
+            let line = match scene {
+                "undo" => 118,
+                // no room for the list over the row of the cursor
+                "smalllow" => 104,
+                // a line with an indent
+                "smallindent" => 123,
+                _ => 117,
+            };
             docs.goto_line(&mut app.engine, view, line, 0);
         }
         if scene == "undo" {
@@ -460,7 +467,14 @@ pub(super) fn draw(
         // the text below the list has colours without a file too
         parses = colour(b, app, theme)?;
     }
+    if scene.starts_with("small") {
+        small(b, app, theme, scene)?;
+        return done(b, app, theme, parses);
+    }
     app.clip_command(b, WINDOW, "clipboard.open")?;
+    if let Some(tab) = app.current_tab(WINDOW) {
+        app.pieces.hold_gone_in(tab.0);
+    }
     if beside {
         let group = app.group_ids(WINDOW).first().copied();
         let group = group.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
@@ -512,8 +526,73 @@ pub(super) fn draw(
     }
     show(b, app, theme)?;
     show(b, app, theme)?;
+    done(b, app, theme, parses)
+}
+
+/// The last frame has the colours of PARSES.
+fn done(
+    b: &saman::Blocking,
+    app: &mut App,
+    theme: &Theme,
+    parses: Option<mpsc::Receiver<()>>,
+) -> villa::Result<()> {
     if let Some(parses) = parses {
         coloured(b, app, theme, &parses)?;
     }
     Ok(())
+}
+
+/// The small list over the file, for the scene SCENE, up to the frame before the last one.
+fn small(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa::Result<()> {
+    let key = |n| KeyEvent::plain(KeyCode::Named(n));
+    let emacs = scene == "smallyank";
+    if emacs {
+        app.use_profile("emacs")?;
+    }
+    if emacs || scene == "smallreplace" {
+        // the newest piece was pasted just now
+        let row = app.pieces.rows().first().map(|p| Arc::clone(&p.text));
+        if let (Some(text), Some((_, view))) = (row, app.shown_view(WINDOW)) {
+            let docs = app.docs.documents();
+            let place = docs.paste_place(view)?;
+            docs.paste_parts(b, &mut app.engine, &place, (&text, None), &mut Vec::new())?;
+            app.note_paste(WINDOW, view, crate::clipboard::copies::hash(&text), None);
+        }
+    }
+    if scene == "smallfield" {
+        app.run_id(b, WINDOW, "explorer.filter", serde_json::Value::Null);
+        show(b, app, theme)?;
+    }
+    if scene == "smallwait" {
+        app.copies.theirs = true;
+    }
+    if emacs {
+        app.yank_older(b, WINDOW)?;
+    } else {
+        app.paste_older(b, WINDOW)?;
+    }
+    show(b, app, theme)?;
+    let keys: Vec<KeyEvent> = match scene {
+        "smalllines" => vec![key(Named::Down)],
+        "smalldeleted" => vec![key(Named::Tab)],
+        "smallpinned" | "smallasks" => vec![key(Named::Tab); 2],
+        "smallnohit" => "ledgr".chars().map(KeyEvent::ch).collect(),
+        "smallsearch" => "ret".chars().map(KeyEvent::ch).collect(),
+        "smallwait" => vec![key(Named::Enter)],
+        _ => Vec::new(),
+    };
+    for key in keys {
+        app.key(b, WINDOW, key);
+        app.sync_clipboard(b);
+    }
+    let last = match scene {
+        "smallasks" => "clipboard.delete",
+        "smallindent" => "clipboard.indent",
+        _ => "",
+    };
+    if !last.is_empty() {
+        app.clip_command(b, WINDOW, last)?;
+    }
+    show(b, app, theme)?;
+    show(b, app, theme)
 }

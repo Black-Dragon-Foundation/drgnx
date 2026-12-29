@@ -16,6 +16,7 @@ mod columns;
 mod deco;
 mod edit;
 mod excerpts;
+mod fit;
 mod ime;
 mod lines;
 mod many;

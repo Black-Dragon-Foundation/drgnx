@@ -59,16 +59,16 @@ pub enum Act {
     ClipboardLost,
     /// The piece was copied from the list.
     Used(PieceId),
-    /// The Clipboard view of window `os` deletes a piece.
+    /// The view with the number `view` ([`super::view::Views`]) deletes a piece.
     Delete {
         id: PieceId,
-        os: u64,
+        view: u64,
     },
     BringBack {
         id: PieceId,
-        os: u64,
+        view: u64,
     },
-    /// The Clipboard view of the window is closed: what it deleted cannot come back.
+    /// The view is closed: what it deleted cannot come back.
     ViewClosed(u64),
     Pause(bool),
     Limits(Limits),
@@ -126,9 +126,9 @@ enum Ahead {
     Out(PieceId),
 }
 
-/// A piece that the view of window `os` deleted and can bring back. Only the memory has it.
+/// A piece that the view with the number `view` deleted and can bring back. Only the memory has it.
 struct Back {
-    os: u64,
+    view: u64,
     piece: Piece,
 }
 
@@ -149,7 +149,7 @@ pub struct Pieces {
     /// The text that the clipboard has, with the id of its copy.
     on_clipboard: Option<(PieceId, Arc<str>)>,
     not_kept: Option<NotKept>,
-    /// The deletes with no answer yet, each with the window whose view asked.
+    /// The deletes with no answer yet, each with the view that asked.
     deleting: Vec<(PieceId, u64)>,
     back: Vec<Back>,
     /// Why the last delete of a piece did not work.
@@ -266,14 +266,14 @@ impl Pieces {
                 self.clipboard_has(has, None);
                 self.send(Job::Top(id), Some(Ahead::Top(id)));
             }
-            Act::Delete { id, os } => {
+            Act::Delete { id, view } => {
                 self.failed.remove(&id);
-                self.deleting.push((id, os));
+                self.deleting.push((id, view));
                 self.send(Job::Delete(id), None);
             }
-            Act::BringBack { id, os } => {
+            Act::BringBack { id, view } => {
                 let mut back = self.back.iter();
-                let at = back.position(|b| b.os == os && b.piece.id == id)?;
+                let at = back.position(|b| b.view == view && b.piece.id == id)?;
                 let piece = self.back.remove(at).piece;
                 let id = self.ids.next_id();
                 let ahead = Ahead::In(Piece {
@@ -283,9 +283,9 @@ impl Pieces {
                 self.send(Job::BringBack { piece, id }, Some(ahead));
                 return Some(id);
             }
-            Act::ViewClosed(os) => {
-                self.back.retain(|b| b.os != os);
-                self.deleting.retain(|(_, by)| *by != os);
+            Act::ViewClosed(view) => {
+                self.back.retain(|b| b.view != view);
+                self.deleting.retain(|(_, by)| *by != view);
             }
             Act::Pause(on) => self.paused = on,
             Act::Limits(limits) => {
@@ -394,7 +394,7 @@ impl Pieces {
             let by = self.deleting.iter().position(|(of, _)| *of == id);
             let by = by.map(|at| self.deleting.remove(at).1);
             match got {
-                Ok(piece) => self.back.extend(by.map(|os| Back { os, piece })),
+                Ok(piece) => self.back.extend(by.map(|view| Back { view, piece })),
                 Err(e) => {
                     self.failed.insert(id, e.to_string());
                 }
@@ -452,9 +452,9 @@ impl Pieces {
         self.limits
     }
 
-    /// The pieces that the view of window OS deleted and can bring back.
-    pub fn deleted_in(&self, os: u64) -> impl Iterator<Item = &Piece> {
-        let mine = self.back.iter().filter(move |b| b.os == os);
+    /// The pieces that the view with the number VIEW deleted and can bring back.
+    pub fn deleted_in(&self, view: u64) -> impl Iterator<Item = &Piece> {
+        let mine = self.back.iter().filter(move |b| b.view == view);
         mine.map(|b| &b.piece)
     }
 
@@ -509,18 +509,26 @@ impl Pieces {
         }
     }
 
-    /// The pieces are MADE, and their thread does not know of them: a made-up state of a picture. The view of window OS
-    /// deleted the ones that are gone.
-    pub(crate) fn hold_made(&mut self, os: u64, made: Made) {
+    /// The pieces are MADE, and their thread does not know of them: a made-up state of a picture. No view has the ones that
+    /// are gone yet ([`Pieces::hold_gone_in`]).
+    pub(crate) fn hold_made(&mut self, made: Made) {
         self.kept = made.pieces;
         self.left = made.left;
         let back = made.gone.into_iter();
-        self.back = back.map(|piece| Back { os, piece }).collect();
+        self.back = back.map(|piece| Back { view: 0, piece }).collect();
         self.failed = made.failed.into_iter().collect();
         self.asked = made.asked.into_iter().collect();
         self.no_disk = made.no_disk;
         self.not_kept = made.not_kept;
         self.paused = made.paused;
+        self.revision += 1;
+    }
+
+    /// The view with the number VIEW deleted the made-up pieces that are gone.
+    pub(crate) fn hold_gone_in(&mut self, view: u64) {
+        for back in &mut self.back {
+            back.view = view;
+        }
         self.revision += 1;
     }
 }

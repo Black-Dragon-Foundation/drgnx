@@ -181,7 +181,12 @@ pub(super) fn done(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Res
             secret: false,
             ours: false,
         };
-        app.paste_from(b, super::WINDOW, view, Ok(Some(later)));
+        let ask = crate::paste::AskPaste {
+            os: super::WINDOW,
+            view,
+            fit: false,
+        };
+        app.paste_from(b, ask, Ok(Some(later)));
     }
     if sels.is_empty() {
         return Ok(());

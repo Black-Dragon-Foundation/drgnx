@@ -365,7 +365,7 @@ fn bring_back_works_until_the_view_closes_and_writes_nothing_before() {
         clock.advance(Duration::from_secs(1));
         bench.copy("third-text");
         bench.settle();
-        bench.pieces.take(Act::Delete { id, os: WINDOW });
+        bench.pieces.take(Act::Delete { id, view: WINDOW });
         assert_eq!(
             bench.texts().len(),
             3,
@@ -384,9 +384,12 @@ fn bring_back_works_until_the_view_closes_and_writes_nothing_before() {
             "another window's view did not"
         );
 
-        let other = Act::BringBack { id, os: WINDOW + 1 };
+        let other = Act::BringBack {
+            id,
+            view: WINDOW + 1,
+        };
         assert_eq!(bench.pieces.take(other), None, "nor can it bring it back");
-        let back = bench.pieces.take(Act::BringBack { id, os: WINDOW });
+        let back = bench.pieces.take(Act::BringBack { id, view: WINDOW });
         assert!(back.is_some_and(|new| new != id), "it is a new piece");
         assert_eq!(bench.texts(), ["third-text", "second-text", "first-text"]);
         assert_eq!(deleted(&bench, WINDOW), []);
@@ -395,11 +398,11 @@ fn bring_back_works_until_the_view_closes_and_writes_nothing_before() {
         assert!(bytes_have(b, &dir, "second-text"));
 
         let id = back.expect("the piece");
-        bench.pieces.take(Act::Delete { id, os: WINDOW });
+        bench.pieces.take(Act::Delete { id, view: WINDOW });
         bench.settle();
         bench.pieces.take(Act::ViewClosed(WINDOW));
         assert_eq!(deleted(&bench, WINDOW), []);
-        assert_eq!(bench.pieces.take(Act::BringBack { id, os: WINDOW }), None);
+        assert_eq!(bench.pieces.take(Act::BringBack { id, view: WINDOW }), None);
         bench.settle();
         assert_eq!(bench.texts(), ["third-text", "first-text"]);
     })
@@ -414,7 +417,7 @@ fn a_view_that_closed_before_the_delete_ended_keeps_nothing_to_bring_back() {
         let id = bench.copy("one");
         bench.copy("two");
         bench.settle();
-        bench.pieces.take(Act::Delete { id, os: WINDOW });
+        bench.pieces.take(Act::Delete { id, view: WINDOW });
         bench.pieces.take(Act::ViewClosed(WINDOW));
         bench.settle();
         assert_eq!(bench.texts(), ["two"]);
@@ -432,7 +435,7 @@ fn a_piece_that_could_not_be_deleted_stays_and_says_why() {
         let id = bench.copy("one");
         bench.settle();
         refuse_writes_under(&dir, Some(ErrorKind::StorageFull));
-        bench.pieces.take(Act::Delete { id, os: WINDOW });
+        bench.pieces.take(Act::Delete { id, view: WINDOW });
         bench.settle();
         assert_eq!(bench.texts(), ["one"]);
         let why = bench.pieces.could_not_delete(id).map(str::to_owned);
@@ -440,7 +443,7 @@ fn a_piece_that_could_not_be_deleted_stays_and_says_why() {
         assert_eq!(bench.pieces.deleted_in(WINDOW).count(), 0);
 
         refuse_writes_under(&dir, None);
-        bench.pieces.take(Act::Delete { id, os: WINDOW });
+        bench.pieces.take(Act::Delete { id, view: WINDOW });
         assert_eq!(bench.pieces.could_not_delete(id), None, "it is tried again");
         bench.settle();
         assert_eq!(bench.texts(), Vec::<&str>::new());
@@ -633,7 +636,7 @@ fn each_row_has_spoken_words() {
 
         bench.settle();
         let id = bench.pieces.rows()[0].id;
-        bench.pieces.take(Act::Delete { id, os: WINDOW });
+        bench.pieces.take(Act::Delete { id, view: WINDOW });
         bench.settle();
         assert_eq!(says(&bench, &here), "Deleted. Enter brings it back.");
     })

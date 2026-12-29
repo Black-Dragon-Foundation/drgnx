@@ -255,7 +255,8 @@ way. Code: `crates/ui/mynd/src/view/`.
   together take at most half of the view's rows; a longer one says how many lines are left out. The first row has the word
   "Preview" at its right, and a longer text of that row ends in dots before it. A change of the text at
   another place moves it. After a change at its place `preview_touched` says so one time: the user looks again before the
-  text goes in. `end_preview` ends it.
+  text goes in. `end_preview` ends it. `fitted(place, text, parts)` gives the text of each cursor with the indent of its
+  line, for the preview and for the paste.
 - **Meaning.** A view is a `MultilineTextInput` node. Its children are `TextRun` nodes for 500 lines around the caret,
   each line split at 255 chars, with their character lengths and the text selection.
 - **Saving.** `file.save` (a `bod` command) saves the focused view's document with no file IO on the UI thread: the UI
