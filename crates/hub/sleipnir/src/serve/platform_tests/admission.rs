@@ -70,7 +70,6 @@ fn the_same_offer_twice_has_one_answer_and_another_placement_is_refused() {
                     priority: forseti::Priority::P3,
                     expected: None,
                     input_key: String::new(),
-                    head: None,
                     est: Default::default(),
                 },
             );
@@ -116,7 +115,6 @@ fn admission_follows_the_state_frame() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: forseti::estimate::KeyEstimate {
                     mem_p95_mib: Some(free.max(0) as u64 + 1),
                     ..Default::default()
@@ -162,7 +160,6 @@ fn a_job_over_the_ceiling_is_refused_for_the_ceiling_and_holds_the_controller() 
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: forseti::estimate::KeyEstimate {
                     mem_p95_mib: Some(3500),
                     ..Default::default()

@@ -681,7 +681,6 @@ fn the_folder_of_a_given_back_attempt_moves_at_once_and_its_files_go_later() {
                     priority: forseti::Priority::P3,
                     expected: None,
                     input_key: String::new(),
-                    head: None,
                     est: Default::default(),
                 },
             );

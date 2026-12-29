@@ -78,7 +78,6 @@ fn the_state_frame_is_sent_on_change_only_with_a_version_that_only_grows() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             }
         };
@@ -199,7 +198,6 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );
@@ -287,7 +285,6 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );
@@ -377,7 +374,6 @@ fn an_admission_asks_for_the_next_read_and_the_read_clears_it() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );

@@ -1662,8 +1662,6 @@ impl Queue {
                     q.evictions,
                     !q.oom_grants.is_empty(),
                 ),
-                // the head's word goes with `no-job`, and with a job that answers the head's own pull
-                head: None,
             });
         }
         // the job answers the pull: it is used up, and the runner pulls again when it fills

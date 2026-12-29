@@ -232,7 +232,6 @@ impl World {
                     acted: 0,
                     slowed: false,
                     frozen_since_ms: None,
-                    frozen_for: None,
                     tokens: 1,
                     freezes: 0,
                     cool_until_ms: 0,
@@ -631,7 +630,6 @@ fn blank() -> Facts {
         pressure: Pressure::default(),
         running: vec![],
         next: None,
-        head: None,
         waiting: false,
         psi: true,
     }

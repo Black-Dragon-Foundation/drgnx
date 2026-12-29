@@ -105,7 +105,6 @@ impl Queue {
                     input_key: String::new(),
                     expected: None,
                     est: Default::default(),
-                    head: None,
                 });
             }
             Self::started_ack(st, &canary_job, &jb::Site::Runner(name.into()));

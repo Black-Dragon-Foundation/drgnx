@@ -43,7 +43,6 @@ fn a_btrfs_with_nothing_unallocated_removes_nothing_and_holds_no_job() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );
@@ -173,7 +172,6 @@ fn a_job_that_the_hub_holds_for_the_disk_has_the_free_space_check() {
         s.disk.next_check = Some(Duration::from_secs(1800));
         let held = |disk_mib| Frame::JobWaiting {
             yes: true,
-            head: None,
             disk_mib,
         };
         s.handle(b, held(Some(40 << 10)));
@@ -221,7 +219,6 @@ fn a_pass_makes_the_room_of_a_held_job_or_removes_nothing_for_it() {
                 b,
                 Frame::JobWaiting {
                     yes: true,
-                    head: None,
                     disk_mib: Some((300 * GB) >> 20),
                 },
             );

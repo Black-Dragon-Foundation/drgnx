@@ -117,7 +117,6 @@ fn an_ends_returned_chunks_wait_for_the_hubs_credit_and_finished_follows_the_las
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );

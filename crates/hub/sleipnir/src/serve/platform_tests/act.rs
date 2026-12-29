@@ -52,7 +52,6 @@ pub(super) fn running_j1(
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: forseti::estimate::KeyEstimate {
                 mem_p95_mib: Some(1024),
                 ..Default::default()
@@ -630,7 +629,6 @@ fn an_act_goes_to_the_newest_live_attempt_of_a_job() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: crate::serve::warm_est(1024),
             },
         );

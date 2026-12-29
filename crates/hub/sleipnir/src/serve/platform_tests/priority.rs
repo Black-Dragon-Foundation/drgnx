@@ -91,7 +91,6 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
                 priority: forseti::Priority::P1,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: forseti::estimate::KeyEstimate {
                     mem_p95_mib: Some(12_000),
                     ..Default::default()
@@ -109,7 +108,6 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
             b,
             Frame::JobWaiting {
                 yes: false,
-                head: None,
                 disk_mib: None,
             },
         );

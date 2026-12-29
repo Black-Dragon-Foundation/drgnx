@@ -96,7 +96,6 @@ fn a_job_that_answers_a_pull_is_never_refused_for_memory() {
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: forseti::estimate::KeyEstimate {
                 mem_p95_mib: Some(mem_p95),
                 ..Default::default()

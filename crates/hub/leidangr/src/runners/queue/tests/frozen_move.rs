@@ -37,7 +37,6 @@ pub(super) fn froze(q: &Queue, r: &JobRef, now: u64) {
         since_ms: now * 1000,
         box_left_s: 3000,
         by: None,
-        for_prio: None,
         disk_mbs: None,
     };
     frame(q, "r1", f, now);
@@ -136,7 +135,6 @@ fn a_freeze_for_the_disk_keeps_the_jobs_disk_work() {
                 since_ms: 105_000,
                 box_left_s: 3000,
                 by: None,
-                for_prio: None,
                 disk_mbs: Some(180),
             };
             frame(&q, "r1", f, 105);
@@ -283,7 +281,6 @@ fn a_paused_job_that_its_runner_answers_for_is_kept() {
                     since_ms: 0,
                     box_left_s: 3000,
                     by: Some("you".into()),
-                    for_prio: None,
                     disk_mbs: None,
                 };
                 frame(&q, "r1", f, 105);

@@ -29,7 +29,6 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: crate::serve::warm_est(512),
             },
         );

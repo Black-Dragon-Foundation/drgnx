@@ -55,7 +55,6 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: super::warm_est(NEED_MIB),
         },
     );
@@ -400,7 +399,6 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
                     priority: forseti::Priority::P3,
                     expected: None,
                     input_key: String::new(),
-                    head: None,
                     est: super::warm_est(512),
                 },
             );
@@ -503,7 +501,6 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
                     priority: forseti::Priority::P1,
                     expected: None,
                     input_key: String::new(),
-                    head: None,
                     est: super::warm_est(512),
                 },
             );

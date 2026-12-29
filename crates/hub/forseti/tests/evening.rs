@@ -225,7 +225,6 @@ impl Job {
             ended_ms: None,
             run_ms: 0.0,
             frozen_since: None,
-            frozen_for: None,
             signal: None,
             freezes: 0,
             cool_until: 0,
@@ -290,7 +289,6 @@ impl World {
             jobs: jobs.collect(),
             ctl: Ctl::start(&empty()),
             large: false,
-            head: None,
             told: None,
             since: None,
             out: Told::default(),
@@ -601,7 +599,6 @@ fn empty() -> Facts {
         pressure: Pressure::default(),
         running: vec![],
         next: None,
-        head: None,
         waiting: false,
         psi: true,
     }

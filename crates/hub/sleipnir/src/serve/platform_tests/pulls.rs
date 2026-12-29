@@ -47,7 +47,6 @@ fn offer(job: &str, mem_mib: u64) -> Frame {
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        head: None,
         // a key with history: its p95 is the job's need, and the first start counts it as owed for the next
         est: crate::serve::warm_est(mem_mib),
     }
@@ -230,7 +229,6 @@ fn a_job_folder_is_registered_before_it_is_made() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );

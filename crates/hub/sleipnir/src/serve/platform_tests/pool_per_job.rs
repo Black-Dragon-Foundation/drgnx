@@ -48,7 +48,6 @@ fn start_measured(
             priority,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: forseti::estimate::KeyEstimate {
                 par_peak: par,
                 ..crate::serve::warm_est(512)

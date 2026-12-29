@@ -537,7 +537,6 @@ fn heavy_offer() -> Frame {
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        head: None,
         est: Default::default(),
     }
 }
@@ -696,7 +695,6 @@ fn an_attempt_runs_through_the_platform() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );
@@ -785,7 +783,6 @@ fn offer_and_start_as(
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: Default::default(),
         },
     );
@@ -944,7 +941,6 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );
@@ -1023,7 +1019,6 @@ fn a_log_chunk_carries_the_runners_read_time() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );
@@ -1144,7 +1139,6 @@ fn offered_with_output(
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: Default::default(),
         },
     );
@@ -1336,7 +1330,6 @@ fn offer(b: &saman::Blocking, s: &mut Serve<Out>) {
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: Default::default(),
         },
     );
@@ -1431,7 +1424,6 @@ fn the_controller_never_sheds_a_health_canary() {
                 priority: forseti::Priority::P1,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: Default::default(),
             },
         );
@@ -1480,7 +1472,6 @@ fn offer_timing(b: &saman::Blocking, s: &mut Serve<Out>, id: &str) -> JobRef {
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: super::warm_est(512),
         },
     );

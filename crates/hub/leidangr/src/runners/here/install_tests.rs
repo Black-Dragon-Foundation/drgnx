@@ -243,7 +243,6 @@ fn install_over_the_state_of_the_previous_release() {
             spec: Box::new(canary()),
             priority: forseti::Priority::P3,
             input_key: String::new(),
-            head: None,
             expected: None,
             est: Default::default(),
         })
