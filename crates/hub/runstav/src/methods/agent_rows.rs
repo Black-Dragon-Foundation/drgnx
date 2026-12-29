@@ -232,6 +232,9 @@ pub struct RowRequest {
     /// `agents/permission`'s `request`.
     pub id: RpcId,
     pub title: String,
+    /// What kind of act it is, in the agent's word (`execute`, `edit`, `delete`, `move`, `read`, `fetch`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// The files or the command it names, secrets left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,

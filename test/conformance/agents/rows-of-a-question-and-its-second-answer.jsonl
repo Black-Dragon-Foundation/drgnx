@@ -9,7 +9,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:permission edit"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
-{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "needs_you": true, "requests": [{"id": "$capture:req", "title": "edit request", "options": "$any"}]}]}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "needs_you": true, "requests": [{"id": "$capture:req", "title": "edit request", "kind": "edit", "options": "$any"}]}]}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "reject_once"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_always"}}}

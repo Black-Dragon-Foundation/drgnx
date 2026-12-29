@@ -45,7 +45,8 @@ answer has left the list.
   `unit` is the kind of the limit (`usd`, `usd-est`, `tokens`, `count`, `limit-share`). `budget/raise {card, seen,
   limit, resume}` raises only that one; `seen` is the row's `limit`. The list is empty until the card is made, and
   when the limit of something above the agent has no card of its own.
-- `requests`: `{id, title, detail?, options: [{id, name, kind}]}`. `queue`: `{item, text}`.
+- `requests`: `{id, title, kind?, detail?, options: [{id, name, kind}]}`. `kind` of a request is the kind of its act, in
+  the agent's word (`execute`, `edit`, …). `queue`: `{item, text}`.
 - A title, a detail or `doing` that names a secret file, or a file of the deny list, is replaced
   ("Reading a private file", "Uses a private file"). Other text goes through the redaction of secrets.
 - `needs_you`: a question waits, or the budget is used up.

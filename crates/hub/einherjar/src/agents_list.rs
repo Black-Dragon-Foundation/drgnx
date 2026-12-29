@@ -403,6 +403,7 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
                 } else {
                     redact(&r.title)
                 },
+                kind: r.kind.clone(),
                 detail: (!hidden && !r.paths.is_empty()).then(|| redact(&r.paths.join(", "))),
                 options: r.options.iter().filter_map(row_option).collect(),
             });
