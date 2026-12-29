@@ -473,6 +473,21 @@ impl App {
         true
     }
 
+    /// The tab of window OS whose strip shows and asks something, when there is just one.
+    fn asking_tab(&mut self, os: u64) -> Option<TabId> {
+        let w = self.wins.get(&os).copied()?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let draft = snap.read();
+        let groups = draft.groups(w);
+        let front: Vec<TabId> = groups
+            .filter_map(|g| snap.parts().groups.get(&g)?.active)
+            .collect();
+        let asks = |t: &TabId| self.doc_of_tab(*t).and_then(|d| self.file_ask(d)).is_some();
+        let mut asking = front.into_iter().filter(asks);
+        let one = asking.next()?;
+        asking.next().is_none().then_some(one)
+    }
+
     /// The command ID of the strip over tab TAB, or over the text of window OS that the user is in.
     pub(crate) fn strip_command(
         &mut self,
@@ -483,6 +498,11 @@ impl App {
         let tab = tab
             .or_else(|| self.focused_tab(os).map(|(t, _)| t))
             .or_else(|| self.current_tab(os));
+        // the keys can be in a page beside the file, as the Clipboard: the strip that shows says which file is meant
+        let tab = match tab {
+            Some(tab) if self.path_of_tab(tab).is_some() => Some(tab),
+            _ => self.asking_tab(os).or(tab),
+        };
         let of = tab.and_then(|t| Some((t, self.path_of_tab(t)?, self.doc_of_tab(t)?)));
         let (tab, path, doc) = of.ok_or_else(|| villa::Error::invalid("No file is open."))?;
         let ask = self.file_ask(doc);

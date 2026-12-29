@@ -657,6 +657,10 @@ impl DocStore {
             };
             if let Some((root, keeping)) = keeping {
                 if keeping.holds_secret()? {
+                    // the copy of the round before goes too: the document has its text still
+                    if let Some(old) = kept.take() {
+                        KeptText::came_back(b, root, &old)?;
+                    }
                     return Ok(false);
                 }
                 let id = keeping.run(b, root)?;
