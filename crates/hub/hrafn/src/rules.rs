@@ -296,18 +296,21 @@ impl Rules {
     }
 
     /// The refusal no layer can lift, as the rule text `why` shows.
-    fn refused(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> Option<&'static str> {
+    fn refused(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> Option<String> {
+        let secret = stig::secret::pattern(path);
         if path.contains('\n') {
             // `hash-object --stdin-paths` is line-based
-            Some("a newline in the name")
-        } else if dot_path(path) {
-            Some("a dot path")
-        } else if stig::secret::named(path) {
-            Some("the name of a key or secret")
+            Some("a newline in the name".into())
+        } else if dot_path(path) && secret.is_none() {
+            Some("a dot path".into())
+        } else if let Some(pattern) = secret {
+            Some(format!(
+                "the list of the names of secret files: `{pattern}`"
+            ))
         } else if self.nested.iter().any(|p| path.starts_with(p)) {
-            Some("inside a nested repository")
+            Some("inside a nested repository".into())
         } else if !allow(b, path) {
-            Some("the deny-list")
+            Some("the deny-list".into())
         } else {
             None
         }
@@ -344,7 +347,7 @@ impl Rules {
             return Decision {
                 verdict: Verdict::Ignored,
                 layer: Layer::Builtin,
-                rule: Some(why.to_string()),
+                rule: Some(why),
                 list: List::Default,
             };
         }

@@ -873,33 +873,31 @@ impl Queue {
         if q.kind == jb::Kind::Canary {
             return vec![];
         }
-        let machine = q
-            .phase
-            .site()
-            .map_or_else(|| LOCAL.to_string(), |s| s.name().to_string());
+        // a job that has no machine yet is judged on the runner where it may start with the smaller figure (this machine at
+        // a tie): its history there is what an offer to it reads
+        let machine = match q.phase.site() {
+            Some(s) => s.name().to_string(),
+            None => st
+                .runners
+                .keys()
+                .max_by_key(|name| (st.pause_swap_of(name), *name == LOCAL))
+                .cloned()
+                .unwrap_or_else(|| LOCAL.to_string()),
+        };
         // the one estimate: the figure an offer to that machine carries, so the need line is the grant's reserve
-        let mut basis = st.basis_on(&q.spec, q.place.sizing.as_ref(), &machine, q.evictions);
-        if !q.oom_grants.is_empty() {
-            let project = q.place.sizing.as_ref();
-            basis.estimate = st.estimate_on(&q.spec, project, &machine, q.evictions, true);
-        }
+        let project = q.place.sizing.as_ref();
+        let mut basis = st.basis_on(&q.spec, project, &machine, q.evictions);
+        let oomed = !q.oom_grants.is_empty();
+        let (estimate, from) = st.estimate_from(&q.spec, project, &machine, q.evictions, oomed);
+        basis.estimate = estimate;
         let run = match basis.mode {
             forseti::WarmMode::Warm => forseti::estimate::RunMode::Warm,
             forseti::WarmMode::Cold { .. } => forseti::estimate::RunMode::Cold,
         };
-        // a job that has no machine yet is judged where it may start with the smaller figure
-        let swap = match q.phase.site() {
-            Some(_) => st.pause_swap_of(&machine),
-            None => st
-                .runners
-                .keys()
-                .map(|name| st.pause_swap_of(name))
-                .max()
-                .unwrap_or(0),
-        };
+        let swap = st.pause_swap_of(&machine);
         let mut lines = vec![
             why::estimate_line(&basis.estimate, run),
-            why::need_line(&basis.estimate, q.spec.mem_mib.min, swap),
+            why::need_line(&basis.estimate, from, q.spec.mem_mib.min, swap),
         ];
         lines.extend(why::no_rows_line(&basis.estimate).map(String::from));
         lines.extend(why::warm_lines(&basis.mode));
@@ -1341,8 +1339,7 @@ impl Queue {
         st: &mut Core,
         runner: &str,
         range: hofr::telemetry::Range,
-    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
-    {
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<super::super::telemetry::Answered>> {
         let Some(r) = st.runners.get(runner) else {
             return Err(villa::Error::not_found(format!("no runner {runner}")));
         };

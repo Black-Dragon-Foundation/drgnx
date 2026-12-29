@@ -427,3 +427,12 @@ impl Default for Rope {
         Rope::new()
     }
 }
+
+/// Its size only: a text of the user never goes into a log.
+impl std::fmt::Debug for Rope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rope")
+            .field("summary", &self.summary)
+            .finish_non_exhaustive()
+    }
+}

@@ -124,6 +124,8 @@ pub struct Front {
     pub ignore_shutdown: AtomicBool,
     /// The store's other folders (home, config, `<state>/hub`), once the server opened it.
     pub dirs: OnceLock<crate::graph::StoreDirs>,
+    /// Where the hub's stores are, once the server opened them.
+    pub stores: OnceLock<runstav::stores::Stores>,
     /// The login shell's variables the editor sent (`env/set`): the base of what the hub starts.
     pub shell_env: crate::shell_env::ShellEnv,
     /// The agent core's state ([`crate::agent_core`]): sessions, jobs, plan runs, the matrix, …
@@ -302,6 +304,7 @@ impl Front {
             packs: crate::packs::Packs::publishing(bus.bus(), urdr::new_instance()),
             ignore_shutdown: AtomicBool::new(false),
             dirs: OnceLock::new(),
+            stores: OnceLock::new(),
             shell_env: crate::shell_env::ShellEnv::default(),
             core: crate::agent_core::Core {
                 budgets,

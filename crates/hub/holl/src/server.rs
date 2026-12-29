@@ -36,6 +36,7 @@ use crate::store::WorkDb;
 use runstav::paths::{self, Env};
 use runstav::proof::Cap;
 use runstav::service::Service;
+use runstav::stores::{Kind as StoreKind, Numbers, Stores};
 use saman::tree::{End, Kind, Mode, Spec, Tree};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -80,6 +81,7 @@ fn keep_services(
     front: &Arc<Front>,
     socket: &Path,
     hub_dir: &Path,
+    stores: &Numbers,
     groups: &crate::services::Groups,
 ) {
     let program = match std::env::current_exe() {
@@ -106,6 +108,7 @@ fn keep_services(
                     name.into(),
                     hub_dir.join("service").join(name).into(),
                     runstav::paths::service_socket(socket, name).into(),
+                    stores.to_string().into(),
                 ],
                 needs,
             }),
@@ -430,14 +433,29 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         log: urdr::schema::Log::default(),
         by: urdr::schema::By::HubStart,
     });
+    // where the stores are, read once here, under the hub's lock: every open of the hub uses it, and the hub's processes get
+    // it in their start arguments
+    let kept = {
+        let (env, hub_dir) = (env.clone(), hub_dir.clone());
+        step(move |b| served_stores(b, &env, hub_dir)).await
+    };
+    let kept = match kept {
+        Ok(kept) => kept,
+        Err(e) => {
+            tracing::error!("cannot start: {e}");
+            drop(listener);
+            sweep(&agent_paths, &socket, &cap_path).await;
+            return Exit::CannotStart;
+        }
+    };
     // the hub's disks: every store of the hub joins them, so the pressure of a disk is one state for all (`urdr::disk`)
     let disks = urdr::disk::Disks::default();
     let opened = {
-        let (dir, disks) = (hub_dir.clone(), disks.clone());
+        let (kept, disks) = (kept.clone(), disks.clone());
         step(move |b| {
             // a hub ran here before: read before the open makes the file
-            let ran_before = eitri::fs::present(b, dir.join("runtime.db"));
-            runtime_db::open_on(b, &dir, &disks).map(|(store, handle)| (store, handle, ran_before))
+            let ran_before = eitri::fs::present(b, kept.file(StoreKind::Runtime));
+            runtime_db::open_at(b, &kept, &disks).map(|(store, handle)| (store, handle, ran_before))
         })
         .await
     };
@@ -453,8 +471,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the runners' own file, made (or its tables moved in from runtime.db, whose step 12 ran just now) before the queue
     // opens, and closed again: the queue's job store is the one connection that writes it afterwards
     let made = {
-        let dir = hub_dir.clone();
-        step(move |b| leidangr::jobs_db::make(b, &dir)).await
+        let kept = kept.clone();
+        step(move |b| leidangr::jobs_db::make_at(b, &kept)).await
     };
     let jobs_missing = match made {
         Ok(was_there) => ran_before && !was_there,
@@ -468,8 +486,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // what the user decided in the hub (the settings overrides, the budgets, the plugin approvals): a source store beside
     // runtime.db, which an update that changes its schema makes again; each owner takes over the rows runtime.db held
     let opened = {
-        let (dir, disks) = (hub_dir.clone(), disks.clone());
-        step(move |b| vitni::decisions_db::open_on(b, &dir, &disks)).await
+        let (kept, disks) = (kept.clone(), disks.clone());
+        step(move |b| vitni::decisions_db::open_at(b, &kept, &disks)).await
     };
     let (decisions_store, decisions) = match opened {
         Ok(x) => x,
@@ -482,7 +500,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     };
     // Hrafn's kept decisions (the consents, the install rows, the server pins) are in a store of the search's process; the
     // rows that an older hub kept in runtime.db go there before that process starts
-    if let Err(e) = crate::front::index::take_over_kept(&hub_dir, &runtime, &disks).await {
+    if let Err(e) = crate::front::index::take_over_kept(&kept, &runtime, &disks).await {
         tracing::error!("cannot start: {e}");
         drop(listener);
         sweep(&agent_paths, &socket, &cap_path).await;
@@ -490,7 +508,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     // work.db's one read lane: the front's reads, the coordination store's, the tools' pool and the backup's all read on it
     let work_lane = Arc::new(urdr::Reopen::new(
-        paths::data_dir(&env).join(urdr::graph::WORK_DB),
+        kept.file(StoreKind::Work),
         norn::store::READ_LANE,
         disks.clone(),
     ));
@@ -513,7 +531,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         })
     };
     let (graph_writer, graph, coord_db, home) =
-        match open_store(&env, bus.clone(), &work_lane, &disks, group).await {
+        match open_store(&env, bus.clone(), &work_lane, &kept, &disks, group).await {
             Ok(x) => x,
             Err(e) => {
                 tracing::error!("cannot start: no work.db writer: {e}");
@@ -673,6 +691,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             "server",
         );
     }
+    // before the schema task's first look, which applies the deny-list: its search reads the hub's older store folders
+    front.writer.db.set_hub_folder(hub_dir.clone());
     annall::done(
         front.dirs.set(crate::graph::StoreDirs {
             home,
@@ -681,6 +701,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         }),
         "server",
     );
+    annall::done(front.stores.set(kept.clone()), "server");
     front.extensions.configure(&env);
     // before the debug sessions are made: they take the hub's parser set holder from here
     if let Some(g) = front.tools.graph() {
@@ -721,7 +742,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // them; the hub's stop ends them after the tasks that call them
     front.start_owners();
     // before the owners below: the process of the search ends after them
-    keep_services(&front, &socket, &hub_dir, &service_groups);
+    keep_services(&front, &socket, &hub_dir, kept.numbers(), &service_groups);
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp
@@ -886,7 +907,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             crate::clock::blocking(move |b| {
                 crate::records::disk::add_sources(&f, &data);
                 crate::hub_disk::start(&f);
-                laekr::streams::start(b, &f, &t);
+                laekr::streams::start(b, &f, &kept, &t);
             })
             .await,
             "the disk sources and the streams opened",
@@ -1525,6 +1546,7 @@ async fn open_store(
     env: &Env,
     bus: straumr::Bus,
     lane: &Arc<urdr::Reopen>,
+    stores: &Stores,
     disks: &urdr::disk::Disks,
     group: usize,
 ) -> Result<
@@ -1555,11 +1577,14 @@ async fn open_store(
         .map(PathBuf::from)
         .ok_or("HOME is not set to an absolute path: the personal-notes deny-list needs it")?;
     let config = paths::config_dir(env);
-    let path = data.join(urdr::graph::WORK_DB);
-    let backup = data.join("backup");
-    crate::clock::blocking(move |b| crate::backup_timer::seed(b, &backup))
-        .await
-        .map_err(|e| e.to_string())?;
+    let (backup, at) = (data.join("backup"), stores.clone());
+    let path = crate::clock::blocking(move |b| {
+        crate::backup_timer::seed(b, &backup);
+        at.to_open(b, StoreKind::Work)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
     let opts = urdr::graph::WriterOpts {
@@ -1570,12 +1595,15 @@ async fn open_store(
         disks: Some(disks.clone()),
         // a group of work.db that stands still stops the hub's work: the watchdog says `degraded`, it holds no ping
         health: saman::beat::Health::Service,
+        data: Some(data),
+        must_exist: stores.must_exist(StoreKind::Work),
     };
     // the open (the lease, the rule, the start's give-back) reads and writes the store's file: on a blocking thread, and
     // whole when `spawn` returns
     let at = path.clone();
     let (writer, handle) = crate::clock::blocking(move |b| {
-        urdr::graph::Writer::spawn(b, &at, opts, norn::schema::open_rule(b, &at))
+        let rule = norn::schema::open_rule_of(b, &at, opts.must_exist);
+        urdr::graph::Writer::spawn(b, &at, opts, rule)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1996,6 +2024,26 @@ where
     }
 }
 
+/// The stores that this hub serves. A state file that names another version as current is a refusal: this program does
+/// not serve those stores, and `drgnx ensure` starts the one that does.
+fn served_stores(
+    b: &saman::Blocking,
+    env: &Env,
+    hub_dir: std::path::PathBuf,
+) -> villa::Result<Stores> {
+    let data = paths::data_dir(env);
+    let own = runstav::install::version_id(crate::version::commit(), crate::version::build_id());
+    // a test that gives the numbers runs this build over an install whose record names versions it never built
+    #[cfg(feature = "test-hooks")]
+    let given = env.get(runstav::stores::TEST_NUMBERS).is_some();
+    #[cfg(not(feature = "test-hooks"))]
+    let given = false;
+    if !given && let Some(state) = runstav::install::read(b, &data)? {
+        state.serves(&own)?;
+    }
+    Ok(Stores::at(data, hub_dir, Numbers::of_install(b, env)?))
+}
+
 /// Under the lock: the stale socket removed, the cap written, the socket bound and made 0600.
 fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
     match eitri::fs::remove_file(b, socket) {
@@ -2170,6 +2218,7 @@ mod tests {
                     exec_root: dir.path().join("exec"),
                     local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                     store: dir.path().join("jobs.db"),
+                    store_must_exist: false,
                     disks: urdr::disk::Disks::default(),
                 },
             );

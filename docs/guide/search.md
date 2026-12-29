@@ -51,8 +51,11 @@ while you have text in it that is not saved. An agent's own model reads the hits
 gives the text to no embedding provider and to no reranker, so a ranked answer names these files as `not ranked`.
 
 - `lags: the editor's unsaved text could not be read, the saved text answers`: the search looked only at the files on disk.
-- `the editor has 2 unsaved texts with no known file (a new file, or one that is gone)`: the search cannot show them. Save
-  a new file, and the search has it. The text of a file that you deleted stays in the editor's history, and does no harm.
+- `the editor has 2 unsaved texts that cannot be read and that name no file`: the search cannot show them. The editor's
+  journal of them is damaged. Open the file in the editor to see its text.
+
+A file that the search keeps out is not named in these lines. A file that git ignores is named only when the question asks
+for ignored files.
 
 ## Code first, then a few docs
 
@@ -107,11 +110,17 @@ a grep):
   word "secret" or "credential" somewhere in it hides nothing: `secrets.rs` is code and `secrets.txt` is notes. A file
   with secret content is not listed at all.
 - **The names of secret files** (the same list for search, step snapshots and the private files of the editor; capital
-  letters do not count): `.env` in every form and `*.env`; `*.pem`, `*.key` and `*.asc`, `*.gpg`; key stores (`.p12`,
-  `.pfx`, `.kdbx`, `.keystore`, `.jks`); a private key's name such as `id_rsa`, without `.pub`; anything under `.ssh/`;
-  `.netrc`, `netrc` and `authinfo` as a word of the name (not `netrc.py`); `.npmrc`, `etc/npmrc`, `.yarnrc`,
-  `.yarnrc.yml`, `.pypirc`, `.git-credentials`; and a file named `credentials`, `credentials.toml`, `credentials.json`
-  or `auth.json`.
+  letters do not count): `.env` in every form and `*.env`, but not `.env.example`, `.env.sample`, `.env.template` and
+  `.env.dist`; `*.pem`, `*.key` and `*.asc`, `*.gpg`; key stores (`.p12`, `.pfx`, `.kdbx`, `.keystore`, `.jks`); a
+  private key's name such as `id_rsa`, without `.pub`; anything under `.ssh/`; `.netrc`, `netrc` and `authinfo` as a
+  word of the name (not `netrc.py`); `.npmrc`, `etc/npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`, `.git-credentials`;
+  and a file named `credentials` or `credentials.toml`. A file named `auth.json` or `credentials.json` is hidden at the
+  top of a project and below a folder whose name begins with a dot (where tools keep their settings); deeper in the
+  project, such as a translation file `locales/en/auth.json`, it is searched. These names match a file of that name
+  only: a folder `credentials/`, the source `credentials.rs` and an `auth.json.example` are searched. `*.asc` and
+  `*.gpg` count in every case, so a signature (`release.tar.gz.asc`) or a public key with such a name is hidden too.
+  `code op=why` names this list and the pattern that matched. When a name comes onto the list, the next pass takes the
+  content of such a file out of the index; the row with its name stays.
 - **Local files that git ignores** (`.gitignore`, `.git/info/exclude`; for example a local `AGENTS.md`) are not indexed.
   `code op=why` says "ignored: git does not list it", and the agent hook lets a grep of such a file through.
 

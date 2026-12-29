@@ -3,7 +3,7 @@
 //! caller gives; nothing here reads a store. The estimate is the one an offer carries ([`crate::estimate::of`]), so the
 //! lines and the grant never disagree (the manager's call, 2026-12-21).
 
-use crate::estimate::{KeyEstimate, RunMode};
+use crate::estimate::{KeyEstimate, RunMode, UsualFrom};
 use crate::grant::reserve_mib;
 use crate::rerun::{OomEnd, OomGrant};
 use crate::warm::WarmMode;
@@ -91,15 +91,27 @@ pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
 }
 
 /// The memory the job's grant reserves ([`reserve_mib`]) on a machine where a freeze may push PAUSE_SWAP_MIB to swap: the
-/// key's usual need or its memory p95, else the MIN_MIB the job declares.
-pub fn need_line(e: &KeyEstimate, min_mib: u64, pause_swap_mib: u64) -> String {
+/// key's usual need, with the runs that it was read from (FROM), or its memory p95, and at least the MIN_MIB it declares.
+pub fn need_line(e: &KeyEstimate, from: UsualFrom, min_mib: u64, pause_swap_mib: u64) -> String {
     let need = reserve_mib(e, min_mib, pause_swap_mib);
+    let runs = match from {
+        _ if e.mem_usual_mib.is_some_and(|u| u < need) => "its declared minimum",
+        UsualFrom::Own => "three of four runs of its key stay under it",
+        UsualFrom::Near => {
+            "three of four runs of this stage stay under it, on trees of this size and of near sizes"
+        }
+        UsualFrom::Half => {
+            "half of the runs of its key stay under it; on trees of near sizes this stage needs less"
+        }
+        UsualFrom::Other => {
+            "three of four runs of this stage stay under it, on another tree size or selection"
+        }
+    };
     match e.mem_p95_mib {
-        Some(p95) if need < p95 => format!(
-            "need: about {} (three of four runs of its key stay under it), up to {}",
-            mib(need),
-            mib(p95)
-        ),
+        Some(p95) if need < p95 => {
+            format!("need: about {} ({runs}), up to {}", mib(need), mib(p95))
+        }
+        Some(p95) if need > p95 => format!("need: {} (its declared minimum)", mib(need)),
         Some(_) => format!("need: {} (the memory p95 of its key)", mib(need)),
         None => format!(
             "need: {} (its declared minimum; no estimate yet)",
@@ -224,18 +236,20 @@ mod tests {
     // [D] pure (the one estimator): the need is the grant's reserve, from the same estimate
     #[test]
     fn the_need_line_names_the_grants_reserve() {
+        let own = UsualFrom::Own;
         assert_eq!(
-            need_line(&known(), 512, 0),
+            need_line(&known(), own, 512, 0),
             "need: 17000 MiB (the memory p95 of its key)"
         );
         assert_eq!(reserve_mib(&known(), 512, 0), 17_000);
         assert_eq!(
-            need_line(&KeyEstimate::default(), 512, 0),
+            need_line(&KeyEstimate::default(), own, 512, 0),
             "need: 512 MiB (its declared minimum; no estimate yet)"
         );
     }
 
-    // [D] pure (allocator design 5.2.1): where the usual need counts, the line names it and how far the job may go
+    // [D] pure (allocator design 5.2.1): where the usual need counts, the line names it, the runs that it was read from and
+    // how far the job may go
     #[test]
     fn the_need_line_names_the_usual_need_where_it_counts() {
         let e = KeyEstimate {
@@ -243,14 +257,37 @@ mod tests {
             mem_p95_mib: Some(21_000),
             ..Default::default()
         };
+        for (from, runs) in [
+            (
+                UsualFrom::Own,
+                "three of four runs of its key stay under it",
+            ),
+            (
+                UsualFrom::Near,
+                "three of four runs of this stage stay under it, on trees of this size and of near sizes",
+            ),
+            (
+                UsualFrom::Half,
+                "half of the runs of its key stay under it; on trees of near sizes this stage needs less",
+            ),
+            (
+                UsualFrom::Other,
+                "three of four runs of this stage stay under it, on another tree size or selection",
+            ),
+        ] {
+            assert_eq!(
+                need_line(&e, from, 512, 6000),
+                format!("need: about 15000 MiB ({runs}), up to 21000 MiB")
+            );
+            assert_eq!(
+                need_line(&e, from, 512, 0),
+                "need: 21000 MiB (the memory p95 of its key)",
+                "a machine that pauses no job"
+            );
+        }
         assert_eq!(
-            need_line(&e, 512, 6000),
-            "need: about 15000 MiB (three of four runs of its key stay under it), up to 21000 MiB"
-        );
-        assert_eq!(
-            need_line(&e, 512, 0),
-            "need: 21000 MiB (the memory p95 of its key)",
-            "a machine that pauses no job"
+            need_line(&e, UsualFrom::Near, 18_000, 6000),
+            "need: about 18000 MiB (its declared minimum), up to 21000 MiB"
         );
         assert_eq!(
             estimate_line(&e, RunMode::Cold),

@@ -9,7 +9,9 @@ publish = false
 
 [features]
 # `version --json` says whether this is a test build; ratatoskr's `test-hooks` turns it on.
-test-hooks = ["dromi/test-hooks"]
+test-hooks = ["dromi/test-hooks", "runstav/test-hooks"]
+# `plan::files_of`: the files of a kind, for the tests of the update. Only dev-dependencies turn it on.
+test-support = []
 
 [dependencies]
 annall.workspace = true

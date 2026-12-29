@@ -687,6 +687,7 @@ dependencies = [
  "straumr",
  "stund",
  "tempfile",
+ "tracing",
  "villa",
 ]
 
@@ -1918,7 +1919,6 @@ dependencies = [
  "annall",
  "backtrace",
  "eitri",
- "gleipnir",
  "libc",
  "rustix",
  "saman",
@@ -7427,6 +7427,7 @@ version = "0.1.0"
 dependencies = [
  "draugr",
  "eitri",
+ "hlidskjalf",
  "lykill",
  "proptest",
  "raun",

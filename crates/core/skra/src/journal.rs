@@ -28,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::event::{Disk, DocId, Event, EventId, Head, Op, Record, Whole, WriterId, content_hash};
+use crate::event::{
+    Disk, DocId, Event, EventId, Head, Op, Record, Whole, WriterId, content_hash, content_hash_of,
+};
 use crate::segment::{Segment, Told, Trouble, has_boundary};
 use crate::step::{Step, StepEdit};
 use crate::syncer;
@@ -1422,6 +1424,38 @@ pub enum BadWhy {
     /// An event whose `Base` has no version in the store, or one that names such an event. It does not go into the stream;
     /// the row keeps the whole event.
     Unanchored { event: Event },
+    /// The typing of a file that the hub keeps no text of (secret, ignored by git, or not known): the reason, and no
+    /// text. The typing is in the editor's journal until the save, and then in the file.
+    Private { why: String },
+}
+
+impl BadWhy {
+    /// The reason, the event and how long the text is, for a log. Never the text: a log is a copy that nobody removes.
+    pub fn without_text(&self) -> String {
+        let of = |e: &Event| {
+            let chars = match &e.op {
+                Op::Insert { text, .. } | Op::Delete { text, .. } => text.chars().count(),
+                _ => 0,
+            };
+            format!("event {:?}, {chars} characters", e.id)
+        };
+        match self {
+            BadWhy::Undecodable { why, bytes } => {
+                format!(
+                    "no record that the hub can take ({why}), {} bytes",
+                    bytes.len()
+                )
+            }
+            BadWhy::MissingParent { parent, event } => match event {
+                Some(e) => format!("the parent {parent:?} is missing: {}", of(e)),
+                None => format!("the parent {parent:?} is missing"),
+            },
+            BadWhy::Diverged => "the file changed under the editor".to_owned(),
+            BadWhy::Clash { event } => format!("an id that another event has: {}", of(event)),
+            BadWhy::Unanchored { event } => format!("no version to stand on: {}", of(event)),
+            BadWhy::Private { why } => why.clone(),
+        }
+    }
 }
 
 /// What a restart finds: the events the file does not hold, and each writer's next event number.
@@ -1461,6 +1495,51 @@ impl Unsaved {
     pub fn is_some(&self) -> bool {
         !self.events.is_empty() || !self.aside.is_empty() || self.over.is_some()
     }
+
+    /// The text that `events` stand on; none when the journal does not have it, or has another one than it says.
+    pub fn base_text(&self) -> villa::Result<Option<vefr::Buffer>> {
+        let Some(text) = &self.text else {
+            return Ok(None);
+        };
+        let mut text = vefr::Buffer::from_bytes(text);
+        for (edit, stamp) in self.since.iter().filter_map(Event::edit) {
+            text.apply(edit, stamp)?;
+        }
+        let is = content_hash_of(text.rope().chunks());
+        Ok(self.base.is_none_or(|base| base == is).then_some(text))
+    }
+
+    /// The document's text now, exactly as its editor has it; none when the journal does not say it: the text that the
+    /// events stand on is not there, or unsaved text was set aside.
+    pub fn draft(&self) -> villa::Result<Option<Draft>> {
+        if !self.aside.is_empty() {
+            return Ok(None);
+        }
+        let Some(mut text) = self.base_text()? else {
+            return Ok(None);
+        };
+        let file = match (&self.over, self.disk.last(), self.base) {
+            (Some(over), ..) => over.file,
+            (None, Some(taken), _) => Some(taken.file),
+            (None, None, Some(base)) => Some(base),
+            (None, None, None) => Some(content_hash_of(text.rope().chunks())),
+        };
+        for (edit, stamp) in self.events.iter().filter_map(Event::edit) {
+            text.apply(edit, stamp)?;
+        }
+        Ok(Some(Draft {
+            text: text.rope().to_vec()?,
+            file,
+        }))
+    }
+}
+
+/// The text of a document that is not in its file ([`Unsaved::draft`]), and what it stands on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    pub text: Vec<u8>,
+    /// The hash of the text that the file had when the document last read or wrote it; none: there was no file.
+    pub file: Option<[u8; 32]>,
 }
 
 /// A text of the file that the document took while it had unsaved text.
@@ -1469,6 +1548,8 @@ pub struct Taken {
     pub file: [u8; 32],
     /// What changed in the file, from the text that it had before.
     pub edits: Vec<StepEdit>,
+    /// The first event of the step that the document's own text took of it.
+    pub step: Option<EventId>,
 }
 
 /// The unsaved text that a journal started again with.
@@ -1599,6 +1680,7 @@ impl Fold {
 
     /// The document took another text of the file.
     fn disk(&mut self, num: u32, d: Disk) {
+        let first = d.step.as_ref().map(|s| s.first);
         if let Some(step) = d.step {
             self.took(num, step);
         }
@@ -1621,6 +1703,7 @@ impl Fold {
         self.out.disk.push(Taken {
             file: d.file,
             edits: d.edits,
+            step: first,
         });
     }
 

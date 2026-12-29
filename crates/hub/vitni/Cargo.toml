@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The openers that take only a folder: only dev-dependencies turn it on.
+test-support = ["runstav/test-support"]
+
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
@@ -25,6 +29,7 @@ tracing.workspace = true
 inventory.workspace = true  # runtime.db's `Schema` in urdr's registry
 
 [dev-dependencies]
+runstav = { path = "../runstav", version = "0.1.0", features = ["test-support"] }  # `Stores::under`: a test's stores in one folder
 tempfile.workspace = true
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }  # `open_fixture`: a test's outside write
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests

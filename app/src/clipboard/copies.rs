@@ -205,6 +205,19 @@ impl App {
         self.shell_act(os, WindowAct::CopyText { text, secret })
     }
 
+    /// The user copied TEXT, a whole text of the file PATH that is in no view, in window OS.
+    pub(crate) fn copied_text(&mut self, os: u64, path: &Path, text: String) -> Changed {
+        let origin = Origin::File {
+            project: self.project_of(path),
+            path: path.to_path_buf(),
+            line: 0,
+            step: None,
+        };
+        let taken = Taken::of(vec![text], 0);
+        self.docs.documents().on_clipboard(&taken);
+        self.copied_from(os, How::Copied, origin, &taken)
+    }
+
     /// The user copied the path PATH itself in window OS.
     pub(crate) fn copied_path(&mut self, os: u64, path: PathBuf) -> Changed {
         self.own_copy();
@@ -419,7 +432,7 @@ impl App {
         run.is_some_and(|r| {
             r.os == os
                 && r.view == view
-                && self.docs.docs().focused_view(os) == Some(view)
+                && self.docs.docs().keys_view(os).is_none_or(|v| v == view)
                 && self.place_of_run(view) == Some(r.after)
         })
     }

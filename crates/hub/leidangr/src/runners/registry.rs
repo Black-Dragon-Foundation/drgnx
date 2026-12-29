@@ -2288,6 +2288,7 @@ mod tests {
                 exec_root: dir.path().join("exec"),
                 local,
                 store: dir.path().join("jobs.db"),
+                store_must_exist: false,
                 disks: urdr::disk::Disks::default(),
             },
         );

@@ -1360,10 +1360,10 @@ pooled outputs works on them.
 
 - **On the disk.** A part is `<root>/parts/<job>.<attempt>.<output>/`: `files/` (what the job wrote), `work/` and `work.mnt/`
   (the overlay's work folder and mount point), `lock`, and `closed.json`. The names are short, because a mount option takes
-  255 bytes. The record is `results` in `register.json` (version 7), and each part is one item `part:<name>` there.
+  255 bytes. The record is `results` in `register.json`, and each part is one item `part:<name>` there.
 - **A start** (`Store::start`) is one step under the register's lock: the name is checked, the locks of all parts are taken,
   the record begins and the new folder is made. No removal comes between them, and no start waits. A build (`Want::Build`)
-  starts from the closest result of its share that leaves room for one more part; a stage that names no `outputs-share` is
+  starts from the closest result of its share that leaves room for one more part (`Depth::leaves_room`); a stage that names no `outputs-share` is
   its own share, so a build never starts from a lint. A job over a result (`Want::Over`) gets the result that
   it names, or `StartError::Refused` with the reason. Its folder has no record and goes after its process ends.
 - **The way** follows the file system: an overlay over the parts where it stacks (`Start::mount`), else a clone, else a copy.
@@ -1375,13 +1375,28 @@ pooled outputs works on them.
   sync and the flat folder compare it; a result with a changed part is lost (`Gone{unreadable}`), and the log names the part.
 - **The sync** (`results::sync`) covers the parts that owe one, never the whole file system, and logs its parts, bytes and
   seconds. No job waits for it. A part whose files the runner cannot read (`closed.json` has no stamp) never becomes durable.
-- **The flat folder** (`results::flatten`) takes the place of a result's parts when it has `stack-max` of them, all durable. It
+- **The flat folder** (`results::flatten`) takes the place of a result's parts when it has as many as the depth, all durable. The
+  depth is the smaller of the parts that one mount takes (`share::probe`) and the setting `disk.stack-max` (8, `stack_max` in
+  the runner's policy), and at least 2. One call makes one folder, for the newest result that is owed one. The folder
   is made of hard links by one thread, follows whiteouts and opaque folders, and leaves out the units that the passed job did
   not use. Its names are on the disk before the record changes. It never copies a file: ext4, xfs and btrfs all link, and where a
-  link is refused (a file with the most names that its file system allows) the result stays on its parts.
+  link is refused (a file with the most names that its file system allows) the result stays on its parts. After any error, a
+  full disk too, the record is as it was; no record names the half folder, so the next sweep removes it.
+- **The parts under a flat folder** stay while another result names them, and while a job that started before reads them: its
+  start holds the lock of each one. The disk plan takes the older results first, and then no record names their parts. Each file
+  counts once in the total, at the last flat folder that has it (`register::counts_after`, `eitri::FilesSeen`), so the size of
+  an old part is what its removal frees. A folder takes files from another item's count only when its own size is known. A join,
+  the removal of a flat folder, and a read that finds a flat folder unreadable or readable again, are the events that read these
+  sizes again. A job that only reads a result is no event: a part is closed, so a use keeps its size, and jobs that start one
+  after the other leave a total that a limit can be judged by. Tests: `a_reader_makes_no_closed_part_unread`,
+  `jobs_that_start_between_two_reads_leave_a_total`, `a_flat_folder_that_stays_unreadable_makes_no_part_unread`.
+- **The name of a flat folder** is not given again while the register has an item of that name: the files of one that was removed
+  can still be in the trash, and the end of that removal after a restart would take the new folder. Test:
+  `the_name_of_a_folder_in_the_trash_is_not_given_again`.
 - **What goes** (`results::sweep`): each part that no record names and no process holds. A held one is returned with its lock
   file, so that the caller waits for the kernel's event. A build on record as running that no process holds is cut first. The
-  disk guard asks `results::let_go` before it removes a part: a needed result refuses.
+  disk guard asks `results::let_go` before it removes a part: a needed result refuses, and so does a part whose lock is held (a
+  running join reads it), before any result is lost.
 - **A restart** (`results::restart`, first in the guard's restart pass) finds the builds that live by their locks.
   `Start::again` takes the locks of such a build again from the record in the attempt's folder.
 
@@ -1400,13 +1415,17 @@ pooled outputs works on them.
   stage that ran with the variable: a job can print it too.
 - **The end** (`Ctx::end_results`) comes before `finished`. A stage with `outputs-mode = "scratch"` leaves no result. After it comes a look at what ended
   (`Serve::look_at_ended`): it syncs the parts and makes the flat folders (class `serve-durable`), then it removes what ended.
+  Each flat folder has a call of its own (`Serve::results_kept`), so one is made at a time for all lines of builds, and the
+  sync of the parts comes between two of them. After each one a disk event reads its size and starts a pass if one is due. A result whose folder failed waits until the others
+  had their turn (`Link::stays`).
 - **One owner removes what ended** (`Ctx::remove_gone`, `serve::ended`, class `serve-guard`, one at a time): the parts that no
   result has, the scratch of closed attempts, the folders of given-back attempts, and the old output pool. A look is owed at
   the start of `serve`, at each end of a job, after each set of the hub, and when the kernel gives a lock that held a folder
   (`Serve::wait_output`). The one deadline is 60 s after a file error (`Serve::look_later`), because no event says that a disk
   works again. A look that the class refuses waits for the next call's end.
 - **The hub's set** (`results`) goes on record as it comes, one call at a time, and the newest set wins. The disk plan never
-  takes a part of a needed result or of a build that runs. **The list for the hub** (`held`) goes after each hello and when it
+  takes a part of a needed result or of a build that runs; the `disk` report says of such a part `held by a job that runs or
+  waits`. **The list for the hub** (`held`) goes after each hello and when it
   changed.
 
 ### The disk register (`sync::register`)
@@ -1423,7 +1442,7 @@ drgnx made under the runner folder:
 
 `item` is `forseti::disk::DiskItem` (times in epoch seconds); `rel` is its path under the runner folder, empty for an
 image (it lives in podman's store); `measured` is the `measure` round that last sized it. An artifact's entry also
-keeps its content `digest`, and an image artifact's its podman `image` (version 3); version 4 to 6 had a record of each folder of the old output pool (`folder`); `results` is the record of the builds' results (version 7). Every change takes
+keeps its content `digest`, and an image artifact's its podman `image` (version 3); version 4 to 6 had a record of each folder of the old output pool (`folder`); `results` is the record of the builds' results (version 7); the policy has `stack_max` (version 8). Every change takes
 `<root>/register.lock` (an `flock`), reads the file again, and writes it whole as a new file renamed over the old one,
 so a crash mid-write leaves the old register; a register that does not parse is an error, never an empty one.
 
@@ -1484,7 +1503,9 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   `<root>/serve-<hub>.lock` for its life: a second serve of one hub on one runner folder waits for it ("The start of
   `serve`").
 - **Slices.** A tree removal and an empty of the trash go in slices of `DiskPolicy.slice_bytes` (256 MiB;
-  `eitri::remove_tree_slice` returns `Slice {bytes, done}` and stops after the entry that passes the budget). Between
+  `eitri::remove_tree_slice` returns `Slice {bytes, done}` and stops after the entry that passes the budget). A slice also
+  ends after one entry for each 4 KiB of the budget (65,536 of them): a tree of files that have other names, as a part under a
+  flat folder is, frees no bytes, and its removal is work for the disk all the same. Between
   two slices `carry_out` runs the IO pace (`pace(look, policy)`), so a large tree does not hold the disk. The
   slices go on through the podman-unshare fallback when a path is not ours to remove. `slice_bytes` is set in `resolve`
   and is not a setting.
@@ -1529,6 +1550,8 @@ that kind as evictable (none: the kind never ages). A policy without it reads as
 Version 27: the new frame `priority` (hub to runner, `r` and `priority`): a running attempt counts with another priority
 from now on. The `state` frame says which jobs may start beside a paused one (`above`) and how much of a job a pause can
 move to swap (`pause_swap_mib`); an estimate carries `mem_usual_mib`; the `machine` frame's targets carry `disk_freeze`.
+Version 31: the `disk-policy` frame's policy carries `stack_max`, the most parts of a build's result (`disk.stack-max`).
+A policy without it reads as the default, 8.
 
 **The host's network facts** (`hofr::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
@@ -1595,7 +1618,7 @@ does not parse.
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
 | `telemetry-watch` / `telemetry-unwatch` | hub → runner | a viewer's stream: its id, the level (`runner`, `slot`, `reservation`, `job`), the ids (none: all) and the rate asked, ms; the viewer under an id is gone |
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
-| `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
+| `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored), in an answer of at most `room_bytes` (0: one line of the wire) and `points` of a series (0: no such limit), read from `place` on (none: from the start of the day files); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`), the markers, `next` (where the answer stopped, when it did not hold the rest), `place` (`{day, offset}`: where the day files have the first record after the answer; the next question gives it back) and `missing` (the day files that could not be read) |
 | `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock; `slow` names its oldest call in flight; `watch` says why it has no file watches (absent: it has them) |
 | `bye` | both | a clean end: an EOF without it is `link-lost`. From a runner that was refused, `account` names the runner that has the account ("One runner for each account") |
 
@@ -1918,7 +1941,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |
 | `serve-disk-minute` | 1 | 1 | the read of the disk's minutes, once a minute while a job runs |
 | `serve-guard` | 1 | 2 | the disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals, and the removal of what ended (`gone`) |
-| `serve-durable` | 1 | 1 | the sync that covers the parts of ended builds against a power loss, and their flat folders: minutes on a busy disk, so no start waits behind it |
+| `serve-durable` | 1 | 1 | the sync that covers the parts of ended builds against a power loss, and their flat folders, one in a call: minutes on a busy disk, so no start waits behind it |
 | `serve-copy` | 2 | 32 | artifact copies: an export's staging and chunk reads, an import's begin, chunk writes and end |
 
 - **The owner never waits on the disk or a pipe in its steady state.** Every read or write of a file, a fifo, a
@@ -2015,9 +2038,20 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   fastest rate asked, each hearing at its own.
 - **Storage** (`<runner root>/telemetry/YYYY-MM-DD.bin`, no migration). 96-byte records, one file a day; each day is a
   `telemetry` item in the disk register, and the disk guard removes old days by its policy: a bucket (min, max, mean, last and the sample count of one metric of one id over one `store_ms`
-  window, so a 20 ms spike is still in the 1 s history) or a marker. A range merges buckets into wider windows with
-  the min of the mins, the max of the maxes, the count-weighted mean and the latest last. The disk register's
+  window, so a 20 ms spike is still in the 1 s history) or a marker. A write that was cut leaves a part of a record: the next
+  write takes it off first, so each record starts at a multiple of 96 bytes. The disk register's
   `telemetry` item (folder size, evictable with its days) is Task 28's with the disk adapters.
+- **An answer** is read on a thread of its own (`serve-history`), so a range over a busy day stops no sample. The sampler only
+  says what the answer is made of (`Store::held`): the records that are in no file yet, and how far each day file goes. Then
+  `Store::answer` reads each day file record by record, and drops a record of another time, level or id before
+  it is decoded. It merges buckets into wider windows with the min of the mins, the max of the maxes, the count-weighted mean
+  and the latest last. The answer is one line of the wire: it holds whole windows from the start of the range, as many as fit in
+  `room_bytes` (at most `hofr::MAX_LINE`) and in `points` of a series, and `next` is where the first left-out window starts. So
+  the memory follows the room, not the range. `place` is where the files have the first record that is later than the answer. The
+  files only grow at their ends, so the next page starts to read there, and a history in many pages reads no file from its start
+  for each one. A day file that cannot be read is named in `missing`, and in the log. Tests:
+  `the_answers_of_a_range_are_the_whole_range`, `the_history_of_a_busy_day_is_frames_that_the_hub_reads`,
+  `a_page_reads_on_from_the_place_of_the_last_one`, `a_range_that_takes_long_does_not_stop_the_samples`.
 - **Markers** share the timeline: `admitted`, `waited` (once per wait, with the reason), `paused`, `resumed`,
   `killed`, `evicted` (a disk guard removal). `stage-start` and `stage-end` come with Task 32's job-exec stages.
 - **Budget.** At 5 ms with ten cgroups a tick costs under 2 % of the interval (`sampler_cost_at_5ms_under_budget`).
@@ -2046,6 +2080,18 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   `Measuring` until `Register::measure` reads it (a job's end, a start, a new part), by its extent map
   (`eitri::tree_extents`: `FS_IOC_FIEMAP`, bounded by `ITEM_EXTENTS` and `ITEM_BUDGET`; a read that reaches a bound is
   `Unreadable`, it never stays `Measuring`). No clock reads sizes.
+- **A size goes on record only if nothing changed the item while it was read.** Each item has a change number (`changed`).
+  Each event that can change its size raises the number, also when the item is `Measuring` already (`Register::raise`, the one
+  place). A read notes the number at its start, and `keep_sizes` keeps the size only if the number is the same; if not, the
+  item stays unread and the event stays owed. The events are listed in the text of `sync::register`: a build or a job starts to
+  write in the item, or ends; the runner starts (a job may have ended with no record of it); a join; a removal; a flat folder
+  over it that is found, goes, or changes between readable and not. While a job writes, its size is that of the last read, so a
+  limit can be judged while jobs run, and the end of the job has it read again. When a part goes, a flat folder over it that
+  could not be read is read again too. An event that changes files itself (the checkout of a slot, a move to the trash, a folder
+  set aside) raises the number after its change too, for a read that began and ended inside it. A part with no change number
+  comes from an older drgnx, and the start of the runner reads it again. Tests: `sync::results::tests::totals` (one for each event, and
+  `no_step_makes_the_total_that_the_plan_uses_too_low` for all of them in any order), and
+  `the_end_of_a_job_reads_the_size_of_its_caches_again`.
 - **The free-space check has a timer only while something waits for disk.** It exists for writers outside drgnx, which send
   no event; a runner with no refused offer waiting, and with no job that the hub holds for its disk (`disk_mib` in
   `job-waiting`), has no disk timer (`Serve::disk_check_due`).
@@ -2073,6 +2119,19 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
   job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
   writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
+- **A total with an unread size is not known.** While an item is `Measuring`, the sum is too low, so no pass judges the quota, a
+  kind's `max` or the `total` with it (`forseti::disk::freed::all_read`); the free-space floors act always. The event that
+  read some sizes and left others stays owed (`EventRead::more`), and a step that made sizes unknown, or took the last unread
+  one, owes an event too (`serve::disk::resized`), so the total is judged when it is known, with no timer. A flat folder that a
+  join still fills has no size until it is closed: the end of the join is its event. The half folder of a failed join that its
+  removal moved to the trash has the size of what is there. The report counts the unread items
+  (`measuring`), and `runner disk` says "is measured" in place of a number. An event of several turns sends one report, at its
+  last turn (`sized_owed`). Tests:
+  `an_event_reads_all_sizes_and_then_judges_the_limit`, `the_sizes_that_a_removal_changed_are_read_after_the_pass`,
+  `an_event_of_several_turns_sends_one_report`, `a_half_folder_that_stays_in_the_trash_has_a_size`.
+- **The report says which results are stuck** (`DiskReport::stuck`, `serve::results::Stuck`): one whose parts did not become one
+  folder, with the error, and a part that no sync can make durable. A build may start from an older result until then. A
+  change of the list sends a report at once. Test: `a_result_that_stays_on_its_parts_is_in_the_report`.
 - **An artifact copy is valued by its measured cost.** The hub's pins carry the cost of each artifact copy on the runner
   (`forseti::disk::Pins::costs`, whole seconds, from the hub's artifact table, its one holder: `Queue::disk_pins`). The
   plan, a `reclaim` and the `disk` report's values read an item's cost from there (`forseti::disk::value::with_costs`),
@@ -2128,6 +2187,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   last (`results::worth`). The parts of any other toolchain are `PlanPins::dead`: no job starts from them again, and every step
   of the plan takes them before any other item, whatever their value. A new image (a change of any file the image's artifact
   lists, `test/container/*`) starts a cold build by design. Test: `the_parts_of_a_superseded_toolchain_are_dead`.
+- **What a flat folder took over goes first too.** A part is `PlanPins::dead` as well when each result that has it stands only on
+  joined parts, and the flat folder is still there (`Results::taken_over`): its files are in the flat folder, so no build is
+  colder without it. Of the dead items the oldest goes first, so the parts go before a flat folder that counts their files.
+  The parts that a live attempt reads are in use (`Serve::live_held`), also after a join, so the plan counts on none of them
+  for a limit. Tests: `a_flat_folder_takes_over_the_parts_that_no_other_result_stands_on`,
+  `tests_that_wait_for_days_do_not_stop_a_line_of_weeks`, `the_parts_that_a_running_job_reads_are_held_after_a_join`.
 - **At the check interval** (`disk.check`, `check_interval`): `auto` checks every 60 s at or below `clean_below`,
   else in a quarter of the time the fill rate needs to reach it (60 s to 30 min); `every = S` every S seconds;
   `events` never on a timer. A timer pass runs `reconcile` (an unknown folder is reported, kept), `measure` for at most
@@ -2145,7 +2210,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   while it runs stays owed. Tests: `a_start_takes_what_no_event_of_a_job_does`,
   `a_new_telemetry_day_takes_the_old_days`, `a_disk_event_that_meets_an_upkeep_pass_runs_again_after_it`.
 - **A disk event that the guard's class refuses stays owed** (`event_owed`): the end of the guard's next call serves it
-  (test: `a_refused_disk_event_is_served_by_the_guards_next_turn`).
+  (test: `a_refused_disk_event_is_served_by_the_guards_next_turn`). So does one that failed: the register could not be read or
+  written, or `df` gave no answer. It does not run again at once, since it would fail again and for ever (test:
+  `an_event_that_failed_runs_again_after_the_next_one`).
+- **An order that the guard's class refuses waits** in front of the other orders (`pending`), and the end of the guard's next call
+  starts it (test: `an_order_that_the_full_class_refuses_runs_after_the_next_call`), also when that call is a disk event that
+  failed (test: `an_order_that_waits_runs_when_the_disk_event_fails`).
 - **Every pass ends with a `disk` report** (`Serve::guard_idle`), also one that planned nothing.
 - **On an order.** `evict` from the hub (only the user's `runner reclaim`) is planned again on the runner: each item
   goes through `apply`, which re-checks it (in use, not in the register, unknown) and answers in `evicted` with the

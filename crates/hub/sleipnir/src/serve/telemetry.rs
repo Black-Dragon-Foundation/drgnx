@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hofr::telemetry::{Level, Marker, Range, Ranged, Sample};
+use hofr::telemetry::{Level, Marker, Range, Sample};
 use jord::linux::{probe, psi};
 
 /// The rates the runner keeps (`runner.conf` `[telemetry]`, applied at once).
@@ -594,15 +594,14 @@ impl Engine {
         out
     }
 
-    /// The history RANGE asks for: the store's, the records waiting to be written and the windows still open.
-    pub fn range(&self, b2: &saman::Blocking, r: &Range) -> Ranged {
-        let mut recs = self.store.read(b2, r.from, r.to);
-        recs.extend(self.to_write.iter().cloned());
+    /// What the answer to RANGE is made of: the store's files, the records waiting to be written and the windows still open.
+    fn held(&self, b2: &saman::Blocking, r: &Range) -> super::telemetry_store::Held {
+        let mut more = self.to_write.clone();
         for (level, ids) in &self.accs {
             for (id, metrics) in ids {
                 for (code, a) in metrics {
                     if let Some(name) = hofr::telemetry::metric_name(*code) {
-                        recs.push(super::telemetry_store::Record::Bucket {
+                        more.push(super::telemetry_store::Record::Bucket {
                             level: *level,
                             id: id.clone(),
                             metric: name,
@@ -612,14 +611,13 @@ impl Engine {
                 }
             }
         }
-        recs.retain(|rec| {
-            let t = match rec {
-                super::telemetry_store::Record::Bucket { b, .. } => b.t,
-                super::telemetry_store::Record::Marker(m) => m.at_ms,
-            };
-            t >= r.from && t < r.to
-        });
-        super::telemetry_store::ranged(recs, r)
+        self.store.held(b2, r, more)
+    }
+
+    /// The history RANGE asks for.
+    #[cfg(test)]
+    pub fn range(&self, b2: &saman::Blocking, r: &Range) -> hofr::telemetry::Ranged {
+        self.store.answer(b2, r, self.held(b2, r))
     }
 
     /// Writes the open windows out. Old day files are disk items: the disk engine removes them past `max-age`.
@@ -1145,13 +1143,27 @@ const FLUSH_EVERY_MS: u64 = 60_000;
 /// Runs ENGINE on a thread of its own: it sleeps to the next sampling (or the next command), answers what it is told
 /// and hands every frame it makes to EMIT; NEW_DAY hears each new day file. The sender ends it (`Cmd::Stop`, or
 /// dropped); it writes its windows out on the way.
+///
+/// A range can read a busy day's file for seconds, so a second thread answers the ranges, in their order. The sampler gives it
+/// what the answer is made of ([`super::telemetry_store::Held`]), and it ends when the sampler has ended.
 pub fn spawn(
     mut engine: Engine,
-    emit: impl Fn(hofr::Frame) + Send + 'static,
+    emit: impl Fn(hofr::Frame) + Send + Sync + 'static,
     new_day: impl Fn() + Send + 'static,
 ) -> std::io::Result<std::sync::mpsc::Sender<Cmd>> {
     use hofr::Frame;
     use std::sync::mpsc::{RecvTimeoutError, channel};
+    let started = |e: villa::Error| std::io::Error::other(e.to_string());
+    let emit = std::sync::Arc::new(emit);
+    let (ask, asked) = channel::<(u64, Range, super::telemetry_store::Held)>();
+    let (store, answers) = (engine.store.clone(), emit.clone());
+    saman::spawn_thread("serve-history", move |b| {
+        while let Ok((id, range, held)) = saman::recv(b, &asked) {
+            let ranged = store.answer(b, &range, held);
+            answers(Frame::TelemetryRanged { id, ranged });
+        }
+    })
+    .map_err(started)?;
     let (tx, rx) = channel::<Cmd>();
     saman::spawn_thread("serve-telemetry", move |b| {
         let mut flushed = now_ms();
@@ -1171,10 +1183,11 @@ pub fn spawn(
                     engine.watch(id, level, ids, every_ms, now_ms());
                 }
                 Ok(Cmd::Unwatch(id)) => engine.unwatch(id),
-                Ok(Cmd::Range { id, range }) => emit(Frame::TelemetryRanged {
-                    id,
-                    ranged: engine.range(b, &range),
-                }),
+                // the answer is read beside the samples; when that thread is gone, nobody hears it
+                Ok(Cmd::Range { id, range }) => {
+                    let held = engine.held(b, &range);
+                    drop(ask.send((id, range, held)));
+                }
                 Ok(Cmd::Targets(t, h)) => engine.set_targets(t, h),
                 Ok(Cmd::Mark(m)) => engine.mark(m),
                 Ok(Cmd::Rates(r)) => engine.set_rates(r),
@@ -1198,7 +1211,7 @@ pub fn spawn(
         }
         engine.flush(b);
     })
-    .map_err(|e| std::io::Error::other(e.to_string()))?;
+    .map_err(started)?;
     Ok(tx)
 }
 
@@ -1538,6 +1551,9 @@ mod tests {
                     from: 0,
                     to: 2000,
                     step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             );
             let mem = r.series.iter().find(|s| s.metric == "mem_mib").unwrap();
@@ -1657,6 +1673,9 @@ mod tests {
                     from: 0,
                     to: 1000,
                     step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             );
             assert_eq!(r.markers.len(), 1);
@@ -1825,6 +1844,9 @@ mod tests {
                     from: now - 60_000,
                     to: now + 60_000,
                     step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
                 },
             })
             .unwrap();
@@ -1837,6 +1859,64 @@ mod tests {
             };
             assert_eq!(ranged.0, 8);
             assert!(ranged.1.series.iter().any(|s| s.id == "a3f"));
+            cmds.send(Cmd::Stop).unwrap();
+        })
+        .unwrap();
+    }
+
+    /// [D] (review of 2026-12-28: the read of a busy day stopped the sampler) A range is answered beside the samples: while an
+    /// answer is held, the viewer hears on. (The real clock: the wait only bounds a failure.)
+    #[test]
+    fn a_range_that_takes_long_does_not_stop_the_samples() {
+        saman::entry(|b| {
+            use hofr::Frame;
+            use std::sync::mpsc::channel;
+            let t = Tree::new(b);
+            let ((tx, rx), (begin, began)) = (channel::<Frame>(), channel::<()>());
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let at_gate = gate.clone();
+            let emit = move |f: Frame| {
+                if matches!(f, Frame::TelemetryRanged { .. }) {
+                    begin.send(()).expect("the test waits for it");
+                    at_gate.wait();
+                }
+                drop(tx.send(f));
+            };
+            let cmds = spawn(t.engine(Rates::default()), emit, || {}).unwrap();
+            cmds.send(Cmd::Watch {
+                id: 7,
+                level: Level::Job,
+                ids: vec![],
+                every_ms: 20,
+            })
+            .unwrap();
+            let now = now_ms();
+            cmds.send(Cmd::Range {
+                id: 8,
+                range: Range {
+                    level: Level::Job,
+                    ids: vec![],
+                    from: now - 60_000,
+                    to: now + 60_000,
+                    step_ms: 0,
+                    room_bytes: 0,
+                    points: 0,
+                    place: None,
+                },
+            })
+            .unwrap();
+            let wait = std::time::Duration::from_secs(20);
+            saman::recv_timeout(b, &began, wait).expect("the answer is on its way");
+            while rx.try_recv().is_ok() {}
+            for _ in 0..3 {
+                let f = saman::recv_timeout(b, &rx, wait).expect("the samples go on");
+                assert!(matches!(f, Frame::Telemetry { .. }), "{f:?}");
+            }
+            gate.wait();
+            while !matches!(
+                saman::recv_timeout(b, &rx, wait).expect("the answer"),
+                Frame::TelemetryRanged { id: 8, .. }
+            ) {}
             cmds.send(Cmd::Stop).unwrap();
         })
         .unwrap();

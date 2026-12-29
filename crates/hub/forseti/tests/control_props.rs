@@ -13,7 +13,7 @@ use forseti::control::{
 use forseti::model::{JobId, MachineRole, Priority};
 use forseti::sizing::SizingSettings;
 use proptest::prelude::*;
-use proptest::test_runner::TestCaseError;
+use proptest::test_runner::{TestCaseError, TestRunner};
 
 const MEM_TOTAL: u64 = 32_768;
 const FLOOR: u64 = 1536;
@@ -43,6 +43,8 @@ struct Plan {
     usual: bool,
     /// This run grows up to its p95; a run that is not tall stops at the usual need, if its key has one.
     tall: bool,
+    /// Most runs of its key are warm: their median time is far under the time of this run (73 s against 985 s).
+    warm: bool,
 }
 
 impl Plan {
@@ -87,10 +89,17 @@ fn plan() -> impl Strategy<Value = Plan> {
         10u64..300,
         0u8..3,
         1u32..9,
-        (0u8..5, any::<bool>(), 0u8..4, any::<bool>(), any::<bool>()),
+        (
+            0u8..5,
+            any::<bool>(),
+            0u8..4,
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+        ),
     )
         .prop_map(|(prio, p95, norows, prot, wall_s, curve, par, more)| {
-            let (keyed, test, lock, usual, tall) = more;
+            let (keyed, test, lock, usual, tall, warm) = more;
             let rows = norows != 0;
             Plan {
                 prio,
@@ -105,6 +114,7 @@ fn plan() -> impl Strategy<Value = Plan> {
                 lock: lock == 0,
                 usual,
                 tall,
+                warm,
             }
         })
 }
@@ -205,7 +215,11 @@ fn est_of(p: &Plan) -> KeyEstimate {
     KeyEstimate {
         mem_p95_mib: p.rows.then_some(p.p95),
         mem_usual_mib: p.usual_mib().filter(|_| !p.protected),
-        wall_p50_s: Some(p.wall_s as f64),
+        wall_p50_s: Some(if p.warm {
+            p.wall_s as f64 * 73.0 / 985.0
+        } else {
+            p.wall_s as f64
+        }),
         wall_p95_s: Some(p.wall_s as f64),
         cpu_p50: None,
         par_peak: Some(p.par),
@@ -229,6 +243,8 @@ struct World {
     pressure: Pressure,
     oom_pending: bool,
     next_id: u32,
+    /// How many jobs near their end were paused for memory beside another.
+    late: usize,
     ctl: Ctl,
 }
 
@@ -258,6 +274,7 @@ impl World {
             pressure: Pressure::default(),
             oom_pending: false,
             next_id: 0,
+            late: 0,
             ctl: Ctl::start(&Facts {
                 now_ms: 0,
                 role: MachineRole::Shared,
@@ -363,6 +380,14 @@ impl World {
         let (n, acts) = step(&c, &f, e, &self.targets, &self.settings);
         check(&c, &f, e, &n, &acts, &self.targets, &self.settings)?;
         self.ctl = n;
+        self.late += acts
+            .iter()
+            .filter(|a| {
+                matches!(a, Action::Freeze { job, for_prio: None, reclaim_mib, .. } if *reclaim_mib > 0
+                    && f.running.len() > 1
+                    && f.running.iter().any(|r| r.job == *job && near_end(r)))
+            })
+            .count();
         for a in &acts {
             match a {
                 Action::Pull { .. } => self.start_pulled(&f)?,
@@ -723,6 +748,14 @@ fn near_end(r: &Running) -> bool {
     })
 }
 
+/// A shortage of memory pauses a job also near its end when it holds more than the need of its start: the figure that counts
+/// and its cache margin.
+fn over_start_at_a_shortage(r: &Running, f: &Facts, s: &SizingSettings) -> bool {
+    let e = est_mib(&r.est, f);
+    let need = e + e.div_ceil(10).max(s.cache_margin_mib);
+    held_free(f, s) < s.cache_margin_mib as i64 && r.need_mib + r.swap_mib > need
+}
+
 /// The jobs of F that a freeze for memory can help, on a machine with no user at it (the design, 5.3.5).
 fn helped<'a>(f: &'a Facts, s: &SizingSettings) -> Vec<&'a Running> {
     let margin = s.cache_margin_mib as i64;
@@ -734,7 +767,8 @@ fn helped<'a>(f: &'a Facts, s: &SizingSettings) -> Vec<&'a Running> {
     f.running
         .iter()
         .filter(runs)
-        .filter(|r| r.need_mib > 0 && !r.est.protected && !near_end(r))
+        .filter(|r| r.need_mib > 0 && !r.est.protected)
+        .filter(|r| !near_end(r) || over_start_at_a_shortage(r, f, s))
         .filter(|r| r.may_swap && !r.shares_lock && r.cool_until_ms <= f.now_ms)
         .filter(|r| f.swap_free_mib >= r.need_mib.min(lack))
         .collect()
@@ -1082,9 +1116,11 @@ fn check(
                 "invariant 7: a job that holds no memory is never shed, frozen or killed"
             );
             if !frozen && f.running.len() > 1 {
+                let pause = matches!(a, Action::Freeze { for_prio: None, reclaim_mib, .. } if *reclaim_mib > 0)
+                    && mode == Mode::Away;
                 prop_assert!(
-                    !near_end(r),
-                    "invariant 7: a near-end job is not acted on while another runs"
+                    !near_end(r) || (pause && over_start_at_a_shortage(r, f, s)),
+                    "invariant 7: a near-end job is not acted on while another runs, but for a pause at a shortage when it holds more than its start was given"
                 );
             }
         }
@@ -1354,6 +1390,101 @@ fn check(
     Ok(())
 }
 
+/// [D] (the manager, 2026-12-24: two builds that start together, one is frozen, goes on, and is frozen again) Two tall builds
+/// whose usual needs fit together and whose real needs do not: no build is stopped, both end, and the cooldown bounds the
+/// freezes to one for each `freeze-max` of the run and one more for each build. The builds reach the one exception of
+/// invariant 7 (a job near its end that holds more than its start was given is paused), which the short jobs of
+/// `controller_invariants` do not.
+#[test]
+fn two_builds_that_start_together_take_turns_and_both_end() {
+    let pairs = (
+        14_500u64..16_000,
+        (100u64..1500, 100u64..1500),
+        (0u8..3, 0u8..3),
+        any::<bool>(),
+        any::<bool>(),
+    );
+    let late = std::cell::Cell::new(0);
+    let mut runner = TestRunner::new(ProptestConfig {
+        source_file: Some(file!()),
+        ..ProptestConfig::with_cases(2000)
+    });
+    let held = runner.run(&pairs, |(p95, walls, curves, moves, warm)| {
+        let w = two_builds(p95, walls, curves, moves, warm)?;
+        late.set(late.get() + w.late);
+        Ok(())
+    });
+    if let Err(e) = held {
+        panic!("{e}\n{runner}");
+    }
+    assert!(
+        late.get() > 0,
+        "no build near its end that holds more than its start was given was paused"
+    );
+}
+
+/// The run of two tall builds of P95 MiB with their WALLS and CURVES, to the end of both.
+fn two_builds(
+    p95: u64,
+    walls: (u64, u64),
+    curves: (u8, u8),
+    moves: bool,
+    warm: bool,
+) -> Result<World, TestCaseError> {
+    let mut w = World::new(true, false, true, true, 1024);
+    w.moves = moves;
+    let build = |wall_s, curve| Plan {
+        prio: 3,
+        p95,
+        rows: true,
+        protected: false,
+        wall_s,
+        curve,
+        par: 4,
+        keyed: false,
+        test: false,
+        lock: false,
+        usual: true,
+        tall: true,
+        warm,
+    };
+    w.queue = vec![build(walls.0, curves.0), build(walls.1, curves.1)];
+    for _ in 0..4 {
+        w.apply(&Op::Window([0; 7], 0))?;
+    }
+    prop_assert!(w.queue.is_empty(), "both start: {:?}", w.ctl.state);
+    let (mut freezes, mut stopped, mut windows) = (0, 0, 0u64);
+    while !w.running.is_empty() && windows < 6000 {
+        let short = held_free(&w.facts(), &w.settings) < w.settings.cache_margin_mib as i64;
+        let before: u32 = w.running.iter().map(|l| l.freezes).sum();
+        let ids = w.running.len();
+        let ended = w
+            .running
+            .iter()
+            .filter(|l| l.run_ms + WINDOW_MS >= l.plan.wall_s * 1000 && l.frozen_since.is_none())
+            .count();
+        let level = if short { 9 } else { 0 };
+        w.apply(&Op::Window([level, level, 0, 0, 0, 0, 0], 0))?;
+        let after: u32 = w.running.iter().map(|l| l.freezes).sum();
+        freezes += after.saturating_sub(before);
+        stopped += (ids - w.running.len()).saturating_sub(ended);
+        windows += 1;
+    }
+    prop_assert!(w.running.is_empty(), "both builds end");
+    if moves {
+        prop_assert_eq!(stopped, 0, "no build is stopped");
+    }
+    let most = 2 + windows * WINDOW_MS / FREEZE_MAX_MS;
+    prop_assert!(
+        u64::from(freezes) <= most,
+        "{} freezes in {} windows, at most {}",
+        freezes,
+        windows,
+        most
+    );
+    Ok(w)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
 
@@ -1391,49 +1522,6 @@ proptest! {
         prop_assert!(w.ctl.slowed.is_empty());
         prop_assert!(w.running.iter().all(|l| l.frozen_since.is_none()), "every frozen job thaws");
     }
-
-    /// [D] (the manager, 2026-12-24: two builds that start together, one is frozen, goes on, and is frozen again) Two tall
-    /// builds whose usual needs fit together and whose real needs do not: no build is stopped, both end, and the cooldown
-    /// bounds the freezes to one for each `freeze-max` of the run and one more for each build.
-    #[test]
-    fn two_builds_that_start_together_take_turns_and_both_end(
-        p95 in 14_500u64..16_000,
-        walls in (100u64..1500, 100u64..1500),
-        curves in (0u8..3, 0u8..3),
-        moves in any::<bool>(),
-    ) {
-        let mut w = World::new(true, false, true, true, 1024);
-        w.moves = moves;
-        let build = |wall_s, curve| Plan {
-            prio: 3, p95, rows: true, protected: false, wall_s, curve, par: 4, keyed: false, test: false, lock: false,
-            usual: true, tall: true,
-        };
-        w.queue = vec![build(walls.0, curves.0), build(walls.1, curves.1)];
-        for _ in 0..4 {
-            w.apply(&Op::Window([0; 7], 0))?;
-        }
-        prop_assert!(w.queue.is_empty(), "both start: {:?}", w.ctl.state);
-        let (mut freezes, mut stopped, mut windows) = (0, 0, 0u64);
-        while !w.running.is_empty() && windows < 6000 {
-            let short = held_free(&w.facts(), &w.settings) < w.settings.cache_margin_mib as i64;
-            let before: u32 = w.running.iter().map(|l| l.freezes).sum();
-            let ids = w.running.len();
-            let ended = w.running.iter().filter(|l| l.run_ms + WINDOW_MS >= l.plan.wall_s * 1000 && l.frozen_since.is_none()).count();
-            let level = if short { 9 } else { 0 };
-            w.apply(&Op::Window([level, level, 0, 0, 0, 0, 0], 0))?;
-            let after: u32 = w.running.iter().map(|l| l.freezes).sum();
-            freezes += after.saturating_sub(before);
-            stopped += (ids - w.running.len()).saturating_sub(ended);
-            windows += 1;
-        }
-        prop_assert!(w.running.is_empty(), "both builds end");
-        if moves {
-            prop_assert_eq!(stopped, 0, "no build is stopped");
-        }
-        let most = 2 + windows * WINDOW_MS / FREEZE_MAX_MS;
-        prop_assert!(u64::from(freezes) <= most, "{} freezes in {} windows, at most {}", freezes, windows, most);
-    }
-
     /// [D] One room formula (the manager's call, 2026-12-20): for any machine and any job, the runner's admission, read
     /// from the `state` frame the controller sends, says the job fits exactly when the controller's start rule does.
     #[test]

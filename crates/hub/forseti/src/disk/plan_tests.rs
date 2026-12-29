@@ -637,6 +637,32 @@ fn a_dead_item_goes_before_any_live_one_whatever_its_value() {
     assert!(!ids(&got).contains(&dead), "{got:?}");
 }
 
+/// [D] pure: of the dead items the oldest goes first, whatever its value. A flat folder counts the files that it has with the
+/// parts under it: when it goes before them, they still hold these files, and the pass counts bytes that did not come free.
+#[test]
+fn of_the_dead_items_the_oldest_goes_first() {
+    let made = |mut x: Entry, at: u64| {
+        x.item.created = at;
+        x
+    };
+    let items = [
+        made(e("flat", ItemKind::Output, 4000, OLD, 1.0), 3),
+        made(e("part-b", ItemKind::Output, 10, OLD, 900.0), 2),
+        made(e("part-a", ItemKind::Output, 10, OLD, 950.0), 1),
+        e("live", ItemKind::Output, 1000, OLD, 1.0),
+    ];
+    let dead = PlanPins {
+        dead: ["flat", "part-a", "part-b"].map(String::from).into(),
+        ..pins(&[], &[], &[])
+    };
+    let mut p = pol();
+    p.quota = Some(2 * GB);
+    let got = run(&pass(90, false), &items, &dead, &p);
+    assert_eq!(ids(&got), ["part-a", "part-b", "flat"], "over the quota");
+    let got = run(&pass(1, false), &items, &dead, &pol());
+    assert_eq!(ids(&got)[..3], ["part-a", "part-b", "flat"], "a full disk");
+}
+
 /// [D] pure (runner disk guard): over the quota the items go by what they cost to make again, the cheapest first: idle
 /// outputs before an image artifact, an image artifact before the image-build cache, whatever their value
 /// says (a build cache that was cheap in seconds but is slow to fill again must not go before 1 GB of idle outputs).

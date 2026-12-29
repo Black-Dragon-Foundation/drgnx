@@ -17,7 +17,7 @@ type Done = (Option<Connection>, Opened);
 /// A connection to the existing file at PATH, waiting BUSY for a file another connection holds. The journal mode is left
 /// as it is: a file that is refused or rolled back is not changed by being opened ([`settle`] sets WAL once the file is
 /// the right one).
-fn rw_conn(path: &Path, busy: Duration) -> Result<Connection> {
+pub(super) fn rw_conn(path: &Path, busy: Duration) -> Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -136,6 +136,17 @@ fn make_file(b: &saman::Blocking, s: &Schema, path: &Path, cfg: Cfg) -> Result<C
     Ok(conn)
 }
 
+/// The file at PATH of S must be there, and NEEDED (the file, or one beside it) is missing or empty: refused, and the
+/// install's record says it.
+pub(super) fn refuse_missing(s: &Schema, path: &Path, needed: &Path, install: &Install) -> Opened {
+    let refused = Opened::Refused {
+        found: 0,
+        why: RefuseWhy::Missing(needed.to_path_buf()),
+    };
+    report(s, path, install, None, &refused);
+    refused
+}
+
 pub(super) fn open_with(
     b: &saman::Blocking,
     s: &Schema,
@@ -150,6 +161,9 @@ pub(super) fn open_with(
             Probe::Found { number, .. } => Some(*number),
             _ => None,
         };
+        if cfg.must_exist && probe.holds_nothing() {
+            return Ok((None, refuse_missing(s, path, path, install)));
+        }
         let decision = policy::decide(s, &probe, install.by);
         let c = Ctx {
             s,
@@ -177,19 +191,13 @@ pub(super) fn open_with(
                 nocow_side_files(b, s, path, cfg.file_mode);
                 migrate(b, &c, from)?
             }
-            Decision::Rebuild {
-                from,
-                why,
-                backup,
-                aside,
-            } => rebuild(
+            Decision::Rebuild { from, why, backup } => rebuild(
                 b,
                 &c,
                 Again {
                     from,
                     why,
                     backup,
-                    aside,
                     existing: None,
                 },
             )?,
@@ -212,13 +220,13 @@ pub(super) fn reset(
     cfg: Cfg,
 ) -> Result<(Connection, Opened)> {
     let probe = policy::probe(b, path)?;
-    let (from, aside) = match &probe {
+    let from = match &probe {
         Probe::Missing | Probe::Empty => {
             let conn = make_file(b, s, path, cfg)?;
             return Ok((conn, Opened::Fresh));
         }
-        Probe::Found { number, .. } => (*number, false),
-        Probe::Unreadable(_) => (0, true),
+        Probe::Found { number, .. } => *number,
+        Probe::Unreadable(_) => 0,
     };
     let backup = s.class != Class::Derived;
     let (conn, opened) = rebuild(
@@ -233,7 +241,6 @@ pub(super) fn reset(
             from,
             why: RebuildWhy::Requested,
             backup,
-            aside,
             existing: None,
         },
     )?;
@@ -315,7 +322,8 @@ fn migrate(b: &saman::Blocking, c: &Ctx, from: u32) -> Result<Done> {
         install,
         cfg,
     } = *c;
-    let made = if s.class == Class::Derived {
+    // the update's own copy of a store is not copied again: the folder it was copied from is the way back
+    let made = if s.class == Class::Derived || matches!(install.by, By::Copy { .. }) {
         None
     } else {
         match snapshot(b, path, install) {
@@ -342,20 +350,14 @@ fn migrate(b: &saman::Blocking, c: &Ctx, from: u32) -> Result<Done> {
                 Failed::Step { to, error } => RebuildWhy::StepFailed { to, error },
                 Failed::Check(m) => RebuildWhy::CheckFailed(m),
             };
-            match policy::lossy(s, install.by, from, why, false) {
-                Decision::Rebuild {
-                    from,
-                    why,
-                    backup,
-                    aside,
-                } => rebuild(
+            match policy::lossy(s, install.by, from, why) {
+                Decision::Rebuild { from, why, backup } => rebuild(
                     b,
                     c,
                     Again {
                         from,
                         why,
                         backup,
-                        aside,
                         existing: made,
                     },
                 ),
@@ -449,17 +451,16 @@ struct Ctx<'a> {
     cfg: Cfg,
 }
 
-/// How a file is made again: a snapshot EXISTING from the failed migration is used; an unreadable file is moved ASIDE.
+/// How a file is made again. EXISTING is the snapshot of a migration that failed.
 struct Again {
     from: u32,
     why: RebuildWhy,
     backup: bool,
-    aside: bool,
     existing: Option<Backup>,
 }
 
-/// The file made again: backed up first when asked, then deleted with its `-wal` and `-shm`, then made whole, with the
-/// reason in `rebuilt`.
+/// The file made again: kept first when asked ([`backup::keep`], the one place that puts a replaced store aside: no
+/// clean-up removes it), then deleted with its `-wal` and `-shm`, then made whole, with the reason in `rebuilt`.
 fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
     let Ctx {
         s,
@@ -471,20 +472,14 @@ fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
         from,
         why,
         backup,
-        aside,
         existing,
     } = again;
+    // the snapshot of a failed migration is in a `pre-<commit>` set, which the clean-up removes: the file that is replaced
+    // is kept all the same, as it is
     let mut kept = existing;
-    if backup && kept.is_none() {
-        let made = if install.by == By::StoreReset {
-            backup::keep(b, path, install).map(|k| k.backup)
-        } else if aside {
-            backup::move_aside(b, path, install, from)
-        } else {
-            snapshot(b, path, install)
-        };
-        match made {
-            Ok(b) => kept = Some(b),
+    if backup && !matches!(install.by, By::Copy { .. }) {
+        match backup::keep(b, path, install) {
+            Ok(k) => kept = Some(k.backup),
             Err(e) => return Ok((None, refused(from, &e))),
         }
     }

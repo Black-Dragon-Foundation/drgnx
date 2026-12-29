@@ -621,6 +621,7 @@ dependencies = [
  "spor",
  "stig",
  "stund",
+ "tracing",
  "villa",
 ]
 
@@ -1658,7 +1659,6 @@ dependencies = [
  "annall",
  "backtrace",
  "eitri",
- "gleipnir",
  "libc",
  "rustix",
  "saman",

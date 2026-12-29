@@ -88,7 +88,8 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
 - One undo takes back one word that you typed, with the blanks after it. A step ends also when you move the cursor, start a
   new line, paste, save or run another command. Deletes in one direction go back word by word too.
 - An undo takes back your own changes only. What an agent or a different program changed in the file stays.
-- After an undo, a redo brings the change back, until you type again.
+- After an undo, a redo brings the change back, until you type again. When there is no step to take back, the status bar says
+  "Nothing to undo" until your next key or click.
 - Undo works after a restart too, for the text that is not saved.
 - When the undo steps of a file take more than 64 MB of memory, the oldest ones go. Your text stays.
 
@@ -114,8 +115,9 @@ You can close a tab, a window or the editor at any time: it asks nothing, and yo
 - When the disk is full, you can go on typing and saving, but text that is not saved is not protected against a crash. The
   status bar says so for as long as it lasts. After such a crash the editor can also call a file unsaved, or changed, that you
   had saved: the text in the file is right.
-- When the safety copy of a file cannot be read, a notice says why and names its folder. Nothing deletes it. The cause can
-  be that it is damaged, that a different version of drgnx made it, or that the system refuses the read.
+- When the safety copy of a file cannot be read, a notice says why and shows its folder. "Copy the path" copies it. Nothing
+  deletes it. The cause can be that it is damaged, that a different version of drgnx made it, or that the system refuses the
+  read.
 
 ## When you cannot type
 
@@ -130,6 +132,63 @@ A notice says why, one time for each tab:
 
 ## When a different program changes the file
 
-- With no unsaved text of yours, the editor shows the new text.
-- With unsaved text, your text stays, and a notice says that the file changed. A save is refused then, so that nothing
-  is lost. You cannot choose between the two texts yet.
+With no unsaved text of yours, the editor shows the new text. An undo still takes back only what you typed.
+
+With unsaved text, the editor compares the lines:
+
+- **Other lines changed.** They come in beside your text, and nothing asks. They have a blue ground, a short line shows where
+  lines went away, and the status bar says "3 lines changed on disk". The marks of a block go when your cursor comes to it,
+  and all of them go when you save. An undo never takes these lines out.
+- **The same lines changed**, or the file cannot be compared. Your text stays, and a line above it, the strip, asks what to
+  do. You can type on while it asks. Nothing is written before you choose: a save moves the keys to the first button of the
+  strip, and the status bar says why nothing is saved. What you type then goes into your text.
+
+| The strip says | You can choose |
+|---|---|
+| the file changed on disk | "See both", "Keep mine", "Keep the file's" |
+| it is different on another branch | "Compare", "Keep my text", "Show the file" |
+| it is not on that branch | "Keep my text", "Close the tab" |
+| it is not on disk any more | "Put the file back", "Close the tab" |
+| it is not text now, or too large to compare | "See your text", "Keep mine", "Keep the file's" |
+| it cannot be read | "See your text", "Try again" |
+| it is not saved, and why | "Try again" |
+
+- "See both" and "Compare" show the changed lines in the place of the text: red is the file, green is your text. Press the
+  button again, or `escape`, to go back.
+- "Keep mine" keeps your lines where you and the file changed the same ones. The other lines that changed in the file come in
+  beside your text, with their marks. One undo takes the choice back, and the strip asks again.
+  You cannot take it back after a save. After a new start of the editor you can do it only when the choice brought lines
+  in: else an undo takes back what you typed before the choice, and the choice stays.
+- When the editor cannot tell which lines changed, the strip says that the two texts cannot be joined. Then "Keep all of mine"
+  keeps your whole text, and a save writes it over all that the file has. "See both" shows in red the lines that go away.
+  For a file that is not text now, or too large to compare, "Keep mine" does the same.
+- A file that is not on the disk any more has its name crossed out in the tab and in the Explorer, until you close the tab or
+  put the file back.
+- "Keep my text" keeps your whole text over the file of the other branch.
+- After each of these choices nothing is written until you save.
+- "Put the file back" keeps your text too. The file is there again when you save.
+- "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first.
+- When you go back to the branch that your text was made on, and the text of that file has no other change, your text comes
+  back by itself.
+
+| To | Command | VS Code | Emacs |
+|---|---|---|---|
+| go to the strip; `tab` goes to its next button, `escape` back to the text | `strip.focus` | `ctrl+f6` | `C-f6` |
+| compare | `file.compare` | | |
+| keep your text | `file.keep-mine` | | |
+| keep the file's text | `file.keep-disk` | | |
+| close the tab of a file that is gone | `file.close-changed` | | |
+| look at the file again | `file.look-again` | | |
+| open the files that ask and that no pane shows | `file.open-changed` | | |
+| see the kept texts | `file.show-kept` | | |
+
+The commands with no key are in [the palette](palette.md), and you can give them one ([settings](settings.md)).
+
+When the file is in no pane, a notice says that it changed, one time for each question. The status bar says it too, for as
+long as a file asks: click the words to open the file, or the list when there are more.
+
+## Kept texts
+
+`file.show-kept` lists the texts that you did not save and that left their window: the file, how many lines are different, why
+it was kept, and when. `enter` opens the file and compares the two. The key for a copy copies the text. drgnx never deletes a
+kept text. They are in the folder `kept` beside the safety copies ([drgnx's folders](folders.md)).

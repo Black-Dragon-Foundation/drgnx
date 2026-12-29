@@ -1,10 +1,10 @@
 #[cfg(feature = "test-hooks")]
 use super::super::engine::tests::git;
 use super::super::engine::tests::repo;
-use super::super::kit_tests::{FakeHost, rig};
+use super::super::kit_tests::{FakeHost, env_of, rig};
 use super::super::{Hub, w};
 use super::{EDITOR_WAIT, editor_texts, lag_line};
-use crate::host::EditorTexts;
+use crate::host::{EditorTexts, WhyNotKnown};
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ fn whys(view: &w::QueryView) -> Vec<&str> {
 }
 
 /// The editor's unsaved text cannot be read: each answer still comes, from the saved text, and says so. It is not complete,
-/// and it does not repeat the error, which names a file that the deny-list can keep out. With texts of no known file the
+/// and it does not repeat the error, which names a file that the deny-list can keep out. With journals that name no file the
 /// answer stays exact and tells their number.
 #[test]
 fn an_answer_says_what_it_could_not_read_of_the_editor() {
@@ -80,6 +80,59 @@ fn an_answer_says_what_it_could_not_read_of_the_editor() {
             for answer in [json!(unread).to_string(), json!(outline).to_string()] {
                 assert!(!answer.contains("kept-out"), "{answer}");
             }
+            hub.close_projects().await;
+            host.end().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A file whose text in the editor is not known is named, but not one that the search keeps out, by the user's list or by
+/// its name: nobody hears of it, and the answer is as complete as it is without the file. A file that git ignores is missed
+/// only by a question that asks for such files.
+#[test]
+fn a_file_that_the_search_keeps_out_is_not_named_as_not_known() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let root = repo(b, dir.path());
+            let config = runstav::paths::config_dir(&env_of(dir.path()));
+            eitri::fs::create_dir_all(b, &config).unwrap();
+            let listed = json!({"version": 1, "entries": [{"kind": "file", "path": root.join("listed.txt")}]});
+            let at = config.join("personal-notes-deny.json");
+            eitri::fs::write_mode(b, at, listed.to_string(), 0o600).unwrap();
+            let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+            let editor = |names: &[&str]| {
+                let of = |name: &&str| {
+                    let why = WhyNotKnown {
+                        words: "typed".to_owned(),
+                        ignored: *name == "out.log",
+                    };
+                    (name.to_string(), why)
+                };
+                *saman::lock(&host.editor) = Ok(EditorTexts {
+                    unknown: names.iter().map(of).collect(),
+                    ..EditorTexts::default()
+                });
+            };
+            let named = async |ignored: bool| {
+                let q = json!({"root": root, "text": "any", "mode": "text", "scope": "all", "include_ignored": ignored});
+                let q = serde_json::from_value(q).unwrap();
+                let a = hub.query(&*host, &q).await.unwrap();
+                let files: Vec<String> = a.view.lags.iter().flat_map(|l| l.files.clone()).collect();
+                (files, a.complete)
+            };
+            let none = Vec::<String>::new();
+
+            editor(&[".env", "auth.json", "listed.txt"]);
+            for ignored in [false, true] {
+                assert_eq!(named(ignored).await, (none.clone(), true), "{ignored}");
+            }
+            editor(&["out.log"]);
+            assert_eq!(named(false).await, (none.clone(), true));
+            assert_eq!(named(true).await, (vec!["out.log".to_owned()], false));
+            editor(&[".env", "a.txt", "listed.txt", "out.log"]);
+            assert_eq!(named(false).await, (vec!["a.txt".to_owned()], false));
             hub.close_projects().await;
             host.end().await;
         })

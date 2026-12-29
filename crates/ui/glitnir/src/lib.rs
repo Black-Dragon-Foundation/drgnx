@@ -19,6 +19,7 @@ pub mod icon;
 pub mod images;
 pub mod kernels;
 pub mod layer;
+pub mod masks;
 pub mod minimap;
 pub mod motion;
 #[cfg(all(test, feature = "pixman-oracle"))]

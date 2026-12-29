@@ -209,12 +209,12 @@ pub fn patch(
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// The pathspecs that leave the secret files out: the names of secrets ([`stig::secret::globs`]) anywhere in the tree,
-/// and EXTRA (the secrets table's paths, relative to the worktree).
+/// The pathspecs that leave the secret files out: the names of secrets ([`stig::secret::globs`]) in the tree, and EXTRA
+/// (the secrets table's paths, relative to the worktree).
 pub fn excludes(extra: &[String]) -> Vec<String> {
     let mut out: Vec<String> = stig::secret::globs()
         .into_iter()
-        .map(|g| format!(":(exclude,icase,glob)**/{g}"))
+        .map(|g| format!(":(exclude,icase,glob){g}"))
         .collect();
     out.extend(extra.iter().map(|p| {
         format!(
@@ -1123,7 +1123,27 @@ mod tests {
             "envx",
             "credentials",
             "auth.json",
-            "etc/npmrc",
+            "credentials.json",
+            // a project's own data of such a name, and the settings of a tool
+            "locales/en/auth.json",
+            "app/credentials.json",
+            ".config/composer/auth.json",
+            "a/.tool/b/credentials.json",
+            ".env.example",
+            "app/.env.sample",
+            ".env.template",
+            ".env.dist",
+            ".env.dis",
+            ".env.distx",
+            ".env.examples",
+            ".env.local.example",
+            // a folder of such a name, and the source and the example beside it
+            "src/credentials/mod.rs",
+            "web/auth.json/a.ts",
+            "lib/credentials.json/one",
+            "src/credentials.rs",
+            "auth.json.example",
+            "dist/a.tar.gz.asc",
             "n/etc/npmrc",
             "myetc/npmrc",
             ".ssh/known",

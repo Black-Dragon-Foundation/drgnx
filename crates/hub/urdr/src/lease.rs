@@ -15,8 +15,14 @@ use crate::{Error, Result};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
+/// The lease of the file at PATH, held until it is dropped: the update's, on each store from before it copies it until
+/// the new program is about to start. A holder in any process, this one included, is [`Error::Leased`].
+pub fn take(b: &saman::Blocking, path: &Path) -> Result<Lease> {
+    Lease::take(b, path)
+}
+
 /// The held lease of one file.
-pub(crate) struct Lease {
+pub struct Lease {
     /// The lock file; the lease's end unlocks it (none once dropped).
     lock: Option<eitri::LockFile>,
 }

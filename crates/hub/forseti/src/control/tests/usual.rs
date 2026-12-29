@@ -115,6 +115,27 @@ fn the_backfill_counts_with_the_usual_need() {
     assert!(!may_backfill(&long(None), &fr));
 }
 
+/// [D] (the desktop, 2026-12-28: a build waited for the empty machine while a job of 1 GiB ran) A build whose p95 is the
+/// whole machine starts beside a small job when its usual need fits, and waits there when it has the p95 only.
+#[test]
+fn a_small_job_does_not_hold_a_build_whose_usual_need_fits() {
+    let mut f = waits(0);
+    f.ceiling_mib = 29_169;
+    f.swap_free_mib = 73_728;
+    f.running = vec![job("s", Priority::P3, 1024, 1024, 1024, 10.0)];
+    f.avail_mib = (f.avail_mib as i64 + 27_226 - free_of(&f)) as u64;
+    for (usual, starts) in [(Some(13_870), true), (None, false)] {
+        let big = KeyEstimate {
+            mem_usual_mib: usual,
+            ..est(28_487)
+        };
+        f.next.as_mut().expect("a job waits").est = big;
+        let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+        assert_eq!(pulls(&a), usize::from(starts), "{usual:?}: {a:?}");
+        assert_eq!(admit_room(&big, 0, &sent(&a)).is_ok(), starts, "{usual:?}");
+    }
+}
+
 /// [D] (the manager, 2026-12-24: the freeze decides by what jobs really hold, not by the estimate) What a job may still
 /// need holds a start; it ends and freezes no job while the machine has the memory.
 #[test]

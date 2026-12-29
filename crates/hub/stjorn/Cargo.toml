@@ -12,7 +12,7 @@ publish = false
 # `ratatoskr/test-hooks` forwards to it.
 test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "urdr/test-hooks"]
 # Other crates' tests: the helpers the hub's tests that build a front reach.
-test-support = ["dep:tempfile"]
+test-support = ["dep:tempfile", "vitni/test-support"]
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
@@ -66,6 +66,7 @@ tempfile = { workspace = true, optional = true }  # test-support: the records' f
 
 [dev-dependencies]
 libc.workspace = true  # a pipe in a work tree (runner::git)
+vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # the openers that take a folder
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use runstav::line::REPLY_BUDGET;
+use runstav::methods::files::Privacy;
 use runstav::methods::streams::{
     CoarseRow, ConflictRow, EditParams, Edited, Events, EventsParams, ForkParams,
     JOURNAL_PATHS_MAX, Journal, JournalDoc, JournalParams, ListParams, Listed, MergeParams, Merged,
@@ -24,10 +25,10 @@ use spor::{
     CoarseWhy, Kept, Store, StreamState, UndoScope, WriterKind, WriterSpec, id_str, parse_id,
 };
 
-use super::Service;
 use super::door::{self, Names};
 use super::edit::{Agent, ids_of, version_of};
 use super::journals::{files_in, is_of};
+use super::{Places, Service};
 use crate::host::Host;
 use stofn::caller::Caller;
 
@@ -38,8 +39,8 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// The service over the store in `dir`; starts it once, as an owner of TREE: its stop ends the watch's thread, then
-    /// the store's thread (after the jobs it has queued).
+    /// [`Hub::start_at`] with the store and the other files in `dir`: a test's.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start(
         &self,
         b: &saman::Blocking,
@@ -48,10 +49,23 @@ impl Hub {
         disks: &urdr::disk::Disks,
         tree: &saman::tree::Tree,
     ) -> villa::Result<Arc<Service>> {
+        self.start_at(b, Places::one(dir), bus, disks, tree)
+    }
+
+    /// The service with the store and the other files where PLACES has them; starts it once, as an owner of TREE: its stop
+    /// ends the watch's thread, then the store's thread (after the jobs it has queued).
+    pub fn start_at(
+        &self,
+        b: &saman::Blocking,
+        places: Places,
+        bus: straumr::Bus,
+        disks: &urdr::disk::Disks,
+        tree: &saman::tree::Tree,
+    ) -> villa::Result<Arc<Service>> {
         if let Some(s) = self.service.get() {
             return Ok(s.clone());
         }
-        let s = Arc::new(Service::open_on(b, dir, bus, disks)?);
+        let s = Arc::new(Service::open_at(b, places, bus, disks)?);
         let held = s.clone();
         tree.blocking(
             saman::tree::Spec::new("streams", saman::tree::Kind::Store),
@@ -303,35 +317,89 @@ impl Service {
     }
 
     /// The text at a path and the document there; when NAMED, with the names of the stream's documents for the deny list,
-    /// read at the same moment.
-    async fn text(
+    /// read at the same moment. A file that the hub keeps no text of is read from the disk, where the reader may.
+    pub(super) async fn text(
         &self,
         p: TextParams,
         named: bool,
     ) -> villa::Result<(Text, Option<DocId>, Option<Names>)> {
         let journals = self.journals();
-        self.call(move |b, st| {
-            let s = StreamId(p.stream);
-            st.stream(s)?;
-            let names = named
-                .then(|| Names::read(b, st, s, &journals))
-                .transpose()?;
-            let at = Path::new(&p.path);
-            let doc = st.paths(b, s)?.get(at).copied();
-            let text = st
-                .text(b, s, at)?
-                .map(|b| String::from_utf8_lossy(&b).into_owned());
-            let text = Text {
-                bytes: text.as_ref().map(|t| t.len() as u64),
-                text,
-                version: ids_of(&st.stream_version(b, s)?),
-                next_byte: None,
+        let path = PathBuf::from(&p.path);
+        let at = path.clone();
+        let (mut answer, doc, names, on_disk) = self
+            .call(move |b, st| -> villa::Result<_> {
+                let s = StreamId(p.stream);
+                let info = st.stream(s)?;
+                let names = named
+                    .then(|| Names::read(b, st, s, &journals))
+                    .transpose()?;
+                let doc = st.paths(b, s)?.get(&at).copied();
+                // a fork's text is not the text of the checkout: only a trunk has its file on the disk
+                let on_disk = match (info.repo, info.branch) {
+                    (Some(repo), Some(name))
+                        if info.parent.is_none() && st.kept_out_of_history(b, s, &at)? =>
+                    {
+                        Some(spor::RepoBranch { repo, name })
+                    }
+                    _ => None,
+                };
+                let text = match on_disk {
+                    Some(_) => None,
+                    None => st
+                        .text(b, s, &at)?
+                        .map(|b| String::from_utf8_lossy(&b).into_owned()),
+                };
+                let answer = Text {
+                    bytes: text.as_ref().map(|t| t.len() as u64),
+                    text,
+                    version: ids_of(&st.stream_version(b, s)?),
+                    next_byte: None,
+                };
+                Ok((answer, doc, names, on_disk))
+            })
+            .await??;
+        if let Some(branch) = on_disk {
+            let text = self.disk_text(branch, path).await?;
+            answer.bytes = text.as_ref().map(|t| t.len() as u64);
+            answer.text = text;
+        }
+        Ok((answer, doc, names))
+    }
+
+    /// The file at REL (from the top of the checkout) of the checkout of BRANCH as it is on the disk now; none when it is
+    /// gone. A denied or secret file is read by nobody, under this name or under the one that its links lead to, and the
+    /// store gets no copy of the text.
+    async fn disk_text(
+        &self,
+        branch: spor::RepoBranch,
+        rel: PathBuf,
+    ) -> villa::Result<Option<String>> {
+        let roots = self.opened_on(&branch.name);
+        let hooks = self.hooks();
+        crate::clock::blocking(move |b| {
+            let refused = || spor::no_history(&rel.display().to_string());
+            let root = roots
+                .iter()
+                .find(|root| super::sessions::repo_branch(b, root, &branch.name) == branch)
+                .ok_or_else(refused)?;
+            let file = bru::Top::of(b, root).join(&rel);
+            let true_path = match eitri::fs::canonicalize(b, &file) {
+                Ok(at) => at,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(refused()),
             };
-            Ok((text, doc, names))
+            // asked anew: the lists can have changed since the hub kept the text out
+            let words = (hooks.private)(vec![file, true_path.clone()])?;
+            let may = |w: &Privacy| matches!(w, Privacy::Normal | Privacy::Ignored);
+            if words.len() != 2 || !words.iter().all(may) {
+                return Err(refused());
+            }
+            // no link is followed in any part of the path: the bytes are of the file that was asked about
+            let bytes = eitri::fs::read_capped(b, &true_path, 64 << 20).map_err(|_| refused())?;
+            Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
         })
         .await?
     }
-
     /// The document at PATH of the stream, and the names of the stream's documents for the deny list.
     async fn names_at(&self, stream: u64, path: String) -> villa::Result<(Option<DocId>, Names)> {
         let journals = self.journals();
@@ -577,16 +645,22 @@ pub(super) fn service(f: &dyn Host) -> Result<&Arc<Service>, Error> {
 }
 
 /// The writers whose events the user's undo takes back, and the writer of the inverse events. They are every editor's
-/// writer (one for each editor run) and the hub's undo writer, whose events a group can take back (a redo); the inverse is
-/// the hub's, of kind `Hub`: it writes no text that the document did not have.
+/// writer (one for each editor run) and the hub's undo writer (also the one of an older version), whose events a group can
+/// take back (a redo); the inverse is the hub's, of kind `Hub`: it writes no text that the document did not have.
 fn writers_of_user(st: &mut Store) -> villa::Result<(Vec<WriterId>, WriterId)> {
-    let undo = st.writer(WriterSpec {
+    let spec = WriterSpec {
         kind: WriterKind::Hub,
         name: "user".into(),
         machine: "hub".into(),
-    })?;
+    };
+    let undo = st.writer(spec.clone())?;
     let mut of = st.writers_of(WriterKind::Person, door::EDITOR)?;
-    of.push(undo);
+    let undos = st.writers_of(spec.kind, &spec.machine)?;
+    of.extend(
+        undos
+            .into_iter()
+            .filter(|w| st.writer_of(*w).as_ref() == Some(&spec)),
+    );
     Ok((of, undo))
 }
 
@@ -789,8 +863,15 @@ pub async fn text(f: &dyn Host, c: &Caller, p: TextParams) -> Result<Text, Error
         .map_or(TEXT_DEFAULT_BYTES as usize, |m| m as usize)
         .clamp(1, REPLY_BUDGET);
     let svc = service(f)?;
-    let path = p.path.clone();
-    let (mut t, doc, names) = svc.text(p, door::asks(c)).await.map_err(wire)?;
+    let (stream, path) = (p.stream, p.path.clone());
+    let got = svc.text(p, door::asks(c)).await;
+    if got.is_err() && door::asks(c) {
+        // the deny list speaks before the reason why there is no text: that one is the user's, who can save the file
+        let (doc, names) = svc.names_at(stream, path.clone()).await.map_err(wire)?;
+        let kept = door::judge(f, svc, c, &names, Some(&path)).await?;
+        kept.refuse_path(doc)?;
+    }
+    let (mut t, doc, names) = got.map_err(wire)?;
     if let Some(names) = &names {
         let kept = door::judge(f, svc, c, names, Some(&path)).await?;
         kept.refuse_path(doc)?;

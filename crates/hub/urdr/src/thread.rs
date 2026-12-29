@@ -1429,6 +1429,7 @@ mod tests {
             let spec = StoreSpec {
                 path: dir.path().join("t.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&TABLE_T),
             };
             let (store, h) = Store::spawn(b, spec).unwrap();
@@ -1488,6 +1489,7 @@ mod tests {
                 StoreSpec {
                     path: dir.path().join("t.db"),
                     mode: Mode::ReadWrite { file_mode: 0o600 },
+                    must_exist: false,
                     schema: Some(&TABLE_T),
                 },
             )
@@ -1537,6 +1539,7 @@ mod tests {
             let spec = |path: std::path::PathBuf| StoreSpec {
                 path,
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&TABLE_T),
             };
             let file = dir.path().join("t.db");
@@ -1562,6 +1565,7 @@ mod tests {
             let spec = |path: std::path::PathBuf| StoreSpec {
                 path,
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&TABLE_T),
             };
             let file = dir.path().join("t.db");
@@ -1604,6 +1608,7 @@ mod tests {
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&TABLE_T),
             };
             let (store, handle) = Store::spawn(b, spec).unwrap();
@@ -1666,6 +1671,7 @@ mod tests {
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&DEFERRED),
             };
             let (store, handle) = Store::spawn(b, spec).unwrap();
@@ -1768,6 +1774,7 @@ mod lane_tests {
         let spec = StoreSpec {
             path: dir.path().join("l.db"),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&LANES),
         };
         let (store, h) = Store::spawn(b, spec).unwrap();
@@ -2045,6 +2052,7 @@ mod lane_tests {
             let spec = StoreSpec {
                 path: dir.path().join("l.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&LANES),
             };
             let (release, gate) = std::sync::mpsc::channel::<()>();
@@ -2110,6 +2118,7 @@ mod lane_tests {
             let spec = |i: usize| StoreSpec {
                 path: dirs[i].path().join("l.db"),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&LANES),
             };
             let (disks, other) = (Disks::default(), Disks::default());
@@ -2181,6 +2190,7 @@ mod pressure_tests {
         StoreSpec {
             path: dir.join("p.db"),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&PRESSURE),
         }
     }

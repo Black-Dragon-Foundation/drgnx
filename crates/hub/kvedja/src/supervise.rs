@@ -1043,6 +1043,23 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     code
 }
 
+/// The program that alone serves the stores, when the record of the install names one: the links are made from the
+/// record first, so the program is that version's, whichever program asked.
+fn current_program(
+    b: &saman::Blocking,
+    env: &Env,
+    layout: &crate::update::swap::Layout,
+) -> villa::Result<Option<PathBuf>> {
+    let Some(state) = runstav::install::read(b, &paths::data_dir(env))? else {
+        return Ok(None);
+    };
+    if state.owner().is_none() {
+        return Ok(None);
+    }
+    crate::update::record::links(b, layout, &state)?;
+    Ok(Some(layout.stable_of(b)))
+}
+
 /// `ensure` when nothing answered on SOCKET: the waits (each on WAKE) and the start. OWN is the pid of the update whose
 /// own `ensure` this is.
 fn bring_up(
@@ -1156,14 +1173,20 @@ fn bring_up(
             return 1;
         }
     }
-    let exe = match crate::idle::resolve_exe(b) {
-        Ok(e) => e,
+    let exe = match current_program(b, env, &layout) {
+        Ok(Some(current)) => current,
+        Ok(None) => match crate::idle::resolve_exe(b) {
+            Ok(e) => unit_exe(b, env, e),
+            Err(e) => {
+                annall::err_line(&format!("drgnx ensure: cannot find its own path: {e}"));
+                return 1;
+            }
+        },
         Err(e) => {
-            annall::err_line(&format!("drgnx ensure: cannot find its own path: {e}"));
+            annall::err_line(&format!("drgnx ensure: {e}"));
             return 1;
         }
     };
-    let exe = unit_exe(b, env, exe);
     // the hub's log as it is now: the start's progress is what the hub writes after this
     let start_log = crate::start_wait::StartLog::mark(b, crate::start_wait::log_dir(env));
     let mut child = match start(b, env, socket, &exe, deadline, wake) {

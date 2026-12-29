@@ -186,6 +186,123 @@ fn a_job_past_its_longest_usual_time_can_be_paused_and_one_near_its_end_not() {
     assert!(acts_of(&a).is_empty(), "each is near its end: {a:?}");
 }
 
+/// F with HELD MiB free by what its jobs hold now, whatever they still owe: what a shortage is read from.
+fn with_held(f: &mut Facts, held: u64) {
+    let (free, terms) = free_for_jobs(f, &SizingSettings::default());
+    let now = free + terms.owed_mib as i64;
+    f.avail_mib = (f.avail_mib as i64 + held as i64 - now) as u64;
+}
+
+/// A short machine (500 MiB free) with two builds of a key that usually needs 13,870 MiB, and 28,487 at most; most of its
+/// runs are warm and take 73 s, the longest 985 s. `big` ran 200 s and holds NEED MiB; `other`, the younger one, holds 9000.
+fn two_builds(need: u64) -> Facts {
+    let mut f = short();
+    f.running = [("big", need, 200.0), ("other", 9000, 150.0)]
+        .map(|(name, need, elapsed)| Running {
+            est: KeyEstimate {
+                mem_usual_mib: Some(13_870),
+                wall_p50_s: Some(73.0),
+                wall_p95_s: Some(985.0),
+                ..est(28_487)
+            },
+            ..job(name, Priority::P3, need, need, 28_487, elapsed)
+        })
+        .to_vec();
+    with_held(&mut f, 500);
+    f
+}
+
+/// [D] (the replay of 2026-12-28) Starts count with the usual need, so a build that takes more than it was given must be
+/// paused when the memory is short, also between the usual time of its key's runs and the longest one: the usual time is the
+/// one of warm runs, and a cold one has most of its work left.
+#[test]
+fn a_job_over_its_usual_need_is_paused_at_a_shortage_whatever_its_time() {
+    // the time is what decides: with no times in the history the younger one is paused
+    let mut f = two_builds(16_000);
+    for r in &mut f.running {
+        r.est.wall_p50_s = None;
+    }
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(frozen_job(&a).as_deref(), Some("other"), "{a:?}");
+    let f = two_builds(16_000);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(
+        acts_of(&a),
+        vec![Action::Freeze {
+            job: id("big"),
+            reclaim_mib: 1280 - 500,
+            for_prio: None,
+            disk_mbs: None,
+        }],
+        "{a:?}"
+    );
+    // with a part of it in swap after a pause it still holds more than it was given
+    let mut f = two_builds(9_500);
+    f.running[0].swap_mib = 6_500;
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(frozen_job(&a).as_deref(), Some("big"), "in swap: {a:?}");
+    // a key with no usual need starts with the careful figure, and the same rule holds
+    let mut f = two_builds(16_000);
+    for r in &mut f.running {
+        (r.est.mem_usual_mib, r.est.mem_p95_mib) = (None, Some(13_870));
+    }
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(frozen_job(&a).as_deref(), Some("big"), "careful: {a:?}");
+}
+
+/// [D] The other side: a job near its end is left alone at a shortage while it is in the room that its start was given: the
+/// usual need and its cache margin (13,870 + 1,387), so a run that is a little over the usual need too; or the careful
+/// figure when its key has no usual need. In the replay a job 18 MiB over its usual need was paused 12 s before its end.
+#[test]
+fn a_job_near_its_end_in_the_room_of_its_start_is_not_paused() {
+    for need in [13_870, 13_888, 15_257] {
+        let f = two_builds(need);
+        let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+        assert!(acts_of(&a).is_empty(), "{need} MiB: {a:?}");
+    }
+    let f = two_builds(15_258);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(frozen_job(&a).as_deref(), Some("big"), "{a:?}");
+    let mut f = two_builds(16_000);
+    for r in &mut f.running {
+        r.est.mem_usual_mib = None;
+    }
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(acts_of(&a).is_empty(), "no usual need: {a:?}");
+}
+
+/// [D] Only a shortage of memory takes the protection of its end from a job that is over its start's need: with memory free,
+/// the pressure of the user's session or of the disk leaves it alone, and with no swap to pause it no shed names it.
+#[test]
+fn a_job_over_its_usual_need_near_its_end_is_left_alone_when_no_pause_gives_memory() {
+    let mut f = two_builds(16_000);
+    with_held(&mut f, 5000);
+    f.pressure.pct.clear();
+    press(&mut f, Signal::MemSomeUser, 50.0);
+    let mut tg = Targets::default();
+    tg.dedicated.shed.insert(Signal::MemSomeUser, 10.0);
+    let (_, a) = step(
+        &ctl_in(&f, State::Fill),
+        &f,
+        &Event::Window,
+        &tg,
+        &SizingSettings::default(),
+    );
+    assert!(acts_of(&a).is_empty(), "memory is free: {a:?}");
+    f.pressure.pct.clear();
+    press(&mut f, Signal::IoFullSystem, 90.0);
+    let mut c = ctl_in(&f, State::Fill);
+    for _ in 0..20 {
+        let (n, a) = run(&c, &f, Event::Window);
+        assert!(acts_of(&a).is_empty(), "the disk is full: {a:?}");
+        c = n;
+    }
+    let mut f = two_builds(16_000);
+    f.swap_free_mib = 0;
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(acts_of(&a).is_empty(), "no swap: {a:?}");
+}
+
 /// [D] A freeze helps only a job whose memory can go to swap and that nobody waits for: a keyed job, one that may hold a
 /// lock of another, one in its cooldown and one that the user paused are passed over. With none left the first of the
 /// rank is shed.

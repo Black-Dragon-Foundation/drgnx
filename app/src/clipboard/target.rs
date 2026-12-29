@@ -15,7 +15,7 @@ pub(crate) struct Target {
     pub view: Obj<ViewModel>,
     /// The name of its file.
     pub name: String,
-    /// Its tab is the one that its group shows, so the user can see the text.
+    /// Its tab is the one that its group shows, and it compares nothing, so the user can see the text.
     pub shows: bool,
     /// Why it takes no text.
     pub off: Option<String>,
@@ -26,7 +26,7 @@ impl App {
     pub(crate) fn note_targets(&mut self) {
         let mut now = Vec::new();
         for os in self.windows.keys() {
-            let view = self.docs.docs().focused_view(*os);
+            let view = self.docs.docs().keys_view(*os);
             let tab = view.and_then(|v| self.tab_of_view(v));
             if let Some(tab) = tab.filter(|t| self.file_of_tab(*t).is_some()) {
                 now.push((*os, tab));
@@ -56,7 +56,7 @@ impl App {
             tab,
             view,
             name: name.to_string_lossy().into_owned(),
-            shows: groups.any(|g| g.active == Some(tab)),
+            shows: groups.any(|g| g.active == Some(tab)) && !self.is_compared(tab),
             off: self.docs.docs().editable(view).err().map(|e| e.to_string()),
         })
     }

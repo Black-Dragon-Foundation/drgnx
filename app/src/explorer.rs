@@ -78,6 +78,8 @@ tafl::model! {
         pub stale: bool,
         /// The file's text is not saved; for a closed folder, the text of a file in it.
         pub unsaved: bool,
+        /// The file is not on the disk any more, and a tab still has its text: the name is crossed out.
+        pub gone: bool,
     }
 }
 
@@ -107,6 +109,7 @@ impl File {
             bar: 0,
             stale: false,
             unsaved: false,
+            gone: false,
         }
     }
 
@@ -186,7 +189,7 @@ pub const ICONS: [&str; 10] = [
 pub(crate) fn file_icon(name: &str) -> &'static str {
     match name.rsplit('.').next() {
         Some("rs" | "luau" | "lua" | "zig" | "c" | "h" | "py" | "js" | "ts" | "sh") => "file-code",
-        Some("md" | "toml" | "txt" | "json" | "yaml" | "yml") => "file-text",
+        Some("md" | "toml" | "txt" | "log" | "json" | "yaml" | "yml") => "file-text",
         _ => "file",
     }
 }
@@ -349,7 +352,17 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: 
                     })
                 })
                 .colour(T::Subtle);
-                ui.text(move |r| f.get(r).name).cut();
+                // as the name on its tab
+                ui.switch(
+                    move |r| f.get(r).gone,
+                    move |ui, gone| {
+                        let mut name = ui.text(move |r| f.get(r).name);
+                        name.cut();
+                        if *gone {
+                            name.struck();
+                        }
+                    },
+                );
             },
         );
         ui.spacer();
@@ -565,8 +578,10 @@ pub struct Explorer {
     marked: HashMap<u64, PathBuf>,
     /// The closed folders that hold an active file, one for each window that has such a file.
     holds: BTreeSet<PathBuf>,
-    /// The files whose text is not saved, as the app says them ([`Explorer::set_unsaved`]).
+    /// The files whose text is not saved, and the ones that are gone from the disk while a tab has their text, as the app
+    /// says them ([`Explorer::set_marks`]).
     unsaved: BTreeSet<PathBuf>,
+    gone: BTreeSet<PathBuf>,
     /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
     away: String,
     /// The rows built since the Explorer was made (a test counts them).
@@ -618,6 +633,7 @@ impl Explorer {
             marked: HashMap::new(),
             holds: BTreeSet::new(),
             unsaved: BTreeSet::new(),
+            gone: BTreeSet::new(),
             away: String::new(),
             root: root.clone(),
             open: BTreeSet::from([root.clone()]),
@@ -1114,7 +1130,8 @@ impl Explorer {
                 out.push(n);
             }
             Some(Listed::Ready { entries, total }) => {
-                if entries.is_empty() && !self.narrowed(q) {
+                let mut lost = self.lost_in(q, dir, entries, depth).into_iter().peekable();
+                if entries.is_empty() && lost.peek().is_none() && !self.narrowed(q) {
                     if dir == self.root {
                         // the project's own folder: the card with its two actions
                         let text = "Make the first file here, or open another folder.";
@@ -1132,14 +1149,20 @@ impl Explorer {
                     let path = dir.join(path_text::decode(&it.name));
                     if it.folder {
                         self.folder_row(q, path, it, depth, out);
-                    } else if self.passes(q, it) {
-                        let name = path_text::shown(&it.name).into_owned();
+                        continue;
+                    }
+                    let name = path_text::shown(&it.name).into_owned();
+                    let before = |f: &File| f.name.to_lowercase() < name.to_lowercase();
+                    out.extend(std::iter::from_fn(|| lost.next_if(before)));
+                    if self.passes(q, it) {
                         let mut f = File::row("file", &path, name, depth);
                         f.git.clone_from(&it.git);
                         f.unsaved = self.unsaved.contains(&path);
+                        f.gone = self.gone.contains(&path);
                         out.push(f);
                     }
                 }
+                out.extend(lost);
                 let shown = u32::try_from(entries.len()).unwrap_or(u32::MAX);
                 if *total > shown && !self.narrowed(q) {
                     let whole = self.all.contains(dir);
@@ -1160,6 +1183,31 @@ impl Explorer {
         }
     }
 
+    /// The rows of the files that are gone from the folder DIR while a tab has their text: a listing (ENTRIES) has them no
+    /// more. They are in the order of their names, and only the ones that pass the filter Q.
+    fn lost_in(&self, q: &str, dir: &Path, entries: &[Item], depth: u32) -> Vec<File> {
+        if self.changed_only {
+            return Vec::new();
+        }
+        let listed = |path: &Path| {
+            let mut all = entries.iter();
+            all.any(|it| dir.join(path_text::decode(&it.name)) == path)
+        };
+        let gone = self.gone.iter().filter(|p| p.parent() == Some(dir));
+        let mut rows: Vec<File> = gone
+            .filter(|p| !listed(p))
+            .filter_map(|p| {
+                let name = p.file_name()?.to_string_lossy().into_owned();
+                let mut f = File::row("file", p, name, depth);
+                f.unsaved = self.unsaved.contains(p);
+                f.gone = true;
+                crate::views::matches(q, &f.name).then_some(f)
+            })
+            .collect();
+        rows.sort_by_key(|f| f.name.to_lowercase());
+        rows
+    }
+
     /// A folder's row: an open folder whose only entry is a folder shares its row with it (`src/app`), as far as the
     /// chain goes; the row stands for the last folder.
     fn folder_row(&self, q: &str, path: PathBuf, it: &Item, depth: u32, out: &mut Vec<File>) {
@@ -1169,6 +1217,7 @@ impl Explorer {
             && let Some(Listed::Ready { entries, .. }) = self.listed.get(&node)
             && let [only] = entries.as_slice()
             && only.folder
+            && !self.gone.iter().any(|p| p.parent() == Some(node.as_path()))
         {
             node = node.join(path_text::decode(&only.name));
             label = format!("{label}/{}", shown(&only.name));
@@ -1195,13 +1244,25 @@ impl Explorer {
         out.extend(kids);
     }
 
-    /// FILES are the ones whose text is not saved. Whether a row changed.
-    pub(crate) fn set_unsaved(&mut self, e: &mut Engine, files: &BTreeSet<PathBuf>) -> bool {
-        if self.unsaved == *files {
+    /// The files whose text is not saved are UNSAVED, and the ones that are gone from the disk GONE. Whether a row changed.
+    pub(crate) fn set_marks(
+        &mut self,
+        e: &mut Engine,
+        unsaved: &BTreeSet<PathBuf>,
+        gone: &BTreeSet<PathBuf>,
+    ) -> bool {
+        if self.unsaved == *unsaved && self.gone == *gone {
             return false;
         }
-        self.unsaved.clone_from(files);
+        self.unsaved.clone_from(unsaved);
+        self.gone.clone_from(gone);
         self.sync(e)
+    }
+
+    /// The names of the rows that are crossed out, in their order.
+    pub(crate) fn gone_rows(&self, e: &mut Engine) -> Vec<String> {
+        let rows = e.pull(self.shown).into_iter();
+        rows.filter(|(_, f)| f.gone).map(|(_, f)| f.name).collect()
     }
 
     /// The rows that say a text is not saved, in their order: a file's name, or `name/` of a closed folder.

@@ -17,6 +17,8 @@ path = "tests/main.rs"
 # The hub's test-only surfaces: the power root, the tier-2 permits, the parse worker's in-process fixture and the
 # sandbox's test hooks. `ratatoskr/test-hooks` forwards to it.
 test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hrafn/test-hooks", "skald/test-grammars"]
+# The openers that take only a folder: only dev-dependencies turn it on.
+test-support = ["runstav/test-support"]
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
@@ -68,6 +70,8 @@ subtle.workspace = true  # the vector server's token, compared in constant time
 inventory.workspace = true  # the commit history's `Schema` in urdr's registry
 
 [dev-dependencies]
+runstav = { path = "../runstav", version = "0.1.0", features = ["test-support"] }  # `Stores::under`: a test's stores in one folder
+vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # the openers that take a folder
 proptest.workspace = true  # tests/search_{engine,manage}.rs: the state types over random events
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }  # `open_fixture`: a test's outside write
 eitri ={ path = "../eitri", version = "0.1.0", features = ["test-support"] }  # `fs::disk`: a delete held on one store file

@@ -8,6 +8,7 @@ mod auto_mem;
 mod ceiling;
 mod control_props;
 mod estimate;
+mod evening;
 mod fetch_keep;
 mod lock_blobs;
 mod mem_basis;

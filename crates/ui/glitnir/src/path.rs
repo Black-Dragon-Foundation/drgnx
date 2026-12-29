@@ -124,83 +124,88 @@ pub fn bounds(path: &Path) -> Rect {
     )
 }
 
-/// PATH's coverage (0 to 255) of each pixel of AREA, row by row (`area.w * area.h` bytes).
+/// A pixel's whole share, as the sums of [`fill_coverage`] count it: whole numbers add up to the same in any order.
+const WHOLE: f64 = (1u64 << 40) as f64;
+
+/// PATH's coverage (0 to 255) of each pixel of AREA, row by row (`area.w * area.h` bytes). A pixel has the same coverage in
+/// every area: each line is followed in the path's own coordinates, and its shares are added as whole numbers. So a path
+/// that is cut into parts is the path.
 pub fn fill_coverage(path: &Path, area: Rect) -> Vec<u8> {
     let (w, h) = (area.w.max(0) as usize, area.h.max(0) as usize);
     if w == 0 || h == 0 {
         return Vec::new();
     }
-    // two columns more than the area: a line at its right edge adds to the column past it
-    let stride = w + 2;
-    let mut acc = vec![0f32; stride * h];
-    let (ox, oy) = (area.x as f32, area.y as f32);
+    let mut acc = vec![0i64; w * h];
     for c in &path.contours {
         for (i, &a) in c.iter().enumerate() {
             let b = c[(i + 1) % c.len()];
-            line(
-                &mut acc,
-                stride,
-                h,
-                (a.0 - ox, a.1 - oy),
-                (b.0 - ox, b.1 - oy),
-                w as f32,
-            );
+            line(&mut acc, area, a, b);
         }
     }
     let mut out = Vec::with_capacity(w * h);
-    for row in acc.chunks_exact(stride) {
-        let mut sum = 0f32;
-        for v in &row[..w] {
+    for row in acc.chunks_exact(w) {
+        let mut sum = 0i64;
+        for v in row {
             sum += v;
-            out.push((sum.abs().min(1.0) * 255.0).round() as u8);
+            let share = (sum.unsigned_abs() as f64 / WHOLE).min(1.0);
+            out.push((share * 255.0).round() as u8);
         }
     }
     out
 }
 
-/// Add the line from P0 to P1 (area coordinates) to ACC: each row it crosses gets its signed area per pixel. A part
-/// left of the area counts at its left edge (all of its cover lands in column 0), a part right of it past the right.
-fn line(acc: &mut [f32], stride: usize, h: usize, p0: (f32, f32), p1: (f32, f32), w: f32) {
-    if p0.1 == p1.1 {
+/// Add the line from A to B to ACC, the pixels of AREA: each row that it crosses gets its signed share per pixel, as the
+/// differences that the row's running sum adds up. What is left of the area counts in its first column, and what is right
+/// of it nowhere.
+fn line(acc: &mut [i64], area: Rect, a: (f32, f32), b: (f32, f32)) {
+    let wide = |p: (f32, f32)| (f64::from(p.0), f64::from(p.1));
+    let (a, b) = (wide(a), wide(b));
+    if a.1 == b.1 {
         return;
     }
-    let (dir, p0, p1) = if p0.1 < p1.1 {
-        (1.0, p0, p1)
-    } else {
-        (-1.0, p1, p0)
-    };
+    let (dir, p0, p1) = if a.1 < b.1 { (1.0, a, b) } else { (-1.0, b, a) };
     let dxdy = (p1.0 - p0.0) / (p1.1 - p0.1);
-    let top = p0.1.max(0.0);
-    let bottom = p1.1.min(h as f32);
-    if top >= bottom {
-        return;
-    }
-    let mut x = p0.0 + (top - p0.1) * dxdy;
-    let mut y = top.floor() as usize;
-    while (y as f32) < bottom {
-        let y_end = ((y + 1) as f32).min(bottom);
-        let dy = y_end - (y as f32).max(top);
-        let xnext = x + dxdy * dy;
-        let d = dy * dir;
-        let row = &mut acc[y * stride..(y + 1) * stride];
-        span(row, x.clamp(0.0, w), xnext.clamp(0.0, w), d);
-        x = xnext;
-        y += 1;
+    // where the line is at the height Y: from its start each time, so no row depends on the rows above it
+    let at = |y: f64| p0.0 + (y - p0.1) * dxdy;
+    let first = (p0.1.floor() as i32).max(area.y);
+    let last = (p1.1.ceil() as i32).min(area.y + area.h);
+    for y in first..last {
+        let from = f64::from(y).max(p0.1);
+        let to = f64::from(y + 1).min(p1.1);
+        let row = (y - area.y) as usize * area.w as usize;
+        let row = &mut acc[row..row + area.w as usize];
+        span(row, area.x, at(from), at(to), (to - from) * dir);
     }
 }
 
 /// One row's part of a line from X to XNEXT over a height whose signed share is D: the area right of the line in each
-/// pixel, as differences the row's running sum adds up.
-fn span(row: &mut [f32], x: f32, xnext: f32, d: f32) {
+/// pixel, as differences. ROW starts at the column LEFT.
+fn span(row: &mut [i64], left: i32, x: f64, xnext: f64, d: f64) {
+    let mut add = |column: i64, n: i64, share: f64| {
+        // N columns from COLUMN on get the same share
+        let share = (share * WHOLE).round() as i64;
+        let from = column - i64::from(left);
+        let to = (from + n).min(row.len() as i64);
+        if to <= 0 {
+            row[0] += share * n;
+            return;
+        }
+        if from < 0 {
+            row[0] += share * -from;
+        }
+        for v in &mut row[from.clamp(0, to) as usize..to as usize] {
+            *v += share;
+        }
+    };
     let (x0, x1) = if x < xnext { (x, xnext) } else { (xnext, x) };
     let x0f = x0.floor();
-    let x0i = x0f as usize;
+    let first = x0f as i64;
     let x1c = x1.ceil();
-    let x1i = x1c as usize;
-    if x1i <= x0i + 1 {
+    let end = x1c as i64;
+    if end <= first + 1 {
         let xm = 0.5 * (x + xnext) - x0f;
-        row[x0i] += d - d * xm;
-        row[x0i + 1] += d * xm;
+        add(first, 1, d - d * xm);
+        add(first + 1, 1, d * xm);
         return;
     }
     let s = 1.0 / (x1 - x0);
@@ -208,19 +213,17 @@ fn span(row: &mut [f32], x: f32, xnext: f32, d: f32) {
     let a0 = 0.5 * s * (1.0 - fx0) * (1.0 - fx0);
     let fx1 = x1 - x1c + 1.0;
     let am = 0.5 * s * fx1 * fx1;
-    row[x0i] += d * a0;
-    if x1i == x0i + 2 {
-        row[x0i + 1] += d * (1.0 - a0 - am);
+    add(first, 1, d * a0);
+    if end == first + 2 {
+        add(first + 1, 1, d * (1.0 - a0 - am));
     } else {
         let a1 = s * (1.5 - fx0);
-        row[x0i + 1] += d * (a1 - a0);
-        for v in &mut row[x0i + 2..x1i - 1] {
-            *v += d * s;
-        }
-        let a2 = a1 + (x1i - x0i - 3) as f32 * s;
-        row[x1i - 1] += d * (1.0 - a2 - am);
+        add(first + 1, 1, d * (a1 - a0));
+        add(first + 2, end - first - 3, d * s);
+        let a2 = a1 + (end - first - 3) as f64 * s;
+        add(end - 1, 1, d * (1.0 - a2 - am));
     }
-    row[x1i] += d * am;
+    add(end, 1, d * am);
 }
 
 #[cfg(test)]

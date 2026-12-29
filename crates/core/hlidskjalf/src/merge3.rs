@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use crate::compare::{Hunk, compare};
+use crate::compare::{Hunk, WORK, compare_within};
 
 /// Which side a clean change came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +43,9 @@ pub enum Region {
 pub struct Merge3 {
     pub regions: Vec<Region>,
     pub result: String,
+    /// A comparison came to its bound ([`crate::compare::WORK`]): a conflict may have lines that nobody changed, or that
+    /// only one side did. A clean region is still right.
+    pub coarse: bool,
 }
 
 const OURS: &str = "<<<<<<<";
@@ -71,8 +74,17 @@ fn delta(h: &Hunk) -> isize {
 
 /// Merges OURS and THEIRS over BASE.
 pub fn merge3(base: &str, ours: &str, theirs: &str) -> Merge3 {
+    merge3_within(base, ours, theirs, WORK)
+}
+
+/// [`merge3`] with at most WORK steps for each of the two comparisons.
+pub fn merge3_within(base: &str, ours: &str, theirs: &str, work: u64) -> Merge3 {
     let (bl, ol, tl) = (lines(base), lines(ours), lines(theirs));
-    let (ho, ht) = (compare(base, ours), compare(base, theirs));
+    let (to_ours, to_theirs) = (
+        compare_within(base, ours, work),
+        compare_within(base, theirs, work),
+    );
+    let (ho, ht) = (to_ours.hunks, to_theirs.hunks);
     let mut regions = Vec::new();
     let mut result = String::new();
     // the cursors: the next base line, and the same place in each side
@@ -170,7 +182,11 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Merge3 {
         regions.push(Region::Same { base: at..bl.len() });
         push_lines_plain(&mut result, &bl[at..]);
     }
-    Merge3 { regions, result }
+    Merge3 {
+        regions,
+        result,
+        coarse: to_ours.coarse || to_theirs.coarse,
+    }
 }
 
 /// Lines appended as they are (the last may have no newline).

@@ -182,7 +182,12 @@ impl Emit<'_> {
         let Some((key, wide)) = key else {
             return Ok(());
         };
-        let high = Lp(size::KEY).to_px(s).0;
+        let high = if n.mods.small {
+            size::KEY_SMALL
+        } else {
+            size::KEY
+        };
+        let high = Lp(high).to_px(s).0;
         let cap = Rect::new(
             Px(r.x + r.w - pad - wide),
             Px(r.y + (r.h - high) / 2),

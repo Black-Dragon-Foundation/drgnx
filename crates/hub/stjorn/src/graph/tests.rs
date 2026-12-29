@@ -317,13 +317,79 @@ fn backups_held_after_a_no_are_offered_again() {
             };
             race.allow(&[]).await;
             let held = json!([backup.to_string_lossy()]);
-            assert_eq!(ask(Value::Null).await["backups_holding"], held);
+            let first = ask(Value::Null).await;
+            assert_eq!(first["backups_holding"], held);
             // The user said no: the next answer, with nothing new revoked, lists the copy again.
             assert_eq!(ask(Value::Null).await["backups_holding"], held);
-            let a = ask(held.clone()).await;
+            let a = ask(first["backups_listed"].clone()).await;
             assert_eq!(a["backups_removed"], held, "{a}");
             assert_eq!(a["backups_holding"], json!([]), "{a}");
             assert_eq!(ask(Value::Null).await["backups_holding"], json!([]));
+        })
+    })
+    .unwrap();
+}
+
+/// The older folders of the hub's stores are searched at a revoke too; each hit is named, with when its folder goes,
+/// until the file is gone; no request removes it.
+#[test]
+fn a_revoke_names_the_older_store_folders_until_they_are_gone() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let hub = race.dir.path().join("hub");
+            race.w.db.set_hub_folder(hub.clone());
+            let r = race.reading(b).to_string_lossy().into_owned();
+            let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
+                {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
+                 "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
+                                "data": {"path": r, "line": 1}}]}
+            ]}))
+            .unwrap();
+            put_parsed(&race.w, &race.coord, p).await.unwrap();
+            let older = hub.join("stores/jobs.1/jobs.db");
+            eitri::fs::create_dir_all_async(older.parent().unwrap())
+                .await
+                .unwrap();
+            eitri::fs::write_async(&older, format!("row {CANARY} end"))
+                .await
+                .unwrap();
+            let ask = |delete: Value| {
+                let (w, coord) = (race.w.clone(), race.coord.clone());
+                async move {
+                    let mut p = json!({"reload": true});
+                    if !delete.is_null() {
+                        p["delete_copies"] = delete;
+                    }
+                    privacy(&w, &coord, None, serde_json::from_value(p).unwrap())
+                        .await
+                        .unwrap()
+                }
+            };
+            race.allow(&[]).await;
+            let named = json!([older.to_string_lossy()]);
+            let a = ask(Value::Null).await;
+            assert_eq!(a["older_holding"], named, "{a}");
+            assert!(
+                a["older_goes"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("drgnx update")),
+                "{a}"
+            );
+            assert!(
+                a["notice"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("older store folders still hold removed text")),
+                "{a}"
+            );
+            let a = ask(json!([{"path": older.to_string_lossy(), "mark": "1.1.1.1"}])).await;
+            assert_eq!(a["older_holding"], named, "{a}");
+            assert_eq!(a["backups_removed"], json!([]), "{a}");
+            assert!(eitri::fs::present_async(&older).await);
+            eitri::fs::remove_file(b, &older).unwrap();
+            let a = ask(Value::Null).await;
+            assert_eq!(a["older_holding"], json!([]), "{a}");
+            assert_eq!(a["older_goes"], Value::Null, "{a}");
         })
     })
     .unwrap();
@@ -566,6 +632,29 @@ fn held_copies_survive_a_restart() {
     .unwrap();
 }
 
+#[test]
+fn a_copy_held_in_a_folder_or_a_half_removed_one_is_still_offered() {
+    saman::block_on_current(async move {
+        let (dir, w, _, _) = fixture().await;
+        let hub = dir.path().join("hub");
+        let going = hub.join("stores/jobs.1.removing/jobs.db");
+        eitri::fs::create_dir_all_async(going.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&going, "row").await.unwrap();
+        // as the excise held them: a folder that could not be searched, and a file that a stopped removal renamed since
+        let was = hub.join("stores/jobs.1/jobs.db");
+        norn::privacy::hold(w.db.graph_writer().unwrap(), &[hub.clone(), was])
+            .await
+            .unwrap();
+        assert_eq!(
+            copies::held(&w.db).await.unwrap(),
+            vec![hub.clone(), going.clone()]
+        );
+        copies::forget(&w.db, &[]).await.unwrap();
+        assert_eq!(copies::held(&w.db).await.unwrap(), vec![hub, going]);
+    })
+}
 /// The revoke race (call 8), the scan's half: a `graph/put-parsed` that resolved its projects before the opt-in
 /// was revoked writes after the revoke's excise. It reads the deny-list inside the writer, so it stores nothing
 /// of the file. Held by the test seam between resolve and write, never by a wait.
@@ -1195,7 +1284,22 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
     eitri::fs::write_async(&transcript, format!("{{\"text\": \"{TEXT}\"}}\n"))
         .await
         .unwrap();
+    // an older folder of a hub store: searched, never removed
+    let older = dir.path().join("hub/stores/jobs.1/jobs.db");
+    eitri::fs::create_dir_all_async(older.parent().unwrap())
+        .await
+        .unwrap();
+    eitri::fs::write_async(&older, format!("row {TEXT} end"))
+        .await
+        .unwrap();
     let mut p = json!({"target": id, "reason": "r"});
+    let export = dir.path().join("export/demo/task.md");
+    eitri::fs::create_dir_all_async(export.parent().unwrap())
+        .await
+        .unwrap();
+    eitri::fs::write_async(&export, format!("# {TEXT}\n"))
+        .await
+        .unwrap();
     p.as_object_mut()
         .unwrap()
         .extend(flags.as_object().unwrap().clone());
@@ -1210,27 +1314,77 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
     (a, backup, transcript, dir)
 }
 
-/// With the flags the kept backup is removed and the transcript redacted, and the answer lists them.
+/// The excise deletes no copy, whatever the request says: it lists each one and keeps it, so that the user can be asked
+/// for each file by name. The transcripts are redacted when asked.
 #[test]
-fn the_excise_removes_and_redacts_the_copies_when_asked() {
+fn the_excise_lists_the_backups_and_never_removes_one() {
     saman::block_on_current(async move {
-        let (a, backup, transcript, _dir) =
+        let (a, backup, transcript, dir) =
             excise_with_copies(json!({"rotate_backups": true, "transcripts": true})).await;
+        assert!(eitri::fs::present_async(&backup).await, "{a}");
         assert_eq!(
-            a["backups_removed"],
+            a["backups_holding"],
             json!([backup.to_string_lossy()]),
             "{a}"
         );
-        assert_eq!(a["backups_holding"], json!([]), "{a}");
+        let export = dir.path().join("export/demo/task.md");
+        assert!(eitri::fs::present_async(&export).await, "{a}");
+        assert_eq!(
+            a["exports_holding"],
+            json!([export.to_string_lossy()]),
+            "{a}"
+        );
+        let older = dir.path().join("hub/stores/jobs.1/jobs.db");
+        assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
+        assert!(eitri::fs::present_async(&older).await);
+        // held, so that `graph/privacy` offers them again: the backup too
+        let held: Vec<String> = urdr::open_readonly(&dir.path().join("work.db"))
+            .unwrap()
+            .prepare("select path from held_copy order by path")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            held,
+            [backup.to_string_lossy(), older.to_string_lossy()],
+            "{a}"
+        );
         assert_eq!(
             a["transcripts_redacted"],
             json!([transcript.to_string_lossy()]),
             "{a}"
         );
         assert_eq!(a["transcripts_holding"], json!([]), "{a}");
-        assert!(!eitri::fs::present_async(&backup).await);
         let t = eitri::fs::read_to_string_async(&transcript).await.unwrap();
         assert!(!t.contains("secret title"), "{t}");
+    })
+}
+
+/// A `work.db` that the record does not list can be the only copy of newer days: it is named and never removed.
+#[test]
+fn the_excise_never_removes_a_work_db_that_can_be_the_only_copy() {
+    saman::block_on_current(async move {
+        const TEXT: &str = "secret title of the task";
+        let (dir, w, _, _) = fixture().await;
+        let made = task_write(&w, json!({"op": "create", "title": TEXT, "project": MINE})).await;
+        let id = made["id"].as_str().unwrap().to_owned();
+        let older = dir.path().join("stores/work.3/work.db");
+        eitri::fs::create_dir_all_async(older.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&older, format!("row {TEXT} end"))
+            .await
+            .unwrap();
+        let p = json!({"target": id, "reason": "r", "rotate_backups": true});
+        let a = excise_of(&w, None, &user(), serde_json::from_value(p).unwrap())
+            .await
+            .unwrap();
+        assert!(eitri::fs::present_async(&older).await, "{a}");
+        assert_eq!(a["backups_holding"], json!([]), "{a}");
+        assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
+        assert!(a["older_goes"].is_string(), "{a}");
     })
 }
 
@@ -1238,13 +1392,15 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
 #[test]
 fn the_excise_leaves_the_copies_alone_unless_asked() {
     saman::block_on_current(async move {
-        let (a, backup, transcript, _dir) = excise_with_copies(json!({})).await;
+        let (a, backup, transcript, dir) = excise_with_copies(json!({})).await;
+        let older = dir.path().join("hub/stores/jobs.1/jobs.db");
         assert_eq!(
             a["backups_holding"],
             json!([backup.to_string_lossy()]),
             "{a}"
         );
-        assert_eq!(a["backups_removed"], json!([]), "{a}");
+        assert_eq!(a["older_holding"], json!([older.to_string_lossy()]), "{a}");
+        assert!(a["older_goes"].is_string(), "{a}");
         assert_eq!(
             a["transcripts_holding"],
             json!([transcript.to_string_lossy()]),

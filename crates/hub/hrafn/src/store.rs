@@ -377,6 +377,7 @@ impl CodeStore {
         let spec = || StoreSpec {
             path: path.to_path_buf(),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&crate::schema::SCHEMA_CHAIN),
         };
         let (store, handle) = Store::spawn_readers(b, spec(), disks, READERS)?;

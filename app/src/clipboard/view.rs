@@ -515,7 +515,7 @@ impl App {
     /// Whether the keys of the view's window are in the view V of tab TAB.
     pub(super) fn has_clip_keys(&self, tab: u64, v: &View) -> bool {
         let docs = self.docs.docs();
-        let view = docs.focused_view(v.os);
+        let view = docs.keys_view(v.os);
         if view.is_some() && view == v.core.text.get() {
             return true;
         }

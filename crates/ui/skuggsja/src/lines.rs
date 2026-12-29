@@ -400,7 +400,7 @@ impl DisplayMap {
     }
 
     /// The buffer line of row ROW, and which of the line's rows it is.
-    fn line_of_row(&self, row: u64) -> (usize, usize) {
+    pub fn line_of_row(&self, row: u64) -> (usize, usize) {
         let row = row.min(self.display_lines().saturating_sub(1));
         if self.wrap {
             let l = self

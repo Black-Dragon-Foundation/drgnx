@@ -45,6 +45,9 @@ impl Method {
 /// The default cap, in bytes, under which a plain copy is made (setting `share-copy-cap`): 2 GiB.
 pub const COPY_CAP_BYTES: u64 = 2 << 30;
 
+/// The most parts of a build's result (setting `stack-max`): one of this many is joined into one flat folder.
+pub const STACK_MAX: u32 = 8;
+
 /// The way to make a copy of BYTES under FACTS: an overlay when the file system overlays (a layer costs no bytes and no time,
 /// and a stage that keeps its folder merges the layer at its end), else a clone when it clones, else a plain copy when
 /// BYTES is at most COPY_CAP, else nothing (the job builds cold).

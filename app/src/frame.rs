@@ -239,6 +239,12 @@ pub struct App {
     pub(crate) panes: crate::pane::Panes,
     /// What the editor knows of texts that are not saved, beside the ones that are open (`app::unsaved`).
     pub(crate) unsaved: crate::unsaved::Unsaved,
+    /// What the user was told of files that changed on disk (`app::strip`).
+    pub(crate) changed: crate::strip::Told,
+    /// Per window what its last key or command could not do; the next one takes it away ([`App::hush`]).
+    pub(crate) said: BTreeMap<u64, &'static str>,
+    /// The texts that the open list of kept texts shows (`app::kept`).
+    pub(crate) kept: crate::kept::Kept,
     /// The files whose journals wait for the hub's word what they may keep (`app::private`).
     pub(crate) private: crate::private::Private,
     /// The window and the view whose paste is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
@@ -288,11 +294,17 @@ pub struct Models<'a> {
 /// How many shaped lines the windows' text keeps.
 const LINES: usize = 256;
 
+/// The app's list of notices: a notice of any thread wakes the UI thread through POST.
+fn waking_notices(post: &Post<Msg>) -> Arc<Notices> {
+    let post = post.clone();
+    Arc::new(Notices::waking(move || post.send(Msg::Notice)))
+}
+
 impl App {
     /// An app with no hub and no settings file: the shipped defaults, and every change in memory.
     pub fn new(b: &saman::Blocking) -> villa::Result<App> {
-        let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
         App::with(
             b,
             Settings::in_memory(notices.clone())?,
@@ -311,8 +323,8 @@ impl App {
         hub: erindi::Hub,
         pool: saman::Handle,
     ) -> villa::Result<App> {
-        let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
         let link = Link::new(hub, pool, post.clone());
         App::with(
             b,
@@ -338,8 +350,8 @@ impl App {
         hub: erindi::Hub,
         pool: saman::Handle,
     ) -> villa::Result<App> {
-        let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
+        let notices = waking_notices(&post);
         let link = Link::new(hub, pool, post.clone());
         let mut app = App::with(
             b,
@@ -363,8 +375,14 @@ impl App {
         link: Option<Link>,
         pieces: Option<PathBuf>,
     ) -> villa::Result<App> {
-        let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
+        // the watch comes before the first read, so that no change falls between them
         let changes = settings.skipan().watch();
+        let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
+        #[cfg(test)]
+        crate::order::reached(crate::order::Point::FontsRead, b);
+        // the saved zoom counts from the first layout of the first window
+        let mut displays = Displays::new()?;
+        displays.set_app_zoom(settings.skipan().get::<f64>(SETTING)? as f32);
         let theme = ThemeSwitch::new(settings.shared(), mot::Theme::builtin())?;
         if let Ok(asked) = settings.skipan().get::<String>(THEME_KEY)
             && asked != theme.current().name()
@@ -390,16 +408,18 @@ impl App {
         // which folders are gone is looked at off the UI thread (`check_recent`); until then none is
         let gone = vec![false; roots.len()];
         welcome.set_recent(roots, gone);
-        let hub_state = models::hub::Link::new(
-            &mut engine,
+        // the receiver comes before the first read and is the one the watch task waits on, so that no change falls between
+        // them, and the state that is read here is not told again
+        let mut states = link.as_ref().map(|l| l.hub().watch_state());
+        let first = states.as_mut().map_or(
             // an app with no link has no hub to wait for: its link is closed
-            link.as_ref().map_or(
-                erindi::State::Closed {
-                    why: erindi::CloseReason::ByUser,
-                },
-                |l| l.hub().state(),
-            ),
+            erindi::State::Closed {
+                why: erindi::CloseReason::ByUser,
+            },
+            |rx| rx.borrow_and_update().clone(),
         );
+        let ready = first.is_ready();
+        let hub_state = models::hub::Link::new(&mut engine, first);
         let rows = models::notices::Rows::new(&mut engine);
         let workbench = models::workbench::Models::new(&mut engine);
         let chrome = models::chrome::Chrome::new(&mut engine);
@@ -408,22 +428,27 @@ impl App {
         // this run's own writer: its edits' numbers are no other process's
         docs.documents()
             .set_user_writer(skra::WriterId::new_run(b)?);
+        docs.documents()
+            .set_disk_writer(skra::WriterId::new_run(b)?);
         // a save that finished wakes the loop, so the next frame lands it without other input
         let saved = post.clone();
         docs.documents()
             .on_save_done(move || saved.send(Msg::Saved));
         let palette = crate::palette::Models::new(&mut engine);
         crate::workbench::install_documents(docs.documents(), &welcome, &palette);
-        let _hub_watch = link.as_ref().map(|l| {
-            let (link, mut rx) = (l.clone(), l.hub().watch_state());
+        #[cfg(test)]
+        crate::order::reached(crate::order::Point::LinkRead, b);
+        let _hub_watch = link.as_ref().zip(states).map(|(l, mut rx)| {
+            let link = l.clone();
             l.pool().spawn("app:hub-state-watch", async move {
                 while rx.changed().await.is_ok() {
                     link.tell(Msg::Hub);
                 }
             })
         });
-        // a link that is ready already gets no message for it: the embedder is read now
-        if let Some(l) = link.as_ref().filter(|l| l.hub().state().is_ready()) {
+        // a link that was ready at the first read gets no message for it: the embedder is read now. One that is ready since
+        // then gets its message, which reads the embedder (`App::poll_hub_told`)
+        if let Some(l) = link.as_ref().filter(|_| ready) {
             crate::embedder::read(l);
         }
         let pieces = Pieces::start(
@@ -471,7 +496,7 @@ impl App {
             #[cfg(test)]
             fail_next: false,
             presented: false,
-            displays: Displays::new()?,
+            displays,
             settings,
             changes,
             registry: bod::Registry::linked()?,
@@ -492,6 +517,9 @@ impl App {
             lines: stafr::LineCache::new(LINES),
             panes: crate::pane::Panes::new(),
             unsaved: Default::default(),
+            said: Default::default(),
+            changed: Default::default(),
+            kept: Default::default(),
             private: Default::default(),
             paste: None,
             pastes: Default::default(),
@@ -757,6 +785,12 @@ impl App {
         self.docs.documents().saves_pending()
     }
 
+    /// The state of the text DOC, for a test.
+    #[doc(hidden)]
+    pub fn state_of(&self, doc: skra::DocId) -> villa::Result<skjal::DocState> {
+        self.docs.docs().store().doc_state(doc)
+    }
+
     /// Turns readable while an override of a chrome part changed on disk (none: nothing is watched).
     pub fn chrome_watch_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         self.docs.watch_fd()
@@ -765,6 +799,16 @@ impl App {
     /// Turns readable while the hub link has something for the UI thread.
     pub fn inbox_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.inbox.wake_fd()
+    }
+
+    /// Wait until the hub link has something for the UI thread, at most BOUND; whether it has. For a scene, which has no run
+    /// loop.
+    pub(crate) fn wait_told(
+        &self,
+        b: &saman::Blocking,
+        bound: std::time::Duration,
+    ) -> villa::Result<bool> {
+        self.inbox.wait(b, bound)
     }
 
     /// Take what the hub link posted (never waits): the settings it read again show at once.
@@ -782,7 +826,8 @@ impl App {
         let mut shown = self.docs.reload(b, &mut self.engine);
         for m in &told {
             match m {
-                Msg::Settings => {}
+                // the settings' own watch says what changed, and `App::due` looks at the notices
+                Msg::Settings | Msg::Notice => {}
                 Msg::Saved => {
                     self.save_ended();
                     shown = true;
@@ -1066,6 +1111,7 @@ impl App {
         }
         self.windows.remove(&id);
         self.status_words.remove(&id);
+        self.said.remove(&id);
         self.close_window_docs(id);
         self.abandon_closed_reads();
         self.say_held();
@@ -1154,11 +1200,19 @@ impl App {
                 let at = self.window_pos(ev.window, p.at());
                 self.pointer.insert(ev.window, at);
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    // a press ends what the status bar said of the last key
+                    let scaled = if self.hush(ev.window) {
+                        self.dirty(ev.window)
+                    } else {
+                        scaled
+                    };
                     self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
-                    if let Some(got) = self.view_press(ev.window, at, ev.time_ns) {
-                        return Ok(if got == Changed::Nothing { scaled } else { got });
-                    }
+                    let got = self.view_press(ev.window, at, ev.time_ns);
+                    return Ok(match got {
+                        Some(got) if got != Changed::Nothing => got,
+                        _ => scaled,
+                    });
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
@@ -1467,8 +1521,7 @@ impl App {
         self.engine.frame(&[], FRAME_BUDGET);
         let eff = scale.effective();
         let rows = self.rows.toast_rows(&mut self.engine);
-        let buttons = rows.iter().filter(|r| !r.action.is_empty()).count();
-        let toasts = (rows.len(), buttons);
+        let toasts = crate::chrome::toasts_height(b, &self.fonts, &scale, &rows);
         let right = self.views.right_of_editor(id);
         self.docs.place(
             id,

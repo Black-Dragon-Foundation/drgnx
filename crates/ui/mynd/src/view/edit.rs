@@ -118,20 +118,6 @@ impl Documents {
         e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
         self.end_target(v);
         self.let_go(v);
-        let total = self.view_doc(v).and_then(|doc| {
-            let st = self.text.store.state();
-            Ok(super::drawn_lines(st.docs.get(doc)?) as u64)
-        });
-        // the view may go as far as the text goes now, before a frame draws it
-        if let (Ok(total), Some(seen)) = (
-            total,
-            self.text
-                .panes
-                .get_mut(&v.key())
-                .and_then(|p| p.seen.as_mut()),
-        ) {
-            seen.total = total;
-        }
         self.show_cursor(v);
     }
 

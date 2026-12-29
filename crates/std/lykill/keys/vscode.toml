@@ -336,6 +336,11 @@ keys = "f6"
 command = "focus.previous"
 keys = "shift+f6"
 
+# The strip over a text, that says what happened to its file.
+[[bind]]
+command = "strip.focus"
+keys = "ctrl+f6"
+
 # Several cursors.
 [[bind]]
 command = "cursor.add-above"

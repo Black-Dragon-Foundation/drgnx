@@ -6,6 +6,7 @@
 
 use crate::atlas::{AtlasKind, GlyphId};
 use crate::geom::Rect;
+use crate::masks::Masks;
 use std::borrow::Cow;
 
 /// One shaped glyph: its key, its pen x from the run's origin (device px), its advance, its atlas, and the byte of the
@@ -37,9 +38,17 @@ pub struct TextRun {
     pub color: u32,
     pub clip: Rect,
     pub ellipsis: Option<Ellipsis>,
+    /// Where its masks are, when the layout looked them up; else the paint does.
+    pub masks: Masks,
 }
 
 impl TextRun {
+    /// The atlas and the key of each glyph, and then the ellipsis's: the order of [`Masks`].
+    pub fn keys(&self) -> impl Iterator<Item = (AtlasKind, GlyphId)> {
+        let end = self.ellipsis.map(|e| (e.kind, e.key));
+        self.glyphs.iter().map(|g| (g.kind, g.key)).chain(end)
+    }
+
     /// The run's width: the last glyph's end.
     pub fn width(&self) -> i32 {
         self.glyphs.last().map_or(0, |g| g.x + g.adv)

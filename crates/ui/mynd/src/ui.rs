@@ -14,7 +14,9 @@ use tafl::{
     Value,
 };
 
-use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, Size, Style, Tree};
+use crate::block::{
+    Axis, BlockId, BuildArm, BuildItem, Cut, InstanceId, Kind, Role, Size, Style, Tree,
+};
 use crate::present::{Form, Level, Table};
 use crate::value::{Icon, Val};
 
@@ -153,6 +155,11 @@ impl BlockRef<'_> {
         self.mods(|m| m.control = Some(control))
     }
 
+    /// A button beside the first one: no surface and no ring until the pointer is on it, and muted words.
+    pub fn quiet(&mut self) -> &mut Self {
+        self.mods(|m| m.quiet = true)
+    }
+
     /// A button that says WORDS in place of its command's title.
     pub fn words(&mut self, words: &str) -> &mut Self {
         if let Some(n) = self.tree.get_mut(self.id)
@@ -200,12 +207,35 @@ impl BlockRef<'_> {
     pub fn cut(&mut self) -> &mut Self {
         self.mods(|m| m.cut = true)
     }
-    /// As [`Self::cut`], but the middle of the text goes and its end stays (a path).
+    /// As [`Self::cut`], but the middle of the text goes and its end stays.
     pub fn cut_middle(&mut self) -> &mut Self {
         self.mods(|m| {
             m.cut = true;
-            m.cut_middle = true;
+            m.cut_at = Cut::Middle;
         })
+    }
+    /// As [`Self::cut`], for a path: the end of its folder goes, and its last name stays whole.
+    pub fn cut_folder(&mut self) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.cut_at = Cut::Folder;
+        })
+    }
+    /// As [`Self::cut`]; in a row that is too narrow the text has at most SHARE (0 to 1) of the row, before a block goes
+    /// and before another text is cut.
+    pub fn share(&mut self, share: f32) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.share = Some(share);
+        })
+    }
+    /// A block with no width of its own that is in a row is at most MOST wide.
+    pub fn at_most(&mut self, most: Lp) -> &mut Self {
+        self.mods(|m| m.at_most = Some(most))
+    }
+    /// The row is a strip ([`Ui::strip`]).
+    pub(crate) fn as_strip(&mut self) -> &mut Self {
+        self.mods(|m| m.strip = true)
     }
     /// What it holds may be out of date: its marks are drawn weaker (the `stale` token).
     pub fn stale(&mut self) -> &mut Self {
@@ -250,6 +280,10 @@ impl BlockRef<'_> {
     /// A ring in the block's own colour, only where the theme has rings of that kind (`rings = "current"`).
     pub fn ring_current(&mut self) -> &mut Self {
         self.mods(|m| m.ring_current = true)
+    }
+    /// The block's surface where the theme has rings of that kind: there a tint is no colour.
+    pub fn fill_current(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.fill_current = Some(colour))
     }
     /// The corner radius of the block's surface and ring: a metric token.
     pub fn round(&mut self, radius: mot::Token) -> &mut Self {

@@ -4,6 +4,7 @@
 
 mod await_holding;
 mod conformance;
+mod crew;
 mod ordered;
 mod thread_end;
 mod tree;

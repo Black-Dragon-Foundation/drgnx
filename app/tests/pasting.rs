@@ -5,7 +5,7 @@
 use crate::common;
 use crate::cursor::{at, end_of, in_file, keys, start_of};
 use crate::explorer::pool;
-use crate::pane::{notices, until_app};
+use crate::pane::{notices, read_done, until_app};
 use crate::thumb::views;
 use crate::typing::{on_disk, run, titled};
 
@@ -61,13 +61,39 @@ run!(
         let clip = common::slow_clipboard();
         keys(&mut app, b, &["ctrl+v"]);
         common::type_keys(&mut app, b, 1, "a");
+        assert!(app.window_text(1).contains(WAITS));
         let gone = villa::Error::unavailable("The clipboard changed.");
         clip.give.send(Err(gone)).unwrap();
         until_app(b, &rt, &mut app, |app| !notices(app).is_empty());
         let said = titled(&app, "Paste did not run");
         assert_eq!(said.len(), 1, "{:?}", notices(&app));
         assert_eq!(said[0].1, "The clipboard changed.");
+        assert!(!app.window_text(1).contains(WAITS));
         assert_eq!(app.window_rows(1), ["aone"]);
+    }
+);
+
+run!(
+    a_preview_tab_where_a_paste_waits_is_kept,
+    "one",
+    |b, rt, app, file| {
+        let (one, two) = (
+            file.with_file_name("one.txt"),
+            file.with_file_name("two.txt"),
+        );
+        eitri::fs::write(b, &one, "1\n").unwrap();
+        eitri::fs::write(b, &two, "2\n").unwrap();
+        app.preview_file_tab(1, &one).unwrap();
+        read_done(b, &rt, &mut app, &one);
+        let view = views(&mut app)[0];
+        common::click(&mut app, b, 1, start_of(view, 0));
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v"]);
+        app.preview_file_tab(1, &two).unwrap();
+        read_done(b, &rt, &mut app, &two);
+        assert!(clip.wanted());
+        clip.give.send(Ok("XY".to_owned())).unwrap();
+        until_app(b, &rt, &mut app, |app| app.unsaved_tabs() == ["one.txt"]);
     }
 );
 
@@ -264,24 +290,41 @@ run!(
 );
 
 run!(
-    a_file_that_is_read_again_gives_up_a_paste_that_waits,
-    "one two three",
+    a_paste_that_waits_goes_in_beside_what_came_from_the_disk,
+    "one two three\nlast\n",
     |b, rt, app, file| {
         keys(&mut app, b, &["end"]);
         let clip = common::slow_clipboard();
         keys(&mut app, b, &["ctrl+v"]);
-        eitri::fs::write(b, &file, "another text\nof two lines\n").unwrap();
+        eitri::fs::write(b, &file, "first\none two three\nlast\n").unwrap();
+        until_app(b, &rt, &mut app, |app| app.window_rows(1)[0] == "first");
+        assert!(clip.wanted());
+        clip.give.send(Ok("!".to_owned())).unwrap();
         until_app(b, &rt, &mut app, |app| {
-            app.window_rows(1)
-                .first()
-                .is_some_and(|r| r == "another text")
+            app.window_rows(1) == ["first", "one two three!", "last"]
         });
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
+        assert_eq!(app.unsaved_tabs().len(), 1);
+    }
+);
+
+run!(
+    a_text_that_the_user_lets_go_gives_up_a_paste_that_waits,
+    "one",
+    |b, rt, app, file| {
+        common::type_keys(&mut app, b, 1, "my ");
+        let clip = common::slow_clipboard();
+        keys(&mut app, b, &["ctrl+v"]);
+        eitri::fs::write(b, &file, "theirs").unwrap();
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("See both")
+        });
+        app.run_id(b, 1, "file.keep-disk", serde_json::Value::Null);
+        until_app(b, &rt, &mut app, |app| app.window_rows(1) == ["theirs"]);
         assert!(!clip.wanted());
         assert!(!app.window_text(1).contains(WAITS));
         let said = titled(&app, "Paste did not run");
         assert_eq!(said.len(), 1, "{:?}", notices(&app));
-        assert!(said[0].1.contains("changed on disk"), "{said:?}");
-        assert!(app.unsaved_tabs().is_empty());
     }
 );
 

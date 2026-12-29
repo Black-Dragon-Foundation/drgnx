@@ -237,6 +237,8 @@ impl App {
             self.tell(tab, why);
             return Ok(self.all_dirty());
         }
+        // the user sees the text that the piece goes into
+        self.end_compare(target.tab);
         if !row.has_text() {
             // the row is what the clipboard has, and the turn asks the desktop for it, as for any paste
             self.end_kill();
@@ -280,7 +282,7 @@ impl App {
     pub(crate) fn copy_piece(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
         let docs = self.docs.docs();
         let own = self.piece_view(TabId(tab));
-        let own = own.filter(|v| docs.focused_view(os) == Some(*v));
+        let own = own.filter(|v| docs.keys_view(os) == Some(*v));
         let row = self.clip.open.get(&tab).and_then(View::row);
         let Some(row) = row.filter(|r| r.has_text()).cloned() else {
             return Ok(Changed::Nothing);
@@ -471,7 +473,8 @@ impl App {
         let reads = v.row().is_some_and(|r| r.has_text());
         let rows = v.has_rows();
         let docs = self.docs.documents();
-        if docs.focused(os).is_none() && !docs.focus_list(os, &group) {
+        let nowhere = docs.focused(os).is_none() && docs.keys_view(os).is_none();
+        if nowhere && !docs.focus_list(os, &group) {
             // the view is not drawn yet, and it gets the keys then
             let did = self.run_chord(b, os, ev);
             return Some(did.unwrap_or(Changed::Nothing));
@@ -482,7 +485,7 @@ impl App {
         let in_list = alone || has(page::list(tab));
         let on_button = has(page::button(tab));
         let in_field = docs.text_focused(os);
-        let in_text = docs.focused_view(os).is_some();
+        let in_text = docs.keys_view(os).is_some();
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
         let named = match ev.key {
             KeyCode::Named(n) if plain => Some(n),

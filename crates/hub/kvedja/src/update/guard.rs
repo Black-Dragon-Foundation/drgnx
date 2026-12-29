@@ -1,8 +1,7 @@
-//! What an update looks at before it writes a store: a program that still writes one, and a copy that would cut the
-//! streams' event log.
+//! What an update looks at before it writes a store: a program that still writes one.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use runstav::paths::Env;
 use urdr::Schema;
@@ -50,8 +49,9 @@ impl fmt::Display for InUse {
 /// socket the program serves; a lease's file that nobody holds counts for nothing. A derived store is made again from its
 /// source, so it is not asked.
 pub fn in_use(b: &saman::Blocking, env: &Env, schemas: &[&Schema]) -> villa::Result<Option<InUse>> {
+    let stores = runstav::stores::Stores::of(b, env)?;
     for s in schemas.iter().filter(|s| s.class != Class::Derived) {
-        for file in super::plan::files_of(b, env, s) {
+        for file in super::plan::files_at(b, env, &stores, s)? {
             let held = urdr::lease_holder(b, &file).map_err(|e| {
                 villa::Error::io(format!(
                     "cannot tell whether {} is in use: {e}",
@@ -64,31 +64,4 @@ pub fn in_use(b: &saman::Blocking, env: &Env, schemas: &[&Schema]) -> villa::Res
         }
     }
     Ok(None)
-}
-
-/// Whether putting the copy SNAP back over the store at LIVE would cut the streams' event log. The log's segments are beside
-/// that store, and beside no other. The hub removes, at its start, each event that the store does not name, and the copy
-/// names only the events of its time.
-pub fn cuts_the_log(b: &saman::Blocking, live: &Path, snap: &Path) -> bool {
-    eitri::fs::present(b, snap) && has_segments(b, live) && !has_segments(b, snap)
-}
-
-/// Whether a folder beside the store at DB holds a segment of the log (`<stream>/events.NNNN.seg`).
-fn has_segments(b: &saman::Blocking, db: &Path) -> bool {
-    let names = |dir: &Path| {
-        eitri::fs::read_dir(b, dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .collect::<Vec<_>>()
-    };
-    db.parent().is_some_and(|dir| {
-        names(dir)
-            .iter()
-            .filter(|p| eitri::fs::is_dir(b, p))
-            .flat_map(|p| names(p))
-            .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
-            .any(|n| n.starts_with("events.") && n.ends_with(".seg"))
-    })
 }

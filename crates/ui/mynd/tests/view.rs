@@ -214,6 +214,39 @@ fn a_cursor_blink_rasters_no_text() {
     .unwrap();
 }
 
+/// While other keys have the window (the strip over the text, another pane) the cursor stays, and is a quiet one.
+#[test]
+fn a_cursor_without_the_keys_is_there_in_a_quiet_colour() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "quiet.txt", &lines(50)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+        });
+        docs.set_user_writer(ME);
+        docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 3, head: 3 }])
+            .expect("the cursor");
+        // the colours of what is as large as the cursor (2 by 17) on the layer over the text
+        let inks = |commits: &[glitnir::layer::LayerCommit]| -> Vec<u32> {
+            let over = commits.iter().filter(|c| c.kind == LayerKind::Floating);
+            over.filter_map(|c| c.scene.as_ref())
+                .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()))
+                .filter_map(|p| match p {
+                    Prim::Quad { rect, fill, .. } if (rect.w, rect.h) == (2, 17) => Some(*fill),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(inks(&first), [w.theme.colour(mot::Token::Subtle).to_argb()]);
+        assert!(docs.set_focus(1, view_block(&docs, i)));
+        let then = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(inks(&then), [w.theme.colour(mot::Token::Fg).to_argb()]);
+    })
+    .unwrap();
+}
 #[test]
 fn a_selection_change_damages_only_its_rows() {
     saman::entry(|b| {
@@ -1109,6 +1142,41 @@ fn an_edit_in_a_closed_fold_opens_it() {
 }
 
 #[test]
+fn the_scroll_bar_and_its_marks_count_the_rows_that_a_fold_leaves() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        let fit = 600 / line_h(b2, &w);
+        // the lines 3 to 60 are hidden: 43 rows of the 101 lines stay
+        docs.fold_text(&mut e, v, 2 * 7 + 6, 10 * 7 + 50 * 8 + 7);
+        docs.place_cursors(&mut e, v, &[[(99, 0); 2], [(0, 0); 2]]);
+        assert!(docs.scroll_view(v, ScrollBy::Top));
+        assert!(docs.scroll_view(v, ScrollBy::Lines(3)));
+        assert_eq!(docs.top_line(v), Some(61), "the first row after the fold");
+        assert!(docs.scroll_view(v, ScrollBy::Lines(-1)));
+        assert_eq!(docs.top_line(v), Some(2), "the row of the fold");
+        assert!(docs.scroll_view(v, ScrollBy::Bottom));
+        let last = usize::try_from(43 - fit).expect("rows");
+        assert_eq!(docs.top_line(v), Some(last + 58));
+        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let thumb = prims.iter().find_map(|p| match p {
+            Prim::Quad { rect, .. } if rect.w == 6 => Some(*rect),
+            _ => None,
+        });
+        let thumb = thumb.expect("a thumb");
+        assert_eq!((thumb.h, thumb.y + thumb.h), (600 * fit / 43, 600));
+        // the cursor in line 99 is in the view, so its mark is on the thumb; the one in line 0 is not
+        let on_thumb = |y: f32| y >= thumb.y as f32 && y <= 600.0;
+        let marks = docs.cursor_marks(view_block(&docs, i));
+        let marks: Vec<bool> = marks.iter().map(|m| on_thumb(m.y.0)).collect();
+        assert_eq!(marks, [false, true]);
+    })
+    .unwrap();
+}
+
+#[test]
 fn more_cursors_than_the_limit_are_refused_and_the_ones_there_stay() {
     saman::entry(|b2| {
         let (sb, mut e) = engine();
@@ -1527,6 +1595,58 @@ fn both_ends_of_a_selection_stand_at_the_edges_of_the_drawn_text() {
                     "scale {s}, chars {from}..{to}"
                 );
             }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn lines_from_the_disk_are_marked_until_the_main_cursor_comes_to_them() {
+    saman::entry(|b2| {
+        for theme in ["dark", "high-contrast"] {
+            let (sb, mut e) = engine();
+            let mut w = win(theme);
+            let mut docs = Documents::new();
+            let doc = docs.open_text(document(b2, &sb, "came.txt", &lines(100)));
+            let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+                ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+            });
+            docs.set_user_writer(ME);
+            let mine = Edit {
+                at: 0,
+                del: 0,
+                ins: "my ".into(),
+            };
+            docs.edit(b2, &mut e, v, ME, mine).expect("typing");
+            // two lines that touch, one that goes, and one below the view
+            let now = lines(100)
+                .replace("line 3\nline 4\n", "LINE 3\nLINE 4\n")
+                .replace("line 10\n", "")
+                .replace("line 80\n", "LINE 80\n");
+            let began = docs.text_doc(doc, |d| d.disk()).expect("the document");
+            let found = skjal::OnDisk::of(skjal::Found::of(now.as_bytes()));
+            docs.store().look(b2, doc, began, &found).expect("the look");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let block = view_block(&docs, i);
+            let lh = line_h(b2, &w) as f32;
+            let (came, marks) = docs.from_disk(block);
+            let places: Vec<(f32, f32)> = came.iter().map(|r| (r.y.0, r.h.0)).collect();
+            assert_eq!(places, [(3.0 * lh, 2.0 * lh), (10.0 * lh - 1.0, 2.0)]);
+            assert_eq!(came[0].w.0, 800.0, "the whole row");
+            assert_eq!(marks.len(), 3, "one for each block, also below the view");
+            // another writer's cursor is not the user
+            let at4 = line_start(&docs, doc, 4);
+            let there = [Sel {
+                anchor: at4,
+                head: at4,
+            }];
+            docs.set_cursors(&mut e, v, ALICE, &there)
+                .expect("a cursor");
+            assert_eq!(docs.text_doc(doc, |d| d.came_count()).ok(), Some(4));
+            docs.set_cursors(&mut e, v, ME, &there).expect("a cursor");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let (came, marks) = docs.from_disk(block);
+            assert_eq!((came.len(), marks.len()), (1, 2), "{theme}");
         }
     })
     .unwrap();

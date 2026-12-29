@@ -1,7 +1,7 @@
 //! test-pattern: pure (D). The one estimate of a key per run mode (allocator design 5.2): memory p95 of the need peak,
 //! wall p50 and p95, CPU per wall second, the older-basis bound and the protected rule.
 
-use forseti::estimate::{KeyEstimate, RunMode, ShedHistory, of};
+use forseti::estimate::{KeyEstimate, RunMode, ShedHistory, UsualFrom, of};
 use forseti::history::{HistRow, MEM_BASIS, Reuse, RowSizing};
 use forseti::{Grant, Verdict};
 
@@ -335,6 +335,70 @@ fn a_paused_run_raises_the_usual_need_and_never_lowers_it() {
     let small = with(100);
     assert_eq!(small.mem_usual_mib, Some(10_000));
     assert_eq!(small.mem_p95_mib, Some(10_000));
+}
+
+/// The peaks of a stage's cold runs on the desktop on 2026-12-28: on the tree's size of that day (the last one is the run
+/// that made each next build ask for the whole machine), and on the size before it.
+const FEW: [u64; 5] = [20_005, 13_870, 127, 12_478, 28_487];
+const NEAR: [u64; 11] = [
+    12_357, 15_867, 770, 9_307, 13_306, 16_637, 13_226, 12_841, 9_424, 7_071, 11_581,
+];
+
+fn cold(peaks: &[u64]) -> Vec<HistRow> {
+    (0..).zip(peaks).map(|(i, p)| mem(i, *p, false)).collect()
+}
+
+fn beside(own: &[HistRow], near: &[&[HistRow]]) -> Option<u64> {
+    beside_from(own, near).map(|(usual, _)| usual)
+}
+
+fn beside_from(own: &[HistRow], near: &[&[HistRow]]) -> Option<(u64, UsualFrom)> {
+    forseti::estimate::usual_beside(own, near, RunMode::Cold, &Default::default())
+}
+
+/// [D] pure (the desktop, 2026-12-28): a key with few runs reads the runs on trees of a near size beside its own, so one
+/// large run is not its usual need; the nearest size counts first, and a further one only when runs are still missing.
+#[test]
+fn a_key_with_few_runs_takes_its_usual_need_with_its_neighbours() {
+    let (own, near) = (cold(&FEW), cold(&NEAR));
+    assert_eq!(beside(&own, &[]), None, "five runs alone");
+    let with = beside_from(&own, &[&near]);
+    assert_eq!(with, Some((13_870, UsualFrom::Near)));
+    assert_eq!(beside(&cold(&[28_487]), &[&near]), Some(13_306), "one run");
+    let far = cold(&[30_000; 20]);
+    assert_eq!(
+        beside(&own, &[&near, &far]),
+        Some(13_870),
+        "enough are nearer"
+    );
+    assert_eq!(
+        beside(&own, &[&near[..2], &far]),
+        Some(30_000),
+        "seven are not"
+    );
+    assert_eq!(
+        beside_from(&cold(&[9_000; 8]), &[&far]),
+        Some((9_000, UsualFrom::Own)),
+        "its own only"
+    );
+}
+
+/// [D] pure: a tree that truly needs more is not hidden by its smaller neighbours: half of its own runs stay under the
+/// figure. Runs of the other mode and of an older basis say nothing.
+#[test]
+fn the_neighbours_do_not_hide_a_tree_that_needs_more() {
+    let near = cold(&NEAR);
+    let half = beside_from(&cold(&[28_000, 29_000]), &[&near]);
+    assert_eq!(half, Some((28_000, UsualFrom::Half)));
+    let mut stopped = cold(&[27_000, 28_000, 29_000]);
+    stopped.iter_mut().for_each(|r| r.disturbed = true);
+    assert_eq!(beside(&stopped, &[&near]), Some(28_000), "paused runs");
+    let warm: Vec<HistRow> = (0..20).map(|i| mem(i, 9_000, true)).collect();
+    let mut older = near.clone();
+    older
+        .iter_mut()
+        .for_each(|r| r.sz.mem_basis = MEM_BASIS - 1);
+    assert_eq!(beside(&cold(&FEW), &[&warm, &older]), None);
 }
 
 /// [D] pure: the usual need counts only where a freeze can push out what the run may need more than it: the free swap holds

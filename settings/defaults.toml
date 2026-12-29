@@ -676,6 +676,43 @@ default = 18.0
 min = 4.0
 max = 400.0
 doc = "The height of a line of code in the row of a list, in logical pixels."
+
+[[setting]]
+name = "font.compare.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of the lines in a compare view."
+
+[[setting]]
+name = "font.compare.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of the lines in a compare view, in logical pixels."
+
+[[setting]]
+name = "font.compare.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of the lines in a compare view, 100 to 900."
+
+[[setting]]
+name = "font.compare.italic"
+kind = "bool"
+default = false
+doc = "Whether the lines in a compare view are italic."
+
+[[setting]]
+name = "font.compare.line-height"
+kind = "float"
+default = 21.0
+min = 4.0
+max = 400.0
+doc = "The height of a line in a compare view, in logical pixels."
+
 [[setting]]
 name = "font.heading.family"
 kind = "str"

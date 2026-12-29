@@ -220,6 +220,8 @@ pub fn stage(
     let total = eitri::fs::metadata(b, &path)
         .map_err(|e| io(&path, e))?
         .len();
+    // its size comes last: an item that was just made is read again, and this size is the length of the stream
+    reg.transition(b, &id, Change::State(Event::Made), now)?;
     reg.transition(
         b,
         &id,
@@ -230,7 +232,6 @@ pub fn stage(
         }),
         now,
     )?;
-    reg.transition(b, &id, Change::State(Event::Made), now)?;
     Ok(Staged { path, id, total })
 }
 

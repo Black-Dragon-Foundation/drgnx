@@ -125,8 +125,9 @@ pub fn start_number(c: &urdr::Connection, table: &str, key: &str, sql: &str) -> 
     value.parse().map_err(|_| {
         villa::Error::invalid(format!(
             "the row {key} of `{table}` in jobs.db is {value:?}, which is no number, and a start from 0 would take old \
-             versions for new ones: the runners do not start. Put the last good file back: `drgnx update --back`, or \
-             `drgnx store restore jobs.db FILE`"
+             versions for new ones: the runners do not start. Put the last good file back with `drgnx store restore jobs.db \
+             FILE`: FILE is your own backup, or the older copy that an update keeps of a store that it changed (`jobs.db` or \
+             `stores/jobs.N/jobs.db` in the hub's state folder)"
         ))
     })
 }

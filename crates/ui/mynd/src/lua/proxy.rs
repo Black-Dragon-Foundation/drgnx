@@ -458,3 +458,53 @@ pub(crate) fn message(e: &mlua::Error) -> String {
         other => other.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// The budget's promise, counted and not timed: a loop does not go round again once 8 ms of the thread's CPU time are
+    /// used. A loaded machine changes how long that takes, never the count.
+    #[test]
+    fn a_loop_goes_round_no_more_once_its_budget_is_used() {
+        let pool = Arc::new(saman::Executor::new(1).unwrap());
+        let mut e = tafl::Engine::new(pool, Arc::new(stund::Manual::default()));
+        let ctx = Ctx::new(Vm::new(), crate::Documents::new().types.clone()).unwrap();
+        let first = Rc::new(Cell::new(None));
+        let late = Rc::new(Cell::new(0));
+        let (from, over) = (first.clone(), late.clone());
+        // the budget is armed before the first round, so 8 ms after that round it is used; the loop ends by itself when
+        // nothing stops it
+        let round = ctx
+            .vm
+            .create_function(move |_, ()| {
+                let now = thread_cpu();
+                let start = from.get().unwrap_or(now);
+                from.set(Some(start));
+                if now >= start + Duration::from_millis(8) {
+                    over.set(over.get() + 1);
+                }
+                Ok(over.get() < 2)
+            })
+            .unwrap();
+        ctx.vm.globals().set("round", round).unwrap();
+        let spin = ctx.vm.load("while round() do end").into_function().unwrap();
+        let slab = e.slab(tafl::InstanceKey {
+            doc: Arc::from("loop"),
+            path: Arc::from(&[][..]),
+        });
+        let f = e.formula(slab, tafl::Stage::Formula, move |r| {
+            ctx.formula(r, || spin.call::<bool>(()))
+        });
+        let before = thread_cpu();
+        let err = e.try_pull(f).expect_err("nothing stopped the loop");
+        assert!(err.message.contains("8 ms"), "{}", err.message);
+        assert!(first.get().is_some(), "the loop never ran");
+        assert!(late.get() <= 1, "the loop went on past its budget");
+        assert!(
+            thread_cpu() - before >= Duration::from_millis(8),
+            "the loop was stopped before its budget was used"
+        );
+    }
+}

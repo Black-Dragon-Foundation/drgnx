@@ -1,0 +1,19 @@
+{"scenario": "privacy/a-revoke-names-the-older-store-folders", "requires": ["v1"], "doc": "The user takes an opt-in away while an older folder of a hub store still holds the file's text. The notice says so without a path. graph/privacy names the file and says when its folder goes, also in a later answer, and no request removes it."}
+{"do": "root"}
+{"do": "write_file", "path": "$HOME/org/reading.org", "text": "* CANARYoldReadingQx71\n"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-allow.json", "json": {"version": 1, "paths": ["$HOME/org/reading.org"]}, "mode": "0600"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": "$any"}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "graph/put-parsed", "params": {"sources": [{"source": {"kind": "spec", "path": "$HOME/org/reading.org"}, "mtime": 1.0, "entities": [{"id": "spec:$HOME/org/reading.org", "kind": "spec", "title": "CANARYoldReadingQx71", "data": {"path": "$HOME/org/reading.org", "line": 1}}]}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"changed": "$number", "refused": []}}}
+{"do": "write_file", "path": "$STATE/hub/stores/jobs.7/jobs.db", "text": "an older store: CANARYoldReadingQx71"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-allow.json", "json": {"version": 1, "paths": []}, "mode": "0600"}
+{"do": "expect", "conn": "e", "json": {"event": "notice", "data": {"key": "privacy-opt-ins", "text": "personal-file opt-ins changed: +0 / −1; 1 excised; older store folders still hold removed text (1 file)"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/privacy", "params": {"reload": true, "delete_copies": [{"path": "$STATE/hub/stores/jobs.7/jobs.db", "mark": "1.1.1.1"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"older_holding": ["$STATE/hub/stores/jobs.7/jobs.db"], "older_goes": {"$text": "drgnx update"}}}}
+{"do": "file", "path": "$STATE/hub/stores/jobs.7/jobs.db", "exists": true}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "graph/privacy", "params": {"reload": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"older_holding": ["$STATE/hub/stores/jobs.7/jobs.db"]}}}

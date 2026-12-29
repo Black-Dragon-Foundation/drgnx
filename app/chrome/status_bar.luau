@@ -84,7 +84,8 @@ ui.present("StatusBar", function(ui, s)
     ui.when(function() return s.not_kept ~= "" end, function(ui)
       seg(ui, { drop = 13, role = "status" }, function(ui)
         ui.icon("triangle-alert", { width = 14, height = 14, colour = "warn" })
-        ui.text(function() return s.not_kept end, { style = "small", colour = "warn" })
+        -- the text's own colour, which every ground keeps readable: the icon says that it is a warning
+        ui.text(function() return s.not_kept end, { style = "small", colour = "fg" })
       end)
     end)
     -- the user stopped the keeping of texts: a click starts it again
@@ -99,9 +100,29 @@ ui.present("StatusBar", function(ui, s)
         ui.text(function() return s.pasting end, { style = "small" })
       end)
     end)
+    -- the answer to a key that changed nothing, until the next one
+    ui.when(function() return s.said ~= "" end, function(ui)
+      seg(ui, { drop = 13, role = "status" }, function(ui)
+        ui.text(function() return s.said end, { style = "small", colour = "fg" })
+      end)
+    end)
+    -- what happened to the file on the disk. The words are a button when they are of files that do not show
+    ui.when(function() return s.changed ~= "" end, function(ui)
+      ui.switch(function() return s.changed_opens and "opens" or "" end, function(ui, key)
+        local opts = { drop = 13, role = "status" }
+        if key == "opens" then opts = { drop = 13, press = "file.open-changed" } end
+        seg(ui, opts, function(ui)
+          ui.text(function() return s.changed end, { style = "small" })
+        end)
+      end)
+    end)
+    -- why a save wrote nothing stays when the bar is narrow; the bare words go first, as the tab has the mark
     ui.when(function() return s.unsaved ~= "" end, function(ui)
-      seg(ui, { drop = 0 }, function(ui)
-        ui.text(function() return s.unsaved end, { style = "small" })
+      ui.switch(function() return s.unsaved == "Not saved" and "" or "why" end, function(ui, key)
+        local opts = key == "why" and { drop = 15, role = "status" } or { drop = 0 }
+        seg(ui, opts, function(ui)
+          ui.text(function() return s.unsaved end, { style = "small" })
+        end)
       end)
     end)
     ui.when(function() return s.hub ~= "" end, function(ui)

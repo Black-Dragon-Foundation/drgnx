@@ -341,6 +341,28 @@ impl Documents {
         true
     }
 
+    /// Window WINDOW's focus goes to the first block that takes one in what shows OBJ there; false when nothing does.
+    pub fn focus_shown(&mut self, window: u64, obj: tafl::AnyObj) -> bool {
+        let block = {
+            let of = |b: &BlockId| match self.tree.get(*b).map(|n| &n.kind) {
+                Some(Kind::Show { obj: o, .. }) => *o == obj,
+                _ => false,
+            };
+            let seen = |b: &BlockId| self.lay.placed.contains_key(b);
+            let blocks = self
+                .instances
+                .iter()
+                .flatten()
+                .filter(|x| x.at.window == window)
+                .flat_map(|x| self.tree.subtree(x.root));
+            blocks
+                .filter(of)
+                .flat_map(|b| self.tree.subtree(b))
+                .find(|b| !of(b) && seen(b) && self.focusable(*b))
+        };
+        block.is_some_and(|b| self.set_focus(window, b))
+    }
+
     /// Whether B takes the focus: a field, a button, a list, a choice (its parts do not), or a presentation whose type has
     /// a default command.
     pub(crate) fn focusable(&self, b: BlockId) -> bool {

@@ -158,6 +158,13 @@ fn a_keys_siblings_are_the_same_stage_on_other_trees() {
             (10, all[3].as_str())
         ]
     );
+    // the runs that do the same work: no other selection, and no tree over four times larger or smaller
+    let mut sizes = all.to_vec();
+    sizes.extend([13, 8, 7, 14].map(|b| k("nextest", "all", b, "p")));
+    let near = forseti::near_size_keys(&own, sizes.iter());
+    assert_eq!(near, vec![&sizes[2], &sizes[7], &sizes[1]]);
+    let no_size = own.replace("\u{1f}10\u{1f}", "\u{1f}\u{1f}");
+    assert!(forseti::near_size_keys(&no_size, sizes.iter()).is_empty());
     assert!(forseti::sibling_keys("build\u{1f}cmd\u{1f}x", all.iter()).is_empty());
 }
 

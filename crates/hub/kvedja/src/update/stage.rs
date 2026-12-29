@@ -76,6 +76,8 @@ pub fn stage(
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(b, &new, &dest)?;
+    // the record may name this version next: its files and its name are on the disk first
+    super::folders::flush(b, &dest)?;
     Ok(Staged {
         bytes: size_of(b, &manifest, &dest),
         commit: manifest.commit.clone(),
@@ -120,6 +122,8 @@ pub fn adopt_flat(
     let copied = copy_flat(b, layout, &bin, &new).and_then(|()| {
         let mut m = Manifest::compute(b, &new, &build_id)?;
         m.commit = commit;
+        // a build from before `versions/` reads no record of the store folders
+        m.state_form = 0;
         if let Some(p) = said.get("runner_proto").and_then(Value::as_u64) {
             m.runner_proto = u32::try_from(p).unwrap_or(m.runner_proto);
         }
@@ -134,6 +138,7 @@ pub fn adopt_flat(
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(b, &new, &dest)?;
+    super::folders::flush(b, &dest)?;
     super::swap::swap(b, layout, &id)?;
     Ok(Some(id))
 }

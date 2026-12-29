@@ -13,6 +13,35 @@ fn put_file(b: &saman::Blocking, path: impl AsRef<Path>, text: impl AsRef<[u8]>)
     eitri::replace_file(b, path.as_ref(), text.as_ref()).unwrap();
 }
 
+/// The record of an install at DATA: the version before has `work.db` in folder BEFORE.
+fn record(b: &saman::Blocking, data: &Path, before: u32) {
+    use runstav::install::{Folder, State, Version};
+    let version = |id: &str, number: u32| {
+        Version::new(id, 1, |_| Folder {
+            number,
+            made: true,
+            copied: None,
+        })
+    };
+    let state = State {
+        form: 1,
+        needs: 1,
+        current: version("c2", before + 1),
+        checked: true,
+        before: Some(version("c1", before)),
+        left: None,
+        held: Vec::new(),
+        held_versions: Vec::new(),
+        retired: Vec::new(),
+        linked: true,
+    };
+    put_file(
+        b,
+        runstav::install::path(data),
+        serde_json::to_vec(&state).unwrap(),
+    );
+}
+
 /// The test seam where [`apply`] reads what the list denies: a test learns that the revoke got there.
 pub(super) mod hooks {
     use std::path::{Path, PathBuf};
@@ -543,6 +572,29 @@ fn delete_copies_refuses_names_that_leave_the_data_folder() {
 }
 
 #[test]
+fn delete_copies_keeps_a_file_made_again_under_the_same_name() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            let (backup, _) = f.plant_copies(b);
+            let data = f.dir.path();
+            let listed = |b: &saman::Blocking| [(backup.clone(), mark(b, &backup).unwrap())];
+            let before = listed(b);
+            // between the list and the yes, a new backup takes the name
+            eitri::fs::remove_file(b, &backup).unwrap();
+            put_file(b, &backup, "another day's rows");
+            let gone = delete_copies_in(b, data, f.writer.path(), &before);
+            assert!(gone.is_empty(), "{gone:?}");
+            assert!(eitri::fs::present_async(&backup).await);
+            // the list of the file as it is now deletes it
+            let gone = delete_copies_in(b, data, f.writer.path(), &listed(b));
+            assert_eq!(gone, std::slice::from_ref(&backup));
+        })
+    })
+    .unwrap();
+}
+
+#[test]
 fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
     saman::entry(|b| {
         saman::block_on_current(async {
@@ -564,6 +616,61 @@ fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
     .unwrap();
 }
 
+#[test]
+fn the_stores_of_other_versions_are_copies_and_the_one_in_use_is_not() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            let data = f.dir.path();
+            let mut theirs = Vec::new();
+            for name in ["stores/work.1/work.db", "stores/work.1/work.db-wal"] {
+                let file = data.join(name);
+                eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+                put_file(b, &file, "an older store");
+                theirs.push(file);
+            }
+            // with no record, each can be the only copy of newer days: named, never removed
+            let jobs = data.join("stores/jobs.1/work.db");
+            eitri::fs::create_dir_all(b, jobs.parent().unwrap()).unwrap();
+            put_file(b, &jobs, "not work");
+            assert_eq!(deletable_copies(b, f.writer.path()), Vec::<PathBuf>::new());
+            assert!(delete_copies(b, f.writer.path(), &theirs).is_empty());
+            // the version before: it may go, and the deletion says its cost
+            record(b, data, 1);
+            assert_eq!(deletable_copies(b, f.writer.path()), theirs);
+            assert_eq!(way_back_note(b, data, &theirs), Some(WAY_BACK_LOST));
+            assert_eq!(delete_copies(b, f.writer.path(), &theirs), theirs);
+            assert!(eitri::fs::present_async(f.writer.path()).await);
+            assert!(eitri::fs::present_async(&jobs).await);
+        })
+    })
+    .unwrap();
+}
+
+// after `update --back` a held row can name a hub store that is in use now: it is no older copy, so no answer says to
+// remove it
+#[test]
+fn a_held_store_file_that_is_in_use_again_is_not_named() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (data, hub) = (d.path().join("data"), d.path().join("hub"));
+        let [in_use, older, backup] = [
+            hub.join("jobs.db"),
+            hub.join("stores/jobs.1/jobs.db"),
+            data.join("backup/old.db"),
+        ];
+        for file in [&in_use, &older, &backup] {
+            eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+            put_file(b, file, "a store");
+        }
+        let held = vec![in_use, older.clone(), backup.clone()];
+        assert_eq!(
+            split_held(b, &data, Some(&hub), held),
+            (vec![older], vec![backup])
+        );
+    })
+    .unwrap();
+}
 #[test]
 fn a_tick_driven_change_deletes_nothing() {
     saman::entry(|b| {

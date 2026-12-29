@@ -293,7 +293,7 @@ impl App {
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none();
-        let text = docs.focused_view(os).is_some();
+        let text = docs.keys_view(os).is_some();
         let clipboard = self.clip_at(os).is_some();
         KeyContext::new()
             .with_flag(
@@ -334,8 +334,23 @@ impl App {
         !session.pending().is_empty()
     }
 
+    /// EV is the one key of `edit.copy`, as it is over the text of a file.
+    fn copies(&self, ev: KeyEvent) -> bool {
+        let cx = KeyContext::new().with_flag("fileView", true);
+        let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        matches!(at, Resolution::Command(id) if id == "edit.copy")
+    }
+
     /// One key press in window OS.
     pub fn key(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
+        let said = self.hush(os);
+        match self.key_in(b, os, ev) {
+            did if said && !did.redraws() => self.all_dirty(),
+            did => did,
+        }
+    }
+
+    fn key_in(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
         let escape = plain && ev.key == KeyCode::Named(Named::Escape);
         // 1. the key after the first keys of a chord; Esc drops them
@@ -354,9 +369,13 @@ impl App {
             if self.palette_mode(os).is_some() {
                 return self.palette_close(os);
             }
-            if self.explorer_end_filter(os) {
+            if self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
+        }
+        // the list of kept texts: the key of a copy takes the selected one
+        if self.palette_mode(os) == Some(Mode::Kept) && self.copies(ev) {
+            return self.copy_kept(os);
         }
         // 3. a Clipboard view that has the keys: its own keys and commands
         if let Some(did) = self.clip_key(b, os, ev) {
@@ -367,7 +386,7 @@ impl App {
         let tab = plain && ev.key == KeyCode::Named(Named::Tab);
         let docs = self.docs.docs();
         if self.palette.at.is_none()
-            && let Some(view) = docs.focused_view(os)
+            && let Some(view) = docs.keys_view(os)
             && !(tab && docs.editable(view).is_err())
         {
             self.quick.enter = false;
@@ -456,9 +475,14 @@ impl App {
     }
 
     /// TEXT (a typed character, or an input method's preedit or commit) for the field or the file's view that has the focus
-    /// in window OS, or for the field of the list that has it. A preedit shows nowhere in the field's value.
+    /// in window OS, or for the field of the list that has it. A preedit shows nowhere in the field's value. What is typed while
+    /// a strip has the keys goes to the text under it, and the keys with it: only Enter, Tab and Esc are the strip's.
     pub(crate) fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
-        if let Some(view) = self.docs.docs().focused_view(os) {
+        if matches!(text, TextEv::Commit(_)) && self.in_strip(os) {
+            self.leave_strip(os);
+        }
+        if let Some(view) = self.docs.docs().keys_view(os) {
+            self.hush(os);
             return self.view_input(b, os, view, text);
         }
         if self.docs.docs().text_target(os).is_none() {
@@ -483,14 +507,16 @@ impl App {
     pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
         // a new command ends the pick that waited for a file
         self.end_pick();
+        let said = self.hush(os);
         let docs = self.docs.documents();
-        if let Some(view) = docs.focused_view(os) {
+        if let Some(view) = docs.keys_view(os) {
             docs.drop_composing(view);
             if ends_step(id) {
                 docs.end_step(view);
             }
         }
         match self.run_command(b, os, id, args) {
+            Ok(changed) if said && !changed.redraws() => self.all_dirty(),
             Ok(changed) => changed,
             Err(e) => self.command_failed(id, &e),
         }
@@ -560,6 +586,11 @@ impl App {
             }
             "file.save" => self.save_command(os),
             "file.open-unsaved" => self.open_unsaved(os),
+            "file.open-changed" => self.open_changed(os),
+            "file.show-kept" => self.show_kept(os),
+            "notices.copy-path" => self.copy_notice_path(os, None),
+            "strip.focus" | "file.compare" | "file.keep-mine" | "file.keep-disk"
+            | "file.close-changed" | "file.look-again" => self.strip_command(os, id, None),
             "focus.next" | "focus.previous" => {
                 let docs = self.docs.documents();
                 docs.walk_focus(os, id == "focus.previous");

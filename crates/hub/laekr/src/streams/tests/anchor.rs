@@ -12,6 +12,7 @@ use crate::streams::edit::{By, agent_writer, take_disk, whole_text_events};
 use einherjar::history::{EditHistory, Landing, Start, StepClaim};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+use runstav::methods::files::Privacy;
 use skra::BadWhy;
 use spor::{Cause, TakeFrom, WriterKind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,12 +102,20 @@ impl Proj {
         EventId { writer: run.w, seq }
     }
 
-    /// A new run with writer number `n` opens the file: its `Base` is in the journal.
+    /// A new run with writer number `n` opens the file: its `Base` and the text are in the journal.
     fn open(&self, b: &saman::Blocking, n: u8) -> Run {
         let text = self.disk(b);
         let j = self.journal(b);
-        j.base(b, self.doc(), hash(&text), Some(&self.file()))
-            .unwrap();
+        let bytes = text.clone().into_bytes();
+        let (hash, file) = (hash(&text), self.file());
+        j.base_text(
+            b,
+            self.doc(),
+            hash,
+            Some(&file),
+            Box::new(move || Ok(bytes)),
+        )
+        .unwrap();
         j.sync(b).unwrap();
         Run {
             w: run_writer(n),
@@ -543,15 +552,20 @@ case!(a_write_to_a_file_whose_text_is_not_known_says_so, b, {
 impl Proj {
     /// The hub takes the file as it is now, as the disk's change.
     async fn takes_the_file(&self, b: &saman::Blocking) {
+        self.tries_the_file(b).await.unwrap();
+    }
+
+    /// [`Proj::takes_the_file`], which the hub can refuse.
+    async fn tries_the_file(&self, b: &saman::Blocking) -> villa::Result<u32> {
         let (s, root, text) = (self.trunk, self.dir.clone(), self.disk(b));
         self.svc
             .call(move |b, st| {
                 let w = tool_writer(st, crate::streams::sessions::DISK_BASE, &root).unwrap();
                 let path = Path::new("a.txt");
-                take_disk(b, st, s, path, Some(&text), By(w, None), &Cause::default()).unwrap();
+                take_disk(b, st, s, path, Some(&text), By(w, None), &Cause::default())
             })
             .await
-            .unwrap();
+            .unwrap()
     }
 }
 
@@ -1457,6 +1471,464 @@ case!(
     }
 );
 
+// ---- files that the hub keeps no text of ----
+
+impl Proj {
+    /// The hub answers `word` for every file from now on.
+    fn answers(&self, word: &Arc<std::sync::Mutex<Privacy>>) {
+        let word = Arc::clone(word);
+        self.svc.set_hooks(Hooks {
+            private: Arc::new(move |paths: Vec<PathBuf>| {
+                Ok(vec![*saman::lock(&word); paths.len()])
+            }),
+            ..Hooks::default()
+        });
+    }
+
+    /// Every text that the hub holds of the file: the events of the stream and the rows of the quarantine.
+    async fn held(&self) -> String {
+        format!("{:?} {:?}", self.events().await, self.rows().await)
+    }
+
+    /// What `streams/text` answers for the file.
+    async fn text_method(&self) -> Result<Option<String>, String> {
+        let p = runstav::methods::streams::TextParams {
+            stream: self.trunk.0,
+            path: "a.txt".to_owned(),
+            from_byte: None,
+            max_bytes: None,
+        };
+        self.svc
+            .text(p, false)
+            .await
+            .map(|(answer, ..)| answer.text)
+            .map_err(|e| e.message().to_owned())
+    }
+}
+
+case!(a_saved_private_file_is_read_from_the_disk, b, {
+    // with a text that the hub had before, and with a file that it never had
+    for had in [true, false] {
+        let mut p = proj("v0\n", b).await;
+        if had {
+            p.takes_the_file(b).await;
+        }
+        let word = Arc::new(std::sync::Mutex::new(Privacy::Ignored));
+        p.answers(&word);
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "x");
+        p.intake().await;
+        let got = p.text_method().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("Save the file")),
+            "{had}: {got:?}"
+        );
+        p.save(b, &mut r);
+        p.intake().await;
+        assert_eq!(p.text_method().await, Ok(Some("v0\nx".to_owned())), "{had}");
+        let history = p.read().await;
+        assert!(
+            matches!(&history, Err(why) if why.contains("keeps no history")),
+            "{had}: {history:?}"
+        );
+        // a denied file is read by nobody
+        *saman::lock(&word) = Privacy::Denied;
+        let got = p.text_method().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("keeps no history")),
+            "{had}: {got:?}"
+        );
+    }
+});
+
+case!(
+    the_intake_keeps_no_text_of_a_secret_file_in_a_stream_or_in_the_quarantine,
+    b,
+    {
+        for word in [Privacy::Denied, Privacy::Ignored] {
+            let mut p = proj("v0\n", b).await;
+            // the hub has the file's text from before it was private
+            p.takes_the_file(b).await;
+            let before = p.events().await;
+            p.answers(&Arc::new(std::sync::Mutex::new(word)));
+            let mut r = p.open(b, 7);
+            p.type_text(b, &mut r, "SECRETWORD");
+            p.intake().await;
+            assert_eq!(p.events().await, before, "{word:?}");
+            let rows = p.rows().await;
+            assert!(
+                matches!(&rows[..], [k] if matches!(k.why, BadWhy::Private { .. })),
+                "{word:?}: {rows:?}"
+            );
+            assert!(!p.held().await.contains("SECRET"), "{word:?}");
+            // a new file that the hub does not have: no document is made for it either
+            let mut p = proj("", b).await;
+            p.answers(&Arc::new(std::sync::Mutex::new(word)));
+            typed_in_a_new_file(b, &mut p);
+            p.intake().await;
+            assert_eq!(p.events().await, Vec::new(), "{word:?}");
+        }
+    }
+);
+
+case!(a_file_that_becomes_secret_gives_the_hub_no_more_text, b, {
+    let mut p = proj("v0\n", b).await;
+    let word = Arc::new(std::sync::Mutex::new(Privacy::Normal));
+    p.answers(&word);
+    let mut r = p.open(b, 7);
+    let first = p.type_text(b, &mut r, "a");
+    p.intake().await;
+    // the stream has it, on the version that the `Base` gave
+    assert_eq!(p.event(first.id).await.op, first.op);
+    let before = p.events().await;
+
+    *saman::lock(&word) = Privacy::Denied;
+    p.type_text(b, &mut r, "SECRET");
+    p.intake().await;
+    p.type_text(b, &mut r, "WORD");
+    p.intake().await;
+    assert_eq!(p.events().await, before);
+    assert!(!p.held().await.contains("SECRET"));
+    let rows = p.rows().await;
+    assert_eq!(rows.len(), 1, "one row, not one for each pass: {rows:?}");
+    // the hub's text is behind what the editor holds: no reader gets it as the truth
+    let unsaved = p.svc.unsaved_texts(&p.dir).await.unwrap();
+    assert!(unsaved.texts.is_empty(), "{unsaved:?}");
+    assert!(
+        matches!(&unsaved.unknown[..], [(at, _)] if at == "a.txt"),
+        "{unsaved:?}"
+    );
+
+    // normal again: the typing has no version to stand on until the save, which brings the file's text
+    *saman::lock(&word) = Privacy::Normal;
+    p.type_text(b, &mut r, "b");
+    p.intake().await;
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("v0\naSECRETWORDb".to_owned())));
+    let unsaved = p.svc.unsaved_texts(&p.dir).await.unwrap();
+    assert_eq!(unsaved.unknown, Vec::new(), "{unsaved:?}");
+});
+
+case!(typing_in_a_private_file_keeps_one_row, b, {
+    let mut p = proj("v0\n", b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    for _ in 0..1000 {
+        p.type_text(b, &mut r, "x");
+        p.intake().await;
+    }
+    let bases = p.bases().await;
+    let kept: Vec<_> = bases
+        .iter()
+        .filter(|r| {
+            r.why
+                .as_deref()
+                .is_some_and(|w| w.starts_with(spor::WITHHELD))
+        })
+        .collect();
+    assert!(matches!(&kept[..], [r] if r.unsaved), "{}", bases.len());
+    assert!(bases.len() <= 2, "{}", bases.len());
+    let got = p.text_method().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("Save the file")),
+        "{got:?}"
+    );
+});
+
+// nobody can tell what the file is: nothing is taken and nothing is passed, so the answer comes with the word
+impl Proj {
+    /// Types in the file that the hub has, while `hooks` cannot say what it is; then lets them say that it is normal.
+    async fn types_while_the_hub_cannot_tell(&mut self, b: &saman::Blocking, hooks: Hooks) {
+        self.takes_the_file(b).await;
+        let before = self.events().await;
+        self.svc.set_hooks(hooks);
+        let mut r = self.open(b, 7);
+        let typed = self.type_text(b, &mut r, "SECRETWORD");
+        self.intake().await;
+        assert_eq!(self.events().await, before);
+        assert!(!self.held().await.contains("SECRET"));
+        assert_eq!(self.rows().await, Vec::new());
+        let unsaved = self.svc.unsaved_texts(&self.dir).await.unwrap();
+        assert!(unsaved.texts.is_empty(), "{unsaved:?}");
+        assert!(
+            matches!(&unsaved.unknown[..], [(at, why)] if at == "a.txt" && why.words.contains("cannot tell")),
+            "{unsaved:?}"
+        );
+        assert!(self.read().await.is_err());
+        // the next event asks again, and the position was not moved
+        self.answers(&Arc::new(std::sync::Mutex::new(Privacy::Normal)));
+        self.intake().await;
+        // the stream names the document itself, so the op is not the journal's one
+        let got = self.event(typed.id).await.op;
+        assert!(
+            matches!(&got, Op::Insert { pos: 3, text, .. } if &**text == "SECRETWORD"),
+            "{got:?}"
+        );
+        assert_eq!(self.read().await, Ok(Some("v0\nSECRETWORD".to_owned())));
+    }
+}
+
+case!(
+    a_hub_that_cannot_tell_keeps_the_position_and_says_not_known,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let hooks = Hooks {
+            private: Arc::new(|paths: Vec<PathBuf>| Ok(vec![Privacy::NotKnown; paths.len()])),
+            ..Hooks::default()
+        };
+        p.types_while_the_hub_cannot_tell(b, hooks).await;
+    }
+);
+
+case!(with_nobody_to_ask_the_unsaved_text_is_not_known, b, {
+    let mut p = proj("v0\n", b).await;
+    let hooks = Hooks {
+        private: Arc::new(|_: Vec<PathBuf>| Err(villa::Error::internal("the hub ends"))),
+        ..Hooks::default()
+    };
+    p.types_while_the_hub_cannot_tell(b, hooks).await;
+});
+
+case!(a_read_of_a_private_file_says_not_known_until_the_save, b, {
+    let mut p = proj("v0\n", b).await;
+    p.takes_the_file(b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.intake().await;
+    assert!(
+        matches!(p.read().await, Err(why) if why.contains("git ignores it")),
+        "the hub's text is behind the editor's"
+    );
+    assert!(
+        p.tries_the_file(b).await.is_err(),
+        "the file is behind, too"
+    );
+    p.save(b, &mut r);
+    p.intake().await;
+    let got = p.read().await;
+    assert!(got.is_err(), "never the older text: {got:?}");
+});
+
+// the file is the full truth: a take of the disk is the version that the stream has again
+case!(a_take_of_the_disk_after_a_private_save_ends_not_known, b, {
+    let mut p = proj("v0\n", b).await;
+    p.takes_the_file(b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.save(b, &mut r);
+    p.intake().await;
+    p.takes_the_file(b).await;
+    assert_eq!(p.read().await, Ok(Some("v0\nx".to_owned())));
+});
+
+case!(
+    typing_after_a_private_save_is_not_known_until_its_own_save,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        p.takes_the_file(b).await;
+        let word = Arc::new(std::sync::Mutex::new(Privacy::Ignored));
+        p.answers(&word);
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "x");
+        p.save(b, &mut r);
+        p.intake().await;
+        *saman::lock(&word) = Privacy::Normal;
+        p.type_text(b, &mut r, "b");
+        p.intake().await;
+        let got = p.read().await;
+        assert!(got.is_err(), "not known, not an older text: {got:?}");
+        assert!(
+            p.tries_the_file(b).await.is_err(),
+            "the file is not the full truth"
+        );
+        p.save(b, &mut r);
+        p.intake().await;
+        assert_eq!(p.read().await, Ok(Some("v0\nxb".to_owned())));
+    }
+);
+
+// an older hub moves the position and leaves the row of an unanswered question behind
+case!(a_row_of_an_unanswered_question_ends_with_no_news_too, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "a");
+    p.intake().await;
+    let mut row = p.bases().await.pop().unwrap();
+    (row.segment, row.offset) = (u32::MAX, 0);
+    row.why = Some(spor::UNASKED.to_owned());
+    let (root, doc) = (p.root.clone(), p.doc());
+    p.svc
+        .call(move |_b, st| st.put_journal_base(&root, doc, &row))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(p.read().await.is_err());
+    p.intake().await;
+    let got = p.read().await;
+    assert!(got.is_ok(), "{got:?}");
+});
+
+// the typing in a private file is no change from outside
+case!(the_typing_in_a_private_file_tells_the_user_nothing, b, {
+    let mut p = proj("v0\n", b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.intake().await;
+    let told = p.svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+    assert!(!told.iter().any(|e| e.kind == "notice"), "{told:?}");
+});
+
+case!(the_disk_read_asks_about_the_file_that_a_link_leads_to, b, {
+    let mut p = proj("v0\n", b).await;
+    p.svc.set_hooks(Hooks {
+        private: Arc::new(|paths: Vec<PathBuf>| {
+            let word = |at: &PathBuf| match at.ends_with("held.key") {
+                true => Privacy::Denied,
+                false => Privacy::Ignored,
+            };
+            Ok(paths.iter().map(word).collect())
+        }),
+        ..Hooks::default()
+    });
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.intake().await;
+    p.save(b, &mut r);
+    p.intake().await;
+    assert_eq!(p.text_method().await, Ok(Some("v0\nx".to_owned())));
+    for (name, reads) in [("plain.txt", true), ("held.key", false)] {
+        let other = p.dir.join(name);
+        eitri::fs::write(b, &other, "there\n").unwrap();
+        eitri::fs::remove_file(b, p.file()).unwrap();
+        eitri::fs::symlink(b, &other, p.file()).unwrap();
+        let got = p.text_method().await;
+        match reads {
+            true => assert_eq!(got, Ok(Some("there\n".to_owned()))),
+            false => assert!(
+                matches!(&got, Err(why) if why.contains("keeps no history")),
+                "{got:?}"
+            ),
+        }
+    }
+    // a file over the limit of a read is not read
+    eitri::fs::remove_file(b, p.file()).unwrap();
+    eitri::fs::write(b, p.file(), vec![b'a'; (64 << 20) + 1]).unwrap();
+    let got = p.text_method().await.map(|t| t.map(|t| t.len()));
+    assert!(
+        matches!(&got, Err(why) if why.contains("keeps no history")),
+        "{got:?}"
+    );
+});
+
+// between the answer and the read, a folder of the path becomes a link to another one
+case!(
+    the_disk_read_follows_no_link_that_came_after_the_question,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "x");
+        p.save(b, &mut r);
+        p.intake().await;
+        let (sub, other, was) = (p.dir.join("sub"), p.dir.join("other"), p.dir.join("was"));
+        for (dir, text) in [(&sub, "mine\n"), (&other, "SECRET\n")] {
+            eitri::fs::create_dir_all(b, dir).unwrap();
+            eitri::fs::write(b, dir.join("held.txt"), text).unwrap();
+        }
+        eitri::fs::remove_file(b, p.file()).unwrap();
+        eitri::fs::symlink(b, sub.join("held.txt"), p.file()).unwrap();
+        assert_eq!(p.text_method().await, Ok(Some("mine\n".to_owned())));
+
+        p.svc.set_hooks(Hooks {
+            private: Arc::new(move |paths: Vec<PathBuf>| {
+                saman::block_in_place(|b| {
+                    eitri::fs::rename(b, &sub, &was).unwrap();
+                    eitri::fs::symlink(b, &other, &sub).unwrap();
+                });
+                Ok(vec![Privacy::Ignored; paths.len()])
+            }),
+            ..Hooks::default()
+        });
+        let got = p.text_method().await;
+        assert!(
+            matches!(&got, Err(why) if why.contains("keeps no history")),
+            "{got:?}"
+        );
+    }
+);
+
+// a journal that was made again starts at a lower place than the rows of the one before it
+case!(a_row_of_an_older_journal_does_not_hide_a_withheld_one, b, {
+    let mut p = proj("v0\n", b).await;
+    p.takes_the_file(b).await;
+    let s = p.trunk;
+    let doc = p
+        .svc
+        .call(move |b, st| st.paths(b, s))
+        .await
+        .unwrap()
+        .unwrap()[Path::new("a.txt")];
+    let row = spor::JournalBase {
+        segment: 9,
+        offset: 0,
+        hash: hash("v0\n"),
+        stream: s,
+        stream_doc: doc,
+        anchor: Some(Version::default()),
+        why: None,
+        unsaved: false,
+        rel: Some(PathBuf::from("a.txt")),
+        replaces: None,
+    };
+    let (root, journal) = (p.root.clone(), p.doc());
+    p.svc
+        .call(move |_b, st| st.put_journal_base(&root, journal, &row))
+        .await
+        .unwrap()
+        .unwrap();
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "x");
+    p.intake().await;
+    let bases = p.bases().await;
+    assert!(bases.iter().all(|r| r.segment != 9), "{bases:?}");
+    let got = p.text_method().await;
+    assert!(
+        matches!(&got, Err(why) if why.contains("Save the file")),
+        "{got:?}"
+    );
+});
+
+// the editor opened the private file and typed nothing: the typing after it is normal again stands on that opening
+case!(
+    a_private_opening_with_no_typing_lets_no_later_typing_stand_on_an_older_text,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        let word = Arc::new(std::sync::Mutex::new(Privacy::Normal));
+        p.answers(&word);
+        let mut r = p.open(b, 7);
+        p.type_text(b, &mut r, "a");
+        p.save(b, &mut r);
+        p.intake().await;
+        *saman::lock(&word) = Privacy::Denied;
+        p.write(b, "v1\n");
+        let mut r = p.open(b, 8);
+        p.intake().await;
+        *saman::lock(&word) = Privacy::Normal;
+        p.type_text(b, &mut r, "b");
+        p.intake().await;
+        let got = p.read().await;
+        assert!(got.is_err(), "not known, not an older text: {got:?}");
+    }
+);
 // ---- the model ----
 //
 // Two projects on one branch name, each with `a.txt`, over one service. Each typed, outside or agent piece is one

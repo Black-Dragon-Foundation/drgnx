@@ -7,8 +7,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use skjal::{
-    Conflict, DocEvent, DocState, Docs, Document, Sel, StreamPort, View, Wrap, restore,
-    scratch_stream,
+    Conflict, DocEvent, DocState, Docs, Document, Found, OnDisk, Sel, StreamPort, View, Wrap,
+    restore, scratch_stream,
 };
 use skra::{DocId, Event, EventId, Journal, JournalPos, Op, Version, WriterId};
 use vefr::Edit;
@@ -182,8 +182,10 @@ fn a_save_that_landed_with_an_error_leaves_the_document_on_the_new_text() {
         drop(d.save_job().expect("the job"));
         eitri::fs::write(b, &path, "hello world").expect("the write landed");
         d.save_failed(&skjal::SaveFailed {
-            error: villa::Error::io("a folder was not synced".to_string()),
+            error: Box::new(villa::Error::io("a folder was not synced".to_string())),
+            why: None,
             found: Some(Some(skra::content_hash(b"hello world"))),
+            gone: false,
             written: true,
         })
         .expect("the save ends");
@@ -345,7 +347,7 @@ fn assert_conflicted(doc: &Document, file: &str) {
         matches!(
             doc.state(),
             DocState::Conflicted {
-                why: Conflict::OutsideChange { hash: Some(h) },
+                why: Conflict::DiskChanged { hash: h },
                 since: Some(_),
             } if *h == now
         ),
@@ -474,18 +476,18 @@ fn a_deleted_file_makes_the_document_conflicted_not_closed() {
         let path = file(b, &sb, "a.txt", "hello");
         let mut d = Document::open_bytes(&path, b"hello", None).with_journal_root(root.clone());
         d.edit(b, ME, ins(5, "!")).expect("typing");
-        d.transition(DocEvent::DiskChanged { hash: None })
-            .expect("the file is gone");
+        let gone = OnDisk::of(Found::Gone);
+        assert!(d.look(&gone).expect("the file is gone").is_none());
         d.sync_journal(b).expect("sync");
         eitri::fs::remove_file(b, &path).expect("deleted");
-        let back = Document::restore_text(b, &root, &path, None, None).expect("the text is there");
+        let back = Document::restore_text(b, &root, &path, &gone, None).expect("the text is there");
         for doc in [&d, &back] {
             assert_eq!(text(doc), "hello!");
             assert!(
                 matches!(
                     doc.state(),
                     DocState::Conflicted {
-                        why: Conflict::OutsideChange { hash: None },
+                        why: Conflict::Gone,
                         ..
                     }
                 ),
@@ -496,11 +498,46 @@ fn a_deleted_file_makes_the_document_conflicted_not_closed() {
         // a file with nothing unsaved that is gone is not found
         let other = sb.home().join("b.txt");
         assert_eq!(
-            Document::restore_text(b, &root, &other, None, None)
+            Document::restore_text(b, &root, &other, &gone, None)
                 .err()
                 .map(|e| e.kind()),
             Some(villa::Kind::NotFound)
         );
+    })
+    .unwrap();
+}
+
+/// A save tells a file that is gone, or its folder, from one that it cannot write.
+#[test]
+fn a_save_with_no_file_to_write_over_says_that_the_file_is_gone() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let folder = sb.home().join("folder");
+        let path = folder.join("a.txt");
+        let open = || {
+            eitri::fs::create_dir_all(b, &folder).expect("a folder");
+            eitri::fs::write(b, &path, "hello").expect("the file");
+            let mut d = Document::open_file(b, &path, false).expect("open");
+            d.edit(b, ME, ins(5, "!")).expect("typing");
+            d
+        };
+        let why = |d: &Document| match d.state() {
+            DocState::Conflicted { why, .. } => why.clone(),
+            state => panic!("the save ended well: {state:?}"),
+        };
+        let mut d = open();
+        eitri::fs::remove_file(b, &path).expect("deleted");
+        d.save(b).expect_err("the file is gone");
+        assert_eq!(why(&d), Conflict::Gone);
+        let mut d = open();
+        eitri::fs::remove_dir_all(b, &folder).expect("deleted");
+        d.save(b).expect_err("the folder is gone");
+        assert_eq!(why(&d), Conflict::Gone);
+        // the user puts the file back, and there is still no folder
+        d.transition(skjal::DocEvent::KeepMine).expect("keep mine");
+        d.save(b).expect_err("no folder");
+        assert!(matches!(why(&d), Conflict::SaveFailed { .. }));
+        assert_eq!(text(&d), "hello!");
     })
     .unwrap();
 }

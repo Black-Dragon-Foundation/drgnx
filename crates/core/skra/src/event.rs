@@ -133,6 +133,30 @@ pub struct Event {
     pub op: Op,
 }
 
+impl Event {
+    /// The edit that a text event makes, with its stamp; none for any other event.
+    pub fn edit(&self) -> Option<(vefr::Edit, vefr::Stamp)> {
+        let edit = match &self.op {
+            Op::Insert { pos, text, .. } => vefr::Edit {
+                at: *pos,
+                del: 0,
+                ins: text.clone(),
+            },
+            Op::Delete { pos, len, .. } => vefr::Edit {
+                at: *pos,
+                del: *len,
+                ins: String::new(),
+            },
+            _ => return None,
+        };
+        let stamp = vefr::Stamp {
+            writer: vefr::WriterKey(self.id.writer.0),
+            seq: self.id.seq,
+        };
+        Some((edit, stamp))
+    }
+}
+
 /// The documents' text at a version: what compaction and checkpoints fold the events before it into.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Snapshot {
@@ -164,7 +188,8 @@ pub struct Disk {
     pub doc: DocId,
     /// The document's file.
     pub path: Option<PathBuf>,
-    /// What the document's own text took of it, as a step of the writer for the disk; none when it had it all already.
+    /// What the document's own text took of it, as a step of the writer for the disk, or of the user who chose to keep
+    /// their own lines; none when it had it all already.
     pub step: Option<Step>,
     /// The hash of the text that the file has now.
     pub file: [u8; 32],
@@ -289,7 +314,7 @@ pub(crate) fn put_var(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
-fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+pub(crate) fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
     put_var(out, b.len() as u64);
     out.extend_from_slice(b);
 }
@@ -320,7 +345,7 @@ fn put_name(out: &mut Vec<u8>, name: Option<&str>) {
     }
 }
 
-fn put_git(out: &mut Vec<u8>, head: Option<&Head>) {
+pub(crate) fn put_git(out: &mut Vec<u8>, head: Option<&Head>) {
     out.push(u8::from(head.is_some()));
     if let Some(head) = head {
         put_name(out, head.branch.as_deref());
@@ -652,7 +677,7 @@ impl<'a> Reader<'a> {
         Some(v)
     }
 
-    fn bytes(&mut self) -> Option<Vec<u8>> {
+    pub(crate) fn bytes(&mut self) -> Option<Vec<u8>> {
         let n = self.var()? as usize;
         Some(self.take(n)?.to_vec())
     }
@@ -686,7 +711,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The git head ([`put_git`]).
-    fn git(&mut self) -> Option<Option<Head>> {
+    pub(crate) fn git(&mut self) -> Option<Option<Head>> {
         match self.u8()? {
             0 => Some(None),
             1 => Some(Some(Head {

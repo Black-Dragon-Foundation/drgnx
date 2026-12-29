@@ -66,8 +66,9 @@ impl Unsaved {
     }
 }
 
-/// The notice for the journal U, which cannot be read and stays where it is. HOME in it is `~`.
-pub(crate) fn unread(u: &Unread, home: Option<&Path>) -> Notice {
+/// The notice for the journal U, which cannot be read and stays where it is: its path is the last line, and a button copies
+/// it.
+pub(crate) fn unread(u: &Unread) -> Notice {
     let name = u.path.as_deref().and_then(Path::file_name);
     let of = name.map_or_else(
         || "a file".to_owned(),
@@ -85,10 +86,11 @@ pub(crate) fn unread(u: &Unread, home: Option<&Path>) -> Notice {
         source: "editor".into(),
         level: Level::Error,
         title: "Unsaved text cannot be read".to_owned(),
-        text: format!(
-            "{why} It is kept in {}.",
-            crate::start::shown_path(&u.folder, home)
-        ),
+        text: format!("{why} It is kept in:\n{}", u.folder.display()),
+        actions: vec![Action {
+            id: crate::models::notices::COPY_PATH.to_owned(),
+            label: "Copy the path".to_owned(),
+        }],
         key: Some(DedupTag(format!("unread:{}", path_text::encode(key)))),
         ..Notice::default()
     }
@@ -166,10 +168,8 @@ impl App {
         if self.project.as_ref().map(|p| p.root()) != Some(root) {
             return false;
         }
-        let env = stig::Env::process();
-        let home = env.home().map(Path::new);
         for u in &found.unread {
-            self.notices.post(unread(u, home));
+            self.notices.post(unread(u));
         }
         let files = &found.files;
         // a file that was typed in since the start is not one of the last time
@@ -330,6 +330,11 @@ impl App {
             return;
         }
         let why = now.as_ref().map(ToString::to_string).unwrap_or_default();
+        // a save needs no journal, and a full disk may still take one
+        let what = match &now {
+            Some(Trouble::DiskFull) => "Free some space, or save your files.",
+            _ => "Save your files.",
+        };
         self.notices.post(Notice {
             source: "editor".into(),
             level: Level::Warning,
@@ -342,7 +347,7 @@ impl App {
                     if let Some(first) = why.get_mut(..1) {
                         first.make_ascii_uppercase();
                     }
-                    format!("{why}. A crash would lose it.")
+                    format!("{why}. A crash would lose it. {what}")
                 }
             },
             clear: now.is_none(),
@@ -378,7 +383,9 @@ impl App {
             level: Level::Info,
             life: Life::Condition,
             title: "The editor closes when the save ends".to_owned(),
-            text: "If you close it now, your text is kept.".to_owned(),
+            text: "It closes also when you close this notice. \u{201c}Close now\u{201d} does not wait, and your \
+                   text is kept."
+                .to_owned(),
             actions: vec![Action {
                 id: "window.close".to_owned(),
                 label: "Close now".to_owned(),
@@ -427,6 +434,14 @@ impl App {
     pub fn unsaved_rows(&mut self) -> Vec<String> {
         match &self.explorer {
             Some(x) => x.unsaved_rows(&mut self.engine),
+            None => Vec::new(),
+        }
+    }
+
+    /// The Explorer's rows whose file is gone from the disk, for a test: their names.
+    pub fn gone_rows(&mut self) -> Vec<String> {
+        match &self.explorer {
+            Some(x) => x.gone_rows(&mut self.engine),
             None => Vec::new(),
         }
     }

@@ -146,6 +146,46 @@ fn the_triggers_name_their_reason() {
     assert_eq!(why_due(&[a, b], &q, df(50), 0, &|_| true), None);
 }
 
+// [D] (review of the flat folder, 2026-12-28: the total was far too low between two reads) While one size is not read the
+// total is not known: the quota, `total` and the shares give no reason, and the free space gives its own as before. The
+// report counts what is not read.
+#[test]
+fn a_total_with_a_size_that_is_not_read_gives_no_reason() {
+    let df = |gb: u64| Df {
+        total: 100 * GB,
+        avail: gb * GB,
+    };
+    let mut q = policy();
+    q.quota = Some(GB);
+    let all = [item("a", 60 * GB), item("b", GB)];
+    assert!(why_due(&all, &q, df(50), 0, &|_| true).is_some());
+    let mut some = all;
+    some[1].sizing = super::Sizing::Measuring;
+    for p in [&q, &policy()] {
+        assert_eq!(why_due(&some, p, df(50), 0, &|_| true), None);
+        assert!(matches!(
+            why_due(&some, p, df(1), 0, &|_| true),
+            Some(Why::Floor { .. })
+        ));
+        assert!(matches!(
+            why_due(&some, p, df(5), 0, &|_| true),
+            Some(Why::Clean { .. })
+        ));
+    }
+    // an unknown folder counts for no limit
+    some[1].kind = ItemKind::Unknown;
+    assert!(why_due(&some, &q, df(50), 0, &|_| true).is_some());
+}
+
+#[test]
+fn the_use_of_a_kind_says_how_many_sizes_are_not_read() {
+    let mut items = [item("a", GB), item("b", GB)];
+    items[1].sizing = super::Sizing::Measuring;
+    let of = super::classes(&items, 0, &Default::default(), &policy());
+    assert_eq!(of.len(), 1);
+    assert_eq!((of[0].items, of[0].measuring), (2, 1));
+}
+
 // A share starts a pass only when a pass can take something of its class: what is in use, kept or new stays.
 #[test]
 fn a_share_of_which_nothing_may_go_starts_no_pass() {

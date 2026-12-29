@@ -30,7 +30,7 @@ local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
     "excerpts", "minimap", "icon", "switch", "field", "items", "embed", "keycap", "list_row", "section", "notice",
-    "pane_head" }) do
+    "pane_head", "strip" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -254,10 +254,12 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     "muted" => Style::Muted,
                     "subtle" => Style::Subtle,
                     "code" => Style::Code,
+                    "compare" => Style::Compare,
                     "heading" => Style::Heading,
                     "display" => Style::Display,
                     "italic" => Style::Italic,
                     "label" => Style::Label,
+                    "medium" => Style::LabelMedium,
                     "name" => Style::LabelStrong,
                     "small" => Style::Small,
                     "section" => Style::Section,
@@ -277,12 +279,40 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.wrap();
                 }
             }
+            // a text that a row may make narrower than its words, and the most of a row too narrow that it has
+            "cut" => {
+                if truthy(&v) {
+                    b.cut();
+                }
+            }
+            // a path: its folder is cut, and its last name stays whole
+            "cut_folder" => {
+                if truthy(&v) {
+                    b.cut_folder();
+                }
+            }
+            "share" => {
+                b.share(num(&v).ok_or_else(|| err("`share` is a number"))? as f32);
+            }
+            // the most width of a block of a row
+            "most" => {
+                b.at_most(Lp(num(&v).ok_or_else(|| err("`most` is a number"))? as f32));
+            }
             "flat" => {
                 if truthy(&v) {
                     b.flat();
                 }
             }
-            // a button: the small one, other words than its command's title, and a dot in the place of its icon
+            // a button: the small one, the one beside the first, other words than its command's title, the cap of its key,
+            // and a dot in the place of its icon
+            "quiet" => {
+                if truthy(&v) {
+                    b.quiet();
+                }
+            }
+            "cap" => {
+                b.key_hint(&s()?);
+            }
             "small" => {
                 if truthy(&v) {
                     b.small();
@@ -547,7 +577,7 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
             apply(ctx, &mut b, opts(&args, 2))?;
             none()
         }
-        "row" | "column" | "card" | "stack" | "list_row" | "pane_head" => {
+        "row" | "column" | "card" | "stack" | "list_row" | "pane_head" | "strip" => {
             let f = func(&args, name)?;
             let o = opts(&args, 0);
             let lv = level(&o)?;
@@ -559,6 +589,7 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
                     "stack" => ui.stack(|u| inner(u)),
                     "list_row" => ui.list_row(|u| inner(u)),
                     "pane_head" => ui.pane_head(|u| inner(u)),
+                    "strip" => ui.strip(|u| inner(u)),
                     _ => ui.card(lv, |u| inner(u)),
                 };
                 id = Some(b.id());

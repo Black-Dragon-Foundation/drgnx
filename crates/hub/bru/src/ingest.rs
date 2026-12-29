@@ -221,12 +221,13 @@ fn apply(
     let mut out = Ingested::default();
     // for a take of the disk: each file's text, and the version it is when it has no event of this batch
     let mut held: Vec<(DocId, [u8; 32], Version)> = Vec::new();
+    let mut from_disk: Vec<PathBuf> = Vec::new();
     for (path, content) in files {
         // what the user typed there is in no file and not in the stream: no change of the file is put beside it
         let marked = disk
             && match docs.get(&path).copied() {
-                Some(doc) => st.not_known(doc)?,
-                None => st.not_known_at(s, &path)?,
+                Some(doc) => st.not_known_for_disk(doc)?,
+                None => st.not_known_for_disk_at(s, &path)?,
             };
         if marked {
             st.notice(
@@ -241,6 +242,9 @@ fn apply(
             out.not_known.push(path);
             continue;
         }
+        if disk {
+            from_disk.push(path.clone());
+        }
         match (docs.get(&path).copied(), content) {
             (None, None) => {}
             (None, Some(bytes)) => {
@@ -250,7 +254,11 @@ fn apply(
                 out.files += 1;
             }
             (Some(doc), None) => {
-                if st.doc_at(b, s, doc, seen)?.exists {
+                let was = match disk {
+                    true => st.doc_at_any(b, s, doc, seen)?,
+                    false => st.doc_at(b, s, doc, seen)?,
+                };
+                if was.exists {
                     let id = e.push(std::mem::take(&mut front), Op::Remove { doc });
                     front = vec![id];
                     out.files += 1;
@@ -277,7 +285,10 @@ fn apply(
                 } else {
                     seen.clone()
                 };
-                let at = st.doc_at(b, s, doc, &base)?;
+                let at = match disk {
+                    true => st.doc_at_any(b, s, doc, &base)?,
+                    false => st.doc_at(b, s, doc, &base)?,
+                };
                 held.push((doc, content_hash(&bytes), Version::of(at.parents.clone())));
                 let edits = char_edits(&at.text, &new);
                 if edits.is_empty() {
@@ -332,6 +343,9 @@ fn apply(
         let taken = st.take_on_disk(b, s, &e.evs, cause, from, rows)?;
         out.events = taken.added;
     }
+    for path in &from_disk {
+        st.disk_taken(s, path)?;
+    }
     Ok(out)
 }
 
@@ -366,6 +380,9 @@ pub fn ingest_files(
 
 /// The files of commit `c` as the git writer's edits against the stream now. A file of the stream that the commit has
 /// not is removed.
+///
+/// No product code may call this yet: a restore of a commit that a private file was left out of is not handled in all
+/// cases.
 pub fn ingest_commit(
     b: &saman::Blocking,
     st: &mut Store,
@@ -378,8 +395,9 @@ pub fn ingest_commit(
         .map_err(io_err("reading a git commit failed"))?
         .tree()
         .map_err(io_err("reading a git tree failed"))?;
+    let walk = st.walk(b, s)?;
     let mut files: BTreeMap<PathBuf, Option<Vec<u8>>> =
-        st.paths(b, s)?.into_keys().map(|p| (p, None)).collect();
+        walk.files.into_keys().map(|p| (p, None)).collect();
     let entries = tree
         .traverse()
         .breadthfirst
@@ -395,12 +413,15 @@ pub fn ingest_commit(
                 .map_err(io_err("reading a git blob failed"))?;
             let path = PathBuf::from(entry.filepath.to_string());
             plain(&path)?;
-            files.insert(path, Some(blob.data.clone()));
+            // a file that the walk leaves out is not changed, and not removed
+            if !walk.left_out.contains_key(&path) {
+                files.insert(path, Some(blob.data.clone()));
+            }
         }
     }
     let writer = git_writer(st, c)?;
     let seen = st.stream_version(b, s)?;
-    apply(
+    let mut out = apply(
         b,
         st,
         s,
@@ -412,5 +433,7 @@ pub fn ingest_commit(
         },
         TakeFrom::Git,
         false,
-    )
+    )?;
+    out.not_known.extend(walk.left_out.into_keys());
+    Ok(out)
 }

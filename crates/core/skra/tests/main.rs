@@ -6,6 +6,7 @@ mod scene;
 
 mod atomic;
 mod format;
+mod kept;
 mod log;
 mod open;
 mod pieces;

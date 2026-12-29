@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use eitri::LockFile;
 use forseti::disk::{DiskItem, ItemKind};
-use forseti::results::{Event, Gone, Name, Part, Place, Reader, Refused, State};
+use forseti::results::{Depth, Event, Gone, Name, Part, Place, Reader, Refused, State};
 use forseti::share::{Method, ShareFacts};
 use forseti::{OutputDecl, PruneDecl};
 use jord::linux::ownmount::OwnMount;
@@ -50,8 +50,8 @@ mod tests;
 mod worth;
 
 pub use clean::{Swept, let_go, restart, sweep};
-pub use durable::{Synced, sync};
-pub use flat::{Flat, flatten};
+pub use durable::{Synced, blind, sync};
+pub use flat::{Flat, Tried, flatten};
 pub use old_pool::{ID_PREFIX as OLD_POOL, empty_old_pool, old_folder_held};
 pub use worth::{Worth, worth};
 
@@ -61,6 +61,8 @@ const FILES: &str = "files";
 const WORK: &str = "work";
 /// The register's ids of the parts begin with this.
 const ID_PREFIX: &str = "part:";
+/// Between the name of a part and the number of the flat folder that has its name.
+const FLAT: &str = ".flat";
 
 /// The register's id of the part NAME.
 pub fn item_id(name: &str) -> String {
@@ -92,9 +94,20 @@ pub fn part_of(id: &str) -> Option<Part> {
     id.strip_prefix(ID_PREFIX).map(|n| Part(n.to_string()))
 }
 
+/// Whether the item ID is a flat folder (`part:<name of a part>.flat<n>`).
+pub fn is_flat(id: &str) -> bool {
+    let n = part_of(id).and_then(|p| p.0.rsplit_once(FLAT).map(|(_, n)| n.to_string()));
+    n.is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
 /// The folder of the part P under ROOT.
 pub fn dir_of(root: &Path, p: &Part) -> PathBuf {
     root.join(PARTS).join(&p.0)
+}
+
+/// Whether the part in the folder DIR is closed: nothing writes in it any more.
+pub fn is_closed(b: &saman::Blocking, dir: &Path) -> bool {
+    files::closed(b, dir).is_ok()
 }
 
 /// The bytes that the attempt ATTEMPT (`JOB.N`, the name of its folder) wrote in its own parts so far.
@@ -106,7 +119,7 @@ pub fn written(b: &saman::Blocking, root: &Path, attempt: &str) -> u64 {
         .filter(|e| {
             let name = e.file_name();
             let of = name.to_str().and_then(|n| n.strip_prefix(attempt));
-            of.is_some_and(|rest| rest.starts_with('.') && !rest.contains(".flat"))
+            of.is_some_and(|rest| rest.starts_with('.') && !rest.contains(FLAT))
         })
         .map(|e| crate::linux::disk::size(b, &e.path().join(FILES)))
         .sum()
@@ -247,7 +260,7 @@ impl Start {
     }
 }
 
-/// The lock file AT, held shared. Only a removal holds one alone, for a moment, and never of a part that a record names.
+/// The lock file AT, held shared. Only a removal holds one alone, for a moment and under the register's lock.
 fn shared_lock(b: &saman::Blocking, at: &Path) -> villa::Result<LockFile> {
     let lock = eitri::open_lock(b, at, 0o600).map_err(|e| io_err("a part's lock", e))?;
     flock(&lock, FlockOperation::NonBlockingLockShared).map_err(|e| io_err("a part's lock", e))?;
@@ -275,23 +288,40 @@ enum Taken {
     Again,
 }
 
+/// What the machine's settings say of the results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most bytes that a build copies where files are neither cloned nor overlaid (`share-copy-cap`).
+    pub copy_cap: u64,
+    /// The most parts of a result (`stack-max`).
+    pub stack_max: u32,
+}
+
 /// The results of the runner folder `root`.
 pub struct Store {
     root: PathBuf,
     /// What the file system does; none: the probe failed.
     facts: Option<ShareFacts>,
-    copy_cap: u64,
+    limits: Limits,
 }
 
 impl Store {
-    /// The results under ROOT. PROBED: what its file system does ([`super::share::probe`]). COPY_CAP: the most bytes that
-    /// a build copies where files are neither cloned nor overlaid (`share-copy-cap`).
-    pub fn new(root: &Path, probed: super::share::Probed, copy_cap: u64) -> Store {
+    /// The results under ROOT, for starts: PROBED is what its file system does ([`super::share::probe`]).
+    pub fn new(root: &Path, probed: super::share::Probed, limits: Limits) -> Store {
         Store {
             root: root.to_path_buf(),
             facts: probed.stack.is_some().then_some(probed.facts),
-            copy_cap,
+            limits,
         }
+    }
+
+    /// The results under ROOT, for their records only: the file system is not probed, and no job gets a start.
+    pub fn records(root: &Path) -> Store {
+        let limits = Limits {
+            copy_cap: 0,
+            stack_max: forseti::share::STACK_MAX,
+        };
+        Store::new(root, super::share::Probed::default(), limits)
     }
 
     /// The start of ASK's job. A job over a result gets the parts of that result, or the reason why not. A build gets the
@@ -351,13 +381,13 @@ impl Store {
         let (name, digest) = match ask.want {
             Want::Build => {
                 // one more part must fit in the mount of the jobs that run over the new result
-                let most = if stacks(facts) {
-                    facts.stack_max as usize - 1
+                let depth = if stacks(facts) {
+                    Depth::of(facts.stack_max as usize, self.limits.stack_max as usize)
                 } else {
-                    usize::MAX
+                    Depth::ANY
                 };
                 let far = |digest: &str| read(digest).map(|s| distance(&s, ask.tree));
-                match reg.results().closest(&place, most, far) {
+                match reg.results().closest(&place, depth, far) {
                     Some(r) => (r.name.clone(), source_of(&r.state)),
                     None => return Ok(None),
                 }
@@ -419,7 +449,7 @@ impl Store {
             ..facts
         };
         let cap = match ask.want {
-            Want::Build => self.copy_cap,
+            Want::Build => self.limits.copy_cap,
             Want::Over(_) => u64::MAX,
         };
         // the size is read only where bytes are copied
@@ -552,7 +582,14 @@ impl Store {
         ending: Ending,
         tree: &[(String, String)],
     ) -> villa::Result<bool> {
+        let own = item_id(&start.own.0);
         let Some(name) = start.result.clone() else {
+            // its part goes, so a register that cannot be written is no error of the job's end
+            let marked = Register::open(b, &self.root)
+                .and_then(|mut reg| reg.wrote(b, std::slice::from_ref(&own)));
+            if let Err(e) = marked {
+                annall::eline!("the results of builds: {own}: its size is not read again: {e}");
+            }
             return Ok(false);
         };
         let mut reg = Register::open(b, &self.root)?;
@@ -562,7 +599,10 @@ impl Store {
             Ending::Cut => false,
         };
         if !kept {
-            reg.results_step(b, |s| s.event(&Event::Cut { name: name.clone() }))?;
+            reg.results_step(b, |s| {
+                s.wrote(&own);
+                s.event(&Event::Cut { name: name.clone() })
+            })?;
             return Ok(false);
         }
         // the folder is closed before the record says that others may read it
@@ -574,12 +614,12 @@ impl Store {
         };
         reg.results_step(b, |s| {
             let source = s.source(b, &source)?;
+            s.wrote(&own);
             s.event(&Event::End {
                 name: name.clone(),
                 source,
                 passed: ending == Ending::Passed,
-            })?;
-            s.item(&item_id(&start.own.0), Change::Measuring)
+            })
         })?;
         Ok(true)
     }

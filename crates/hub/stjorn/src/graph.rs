@@ -147,14 +147,6 @@ async fn door(tools: &Coord) -> Result<(GraphStore, Looked), Error> {
     Ok((g, looked))
 }
 
-/// `<data>`: work.db's folder.
-fn data_dir(g: &GraphStore) -> PathBuf {
-    g.writer
-        .path()
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-}
-
 /// DIRS resolved to projects (git), on a blocking thread; an error naming git when it cannot answer for one.
 async fn resolve(dirs: Vec<PathBuf>) -> Result<ProjectCache, Error> {
     if dirs.is_empty() {
@@ -951,8 +943,23 @@ async fn compact_of(
     }))
 }
 
-/// `graph/excise`: the excise, the scrub after it, then the copies outside work.db that hold the text (removed or
-/// redacted on request).
+/// What an answer says of the older store files that it names: when they go, and NOTE, what the deletion of one costs.
+fn older_goes(
+    data: &Path,
+    older: &[PathBuf],
+    copies: &[String],
+    note: Option<&str>,
+) -> Option<String> {
+    let copies: Vec<PathBuf> = copies.iter().map(PathBuf::from).collect();
+    let goes = (norn::privacy::in_older_folders(data, older, &copies) > 0)
+        .then_some(norn::privacy::OLDER_GOES);
+    let said: Vec<&str> = goes.into_iter().chain(note).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// `graph/excise`: the excise, the scrub after it, then the copies outside work.db that hold the text, listed and kept
+/// (`held_copy`): none is removed here (the user is asked for each by name, `graph/privacy {delete_copies}`). The
+/// transcripts are redacted on request.
 async fn excise_of(
     w: &Writer,
     dirs: Option<&StoreDirs>,
@@ -999,26 +1006,52 @@ async fn excise_of(
         }
         Err(e) => tracing::warn!("the scrub after an excise failed: {e}"),
     }
-    let (work_db, kept_needles) = (writer.path().to_path_buf(), rep.needles.clone());
-    let holding = crate::clock::blocking(move |b| {
-        excise::holding(b, &excise::kept_copies(b, &work_db), &kept_needles)
+    let (data, live) = (writer.data().to_path_buf(), writer.path().to_path_buf());
+    let kept_needles = rep.needles.clone();
+    let (holding, listed, exports, only, note) = crate::clock::blocking(move |b| {
+        let found = excise::holding(
+            b,
+            &norn::privacy::kept_copies(b, &data, &live),
+            &kept_needles,
+        );
+        // the exports are the user's own files; a copy that can be the only one of newer days is never removed on request
+        let deletable = norn::privacy::deletable_copies_in(b, &data, &live);
+        let export = data.join("export");
+        let (exports, found): (Vec<PathBuf>, Vec<PathBuf>) =
+            found.into_iter().partition(|f| f.starts_with(&export));
+        let (holding, only): (Vec<PathBuf>, Vec<PathBuf>) =
+            found.into_iter().partition(|f| deletable.contains(f));
+        // what a deletion costs, said before the user is asked for it
+        let note = norn::privacy::way_back_note(b, &data, &holding);
+        let listed = as_listed(b, &holding);
+        (holding, listed, exports, only, note)
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
-    for f in holding {
-        if p.rotate_backups == Some(true) {
-            let gone = f.clone();
-            match crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await {
-                Ok(Ok(())) => {
-                    a.backups_removed.push(show(&f));
-                    continue;
-                }
-                Ok(Err(e)) => tracing::warn!("cannot remove {}: {e}", f.display()),
-                Err(e) => tracing::warn!("cannot remove {}: {e}", f.display()),
-            }
-        }
-        a.backups_holding.push(show(&f));
+    // the older folders of the hub's stores hold the text too (the streams' segments hold file texts)
+    let mut older = only;
+    if let Some(d) = dirs {
+        let (data, hub, needles) = (
+            writer.data().to_path_buf(),
+            d.hub.clone(),
+            rep.needles.clone(),
+        );
+        older.extend(
+            crate::clock::blocking(move |b| norn::privacy::older_holding(b, &data, &hub, &needles))
+                .await
+                .map_err(|e| internal(e.to_string()))?,
+        );
     }
+    // kept, so that `graph/privacy` names them again until they are gone: once the values are blanked, nothing could
+    // find them again
+    norn::privacy::hold(&writer, &[&holding[..], &older[..]].concat())
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    a.backups_holding = holding.iter().map(|f| show(f)).collect();
+    a.backups_listed = listed;
+    a.exports_holding = exports.iter().map(|f| show(f)).collect();
+    a.older_holding = older.iter().map(|f| show(f)).collect();
+    a.older_goes = older_goes(writer.data(), &older, &a.backups_holding, note);
     if let Some(d) = dirs {
         // the transcripts are searched and rewritten on a blocking thread of the runtime: each with whether it was redacted
         let marker = excise::marker(rep.tx);
@@ -2035,7 +2068,7 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
     let judged = looked.search();
     let dir = match &p.out {
         Some(o) => PathBuf::from(o.as_str()),
-        None => data_dir(&g).join("export"),
+        None => g.writer.data().join("export"),
     };
     let project = match p.project {
         Some(name) => {
@@ -2127,7 +2160,7 @@ pub fn backup_policy(hub: &hattr::Settings) -> backup::Policy {
 /// recorded for `status.store` and the doctor (the nightly timer's body, and `graph/backup`'s).
 pub async fn run_backup(g: &GraphStore, hub: &hattr::Settings) -> api::BackupAnswer {
     let policy = backup_policy(hub);
-    let dir = data_dir(g).join("backup");
+    let dir = g.writer.data().join("backup");
     let day: String = stund::rfc3339(now() as u64)
         .chars()
         .take(10)
@@ -2194,8 +2227,8 @@ async fn settings(
 
 /// `graph/privacy {reload}`: the opt-ins read again, in force at once (so no door lets back in what goes), then
 /// applied (`norn::privacy`, Task 9b): its notice is an `event` row, and a delivery may be due. With `delete_copies`
-/// (the user's revoke command, after asking), those of the named copies that are backups or set-aside copies are
-/// deleted; exports never are.
+/// (the user's own command, after asking), those of the named copies that are backups or set-aside copies and are
+/// still the files that were listed are deleted; exports never are.
 async fn privacy(
     w: &Writer,
     tools: &Coord,
@@ -2210,22 +2243,25 @@ async fn privacy(
     }
     let r = match lane {
         Some(l) => crate::records::mirror::apply_privacy(l, &w.db, &g.writer, looked.now()).await,
-        None => norn::privacy::apply(&g.writer, looked.now()).await,
+        None => norn::privacy::apply_in(&g.writer, looked.now(), w.db.hub_folder()).await,
     }
     .map_err(|t| internal(format!("graph/privacy: {t}")))?;
     if r.notice.is_some() {
         w.signals.wrote();
         w.signals.notify_soon();
     }
-    let wanted: Vec<PathBuf> = p
+    let wanted: Vec<(PathBuf, String)> = p
         .delete_copies
-        .map(|v| v.into_inner().into_iter().map(PathBuf::from).collect())
+        .map(|v| {
+            let listed = v.into_inner().into_iter();
+            listed.map(|c| (PathBuf::from(c.path), c.mark)).collect()
+        })
         .unwrap_or_default();
     let removed = if wanted.is_empty() {
         Vec::new()
     } else {
-        let db = g.writer.path().to_path_buf();
-        crate::clock::blocking(move |b| norn::privacy::delete_copies(b, &db, &wanted))
+        let (data, live) = (g.writer.data().to_path_buf(), g.writer.path().to_path_buf());
+        crate::clock::blocking(move |b| norn::privacy::delete_copies_in(b, &data, &live, &wanted))
             .await
             .map_err(|e| internal(e.to_string()))?
     };
@@ -2235,19 +2271,52 @@ async fn privacy(
     copies::forget(&w.db, &removed)
         .await
         .map_err(|e| internal(e.to_string()))?;
-    let holding = copies::held(&w.db)
+    let held = copies::held(&w.db)
         .await
         .map_err(|e| internal(e.to_string()))?;
+    // the hub's older store files, and a `work.db` that can be the only one of newer days, are never offered for
+    // deletion
+    let (data, hub) = (
+        g.writer.data().to_path_buf(),
+        w.db.hub_folder().map(Path::to_path_buf),
+    );
+    let (older, holding, listed, note) = crate::clock::blocking(move |b| {
+        let (older, holding) = norn::privacy::split_held(b, &data, hub.as_deref(), held);
+        let note = norn::privacy::way_back_note(b, &data, &holding);
+        let listed = as_listed(b, &holding);
+        (older, holding, listed, note)
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?;
+    let mut older: std::collections::BTreeSet<PathBuf> = older.into_iter().collect();
+    older.extend(r.older_holding);
+    let older: Vec<PathBuf> = older.into_iter().collect();
+    let backups_holding = paths(&holding);
     Ok(json!(api::PrivacyAnswer {
         added: paths(&r.added),
         removed: paths(&r.removed),
         ignored: r.ignored,
         excised: r.excised,
-        backups_holding: paths(&holding),
+        older_goes: older_goes(g.writer.data(), &older, &backups_holding, note),
+        older_holding: paths(&older),
+        backups_holding,
+        backups_listed: listed,
         exports_holding: paths(&r.exports_holding),
         backups_removed: paths(&removed),
         notice: r.notice,
     }))
+}
+
+/// FILES as an answer lists them for a deletion; a file that cannot be read has no mark and cannot be asked for.
+fn as_listed(b: &saman::Blocking, files: &[PathBuf]) -> Vec<api::ListedCopy> {
+    let listed = files.iter().filter_map(|f| {
+        let mark = norn::privacy::mark(b, f)?;
+        Some(api::ListedCopy {
+            path: show(f),
+            mark,
+        })
+    });
+    listed.collect()
 }
 
 // ------------------------------------------------------------------------------------------- tools of a session

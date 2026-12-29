@@ -261,7 +261,9 @@ user file alone.
   `disk.clean-to` (`"+4%"`: `clean-below` plus 4 %). Floors out of order fall back to the built-in three, with a notice.
 - **Budget.** `disk.total` (`"auto"`: half of a dedicated runner's disk, a quarter of a shared machine's), `disk.reserve`,
   `disk.share-copy-cap` (default 2 GB: where the file system neither clones nor overlays, a new
-  output folder is a plain copy only up to this size, else it starts empty), `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
+  output folder is a plain copy only up to this size, else it starts empty), `disk.stack-max` (default 8, and 2 or more: a
+  build's result of this many parts becomes one flat folder of links, so the parts of older builds can go; a file system that
+  stacks fewer lowers it), `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
   share), `disk.report-paths` (paths to size and show, never to remove).
 - **Pace.** `disk.max-removals`, `disk.max-pass`, `disk.pace-io`, `disk.pace-max`, `disk.idle-delay`,
   `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time). `disk.first-check` (default 60 s) is when a

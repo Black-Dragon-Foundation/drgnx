@@ -24,10 +24,10 @@ pub struct Basis {
 }
 
 /// The memory a job with estimate EST, which declares at least MIN_MIB, reserves in its grant on a machine where a freeze
-/// may push PAUSE_SWAP_MIB to swap: the figure that counts there ([`KeyEstimate::counted_mib`]), else MIN_MIB. The
-/// runner's admission and the line `need` of `jobs why` read this one function.
+/// may push PAUSE_SWAP_MIB to swap: the figure that counts there ([`KeyEstimate::counted_mib`]), and never less than
+/// MIN_MIB. The runner's admission and the line `need` of `jobs why` read this one function.
 pub fn reserve_mib(est: &KeyEstimate, min_mib: u64, pause_swap_mib: u64) -> u64 {
-    est.counted_mib(pause_swap_mib).unwrap_or(min_mib)
+    est.counted_mib(pause_swap_mib).unwrap_or(0).max(min_mib)
 }
 
 /// The grant and the `{jobs}` of a job the controller let start: its whole core range (the CPU is shared by `cpu.weight`

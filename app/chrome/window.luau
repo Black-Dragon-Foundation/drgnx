@@ -21,6 +21,9 @@ local function centre(ui, s, axis, v, welcome)
     local opts = { level = "raised", fill = fill, width = size.width, height = size.height }
     ui.card(opts, function(ui)
       ui.show(group)
+      -- what happened to the file of a text that is not saved
+      local strip = ui.field(s, "strip")
+      if strip ~= nil then ui.show(strip) end
       local crumbs = ui.field(s, "crumbs")
       if crumbs ~= nil then ui.show(crumbs) end
       -- the place of the tab that shows: the document `source:<tab>` (`app/src/pane.rs`)

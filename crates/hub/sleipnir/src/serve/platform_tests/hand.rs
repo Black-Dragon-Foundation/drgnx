@@ -390,3 +390,169 @@ fn a_closed_attempt_is_not_the_runners_last_write() {
     })
     .unwrap();
 }
+
+// [D] pure (the second review of the flat folder, 2026-12-28: the hub waited for an answer that never came) The guard's class is
+// full, so it refuses the pass of the hub's order. The order waits, not lost and not asked again at once: the end of the next
+// call of the class runs it, and the hub has its answer.
+#[test]
+fn an_order_that_the_full_class_refuses_runs_after_the_next_call() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, out, _calls) = hand(b, d.path());
+        assert!(h.frame(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        ));
+        run_all(b, &mut h);
+        put(b, d.path(), "artifacts/a", ItemKind::Artifact, 0);
+        let waits = |h: &Hand<Out>, label: &str| {
+            let mut all = h.pending_calls().into_iter();
+            all.find(|c| c.label == label).map(|c| c.id)
+        };
+        assert!(h.frame(
+            b,
+            Frame::JobWaiting {
+                yes: true,
+                head: None,
+                disk_mib: Some(1),
+            },
+        ));
+        let event = waits(&h, "disk-event").expect("the event's reads wait");
+        assert!(h.frame(
+            b,
+            Frame::Evict {
+                order: 7,
+                ids: vec!["artifacts/a".into()],
+                why: "reclaim".into(),
+            },
+        ));
+        let pass = waits(&h, "guard").expect("the order's pass waits");
+        assert!(h.refuse_call(b, pass));
+        assert_eq!(waits(&h, "guard"), None, "not at once");
+        assert!(!h.at_rest());
+        assert!(h.run_call(b, event));
+        run_all(b, &mut h);
+        let frames = out.take();
+        let answer = frames.iter().find_map(|f| match f {
+            Frame::Evicted {
+                order: Some(7),
+                done,
+            } => Some(done.len()),
+            _ => None,
+        });
+        assert_eq!(answer, Some(1), "{frames:?}");
+        assert!(!eitri::fs::present(b, d.path().join("root/artifacts/a")));
+        h.end(b);
+    })
+    .unwrap();
+}
+
+// [D] pure (the third review of the flat folder, 2026-12-28) An order waits for the end of the event's reads, and that event fails. Its
+// end starts the order all the same: no other call may come.
+#[test]
+fn an_order_that_waits_runs_when_the_disk_event_fails() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, out, _calls) = hand(b, d.path());
+        admitted_j1(b, &mut h);
+        put(b, d.path(), "artifacts/a", ItemKind::Artifact, 0);
+        let waits = |h: &Hand<Out>, label: &str| {
+            let mut all = h.pending_calls().into_iter();
+            all.find(|c| c.label == label).map(|c| c.id)
+        };
+        assert!(h.frame(
+            b,
+            Frame::JobWaiting {
+                yes: true,
+                head: None,
+                disk_mib: Some(1),
+            },
+        ));
+        let event = waits(&h, "disk-event").expect("the event's reads wait");
+        assert!(h.frame(
+            b,
+            Frame::Evict {
+                order: 7,
+                ids: vec!["artifacts/a".into()],
+                why: "reclaim".into(),
+            },
+        ));
+        let pass = waits(&h, "guard").expect("the order's pass waits");
+        assert!(h.refuse_call(b, pass));
+        out.take();
+        assert!(h.refuse_call(b, event));
+        run_all(b, &mut h);
+        let frames = out.take();
+        let answered = |f: &Frame| matches!(f, Frame::Evicted { order: Some(7), .. });
+        assert!(frames.iter().any(answered), "{frames:?}");
+        h.end(b);
+    })
+    .unwrap();
+}
+
+// [D] pure (the same review) A job wrote in a cache while its size was on record. The end of the job makes that size unknown, and the
+// event of the end reads it again.
+#[test]
+fn the_end_of_a_job_reads_the_size_of_its_caches_again() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, _out, _calls) = hand(b, d.path());
+        let mut offer = offer_of(jr());
+        let Frame::Job { spec, .. } = &mut offer else {
+            panic!("an offer");
+        };
+        spec.derived.caches = vec![forseti::CacheSpec {
+            name: "cargo-home".into(),
+            inside: "/cargo-home".into(),
+            kind: None,
+            sharing: forseti::Sharing::Shared,
+            budget_gib: Some(1),
+            env: vec![],
+            readonly_env: vec![],
+            size_env: None,
+            stats: None,
+        }];
+        let id = crate::sync::cache::mounted_item_ids(spec, "j1.1").remove(0);
+        let rel = id.strip_prefix("cache:").unwrap().to_string();
+        assert!(h.frame(
+            b,
+            Frame::Machine {
+                role: MachineRole::Dedicated,
+                sizing: Box::default(),
+            },
+        ));
+        assert!(h.frame(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        ));
+        run_all(b, &mut h);
+        assert!(h.frame(b, offer));
+        run_all(b, &mut h);
+        let root = d.path().join("root");
+        let mut reg = Register::open(b, &root).unwrap();
+        let item = crate::sync::register::tests::item(&id, ItemKind::Cache);
+        reg.add(b, item, Path::new(&rel)).unwrap();
+        eitri::fs::create_dir_all(b, root.join(&rel)).unwrap();
+        while reg.measure(b, Duration::from_secs(60)) > 0 {}
+        let before = reg.get(&id).unwrap().0;
+        assert!(before.sizing.settled(), "{before:?}");
+        let at = root.join(&rel).join("written");
+        eitri::replace_file(b, &at, &vec![1; 1 << 20]).unwrap();
+        assert!(h.frame(b, Frame::Cancel { r: jr() }));
+        for _ in 0..4 {
+            run_all(b, &mut h);
+            assert!(h.tick(b));
+        }
+        run_all(b, &mut h);
+        let after = Register::open(b, &root).unwrap().get(&id).unwrap().0;
+        assert!(after.bytes >= 1 << 20, "{after:?}");
+        h.end(b);
+    })
+    .unwrap();
+}

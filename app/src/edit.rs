@@ -14,11 +14,11 @@ use tidindi::{DedupTag, Level, Notice};
 use crate::frame::{App, Changed};
 
 impl App {
-    /// The view that an edit in window OS is for.
+    /// The view that an edit in window OS is for: the one that has the keys, also before a frame shows it.
     pub(crate) fn edited_view(&mut self, os: u64) -> villa::Result<Obj<ViewModel>> {
         self.docs
             .docs()
-            .focused_view(os)
+            .keys_view(os)
             .or_else(|| self.shown_view(os).map(|(_, v)| v))
             .ok_or_else(|| villa::Error::invalid("No file is open."))
     }
@@ -100,8 +100,8 @@ impl App {
                 let redo = id == "edit.redo";
                 match docs.undo_text(b, e, view, redo)? {
                     skjal::Undone::Done(_) => {}
-                    skjal::Undone::Nothing => self.say_undo(redo, false),
-                    skjal::Undone::Gone => self.say_undo(redo, true),
+                    skjal::Undone::Nothing => self.say_nothing(os, redo),
+                    skjal::Undone::Gone => self.say_undo_gone(redo),
                 }
             }
             _ => {
@@ -113,29 +113,33 @@ impl App {
         Ok(self.edited(os, view))
     }
 
-    /// Why an undo (or a REDO) changed nothing: there is no step, or its text is GONE.
-    pub(crate) fn say_undo(&mut self, redo: bool, gone: bool) {
-        let verb = if redo { "redo" } else { "undo" };
-        let (title, text) = if gone {
-            (
-                format!("The {verb} changed nothing"),
-                "Others removed the text of your last step.",
-            )
+    /// There is no step for an undo (or a REDO) in window OS: a word of the status bar, until the next key or command.
+    pub(crate) fn say_nothing(&mut self, os: u64, redo: bool) {
+        let words = if redo {
+            "Nothing to redo"
         } else {
-            (
-                format!("There is nothing to {verb}"),
-                if redo {
-                    "There is no step that you took back, or you changed the text since."
-                } else {
-                    "The editor has no more of your changes in this file."
-                },
-            )
+            "Nothing to undo"
         };
+        self.said.insert(os, words);
+    }
+
+    /// A key or a command comes in window OS: what the status bar said of the last one goes. Whether it said something.
+    pub(crate) fn hush(&mut self, os: u64) -> bool {
+        let said = self.said.remove(&os).is_some();
+        if said {
+            self.sync_chrome();
+        }
+        said
+    }
+
+    /// An undo (or a REDO) changed nothing, as others removed the text of its step.
+    fn say_undo_gone(&mut self, redo: bool) {
+        let verb = if redo { "redo" } else { "undo" };
         self.notices.post(Notice {
             source: "editor".into(),
             level: Level::Info,
-            title,
-            text: text.to_owned(),
+            title: format!("The {verb} changed nothing"),
+            text: "Others removed the text of your last step.".to_owned(),
             key: Some(DedupTag(format!("edit:{verb}"))),
             ..Notice::default()
         });
@@ -153,8 +157,13 @@ impl App {
         }
     }
 
-    /// [`App::save_command`] in view VIEW, at once.
+    /// [`App::save_command`] in view VIEW, at once. While the strip asks what to do with the file, nothing is written.
     pub(crate) fn save_in(&mut self, os: u64, view: Obj<ViewModel>) -> villa::Result<Changed> {
+        if let Some(tab) = self.tab_of_view(view)
+            && self.save_asks(os, tab)
+        {
+            return Ok(self.all_dirty());
+        }
         self.save_view(view)?;
         Ok(self.edited(os, view))
     }
@@ -218,8 +227,10 @@ impl App {
             level: Level::Error,
             title: "Your text was not typed".to_owned(),
             text: match why.kind() {
+                // the text of before is in the journal, and a tab that opens the file reads it from there
                 villa::Kind::NotFound => format!(
-                    "drgnx could not open {name} for changes. Close the tab and open it again."
+                    "drgnx could not open {name} for changes. The text you typed before is kept: close the tab and \
+                     open it again."
                 ),
                 _ => format!("drgnx could not change {name}: {why}"),
             },

@@ -150,7 +150,9 @@ fn the_cost_of_the_link() {
 
             let two = hub(dir.path().join("far")).await;
             let env = two.env.clone();
-            let mut base = spec_of(&two.front, move || in_process(env.clone()));
+            let mut base = spec_of(&two.front, move || {
+                in_process(env.clone(), runstav::stores::Numbers::WITHOUT_STATE_FILE)
+            });
             let settings = two.front.settings.clone();
             base.feeds.push((
                 runstav::service::SETTINGS,

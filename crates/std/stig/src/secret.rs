@@ -37,8 +37,14 @@ const SUFFIXES: &[&str] = &[
     ".env",
 ];
 
-/// `.env.local` and its like.
+/// `.env.local` and its like …
 const ENV_PREFIX: &str = ".env.";
+/// … but not the files that show which settings there are, with no value.
+const ENV_EXAMPLES: &[&str] = &["example", "sample", "template", "dist"];
+
+/// Names of [`NAMES`] that a project also gives to its own data (`locales/en/auth.json`): such a file is secret at the
+/// top of a project, or below a folder whose name begins with a dot (where tools keep their settings).
+pub const CONFIGURED: &[&str] = &["auth.json", "credentials.json"];
 
 /// A private key's own name, also with more after it; the public half ([`PUBLIC`]) is no secret.
 const PRIVATE_KEYS: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
@@ -54,21 +60,67 @@ const CODE_EXTS: &[&str] = &[
     "el", "elc", "py", "js", "ts", "rb", "rs", "go", "c", "h", "md", "org",
 ];
 
-/// Whether PATH (`/`-separated) names a secret file. Capital letters do not count.
+/// Whether PATH (`/`-separated) names a secret file. Capital letters do not count. PATH is from the top of its project
+/// where there is one: [`CONFIGURED`] looks at the folders above the name.
 pub fn named(path: &str) -> bool {
+    pattern(path).is_some()
+}
+
+/// The pattern of the list that PATH matches, to say why a file is kept out (`*.pem`, `auth.json`, `.ssh/`, the word
+/// `netrc`); none when its name is not one of a secret file.
+pub fn pattern(path: &str) -> Option<String> {
     let lower = path.to_lowercase();
-    let name = lower.rsplit('/').next().unwrap_or(&lower);
-    NAMES.contains(&name)
-        || PLACES.iter().any(|p| {
-            lower
-                .strip_suffix(p)
-                .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+    let (folders, name) = lower.rsplit_once('/').unwrap_or(("", &lower));
+    let placed = |p: &str| {
+        lower
+            .strip_suffix(p)
+            .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+    };
+    let configured = || {
+        folders.is_empty()
+            || folders
+                .split('/')
+                .any(|f| f.starts_with('.') && f != "." && f != "..")
+    };
+    let key = |k: &&&str| name.starts_with(**k) && !name.ends_with(PUBLIC);
+    let own = |p: &&&str| name == **p && (!CONFIGURED.contains(p) || configured());
+    NAMES
+        .iter()
+        .find(own)
+        .map(|n| n.to_string())
+        .or_else(|| PLACES.iter().find(|p| placed(p)).map(|p| p.to_string()))
+        .or_else(|| {
+            SUFFIXES
+                .iter()
+                .find(|s| name.ends_with(**s))
+                .map(|s| format!("*{s}"))
         })
-        || SUFFIXES.iter().any(|s| name.ends_with(s))
-        || name.starts_with(ENV_PREFIX)
-        || (PRIVATE_KEYS.iter().any(|k| name.starts_with(k)) && !name.ends_with(PUBLIC))
-        || lower.split('/').any(|c| DIRS.contains(&c))
-        || WORDS.iter().any(|w| has_word(name, w))
+        .or_else(|| {
+            name.strip_prefix(ENV_PREFIX)
+                .is_some_and(|rest| !ENV_EXAMPLES.contains(&rest))
+                .then(|| format!("{ENV_PREFIX}*"))
+        })
+        .or_else(|| PRIVATE_KEYS.iter().find(key).map(|k| format!("{k}*")))
+        .or_else(|| {
+            DIRS.iter()
+                .find(|d| lower.split('/').any(|c| c == **d))
+                .map(|d| format!("{d}/"))
+        })
+        .or_else(|| {
+            WORDS
+                .iter()
+                .find(|w| has_word(name, w))
+                .map(|w| w.to_string())
+        })
+}
+
+/// The list as one text: it changes when the list does. Who keeps something that depends on the list looks at it again
+/// when this differs from what it last saw.
+pub fn version() -> String {
+    format!(
+        "{NAMES:?}{PLACES:?}{SUFFIXES:?}{ENV_PREFIX}{ENV_EXAMPLES:?}{CONFIGURED:?}{PRIVATE_KEYS:?}{PUBLIC}\
+         {DIRS:?}{WORDS:?}{CODE_EXTS:?}"
+    )
 }
 
 fn has_word(name: &str, word: &str) -> bool {
@@ -84,30 +136,43 @@ fn has_word(name: &str, word: &str) -> bool {
     })
 }
 
-/// [`named`] as git's glob patterns, for a `git` call that must leave the secret files out itself. Each is relative to
-/// any folder (put `**/` before it) and is meant with the magic `glob` and `icase`. Git has no "but not", so the two
-/// exceptions of the list are written as the names that they leave.
+/// [`named`] as git's glob patterns, for a `git` call that must leave the secret files out itself. Each is whole, from
+/// the top of the tree, and is meant with the magic `glob` and `icase`. Git has no "but not", so the exceptions of the
+/// list are written as the names that they leave.
 pub fn globs() -> Vec<String> {
-    let mut out: Vec<String> = NAMES.iter().chain(PLACES).map(|n| n.to_string()).collect();
-    out.extend(SUFFIXES.iter().map(|s| format!("*{s}")));
-    out.push(format!("{ENV_PREFIX}*"));
+    let mut any: Vec<String> = NAMES
+        .iter()
+        .filter(|n| !CONFIGURED.contains(n))
+        .chain(PLACES)
+        .map(|n| n.to_string())
+        .collect();
+    any.extend(SUFFIXES.iter().map(|s| format!("*{s}")));
+    any.extend(
+        not_one_of(ENV_EXAMPLES)
+            .into_iter()
+            .map(|tail| format!("{ENV_PREFIX}{tail}")),
+    );
     for key in PRIVATE_KEYS {
-        out.extend(
+        any.extend(
             not_ending(PUBLIC)
                 .into_iter()
                 .map(|tail| format!("{key}{tail}")),
         );
     }
     for dir in DIRS {
-        out.extend([dir.to_string(), format!("{dir}/**")]);
+        any.extend([dir.to_string(), format!("{dir}/**")]);
     }
     let not_code = not_one_of(CODE_EXTS);
     for word in WORDS {
         for before in ["", "*[._-]"] {
             let w = format!("{before}{word}");
-            out.extend([w.clone(), format!("{w}~*")]);
-            out.extend(not_code.iter().map(|tail| format!("{w}.{tail}")));
+            any.extend([w.clone(), format!("{w}~*")]);
+            any.extend(not_code.iter().map(|tail| format!("{w}.{tail}")));
         }
+    }
+    let mut out: Vec<String> = any.into_iter().map(|g| format!("**/{g}")).collect();
+    for name in CONFIGURED {
+        out.extend([name.to_string(), format!("**/.*/**/{name}")]);
     }
     out
 }

@@ -3,6 +3,7 @@
 //! (docs/develop/testing.md, "One test program per crate").
 
 mod deleted;
+mod disk;
 mod document;
 mod excerpt;
 mod kept;

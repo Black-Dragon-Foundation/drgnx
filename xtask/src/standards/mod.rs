@@ -57,7 +57,7 @@ const STACK: usize = 8 << 20;
 /// The id of the standard whose scan rules are the state rules (`state.rs`).
 const STATE_ID: &str = "state";
 
-/// The id of the standard whose scan rules are the store rules (`one-writer`, `one-door`, `raw-graph-write`,
+/// The id of the standard whose scan rules are the store rules (`one-writer`, `one-door`, `store-path`, `raw-graph-write`,
 /// `no-sqlite-open`, `no-raw-connection`, `no-pragma`, scanned in `state.rs`; `no-sqlite-dep`, read from the manifests in
 /// `deps.rs`): enforced on a crate marked `state`, as the state rules are, and its row's owner is the crate they skip.
 const STORE_ID: &str = "store";
@@ -746,12 +746,14 @@ fn scan_file(
         hub: relative.starts_with("crates/hub/"),
         rel: &relative,
         test_file: is_test_path(&relative),
+        test_module: table.store_paths.in_text(&text) && declared_for_tests(b, root, &relative),
         source: &text,
         uses_sql: ["rusqlite", "WTx", ".sql()"]
             .iter()
             .any(|k| text.contains(k)),
         stores: &table.store,
         raw: &table.raw_graph,
+        store_paths: &table.store_paths,
         owns_store: table
             .standard
             .iter()
@@ -806,6 +808,25 @@ fn is_test_path(rel: &str) -> bool {
         || name == "tests.rs"
         || name.ends_with("_tests.rs")
         || name.starts_with("tests_")
+}
+
+/// Whether the module of the file REL is declared for tests only (`#[cfg(test)] mod testkit;`) in its parent's file.
+fn declared_for_tests(b: &saman::Blocking, root: &Path, rel: &str) -> bool {
+    let path = Path::new(rel);
+    let (Some(folder), Some(name)) = (path.parent(), path.file_stem()) else {
+        return false;
+    };
+    let parents = ["mod.rs", "lib.rs", "main.rs"].map(|f| folder.join(f));
+    parents
+        .into_iter()
+        .chain([folder.with_extension("rs")])
+        .filter_map(|p| eitri::fs::read_to_string(b, root.join(p)).ok())
+        .filter_map(|text| syn::parse_file(&text).ok())
+        .flat_map(|file| file.items)
+        .any(|item| {
+            matches!(&item, syn::Item::Mod(m)
+                if m.content.is_none() && name == m.ident.to_string().as_str() && state::is_test(&m.attrs))
+        })
 }
 
 fn parse_failure(file: PathBuf, krate: &str, why: String) -> Finding {

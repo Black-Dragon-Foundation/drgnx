@@ -325,6 +325,7 @@ impl Drill {
                 exec_root: dir.join("exec"),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir),
                 store: dir.join("jobs.db"),
+                store_must_exist: false,
                 disks: urdr::disk::Disks::default(),
             },
         );
@@ -832,6 +833,7 @@ fn kept(b: &saman::Blocking, dir: &Path, id: &str) -> Vec<Kept> {
             mode: urdr::Mode::ReadOnly {
                 readers: urdr::READERS,
             },
+            must_exist: false,
             schema: Some(&jobs_db::SCHEMA),
         },
     )

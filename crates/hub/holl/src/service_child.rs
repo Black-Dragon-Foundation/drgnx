@@ -6,6 +6,7 @@ use crate::services::Boxed;
 use runstav::service::{
     GONE, GROUPS, HELLO, Hello, LinkCaller, LinkGroup, LinkGroups, PREPARE_STOP, SECRETS, Service,
 };
+use runstav::stores::{Numbers, Stores};
 use runstav::wire;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -289,10 +290,10 @@ const OOM_SCORE: i32 = 500;
 /// The service's runtime has this many workers, as the hub's: the watchdog runs one canary on each.
 const WORKERS: usize = 2;
 
-/// `ratatoskr service NAME DIR SOCKET`: serves the service NAME on the link its hub gave it as descriptor 3, until the
+/// `ratatoskr service NAME DIR SOCKET STORES`: serves the service NAME on the link its hub gave it as descriptor 3, until the
 /// link ends or a SIGTERM or SIGINT. Its log and its stall records are in DIR; its control socket is beside SOCKET. It
 /// has the hub's own watchdog and forced end, so one that stalls ends and the hub starts it again.
-pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
+pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Result<()> {
     let service = serde_json::from_value::<Service>(Value::String(name.to_string()))
         .map_err(|_| villa::Error::invalid(format!("no service {name}")))?;
     let stream = std::os::unix::net::UnixStream::from(
@@ -307,7 +308,7 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
         service,
         follows: follows(service),
     };
-    let handler = handler(service, dir)?;
+    let handler = handler(service, dir, stores)?;
     // the kernel ends a service before the hub, and leaves what the service starts as the hub's own children are
     saman::entry(|b| draugr::oom::raise(b, OOM_SCORE))
         .map_err(|e| villa::Error::io(e.to_string()))?;
@@ -394,9 +395,9 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
     })
 }
 
-/// The handler of SERVICE, whose log folder is DIR. A test build runs the probe in the place of the service that
-/// `DRGNX_TEST_PROBE` names.
-fn handler(service: Service, dir: &Path) -> villa::Result<Arc<dyn Handler>> {
+/// The handler of SERVICE, whose log folder is DIR, for the stores in the folders that NUMBERS says. A test build runs the
+/// probe in the place of the service that `DRGNX_TEST_PROBE` names.
+fn handler(service: Service, dir: &Path, numbers: Numbers) -> villa::Result<Arc<dyn Handler>> {
     #[cfg(feature = "test-hooks")]
     if stig::var_os("DRGNX_TEST_PROBE").is_some() {
         return Ok(Arc::new(probe::Probe::default()));
@@ -404,8 +405,14 @@ fn handler(service: Service, dir: &Path) -> villa::Result<Arc<dyn Handler>> {
     match service {
         Service::Index => Ok(crate::front::index::linked::in_process(
             runstav::paths::Env::process(),
+            numbers,
         )),
-        Service::Runners => Ok(crate::runners_service::composed(dir)),
+        Service::Runners => {
+            let hub = crate::runners_service::hub_of(dir);
+            let data = runstav::paths::data_dir(&runstav::paths::Env::process());
+            let stores = Stores::at(data, hub, numbers);
+            Ok(crate::runners_service::composed_at(dir, stores))
+        }
     }
 }
 

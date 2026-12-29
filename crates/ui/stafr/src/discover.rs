@@ -13,6 +13,8 @@ use std::rc::Rc;
 pub(crate) struct Cand {
     pub file: String,
     pub index: i32,
+    /// Its letters are upright, as fontconfig says it.
+    pub upright: bool,
     cs: *mut fc::FcCharSet,
 }
 
@@ -272,10 +274,14 @@ fn sort(key: &ChainKey) -> Vec<Cand> {
                     continue;
                 }
                 fc::FcPatternGetInteger(p, c"index".as_ptr(), 0, &mut index);
+                // a pattern that names no slant leaves the upright one
+                let mut slant: c_int = 0;
+                fc::FcPatternGetInteger(p, c"slant".as_ptr(), 0, &mut slant);
                 let file = CStr::from_ptr(file.cast()).to_string_lossy().into_owned();
                 out.push(Cand {
                     file,
                     index,
+                    upright: slant == 0,
                     cs: fc::FcCharSetCopy(cs),
                 });
             }

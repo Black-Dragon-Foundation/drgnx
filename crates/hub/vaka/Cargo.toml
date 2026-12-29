@@ -39,7 +39,7 @@ skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
 stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: a client is late on a clock a test moves
 tempfile.workspace = true
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }  # `Disks::hold_open`: a store whose open is slow
-vitni = { path = "../vitni", version = "0.1.0" }  # `runtime_db`: a real store's beat
+vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # `runtime_db`: a real store's beat
 
 [lints]
 workspace = true

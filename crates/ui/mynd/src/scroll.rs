@@ -73,6 +73,16 @@ impl Documents {
         list.index_now(e, k).and_then(|i| list.obj_now(e, i))
     }
 
+    /// The item that the list of group GROUP in window WINDOW draws as selected: the one selected, else the first.
+    pub fn chosen_item(&self, e: &mut Engine, window: u64, group: &str) -> Option<AnyObj> {
+        self.selected_item(e, window, group).or_else(|| {
+            let b = self.list_in_window(window, group)?;
+            let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+                return None;
+            };
+            list.obj_now(e, 0)
+        })
+    }
     /// The row that the list of group GROUP in window WINDOW draws as selected (the one selected, else the first)
     /// stays selected, whatever rows the list gets next.
     pub fn keep_selection(&mut self, e: &mut Engine, window: u64, group: &str) {

@@ -323,6 +323,7 @@ fn queue_with_r1(
             exec_root: dir.to_path_buf(),
             local,
             store: dir.join("runtime.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         },
     );
@@ -586,6 +587,7 @@ mod queue {
                         exec_root: dir.path().to_path_buf(),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        store_must_exist: false,
                         disks: urdr::disk::Disks::default(),
                     },
                 );
@@ -728,6 +730,7 @@ mod drill {
                         exec_root: dir.path().to_path_buf(),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        store_must_exist: false,
                         disks: urdr::disk::Disks::default(),
                     },
                 );
@@ -1070,6 +1073,7 @@ mod watchdog {
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
+                store_must_exist: false,
                 disks: urdr::disk::Disks::default(),
             });
             // this machine's one slot is taken, so the requeued job has nowhere to go

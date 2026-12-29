@@ -205,6 +205,21 @@ pub(crate) fn card_hub(f: &Front) -> hostcards::Hub {
     }
 }
 
+/// The stores of F's hub: the server names them before it serves.
+#[cfg(not(test))]
+fn stores_of<'a>(f: &'a Front, _hub: &Path) -> Result<&'a runstav::stores::Stores, Error> {
+    let why = "exec: the stores are not named yet";
+    f.stores
+        .get()
+        .ok_or_else(|| error(ErrorCode::Internal, why))
+}
+
+/// The stores of a test's front F: in its folder HUB when it named none.
+#[cfg(test)]
+fn stores_of<'a>(f: &'a Front, hub: &Path) -> Result<&'a runstav::stores::Stores, Error> {
+    Ok(f.stores.get_or_init(|| runstav::stores::Stores::under(hub)))
+}
+
 /// Opens the runner from the front's folders, store and subscribers ([`ensure_open`]); an open runner is kept.
 fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a Runner, Error> {
     let r = &f.core.exec;
@@ -213,6 +228,10 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             .dirs
             .get()
             .ok_or_else(|| error(ErrorCode::Internal, "exec: the store is not open yet"))?;
+        let stores = stores_of(f, &dirs.hub)?;
+        let store = stores
+            .to_open(b, runstav::stores::Kind::Jobs)
+            .map_err(|e| error(ErrorCode::Internal, e.message()))?;
         let settings = f.settings.clone();
         let cards = card_hub(f);
         let mut hooks = Hooks {
@@ -237,7 +256,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             log_watch: Some(Arc::new(log_watch::watch)),
             // the job store's urdr store joins the hub's disks, so a disk's pressure is one state for every store on it
             disks: f.search.disks(),
-            ..Hooks::new(b)
+            ..Hooks::on(b, store, stores.must_exist(runstav::stores::Kind::Jobs))
         };
         if let Some((serde_json::Value::String(m), _)) =
             f.settings.effective("agents.job-memory", None)

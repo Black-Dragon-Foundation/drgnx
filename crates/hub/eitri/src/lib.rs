@@ -53,7 +53,8 @@ pub mod watch;
 mod write;
 
 pub use commit::{Commit, commit_way, fast_commit_of};
-pub use extents::{Extents, tree_extents};
+pub use extents::{Extents, tree_extents, tree_extents_once};
+pub use tree::FilesSeen;
 /// The most bytes of a file that a part-wise copy holds at once.
 pub const PART: usize = 64 << 10;
 
@@ -373,6 +374,18 @@ pub fn tree_blocks_links(
 ) -> io::Result<TreeSize> {
     saman::plane::check("eitri::tree_blocks_links");
     tree::tree_blocks_links(root, out_of_time, links)
+}
+
+/// [`tree_blocks`] that counts each file once: one that SEEN has is left out, and SEEN has every file of the tree after it.
+/// With one SEEN for many trees, a file that has a name in more than one of them counts in the first.
+pub fn tree_blocks_once(
+    _b: &Blocking,
+    root: &Path,
+    out_of_time: &dyn Fn() -> bool,
+    seen: &mut FilesSeen,
+) -> io::Result<TreeSize> {
+    saman::plane::check("eitri::tree_blocks_once");
+    tree::tree_blocks_once(root, out_of_time, seen)
 }
 
 // ---- writes (the modules `write` and `tree`)

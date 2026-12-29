@@ -1,11 +1,13 @@
-//! `drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]`: a named look scene drawn off screen at 1440 by
-//! 900 logical px, written as `NAME.png` and `NAME-facts.json` (the geometry the rows assert).
+//! `drgnx scene NAME --out DIR [--scale 1|1.25|1.5|1.75|2] [--theme dark|light|hc]`: a named look scene drawn off screen
+//! at 1440 by 900 logical px (a `narrow` one at 640 by 900), written as `NAME.png` and `NAME-facts.json` (the geometry that the rows
+//! assert).
 //!
 //! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
 //! statement about the live window. [`SCENES`] names them.
 
 mod clipboard;
+mod disk;
 mod kit;
 mod made;
 mod many;
@@ -35,11 +37,17 @@ use std::sync::mpsc;
 /// `file-next-start` say that the text of some is kept and that it is back, and `file-composing` has a text that an input
 /// method still composes, with four cursors. `file-cursors`, `file-folds` (with cursors in a fold), `file-columns` (a
 /// column selection), `file-replaced` (after a typed character), `file-limit` and `file-composed` have several cursors.
-/// `file-one`, `file-unkept`, `file-closing`, `file-damaged`, `file-undone`, `file-changed` and `file-refused` each show a
-/// notice of typing and saving, and `file-pasting` a paste that waits for its text. A `clipboard` scene is the Clipboard
-/// beside a file (docs/develop/clipboard.md names its states). A `kit` scene is every part of the kit in every state, with
-/// its name.
-pub const SCENES: [(&str, &str); 185] = [
+/// `file-one`, `file-unkept`, `file-closing`, `file-damaged` and `file-refused` each show a notice of typing and saving,
+/// `file-undone` the words after an undo with no step, and `file-pasting` a paste that waits for its text. A file that
+/// changed on the disk (`scene/disk.rs`): `file-came` and `file-seen` have the lines that came in, `file-branch`,
+/// `file-absent`, `file-names`, `file-changed`, `file-gone`, `file-nottext`, `file-noread`, `file-nosave`, `file-stripkeys`,
+/// `file-notsaved` (after a save that wrote nothing), `file-whole` (the two texts cannot be joined; `file-whole-long`: with
+/// a long name) and `file-narrow` (that in two panes) a strip, `file-compare` and `file-yours` the compare view, `file-told`
+/// and `file-several` the notice of files that do not show, `file-asks` their list, `file-kept` the list of kept texts, and
+/// `file-beside` the notice of a text that a save set aside. `file-unkept-narrow` and `file-notsaved-narrow` are the same
+/// states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md names its
+/// states). A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 254] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -160,6 +168,9 @@ pub const SCENES: [(&str, &str); 185] = [
     ("file-unkept-dark", "dark"),
     ("file-unkept-light", "light"),
     ("file-unkept-hc", "high-contrast"),
+    ("file-unkept-narrow-dark", "dark"),
+    ("file-unkept-narrow-light", "light"),
+    ("file-unkept-narrow-hc", "high-contrast"),
     ("file-closing-dark", "dark"),
     ("file-closing-light", "light"),
     ("file-closing-hc", "high-contrast"),
@@ -169,15 +180,81 @@ pub const SCENES: [(&str, &str); 185] = [
     ("file-undone-dark", "dark"),
     ("file-undone-light", "light"),
     ("file-undone-hc", "high-contrast"),
-    ("file-changed-dark", "dark"),
-    ("file-changed-light", "light"),
-    ("file-changed-hc", "high-contrast"),
     ("file-refused-dark", "dark"),
     ("file-refused-light", "light"),
     ("file-refused-hc", "high-contrast"),
     ("file-pasting-dark", "dark"),
     ("file-pasting-light", "light"),
     ("file-pasting-hc", "high-contrast"),
+    ("file-came-dark", "dark"),
+    ("file-came-light", "light"),
+    ("file-came-hc", "high-contrast"),
+    ("file-seen-dark", "dark"),
+    ("file-seen-light", "light"),
+    ("file-seen-hc", "high-contrast"),
+    ("file-branch-dark", "dark"),
+    ("file-branch-light", "light"),
+    ("file-branch-hc", "high-contrast"),
+    ("file-compare-dark", "dark"),
+    ("file-compare-light", "light"),
+    ("file-compare-hc", "high-contrast"),
+    ("file-absent-dark", "dark"),
+    ("file-absent-light", "light"),
+    ("file-absent-hc", "high-contrast"),
+    ("file-names-dark", "dark"),
+    ("file-names-light", "light"),
+    ("file-names-hc", "high-contrast"),
+    ("file-changed-dark", "dark"),
+    ("file-changed-light", "light"),
+    ("file-changed-hc", "high-contrast"),
+    ("file-yours-dark", "dark"),
+    ("file-yours-light", "light"),
+    ("file-yours-hc", "high-contrast"),
+    ("file-gone-dark", "dark"),
+    ("file-gone-light", "light"),
+    ("file-gone-hc", "high-contrast"),
+    ("file-nottext-dark", "dark"),
+    ("file-nottext-light", "light"),
+    ("file-nottext-hc", "high-contrast"),
+    ("file-noread-dark", "dark"),
+    ("file-noread-light", "light"),
+    ("file-noread-hc", "high-contrast"),
+    ("file-nosave-dark", "dark"),
+    ("file-nosave-light", "light"),
+    ("file-nosave-hc", "high-contrast"),
+    ("file-stripkeys-dark", "dark"),
+    ("file-stripkeys-light", "light"),
+    ("file-stripkeys-hc", "high-contrast"),
+    ("file-notsaved-dark", "dark"),
+    ("file-notsaved-light", "light"),
+    ("file-notsaved-hc", "high-contrast"),
+    ("file-notsaved-narrow-dark", "dark"),
+    ("file-notsaved-narrow-light", "light"),
+    ("file-notsaved-narrow-hc", "high-contrast"),
+    ("file-whole-dark", "dark"),
+    ("file-whole-light", "light"),
+    ("file-whole-hc", "high-contrast"),
+    ("file-whole-long-dark", "dark"),
+    ("file-whole-long-light", "light"),
+    ("file-whole-long-hc", "high-contrast"),
+    ("file-narrow-dark", "dark"),
+    ("file-narrow-light", "light"),
+    ("file-narrow-hc", "high-contrast"),
+    ("file-told-dark", "dark"),
+    ("file-told-light", "light"),
+    ("file-told-hc", "high-contrast"),
+    ("file-several-dark", "dark"),
+    ("file-several-light", "light"),
+    ("file-several-hc", "high-contrast"),
+    ("file-asks-dark", "dark"),
+    ("file-asks-light", "light"),
+    ("file-asks-hc", "high-contrast"),
+    ("file-kept-dark", "dark"),
+    ("file-kept-light", "light"),
+    ("file-kept-hc", "high-contrast"),
+    ("file-beside-dark", "dark"),
+    ("file-beside-light", "light"),
+    ("file-beside-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
     ("clipboard-dark", "dark"),
     ("clipboard-light", "light"),
@@ -249,16 +326,28 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
 
+/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar.
+fn size_of(name: &str) -> (i32, i32) {
+    if name.split('-').nth(2) == Some("narrow") {
+        (640, SIZE.1)
+    } else {
+        SIZE
+    }
+}
+
 /// The scene's one window.
 const WINDOW: u64 = 1;
+
+/// The scales that a scene is drawn at: the ones that a desktop offers.
+pub const SCALES: [&str; 5] = ["1", "1.25", "1.5", "1.75", "2"];
 
 /// What `drgnx scene` was asked for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SceneArgs {
     pub name: String,
     pub out: PathBuf,
-    /// 1 or 2.
-    pub scale: u32,
+    /// One of [`SCALES`].
+    pub scale: &'static str,
     /// `dark`, `light` or `hc`: instead of the scene's own.
     pub theme: Option<String>,
 }
@@ -266,7 +355,7 @@ pub struct SceneArgs {
 impl SceneArgs {
     /// The arguments after `scene`.
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SceneArgs> {
-        let (mut name, mut out, mut scale, mut theme) = (None, None, 1, None);
+        let (mut name, mut out, mut scale, mut theme) = (None, None, SCALES[0], None);
         let mut it = args.into_iter();
         let value = |it: &mut dyn Iterator<Item = OsString>, opt: &str| {
             it.next()
@@ -277,15 +366,14 @@ impl SceneArgs {
             match a.to_str() {
                 Some("--out") => out = Some(PathBuf::from(value(&mut it, "--out")?)),
                 Some("--scale") => {
-                    scale = match value(&mut it, "--scale")?.as_str() {
-                        "1" => 1,
-                        "2" => 2,
-                        other => {
-                            return Err(villa::Error::invalid(format!(
-                                "--scale is 1 or 2, not {other}."
-                            )));
-                        }
-                    }
+                    let asked = value(&mut it, "--scale")?;
+                    let known = SCALES.into_iter().find(|s| *s == asked);
+                    scale = known.ok_or_else(|| {
+                        villa::Error::invalid(format!(
+                            "--scale is one of {}, not {asked}.",
+                            SCALES.join(", ")
+                        ))
+                    })?;
                 }
                 Some("--theme") => theme = Some(value(&mut it, "--theme")?),
                 Some(s) if s.starts_with("--") => {
@@ -363,13 +451,43 @@ fn theme_of(name: &str) -> Option<&str> {
     all.any(|s| s.0 == state).then_some(theme)
 }
 
-/// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
+/// How long the first dial of a scene's link may take. It ends at once by itself: the bound only ends a scene that would hang.
+const FIRST_DIAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait until APP's own copy of the link's state says how the first dial ended, so that the frame holds it: the pages draw the
+/// copy, not the link. Each change of the link is a message, so the wait is for the next one. A dial that does not end
+/// within BOUND is an error, never a scene without the hub's state.
+pub(crate) fn first_dial(
+    b: &saman::Blocking,
+    app: &mut App,
+    bound: std::time::Duration,
+) -> villa::Result<()> {
+    use erindi::State::{Connecting, Handshake};
+    let start = stund::Instant::now();
+    loop {
+        app.poll_hub(b)?;
+        let m = app.models();
+        let now = m.engine.peek(m.hub.cell());
+        if now.failed.is_some() || !matches!(now.state, Connecting { .. } | Handshake { .. }) {
+            return Ok(());
+        }
+        let left = bound.saturating_sub(start.elapsed());
+        if left.is_zero() || !app.wait_told(b, left)? {
+            return Err(villa::Error::unavailable(format!(
+                "The scene is not drawn: the first dial of its hub link did not end in {bound:?}."
+            )));
+        }
+    }
+}
+
+/// Draw scene NAME at SCALE (1 to 2) in THEME (the scene's own when none).
 pub fn render(
     b: &saman::Blocking,
     name: &str,
-    scale: u32,
+    scale: impl Into<f64>,
     theme: Option<&str>,
 ) -> villa::Result<Rendered> {
+    let scale: f64 = scale.into();
     let Some(own) = theme_of(name) else {
         let names: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
         return Err(villa::Error::invalid(format!(
@@ -382,7 +500,11 @@ pub fn render(
         output: scale as f32,
         ..Scale::default()
     };
-    let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
+    let window = size_of(name);
+    let size = (
+        Lp(window.0 as f32).to_px(&s).0,
+        Lp(window.1 as f32).to_px(&s).0,
+    );
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
@@ -402,17 +524,10 @@ pub fn render(
             &pool,
         );
         let mut app = App::with_hub(b, hub, pool)?;
-        // the link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state
-        let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
-        while app.hub_state().is_some_and(|s| s.failure().is_none())
-            && stund::Instant::now() < deadline
-        {
-            app.poll_hub(b)?;
-            stund::sleep_blocking(std::time::Duration::from_millis(10));
-        }
+        first_dial(b, &mut app, FIRST_DIAL)?;
         app
     };
-    app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
+    app.add_window(WINDOW, window, kvardi::snap::scale_120ths(scale));
     if ["start", "explorer", "file", "goto-line"]
         .iter()
         .any(|p| name.starts_with(p))
@@ -465,6 +580,9 @@ pub fn render(
         app.cursor_command(WINDOW, id)?;
     }
     many::done(b, &mut app, name)?;
+    if disk::scene(name).is_some() {
+        disk::done(b, &mut app, name)?;
+    }
     if name.starts_with("goto-line") {
         app.scene_frame(b, WINDOW, &theme)?;
         app.view_command(WINDOW, "view.goto-line", &Value::Null)?;
@@ -653,7 +771,11 @@ pub fn png(r: &Rendered) -> villa::Result<Vec<u8>> {
 
 /// Draw the scene A asks for and write its two files.
 pub fn run(b: &saman::Blocking, a: &SceneArgs) -> villa::Result<ExitCode> {
-    let r = render(b, &a.name, a.scale, a.theme.as_deref())?;
+    let scale: f64 = a
+        .scale
+        .parse()
+        .map_err(|e| villa::Error::invalid(format!("{} is no scale.", a.scale)).with_source(e))?;
+    let r = render(b, &a.name, scale, a.theme.as_deref())?;
     let out = std::path::absolute(&a.out).map_err(|e| {
         villa::Error::invalid(format!("{} is no path.", a.out.display())).with_source(e)
     })?;

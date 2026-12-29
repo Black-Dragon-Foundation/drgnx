@@ -311,6 +311,24 @@ impl Through {
         Some(base.line_of_char(self.base_of(start)) + 1)
     }
 
+    /// The lines of the copy that the lines ROWS of the text BASE are. A preview at the edge of them is outside.
+    pub fn lines_now(&self, base: &Buffer, rows: &Range<usize>) -> Range<usize> {
+        let now = |line: usize, first: bool| {
+            let Some(at) = base.line_chars(line).map(|l| l.start) else {
+                return line + self.buf.lines() - base.lines();
+            };
+            let of = |p: &Put| {
+                if at < p.was.start || at == p.was.start && !(first && p.above) {
+                    return None;
+                }
+                Some(p.now.end + at.saturating_sub(p.was.end))
+            };
+            let c = self.puts.iter().rev().find_map(of).unwrap_or(at);
+            self.buf.line_of_char(c)
+        };
+        now(rows.start, !rows.is_empty())..now(rows.end, false)
+    }
+
     /// The user's cursors in the copy: OWN, with each that has a text at the start of it.
     pub fn cursors(&self, mut own: Vec<skjal::Sel>) -> Vec<skjal::Sel> {
         for p in &self.puts {

@@ -12,44 +12,60 @@ use forseti::{JobTrust, PruneDecl};
 
 use super::files::{Seen, close, closed, seen, whiteout};
 use super::{
-    Change, DiskItem, FILES, LOCK, dir_of, io_err, item_id, lose_part, make_folder, shared_lock,
+    Change, DiskItem, FILES, FLAT, LOCK, dir_of, io_err, item_id, lose_part, make_folder,
+    shared_lock,
 };
 use crate::sync::register::{PARTS, Register, epoch_s};
 
 /// A result that is in one part now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flat {
-    pub name: Name,
     /// How many parts it had.
     pub from: usize,
     pub secs: f64,
 }
 
-/// A flat folder for each result under ROOT that has STACK_MAX parts or more, all of them on the disk. Jobs that read the
-/// parts keep them. One that fails leaves its result on its parts, and the log says why.
-pub fn flatten(b: &saman::Blocking, root: &Path, stack_max: usize) -> villa::Result<Vec<Flat>> {
+/// The result that [`flatten`] worked on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tried {
+    pub name: Name,
+    /// None: it stays on its parts.
+    pub flat: Option<Flat>,
+    /// The error that the join ended with. None: it has none, also when the result changed before.
+    pub why: Option<String>,
+}
+
+/// A flat folder for one result under ROOT: the newest that is owed one ([`forseti::results::Results::owed_flat`], MOST parts)
+/// and is not in SKIP. None: no result is owed one. One in a call, so the caller's other work comes between two of them. Jobs
+/// that read the parts keep them.
+pub fn flatten(
+    b: &saman::Blocking,
+    root: &Path,
+    most: usize,
+    skip: &BTreeSet<Name>,
+) -> villa::Result<Option<Tried>> {
     let mut reg = Register::open(b, root)?;
-    let owed: Vec<Name> = reg
-        .results()
-        .owed_flat(stack_max)
-        .map(|r| r.name.clone())
-        .collect();
-    let mut done = vec![];
-    for name in owed {
-        match one(b, &mut reg, root, &name) {
-            Ok(Some(f)) => {
-                annall::eline!(
-                    "sleipnir serve: the results of builds: {name}: {} parts are one folder in {:.2} s",
-                    f.from,
-                    f.secs
-                );
-                done.push(f);
-            }
-            Ok(None) => {}
-            Err(e) => annall::eline!("the results of builds: {name} stays on its parts: {e}"),
+    let owed = reg.results().owed_flat(most);
+    let next = owed.into_iter().find(|r| !skip.contains(&r.name));
+    let Some(name) = next.map(|r| r.name.clone()) else {
+        return Ok(None);
+    };
+    let (flat, why) = match one(b, &mut reg, root, &name) {
+        Ok(Some(f)) => {
+            annall::eline!(
+                "sleipnir serve: the results of builds: {name}: {} parts are one folder in {:.2} s",
+                f.from,
+                f.secs
+            );
+            (Some(f), None)
         }
-    }
-    Ok(done)
+        Ok(None) => (None, None),
+        Err(e) => {
+            annall::eline!("the results of builds: {name} stays on its parts: {e}");
+            (None, Some(e.to_string()))
+        }
+    };
+    Ok(Some(Tried { name, flat, why }))
 }
 
 /// The flat folder of NAME; none when the result changed since it was named.
@@ -91,10 +107,10 @@ fn one(
             from: parts.clone(),
             flat: flat.clone(),
         })?;
-        s.item(&item_id(&flat.0), Change::Measuring)
+        s.joined(&flat, &parts);
+        Ok(())
     })?;
     Ok(Some(Flat {
-        name: name.clone(),
         from: parts.len(),
         secs: lap.secs(),
     }))
@@ -120,9 +136,10 @@ fn begin(
             .iter()
             .map(|p| shared_lock(b, &dir_of(root, p).join(LOCK)))
             .collect::<villa::Result<Vec<_>>>()?;
+        // a removal of a folder that had the name may still go on in the trash: its restart would take a new one of this name
         let flat = (1..)
-            .map(|k| Part(format!("{}.flat{k}", parts[0].0)))
-            .find(|p| !eitri::fs::present(b, dir_of(root, p)))
+            .map(|k| Part(format!("{}{FLAT}{k}", parts[0].0)))
+            .find(|p| !s.knows(&item_id(&p.0)) && !eitri::fs::present(b, dir_of(root, p)))
             .unwrap_or_else(|| parts[0].clone());
         let now = epoch_s();
         let id = item_id(&flat.0);

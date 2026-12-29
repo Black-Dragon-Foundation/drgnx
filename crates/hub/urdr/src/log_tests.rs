@@ -51,6 +51,7 @@ fn open_as(
     let spec = StoreSpec {
         path: dir.join("log.db"),
         mode: Mode::ReadWrite { file_mode: 0o600 },
+        must_exist: false,
         schema: Some(schema),
     };
     let opts = Opts {

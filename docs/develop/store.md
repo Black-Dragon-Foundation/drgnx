@@ -39,8 +39,8 @@ the only write connection; nothing else in the process writes it, and no request
 The graph writer is that store's caller: it gives the store its opening rule, its group limit and its publish hook,
 and runs each request as a body of one group.
 
-- **The connection.** The store takes the file's lease (`work.db.writer`), makes a missing file with mode 0600, then
-  opens it with WAL, `synchronous=NORMAL`, a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed
+- **The connection.** The store takes the file's lease (`work.db.writer`), makes a missing file with mode 0600 (or refuses
+  it, when `WriterOpts::must_exist` says that it must be there), then opens it with WAL, `synchronous=NORMAL`, a 5 s busy timeout and `secure_delete=ON`, so deleted cells are zeroed
   rather than left in free pages. Its sync thread copies the log back; `work.db` is a member of the hub's `Disks`
   (`WriterOpts::disks`), and `pressure_watch()` is its disk's level.
 - **A post is a write nobody waits for.** `WriterHandle::post` (`CoordDb::post`, the front's `Writer::post`) queues a
@@ -420,7 +420,7 @@ own daily and weekly copies; the register only removes what is old and unneeded 
   in the free pages, and the space goes back at the next start. A reader's open transaction keeps the WAL
   (`wal_truncated: false`, `blocked_by: "readers"`, after the 5 s busy timeout); `scrub` can be run again once
   the readers are gone.
-- **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (the dated
+- **Outside the file.** `kept_copies_in(data)` lists every regular file under `<data>/backup/` (the dated
   copies) and every file under `<data>/export/`; `holding(files, needles)`
   is the byte search over them (a file that cannot be read is listed). `redact(path, needles, marker)` rewrites a
   file (a session transcript) without the needles, through a `.tmp` and a rename, keeping its mode.
@@ -550,12 +550,22 @@ the store; the user's commands write them (call 8; question 5).
   the tx is rolled back and writes no row), then excised entity by entity (`excise::FIELDS`, reason "personal-file
   opt-in revoked", `write::blankers()`), its source's `parsed_file` row forgotten (so a later opt-in is read
   again), then the applied state and the notice are written (one tx), then `scrub`; the report lists the copies
-  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies`: `backup/`) and `exports_holding`. **`apply` and `tick` never delete a file:** a
-  change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies(work_db, wanted)`
+  that still hold an excised value (`excise::holding`): `backups_holding` (`deletable_copies_in`: `backup/` and the
+  other versions' `work.db`) and `exports_holding`. **The older folders of the hub's other stores** and the older
+  `streams` folders are searched by one function, `norn::privacy::older_holding` (`runstav::stores::other_hub_files`),
+  for an excise and for a revoke (`apply_in`, with the hub folder that `CoordDb::set_hub_folder` holds); a hit is
+  `older_holding`, is kept in `held_copy` so that each later `graph/privacy` names it until the file is gone, and no op
+  removes it. A `work.db` of another version that can be the only copy of newer days (`runstav::stores::work_copy`:
+  the one that `--back` left, one that the record does not list or that was written to since, each one when there is no
+  record) is treated the same way. `older_goes` (`OLDER_GOES`) says when such a folder goes, and a revoke's notice
+  counts the files. When a deletable copy is the `work.db` of the version before, the answer says first that its
+  deletion ends `update --back` (`way_back_note`). **`apply` and `tick` never delete a file:** a
+  change of the opt-in file by anything else (an agent too) must not cost a backup. `delete_copies_in(data, wanted)`
   deletes those of WANTED that are deletable copies, nothing else and never an export; only `graph/privacy
-  {delete_copies}` (user only) calls it, which the revoke and deny commands send after
-  asking, with the copies the first answer named. It must be the same command run: once excised, the values are
-  gone, so nothing could find those copies again. This covers a revoked opt-in, a new deny entry
+  {delete_copies}` (user only) calls it. Each entry of WANTED is a `ListedCopy` of an answer's `backups_listed`:
+  the path and a mark of the file's size and change time at that time (`norn::privacy::mark`). A file that has
+  another mark now (written again, or made again under the same name) is kept. An answer lists the held copies
+  again, with their marks of that time. This covers a revoked opt-in, a new deny entry
   and a change made while the hub was down alike. An entity already retired and excised since is skipped; relative
   paths are not looked at. Added opt-ins need nothing: the next scan reads them. Link `data` is not excised (as for
   every excise).
@@ -1052,11 +1062,14 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   new one. `cascade` only lists. A reverted grant changes scopes at once. **`graph/proposed {accept | reject: [tx]}`**
   settles proposed txs the same way (`hist::settle_proposed`). Both are the user's (as scrub, compact, excise,
   grants and import are).
-- **`graph/excise {target: tx | id, fields?, reason, rotate_backups?, transcripts?}`** → the excise report, the
+- **`graph/excise {target: tx | id, fields?, reason, transcripts?}`** → the excise report, the
   scrub's (`wal_truncated`, `blocked_by`), and the copies outside `work.db` that hold an excised value:
-  `backups_holding` (or `backups_removed` with `rotate_backups`) and `transcripts_holding` (or `transcripts_redacted`:
-  the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). Exports are listed with the backups, not
-  made again.
+  `backups_holding`, `exports_holding`, `older_holding` and `transcripts_holding` (or `transcripts_redacted`:
+  the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). The excise deletes no copy: it keeps
+  `backups_holding` and `older_holding` in `held_copy`, and `graph/privacy {delete_copies}` deletes the backups that
+  the user names, each one with its mark of `backups_listed`. `drgnx graph excise --rotate-backups` prints each one,
+  asks, then sends them. It names the files that stay, also when a later request of the same command fails. Exports
+  are listed, not made again and not deleted.
 - **`graph/grants {list: {who?, active?, effective_for?}} | {grant: {who, what, access, expires?, names?, ops?}} |
   {edit: {id, ops?, expires?, clear_expires?}} | {revoke: id}`**: `who` is
   `project:ID` (or a slug), `profile:NAME`, `session:SID`, or for `task-write` `agent:ID`, `kind:KIND`, `any-outside`;

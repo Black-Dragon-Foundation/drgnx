@@ -496,6 +496,7 @@ fn text(id: u64, clip: Rect, n: i32, kind: AtlasKind) -> Prim {
                 adv: 7,
                 kind: AtlasKind::A8,
             }),
+            masks: Default::default(),
         },
     }
 }

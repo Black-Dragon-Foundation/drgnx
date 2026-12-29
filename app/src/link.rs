@@ -45,6 +45,9 @@ pub enum Msg {
     Pieces,
     /// A thread of a Clipboard view has its rows or its text (`app::clipboard::view`).
     Clipboard,
+    /// The list of notices changed, on any thread (`tidindi::Notices::waking`): the run loop wakes, and `App::due` says which
+    /// windows draw.
+    Notice,
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
     /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.

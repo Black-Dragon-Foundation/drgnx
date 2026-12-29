@@ -381,9 +381,10 @@ after a pass ended, and a project closed. No timer. Measured with 20,001 vectors
      a write, a commit or a flush of the owner thread; the same holds for `decisions.db` and `work.db`; schema 2: the `proc` table the
      orphan reaper fills, and `msession`, the session sockets of
      [Sessions and their sockets](#sessions-and-their-sockets)). The schema manager (`urdr::schema`, one door for every
-     store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
-     (after `update --back`), is backed up under `<data>/backup/pre-<commit>/` and made again (`doctor` names it and the
-     hub says `store-rebuilt`). The sessions it kept are lost (their bridges fail and their editors open them again).
+      store file) opens it: a start never changes the schema of a source or live store, and it never makes one again. A
+      runtime.db with another schema, older or newer, or one that cannot be read, is refused (`doctor` names it). Only
+      `drgnx update`, in a copy in a new folder, moves it forward or makes it again, and `drgnx store reset` makes it
+      again.
      The runners' tables were here until an older step 12 moved them to `<state>/hub/jobs.db` (0600, WAL,
      `synchronous=NORMAL`; `leidangr::jobs_db` owns its schema, which the schema manager makes at number 1 when the
      file is not there). The chain of runtime.db starts at 12 since then: a runtime.db below 12 is a live store below its
@@ -642,7 +643,7 @@ restarts, with one WARN in the log and one `notice` event
 - **The local runner is a process.** `runners::here` starts the installed `sleipnir serve` with the flags of
   `Config::to_args` (`--root`, `--prefix local`, `--hub-id`, `--name local`, `--light`) in a process group of its own, with an environment of the allow-list only. Its stdin and
   stdout are the control channel of the runner's session; the jobs service, whose child it is, holds no runner thread, no
-  `serve-link` or `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new
+  `serve-link`, `serve-telemetry` or `serve-history` thread, and no GPU-probe library. After an end the supervisor starts it on a new
   session of the runner `local` (`Queue::set_session`); attempts run on in their units and come back through its
   `hello-ok`. A `serve` that is refused since another runner has the account (exit status 3) is no crash: the run
   goes on without a process, `status` has `runners/local: account-taken`, and the next one starts at the service's next
@@ -659,10 +660,11 @@ restarts, with one WARN in the log and one `notice` event
 
 ### Services
 
-A service is a part of the hub that runs as a process of its own: `drgnx service NAME DIR SOCKET`, started by the
-hub (`holl::services`). There are two: the search (`index`, [The hub and its search](#the-hub-and-its-search)) and the jobs
+A service is a part of the hub that runs as a process of its own: `drgnx service NAME DIR SOCKET STORES`, started by the
+hub (`holl::services`). `STORES` is the folder number of each store, as the hub read it at its start
+([One owner of the paths](standards/store.md#one-owner-of-the-paths)); without it the process does not start. There are two: the search (`index`, [The hub and its search](#the-hub-and-its-search)) and the jobs
 (`runners`, [The hub and its jobs](#the-hub-and-its-jobs)). In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the
-place of that service.
+place of that service, and `DRGNX_TEST_STORE_NUMBERS` gives the hub and the commands the numbers of the stores.
 
 - **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
   carries one JSON value per line (`runstav::service`), with the line limit of the wire and at most 256 calls in flight
@@ -1491,7 +1493,10 @@ Every method has a size class in the registry (`size:` in `method!`, printed by 
     `remaining`; default 10000 lines, at most 50000.
   - `runners/telemetry/range` pages by time: `limit` is the points of a series (default 1024, at most 4096) and `cursor`
     is the start of the next window. A window past the points, the 1000 markers or half of `REPLY_BUDGET` ends early with
-    `next`, never silently. With a `step_ms` the window is cut before the runner is asked.
+    `next`, never silently. With a `step_ms` the window is cut before the runner is asked. The runner is told the room of a page
+    (`room_bytes`) and its `points`, and where it stopped is the next page's start; the cursor also has the place in the
+    runner's day files (`place`), so the next page does not read them from the start. `missing` names the days that it could not
+    read.
   - `search/usages` takes `limit` and the shared cursor (key `[epoch, offset]`; a cursor of an older epoch is refused).
     With `names`, the answer has only `by_name` (each group has its own `defined` and `usages`).
   - `streams/events` returns the store's `version` on each page; while `next` is there the client has not read every event
@@ -3988,7 +3993,10 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
 `{files}`: a word for each path, in the order of the call (`crates/hub/holl/src/private.rs`).
 
 - `denied`: the user's deny list keeps the file out, or its name is one of a secret file: the one list, `stig::secret`,
-  that the search, the step snapshots, the chat's file gate and the sandbox read too.
+  that the search, the step snapshots, the chat's file gate and the sandbox read too. A link also has the name of the
+  file, or of the folder, that it leads to. `auth.json` and `credentials.json` are secret at the top of the file's
+  checkout and below a folder whose name begins with a dot (the place where tools keep their settings; the checkout's
+  own folder counts); outside any checkout the name alone counts.
 - `ignored`: git ignores it. The repository is that of the nearest folder above the file that holds a `.git`; a link is
   asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
   pattern names it.
@@ -3998,7 +4006,8 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
 
 No file is read, and a file does not have to exist. Nothing is kept between two calls: both lists change. No event says
 that they did: the list of the deny file has a generation inside the hub that is not on the bus, and git's status is read
-again only for a folder that an Explorer watches.
+again only for a folder that an Explorer watches. The intake of the editors' journals asks the same function before it
+keeps any text ([the streams](streams.md), "Files that the hub keeps no text of").
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
 > Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
@@ -5661,7 +5670,7 @@ the reason names the table, the key, the value and the ways back.
   with no bound (after the forced end) and gives the thread's own end; a thread that gave none is `StuckClose`, never
   read as a panic.
 - **One writer per file, by type.** The urdr store holds the file's lease (`jobs.db.writer`) until its connection is
-  closed. `Store::open_writer_on` refuses a file whose lease is held, in this process or another (`Conflict`), and
+  closed. `Store::open_writer_at` refuses a file whose lease is held, in this process or another (`Conflict`), and
   `Store::reopen(&mut self)` refuses while its own store has not ended. So a second writer cannot exist, also not after
   a failed close: a `Stuck` store keeps its lease.
 - **The stop and the rebuild.** No wait without a bound, and no lie at the bound:
@@ -6854,7 +6863,8 @@ half is docs/develop/sleipnir.md, "Resource telemetry"). The hub holds no sample
 - **CLI.** `runner top` subscribes to the runner, slot and job levels on one connection and redraws `format_top`.
   After an end of the jobs service it asks the new process for the levels, again at each change of the store `runners`
   until the link to the runner is there (`Levels`);
-  `runner telemetry` calls the range and prints JSON (`--json`) or one line a series.
+  `runner telemetry` asks for every page of the range (`runner_cli/history.rs`) and prints them as one JSON (`--json`) or one
+  line a series; an error of one page is the error of the command.
 - **Settings.** The rates are the runner's own (`runner.conf` `[telemetry]`), not hub settings: they differ per
   machine and apply on the machine without the hub.
 
@@ -6986,8 +6996,10 @@ commit, an entry and an end; a report makes no order); `runners::local::` [D] (l
 ## Streams (`laekr::streams`)
 
 The hub owns the machine's store of streams (`spor`, [Streams](streams.md)) through one service on one OS thread
-(`saman::owner`): nothing else opens `streams.db` or a segment file for writing. `streams::start` runs at hub start; it
-starts the service in `<state>/hub/streams`, gives it the hooks that read the graph (the task's `files` list, and a note
+(`saman::owner`): nothing else opens `streams.db` or a segment file for writing. The store has a folder of its own (`Places::store`: the file, the
+segments, `seal.key`); the journals and the worktrees are in `Places::home`, also when the store's folder has a number
+(`runstav::stores`). `streams::start` runs at hub start; it
+starts the service, gives it the hooks that read the graph (the task's `files` list, and a note
 on the task for a write outside it) and adds `StreamsSource` to the disk register.
 
 - **Methods.** `streams/open` makes the branch's trunk once and answers the bus cursor to follow; `streams/fork`,
@@ -7044,10 +7056,11 @@ worktree).
     at `commit` the permissions matrix through `stjorn::manager::gate_in` (`code.edit`, `code.ci-config`, `commit`). A new
     tool that writes files goes through it.
   - **Unsaved editor text** comes from one reader, `laekr::streams::Service::unsaved_texts(root)`, which search and `tx`
-    share: the editors' journals of that checkout, taken into the branch's trunk. It answers `muninn::host::EditorTexts`:
-    the texts by path, and `unplaced`, the journal ids of the documents that the trunk gives no path (`tx commit` refuses
-    a file whose `skra::doc_id_of` is one of them). A journal of a placed file that cannot be taken in full is an error
-    that names the file: `tx` then refuses, and a search answers from the saved text and says so
+    share. It reads the editors' journals of that checkout and nothing else: no stream, no intake. It answers
+    `muninn::host::EditorTexts`: `texts`, the whole text of each file as the editor shows it, by path; `unknown`, the files
+    whose journal cannot be read or does not say the text, each with why (`tx commit` refuses such a file, and a search
+    answers for it from the saved text and says so); and `unplaced`, the ids of the journals that cannot be read and name
+    no file (`tx commit` refuses a file whose `skra::doc_id_of` is one of them)
     ([hrafn-index.md](hrafn-index.md), "The editor's unsaved text and the answer"). `stjorn::manager::gate_all` asks the matrix for all actions of a commit in one call and keeps
     each yes while another card waits.
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's

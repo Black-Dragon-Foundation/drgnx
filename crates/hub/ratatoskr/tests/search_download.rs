@@ -928,6 +928,7 @@ proptest::proptest! {
     /// by hand is no install. The row is checked against a model of it.
     #[test]
     fn an_install_ends_and_restarts_idempotently(evs in proptest::collection::vec(install_ev(), 1..24)) {
+        urdr::schema::testing::as_the_update();
         saman::entry(|b| run_installs(b, evs)).unwrap();
     }
 }
@@ -959,6 +960,7 @@ fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
 /// Pattern D. An installed model, then an update that makes runtime.db again: the row, and so the install, stay.
 #[test]
 fn an_installed_model_stays_installed_across_an_update_that_rebuilds_runtime_db() {
+    urdr::schema::testing::as_the_update();
     use muninn::search::install::By;
     let evs = vec![
         InstallEv::Start(By::Download),

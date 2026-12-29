@@ -123,8 +123,8 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
     values together, with one notice that names each key and where it was set. Shares over 100 % scale to 100 %, with
     one notice.
   - The owner's caps (`OwnerCaps`) only add free space: a quota lowers `total`, a floor raises `S` and the two above it.
-  - `slice_bytes` (256 MiB, `SLICE_BYTES`) is the size of one slice of a tree removal. `resolve` sets it; it is not a
-    setting.
+  - `slice_bytes` (256 MiB, `SLICE_BYTES`) is the size of one slice of a tree removal; it also sets the most entries of one
+    (`eitri::remove_tree_slice`). `resolve` sets it; it is not a setting.
   - `parse_size` reads `N%`, `+N%`, `NGB` and `NGiB`; `parse_duration` reads `Ns`, `Nm`, `Nh` and `Nd`. Anything
     else is refused.
   - `child_budgets` gives each project its part of one kind's budget: the claims scale by `min(1, (1 − u) / Σ)` while
@@ -146,7 +146,10 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   remove it). A filesystem without extent sharing reads `Blocks` and `shared` 0.
 - **The pass** (`pass`). `PassState` is `Idle`, `Planning{why}` or `Freeing{why, step, planned_bytes}`; `step` is its
   one writer. `why_due` gives the reason a pass is due (`Floor`, `Clean`, `Quota`, `Budget`; an order from the hub is
-  `Order`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job.
+  `Order`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job. While a size is not read
+  (`freed::all_read`), the sum of the items is too low: `why_due` gives only `Floor` and `Clean`, and the plan leaves out its
+  steps 2, 4 and 5. A model with late sizes and failing joins holds the total against the real one at each step
+  (`sizes_that_come_late_and_joins_that_fail_never_make_the_total_too_low`).
 - **Plan** (`plan`). `plan(pass, items, pins, policy)` returns at most `max_removals` removals, in the order of
   spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, no `min-age`; the queued jobs' pins
   after every unpinned item, `never` items last of all), 2 over the quota (everything not active or pinned: a queued
@@ -252,17 +255,25 @@ a timer or a count of runs.
 - **The rows it reads** (`queue::Core::estimate_on`): the key's rows on the machine; a key with no rows of its own
   there reads the rows of its nearest sibling on that machine (`forseti::sibling_keys`: the same stage on another
   tree-size bucket or selection; proof ipf13), so a tree that grew across a power of two does not start blind. That
-  figure binds: the grant reserves it. While the key has too few runs for a usual need (below), its two memory figures are
-  those of the nearest sibling when that p95 is larger: one small run on the new tree hides nothing. The other figures
+  figure binds: the grant reserves it. While the key has too few runs for a usual need (below), its memory p95 is
+  the one of the nearest sibling when that is larger: one small run on the new tree hides nothing. The other figures
   are the key's own from its first row.
 - **The usual need** (`mem_usual_mib`, allocator design 5.2.1): the nearest-rank p75 of the same peaks, for a start on a machine
   that can pause a job. A bound (a censored peak, or the peak of a `disturbed` run, which a pause touched) joins the values
-  only when it is over the p75 of the clean ones. A key with fewer than 8 values, a protected job, a keyed job and a second try after an
-  `oom` have none. `KeyEstimate::counted_mib(pause_swap_mib)` is the one place that says which figure counts: the usual one
-  when the machine's `pause_swap_mib` (the free swap of a dedicated or away machine with pressure files, else 0) holds the
-  difference to `mem_p95_mib`. The start rule, the admission, the room of a head, the backfill and `owed` all ask it.
-- **The need** (`grant::reserve_mib(est, min_mib, pause_swap_mib)`): the figure that counts, else the job's declared minimum. The
-  `jobs why` need line and the grant read the same `KeyEstimate`. There is no grant function, no probe and no hold (the
+  only when it is over the p75 of the clean ones. A key with fewer than 8 values reads the runs of the same stage, selection
+  and mode on trees of a near size (at most 2 buckets away: four times the size, or a quarter) on the machine together with
+  its own, a whole key at a time and the nearest size first, until 8 values are there (`estimate::usual_beside`,
+  `forseti::near_size_keys`). So one large run is its p95 and never its usual need (2026-12-28: one cold build of 28,487 MiB
+  made each next build ask for the whole machine; its usual need is 13,870). With 2 runs or more of its own, the figure is at
+  least the one that half of them stay under, so a tree that needs more is not hidden by its smaller neighbours. Fewer than
+  8 values also with the neighbours, a protected job, a keyed job and a second try after an `oom` have none.
+  `KeyEstimate::counted_mib(pause_swap_mib)` is the one place that says which figure counts: the usual one when the
+  machine's `pause_swap_mib` (the free swap of a dedicated or away machine with pressure files, else 0) holds the difference
+  to `mem_p95_mib`. The start rule, the admission, the room of a head, the backfill and `owed` all ask it. `jobs why` says
+  which runs the figure was read from (`estimate::UsualFrom`), and reads a job that has no machine yet on the runner with
+  the most `pause_swap_mib`.
+- **The need** (`grant::reserve_mib(est, min_mib, pause_swap_mib)`): the figure that counts, and at least the job's declared
+  minimum. The `jobs why` need line and the grant read the same `KeyEstimate`. There is no grant function, no probe and no hold (the
   allocator design, 5.7): the machine's controller admits a job against its one free figure and reads what each running
   job uses (`work::running_of`: its measured use, never a learned figure). A stage writes no memory number (a `mem`
   line is refused when it is planned): its spec's `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max,
@@ -426,7 +437,10 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   estimate in, by the one room formula; a heavy job, and a light one with no estimate, stay held. A present machine
   holds both.
 - **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, a test job after a build
-  or a check (`Running::test_job`), youngest, fewest actions; a job near its end (from `near-end` of its median time to its p95; past that its history says nothing of its end) waits unless it is alone; a protected job is never shed, frozen or killed; a job that
+  or a check (`Running::test_job`), youngest, fewest actions; a job near its end (from `near-end` of its median time to its p95; past that its history says nothing of its end) waits unless it is alone;
+  but a freeze at a shortage of memory names it too when it holds more than its start was given (`rank::to_pause`): the freeze
+  wastes no work, and the median time is mostly the one of smaller runs; a shed, a slow, the freeze for the disk and the
+  priority room leave it alone; a protected job is never shed, frozen or killed; a job that
   holds no memory, because its inputs are still on their way, is never named):
   slow one job when a slow target is reached; away and dedicated freeze one job when a shed target is reached, and shed one
   only when no freeze can help (`control/pause.rs`: no swap, no candidate, or a frozen job whose push gave nothing); present
@@ -451,6 +465,23 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   `Running::cool_until_ms`): each thaw and each refused freeze (`Event::FreezeFailed`) gives `Action::Cool`, which
   `serve` writes in the record. A refused thaw (`Event::ThawFailed`) names the job frozen again; a slow or unslow that
   was not done (`Event::SlowFailed`, `Event::UnslowFailed`) leaves `Ctl::slowed` as the record says.
+- **What a pause for memory needs** (`Cx::pause_one`, away and dedicated). A job is frozen for memory only when all of these
+  hold:
+  1. The event is a window, the machine has a pressure file, the window before had no kill, and no job goes on in this step.
+  2. A shed target is reached (`mem-full-work`), or the slow stage goes on to it.
+  3. The memory is short: free by what the jobs hold now is under `cache-margin-mib`.
+  4. The last pause does not help: free for jobs did not rise by 64 MiB since the last look, and each job paused for memory
+     was asked for its memory already, or has none left to give.
+  5. Two or more jobs run.
+  6. The job holds memory, and it is not frozen, not protected, not in its cooldown and not asked to end.
+  7. The job is not near its end, or it holds more (with its swap) than the need that a start of it is admitted with
+     (`start_need`: the figure that counts and its cache margin, the one that the room formula reads). The declared minimum
+     of a job is not in this figure (`Running` does not carry it), so a job whose minimum is over its estimate can be paused
+     near its end inside the room that it was given.
+  8. The job may use swap, the user did not pause it, it shares no lock, and the free swap holds what is missing.
+  9. It is the first such job of the rank.
+
+  When 5 to 8 leave no job, the first job of the shed list ends.
 - **Tokens** (5.3.4, approved by the user 2026-12-21): the token total is the free cores, `cores − reserve threads`
   of the mode (the user's need in present mode), at least 1, where `cores` is the work slice's cpuset (a timing island's
   cores are not ours). Our own CPU contention never halves it. `step` sends `Action::Tokens` on any event whose
@@ -781,14 +812,18 @@ them; `Results::transition` is its one writer, and it takes no file, clock or th
 - **Mount.** A job names its result. It gets that result's parts, or a typed refusal: not ready, red, gone, another
   partition, another tree. There is no other result for it and no empty start.
 - **The first stage** of a check has no name to ask for: `closest` gives the result with the fewest different files, then
-  the one with fewer parts, then the newest. A result with so many parts that one more does not fit in a mount is no
-  start.
+  the one with fewer parts, then the newest. A result is a start only where `Depth::leaves_room` says so. One of exactly the
+  depth waits for its flat folder; the result that it was built from has one part fewer and is the start until then, so no
+  build is cold for the depth. A deeper one (made under a larger depth) is a start while a mount has room for one more part.
 - **Restart.** A build with no process is `Gone{crashed}`. After another boot a result stays only if a sync covered each of
   its parts. The same restart twice changes nothing.
 - **Durable.** A result can be used from its `Ready` event, and no job waits for a sync. A part is durable after the event
   `Synced`; `owed_sync` names the parts that owe one. A result with a part that is not durable is lost in a power cut.
 - **The flat folder** takes the place of a result's parts in one event. The host makes it from durable parts only, and
-  writes its names to the disk before that event; `owed_flat` names the results that owe one. A cut before the event leaves the result on its parts.
+  writes its names to the disk before that event; `owed_flat` names the results that owe one, the newest first: those with as
+  many parts as the depth, and of the deeper ones only the newest of its place. The older deep ones are not worth a folder: the
+  next builds start from the newest, and the disk plan takes the others with their parts. A cut before the event leaves the result on its parts.
+  `taken_over` names the parts that only joined results have: the disk plan takes them before any other item.
 - **The hub's rules** (`needs`). A check uses an earlier build only if the whole input key is the same (`built_whole`), and
   only after the runner said that it holds the result. A build that is lost runs again under a new job (`again_id`); after
   the limit (`jobs.sizing.build-again-max`) the job ends as infra with every reason (`after_loss`).

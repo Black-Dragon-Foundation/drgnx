@@ -26,24 +26,33 @@ pub(crate) async fn private(f: &Front, p: PrivateParams) -> Result<PrivateAnswer
         .iter()
         .map(|p| PathBuf::from(runstav::path_text::decode(p.as_str())))
         .collect();
+    let files = words(f, paths).await?;
+    Ok(PrivateAnswer { files })
+}
+
+/// The one question: what each of PATHS is. `files/private` and the intake of the editors' journals both ask it.
+pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>, Error> {
     if paths.is_empty() {
-        return Ok(PrivateAnswer { files: Vec::new() });
+        return Ok(Vec::new());
     }
     // none: nobody knows now what the user keeps out
     let denied = f.search.refusals(paths.clone()).await.ok();
     let asked = paths.clone();
-    let git = crate::clock::blocking(move |b| git_says(b, &asked))
-        .await
-        .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
-    let files = paths
-        .iter()
+    let (named, git) = crate::clock::blocking(move |b| {
+        let named: Vec<bool> = asked.iter().map(|p| secret_name(b, p)).collect();
+        (named, git_says(b, &asked))
+    })
+    .await
+    .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
+    let files = named
+        .into_iter()
         .zip(git)
         .enumerate()
-        .map(|(i, (path, git))| {
+        .map(|(i, (named, git))| {
             let listed = denied
                 .as_ref()
                 .map(|d| d.get(i).is_some_and(Option::is_some));
-            if listed == Some(true) || stig::secret::named(&path.to_string_lossy()) {
+            if listed == Some(true) || named {
                 Privacy::Denied
             } else if git == Git::Ignored {
                 Privacy::Ignored
@@ -54,7 +63,40 @@ pub(crate) async fn private(f: &Front, p: PrivateParams) -> Result<PrivateAnswer
             }
         })
         .collect();
-    Ok(PrivateAnswer { files })
+    Ok(files)
+}
+
+/// Whether PATH, as written or as [`names`] gives it (a link leads to its file), has the name of a secret file. Where a
+/// name is in a checkout, it is judged from the checkout's own folder.
+fn secret_name(b: &saman::Blocking, path: &Path) -> bool {
+    let mut all = vec![path.to_path_buf()];
+    all.extend(names(b, path).unwrap_or_default());
+    all.iter().any(|name| {
+        let whole = stig::secret::named(&name.to_string_lossy());
+        let file = name.file_name().unwrap_or_default().to_string_lossy();
+        let configured = stig::secret::CONFIGURED.contains(&file.to_lowercase().as_str());
+        let top = top_of(b, name);
+        let from = |dir: Option<&Path>| dir.and_then(|d| name.strip_prefix(d).ok());
+        match (from(top), from(top.and_then(Path::parent))) {
+            // from the checkout's top (an `auth.json` there), and with its folder (a tool's settings folder); the
+            // folders above that say nothing of a project's own data
+            (Some(rel), Some(with)) => {
+                [rel, with]
+                    .iter()
+                    .any(|p| stig::secret::named(&p.to_string_lossy()))
+                    || (whole && !configured)
+            }
+            // in no checkout: nothing says that it is a project's data
+            _ => whole || configured,
+        }
+    })
+}
+
+/// The nearest folder above NAME that holds a `.git`.
+fn top_of<'a>(b: &saman::Blocking, name: &'a Path) -> Option<&'a Path> {
+    name.ancestors()
+        .skip(1)
+        .find(|d| eitri::fs::present(b, d.join(".git")))
 }
 
 /// PATH as git may name it: in the true folder, and, when it is a link, the file that it leads to. An error when the disk
@@ -84,10 +126,7 @@ fn git_says(b: &saman::Blocking, paths: &[PathBuf]) -> Vec<Git> {
             continue;
         };
         for name in names {
-            let top = name
-                .ancestors()
-                .skip(1)
-                .find(|d| eitri::fs::present(b, d.join(".git")));
+            let top = top_of(b, &name);
             if let Some(top) = top
                 && let Ok(rel) = name.strip_prefix(top)
             {

@@ -57,7 +57,7 @@ fn an_older_work_db_is_refused_at_hub_start_and_left_as_it_was() {
                 opened,
                 Opened::Refused {
                     found: 19,
-                    why: RefuseWhy::WouldLoseData(_)
+                    why: RefuseWhy::NeedsUpdate
                 }
             ),
             "{opened:?}"
@@ -171,7 +171,7 @@ fn a_work_db_of_schema_22_moves_its_kv_rows_into_meta_and_drops_kv() {
             b,
             &norn::schema::CHAIN,
             &file,
-            &install(d.path(), By::HubStart),
+            &install(d.path(), By::Update { accept_loss: false }),
             urdr::schema::Cfg {
                 file_mode: 0o600,
                 ..urdr::schema::Cfg::default()
@@ -229,7 +229,7 @@ fn a_work_db_of_schema_23_gives_each_runner_record_a_role_for_its_profile() {
             b,
             &norn::schema::CHAIN,
             &file,
-            &install(d.path(), By::HubStart),
+            &install(d.path(), By::Update { accept_loss: false }),
             urdr::schema::Cfg {
                 file_mode: 0o600,
                 ..urdr::schema::Cfg::default()

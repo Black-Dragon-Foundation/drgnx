@@ -43,6 +43,7 @@ mod render;
 mod scene;
 mod settings;
 mod start;
+mod strip;
 mod thumb;
 mod typing;
 mod ui_scene_file;

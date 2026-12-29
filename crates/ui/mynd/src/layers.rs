@@ -312,7 +312,7 @@ mod tests {
     /// into the buffers of a window, as the raster does it.
     #[test]
     fn a_random_scroll_equals_a_full_picture() {
-        use glitnir::paint::{Parts, paint};
+        use glitnir::paint::{By, Painters, Parts, paint};
         use glitnir::pool::{Memory, Pool, Shown};
         let full = r(0, 0, W, H);
         let mut dice = Dice(3);
@@ -355,7 +355,8 @@ mod tests {
                 .unwrap();
             let mut canvas = leases.canvas();
             let parts = Parts::of(&canvas, &moved, &damage);
-            paint(&parts, &all, BG, &mut canvas, None);
+            let by = By::Painters(&Painters::exactly(1 + step % 4));
+            paint(&parts, &all, BG, &mut canvas, by).unwrap();
             let mut whole = Backing::new(W, H);
             whole.compose_layers(&all, BG, None);
             assert!(

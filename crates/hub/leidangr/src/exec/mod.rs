@@ -339,6 +339,11 @@ pub type GuardRead = Arc<
 /// memory cap and whether a user systemd carries the units.
 #[derive(Clone)]
 pub struct Hooks {
+    /// The `jobs.db` file: the hub made or migrated it before the runner opens. (A test's hooks name none, and
+    /// its runner takes the file beside the job folders.)
+    pub store: PathBuf,
+    /// The file must be there at each open of it ([`urdr::StoreSpec::must_exist`]).
+    pub store_must_exist: bool,
     /// The door of the hub's project table (in `work.db`); none: no project is known (tests).
     pub projects: Option<Arc<dyn crate::runners::projects::ProjectTable>>,
     /// Where a job's record in the hub's work graph is written; none: no record (tests).
@@ -514,22 +519,27 @@ pub trait ReturnedHistory: Send + Sync {
 }
 
 impl Hooks {
-    /// The hooks of a hub with none installed, and the host's tools looked for now (`systemd --user`, `podman`): the
-    /// look reads the disk, so it takes the token ([`Hooks::default`] looks at nothing).
+    /// [`Hooks::on`] with no `jobs.db` named: a test's.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(b: &saman::Blocking) -> Hooks {
+        Hooks::on(b, PathBuf::new(), false)
+    }
+
+    /// The hooks of a hub with none installed, on the `jobs.db` STORE (which MUST_EXIST or may be made), and the host's tools
+    /// looked for now (`systemd --user`, `podman`): the look reads the disk, so it takes the token.
+    pub fn on(b: &saman::Blocking, store: PathBuf, must_exist: bool) -> Hooks {
         Hooks {
             systemd: unit::systemd_user(b),
             podman: unit::find_on_path(b, "podman"),
-            ..Hooks::default()
+            ..Hooks::bare(store, must_exist)
         }
     }
-}
 
-/// No hook installed and no host tool looked for (no `systemd --user`, no `podman`): a test's base, and what
-/// [`Hooks::new`] adds the host's tools to.
-impl Default for Hooks {
-    fn default() -> Hooks {
+    /// No hook installed and no host tool looked for (no `systemd --user`, no `podman`).
+    fn bare(store: PathBuf, store_must_exist: bool) -> Hooks {
         Hooks {
+            store,
+            store_must_exist,
             projects: None,
             work: None,
             events: None,
@@ -572,6 +582,14 @@ impl Default for Hooks {
             bundles: None,
             doubles: Doubles::default(),
         }
+    }
+}
+
+/// A test's base: no hook, no host tool, and no `jobs.db` named. The product has no such value: it names the file.
+#[cfg(any(test, feature = "test-support"))]
+impl Default for Hooks {
+    fn default() -> Hooks {
+        Hooks::bare(PathBuf::new(), false)
     }
 }
 
@@ -953,7 +971,7 @@ fn unread(e: villa::Error) -> Error {
     )
 }
 
-const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `drgnx stop`, `drgnx store restore jobs.db FILE` with your last backup, then `drgnx ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
+const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `drgnx stop`, `drgnx store restore jobs.db FILE` with your last backup (or the older copy that an update keeps: `jobs.db` or `stores/jobs.N/jobs.db` in the hub's state folder), then `drgnx ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
 
 /// The jobs the hub runs.
 pub struct Runner {
@@ -1210,6 +1228,15 @@ fn setup(message: impl Into<String>) -> Refusal {
 }
 
 impl Runner {
+    /// The runners are down, and WHY.
+    pub fn set_down(&self, why: String) {
+        tracing::error!("runners: down: {why}");
+        annall::done(
+            self.down.set(why).map_err(|_| "set"),
+            "the runners' down reason",
+        );
+    }
+
     /// Open the runner on ROOT (`<state>/hub/exec`) and re-attach the jobs a hub before this one left running.  Runs
     /// inside a tokio runtime.  A second call changes nothing. A queue that does not open (its store or its owner
     /// thread) leaves the runners down with the reason ([`Runner::down`]); every call that needs them is refused with it.
@@ -1219,6 +1246,13 @@ impl Runner {
         if self.inner.get().is_some() || self.down.get().is_some() {
             return;
         }
+        let store = hooks.store.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let store = if store.as_os_str().is_empty() {
+            crate::runners::job::store::file_beside(&root)
+        } else {
+            store
+        };
         let local = LocalRunner::new(b, hooks.admission, &root);
         #[cfg(all(unix, not(target_os = "android")))]
         crate::runners::registry::seed_local(hooks.local.as_ref(), &local);
@@ -1228,18 +1262,15 @@ impl Runner {
                 hub_id: "hub".into(),
                 exec_root: root.clone(),
                 local,
-                store: crate::runners::job::store::file_beside(&root),
+                store,
+                store_must_exist: hooks.store_must_exist,
                 disks: hooks.disks.clone(),
             },
             hooks.keys.clone(),
         ) {
             Ok(q) => q,
             Err(e) => {
-                tracing::error!("runners: down: {}", e.message());
-                annall::done(
-                    self.down.set(e.message().to_string()).map_err(|_| "set"),
-                    "the runners' down reason",
-                );
+                self.set_down(e.message().to_string());
                 return;
             }
         };

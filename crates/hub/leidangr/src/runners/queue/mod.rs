@@ -1248,6 +1248,8 @@ pub struct QueueCfg {
     /// The `jobs.db` file the job store ([`super::job::Store`]) opens its one connection on: `<state>/hub/jobs.db`. Every
     /// table of the file (the jobs, and the queue's own rows) is written through that connection and no other.
     pub store: PathBuf,
+    /// The file must be there at each open of it ([`urdr::StoreSpec::must_exist`]).
+    pub store_must_exist: bool,
     /// The hub's one disks register: the job store's urdr store is on it, so the disk's pressure has one owner.
     pub disks: urdr::disk::Disks,
 }
@@ -1538,7 +1540,7 @@ impl Queue {
         keys: Arc<Keys>,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
-        let store = jb::Store::open_writer_on(b, &cfg.store, &cfg.disks)
+        let store = jb::Store::open_writer_at(b, &cfg.store, cfg.store_must_exist, &cfg.disks)
             .map_err(|e| Self::store_refused(&cfg, &e))?;
         Self::over(cfg, store, keys)
     }

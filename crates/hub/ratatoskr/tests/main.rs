@@ -60,6 +60,7 @@ mod services;
 mod session_life;
 mod skills;
 mod stall_file;
+mod store_numbers;
 mod streams_real_path;
 mod support;
 mod surface_scan;

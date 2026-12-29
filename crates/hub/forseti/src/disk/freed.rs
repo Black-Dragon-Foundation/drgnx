@@ -179,3 +179,10 @@ pub fn freed(items: &[DiskItem], going: &BTreeSet<&str>) -> u64 {
 pub fn ours(items: &[DiskItem]) -> u64 {
     Freeing::new(items.iter().filter(|i| i.kind != ItemKind::Unknown)).total()
 }
+
+/// Whether the size of each item that [`ours`] counts is read. While one is not, that total is not known, and nothing may be
+/// judged by it.
+pub fn all_read<'a>(items: impl IntoIterator<Item = &'a DiskItem>) -> bool {
+    let mut counted = items.into_iter().filter(|i| i.kind != ItemKind::Unknown);
+    counted.all(|i| i.sizing.settled())
+}

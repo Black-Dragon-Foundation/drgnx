@@ -135,6 +135,52 @@ fn a_change_elsewhere_moves_a_preview_and_one_at_its_place_is_told_once() {
     .unwrap();
 }
 
+// Proves: the marks of the lines that came in from the disk go down with their lines when a preview is above them, and
+// stay on them.
+#[test]
+fn the_marks_of_lines_from_the_disk_stay_on_their_lines_beside_a_preview() {
+    // the cursor, the text, and the rows of the block of two lines and of the bar
+    let all = [
+        ((2, 0), "X\nY\n", (5, 12)),
+        ((2, 3), "X\nY", (4, 11)),
+        ((7, 0), "X\nY\n", (3, 12)),
+        ((20, 0), "X\nY\n", (3, 10)),
+    ];
+    saman::entry(|b2| {
+        for (cursor, new, (block_at, bar_at)) in all {
+            let (sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            let parts = (&mut docs, &mut e, &mut w);
+            let (doc, i, v) = opened(b2, &sb, parts, &lines(100), &[cursor]);
+            let mine = Edit {
+                at: 0,
+                del: 0,
+                ins: "my ".into(),
+            };
+            docs.edit(b2, &mut e, v, OTHER, mine).expect("typing");
+            let now = lines(100)
+                .replace("line 3\nline 4\n", "LINE 3\nLINE 4\n")
+                .replace("line 10\n", "")
+                .replace("line 80\n", "LINE 80\n");
+            let began = docs.text_doc(doc, |d| d.disk()).expect("the document");
+            let found = skjal::OnDisk::of(skjal::Found::of(now.as_bytes()));
+            docs.store().look(b2, doc, began, &found).expect("the look");
+            docs.show_preview(&mut e, v, (new, None), "text")
+                .expect("the preview");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let lh = line_h(b2, &w) as f32;
+            let (came, marks) = docs.from_disk(blocks(&docs, i)[0]);
+            let places: Vec<(f32, f32)> = came.iter().map(|r| (r.y.0, r.h.0)).collect();
+            let (block_at, bar_at) = (block_at as f32 * lh, bar_at as f32 * lh);
+            let want = [(block_at, 2.0 * lh), (bar_at - 1.0, 2.0)];
+            assert_eq!(places, want, "{cursor:?}");
+            assert_eq!(marks.len(), 3, "{cursor:?}");
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_press_beside_a_preview_puts_the_cursor_at_the_char_that_is_seen() {
     saman::entry(|b2| {
@@ -333,7 +379,7 @@ fn a_long_first_line_ends_in_dots_before_the_word() {
                 let end = |r: &&glitnir::text::TextRun| r.x + r.width();
                 let last = first.iter().max_by_key(|r| end(r)).expect("the first line");
                 let gap = chip.x - end(last);
-                let px = |lp: f32| Lp(lp).to_px(common::scale(scale)).0;
+                let px = |lp: f32| Lp(lp).to_px(&common::scale(scale)).0;
                 assert!((px(10.0)..px(24.0)).contains(&gap), "{gap} at {scale}");
                 let dots = last
                     .glyphs

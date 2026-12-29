@@ -327,6 +327,11 @@ impl<'a> Body<'a> {
 }
 
 impl Text<'_> {
+    /// The row of the display at the top of the view.
+    pub(super) fn top_row(&self) -> u64 {
+        self.map.row_of_line(self.top)
+    }
+
     /// The main selection: the newest one.
     pub(super) fn main(&self) -> Sel {
         self.sels[0]
@@ -434,7 +439,7 @@ impl Documents {
         let doc = st.docs.get(view.doc).ok()?;
         let body = Body::of(doc);
         let buf = body.buf;
-        let (seen, cfg) = (p.seen?, p.cfg?);
+        let cfg = p.seen.and(p.cfg)?;
         let mut sels = view.cursors.get(me, buf).ok()?;
         if sels.is_empty() {
             sels.push(Sel::caret(0));
@@ -444,7 +449,7 @@ impl Documents {
             body,
             map: p.map.as_ref()?,
             sels,
-            seen,
+            seen: p.seen?,
             top: view.scroll.top_line,
             left: view.scroll.left_col,
             rows: &p.rows,
@@ -539,23 +544,21 @@ impl Documents {
     /// to the next frame too ([`super::Pane::reveal`]): the frame has the cursor's row shaped, so it sets the edge right
     /// for a row that the last frame did not draw.
     pub(super) fn show_cursor(&mut self, v: Obj<ViewModel>) -> bool {
-        let Some((n, line, at, top, left, seen)) =
+        let Some((n, at, top, left, seen)) =
             self.text.panes.get(&v.key()).map(|p| p.n).and_then(|n| {
                 self.on_text(v, |t| {
-                    let head = t.main().head;
-                    let line = t.line_of(head);
-                    let at = t.map.to_display(t.buf, head);
-                    (n, line, at, t.top, t.left, t.seen)
+                    let at = t.map.to_display(t.buf, t.main().head);
+                    (n, at, t.top_row(), t.left, t.seen)
                 })
             })
         else {
             return false;
         };
-        let rows = usize::try_from(seen.rows).unwrap_or(usize::MAX).max(1);
-        let to = if line < top {
-            line
-        } else if line >= top.saturating_add(rows) {
-            line + 1 - rows
+        let rows = seen.rows.max(1);
+        let to = if at.row < top {
+            at.row
+        } else if at.row >= top.saturating_add(rows) {
+            at.row + 1 - rows
         } else {
             top
         };
@@ -569,7 +572,7 @@ impl Documents {
             (seen.width * p.rows.eff).round() as i32,
             p.rows.caret(),
         );
-        let down = to != top && self.scroll_top(v, i64::try_from(to).unwrap_or(i64::MAX));
+        let down = to != top && self.scroll_to_row(v, i64::try_from(to).unwrap_or(i64::MAX));
         let across = self.text.store.scroll_left(n, side as usize);
         down || across
     }
@@ -834,16 +837,16 @@ impl Documents {
             .panes
             .get(&v.key())
             .map(|p| p.n)
-            .and_then(|n| self.on_text(v, |t| (n, t.seen, t.top, t.left)))
+            .and_then(|n| self.on_text(v, |t| (n, t.seen, t.top_row(), t.left)))
         else {
             return Ok(false);
         };
         let top = i64::try_from(top).unwrap_or(i64::MAX);
         let mut moved = false;
         if at.1.0 < seen.y {
-            moved = self.scroll_top(v, top - 1);
+            moved = self.scroll_to_row(v, top - 1);
         } else if at.1.0 > seen.y + seen.height {
-            moved = self.scroll_top(v, top.saturating_add(1));
+            moved = self.scroll_to_row(v, top.saturating_add(1));
         }
         if at.0.0 < seen.x && left > 0 {
             moved |= self.text.store.scroll_left(n, left - 1);

@@ -1,6 +1,8 @@
 //! The queue state: one [`Core`], everything the queue keeps beside the job store. [`Core::handle`] takes the messages
 //! that change it; the queue's owner thread holds it and no other thread does ([`super::owner`]).
 
+use forseti::estimate::UsualFrom;
+
 use super::wake::{LinkWake, Wake};
 use super::*;
 
@@ -842,6 +844,24 @@ impl Core {
             .unwrap_or_default()
     }
 
+    /// The usual need of SPEC's key on MACHINE in MODE, from its own runs and those of the same stage on trees of a near
+    /// size there ([`forseti::estimate::usual_beside`]): for a key with too few runs of its own.
+    fn usual_beside(
+        &self,
+        spec: &JobSpec,
+        machine: &str,
+        mode: forseti::estimate::RunMode,
+        counts: &forseti::history::Counts,
+    ) -> Option<(u64, UsualFrom)> {
+        let key = forseti::history_key(spec);
+        let near: Vec<&[HistRow]> = forseti::near_size_keys(&key, self.history.keys())
+            .into_iter()
+            .filter_map(|k| self.history.get(k)?.get(machine))
+            .map(|rows| rows.as_slice())
+            .collect();
+        forseti::estimate::usual_beside(&self.history_of(&key), &near, mode, counts)
+    }
+
     /// The swap that a paused job can move to on MACHINE, in MiB, from its runner's last state (what decides which figure
     /// of an estimate counts there, [`forseti::estimate::KeyEstimate::counted_mib`]); 0 while the runner said none.
     pub(super) fn pause_swap_of(&self, machine: &str) -> u64 {
@@ -854,7 +874,8 @@ impl Core {
     /// The estimate of SPEC's key that an offer to MACHINE carries ([`forseti::estimate::of`]): the key's rows
     /// ([`Core::estimate_rows`]), its warm or cold mode there, and what the runners shed of it (EVICTIONS times; the need
     /// at the last shed is not kept). While the key has too few runs for a usual need, its memory is at least its
-    /// siblings' ([`Core::sibling_rows`]). A pure read of the history: nothing is kept.
+    /// siblings' ([`Core::sibling_rows`]), and its usual need reads the runs on trees of a near size too
+    /// ([`Core::usual_beside`]). A pure read of the history: nothing is kept.
     pub(super) fn estimate_on(
         &self,
         spec: &JobSpec,
@@ -863,7 +884,26 @@ impl Core {
         evictions: u32,
         oomed: bool,
     ) -> forseti::estimate::KeyEstimate {
+        self.estimate_from(spec, project, machine, evictions, oomed)
+            .0
+    }
+
+    /// [`Core::estimate_on`], with the runs that its usual need was read from (for `jobs why`).
+    pub(super) fn estimate_from(
+        &self,
+        spec: &JobSpec,
+        project: Option<&crate::runners::sizing_table::ProjectSizing>,
+        machine: &str,
+        evictions: u32,
+        oomed: bool,
+    ) -> (forseti::estimate::KeyEstimate, UsualFrom) {
         let settings = self.settings_of(machine, project);
+        let key = forseti::history_key(spec);
+        let mut from = if self.history_of(&key).is_empty() {
+            UsualFrom::Other
+        } else {
+            UsualFrom::Own
+        };
         let rows = self.estimate_rows(spec, machine);
         let here: Vec<HistRow> = rows
             .iter()
@@ -885,9 +925,15 @@ impl Core {
         // with too few runs for a usual need, one small run would hide what the stage took on its last tree: the memory
         // figures are then the siblings' where those are larger
         if est.mem_usual_mib.is_none() && !est.protected {
-            let past = of(&self.sibling_rows(&forseti::history_key(spec), machine));
+            let past = of(&self.sibling_rows(&key, machine));
             if past.mem_p95_mib > est.mem_p95_mib {
                 (est.mem_p95_mib, est.mem_usual_mib) = (past.mem_p95_mib, past.mem_usual_mib);
+                from = UsualFrom::Other;
+            }
+            // one large run of a key with few runs is its p95; what most runs of the stage need is its usual need
+            if let Some((usual, runs)) = self.usual_beside(spec, machine, mode, &settings.history) {
+                est.mem_usual_mib = est.mem_p95_mib.map(|p95| usual.min(p95));
+                from = runs;
             }
         }
         // a job that ran out of memory starts again with an estimate that the machine admits when it is empty (the
@@ -901,7 +947,7 @@ impl Core {
         if oomed || !spec.keys.is_empty() {
             est.mem_usual_mib = None;
         }
-        est
+        (est, from)
     }
 
     /// The CPU time SPEC may use on MACHINE, in CPU seconds, from its history there ([`forseti::history::cpu_limit_s`]):

@@ -755,6 +755,108 @@ fn no_deletion_of_a_denied_or_ignored_file_is_handed_over() {
     .unwrap();
 }
 
+// Proves: the copy of a kept text is a copy from its file: of a private one it has the mark of a secret and is no piece.
+#[test]
+fn a_kept_text_of_a_private_file_has_the_mark_and_is_no_piece() {
+    saman::entry(|b| {
+        for (word, secret) in [("denied", true), ("normal", false)] {
+            let rt = pool();
+            let dir = tempfile::tempdir().unwrap();
+            let (stub, mut app, file) = in_file(b, &rt, dir.path(), "TOKEN=abc\ntwo");
+            stub.answer(ASKS, says(word));
+            keys(&mut app, b, &["shift+end", "ctrl+c", "home"]);
+            let known = |app: &App| {
+                let rows = app.pieces().rows();
+                rows.iter().all(|p| !app.pieces().asked(p.id))
+            };
+            until_app(b, &rt, &mut app, |app| known(app));
+            common::type_keys(&mut app, b, 1, "my ");
+            eitri::fs::write(b, &file, "theirs\ntwo").unwrap();
+            until_app(b, &rt, &mut app, |app| {
+                app.window_text(1).contains("See both")
+            });
+            command(&mut app, b, 1, "file.keep-disk");
+            rows_are(b, &rt, &mut app, &["theirs", "two"]);
+            command(&mut app, b, 1, "file.show-kept");
+            until_app(b, &rt, &mut app, |app| {
+                app.palette_text(1).contains("you kept the file")
+            });
+            keys(&mut app, b, &["ctrl+c"]);
+            let copied = Some(("my TOKEN=abc\ntwo".to_owned(), secret));
+            until_app(b, &rt, &mut app, |app| {
+                common::turn(app, b, 1);
+                common::clipboard() == copied
+            });
+            let newest = texts(&app).first().cloned();
+            assert_eq!(newest, copied.map(|c| c.0).filter(|_| !secret), "{word}");
+            drop((stub, app, rt));
+        }
+    })
+    .unwrap();
+}
+
+run!(
+    a_kill_and_a_paste_with_the_strip_open_are_in_the_text_under_it,
+    "one two three four five\nsix",
+    |b, rt, app, file| {
+        let theirs = "ONE two three four five\nsix";
+        common::type_keys(&mut app, b, 1, "my ");
+        eitri::fs::write(b, &file, theirs).unwrap();
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("See both")
+        });
+        let kill = "edit.kill-word-forward";
+        for id in [kill, kill] {
+            command(&mut app, b, 1, id);
+        }
+        assert_eq!(app.window_rows(1), ["my  three four five", "six"]);
+        assert_eq!(texts(&app), ["one two"]);
+        keys(&mut app, b, &["ctrl+v"]);
+        assert_eq!(app.window_rows(1), ["my one two three four five", "six"]);
+        // and with the keys in the strip: two kills are still one text
+        for id in ["strip.focus", kill, kill] {
+            command(&mut app, b, 1, id);
+        }
+        assert_eq!(app.window_rows(1), ["my one two five", "six"]);
+        assert_eq!(texts(&app), [" three four", "one two"]);
+        command(&mut app, b, 1, "edit.paste");
+        assert_eq!(app.window_rows(1), ["my one two three four five", "six"]);
+        // a piece goes into the text, which shows again when the two were compared
+        command(&mut app, b, 1, "file.compare");
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("the file \u{2192} your text")
+        });
+        keys(&mut app, b, &[OPEN]);
+        shows(&mut app, 1, "Paste into long.txt");
+        keys(&mut app, b, &["enter"]);
+        let twice = "my one two three four three four five";
+        assert_eq!(app.window_rows(1), [twice, "six"]);
+        shows(&mut app, 1, "See both");
+        keys(&mut app, b, &["ctrl+z"]);
+        assert_eq!(app.window_rows(1), ["my one two three four five", "six"]);
+        assert_eq!(on_disk(b, &file), theirs);
+    }
+);
+
+run!(
+    a_text_that_the_user_lets_go_hands_its_deletions_over,
+    "one\ntwo",
+    |b, rt, app, file| {
+        keys(&mut app, b, &["shift+end", "delete"]);
+        eitri::fs::write(b, &file, b"\x00\x01\xff").unwrap();
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("It is not text now.")
+        });
+        command(&mut app, b, 1, "file.keep-disk");
+        until_app(b, &rt, &mut app, |app| {
+            !app.window_text(1).contains("It is not text now.")
+        });
+        command(&mut app, b, 1, "clipboard.open");
+        command(&mut app, b, 1, "clipboard.filter-deleted");
+        assert_eq!(app.window_rows(1), ["one"]);
+    }
+);
+
 #[test]
 fn a_pinned_piece_asks_before_it_goes() {
     saman::entry(|b| {

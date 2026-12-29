@@ -54,7 +54,7 @@ pub use menu::Menu;
 pub use present::{Commands, Present};
 pub use scroll::Wheel;
 pub use skuggsja::highlight::{HighlightOff, Told};
-pub use store::DocStore;
+pub use store::{DiskLook, DocStore};
 pub use tafl::{List, Obj, Rd, model};
 pub use ui::{BlockRef, Field, ListBlock, Track, Ui};
 pub use value::Icon;

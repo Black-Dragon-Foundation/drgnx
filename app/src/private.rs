@@ -220,8 +220,12 @@ impl App {
         }
         let post = self.post.clone();
         self.io.run("app:journal", move |b| {
-            if let Err(e) = skjal::forget_saved(b, &root, &path) {
-                tracing::warn!("the journal of a private file keeps its text: {e}");
+            match skjal::forget_saved(b, &root, &path) {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::info!("the journal of a private file is in use and keeps its text")
+                }
+                Err(e) => tracing::warn!("the journal of a private file keeps its text: {e}"),
             }
             if let Some(doc) = doc {
                 let probe = skra::Journal::probe(b, &root, doc).unwrap_or_default();

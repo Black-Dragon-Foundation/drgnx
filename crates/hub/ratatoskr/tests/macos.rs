@@ -288,6 +288,7 @@ mod rows {
                     exec_root: dir.path().join("exec"),
                     local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                     store: dir.path().join("runtime.db"),
+                    store_must_exist: false,
                     disks: urdr::disk::Disks::default(),
                 },
             );
@@ -485,6 +486,7 @@ mod rows {
                         exec_root: dir.path().join("exec"),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        store_must_exist: false,
                         disks: urdr::disk::Disks::default(),
                     },
                 );
@@ -573,6 +575,7 @@ mod rows {
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
+                store_must_exist: false,
                 disks: urdr::disk::Disks::default(),
             });
             queue
@@ -636,6 +639,7 @@ mod rows {
                             exec_root: dir.path().join("exec"),
                             local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                             store: dir.path().join("runtime.db"),
+                            store_must_exist: false,
                             disks: urdr::disk::Disks::default(),
                         },
                     );
@@ -694,6 +698,7 @@ mod rows {
                         exec_root: dir.path().join("exec"),
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
+                        store_must_exist: false,
                         disks: urdr::disk::Disks::default(),
                     },
                 );

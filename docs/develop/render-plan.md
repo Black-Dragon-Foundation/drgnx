@@ -151,11 +151,47 @@ each frame with damage it builds the change (the damaged pixels, the glyphs and 
 asks `Plan::decide`:
 
 - `Unit::Gpu`: each layer's list goes to `Gpu::raster` per damaged rectangle; a list the GPU refuses, or a failure, is
-  drawn on the CPU (`glitnir::paint::rects`). The time goes to `Plan::observe` for the unit that drew.
+  drawn on the CPU, by the raster thread alone. The time goes to `Plan::observe` for the unit that drew.
 - A wake the plan asks for starts the device on the work pool; the CPU draws until it is ready.
 - The device's drop timer exists only while the device does: the raster thread's wait is bounded by
   `Gpu::drop_due` while it is `Ready`, and calls `Gpu::tick` when that time comes. Without a device it waits for frames
   only.
+
+### Bands
+
+A large picture is painted by several threads (`glitnir::paint::paint`). The bytes of the picture are those of one thread,
+wherever the cuts are (`crates/ui/glitnir/tests/bands.rs`).
+
+1. **The raster thread prepares.** For each damaged part it finds the items to paint. Then it takes hold of the glyph masks
+   (`glitnir::masks`): the atlases are locked for that moment only.
+2. **The target is cut into bands** from edge to edge. The cost of each row is estimated from counts, and each band gets
+   about the same cost. A cut moves up or down by up to a third of a band to the row where it passes through the fewest
+   items. A band is a slice of its own of the target's memory, so two threads cannot have the same row.
+3. **The threads take the bands**, one after the other, the raster thread too. They are the process's crew
+   (`saman::crew::Crew`), which all windows share. A thread that is slow, or that comes late, holds up one band only.
+
+**How many threads** (`glitnir::paint::Painters`): one for each 3M pixels of work (about 0.4 to 0.7 ms of a core), where a
+glyph counts as 800 pixels and a pixel of a shadow, a path or an icon as 4. Drawing does not take cores from other programs for
+less. A page of text at 1080p is about 4.5M and has one thread, one at 1440p is about 7.5M and has two, and one at 4K is about
+17M and has four. A scroll of one line copies the rest of the page: it has one thread, and two at 4K. A cursor, a letter or a
+line of text always stays on the raster thread, with one band. There are at most 4 threads, and at most half of the cores: a
+machine with two cores paints with one, and a laptop keeps cores for its compositor. With more than one thread there are
+about 6 bands for each. The choice does not depend on the battery: the same work on fewer cores takes longer, and nothing
+runs between the pictures. The helpers have the priority of the raster thread, which waits for the last band.
+
+**The glyph masks.** The layout looks up each glyph in the atlases anyway, and it leaves the place of the mask in the run
+(`TextRun::masks`, `stafr::place_masks`). The place is good while the atlas has cleared no page since then (`Atlas::epoch`);
+else the raster looks it up again before the paint (`Work::looked_up`). A page that a picture reads is never changed: a new
+mask goes into a copy of the page, and a page that is cleared gets new memory. So the memory is that of the atlases' pages,
+and of the pages that the picture of this moment holds.
+
+**A panic in a band** ends the picture when every thread is out of it. The log has the error, the frame is answered as not
+painted, and its buffers go back. The next picture of the window is a whole one, painted by the raster thread alone, on the
+CPU. If that one panics too, the raster thread ends with it.
+
+**The order of the windows:** one picture is painted at a time, and the window that waits longest is next.
+
+macOS paints with one thread (`glitnir::backing`).
 
 ### A scroll moves the picture
 
@@ -177,9 +213,10 @@ place in the target, and then it paints the damage: the new rows and what does n
 - **The window's buffers:** the damage of the commit has each moved band whole, because the screen has the old picture there.
   An older buffer owes the same. The band itself is written whole for each picture, so a buffer never owes a part of a pane
   that moves now.
-- **A glyph that is missing:** the atlas can clear a page between the layout of a text and its paint. The part of the
-  picture without the glyph stays damaged (`Work::missing`), a move takes that damage along, and the window's next picture
-  paints it. A glyph with no mask, such as a space, is not missing (`Atlas::is_blank`).
+- **A glyph that is missing:** the atlas can clear a page between the layout of a text and its paint. The raster looks up
+  the masks of such a text again, and one that is gone leaves a gap: the part of the picture stays damaged
+  (`Work::missing`), a move takes that damage along, and the window's next picture paints it. A glyph with no mask, such as
+  a space, is not missing (`glitnir::masks::Place::Blank`).
 - **After a lost picture** (`App::uncommitted`) each layer sends its scene, also an empty one: the raster holds the scenes
   from before, and `mynd::layers` does not know them any more. A frame that the app could not build is the same, but the
   editor does not try it again by itself: the window's next change draws all of it.
@@ -191,9 +228,11 @@ wrote.
 
 Each compose counts its work (`glitnir::prim::Work`): the pixels composed, the colours worked out for shapes, the
 primitives drawn, the pixels that they lay (a pixel under two of them counts twice), the masks asked of the atlases, the
-bytes that the buffer owed, and the pixels that a scroll moved. The raster answers it in `raster::Painted::work`. The tests
-hold these counts (`crates/ui/glitnir/tests/shapes.rs`, `crates/ui/glitnir/tests/buffers.rs`), so a slower way to draw fails
-on any machine; the times are measured by the timing rows of `app/tests/perf.rs` only.
+bytes that the buffer owed, and the pixels that a scroll moved. It has the bands and the threads too, and what the bands
+add: the primitives that a cut goes through (`again`). The other counts are the same for each number of threads, but for a
+few colours of shapes. The raster answers it in `raster::Painted::work`. The tests hold these counts
+(`crates/ui/glitnir/tests/shapes.rs`, `buffers.rs`, `bands.rs`), so a slower way to draw fails on any machine; the times are
+measured by the timing rows of `app/tests/perf.rs` only.
 
 **No hidden work.** A damaged part gets only the items that touch it, and nothing below the uppermost opaque item that covers
 all of it: not the items, and not the background. A large part that is mostly below one opaque item is cut in two for it, so

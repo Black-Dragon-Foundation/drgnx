@@ -19,19 +19,21 @@ no settings store, no hub wire and no view crate: the layer rows in `standards.t
    pixel (the subpixel bin, 0 to 3) in the bits above the glyph id (`glyph = id | bin << 16`), and `size_px` is the size in
    1/64 device px, so a fractional size such as 13.5 px keeps its fraction. `adv` is the advance rounded; the exact width is
    `advance()`.
-5. **Rasterising** (`raster`, `colr`). `rasterise(f, key, atlases)` puts the mask in once. Outlines go through FreeType
+5. **Rasterising** (`raster`, `colr`). `rasterise(f, key, atlases)` puts the mask in once and says where it is;
+   `place_masks` does it for a run, which keeps the places for its paint. Outlines go through FreeType
    with the light auto-hinter (Fedora's `hintslight`: vertical only) at the key's subpixel offset. A colour bitmap strike
    (Noto Color Emoji's CBDT) is scaled once to the run's size by `glitnir::atlas::scale_strike`. A COLRv1 glyph is painted
    by `colr`: skrifa walks the paint graph and a small scanline rasteriser paints transforms, clips, solid, linear, radial
    and sweep fills, and layers (the Porter-Duff modes, multiply and screen; other blend modes composite as source-over).
+   In an italic role, a font that has no italic letters (most Chinese and Hebrew ones) is drawn slanted by 12 degrees.
 
 ## Fonts are a value, and a change is a generation
 
 `FontSettings` holds a `RoleFont` (family, size in logical px, weight, italic, line height) for each `Role`: `Ui`,
-`UiStrong`, `UiItalic`, `Code`, `SmallCode`, `ListCode`, `Heading`, `Caption`, `Title` and the rest of `Role::ALL`. The
-editor maps its settings into it (`font.<role>.family` and the rest, read by `app/src/fonts.rs`, the one place that does)
-and calls `Fonts::apply` when a setting changes. `CodeItalic` and `ListCodeItalic` have no settings: they are `Code` and
-`ListCode` in italic.
+`UiStrong`, `UiItalic`, `Code`, `SmallCode`, `ListCode`, `Compare`, `Heading`, `Caption`, `Title` and the rest of
+`Role::ALL`. The editor maps its settings into it (`font.<role>.family` and the rest, read by `app/src/fonts.rs`, the one
+place that does) and calls `Fonts::apply` when a setting changes. `CodeItalic` and `ListCodeItalic` have no settings: they
+are `Code` and `ListCode` in italic.
 
 `apply` with other settings gives generation + 1 and drops every list and open face. Every face gets a new id when it
 opens, from a process-wide counter, so a glyph key of an old generation finds no face and no atlas entry of the new one:

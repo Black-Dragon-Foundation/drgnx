@@ -7,7 +7,7 @@
 {"do": "start", "hub": "h2", "same_root_as": "h"}
 {"do": "connect", "conn": "c", "hub": "h2"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/list", "params": {}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"$text": ["runners are down", "epoch", "x7", "update --back"]}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"$text": ["runners are down", "epoch", "x7", "older copy"]}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/why", "params": {"id": "x1"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "error": {"$text": ["runners are down", "epoch"]}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "status"}}

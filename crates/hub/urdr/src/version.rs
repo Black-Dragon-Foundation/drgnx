@@ -74,6 +74,7 @@ mod tests {
             let spec = crate::StoreSpec {
                 path: dir.path().join("x.db"),
                 mode: crate::Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&VERSIONED),
             };
             let c = crate::open_store(b, &spec).unwrap();

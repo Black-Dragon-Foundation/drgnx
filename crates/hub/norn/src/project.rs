@@ -866,8 +866,12 @@ impl Door {
 
     /// A door to a project table of its own, in DIR (`work.db`, made whole when first used): what a test opens its
     /// project with. The same DIR is the same table, so a project keeps its id across a reopen.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn in_dir(b: &saman::Blocking, dir: &Path) -> Door {
-        Door::new(CoordDb::spawn(b, dir.join(crate::schema::FILE)))
+        Door::new(CoordDb::spawn(
+            b,
+            runstav::stores::Stores::under(dir).file(runstav::stores::Kind::Work),
+        ))
     }
 
     /// The project DIR is in: git is read on a blocking thread, then the table is read, and written only when DIR

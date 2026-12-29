@@ -109,10 +109,13 @@ impl App {
                 cursors,
                 outside,
                 cursor: format!("Ln {}, Col {}", line + 1, col + 1),
-                indent: match mynd::indent_of(d.buffer()) {
-                    None => String::new(),
-                    Some(mynd::Indent::Tabs) => "Tabs".to_owned(),
-                    Some(mynd::Indent::Spaces(n)) => format!("Spaces {n}"),
+                // what Tab puts in: a text with no indent gets the editor's own, and one that takes no edit has none
+                indent: match (mynd::indent_of(d.buffer()), d.state()) {
+                    (None, skjal::DocState::ReadOnly { .. }) => String::new(),
+                    (found, _) => match found.unwrap_or(mynd::Indent::NEW) {
+                        mynd::Indent::Tabs => "Tabs".to_owned(),
+                        mynd::Indent::Spaces(n) => format!("Spaces {n}"),
+                    },
                 },
                 // the bytes of a file that is not UTF-8 have a coding that the editor does not know
                 encoding: match d.state() {

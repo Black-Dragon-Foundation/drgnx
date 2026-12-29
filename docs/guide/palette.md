@@ -51,6 +51,10 @@ A digit you type in the palette's field is text.
 **A line.** `ctrl+g` (`view.goto-line`) opens quick open with `:` typed. Type the number: one row says "Go to line 42",
 and `Enter` goes there. A number past the end goes to the last line.
 
+## The other lists
+
+The same card shows two more lists: the files that changed on disk while they have text that is not saved
+(`file.open-changed`), and the kept texts (`file.show-kept`). See [type in a file](typing.md).
 ## Input methods
 
 Text from an input method (for Chinese, Japanese, Korean and others) comes into the field that has the focus: the

@@ -49,8 +49,8 @@ fn back_to_a_build_with_no_editor_removes_what_the_update_made_for_it() {
         done(fake.update(b, &back));
         assert_eq!(fake.current_commit(b), "c1");
         assert_eq!(shown(b, &fake, d.path()), (false, false, 0));
-        // forward again: all of it is there again
-        done(fake.update(b, &back));
+        // forward again, with an update: all of it is there again
+        done(fake.update(b, &fake.from(&b2)));
         assert_eq!(fake.current_commit(b), "c2");
         assert_eq!(shown(b, &fake, d.path()), (true, true, SIZES.len()));
     })

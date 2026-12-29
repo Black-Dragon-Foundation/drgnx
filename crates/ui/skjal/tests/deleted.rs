@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use proptest::prelude::*;
-use skjal::{Document, Grow, How, NewStep, Undone};
+use skjal::{Document, Found, Grow, How, NewStep, OnDisk, Undone};
 use skra::{Caret, EventId, Made, Op, Version, WriterId};
 use vefr::Edit;
 
@@ -326,8 +326,8 @@ fn a_restart_has_the_same_deletions() {
         d.sync_journal(b).expect("sync");
         let was = rows(&d);
         drop(d);
-        let back = Document::restore_text(b, &root(&sb), &path, Some(text.as_bytes()), None)
-            .expect("the restart");
+        let now = OnDisk::of(Found::of(text.as_bytes()));
+        let back = Document::restore_text(b, &root(&sb), &path, &now, None).expect("the restart");
         assert_eq!(rows(&back), was);
     })
     .unwrap();

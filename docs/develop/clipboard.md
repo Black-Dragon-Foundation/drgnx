@@ -101,6 +101,8 @@ end of the editor the run loop waits for the acts that are left (`App::end_piece
 - *Does the text on the clipboard get the mark of a secret?* This cannot wait. It goes by the hub's last word for the open file,
   and before the first one by the file's name (`stig::secret::named`). A new word is for the next copy.
 
+A copy from the list of kept texts goes the same way, as a text of its file (`App::copied_text`).
+
 **A kill** (`edit.kill-*`, the Emacs keys) does not touch the clipboard, but the next `edit.paste` takes it. Kills one after
 the other at the same place are one text: each makes a new piece with all of it, and the one before goes. The hub is asked
 when something else follows the last of them.
@@ -140,9 +142,10 @@ than 256 KiB of text, and the text of a large piece, are made on a thread of the
 ready, and an Enter waits for it.
 
 **Deletions** are read from the undo steps of the open texts (`Document::deletions`). They are not pieces: a delete never
-touches the clipboard. When the last tab of a file closes, its undo steps go, so `App::release` gives its deletions to
-`Pieces` (`Act::Left`): in memory only, within the limits of the pieces, and not in the pause. A file with a secret name or a
-private word of the hub leaves nothing, and when that word comes later, what the file left goes.
+touches the clipboard. What came from the disk, and the choice "Keep mine", are no deletions of the user. When the undo
+steps of a file go (its last tab closes, or it is read anew), `App::leave_deletions` gives its deletions to `Pieces`
+(`Act::Left`): in memory only, within the limits of the pieces, and not in the pause. A file with a secret name or a private
+word of the hub leaves nothing, and when that word comes later, what the file left goes.
 
 **The selection is an id, not a row number,** so a new piece does not move it. Only while the text of another program is
 still read after the open, and the user did nothing yet, the newest row is selected (`View::opened`).

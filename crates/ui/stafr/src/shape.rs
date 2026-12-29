@@ -79,7 +79,9 @@ impl Inner {
             let Some((cand, weight)) = cand else {
                 continue;
             };
-            let Some(face) = self.faces.open(b2, &cand.file, cand.index, weight) else {
+            // a font with no italic letters of its own is slanted; an emoji stays as it is
+            let slant = rf.italic && cand.upright && !is_emoji(cluster);
+            let Some(face) = self.faces.open(b2, cand, (weight, slant)) else {
                 continue;
             };
             match runs.last_mut() {

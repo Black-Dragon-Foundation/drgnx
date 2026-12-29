@@ -369,3 +369,90 @@ fn a_file_whose_text_is_not_known_is_named_by_the_branch_operations() {
         assert_eq!(written.files, 1);
     });
 }
+
+/// A save does not help where the hub keeps no history of the file: the refusal of a take says what does.
+#[test]
+fn a_take_of_a_saved_private_file_does_not_ask_for_a_save() {
+    run(async {
+        let f = fx().await;
+        f.two().await;
+        for unsaved in [false, true] {
+            let (root, to) = (f.main.clone(), f.fork.clone());
+            let refused = f
+                .svc
+                .call(move |b, st| {
+                    let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
+                    let doc = st.paths(b, s)?[Path::new("b.txt")];
+                    let row = spor::JournalBase {
+                        segment: 0,
+                        offset: 0,
+                        hash: [0; 32],
+                        stream: s,
+                        stream_doc: doc,
+                        anchor: None,
+                        why: Some(spor::WITHHELD.to_owned()),
+                        unsaved,
+                        rel: Some(PathBuf::from("b.txt")),
+                        replaces: None,
+                    };
+                    st.put_journal_base(&root, doc, &row)?;
+                    take(b, st, &to, "main", "fork", &[hunk(4, 8)], "take:main")
+                })
+                .await
+                .unwrap()
+                .err()
+                .expect("the hub does not have the text")
+                .to_string();
+            assert_eq!(refused.contains("Copy the lines"), !unsaved, "{refused}");
+            assert_eq!(refused.contains("Save it"), unsaved, "{refused}");
+        }
+    });
+}
+
+/// A saved private file has all of its text on the disk: a new branch starts without it. While some of the typing is in
+/// no file, no branch starts.
+#[test]
+fn a_fork_leaves_a_saved_private_file_out() {
+    run(async {
+        let f = fx().await;
+        f.write(&f.main, "s1", "a.txt", "held\n", "1").await;
+        f.write(&f.main, "s1", "b.txt", "one\n", "1").await;
+        for unsaved in [false, true] {
+            let root = f.main.clone();
+            let got = f
+                .svc
+                .call(move |b, st| {
+                    let main = crate::streams::repo_branch_in(st, "main");
+                    let s = st.trunk(&main)?;
+                    let doc = st.paths(b, s)?[Path::new("a.txt")];
+                    let row = spor::JournalBase {
+                        segment: 0,
+                        offset: 0,
+                        hash: [0; 32],
+                        stream: s,
+                        stream_doc: doc,
+                        anchor: None,
+                        why: Some(spor::WITHHELD.to_owned()),
+                        unsaved,
+                        rel: Some(PathBuf::from("a.txt")),
+                        replaces: None,
+                    };
+                    st.put_journal_base(&root, doc, &row)?;
+                    let new = spor::RepoBranch {
+                        repo: main.repo.clone(),
+                        name: format!("cut-{unsaved}"),
+                    };
+                    seed_fork(b, st, &main, "s1", 1, &new)
+                })
+                .await
+                .unwrap();
+            match unsaved {
+                false => assert_eq!(got.ok(), Some(1), "b.txt alone"),
+                true => {
+                    let why = got.err().map(|e| e.to_string()).unwrap_or_default();
+                    assert!(why.contains("does not know"), "{why}");
+                }
+            }
+        }
+    });
+}

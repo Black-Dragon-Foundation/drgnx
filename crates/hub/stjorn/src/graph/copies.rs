@@ -10,7 +10,17 @@ fn internal(e: impl std::fmt::Display) -> villa::Error {
     villa::Error::internal(format!("held copies: {e}"))
 }
 
-/// The copies still held, by path (a row whose file is gone is no copy).
+/// Where the copy of the row PATH is now: itself, a file or the folder of a search that failed, or its place in a folder
+/// that a stopped removal renamed. None: nothing is left of it.
+async fn now_at(path: PathBuf) -> Option<PathBuf> {
+    if eitri::fs::present_async(&path).await {
+        return Some(path);
+    }
+    let going = runstav::stores::while_removed(&path)?;
+    eitri::fs::present_async(&going).await.then_some(going)
+}
+
+/// The copies still held, by where each is now (a row of which nothing is left is no copy).
 pub(crate) async fn held(db: &CoordDb) -> villa::Result<Vec<PathBuf>> {
     let rows: Vec<String> = db
         .read(|c| {
@@ -22,15 +32,13 @@ pub(crate) async fn held(db: &CoordDb) -> villa::Result<Vec<PathBuf>> {
         .await
         .map_err(internal)?;
     let mut held = Vec::new();
-    for p in rows.into_iter().map(PathBuf::from) {
-        if eitri::fs::is_file_async(&p).await {
-            held.push(p);
-        }
+    for p in rows {
+        held.extend(now_at(PathBuf::from(p)).await);
     }
     Ok(held)
 }
 
-/// The rows of REMOVED (the copies the user's command deleted) and of every copy that is gone, dropped.
+/// The rows of REMOVED (the copies the user's command deleted) and of every copy of which nothing is left, dropped.
 pub(crate) async fn forget(db: &CoordDb, removed: &[PathBuf]) -> villa::Result<()> {
     let rows: Vec<String> = db
         .read(|c| {
@@ -43,7 +51,7 @@ pub(crate) async fn forget(db: &CoordDb, removed: &[PathBuf]) -> villa::Result<(
         .map_err(internal)?;
     let mut drop: Vec<String> = Vec::new();
     for p in rows {
-        if removed.iter().any(|r| r == Path::new(&p)) || !eitri::fs::is_file_async(&p).await {
+        if removed.iter().any(|r| r == Path::new(&p)) || now_at(PathBuf::from(&p)).await.is_none() {
             drop.push(p);
         }
     }

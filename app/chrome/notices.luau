@@ -26,18 +26,27 @@ ui.present("NoticeRow", function(ui, n)
       end)
       ui.column({ gap = 2, width = "fill" }, function(ui)
         ui.row({ gap = 6, center = true }, function(ui)
-          ui.text(function() return n.title ~= "" and n.title or n.source end, { style = "strong", colour = "fg" })
+          ui.text(function() return n.title ~= "" and n.title or n.source end,
+                  { style = "strong", colour = "fg", cut = true })
           ui.when(function() return n.count > 1 end, function(ui)
             ui.text(function() return "×" .. n.count end, { style = "subtle", colour = "muted" })
           end)
         end)
         -- the second line is the look's `.tx .s`: 12 px, the kit's `small`
         ui.text(function() return n.text end, { style = "small", colour = "subtle", wrap = true })
-        -- what the user can do about it, under the words
-        ui.switch(function() return n.action_label end, function(ui, words)
+        -- a path has one row: its folder is cut, so that its last name shows
+        ui.when(function() return n.path ~= "" end, function(ui)
+          ui.text(function() return n.path end, { style = "small", colour = "subtle", cut_folder = true })
+        end)
+        -- what the user can do about it, under the words; a button that only shows more is a quiet one
+        ui.switch(function() return n.action .. "\n" .. n.action_label .. "\n" .. n.later end, function(ui, key)
+          local action, words, later = table.unpack(string.split(key, "\n"))
           if words ~= "" then
-            ui.row({ pad = { top = 6 } }, function(ui)
-              ui.button("notices.act", n, { small = true, words = words })
+            ui.row({ gap = 6, pad = { top = 6 } }, function(ui)
+              ui.button("notices.act", n, { small = true, quiet = action == "file.show-kept", words = words })
+              if later ~= "" then
+                ui.button("notices.dismiss", n, { small = true, quiet = true, words = later })
+              end
             end)
           end
         end)

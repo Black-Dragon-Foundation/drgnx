@@ -14,10 +14,10 @@ use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, Kind, Size, Tree};
+use crate::block::{BlockId, Cut, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::text::{ellipsize, ellipsize_middle, wrap_lines};
+use crate::layout::text::{ellipsize, ellipsize_folder, ellipsize_middle};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
@@ -101,8 +101,8 @@ impl Emit<'_> {
         let Some(en) = self.lay.cache.get(&b) else {
             return Ok(());
         };
-        let (size, kids, baseline, content) =
-            (en.size, en.kids.clone(), en.baseline, en.content.clone());
+        let (size, kids, baseline) = (en.size, en.kids.clone(), en.baseline);
+        let (content, lines) = (en.content.clone(), en.lines.clone());
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
@@ -129,7 +129,8 @@ impl Emit<'_> {
             _ => {}
         }
         if !px.intersect(&clip).is_empty() {
-            self.items(b2, b, px, clip, content.as_deref().unwrap_or(""))?;
+            let shown = (content.as_deref().unwrap_or(""), lines.as_slice());
+            self.items(b2, b, px, clip, shown)?;
         }
         let inner = match kind {
             Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),
@@ -221,14 +222,15 @@ impl Emit<'_> {
             .any(|x| self.tree.get(x).is_some_and(|n| f(n, x)))
     }
 
-    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows.
+    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows, and LINES that text as the layout broke it,
+    /// when it wraps.
     fn items(
         &mut self,
         b2: &saman::Blocking,
         b: BlockId,
         r: Rect,
         clip: Rect,
-        text: &str,
+        (text, lines): (&str, &[String]),
     ) -> villa::Result<()> {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
@@ -255,7 +257,8 @@ impl Emit<'_> {
                 rect: r.intersect(&clip),
             });
         }
-        if let Some(fill) = n.mods.fill.filter(|_| own) {
+        let strong = n.mods.fill_current.filter(|_| t.current_rings());
+        if let Some(fill) = strong.or(n.mods.fill).filter(|_| own) {
             let (rect, radius) = shape;
             let fill = t.colour(fill).to_argb();
             self.push(match n.mods.gradient {
@@ -528,9 +531,8 @@ impl Emit<'_> {
                 let style = (role, ink(n.mods.colour.unwrap_or(colour)));
                 if n.mods.wrap {
                     let line = self.fonts.metrics(b2, role, s).line_height.0;
-                    let lines = wrap_lines(b2, self.fonts, role, text, r.w, s);
                     // the sub ids 16.. are the lines'; a text of more lines than the ids hold shows the first
-                    for (i, words) in (0u8..200).zip(&lines) {
+                    for (i, words) in (0u8..200).zip(lines) {
                         let y = r.y + i32::from(i) * line;
                         let at = Placed {
                             r: Rect { y, h: line, ..r },
@@ -543,10 +545,10 @@ impl Emit<'_> {
                 {
                     // a text its row made narrower than its words ends in an ellipsis; "narrower" is by the width the
                     // cached shaped line has, not by the sum of the rounded glyph advances
-                    let cut = if n.mods.cut_middle {
-                        ellipsize_middle
-                    } else {
-                        ellipsize
+                    let cut = match n.mods.cut_at {
+                        Cut::End => ellipsize,
+                        Cut::Middle => ellipsize_middle,
+                        Cut::Folder => ellipsize_folder,
                     };
                     let words = cut(b2, self.fonts, role, text, r.w, s);
                     self.marks(b2, b, role, &words, r);
@@ -589,7 +591,8 @@ impl Emit<'_> {
                 let primary = n.mods.primary && !off;
                 // the main button that is off has no surface: a quiet ring and words that can still be read
                 let main_off = n.mods.primary && off;
-                let bare = icon.is_some() || n.mods.flat;
+                let quiet = n.mods.quiet;
+                let bare = icon.is_some() || n.mods.flat || quiet;
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
                 } else if main_off && hc {
@@ -624,7 +627,7 @@ impl Emit<'_> {
                     });
                 }
                 // the hover's surface is near the button's own in a dark theme: a strong ring says where the pointer is
-                if hovered || (!primary && !bare) {
+                if (hovered && !quiet) || (!primary && !bare) {
                     let ring = if hovered {
                         Token::BorderStrong
                     } else if main_off && hc {
@@ -995,14 +998,9 @@ impl Emit<'_> {
             return Ok(None);
         }
         let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
-        for g in &run.glyphs {
-            stafr::rasterise(self.fonts, g.key, self.atlases)?;
-        }
-        if let Some(e) = run.ellipsis {
-            stafr::rasterise(self.fonts, e.key, self.atlases)?;
-        }
         let m = self.fonts.metrics(b, role, self.scale);
         let mut run = (*run).clone();
+        stafr::place_masks(self.fonts, &mut run, self.atlases)?;
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
         run.color = self.ink(colour);

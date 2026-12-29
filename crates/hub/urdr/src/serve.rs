@@ -233,8 +233,8 @@ pub(crate) fn prepare(
 const RULE_BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The owner connection of a writable store, and what the owner's opening rule decided (none: the spec's schema opened
-/// it, through `urdr::schema`). With a rule, a missing file is made 0600 first, the connection takes WAL and the busy
-/// timeout, then the rule runs on it; a rule that panics fails for good.
+/// it, through `urdr::schema`). With a rule, a missing file is made 0600 first (or refused:
+/// [`StoreSpec::must_exist`]), the connection takes WAL and the busy timeout, then the rule runs on it; a rule that panics fails for good.
 pub(crate) fn open_owner(
     b: &saman::Blocking,
     spec: &StoreSpec,
@@ -243,9 +243,16 @@ pub(crate) fn open_owner(
     let Some(rule) = open else {
         return Ok((open_store(b, spec)?, None));
     };
-    // a taken name is fine: the file exists already
-    eitri::create_new(b, &spec.path, 0o600)
-        .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+    if !spec.must_exist {
+        // a taken name is fine: the file exists already
+        eitri::create_new(b, &spec.path, 0o600)
+            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+    } else if crate::schema::holds_nothing(b, &spec.path)? {
+        return Err(Error::Refused(format!(
+            "{} is missing or empty: this store must be there, so it is not made again",
+            spec.path.display()
+        )));
+    }
     let flags =
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut conn = Connection::open_with_flags(&spec.path, flags)?;

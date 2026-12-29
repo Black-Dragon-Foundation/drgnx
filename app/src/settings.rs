@@ -42,7 +42,7 @@ impl Files {
             user: config.join(USER_FILE),
             machine: config.join(MACHINE_FILE),
             recent: config.join(RECENT_FILE),
-            streams: config.join("streams"),
+            streams: runstav::stores::streams_under(config),
             pieces: None,
         }
     }
@@ -50,7 +50,7 @@ impl Files {
     /// The same files, with the recent list, the journals and the pieces in STATE, the editor's state folder.
     pub fn recent_in(mut self, state: &Path) -> Files {
         self.recent = state.join(RECENT_FILE);
-        self.streams = state.join("hub").join("streams");
+        self.streams = runstav::stores::streams_under(&state.join("hub"));
         self.pieces = Some(state.join("text-history").join("pieces"));
         self
     }

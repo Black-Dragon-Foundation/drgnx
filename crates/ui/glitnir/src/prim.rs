@@ -10,12 +10,14 @@
 //! is clipped to the strip or band it belongs to, so nothing draws outside it. The shapes have their own file (`shape`).
 //! Naglfar draws the same list.
 
-use crate::atlas::{AtlasKind, Atlases, GlyphId};
+use crate::atlas::{AtlasSlot, Atlases, GlyphId, PAGE};
 use crate::geom::Rect;
+use crate::masks::{Held, Place, Texels};
 use crate::path::Path;
 use crate::shape;
 use crate::text::TextRun;
 use kvardi::Px;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// A gradient's direction.
@@ -276,7 +278,41 @@ pub struct Target<'a> {
     pub origin: (i32, i32),
 }
 
-/// What a compose cost: counts, never times, so that a test can hold them on any machine.
+impl Target<'_> {
+    /// The target cut below the rows ENDS (counted from its first one, each larger than the one before it; the last one is
+    /// its height): bands from edge to edge, the first one at the top. Each band has its rows as a slice of its own, so two
+    /// bands can never share one, whichever threads have them.
+    pub(crate) fn bands(&mut self, ends: &[i32]) -> Vec<Target<'_>> {
+        let (w, stride, origin) = (self.w, self.stride, self.origin);
+        let mut rest = &mut *self.px;
+        let mut top = 0;
+        let mut out = Vec::with_capacity(ends.len());
+        for &end in ends {
+            let h = end - top;
+            // the last row of a target may end before its stride does
+            let words = (h as usize * stride).min(rest.len());
+            let (px, below) = std::mem::take(&mut rest).split_at_mut(words);
+            rest = below;
+            out.push(Target {
+                px,
+                w,
+                h,
+                stride,
+                origin: (origin.0, origin.1 + top),
+            });
+            top = end;
+        }
+        out
+    }
+
+    /// Where the target is, in the prims' coordinates.
+    pub(crate) fn area(&self) -> Rect {
+        Rect::new(Px(self.origin.0), Px(self.origin.1), Px(self.w), Px(self.h))
+    }
+}
+
+/// What a compose cost: counts, never times, so that a test can hold them on any machine. What a picture has to do is the
+/// same for each number of bands; what the cuts between them add is in `again` (and in a few more colours in `shape_px`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     /// Pixels of the damage that were composed.
@@ -286,7 +322,7 @@ pub struct Work {
     pub shape_px: u64,
     /// Primitives that were drawn, each once per damaged rectangle.
     pub items: u64,
-    /// Masks asked of the atlases: glyphs and icons.
+    /// Masks asked for: glyphs and icons.
     pub glyphs: u64,
     /// Glyphs that were left out, because their mask is not in the atlas (its page was cleared since the text was laid
     /// out). A glyph that has no mask is none.
@@ -297,6 +333,14 @@ pub struct Work {
     /// Pixels in the areas of the primitives that were drawn, and of the fill below them: more than `composed_px` by what
     /// lies over something else.
     pub laid_px: u64,
+    /// The bands that the picture was painted in ([`crate::paint::paint`]).
+    pub bands: u64,
+    /// The most threads that could take a band.
+    pub threads: u64,
+    /// Primitives that a band drew the rest of: the cut above the band went through them.
+    pub again: u64,
+    /// Masks of text that were looked up for the picture, because the places that the layout found are not good any more.
+    pub looked_up: u64,
 }
 
 impl std::ops::AddAssign for Work {
@@ -309,6 +353,10 @@ impl std::ops::AddAssign for Work {
         self.copied_bytes += o.copied_bytes;
         self.moved_px += o.moved_px;
         self.laid_px += o.laid_px;
+        self.bands += o.bands;
+        self.threads = self.threads.max(o.threads);
+        self.again += o.again;
+        self.looked_up += o.looked_up;
     }
 }
 
@@ -350,19 +398,25 @@ pub fn over_lcd(dst: u32, src: u32, cov: u32) -> u32 {
 /// costs nothing. The answer is what the rest cost.
 pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target) -> Work {
     let mut work = Work::default();
-    let view = Rect::new(Px(t.origin.0), Px(t.origin.1), Px(t.w), Px(t.h));
-    for item in touching(prims, clip.intersect(&view)) {
-        draw(prims, &item, atlases, t, &mut work);
+    let mut items = touching(prims, clip.intersect(&t.area()));
+    let held = Held::of(atlases, &mut [(prims, &mut items)]);
+    for item in &items {
+        draw(prims, item, &held, t, &mut work);
     }
     work
 }
 
-/// A primitive that touches a part: its place in its list, and the part cut to the clips that are open around it. It can be
-/// drawn without the ones before it.
+/// A primitive that touches a part: it can be drawn without the ones before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
+    /// Its place in its list.
     pub(crate) at: usize,
+    /// The part, cut to the clips that are open around it.
     pub(crate) clip: Rect,
+    /// What it can draw in: its bounds in `clip`.
+    pub(crate) area: Rect,
+    /// Its masks were looked up again: which of the held places are its own ([`Held`]).
+    pub(crate) found: Option<usize>,
 }
 
 /// The primitives of PRIMS that may draw in PART, in order.
@@ -380,23 +434,26 @@ pub(crate) fn touching(prims: &[Prim], part: Rect) -> Vec<Item> {
                 clip = clip.intersect(rect);
             }
             Prim::Unclip { .. } => clip = stack.pop().unwrap_or(part),
-            _ if p.bounds().intersect(&clip).is_empty() => {}
-            _ => out.push(Item { at, clip }),
+            _ => {
+                let area = p.bounds().intersect(&clip);
+                if !area.is_empty() {
+                    out.push(Item {
+                        at,
+                        clip,
+                        area,
+                        found: None,
+                    });
+                }
+            }
         }
     }
     out
 }
 
-/// Draw ITEM of PRIMS into T, in its clip; WORK takes the cost.
-pub(crate) fn draw(
-    prims: &[Prim],
-    item: &Item,
-    atlases: &mut Atlases,
-    t: &mut Target,
-    work: &mut Work,
-) {
-    let (p, clip) = (&prims[item.at], item.clip);
-    let area = p.bounds().intersect(&clip);
+/// Draw ITEM of PRIMS into T, as far as it is in T, with the masks HELD; WORK takes the cost.
+pub(crate) fn draw(prims: &[Prim], item: &Item, held: &Held, t: &mut Target, work: &mut Work) {
+    let p = &prims[item.at];
+    let area = item.area.intersect(&t.area());
     work.items += 1;
     work.laid_px += area.area();
     match p {
@@ -442,78 +499,90 @@ pub(crate) fn draw(
             };
             shape::shadow(t, area, &shadow, cover, work);
         }
-        Prim::Sprite {
-            at, key, tint: c, ..
-        } => {
-            // an icon's mask is Glitnir's own raster, made on its first use (`icon`)
-            work.glyphs += 1;
-            crate::icon::ensure(atlases, key);
-            if let Some(s) = atlases.a8.get(key) {
-                let r = Rect::new(Px(at.0), Px(at.1), Px(s.w as i32), Px(s.h as i32));
-                each_px(t, clip, r, |t, i, x, y| {
-                    let cov = u32::from(atlases.a8.texel(&s, (x - at.0) as u32, (y - at.1) as u32));
-                    t.px[i] = over(t.px[i], *c, cov);
-                });
+        Prim::Sprite { at, tint, .. } => {
+            let place = held.places(item, None).first();
+            // it stands at its top-left corner, whatever its bearings are
+            let pen = match place {
+                Some(Place::At(s)) => (at.0 - s.bearing_x, at.1 + s.bearing_y),
+                _ => *at,
+            };
+            glyph(t, area, pen, place, held, *tint, work);
+        }
+        Prim::Text { run, .. } => {
+            let places = held.places(item, Some(&run.masks));
+            let glyphs = run.visible();
+            // a run that is cut ends with its ellipsis, whose place comes after those of all its glyphs
+            let cut = matches!(glyphs, Cow::Owned(_)).then(|| glyphs.len() - 1);
+            for (n, g) in glyphs.iter().enumerate() {
+                let place = places.get(if cut == Some(n) { run.glyphs.len() } else { n });
+                let pen = (run.x + g.x, run.baseline);
+                glyph(t, area, pen, place, held, run.color, work);
             }
         }
-        Prim::Text { run, .. } => draw_run(run, atlases, area, t, work),
         Prim::Path { path, fill, .. } => {
             let cov = crate::path::fill_coverage(path, area);
-            each_px(t, clip, area, |t, i, x, y| {
-                let c = cov[((y - area.y) * area.w + (x - area.x)) as usize];
-                t.px[i] = over(t.px[i], *fill, u32::from(c));
-            });
+            for (n, row) in cov.chunks_exact(area.w.max(1) as usize).enumerate() {
+                let y = area.y + n as i32;
+                each_px(t, (area.x, y), row, |p, c| over(p, *fill, u32::from(c)));
+            }
         }
         Prim::Clip { .. } | Prim::Unclip { .. } => {}
     }
 }
 
-/// Visit each pixel of R inside CLIP and the target: (target, index, x, y) in prim coordinates.
-fn each_px(t: &mut Target, clip: Rect, r: Rect, mut f: impl FnMut(&mut Target, usize, i32, i32)) {
-    let r = r.intersect(&clip);
-    for y in r.y..r.y + r.h {
-        for x in r.x..r.x + r.w {
-            let i = (y - t.origin.1) as usize * t.stride + (x - t.origin.0) as usize;
-            f(t, i, x, y);
+/// The mask at PLACE, its pen at PEN, into T inside CLIP (a part of T). COLOUR tints it; a colour glyph keeps its own.
+fn glyph(
+    t: &mut Target,
+    clip: Rect,
+    pen: (i32, i32),
+    place: Option<&Place>,
+    held: &Held,
+    colour: u32,
+    work: &mut Work,
+) {
+    work.glyphs += 1;
+    let s = match place {
+        Some(Place::At(s)) => s,
+        Some(Place::Blank) => return,
+        Some(Place::Missing) | None => {
+            work.missing += 1;
+            return;
         }
+    };
+    match held.page(s) {
+        Some(Texels::A8(page)) => mask(t, clip, pen, s, page, |p, c| over(p, colour, u32::from(c))),
+        Some(Texels::Bgra(page)) => mask(t, clip, pen, s, page, |p, c| over(p, c, 255)),
+        // coverage per subpixel (an opaque layer's text only: `stafr::lcd`)
+        Some(Texels::Lcd(page)) => mask(t, clip, pen, s, page, |p, c| over_lcd(p, colour, c.0)),
+        None => work.missing += 1,
     }
 }
 
-/// RUN's glyphs inside CLIP (a part of the run's own).
-fn draw_run(run: &TextRun, atlases: &mut Atlases, clip: Rect, t: &mut Target, work: &mut Work) {
-    for g in run.visible().iter() {
-        work.glyphs += 1;
-        let slot = match g.kind {
-            AtlasKind::A8 => atlases.a8.get(&g.key),
-            AtlasKind::Bgra => atlases.bgra.get(&g.key),
-            AtlasKind::Lcd => atlases.lcd.get(&g.key),
-        };
-        let Some(s) = slot else {
-            let blank = match g.kind {
-                AtlasKind::A8 => atlases.a8.is_blank(&g.key),
-                AtlasKind::Bgra => atlases.bgra.is_blank(&g.key),
-                AtlasKind::Lcd => atlases.lcd.is_blank(&g.key),
-            };
-            work.missing += u64::from(!blank);
-            continue;
-        };
-        let (gx, gy) = (run.x + g.x + s.bearing_x, run.baseline - s.bearing_y);
-        let r = Rect::new(Px(gx), Px(gy), Px(s.w as i32), Px(s.h as i32));
-        match g.kind {
-            AtlasKind::A8 => each_px(t, clip, r, |t, i, x, y| {
-                let cov = u32::from(atlases.a8.texel(&s, (x - gx) as u32, (y - gy) as u32));
-                t.px[i] = over(t.px[i], run.color, cov);
-            }),
-            // a colour glyph as it is: never tinted by the run's colour
-            AtlasKind::Bgra => each_px(t, clip, r, |t, i, x, y| {
-                let c = atlases.bgra.texel(&s, (x - gx) as u32, (y - gy) as u32);
-                t.px[i] = over(t.px[i], c, 255);
-            }),
-            // coverage per subpixel, tinted by the run's colour (an opaque layer's text only: `stafr::lcd`)
-            AtlasKind::Lcd => each_px(t, clip, r, |t, i, x, y| {
-                let c = atlases.lcd.texel(&s, (x - gx) as u32, (y - gy) as u32);
-                t.px[i] = over_lcd(t.px[i], run.color, c.0);
-            }),
-        }
+/// The mask S of PAGE, its pen at PEN, into T inside CLIP: each pixel becomes what LAY makes of it and of its texel.
+fn mask<T: Copy>(
+    t: &mut Target,
+    clip: Rect,
+    pen: (i32, i32),
+    s: &AtlasSlot,
+    page: &[T],
+    lay: impl Fn(u32, T) -> u32,
+) {
+    let (x, y) = (pen.0 + s.bearing_x, pen.1 - s.bearing_y);
+    let r = Rect::new(Px(x), Px(y), Px(s.w as i32), Px(s.h as i32)).intersect(&clip);
+    if r.is_empty() {
+        return;
+    }
+    for row in r.y..r.y + r.h {
+        let from = (s.y + (row - y) as u32) * PAGE + s.x + (r.x - x) as u32;
+        let texels = &page[from as usize..from as usize + r.w as usize];
+        each_px(t, (r.x, row), texels, &lay);
+    }
+}
+
+/// The pixels of T from (X, Y) on, one for each of OF: each becomes what LAY makes of it and of its value.
+fn each_px<T: Copy>(t: &mut Target, (x, y): (i32, i32), of: &[T], lay: impl Fn(u32, T) -> u32) {
+    let at = (y - t.origin.1) as usize * t.stride + (x - t.origin.0) as usize;
+    for (p, v) in t.px[at..at + of.len()].iter_mut().zip(of) {
+        *p = lay(*p, *v);
     }
 }

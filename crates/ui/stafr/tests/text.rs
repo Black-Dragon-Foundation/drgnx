@@ -172,6 +172,49 @@ fn han_follows_the_language_tag() {
     .unwrap();
 }
 
+/// A comment is italic, and a Chinese font has no italic letters: they are drawn slanted, in the room of the upright ones.
+#[test]
+fn a_letter_whose_font_has_no_italic_is_slanted() {
+    saman::entry(|b| {
+        let f = fonts();
+        let s = scale(2.0);
+        let mut at = Atlases::default();
+        let mut drawn = |role| {
+            let run = shape(b, &f, role, "\u{4E2D}", Some("zh-Hans"), &s);
+            let g = run.glyphs[0];
+            rasterise(&f, g.key, &mut at).unwrap();
+            let slot = at.a8.get(&g.key).expect("the letter is in the atlas");
+            (glyph_of(&g.key), g.adv, slot.w, slot.h)
+        };
+        let (upright, slanted) = (drawn(Role::Code), drawn(Role::CodeItalic));
+        assert_eq!((upright.0, upright.1), (slanted.0, slanted.1));
+        // a letter leans by a fifth of its height
+        assert!(slanted.2 >= upright.2 + 3, "{upright:?} {slanted:?}");
+        assert!(
+            slanted.3.abs_diff(upright.3) <= 1,
+            "{upright:?} {slanted:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// A compare view shows two slashes as two, as the text pane does.
+#[test]
+fn the_lines_of_a_compare_view_join_no_signs() {
+    saman::entry(|b| {
+        let f = Fonts::open(&FontSettings::default()).unwrap();
+        let ids = |role, text: &str| -> Vec<u32> {
+            let run = shape(b, &f, role, text, None, &scale(1.0));
+            run.glyphs.iter().map(|g| glyph_of(&g.key)).collect()
+        };
+        let one = ids(Role::Compare, "/")[0];
+        assert_eq!(ids(Role::Compare, "//"), [one, one]);
+        let role = f.settings().get(Role::Compare);
+        assert_eq!((role.size.0, role.line_height.0), (12.5, 21.0));
+    })
+    .unwrap();
+}
+
 #[test]
 fn code_draws_the_two_characters_of_an_arrow() {
     saman::entry(|b| {

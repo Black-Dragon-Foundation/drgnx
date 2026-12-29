@@ -1917,6 +1917,14 @@ pub struct TelemetryHistory {
     /// holds all that is left up to TO.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,
+    /// The runner's day files of the window that could not be read to their end: their samples are not all here.
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[schemars(length(max = 400))]
+    pub missing: Vec<String>,
 }
 
 /// The most points one series of a [`TelemetryHistory`] holds (the `maxItems` of `points`).
@@ -2447,6 +2455,7 @@ mod telemetry_tests {
                 })
                 .collect(),
             next: None,
+            missing: vec![],
         }
     }
 
@@ -2475,6 +2484,7 @@ mod telemetry_tests {
                     .cloned()
                     .collect(),
                 next: None,
+                missing: vec![],
             };
             let (w, next) = rest.cut_window(max_points, budget);
             assert!(w.series.iter().all(|s| s.points.len() <= max_points));

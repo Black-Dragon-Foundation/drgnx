@@ -104,7 +104,8 @@ pub(crate) struct Pane {
 /// What a view's last frame drew, logical px.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Seen {
-    /// The rows that are whole in the view, and all the rows of the text.
+    /// The rows that are whole in the view, and all the rows of the display: a fold is one, a wrapped line is several. The
+    /// scroll bar, the marks on it and each scroll count these rows, not the lines of the file.
     pub rows: u64,
     pub total: u64,
     pub line_h: f32,
@@ -141,6 +142,9 @@ pub(crate) struct Drawn {
     pub marks: Vec<LpRect>,
     /// The rows of a preview.
     pub preview: Vec<LpRect>,
+    /// The blocks of lines that came in from the disk, a bar where lines went away, and their marks on the scroll bar.
+    pub came: Vec<LpRect>,
+    pub came_marks: Vec<LpRect>,
     /// The last of `rows` is the empty line after the text's last newline.
     pub tail: bool,
 }
@@ -629,6 +633,11 @@ impl Documents {
             if let Some(view) = views.get_mut(&n) {
                 view.cursors.set(by, d.buffer(), sels);
             }
+            if by == *me
+                && let Some(main) = sels.first()
+            {
+                d.went_to_char(main.head);
+            }
             Ok::<(), villa::Error>(())
         })?;
         if by == self.user_writer()
@@ -657,6 +666,11 @@ impl Documents {
     /// The user's writer: the IME's and the keys' edits are its.
     pub fn set_user_writer(&mut self, by: WriterId) {
         self.text.store.update(|s| s.me = by);
+    }
+
+    /// The writer of what comes from the disk.
+    pub fn set_disk_writer(&mut self, by: WriterId) {
+        self.text.store.update(|s| s.disk = by);
     }
 
     /// The user's writer.
@@ -712,6 +726,15 @@ impl Documents {
     pub fn cursor_marks(&self, b: BlockId) -> Vec<LpRect> {
         let drawn = self.text.drawn.get(&b);
         drawn.map(|d| d.marks.clone()).unwrap_or_default()
+    }
+
+    /// Where view block B drew the lines that came in from the disk in the last frame (a block of them, or the bar where
+    /// lines went away), and their marks on its scroll bar.
+    pub fn from_disk(&self, b: BlockId) -> (Vec<LpRect>, Vec<LpRect>) {
+        let drawn = self.text.drawn.get(&b);
+        drawn
+            .map(|d| (d.came.clone(), d.came_marks.clone()))
+            .unwrap_or_default()
     }
 
     /// How many edits the one writer wrote.

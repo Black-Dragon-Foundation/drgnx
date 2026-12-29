@@ -69,7 +69,7 @@ tokio = { workspace = true, features = ["net"] }  # `AsyncFd`: a test waits on t
 raun.workspace = true
 tempfile.workspace = true
 vag = { path = "../crates/std/vag", version = "0.1.0" }
-laekr = { path = "../crates/hub/laekr", version = "0.1.0" }  # the hub's reader of the unsaved texts
+laekr = { path = "../crates/hub/laekr", version = "0.1.0", features = ["test-support"] }  # the hub's reader of the unsaved texts
 
 # every tests/*.rs as a module of one program: `cargo nextest run -p drgnx --test it -E 'test(/^<file>::/)'`
 [[test]]

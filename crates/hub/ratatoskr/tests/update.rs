@@ -12,8 +12,9 @@ use holl::update::kits::KitDrift;
 use holl::update::manifest::{self, Manifest};
 use holl::update::plan::{self, Act, Applied, StorePlan};
 use holl::update::swap::{Layout, swap, version_id};
-use holl::update::{Args, Checked, Host, HubNow, RunnersMode, Step, UpdateEnd, clean, run};
+use holl::update::{Args, Checked, Cut, Host, HubNow, RunnersMode, Step, UpdateEnd, clean, run};
 use runstav::paths::{self, Env};
+use runstav::stores::{Kind, Numbers, Stores};
 use serde_json::{Value, json};
 use urdr::schema::{Class, Place, Refill, Root, Schema, Step as SchemaStep, Up};
 
@@ -69,7 +70,7 @@ const fn schema(
     };
     Schema {
         file,
-        place: Place::One(Root::State, file),
+        place: Place::One(Root::Data, file),
         class,
         base,
         create,
@@ -79,19 +80,19 @@ const fn schema(
     }
 }
 
-/// `t.db` at 1: where the files of every test start.
-static AT_1: Schema = schema("t.db", 1, &[], Class::Source);
-/// `t.db` at 2: one step forward from 1.
-static AT_2: Schema = schema("t.db", 1, &TO_2, Class::Source);
+/// `work.db` at 1: where the files of every test start.
+static AT_1: Schema = schema("work.db", 1, &[], Class::Source);
+/// `work.db` at 2: one step forward from 1.
+static AT_2: Schema = schema("work.db", 1, &TO_2, Class::Source);
 static BAD_STEP: [SchemaStep; 1] = [SchemaStep {
     to: 2,
     up: Up::Sql("alter table nosuch add column b integer;"),
     foreign_keys_off: false,
 }];
-/// `t.db` at 2 whose one step cannot run.
-static FAILS: Schema = schema("t.db", 1, &BAD_STEP, Class::Source);
-/// `t.db` at 2 with nothing older known: a file at 1 is too old, and a source store cannot be rebuilt unasked.
-static TOO_OLD: Schema = schema("t.db", 2, &[], Class::Source);
+/// `work.db` at 2 whose one step cannot run.
+static FAILS: Schema = schema("work.db", 1, &BAD_STEP, Class::Source);
+/// `work.db` at 2 with nothing older known: a file at 1 is too old, and a source store cannot be rebuilt unasked.
+static TOO_OLD: Schema = schema("work.db", 2, &[], Class::Source);
 
 fn env_in(dir: &Path) -> Env {
     let path = |p: &Path| p.to_string_lossy().into_owned();
@@ -119,7 +120,7 @@ fn install_of(env: &Env) -> urdr::schema::Install {
     }
 }
 
-/// `t.db` made at number 1 with one row; its path.
+/// `work.db` made at number 1 with one row; its path.
 fn old_file(b: &saman::Blocking, env: &Env) -> PathBuf {
     let path = plan::files_of(b, env, &AT_1).remove(0);
     eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
@@ -226,6 +227,12 @@ struct Fake {
     kit_drift: RefCell<Vec<KitDrift>>,
     /// That check does not answer.
     kit_check_fails: Cell<bool>,
+    /// The run stops here, as a kill of the updater stops it.
+    cut_at: Cell<Option<Cut>>,
+    /// The process dies at `cut_at`: no destructor runs. Only a child of the test binary sets it.
+    dies: Cell<bool>,
+    /// The process dies when it says a line that starts with this.
+    die_on: Cell<Option<&'static str>>,
     layout: Layout,
 }
 
@@ -265,6 +272,9 @@ impl Fake {
             on_pause: RefCell::new(None),
             kit_drift: RefCell::new(vec![]),
             kit_check_fails: Cell::new(false),
+            cut_at: Cell::new(None),
+            dies: Cell::new(false),
+            die_on: Cell::new(None),
             layout,
         }
     }
@@ -355,12 +365,14 @@ impl Host for Fake {
         b: &saman::Blocking,
         _: &Path,
         accept_loss: bool,
+        copies: Option<&[(Kind, u32)]>,
     ) -> villa::Result<Vec<Applied>> {
         // which install is current while the new build migrates the stores
         self.note(format!("apply current={:?}", self.layout.current_id(b)));
         self.note(format!("apply-holding={}", self.holding.get()));
         let commit = leak(self.staged.borrow().clone());
-        plan::apply_with(b, &self.env, &self.schemas.borrow(), commit, accept_loss)
+        let schemas = self.schemas.borrow();
+        plan::apply_with(b, &self.env, &schemas, commit, accept_loss, copies)
     }
 
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
@@ -394,15 +406,10 @@ impl Host for Fake {
         if self.real_lock.get() {
             RealHost::new(&self.env, false).hold_lock(b)?;
         }
-        // what the engine had written when the lock came free
-        let snap = urdr::schema::snapshot_path(
-            &plan::files_of(b, &self.env, &AT_1)[0],
-            &self.layout.backup_root(),
-            &self.staged.borrow(),
-        );
+        // what was copied when the lock came free
         self.note(format!(
-            "lock-free snapshot={}",
-            eitri::fs::present(b, &snap)
+            "lock-free copied={}",
+            eitri::fs::present(b, paths::data_dir(&self.env).join("stores"))
         ));
         self.note("hold-lock");
         self.holding.set(true);
@@ -441,14 +448,32 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn start(&self, b: &saman::Blocking, program: &Path) -> villa::Result<()> {
+    fn start(
+        &self,
+        b: &saman::Blocking,
+        program: &Path,
+        leases: Vec<urdr::Lease>,
+    ) -> villa::Result<()> {
         self.note(format!(
             "start {}",
             self.layout.current_id(b).unwrap_or_default()
         ));
         self.note(format!("program {}", program.display()));
         self.note(format!("start-holding={}", self.holding.get()));
+        drop(leases);
         self.holding.set(false);
+        // a hub opens its stores at once: a lease that the update still holds refuses it. A store that the test holds as
+        // another program is left out
+        let stores = Stores::of(b, &self.env)?;
+        for kind in Kind::ALL {
+            let file = stores.file(kind);
+            if eitri::fs::present(b, &file) && !in_use::held_by_a_left_over(b, &file) {
+                drop(
+                    urdr::take_lease(b, &file)
+                        .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))?,
+                );
+            }
+        }
         self.running.set(true);
         if let Some(f) = self.on_start.borrow().as_ref() {
             f(b);
@@ -531,6 +556,9 @@ impl Host for Fake {
 
     fn say(&self, line: &str) {
         self.said.borrow_mut().push(line.to_string());
+        if self.die_on.get().is_some_and(|at| line.contains(at)) {
+            std::process::abort();
+        }
     }
 
     fn schemas(&self) -> Vec<&'static Schema> {
@@ -539,6 +567,14 @@ impl Host for Fake {
 
     fn interrupted(&self, at: Step) -> bool {
         self.interrupt_at.get() == Some(at)
+    }
+
+    fn cut(&self, at: Cut) -> bool {
+        let here = self.cut_at.get() == Some(at);
+        if here && self.dies.get() {
+            std::process::abort();
+        }
+        here
     }
 }
 
@@ -642,9 +678,14 @@ fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
+        assert!(matches!(
+            fake.update(b2, &fake.from(&build(b2, d.path(), "c1"))),
+            UpdateEnd::Done { .. }
+        ));
         *fake.schemas.borrow_mut() = vec![&TOO_OLD];
         let file = old_file(b2, &fake.env);
-        let b = build(b2, d.path(), "c1");
+        fake.calls.borrow_mut().clear();
+        let b = build(b2, d.path(), "c2");
         let end = fake.update(b2, &fake.from(&b));
         match &end {
             UpdateEnd::Refused { at, code, why } => {
@@ -654,25 +695,20 @@ fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
         }
         assert!(fake.said().contains("WARNING"), "{}", fake.said());
         assert_eq!(look(b2, &file), (Some(1), 1), "the file is as it was");
-        assert_eq!(fake.layout.current_id(b2), None);
+        assert_eq!(fake.current_commit(b2), "c1");
         assert!(fake.running.get(), "the hub was never stopped");
         assert!(!fake.called().contains(&"stop".to_string()));
         assert!(
-            !eitri::fs::present(b2, fake.layout.backup_root()),
-            "no backup was made"
+            !eitri::fs::present(b2, paths::data_dir(&fake.env).join("stores")),
+            "no copy was made"
         );
-        // with the user's answer the same plan goes through: the file is made again, and the backup keeps its row
+        // with the user's answer the same plan goes through: the copy is made again, and the old folder keeps its row
         let mut accept = fake.from(&b);
         accept.accept_loss = true;
         let end = fake.update(b2, &accept);
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        assert_eq!(look(b2, &file).0, Some(2));
-        let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
-        assert_eq!(
-            look(b2, &snap),
-            (Some(1), 1),
-            "the backup holds the old row"
-        );
+        assert_eq!(look(b2, &work_now(b2, &fake.env)).0, Some(2));
+        assert_eq!(look(b2, &file), (Some(1), 1), "the way back has the row");
     })
     .unwrap();
 }
@@ -913,32 +949,35 @@ fn a_back_that_does_not_get_the_lock_names_the_command_that_starts_the_hub_again
 }
 
 #[test]
-fn backup_waits_for_the_hub_lock_not_only_for_stop() {
+fn the_copy_waits_for_the_hub_lock_not_only_for_stop() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
+        assert!(matches!(
+            fake.update(b2, &fake.from(&build(b2, d.path(), "c1"))),
+            UpdateEnd::Done { .. }
+        ));
         *fake.schemas.borrow_mut() = vec![&AT_2];
         let file = old_file(b2, &fake.env);
+        fake.calls.borrow_mut().clear();
         // the hub answered `stop`, and its lock is held for three more looks (its store threads still write)
         fake.lock_after_stop.set(3);
-        let b = build(b2, d.path(), "c1");
-        let end = fake.update(b2, &fake.from(&b));
+        let end = fake.update(b2, &fake.from(&build(b2, d.path(), "c2")));
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         assert!(
             fake.paused.get() >= Duration::from_millis(150),
             "{:?}",
             fake.paused
         );
-        // the snapshot did not exist at the look that found the lock free, and does after
+        // no store folder was there at the look that found the lock free
         assert!(
             fake.called()
-                .contains(&"lock-free snapshot=false".to_string()),
+                .contains(&"lock-free copied=false".to_string()),
             "{:?}",
             fake.called()
         );
-        let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
-        assert_eq!(look(b2, &snap), (Some(1), 1));
-        assert_eq!(look(b2, &file).0, Some(2), "the file went forward");
+        assert_eq!(look(b2, &file), (Some(1), 1), "the old folder");
+        assert_eq!(look(b2, &work_now(b2, &fake.env)), (Some(2), 1));
     })
     .unwrap();
 }
@@ -1104,9 +1143,14 @@ fn a_check_that_names_another_commit_rolls_back_with_exit_6() {
             "the old build is current again"
         );
         assert!(fake.running.get(), "and the old hub runs");
-        // the file the new build migrated is the old one again, and the user is told
+        // the store of the old build was never changed, and the user is told what the roll back costs
         assert_eq!(look(b, &file), (Some(1), 1));
-        assert!(fake.said().contains("put back"), "{}", fake.said());
+        assert_eq!(work_now(b, &fake.env), first_work(&fake.env));
+        assert!(
+            fake.said().contains("the work store comes back"),
+            "{}",
+            fake.said()
+        );
         assert!(fake.said().contains("rolling back"), "{}", fake.said());
     })
     .unwrap();
@@ -1435,8 +1479,8 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
             assert!(fake.running.get(), "{at:?}: the hub");
             assert!(!fake.called().contains(&"stop".to_string()), "{at:?}");
             assert!(
-                !eitri::fs::present(b2, fake.layout.backup_root()),
-                "{at:?}: no backup"
+                !eitri::fs::present(b2, paths::data_dir(&fake.env).join("stores")),
+                "{at:?}: no copy"
             );
         }
     })
@@ -1486,7 +1530,7 @@ fn the_update_holds_the_hub_lock_from_the_stop_to_the_start() {
 }
 
 #[test]
-fn a_failed_apply_puts_the_files_back_under_the_hub_lock() {
+fn a_failed_apply_starts_the_old_hub_under_the_hub_lock() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
@@ -1506,7 +1550,7 @@ fn a_failed_apply_puts_the_files_back_under_the_hub_lock() {
         assert!(
             at("hold-lock") < at("apply-holding=true")
                 && at("apply-holding=true") < at("start-holding=true"),
-            "the old hub starts only after the files are back, with the lock still held: {calls:?}"
+            "the old hub starts with the lock still held: {calls:?}"
         );
     })
     .unwrap();
@@ -1532,13 +1576,26 @@ fn a_failed_step_keeps_the_old_store_and_the_old_install() {
         assert_eq!(fake.current_commit(b), "c1", "the old build is current");
         assert!(fake.running.get(), "and its hub runs again");
         assert_eq!(look(b, &file), (Some(1), 1), "the store is as it was");
+        let folders = paths::data_dir(&fake.env).join("stores");
+        assert!(names(b, &folders).is_empty(), "the copy went again");
     })
     .unwrap();
 }
 
 // ---- update --back
 
-/// An install at c1, then updated to c2 (which migrates `t.db` from 1 to 2).
+/// The `work.db` that the install in ENV uses now.
+fn work_now(b: &saman::Blocking, env: &Env) -> PathBuf {
+    Stores::of(b, env).unwrap().file(Kind::Work)
+}
+
+/// The `work.db` of ENV at its first place, the one of an install with no record of the store folders.
+fn first_work(env: &Env) -> PathBuf {
+    paths::data_dir(env).join("work.db")
+}
+
+/// An install at c1, then updated to c2, which copies `work.db` into a new folder and migrates the copy from 1 to 2.
+/// The path of the copy.
 fn installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     let fake = Fake::new(d);
     assert!(matches!(
@@ -1546,20 +1603,27 @@ fn installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
         UpdateEnd::Done { .. }
     ));
     *fake.schemas.borrow_mut() = vec![&AT_2];
-    let file = old_file(b, &fake.env);
+    let first = old_file(b, &fake.env);
     let end = fake.update(b, &fake.from(&build(b, d, "c2")));
     assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(look(b, &file).0, Some(2));
-    (fake, file)
+    let now = work_now(b, &fake.env);
+    assert_ne!(now, first, "the copy is in a folder of its own");
+    assert_eq!(
+        look(b, &first),
+        (Some(1), 1),
+        "the folder it was copied from"
+    );
+    assert_eq!(look(b, &now), (Some(2), 1));
+    (fake, now)
 }
 
 #[test]
-fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
+fn the_way_back_serves_the_older_folder_and_names_the_lost_writes() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (fake, file) = installed_twice(b, d.path());
+        let (fake, newer) = installed_twice(b, d.path());
         // a write made after the update
-        urdr::open_fixture(&file)
+        urdr::open_fixture(&newer)
             .unwrap()
             .execute_batch("insert into t (a, b) values (8, 9);")
             .unwrap();
@@ -1574,28 +1638,33 @@ fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
         assert_eq!(fake.current_commit(b), "c1");
         assert_eq!(
             ids(b, &fake.layout),
-            (
-                Some(version_id("c1", "b-c1")),
-                Some(version_id("c2", "b-c2"))
-            ),
-            "the version that was current is `previous`, so another --back returns"
+            (Some(version_id("c1", "b-c1")), None),
+            "no `previous`: an older program's own `--back` has nothing to turn to"
         );
+        assert_eq!(work_now(b, &fake.env), first_work(&fake.env));
+        assert_eq!(look(b, &first_work(&fake.env)), (Some(1), 1));
         assert_eq!(
-            look(b, &file),
-            (Some(1), 1),
-            "the file as the update found it"
+            look(b, &newer),
+            (Some(2), 2),
+            "the newer folder stays as it was"
         );
         let said = fake.said();
-        assert!(
-            said.contains("t.db is put back")
-                && said.contains("every write made to it since is lost"),
-            "{said}"
-        );
+        for part in [
+            "the work store comes back",
+            "all writes to it since then are lost",
+            "texts that you removed since then are there again",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        // a second `--back` changes nothing
+        let (at, code, why) = in_use::refused_with(fake.update(b, &args), &fake);
+        assert_eq!((at, code), (Step::Choose, 2), "{why}");
+        assert_eq!(fake.current_commit(b), "c1");
     })
     .unwrap();
 }
 
-// ---- the allow-lists survive a back and a rollback
+// ---- the allow-lists of now replace the older ones at a back and at a rollback
 
 fn allow_table() -> String {
     "create table runner_allow(project text not null, class text not null, body text not null, \
@@ -1607,16 +1676,16 @@ fn allow_table_and_extra() -> String {
     format!("{} create table extra(a integer);", allow_table())
 }
 
-static RT_TO_2: [SchemaStep; 1] = [SchemaStep {
+static ADD_EXTRA: [SchemaStep; 1] = [SchemaStep {
     to: 2,
     up: Up::Sql("create table extra(a integer);"),
     foreign_keys_off: false,
 }];
 
-/// A `runtime.db` at 1 that holds the allow-lists table.
-static RT_1: Schema = Schema {
-    file: "runtime.db",
-    place: Place::One(Root::State, "hub/runtime.db"),
+/// `jobs.db`: the allow-lists table, at 1.
+static JOBS_1: Schema = Schema {
+    file: "jobs.db",
+    place: Place::One(Root::State, "hub/jobs.db"),
     class: Class::Live,
     base: 1,
     create: allow_table,
@@ -1625,14 +1694,14 @@ static RT_1: Schema = Schema {
     commit: None,
 };
 
-/// `runtime.db` at 2: one step forward from 1.
-static RT_2: Schema = Schema {
-    file: "runtime.db",
-    place: Place::One(Root::State, "hub/runtime.db"),
+/// `jobs.db` at 2: one step forward from 1.
+static JOBS_2: Schema = Schema {
+    file: "jobs.db",
+    place: Place::One(Root::State, "hub/jobs.db"),
     class: Class::Live,
     base: 1,
     create: allow_table_and_extra,
-    steps: &RT_TO_2,
+    steps: &ADD_EXTRA,
     refill: Refill::None,
     commit: None,
 };
@@ -1663,69 +1732,68 @@ fn row(project: &str, class: &str, body: &str) -> (String, String, String) {
     (project.into(), class.into(), body.into())
 }
 
-/// An install at c1, then updated to c2 (which migrates `runtime.db` from 1 to 2). At the update `runtime.db` held two
-/// lists: `p`'s `net` list (old.test) and `p`'s `tool` list (t1). After it, the user changes `p`'s `net` list, adds one
-/// for `q` and removes `p`'s `tool` list. The file is at 2 and the backup is at 1.
-fn runtime_installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
-    let (fake, file) = runtime_at_c1(b, d);
-    put_allow_row(&file, "p", "tool", &["t1"]);
-    let end = fake.update(b, &fake.from(&build(b, d, "c2")));
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(2));
-    // the user's writes after the update
-    put_allow_row(&file, "p", "net", &["new.test:443"]);
-    put_allow_row(&file, "q", "host", &["make-docs"]);
-    urdr::open_fixture(&file)
-        .unwrap()
-        .execute("delete from runner_allow where class = 'tool'", [])
-        .unwrap();
-    (fake, file)
-}
-
-/// An install at c1 whose `runtime.db` is at number 1 and holds `p`'s `net` list (old.test); its path.
-fn runtime_at_c1(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
+/// An install at c1 whose `jobs.db` is at 1 and holds `p`'s `net` list (old.test); the file's path.
+fn jobs_at_c1(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     let fake = Fake::new(d);
     assert!(matches!(
         fake.update(b, &fake.from(&build(b, d, "c1"))),
         UpdateEnd::Done { .. }
     ));
-    *fake.schemas.borrow_mut() = vec![&RT_2];
-    let file = plan::files_of(b, &fake.env, &RT_1).remove(0);
+    *fake.schemas.borrow_mut() = vec![&JOBS_2];
+    let file = plan::files_of(b, &fake.env, &JOBS_1).remove(0);
     eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
-    let (conn, opened) = urdr::schema::open(b, &RT_1, &file, &install_of(&fake.env)).unwrap();
+    let (conn, opened) = urdr::schema::open(b, &JOBS_1, &file, &install_of(&fake.env)).unwrap();
     drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
+    // a jobs store that a hub ran on has the counter of its starts
+    urdr::set_meta(&urdr::open_fixture(&file).unwrap(), "epoch", "1").unwrap();
     put_allow_row(&file, "p", "net", &["old.test:443"]);
     (fake, file)
 }
 
+/// [`jobs_at_c1`] with a `tool` list too, then updated to c2, which migrates a copy of `jobs.db`. After it the user
+/// changes `p`'s `net` list, adds one for `q` and removes `p`'s `tool` list. The older file and the newer one.
+fn jobs_installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf, PathBuf) {
+    let (fake, older) = jobs_at_c1(b, d);
+    put_allow_row(&older, "p", "tool", &["t1"]);
+    let end = fake.update(b, &fake.from(&build(b, d, "c2")));
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    let newer = Stores::of(b, &fake.env).unwrap().file(Kind::Jobs);
+    assert_ne!(newer, older);
+    put_allow_row(&newer, "p", "net", &["new.test:443"]);
+    put_allow_row(&newer, "q", "host", &["make-docs"]);
+    urdr::open_fixture(&newer)
+        .unwrap()
+        .execute("delete from runner_allow where class = 'tool'", [])
+        .unwrap();
+    (fake, older, newer)
+}
+
 #[test]
-fn update_back_keeps_the_allow_lists_written_after_the_update() {
+fn update_back_gives_the_older_jobs_store_the_allow_lists_of_now() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_installed_twice(b, d.path());
-        let end = fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
+        let (fake, older, newer) = jobs_installed_twice(b, d.path());
+        let end = fake.update(b, &in_use::back_args());
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         assert_eq!(fake.current_commit(b), "c1");
-        // the file is the one of the update's backup (number 1), with the user's lists written into it
-        assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(1));
         assert_eq!(
-            allow_rows(&file)
-                .into_iter()
-                .filter(|r| r.0 == "q")
-                .collect::<Vec<_>>(),
-            vec![row("q", "host", r#"["make-docs"]"#)],
-            "{}",
+            urdr::schema::plan(b, &JOBS_2, &older).unwrap().found,
+            Some(1)
+        );
+        let now = vec![
+            row("p", "net", r#"["new.test:443"]"#),
+            row("q", "host", r#"["make-docs"]"#),
+        ];
+        assert_eq!(
+            allow_rows(&older),
+            now,
+            "a list that the user removed stays removed: {}",
             fake.said()
         );
+        assert_eq!(allow_rows(&newer), now, "the newer file is as it was");
         assert!(
-            fake.said().contains("allow-lists kept: 2"),
+            fake.said()
+                .contains("the allow-lists of now replace the older ones"),
             "{}",
             fake.said()
         );
@@ -1733,42 +1801,90 @@ fn update_back_keeps_the_allow_lists_written_after_the_update() {
     .unwrap();
 }
 
-fn no_table() -> String {
-    "create table extra(a integer);".into()
+// no runner and no open view takes the older queue for the newer one
+#[test]
+fn update_back_raises_the_epoch_of_the_older_jobs_store() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, older, newer) = jobs_installed_twice(b, d.path());
+        in_use::done(fake.update(b, &in_use::back_args()), &fake);
+        let epoch = |file: &Path| -> u64 {
+            let c = urdr::open_fixture(file).unwrap();
+            urdr::meta(&c, "epoch")
+                .unwrap()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        };
+        assert!(epoch(&older) > epoch(&newer), "{}", fake.said());
+    })
+    .unwrap();
 }
 
-/// `runtime.db` at 2 as step 12 leaves it: the allow-lists table is gone (it lives in `jobs.db` from then on).
-static RT_MOVED: Schema = Schema {
-    file: "runtime.db",
-    place: Place::One(Root::State, "hub/runtime.db"),
-    class: Class::Live,
-    base: 1,
-    create: no_table,
-    steps: &RT_DROPS_TABLE,
-    refill: Refill::None,
-    commit: None,
-};
+// [D] a list of the current file that cannot be read does not take the others with it, and nothing on it is allowed:
+// what the user took out of the older list since cannot be known
+#[test]
+fn update_back_names_a_bad_allow_list_and_allows_nothing_on_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, older, newer) = jobs_installed_twice(b, d.path());
+        urdr::open_fixture(&newer)
+            .unwrap()
+            .execute(
+                "update runner_allow set body = '{' where project = 'p' and class = 'net'",
+                [],
+            )
+            .unwrap();
+        let end = fake.update(b, &in_use::back_args());
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(
+            allow_rows(&older),
+            vec![row("q", "host", r#"["make-docs"]"#)],
+            "{}",
+            fake.said()
+        );
+        let said = fake.said();
+        assert!(
+            said.lines().any(|l| l.contains("WARNING")
+                && l.contains("`runner_allow`")
+                && l.contains("p/net")
+                && l.contains("drgnx jobs allow")),
+            "{said}"
+        );
+    })
+    .unwrap();
+}
 
-static RT_DROPS_TABLE: [SchemaStep; 1] = [SchemaStep {
-    to: 2,
-    up: Up::Sql("drop table runner_allow; create table extra(a integer);"),
-    foreign_keys_off: false,
-}];
-
-/// `jobs.db`: the allow-lists table, as the update makes the file.
-static JOBS_1: Schema = Schema {
-    file: "jobs.db",
-    place: Place::One(Root::State, "hub/jobs.db"),
-    class: Class::Live,
-    base: 1,
-    create: allow_table,
-    steps: &[],
-    refill: Refill::None,
-    commit: None,
-};
+#[test]
+fn a_rollback_keeps_the_allow_lists_that_the_new_hub_took() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, older) = jobs_at_c1(b, d.path());
+        // the check of the update names another commit; the new hub, while it runs, takes an allow from the user
+        *fake.says_commit.borrow_mut() = Some("not-c2".into());
+        *fake.allow_in_check.borrow_mut() =
+            Some(paths::state_dir(&fake.env).join("hub/stores/jobs.1/jobs.db"));
+        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
+        assert_eq!(end.code(), 6, "{end:?}");
+        assert_eq!(fake.current_commit(b), "c1");
+        assert_eq!(
+            urdr::schema::plan(b, &JOBS_2, &older).unwrap().found,
+            Some(1)
+        );
+        assert_eq!(
+            allow_rows(&older),
+            vec![
+                row("p", "net", r#"["old.test:443"]"#),
+                row("q", "host", r#"["make-docs"]"#)
+            ],
+            "{}",
+            fake.said()
+        );
+    })
+    .unwrap();
+}
 
 // [D] `jobs.db` is a registered store file of the hub's build: the store command and the update read the registry, so
-// both list it, and as a live store the update backs it up before a step
+// both list it
 #[test]
 fn store_cli_and_update_know_jobs_db() {
     saman::entry(|b| {
@@ -1788,177 +1904,6 @@ fn store_cli_and_update_know_jobs_db() {
         assert!(
             holl::version::schemas()["runtime.db"] >= 12,
             "runtime.db is past step 12"
-        );
-    })
-    .unwrap();
-}
-
-// [D] the allow-lists across step 12 and `update --back`: `runtime.db` at c1 holds `p`'s list; the update takes the table
-// out of it (it lives in `jobs.db` now); the user writes a list into `jobs.db`; `--back` puts `runtime.db` back at c1
-// with its old table, and the lists of `jobs.db` are written into it, the newer ones over the old.
-#[test]
-fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_at_c1(b, d.path());
-        *fake.schemas.borrow_mut() = vec![&RT_MOVED, &JOBS_1];
-        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
-        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        let jobs = plan::files_of(b, &fake.env, &JOBS_1).remove(0);
-        eitri::fs::create_dir_all(b, jobs.parent().unwrap()).unwrap();
-        let (conn, opened) = urdr::schema::open(b, &JOBS_1, &jobs, &install_of(&fake.env)).unwrap();
-        drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
-        // the user's writes after the update go to jobs.db
-        put_allow_row(&jobs, "p", "net", &["new.test:443"]);
-        put_allow_row(&jobs, "q", "host", &["make-docs"]);
-        let end = fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
-        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        assert_eq!(
-            urdr::schema::plan(b, &RT_MOVED, &file).unwrap().found,
-            Some(1),
-            "runtime.db is the backup's, at its old number"
-        );
-        assert_eq!(
-            allow_rows(&file),
-            vec![
-                row("p", "net", r#"["new.test:443"]"#),
-                row("q", "host", r#"["make-docs"]"#)
-            ],
-            "{}",
-            fake.said()
-        );
-    })
-    .unwrap();
-}
-
-// [D] a list of the current file that cannot be read does not take the others with it: they are carried, and the update's
-// last lines name the bad row's table and key. The backup's older list of the same key allows nothing: what the user took
-// out of it since cannot be known
-#[test]
-fn update_back_carries_the_good_lists_and_names_the_bad_one() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_installed_twice(b, d.path());
-        urdr::open_fixture(&file)
-            .unwrap()
-            .execute(
-                "update runner_allow set body = '{' where project = 'p' and class = 'net'",
-                [],
-            )
-            .unwrap();
-        let end = fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
-        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        assert_eq!(
-            allow_rows(&file),
-            vec![
-                row("p", "tool", r#"["t1"]"#),
-                row("q", "host", r#"["make-docs"]"#)
-            ],
-            "{}",
-            fake.said()
-        );
-        let said = fake.said();
-        assert!(
-            said.lines()
-                .next_back()
-                .is_some_and(|l| l.contains("WARNING")
-                    && l.contains("`runner_allow`")
-                    && l.contains("p/net")
-                    // the backup that still holds the older list, by its path
-                    && l.contains("/pre-")),
-            "{said}"
-        );
-        assert!(said.contains("allow-lists kept: 1"), "{said}");
-    })
-    .unwrap();
-}
-
-#[test]
-fn a_rollback_keeps_the_allow_lists_of_the_current_file() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_at_c1(b, d.path());
-        // the check of the update names another commit; the new hub, while it runs, takes an allow from the user
-        *fake.says_commit.borrow_mut() = Some("not-c2".into());
-        *fake.allow_in_check.borrow_mut() = Some(file.clone());
-        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
-        assert_eq!(end.code(), 6, "{end:?}");
-        assert_eq!(fake.current_commit(b), "c1");
-        assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(1));
-        assert_eq!(
-            allow_rows(&file),
-            vec![
-                row("p", "net", r#"["old.test:443"]"#),
-                row("q", "host", r#"["make-docs"]"#)
-            ],
-            "{}",
-            fake.said()
-        );
-    })
-    .unwrap();
-}
-
-#[test]
-fn an_allow_list_only_in_the_backup_stays() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_installed_twice(b, d.path());
-        fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
-        // `p`'s `tool` list was removed after the update; the backup has it, so it is back, with the lists of the file
-        assert_eq!(
-            allow_rows(&file),
-            vec![
-                row("p", "net", r#"["new.test:443"]"#),
-                row("p", "tool", r#"["t1"]"#),
-                row("q", "host", r#"["make-docs"]"#)
-            ]
-        );
-    })
-    .unwrap();
-}
-
-#[test]
-fn the_current_allow_list_wins_over_the_backups_for_the_same_key() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (fake, file) = runtime_installed_twice(b, d.path());
-        fake.update(
-            b,
-            &Args {
-                back: true,
-                accept_loss: true,
-                ..Args::default()
-            },
-        );
-        let rows = allow_rows(&file);
-        assert!(
-            rows.contains(&row("p", "net", r#"["new.test:443"]"#)),
-            "{rows:?}"
-        );
-        assert!(
-            !rows.contains(&row("p", "net", r#"["old.test:443"]"#)),
-            "{rows:?}"
         );
     })
     .unwrap();
@@ -2386,6 +2331,13 @@ fn names(b: &saman::Blocking, dir: &Path) -> Vec<String> {
     v
 }
 
+/// [`clean::clean`] of an install under `layout` that has no record of the store folders.
+fn tidy(b: &saman::Blocking, layout: &Layout, say: &mut dyn FnMut(&str)) -> clean::Cleaned {
+    let state = layout.root.parent().unwrap().join("state");
+    let stores = Stores::at(&layout.root, state.join("hub"), Numbers::WITHOUT_STATE_FILE);
+    clean::clean(b, layout, &state, &stores, None, say).unwrap()
+}
+
 #[test]
 fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
     saman::entry(|b| {
@@ -2401,10 +2353,7 @@ fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
         swap(b, &layout, "v7").unwrap();
         swap(b, &layout, "v8").unwrap();
         let mut said = Vec::new();
-        let out = clean::clean(b, &layout, &d.path().join("state"), &mut |l| {
-            said.push(l.to_string())
-        })
-        .unwrap();
+        let out = tidy(b, &layout, &mut |l| said.push(l.to_string()));
         // current v8, previous v7 (held), and of the older ones the newest four: v6, v5, v4, v3
         assert_eq!(
             names(b, &layout.versions()),
@@ -2435,7 +2384,7 @@ fn update_clean_uses_the_version_rule() {
         // the rollback target is an older version than the newest four
         swap(b, &layout, "v2").unwrap();
         swap(b, &layout, "v8").unwrap();
-        let out = clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        let out = tidy(b, &layout, &mut |_| {});
         // current v8; previous v2 (held); v9 is newer, so it stays; the older ones keep their newest four: v7 v6 v5 v4
         assert_eq!(
             names(b, &layout.versions()),
@@ -2465,7 +2414,7 @@ fn clean_deletes_the_oldest_backup_set_while_sets_use_more_than_5_gib() {
         for (i, name) in ["pre-c1", "pre-c2", "pre-c3"].iter().enumerate() {
             big_set(b, &layout, name, 2 * gib, i as u64 + 1);
         }
-        clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        tidy(b, &layout, &mut |_| {});
         assert_eq!(
             names(b, &layout.backup_root()),
             ["pre-c2", "pre-c3"].map(String::from)
@@ -2474,7 +2423,7 @@ fn clean_deletes_the_oldest_backup_set_while_sets_use_more_than_5_gib() {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
         big_set(b, &layout, "pre-c1", 6 * gib, 1);
-        clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        tidy(b, &layout, &mut |_| {});
         assert_eq!(names(b, &layout.backup_root()), ["pre-c1".to_string()]);
     })
     .unwrap();
@@ -2485,7 +2434,6 @@ fn clean_lists_then_removes_the_old_debris_once() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
-        let state = d.path().join("state");
         let debris = [layout.root.join("aside-1")];
         // the user's own backups of the flat layout: update did not make them, so it never removes them
         let theirs = [
@@ -2498,7 +2446,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
             eitri::fs::write(b, p, "old").unwrap();
         }
         let mut said = Vec::new();
-        let out = clean::clean(b, &layout, &state, &mut |l| said.push(l.to_string())).unwrap();
+        let out = tidy(b, &layout, &mut |l| said.push(l.to_string()));
         assert_eq!(out.debris.len(), debris.len(), "{out:?}");
         for p in &debris {
             assert!(!eitri::fs::present(b, p), "{}", p.display());
@@ -2518,7 +2466,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
         // once: a file of that kind made later stays
         let later = layout.root.join("aside-2");
         eitri::fs::write(b, &later, "again").unwrap();
-        let out = clean::clean(b, &layout, &state, &mut |_| {}).unwrap();
+        let out = tidy(b, &layout, &mut |_| {});
         assert!(out.debris.is_empty());
         assert!(eitri::fs::present(b, &later));
     })
@@ -2814,6 +2762,7 @@ fn a_foreign_manifest_is_named() {
         runner_proto: proto,
         records: 2,
         schemas: Default::default(),
+        state_form: 0,
         sha256: Default::default(),
     };
     assert_eq!(
@@ -2828,172 +2777,14 @@ fn a_foreign_manifest_is_named() {
     }
 }
 
-// ---- store plan
-
-/// Every file under DIR with its bytes.
-fn tree(b: &saman::Blocking, dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut out = Vec::new();
-    if let Ok(entries) = eitri::fs::read_dir(b, dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if eitri::fs::is_dir(b, e.path()) {
-                out.extend(tree(b, &e.path()));
-            } else if !name.ends_with("-wal") && !name.ends_with("-shm") {
-                // a read-only open of a WAL file makes its side files; they are no store content
-                out.push((e.path(), eitri::fs::read(b, e.path()).unwrap_or_default()));
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-#[test]
-fn plan_writes_nothing() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(d.path());
-        old_file(b, &env);
-        let before = (
-            tree(b, &d.path().join("data")),
-            tree(b, &d.path().join("state")),
-        );
-        let plan = plan::plan_with(b, &env, &[&AT_2], &|at| plan::free_bytes(b, at), 0).unwrap();
-        assert_eq!(plan.rows.len(), 1);
-        let after = (
-            tree(b, &d.path().join("data")),
-            tree(b, &d.path().join("state")),
-        );
-        assert_eq!(before, after, "not a file made, changed or deleted");
-        // the registered stores too, in a folder that has none: still nothing made
-        let empty = tempfile::tempdir().unwrap();
-        plan::plan_all(b, &env_in(empty.path()), 0).unwrap();
-        assert!(tree(b, empty.path()).is_empty());
-    })
-    .unwrap();
-}
-
-static E_NEW: Schema = schema("e.db", 1, &TO_3, Class::Source);
-static E_OLD: Schema = schema("e.db", 1, &TO_2, Class::Source);
-static MADE: Schema = schema("m.db", 1, &[], Class::Source);
-static KEPT: Schema = schema("k.db", 1, &[], Class::Source);
-static LOSES: Schema = schema("l.db", 2, &[], Class::Source);
-static LOSES_OLD: Schema = schema("l.db", 1, &[], Class::Source);
-static MIGRATES: Schema = schema("g.db", 1, &TO_2, Class::Source);
-static MIGRATES_OLD: Schema = schema("g.db", 1, &[], Class::Source);
-
-/// A file of SCHEMA's kind made at the schema OLD names.
-fn made_at(b: &saman::Blocking, env: &Env, old: &Schema) {
-    let path = plan::files_of(b, env, old).remove(0);
-    eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
-    let (conn, _) = urdr::schema::open(b, old, &path, &install_of(env)).unwrap();
-    drop(conn);
-}
-
-#[test]
-fn plan_shows_each_action() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(d.path());
-        made_at(b, &env, &KEPT);
-        made_at(b, &env, &MIGRATES_OLD);
-        made_at(b, &env, &LOSES_OLD);
-        made_at(b, &env, &E_NEW);
-        let all = [&MADE, &KEPT, &MIGRATES, &LOSES, &E_OLD];
-        let plan = plan::plan_with(b, &env, &all, &|at| plan::free_bytes(b, at), 0).unwrap();
-        let act = |file: &str| plan.rows.iter().find(|r| r.file == file).unwrap().act;
-        assert_eq!(act("m.db"), Act::Make);
-        assert_eq!(act("k.db"), Act::Keep);
-        assert_eq!(act("g.db"), Act::Migrate);
-        assert_eq!(act("l.db"), Act::RebuildLosesData);
-        assert_eq!(act("e.db"), Act::RefusedNewer);
-        let text = plan::text(&plan);
-        for word in [
-            "make",
-            "keep",
-            "migrate 1 step",
-            "rebuild (loses data)",
-            "refused (newer)",
-        ] {
-            assert!(text.contains(word), "{word}: {text}");
-        }
-        assert_eq!(plan.warnings().count(), 2);
-        assert!(text.contains("WARNING"), "{text}");
-        // the source files that change are backed up first
-        let backed: Vec<&str> = plan.backups().map(|r| r.file.as_str()).collect();
-        assert!(
-            backed.contains(&"g.db") && backed.contains(&"l.db"),
-            "{backed:?}"
-        );
-        assert_eq!(plan::exit_code(&plan), 0);
-    })
-    .unwrap();
-}
-
-#[test]
-fn plan_stops_when_the_backups_do_not_fit() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(d.path());
-        made_at(b, &env, &MIGRATES_OLD);
-        let nothing_free = |_: &Path| 0;
-        let plan = plan::plan_with(b, &env, &[&MIGRATES], &nothing_free, 0).unwrap();
-        assert!(plan.backup_bytes > 0);
-        assert!(!plan.enough_space);
-        assert_eq!(plan::exit_code(&plan), 5);
-        assert!(plan::text(&plan).contains("NOT ENOUGH SPACE"));
-        // the new version's own size counts too
-        let roomy = |_: &Path| plan.backup_bytes + 10;
-        let ok = plan::plan_with(b, &env, &[&MIGRATES], &roomy, 0).unwrap();
-        assert_eq!(plan::exit_code(&ok), 0);
-        let big = plan::plan_with(b, &env, &[&MIGRATES], &roomy, 100).unwrap();
-        assert_eq!(plan::exit_code(&big), 5);
-    })
-    .unwrap();
-}
-
-/// [D] pure (a file): the update's store step compacts a file it migrated (the hub is down), keeps its rows, and does
-/// not compact a file it only keeps.
-#[test]
-fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let env = env_in(d.path());
-        let path = old_file(b, &env);
-        let c = urdr::open_fixture(&path).unwrap();
-        {
-            let tx = c.unchecked_transaction().unwrap();
-            for i in 0..3000 {
-                tx.execute("insert into t values (?1)", [i]).unwrap();
-            }
-            tx.commit().unwrap();
-        }
-        // the bulk lives in a second table, then goes: free pages for the compaction to return
-        c.execute_batch("create table junk(x text)").unwrap();
-        let tx = c.unchecked_transaction().unwrap();
-        for _ in 0..3000 {
-            tx.execute("insert into junk values (?1)", ["y".repeat(2000)])
-                .unwrap();
-        }
-        tx.commit().unwrap();
-        c.execute_batch("drop table junk; pragma wal_checkpoint(TRUNCATE);")
-            .unwrap();
-        drop(c);
-        let big = eitri::fs::metadata(b, &path).unwrap().len();
-        // only keeping (the file is at the target): the size stays
-        plan::apply_with(b, &env, &[&AT_1], "c1", false).unwrap();
-        assert_eq!(eitri::fs::metadata(b, &path).unwrap().len(), big);
-        // migrating: smaller afterwards, the rows are there
-        let done = plan::apply_with(b, &env, &[&AT_2], "c1", false).unwrap();
-        assert_eq!(done[0].outcome, "migrated");
-        assert!(eitri::fs::metadata(b, &path).unwrap().len() < big / 2);
-        assert_eq!(look(b, &path), (Some(2), 3001));
-    })
-    .unwrap();
-}
-
+mod crash;
 mod editor;
 mod in_use;
+mod killed;
+#[cfg(feature = "test-hooks")]
 mod log_kept;
 mod rename;
+#[cfg(feature = "test-hooks")]
+mod review;
 mod sets;
+mod store_plan;

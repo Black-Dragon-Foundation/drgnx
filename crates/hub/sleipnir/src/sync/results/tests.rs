@@ -15,6 +15,9 @@ use super::*;
 use crate::sync::register::tests::item;
 use crate::sync::share::Probed;
 
+mod depth;
+mod totals;
+
 pub(super) type Tree = [(&'static str, &'static str)];
 
 const TREE: &Tree = &[("src/a.rs", "1"), ("src/sub/b.rs", "1")];
@@ -40,6 +43,13 @@ fn plain() -> Probed {
     }
 }
 
+fn limits(copy_cap: u64, stack_max: u32) -> Limits {
+    Limits {
+        copy_cap,
+        stack_max,
+    }
+}
+
 /// A runner folder and its results.
 pub(super) struct Case<'a> {
     pub b: &'a saman::Blocking,
@@ -50,8 +60,13 @@ pub(super) struct Case<'a> {
 
 impl<'a> Case<'a> {
     pub fn new(b: &'a saman::Blocking, probed: Probed) -> Case<'a> {
+        Case::with_depth(b, probed, forseti::share::STACK_MAX)
+    }
+
+    /// STACK_MAX: the setting of the machine.
+    fn with_depth(b: &'a saman::Blocking, probed: Probed, stack_max: u32) -> Case<'a> {
         let root = tempfile::tempdir().unwrap();
-        let store = Store::new(root.path(), probed, 1 << 20);
+        let store = Store::new(root.path(), probed, limits(1 << 20, stack_max));
         Case {
             b,
             root,
@@ -158,10 +173,23 @@ impl<'a> Case<'a> {
             .find_map(|d| eitri::fs::read_to_string(self.b, d.join(rel)).ok())
     }
 
-    pub fn housekeeping(&self, stack_max: usize) {
-        while sync(self.b, self.root.path()).unwrap().is_some() {}
-        flatten(self.b, self.root.path(), stack_max).unwrap();
+    /// The syncs, then each flat folder that is owed at MOST parts, and what nothing needs goes.
+    pub fn housekeeping(&self, most: usize) {
+        self.synced();
+        let mut tried = BTreeSet::new();
+        while let Some(t) = self.join(most, &tried) {
+            tried.insert(t.name);
+        }
         self.sweep();
+    }
+
+    fn synced(&self) {
+        while sync(self.b, self.root.path()).unwrap().is_some() {}
+    }
+
+    /// One call of [`flatten`].
+    fn join(&self, most: usize, skip: &BTreeSet<Name>) -> Option<Tried> {
+        flatten(self.b, self.root.path(), most, skip).unwrap()
     }
 
     fn sweep(&self) -> Swept {
@@ -660,7 +688,7 @@ fn where_nothing_stacks_a_job_works_in_a_copy_that_it_may_write() {
         eitri::fs::set_permissions(b, s.files().join("d/new"), read_only).unwrap();
         assert!(c.end(s, Ending::Passed, NEXT));
         // the same runner folder, on a machine that does not stack any more; no size is too large for a job over a result
-        c.store = Store::new(c.root.path(), plain(), 0);
+        c.store = Store::new(c.root.path(), plain(), limits(0, 8));
         let s = c.over("t", "two", NEXT).unwrap();
         assert!(s.mount().is_none());
         for (rel, body) in [("lib", "1"), ("d/old", "1"), ("d/new", "2")] {

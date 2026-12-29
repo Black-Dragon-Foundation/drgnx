@@ -23,7 +23,10 @@
 
 use crate::runners::job::testrows::{self, At};
 use crate::runners::job::{blobs, columns};
+use runstav::stores::{Kind, Stores};
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
+use std::path::PathBuf;
 
 /// The number jobs.db's chain starts at: it was made whole at once, from the tables `runtime.db` held before it.
 pub const BASE: u32 = 1;
@@ -496,21 +499,29 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
-/// The spec of the file in HUB_DIR: 0600, WAL, `Commit::Durable` (`synchronous=FULL`). This spec only makes the file
+/// The spec of the file at PATH: 0600, WAL, `Commit::Durable` (`synchronous=FULL`). This spec only makes the file
 /// (`make`) and opens it for a test; the runners' job store opens it on its urdr store (`leidangr::runners::job::store`).
-pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
+fn spec(path: PathBuf, must_exist: bool) -> urdr::StoreSpec {
     urdr::StoreSpec {
-        path: hub_dir.join("jobs.db"),
+        path,
         mode: urdr::Mode::ReadWrite { file_mode: 0o600 },
+        must_exist,
         schema: Some(&SCHEMA),
     }
 }
 
-/// Make (or migrate) `jobs.db` in HUB_DIR and close it again, with no thread: the runners' job store
-/// (`leidangr::runners::job::Store`) is the one connection that writes the file afterwards. Whether the file was there.
+/// [`make_at`] with the file in HUB_DIR.
+#[cfg(any(test, feature = "test-support"))]
 pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<bool> {
-    let spec = spec(hub_dir);
-    let path = spec.path.clone();
+    make_at(b, &Stores::under(hub_dir))
+}
+
+/// Make (or migrate) the `jobs.db` of STORES and close it again, with no thread: the runners' job store
+/// (`leidangr::runners::job::Store`) is the one connection that writes the file afterwards. Whether the file was there. With
+/// a state file, one that is not there is an error ([`Stores::to_open`]).
+pub fn make_at(b: &saman::Blocking, stores: &Stores) -> villa::Result<bool> {
+    let path = stores.to_open(b, Kind::Jobs)?;
+    let spec = spec(path.clone(), stores.must_exist(runstav::stores::Kind::Jobs));
     let was_there = eitri::fs::present(b, &path);
     urdr::open_store(b, &spec)
         .map(|_| was_there)
@@ -524,9 +535,10 @@ pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<bool> {
 
 /// Open (or make) `jobs.db` in HUB_DIR on its own store thread: for a test that reads or writes the file beside the
 /// queue's store, and the one that stands in for it.
+#[cfg(any(test, feature = "test-support"))]
 pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    let spec = spec(hub_dir);
-    let path = spec.path.clone();
+    let path = Stores::under(hub_dir).file(Kind::Jobs);
+    let spec = spec(path.clone(), false);
     let fail = |e: urdr::Error| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
@@ -544,6 +556,33 @@ mod tests {
     // the committed dump is what the code makes; migrated equals fresh from every dump; a second open is current
     urdr::schema_tests!(super::SCHEMA);
 
+    /// The file is opened in the folder of its number, and one that is not there is not made.
+    #[test]
+    fn the_file_is_opened_in_the_folder_of_its_number() {
+        use runstav::stores::{Kind, Numbers, Stores};
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let numbers = Numbers::WITHOUT_STATE_FILE.with(Kind::Jobs, 3);
+            let stores = Stores::at(dir.path(), dir.path(), numbers);
+            eitri::fs::create_dir_all(b, stores.folder(Kind::Jobs)).unwrap();
+            let missing = super::make_at(b, &stores).unwrap_err();
+            let file = stores.file(Kind::Jobs);
+            assert!(
+                missing.message().contains(&*file.to_string_lossy()),
+                "{missing}"
+            );
+            assert!(!eitri::fs::present(b, &file), "none is made");
+            // as an update makes it, in its own folder
+            assert!(
+                !super::make(b, &stores.folder(Kind::Jobs)).unwrap(),
+                "a new file"
+            );
+            assert!(super::make_at(b, &stores).unwrap(), "the same file");
+            let first = Stores::under(dir.path()).file(Kind::Jobs);
+            assert!(!eitri::fs::present(b, first), "none at number 0");
+        });
+    }
+
     /// The number of the chain's last step: where every migration ends (a new step moves it, no test names it).
     fn newest() -> String {
         super::SCHEMA.steps.last().map_or(1, |s| s.to).to_string()
@@ -553,6 +592,7 @@ mod tests {
     /// hub of the older names wrote opens at 8, and every old name reads as its new meaning.
     #[test]
     fn a_jobs_db_at_7_with_the_old_names_opens_with_the_new_ones() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -622,6 +662,7 @@ mod tests {
     /// the newest number without this machine's switch and feature tables; the other rows stay.
     #[test]
     fn a_jobs_db_at_8_opens_at_9_without_this_machines_tables() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -671,6 +712,7 @@ mod tests {
     /// its fitness record, which this build reads: the health kept, no strike, no bench.
     #[test]
     fn a_jobs_db_at_10_opens_with_the_health_inside_the_fitness() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -720,6 +762,7 @@ mod tests {
     /// file listings of its ended jobs; a live job's listing stays.
     #[test]
     fn a_jobs_db_at_11_opens_without_the_listings_of_ended_jobs() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -757,6 +800,7 @@ mod tests {
     /// times of the other jobs stay.
     #[test]
     fn a_jobs_db_at_17_opens_with_no_due_time_for_a_detached_job() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -798,6 +842,7 @@ mod tests {
     /// the file empty.
     #[test]
     fn a_jobs_db_at_17_or_18_opens_with_its_rows_and_an_empty_disk_recording() {
+        urdr::schema::testing::as_the_update();
         const ROWS: [&str; 3] = [
             "select json_array(key, machine, in_place, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
              reserve_mib, cores, jobs, reuse, censored_cpu, units, mem_basis, peak_par, tokens_max, disturbed) \
@@ -858,6 +903,7 @@ mod tests {
     /// some. A record with tests, one of a job that counted none (a lint), and the project's record are not marked.
     #[test]
     fn a_jobs_db_at_14_opens_with_its_empty_units_marked() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");
@@ -898,6 +944,7 @@ mod tests {
     /// warm mode is the row's `reuse`, and no column of that name is left.
     #[test]
     fn a_jobs_db_at_13_opens_with_the_in_place_column() {
+        urdr::schema::testing::as_the_update();
         urdr::schema::testing::with_token(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("jobs.db");

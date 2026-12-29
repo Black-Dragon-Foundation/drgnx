@@ -311,7 +311,7 @@ fn the_first_stage_takes_the_closest_then_the_flattest_then_the_newest_result() 
         _ => Some(1),
     };
     let pick = |r: &Results| {
-        r.closest(&place("author"), usize::MAX, far)
+        r.closest(&place("author"), Depth::ANY, far)
             .map(|x| x.name.job.clone())
     };
     assert_eq!(
@@ -323,8 +323,8 @@ fn the_first_stage_takes_the_closest_then_the_flattest_then_the_newest_result() 
     assert_eq!(pick(&r).as_deref(), Some("old"));
     r.transition(&Event::Evict { name: n("old") }).unwrap();
     assert_eq!(pick(&r).as_deref(), Some("deep"));
-    assert!(r.closest(&place("gate"), usize::MAX, far).is_none());
-    assert!(r.closest(&place("author"), usize::MAX, |_| None).is_none());
+    assert!(r.closest(&place("gate"), Depth::ANY, far).is_none());
+    assert!(r.closest(&place("author"), Depth::ANY, |_| None).is_none());
 }
 
 /// The results after the chain a, b on a, c on b, all ended.
@@ -343,13 +343,33 @@ fn chain() -> Vec<Event> {
 fn a_result_with_no_room_for_one_more_part_is_no_start() {
     let r = after(&chain());
     let far = |s: &str| Some(if s == "source-c" { 0 } else { 5 });
-    let pick = |most| {
-        r.closest(&place("author"), most, far)
+    let pick = |mount| {
+        r.closest(&place("author"), Depth::of(mount, usize::MAX), far)
             .map(|x| x.name.job.clone())
     };
-    assert_eq!(pick(3).as_deref(), Some("c"));
-    assert_eq!(pick(2).as_deref(), Some("a"), "the flattest of the two");
-    assert_eq!(pick(0), None);
+    assert_eq!(pick(4).as_deref(), Some("c"));
+    assert_eq!(pick(3).as_deref(), Some("a"), "the flattest of the two");
+    assert_eq!(pick(1), None);
+}
+
+// [D] (the user, 2026-12-28: one stack had 29 parts and 143 GB, and no part of it could go) The smaller of the mount's depth
+// and the setting binds. A result of that many parts is no start before its flat folder. A deeper one is of a time with a
+// larger depth: it is a start while one mount takes it and one part more.
+#[test]
+fn a_build_starts_below_the_set_depth_or_from_what_a_larger_depth_made() {
+    let starts = |mount, set| {
+        let d = Depth::of(mount, set);
+        [1, 2, 3, 7, 8, 9, 29, 63, 64, 65]
+            .into_iter()
+            .filter(|parts| d.leaves_room(*parts))
+            .collect::<Vec<usize>>()
+    };
+    assert_eq!(starts(64, 8), [1, 2, 3, 7, 9, 29, 63]);
+    assert_eq!(starts(3, 8), [1, 2], "the mount takes three");
+    assert_eq!(Depth::of(64, 8).most, 8);
+    assert_eq!(Depth::of(4, 8).most, 4);
+    assert_eq!(Depth::of(64, 1).most, 2, "one part is flat already");
+    assert_eq!(Depth::of(0, 8).most, 2, "nothing stacks here");
 }
 
 // a job that the runner tries again keeps its name
@@ -400,8 +420,9 @@ fn the_disk_plan_may_take_a_part_that_no_needed_result_and_no_running_build_has(
 #[test]
 fn a_flat_folder_is_owed_to_a_deep_result_when_all_of_it_is_on_the_disk() {
     let mut r = after(&chain());
-    let owed = |r: &Results, max| {
-        r.owed_flat(max)
+    let owed = |r: &Results, most| {
+        r.owed_flat(most)
+            .iter()
             .map(|x| x.name.job.clone())
             .collect::<Vec<_>>()
     };
@@ -412,6 +433,62 @@ fn a_flat_folder_is_owed_to_a_deep_result_when_all_of_it_is_on_the_disk() {
     .unwrap();
     assert_eq!(owed(&r, 2), ["b"], "c has a part that is not on the disk");
     assert_eq!(owed(&r, 3), Vec::<String>::new());
+}
+
+// A smaller depth, or the first start of a runner that had none: a flat folder of each old result is one folder of links for
+// each of them, and all of them go soon.
+#[test]
+fn of_the_results_that_are_too_deep_only_the_newest_gets_a_flat_folder() {
+    let mut events = chain();
+    events.extend([
+        begin("d", Some("c")),
+        end("d", true),
+        begin("e", Some("d")),
+        end("e", true),
+    ]);
+    let mut r = after(&events);
+    let parts = r.owed_sync().into_iter().cloned().collect();
+    r.transition(&Event::Synced { parts }).unwrap();
+    let owed = |r: &Results| {
+        r.owed_flat(3)
+            .iter()
+            .map(|x| x.name.job.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owed(&r), ["e", "c"], "the newest, then the one of three");
+    let from = ["e", "d", "c", "b", "a"].map(part).to_vec();
+    let flat = Event::Flattened {
+        name: n("e"),
+        from,
+        flat: part("flat"),
+    };
+    r.transition(&flat).unwrap();
+    assert_eq!(owed(&r), ["c"], "d waits for the disk plan");
+}
+
+// [D] The old parts and the results on them are the first to go, because their files are in the flat folder. Not a part that
+// another build stands on: without it that result is lost. Nor any part after the flat folder itself went.
+#[test]
+fn a_flat_folder_takes_over_the_parts_that_no_other_result_stands_on() {
+    let mut events = chain();
+    events.extend([begin("x", Some("b")), end("x", true)]);
+    let mut r = after(&events);
+    let parts = r.owed_sync().into_iter().cloned().collect();
+    r.transition(&Event::Synced { parts }).unwrap();
+    let flat = Event::Flattened {
+        name: n("c"),
+        from: ["c", "b", "a"].map(part).to_vec(),
+        flat: part("flat"),
+    };
+    r.transition(&flat).unwrap();
+    assert_eq!(r.taken_over(), BTreeSet::new(), "x stands on b and a");
+    r.transition(&Event::Evict { name: n("x") }).unwrap();
+    assert_eq!(r.taken_over(), BTreeSet::from([&part("a"), &part("b")]));
+    let read = serde_json::to_string(&r).unwrap();
+    let mut read: Results = serde_json::from_str(&read).unwrap();
+    assert_eq!(read.taken_over().len(), 2, "after a restart too");
+    read.transition(&Event::Evict { name: n("c") }).unwrap();
+    assert_eq!(read.taken_over(), BTreeSet::new(), "no flat folder now");
 }
 
 #[test]

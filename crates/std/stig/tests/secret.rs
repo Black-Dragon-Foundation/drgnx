@@ -73,3 +73,50 @@ fn a_word_in_a_name_and_a_public_key_are_not_secret() {
         assert!(!stig::secret::named(path), "{path} is not a secret name");
     }
 }
+/// The names that stand for a whole file name match a file of that name, not a folder of it and not the source or the
+/// example beside it. The key suffixes are taken as they were: a signature (`*.asc`, `*.gpg`) is one of them.
+#[test]
+fn a_folder_and_a_source_file_of_a_secret_name_stay_open() {
+    for path in [
+        "src/credentials/mod.rs",
+        "credentials/readme.txt",
+        "auth.json/schema.ts",
+        "src/credentials.rs",
+        "auth.json.example",
+        "credentials.json.in",
+        "keys/id.pub",
+    ] {
+        assert!(!stig::secret::named(path), "{path} is not a secret name");
+    }
+    for path in ["dist/drgnx.tar.gz.asc", "dist/drgnx.tar.gz.gpg", "pub.asc"] {
+        assert!(stig::secret::named(path), "{path} is taken as a secret");
+    }
+}
+
+/// The example of an environment file holds no value, and a project's own `auth.json` below a folder is its data. Both
+/// are secret where tools keep them: at the top of a project and in a folder whose name begins with a dot.
+#[test]
+fn an_example_and_a_projects_own_auth_json_are_not_secret() {
+    for path in [
+        ".env.example",
+        "app/.env.sample",
+        ".env.template",
+        ".ENV.DIST",
+        "locales/en/auth.json",
+        "app/config/credentials.json",
+        "/srv/work/project/locales/auth.json",
+        "./locales/auth.json",
+    ] {
+        assert!(!stig::secret::named(path), "{path} is not a secret name");
+    }
+    for path in [
+        ".env.local.example",
+        ".env.examples",
+        "auth.json",
+        "Credentials.json",
+        ".config/composer/auth.json",
+        "/srv/work/.codex/auth.json",
+    ] {
+        assert!(stig::secret::named(path), "{path} is a secret name");
+    }
+}

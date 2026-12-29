@@ -183,6 +183,7 @@ async fn a_rows_job_on_r1(
             exec_root: dir.to_path_buf(),
             local: one_slot_runner(b, dir),
             store: dir.join("jobs.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         },
     );
@@ -346,6 +347,7 @@ fn learned_placement_comes_back_after_a_restart() {
                 exec_root: dir.path().to_path_buf(),
                 local: one_slot_runner(b, dir.path()),
                 store: dir.path().join("jobs.db"),
+                store_must_exist: false,
                 disks: urdr::disk::Disks::default(),
             })
             .0
@@ -428,6 +430,7 @@ fn number_and_rows(path: &std::path::Path) -> (String, [i64; 3]) {
 // as `ratatoskr update --back` does, is a file at 15 with the same rows
 #[test]
 fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
+    urdr::schema::testing::as_the_update();
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -861,6 +864,7 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
                         dir.path(),
                     ),
                     store: dir.path().join("jobs.db"),
+                    store_must_exist: false,
                     disks: urdr::disk::Disks::default(),
                 },
             );
@@ -921,6 +925,7 @@ fn drain_queue(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
             exec_root: dir.to_path_buf(),
             local: LocalRunner::new(b, crate::runners::local::Admission::Fixed(4), dir),
             store: dir.join("jobs.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         },
     )

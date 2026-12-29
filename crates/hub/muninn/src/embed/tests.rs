@@ -580,6 +580,7 @@ fn a_read_that_asks_for_memories_gives_vectors_to_memories_only_and_to_at_most_i
 /// its vector and the round says so, and a second round has nothing left to send.
 #[test]
 fn a_store_moved_from_schema_21_is_filled() {
+    urdr::schema::testing::as_the_update();
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();

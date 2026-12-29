@@ -33,7 +33,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use straumr::Cursor;
 
-pub(crate) use muninn::search::kept::take_over as take_over_kept;
+pub(crate) use muninn::search::kept::take_over_at as take_over_kept;
 pub(crate) use read::{At, fits};
 
 /// What the hub knows once it has its folders.
@@ -182,9 +182,10 @@ impl Search {
         methods::deny_status(&self.doors.get()?.deny)
     }
 
-    /// Moves when the list that [`Search::refusals`] asks changes. None before the search is set up.
+    /// Moves when the list that [`Search::refusals`] asks changes, and when a look at it has an answer again. None before
+    /// the search is set up.
     pub(super) fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        self.doors.get().map(|d| d.deny.changes())
+        self.doors.get().map(|d| d.deny.words())
     }
 
     /// An error when the deny-list keeps PATH, which the parameter FIELD named, from everybody. Else what the answer about the

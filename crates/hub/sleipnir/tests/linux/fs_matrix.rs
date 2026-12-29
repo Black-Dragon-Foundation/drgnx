@@ -11,8 +11,9 @@ use forseti::results::Name;
 use forseti::{JobTrust, OutputDecl, Role, TrimDecl};
 use sleipnir::sync::outputs::PoolSlot;
 use sleipnir::sync::register::Register;
-use sleipnir::sync::results::{self, Ask, Ending, Store, Want};
+use sleipnir::sync::results::{self, Ask, Ending, Limits, Store, Want};
 use sleipnir::sync::{share, slot};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The folder of file system KIND, or a failure that names what is missing.
@@ -152,6 +153,21 @@ fn open_work(b: &saman::Blocking, root: &Path) {
     }
 }
 
+/// No byte may be copied, and a result has the depth of the built-in setting.
+const LIMITS: Limits = Limits {
+    copy_cap: 0,
+    stack_max: forseti::share::STACK_MAX,
+};
+
+/// Whether the result under ROOT that has two parts is one folder now.
+fn joined(b: &saman::Blocking, root: &Path) -> bool {
+    let tried = results::flatten(b, root, 2, &BTreeSet::new()).unwrap();
+    tried
+        .expect("a result is owed a flat folder")
+        .flat
+        .is_some()
+}
+
 /// A build, a build over it, and jobs over that one, on file system KIND with real mounts: what each job sees, before and
 /// after the flat folder, also for a job that runs while the flat folder is made and its parts go.
 fn results_of_builds(kind: &str) {
@@ -160,7 +176,7 @@ fn results_of_builds(kind: &str) {
             .prefix("results-")
             .tempdir_in(mount(b, kind))
             .unwrap();
-        let store = Store::new(root.path(), share::probe(b, root.path()), 0);
+        let store = Store::new(root.path(), share::probe(b, root.path()), LIMITS);
         let src = tempfile::tempdir().unwrap();
         put(b, src.path(), "a.rs", "1");
         let tree = vec![("a.rs".to_string(), "blob-1".to_string())];
@@ -229,7 +245,7 @@ fn results_of_builds(kind: &str) {
         // the job has its mount open before the parts change: it opens the first pipe from inside of it
         assert_eq!(line_of(&ready), "in\n");
         results::sync(b, root.path()).unwrap();
-        assert_eq!(results::flatten(b, root.path(), 2).unwrap().len(), 1, "{kind}");
+        assert!(joined(b, root.path()), "{kind}");
         let swept = results::sweep(b, &mut Register::open(b, root.path()).unwrap());
         assert_eq!(swept.gone, 1, "{kind}: the part of the first job over the result");
         eitri::fs::write_pipe(b, &step, b"go\n").unwrap();
@@ -255,7 +271,7 @@ fn results_of_builds(kind: &str) {
         in_mount(b, &three, "printf 3 > three");
         store.end(b, three, Ending::Passed, &tree).unwrap();
         results::sync(b, root.path()).unwrap();
-        assert_eq!(results::flatten(b, root.path(), 2).unwrap().len(), 1, "{kind}");
+        assert!(joined(b, root.path()), "{kind}");
         open_work(b, root.path());
     })
     .unwrap();
@@ -270,7 +286,7 @@ fn a_result_whose_files_cannot_be_linked_stays_on_its_parts_on_ext4() {
             .prefix("links-")
             .tempdir_in(mount(b, "ext4"))
             .unwrap();
-        let store = Store::new(root.path(), share::probe(b, root.path()), 0);
+        let store = Store::new(root.path(), share::probe(b, root.path()), LIMITS);
         let src = tempfile::tempdir().unwrap();
         put(b, src.path(), "a.rs", "1");
         let tree = vec![("a.rs".to_string(), "blob-1".to_string())];
@@ -304,7 +320,7 @@ fn a_result_whose_files_cannot_be_linked_stays_on_its_parts_on_ext4() {
         in_mount(b, &two, "printf 2 > own");
         store.end(b, two, Ending::Passed, &tree).unwrap();
         results::sync(b, root.path()).unwrap();
-        assert_eq!(results::flatten(b, root.path(), 2).unwrap(), vec![]);
+        assert!(!joined(b, root.path()));
         results::sweep(b, &mut Register::open(b, root.path()).unwrap());
         let over = start("over", &Want::Over(Name::new("two", "target")));
         assert_eq!(over.below.len(), 2, "the parts");
@@ -326,7 +342,7 @@ fn cloned_result(kind: &str) {
         assert!(probed.facts.reflink, "{kind}: clone, as probed");
         probed.facts.overlay = false;
         // no byte may be copied: only a clone gives the build a start
-        let store = Store::new(root.path(), probed, 0);
+        let store = Store::new(root.path(), probed, LIMITS);
         let src = tempfile::tempdir().unwrap();
         put(b, src.path(), "a.rs", "1");
         let tree = vec![("a.rs".to_string(), "blob-1".to_string())];

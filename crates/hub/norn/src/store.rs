@@ -15,8 +15,8 @@
 //! writer's last look is used at once.
 
 use std::fmt;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use urdr::Handle;
 use urdr::Reopen;
 use urdr::StoreState;
@@ -110,6 +110,8 @@ pub struct CoordDb {
     /// The writer [`CoordDb::spawn`] started, until [`CoordDb::end`] takes and joins it (each clone shares the one
     /// slot, so the end of any clone ends it for all).
     owner: Option<Arc<Mutex<Option<Writer>>>>,
+    /// The hub's folder (`<state>/hub`), which holds the folders of its other stores: set once, at the hub's start.
+    hub: Arc<OnceLock<PathBuf>>,
 }
 
 impl CoordDb {
@@ -159,7 +161,18 @@ impl CoordDb {
             lane,
             graph: writer,
             owner: None,
+            hub: Arc::default(),
         }
+    }
+
+    /// The hub's folder is HUB, for every clone. The first call holds.
+    pub fn set_hub_folder(&self, hub: PathBuf) {
+        let _held = self.hub.set(hub);
+    }
+
+    /// What [`CoordDb::set_hub_folder`] set.
+    pub fn hub_folder(&self) -> Option<&Path> {
+        self.hub.get().map(PathBuf::as_path)
     }
 
     /// The end of the writer [`CoordDb::spawn`] started: it stops and is joined, so the file's lease is free when this
@@ -618,7 +631,7 @@ pub(crate) mod tests {
             let db = hop(move |b| CoordDb::spawn(b, &o2)).await;
             let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
             assert!(
-                e.to_string().contains("drgnx store reset work.db"),
+                e.to_string().contains("drgnx store apply"),
                 "a source store of another schema is refused, with the fix: {e}"
             );
             // left as it is: the writer's own connection may set WAL, but the rows and the number are the file's

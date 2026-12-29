@@ -130,11 +130,7 @@ impl Documents {
                         let range = buf.line_chars(line.min(buf.lines().saturating_sub(1)))?;
                         Some(range.start + col.min(range.len()))
                     });
-                    Some((
-                        find_again(buf, &block, top)?,
-                        at,
-                        super::drawn_lines(d) as u64,
-                    ))
+                    Some((find_again(buf, &block, top)?, at))
                 })
             };
             if let Some(p) = self.text.panes.get_mut(&v.key()) {
@@ -143,11 +139,8 @@ impl Documents {
                 p.mark = false;
                 p.goal.clear();
                 p.many = super::many::Many::default();
-                if let (Some(seen), Some((_, _, total))) = (p.seen.as_mut(), found) {
-                    seen.total = total;
-                }
             }
-            if let Some((top, at, _)) = found {
+            if let Some((top, at)) = found {
                 self.text.store.scroll(n, top);
                 if let Some(at) = at {
                     self.put(e, v, &[Sel::caret(at)], false);
@@ -178,6 +171,18 @@ impl Documents {
         self.view_at_block(self.focused(window)?)
     }
 
+    /// The view that takes what the user types in window WINDOW: the one that has the focus, or the one that the user's
+    /// last command sent it to ([`Documents::focus_view`]) when a frame drew that view before. The next frame gives it the
+    /// focus, and a key that comes sooner is not lost.
+    pub fn keys_view(&self, window: u64) -> Option<Obj<ViewModel>> {
+        // another part has the keys, or the one that opened over the window gets them
+        if self.focused(window).is_some() || self.inp.overlay.contains_key(&window) {
+            return self.focused_view(window);
+        }
+        let view = self.wanted_view(window)?.get()?;
+        self.seen(view.key()).map(|_| view)
+    }
+
     fn seen(&self, key: Key) -> Option<(u64, Seen)> {
         let p = self.text.panes.get(&key)?;
         Some((p.n, p.seen?))
@@ -194,14 +199,29 @@ impl Documents {
             .map(|x| x.scroll.top_line)
     }
 
-    /// Put line LINE at the top of view V, as far as the text allows; whether the view moved.
-    pub(super) fn scroll_top(&mut self, v: Obj<ViewModel>, line: i64) -> bool {
-        let Some((n, seen)) = self.seen(v.key()) else {
+    /// The rows of view V as they are now, and the row at its top: the scale of its scroll bar and of each scroll.
+    fn rows_now(&mut self, v: Obj<ViewModel>) -> Option<(Seen, u64)> {
+        self.on_text(v, |t| (t.seen, t.top_row()))
+    }
+
+    /// Put row ROW of the display at the top of view V, as far as the text allows; whether the view moved. The top of a
+    /// view is a line: of a wrapped line only the first row can be there, so a way down goes on to the next line.
+    pub(super) fn scroll_to_row(&mut self, v: Obj<ViewModel>, row: i64) -> bool {
+        let Some(line) = self.on_text(v, |t| {
+            let last = t.seen.total.saturating_sub(t.seen.rows);
+            let row = u64::try_from(row.max(0)).unwrap_or(0).min(last);
+            let (line, part) = t.map.line_of_row(row);
+            if part > 0 && row > t.top_row() {
+                (line + 1).min(t.lines - 1)
+            } else {
+                line
+            }
+        }) else {
             return false;
         };
-        let last = seen.total.saturating_sub(seen.rows);
-        let line = usize::try_from(line.max(0)).unwrap_or(0);
-        let line = line.min(usize::try_from(last).unwrap_or(usize::MAX));
+        let Some(n) = self.text.panes.get(&v.key()).map(|p| p.n) else {
+            return false;
+        };
         self.text.store.scroll(n, line)
     }
 
@@ -209,10 +229,7 @@ impl Documents {
     pub fn scroll_view(&mut self, v: Obj<ViewModel>, by: ScrollBy) -> bool {
         // the user looks elsewhere now: the view must not jump away later
         self.end_target(v);
-        let Some((_, seen)) = self.seen(v.key()) else {
-            return false;
-        };
-        let Some(top) = self.top_line(v) else {
+        let Some((seen, top)) = self.rows_now(v) else {
             return false;
         };
         let top = i64::try_from(top).unwrap_or(i64::MAX);
@@ -223,7 +240,7 @@ impl Documents {
             ScrollBy::Top => 0,
             ScrollBy::Bottom => i64::MAX,
         };
-        self.scroll_top(v, to)
+        self.scroll_to_row(v, to)
     }
 
     /// The jump of view V that waits for its text ends.
@@ -281,16 +298,13 @@ impl Documents {
         {
             p.target = Some((line, col));
         }
-        let Some((_, seen)) = self.seen(v.key()) else {
+        let rows = self.on_text(v, |t| (t.map.row_of_line(at.1), t.top_row(), t.seen.rows));
+        let Some((row, top, rows)) = rows else {
             return;
         };
-        let top = self.top_line(v).unwrap_or(0) as u64;
-        let line = at.1 as u64;
-        if line < top || line >= top + seen.rows {
-            self.scroll_top(
-                v,
-                i64::try_from(line.saturating_sub(seen.rows / 2)).unwrap_or(0),
-            );
+        if row < top || row >= top + rows {
+            let to = row.saturating_sub(rows / 2);
+            self.scroll_to_row(v, i64::try_from(to).unwrap_or(0));
         }
         // and to the side, when the column is out of it
         self.show_cursor(v);
@@ -334,13 +348,10 @@ impl Documents {
         let p = self.text.panes.get(&v.key())?;
         let st = self.text.store.state();
         let view = st.view(p.n).ok()?;
-        let buf = st.docs.get(view.doc).ok()?.buffer();
-        // the empty place after a last newline is not a line that is drawn
-        let lines = p.seen.map_or_else(
-            || buf.lines(),
-            |s| usize::try_from(s.total).unwrap_or(usize::MAX),
-        );
-        let line = line.min(lines.saturating_sub(1));
+        let doc = st.docs.get(view.doc).ok()?;
+        let buf = doc.buffer();
+        // the empty place after a last newline is not always a line that is drawn
+        let line = line.min(super::drawn_lines(doc) - 1);
         let range = buf.line_chars(line)?;
         Some((range.start + col.min(range.len()), line))
     }
@@ -417,15 +428,14 @@ impl Documents {
     /// with its middle, to the pointer. The grab: how far under the thumb's top the pointer holds it, for
     /// [`Documents::drag_thumb`].
     fn hold_thumb(&mut self, v: Obj<ViewModel>, y: Lp) -> Option<f32> {
-        let (_, seen) = self.seen(v.key())?;
-        let top = self.top_line(v)? as u64;
+        let (seen, top) = self.rows_now(v)?;
         let last = seen.total.saturating_sub(seen.rows);
         // whether the pointer is on the thumb: where it is painted, at a whole device px
         let room = ((seen.height - seen.thumb) / seen.px).round() as i32;
         let under = y.0 - seen.y - super::rows::thumb_offset(room, top, last) as f32 * seen.px;
         if under >= 0.0 && under < seen.thumb {
-            // the grab: from where the thumb's top is for this line, not rounded, so that a drag to the same height
-            // says the same line
+            // the grab: from where the thumb's top is for this row, not rounded, so that a drag to the same height
+            // says the same row
             let exact = (seen.height - seen.thumb) * (top.min(last) as f32 / last.max(1) as f32);
             return Some(y.0 - seen.y - exact);
         }
@@ -437,7 +447,7 @@ impl Documents {
     /// View V's thumb is held GRAB under its top by a pointer at the height Y (window logical px); whether the view
     /// moved. The pointer may be anywhere, outside the window too: the thumb stays at its end.
     pub fn drag_thumb(&mut self, v: Obj<ViewModel>, grab: f32, y: Lp) -> bool {
-        let Some((_, seen)) = self.seen(v.key()) else {
+        let Some((seen, _)) = self.rows_now(v) else {
             return false;
         };
         let room = seen.height - seen.thumb;
@@ -445,8 +455,8 @@ impl Documents {
             return false;
         }
         let last = seen.total.saturating_sub(seen.rows) as f32;
-        let line = ((y.0 - seen.y - grab) / room * last).round();
-        self.scroll_top(v, line as i64)
+        let row = ((y.0 - seen.y - grab) / room * last).round();
+        self.scroll_to_row(v, row as i64)
     }
 }
 

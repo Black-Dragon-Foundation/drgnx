@@ -40,6 +40,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use hulda::Secret;
+use runstav::methods::files::Privacy;
+use runstav::stores::{Kind, SEAL_KEY, Stores};
 use saman::owner::{Mailbox, ThreadEnd};
 use skra::{StreamId, TaskId};
 use spor::{Cause, RepoBranch, Store};
@@ -135,10 +137,17 @@ pub struct Hooks {
     /// Why the user keeps each of these paths out ([`crate::host::Host::refusals`]): asked before intake reads a file.
     /// An error: nobody knows, so it reads none of them.
     pub refusals: Arc<RefusalsFn>,
+    /// What each of these paths is ([`crate::host::Host::private`]): asked before intake takes anything of a journal.
+    /// A file that is not [`Privacy::Normal`] leaves no text in the hub. An error: there is nobody to ask, so the
+    /// journal stays as it is.
+    pub private: Arc<PrivateFn>,
 }
 
 /// How intake asks what the deny list keeps out ([`Hooks::refusals`]).
 pub type RefusalsFn = dyn Fn(Vec<PathBuf>) -> villa::Result<crate::host::Refusals> + Send + Sync;
+
+/// How intake asks what a file is ([`Hooks::private`]).
+pub type PrivateFn = dyn Fn(Vec<PathBuf>) -> villa::Result<Vec<Privacy>> + Send + Sync;
 
 impl Default for Hooks {
     fn default() -> Hooks {
@@ -147,6 +156,7 @@ impl Default for Hooks {
             note: Arc::new(|_| {}),
             quarantined: Arc::new(|_| {}),
             refusals: Arc::new(|paths: Vec<PathBuf>| Ok(vec![None; paths.len()])),
+            private: Arc::new(|paths: Vec<PathBuf>| Ok(vec![Privacy::Normal; paths.len()])),
         }
     }
 }
@@ -162,6 +172,7 @@ pub struct Quarantined {
 /// The machine's streams.
 pub struct Service {
     owner: Owner,
+    /// What is not of the store: the editors' journals and the worktrees ([`Places::home`]).
     dir: PathBuf,
     /// The projects an editor opened since the hub started, and each one's branch: where intake looks.
     opened: Mutex<BTreeMap<PathBuf, String>>,
@@ -184,21 +195,81 @@ pub struct Service {
     untold: Mutex<Vec<(PathBuf, PathBuf, String)>>,
 }
 
+/// The two folders of the service.
+#[derive(Clone, Debug)]
+pub struct Places {
+    /// The store: `streams.db`, the segments of each stream and the key of the seals.
+    pub store: PathBuf,
+    /// The editors' journals and the worktrees: this folder stays when the store has another one.
+    pub home: PathBuf,
+    /// The store must be there with its key: nothing of it is made ([`Stores::must_exist`]).
+    must_exist: bool,
+}
+
+impl Places {
+    /// Where STORES has them. With a state file the store must be there, with the key of its seals.
+    pub fn of(b: &saman::Blocking, stores: &Stores) -> villa::Result<Places> {
+        if let Some(needed) = stores.missing(b, Kind::Streams) {
+            // no open comes after it, so the reason goes here into what `status` and the doctor tell of the store files
+            urdr::schema::missing(&spor::SCHEMA_CHAIN, &stores.file(Kind::Streams), &needed);
+        }
+        stores.to_open(b, Kind::Streams)?;
+        Ok(Places {
+            must_exist: stores.must_exist(Kind::Streams),
+            store: stores.folder(Kind::Streams),
+            home: stores.streams_home(),
+        })
+    }
+
+    /// Both in DIR: a test's.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn one(dir: &Path) -> Places {
+        Places {
+            store: dir.to_path_buf(),
+            home: dir.to_path_buf(),
+            must_exist: false,
+        }
+    }
+}
+
 impl Service {
-    /// The service over the store in `dir` (`<state>/hub/streams`; made when missing), publishing on `bus`.
+    /// The service over the store in `dir` (made when missing), publishing on `bus`.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open(b: &saman::Blocking, dir: &Path, bus: Bus) -> villa::Result<Service> {
         Service::open_on(b, dir, bus, &urdr::disk::Disks::default())
     }
 
     /// [`Service::open`] with the store's file on DISKS (the hub's): its pressure is the disk's one state.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_on(
         b: &saman::Blocking,
         dir: &Path,
         bus: Bus,
         disks: &urdr::disk::Disks,
     ) -> villa::Result<Service> {
-        eitri::fs::create_dir_all(b, dir)?;
-        let mut store = Store::open_on(b, dir, seal_key(b, dir)?, bus, disks)?;
+        Service::open_at(b, Places::one(dir), bus, disks)
+    }
+
+    /// The service with the store and the other files where PLACES has them, publishing on `bus`. The store's file is on
+    /// DISKS (the hub's): its pressure is the disk's one state.
+    pub fn open_at(
+        b: &saman::Blocking,
+        places: Places,
+        bus: Bus,
+        disks: &urdr::disk::Disks,
+    ) -> villa::Result<Service> {
+        let Places {
+            store: at,
+            home,
+            must_exist,
+        } = places;
+        eitri::fs::create_dir_all(b, &home)?;
+        let mut store = if must_exist {
+            Store::open_existing(b, &at, kept_key(b, &at)?, bus, disks)?
+        } else {
+            eitri::fs::create_dir_all(b, &at)?;
+            Store::open_on(b, &at, seal_key(b, &at)?, bus, disks)?
+        };
         // a commit that the last hub did not finish: the overlay is open again, and a new check reads the disk
         for (_, _, s) in store.overlays_live()? {
             if matches!(
@@ -210,7 +281,7 @@ impl Service {
         }
         Ok(Service {
             owner: Owner::start(store)?,
-            dir: dir.to_path_buf(),
+            dir: home,
             opened: Mutex::new(BTreeMap::new()),
             noted: Arc::default(),
             waits: Arc::default(),
@@ -241,7 +312,7 @@ impl Service {
         self.owner.mailbox().is_none()
     }
 
-    /// The service's folder.
+    /// The folder of the editors' journals and the worktrees ([`Places::home`]).
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -502,22 +573,18 @@ async fn note_violation(writer: vitni::coord::Writer, v: Violation) {
     }
 }
 
-/// The hub's start: the service over `<state>/hub/streams`, its hooks on the graph, and its bytes in the disk register.
+/// The hub's start: the service over the streams of STORES, its hooks on the graph, and its bytes in the disk register.
 pub fn start<H: crate::host::Host + 'static>(
     b: &saman::Blocking,
     front: &Arc<H>,
+    stores: &Stores,
     tree: &saman::tree::Tree,
 ) {
-    let Some(dirs) = front.dirs().get() else {
-        return;
-    };
-    let svc = match front.streams().start(
-        b,
-        &dirs.hub.join("streams"),
-        front.bus().clone(),
-        &front.disks(),
-        tree,
-    ) {
+    let started = Places::of(b, stores).and_then(|places| {
+        let (bus, disks) = (front.bus().clone(), front.disks());
+        front.streams().start_at(b, places, bus, &disks, tree)
+    });
+    let svc = match started {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("the streams did not start: {}", e.message());
@@ -543,6 +610,7 @@ pub fn wire<H: crate::host::Host + 'static>(
         front.writer().clone(),
     );
     let (lists, asks) = (rt.clone(), Arc::downgrade(front));
+    let (words, whose) = (rt.clone(), Arc::downgrade(front));
     // one owner for every note written, so none is queued behind the work.db writer's stop
     let notes = crate::clock::Shots::new(tree, "streams:note");
     svc.set_hooks(Hooks {
@@ -551,7 +619,11 @@ pub fn wire<H: crate::host::Host + 'static>(
             Some(front) => lists.block_on(front.refusals(paths)),
             None => Err(villa::Error::cancelled("the hub is ending")),
         }),
-        // read on the store's own thread, never on the runtime's
+        // on the same thread
+        private: Arc::new(move |paths: Vec<PathBuf>| match whose.upgrade() {
+            Some(front) => words.block_on(front.private(paths)),
+            None => Err(villa::Error::cancelled("the hub is ending")),
+        }),
         declared: Arc::new(move |t| rt.block_on(declared_files(&db, t))),
         note: Arc::new(move |v| {
             notes.spawn("streams:note", note_violation(writer.clone(), v.clone()));
@@ -562,8 +634,8 @@ pub fn wire<H: crate::host::Host + 'static>(
                 doc = q.doc.0,
                 segment = q.record.segment,
                 offset = q.record.offset,
-                "streams: a journal record is quarantined: {:?}",
-                q.record.why
+                "streams: a journal record is quarantined: {}",
+                q.record.why.without_text()
             );
         }),
     });
@@ -602,6 +674,26 @@ pub(crate) fn repo_branch_in(st: &spor::Store, name: &str) -> RepoBranch {
 #[cfg(test)]
 mod tests;
 
+/// The key in DIR; none when the file is not there.
+fn key_in(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<Secret<[u8; 32]>>> {
+    match eitri::fs::read(b, dir.join(SEAL_KEY)) {
+        Ok(bytes) => <[u8; 32]>::try_from(bytes.as_slice())
+            .map(|key| Some(Secret::new(key)))
+            .map_err(|_| {
+                villa::Error::invalid("the seal key file is not 32 bytes; it is left as it is")
+            }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(villa::Error::io("the seal key could not be read").with_source(e)),
+    }
+}
+
+/// The key of a store that must be there: one that is missing is an error, and none is made.
+fn kept_key(b: &saman::Blocking, dir: &Path) -> villa::Result<Secret<[u8; 32]>> {
+    key_in(b, dir)?.ok_or_else(|| {
+        villa::Error::not_found(format!("{} is missing", dir.join(SEAL_KEY).display()))
+    })
+}
+
 /// Each of KEPT, a file and what a write set aside of it, as a notice of TRUNK's project.
 fn notice_kept(st: &mut Store, trunk: StreamId, kept: Vec<(PathBuf, String)>) -> villa::Result<()> {
     for (path, note) in kept {
@@ -615,24 +707,13 @@ fn notice_kept(st: &mut Store, trunk: StreamId, kept: Vec<(PathBuf, String)>) ->
 /// made only when the file is not there: a file that cannot be read, or is not 32 bytes, is an error and is never replaced
 /// (a new key would make every seal made with the old one fail).
 fn seal_key(b: &saman::Blocking, dir: &Path) -> villa::Result<Secret<[u8; 32]>> {
-    let path = dir.join("seal.key");
-    match eitri::fs::read(b, &path) {
-        Ok(bytes) => {
-            return <[u8; 32]>::try_from(bytes.as_slice())
-                .map(Secret::new)
-                .map_err(|_| {
-                    villa::Error::invalid("the seal key file is not 32 bytes; it is left as it is")
-                });
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(villa::Error::io("the seal key could not be read").with_source(e));
-        }
+    if let Some(key) = key_in(b, dir)? {
+        return Ok(key);
     }
     let mut key = [0u8; 32];
     getrandom::fill(&mut key)
         .map_err(|e| villa::Error::internal("no random bytes for the seal key").with_source(e))?;
-    eitri::replace_file_mode(b, &path, &key, 0o600)
+    eitri::replace_file_mode(b, &dir.join(SEAL_KEY), &key, 0o600)
         .map_err(|e| villa::Error::io("the seal key was not written").with_source(e))?;
     Ok(Secret::new(key))
 }

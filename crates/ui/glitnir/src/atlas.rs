@@ -9,11 +9,18 @@
 //!
 //! Lucide icons are masks too ([`ICON_FONT`] as their font id), so a sprite is an A8 entry tinted like text.
 //!
+//! **A page that a picture reads is never changed.** A page's texels are counted ([`Atlas::hold`]). A mask that is put on a
+//! page that somebody holds goes into a copy of it, and a page that is cleared then gets new memory; the old texels go with
+//! their last holder. With no holder both are done in place. So an atlas has [`PAGES`] pages at most, and beside them there
+//! are only those that a picture is painted from now.
+//!
 //! One pair serves a process ([`with_shared`]): the shell's chrome text puts its glyphs there, and a scene's chrome
 //! primitives on window layers are composed from it.
 
+use crate::masks::Place;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 static SHARED: Mutex<Option<Atlases>> = Mutex::new(None);
 
@@ -144,8 +151,21 @@ impl Texel for Lcd {
     }
 }
 
+/// The texels of one page, [`PAGE`]² of them, by rows.
+pub type PageMemory<T> = Arc<Vec<T>>;
+
+fn blank_page<T: Texel>() -> PageMemory<T> {
+    Arc::new(vec![T::default(); (PAGE * PAGE) as usize])
+}
+
+/// A number that no atlas of the process had before.
+fn new_epoch() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 struct Page<T> {
-    texels: Vec<T>,
+    texels: PageMemory<T>,
     /// Shelves: (top, height, next free x).
     shelves: Vec<(u32, u32, u32)>,
     /// The next shelf's top.
@@ -157,7 +177,7 @@ struct Page<T> {
 impl<T: Texel> Page<T> {
     fn new() -> Self {
         Page {
-            texels: vec![T::default(); (PAGE * PAGE) as usize],
+            texels: blank_page(),
             shelves: Vec::new(),
             top: 0,
             used: 0,
@@ -187,7 +207,10 @@ impl<T: Texel> Page<T> {
     }
 
     fn clear(&mut self) {
-        self.texels.fill(T::default());
+        match Arc::get_mut(&mut self.texels) {
+            Some(texels) => texels.fill(T::default()),
+            None => self.texels = blank_page(),
+        }
         self.shelves.clear();
         self.top = 0;
     }
@@ -203,6 +226,7 @@ pub struct Atlas<T> {
     tick: u64,
     misses: u64,
     evictions: u64,
+    epoch: u64,
 }
 
 impl<T: Texel> Default for Atlas<T> {
@@ -214,6 +238,7 @@ impl<T: Texel> Default for Atlas<T> {
             tick: 0,
             misses: 0,
             evictions: 0,
+            epoch: new_epoch(),
         }
     }
 }
@@ -235,6 +260,43 @@ impl<T: Texel> Atlas<T> {
     /// Whether KEY was asked for and has no mask to hold.
     pub fn is_blank(&self, key: &GlyphId) -> bool {
         self.blank.contains(key)
+    }
+
+    /// Another number after each page that was cleared, and one of its own for each atlas: while it is the same, each mask is
+    /// where it was.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Where KEY's mask is (not a use).
+    pub fn place(&self, key: &GlyphId) -> Place {
+        match self.slots.get(key) {
+            Some(s) => Place::At(*s),
+            None if self.is_blank(key) => Place::Blank,
+            None => Place::Missing,
+        }
+    }
+
+    /// The texels of the pages in PAGES (a bit for each), for a picture that reads them: they stay as they are now for as
+    /// long as it holds them. A use of each of these pages.
+    pub fn hold(&mut self, pages: u8) -> Vec<Option<PageMemory<T>>> {
+        self.tick += 1;
+        let tick = self.tick;
+        let held = self.pages.iter_mut().enumerate().map(|(n, p)| {
+            (pages >> n & 1 == 1).then(|| {
+                p.used = tick;
+                Arc::clone(&p.texels)
+            })
+        });
+        held.collect()
+    }
+
+    /// The memory of the pages, to see when it goes.
+    pub fn memory(&self) -> Vec<Weak<Vec<T>>> {
+        self.pages
+            .iter()
+            .map(|p| Arc::downgrade(&p.texels))
+            .collect()
     }
 
     /// KEY's slot; on a miss MASK makes it (counted). None when MASK is of the other atlas's kind or larger than a
@@ -282,15 +344,18 @@ impl<T: Texel> Atlas<T> {
             self.pages[lru].clear();
             self.slots.retain(|_, s| s.page != lru);
             self.evictions += 1;
+            self.epoch = new_epoch();
             let xy = self.pages[lru].place(m.w, m.h)?;
             at = Some((lru, xy));
         }
         let (page, (x, y)) = at?;
         let p = &mut self.pages[page];
+        // a copy of the page when a picture holds it
+        let texels = Arc::make_mut(&mut p.texels);
         for row in 0..m.h {
             let d = ((y + row) * PAGE + x) as usize;
             let s = (row * m.w) as usize;
-            p.texels[d..d + m.w as usize].copy_from_slice(&src[s..s + m.w as usize]);
+            texels[d..d + m.w as usize].copy_from_slice(&src[s..s + m.w as usize]);
         }
         p.used = self.tick;
         let slot = AtlasSlot {

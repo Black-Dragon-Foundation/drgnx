@@ -50,7 +50,7 @@ impl Told {
         let far = |s: &str| s.parse::<usize>().ok().map(|at| at.abs_diff(tree.1));
         let from = self
             .results
-            .closest(&Told::place(), usize::MAX, far)
+            .closest(&Told::place(), Depth::ANY, far)
             .cloned();
         let start = match from.as_ref().map(|r| &r.state) {
             Some(State::Ready { source, .. }) => Start::From(far(source).unwrap()),

@@ -67,6 +67,8 @@ pub enum Style {
     Muted,
     Subtle,
     Code,
+    /// A line of a compare view: the code font, 12.5 px.
+    Compare,
     Heading,
     /// A page's title (the look's page `h1`).
     Display,
@@ -74,6 +76,8 @@ pub enum Style {
     Italic,
     /// A row or a notice (12.5 px).
     Label,
+    /// What a strip says first (12.5 px, 500).
+    LabelMedium,
     /// A row's name (12.5 px, 600).
     LabelStrong,
     /// A path or the status bar (12 px, muted).
@@ -251,6 +255,17 @@ impl Kind {
     }
 }
 
+/// Where a text that is narrower than its words is cut.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Cut {
+    #[default]
+    End,
+    /// Its middle goes: its start and its end stay.
+    Middle,
+    /// It is a path: the end of its folder goes, and its last name stays whole.
+    Folder,
+}
+
 /// A block's modifiers.
 #[derive(Clone, Default)]
 pub(crate) struct Mods {
@@ -277,6 +292,8 @@ pub(crate) struct Mods {
     /// A hairline in the block's own colour (`colour`, else the text colour), drawn when the theme gives
     /// the theme has `rings = "current"` (high contrast): the look's `currentColor` ring on a tinted item.
     pub ring_current: bool,
+    /// The surface in the place of `fill` in such a theme.
+    pub fill_current: Option<mot::Token>,
     /// The block takes the window's focus at the first frame in which the window has none (a page's first action).
     pub autofocus: bool,
     pub round: Option<mot::Token>,
@@ -301,8 +318,12 @@ pub(crate) struct Mods {
     pub flat: bool,
     /// A text that a row may make narrower than its words; it then ends in an ellipsis.
     pub cut: bool,
-    /// Where such a text is cut, its middle goes, not its end (a path: the folder and the name stay).
-    pub cut_middle: bool,
+    /// Where such a text is cut.
+    pub cut_at: Cut,
+    /// The most of its row (0 to 1) that a block has while the row is too narrow for all of its blocks.
+    pub share: Option<f32>,
+    /// The most width that a block of a row has when it has no width of its own.
+    pub at_most: Option<Lp>,
     /// What it holds may be out of date: its texts and icons are as strong as the `stale` token says.
     pub stale: bool,
     /// A text that breaks into lines at its width.
@@ -311,6 +332,10 @@ pub(crate) struct Mods {
     pub primary: bool,
     /// The small button of a notice or a strip.
     pub small: bool,
+    /// A small button beside the one that comes first: no surface and no ring of its own, and muted words.
+    pub quiet: bool,
+    /// A row of an icon, words and buttons that puts the buttons below the words when it is too narrow.
+    pub strip: bool,
     /// An icon button that is a dot until the pointer is on it or on what holds it.
     pub rest_dot: bool,
     /// A block that does nothing now: its texts and icons are in the disabled colour, and a click runs nothing.

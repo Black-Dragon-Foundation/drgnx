@@ -10,7 +10,7 @@ publish = false
 [features]
 # Every test-only surface (the `__test_flood` method, `--agent-socket`, `sandbox run`): off in the binary install.sh
 # builds. The migration's seams too (`DRGNX_TEST_MIGRATE7_FAIL`, `_PAUSE`). `ratatoskr`'s `test-hooks` turns it on.
-test-hooks = ["kvedja/test-hooks", "hlid/test-hooks", "vaka/test-hooks", "eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "tulkr/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "laekr/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
+test-hooks = ["runstav/test-hooks", "kvedja/test-hooks", "hlid/test-hooks", "vaka/test-hooks", "eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "tulkr/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "laekr/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
 # The fuzz crate's entry into the session reducer (`agents::session::fuzz_apply`); off everywhere else.
 fuzzing = ["einherjar/fuzzing"]
 
@@ -119,7 +119,10 @@ ring = { version = "0.17", default-features = false, features = ["alloc"] }
 quick-xml = { workspace = true }  # the heat view's XML reports (view::heat)
 
 [dev-dependencies]
-laekr = { path = "../laekr", version = "0.1.0", features = ["revert-park"] }  # `undo::revert::Park`, in laekr_tests
+runstav = { path = "../runstav", version = "0.1.0", features = ["test-support"] }  # `Stores::under`: a test's stores in one folder
+vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # the openers that take a folder
+muninn = { path = "../muninn", version = "0.1.0", features = ["test-support"] }  # `kept::open` in a folder
+laekr = { path = "../laekr", version = "0.1.0", features = ["revert-park", "test-support"] }  # `undo::revert::Park`, in laekr_tests; the streams in a folder
 skald = { path = "../skald", version = "0.1.0", features = ["test-support"] }  # `plain_launch_for_tests`: stages a fixture grammar without the sandbox
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # eitri::fs::disk (a slow disk) and exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests

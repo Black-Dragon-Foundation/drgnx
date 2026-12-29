@@ -199,13 +199,16 @@ proptest! {
         prop_assert!(out.len() <= max_removals as usize);
         let now_ours = ours(&w.items);
         let counted = freed(&w.items, &removed);
+        let unread = w.items.iter().any(|i| !i.sizing.settled());
         match short.into_iter().next() {
             // a quota the plan could not meet takes no live item and tells the shortfall
             Some(s) => {
+                prop_assert!(!unread, "a total that is not known has no shortfall: {s:?}");
                 prop_assert!(out.is_empty(), "{out:?} went for a quota that stays unmet");
                 prop_assert!(s.over > 0);
                 prop_assert!(s.holder.is_some() || w.items.iter().all(|i| i.bytes + i.shared == 0));
             }
+            None if unread => prop_assert!(out.is_empty(), "{out:?} went for a total that is not known"),
             None => {
                 // what it removed brings the owner's own bytes to the quota, by what it counted
                 prop_assert!(
@@ -294,4 +297,47 @@ fn an_item_whose_size_is_not_read_is_never_planned() {
     };
     let (out, _) = plan_noted(&pass, &[entry(&failed)], &PlanPins::default(), &p);
     assert_eq!(out.len(), 1);
+}
+
+// [D] (review of the flat folder, 2026-12-28) No budget is judged by a total that is not known, whether the item that is not
+// read is at rest or not. The floors go by the free space, so they take what was read.
+#[test]
+fn a_total_that_is_not_known_is_judged_by_no_budget_and_the_floors_act() {
+    let big = item("big".into(), 10 * GB, 0, None);
+    let mut late = item("late".into(), 0, 0, None);
+    late.sizing = Sizing::Measuring;
+    let mut p = policy(GB, 64);
+    p.total = GB;
+    p.reserve = 0;
+    if let Some(k) = p.kinds.get_mut(&big.kind) {
+        k.max = Some(GB);
+    }
+    let pass = |avail: u64| Pass {
+        df: Df {
+            total: 100_000 * GB,
+            avail,
+        },
+        trash_pending: 0,
+        idle: true,
+        now: NOW,
+    };
+    let free = 90_000 * GB;
+    let known = PlanPins::default();
+    let held = PlanPins {
+        unread: true,
+        ..PlanPins::default()
+    };
+    let (out, _) = plan_noted(&pass(free), &[entry(&big)], &known, &p);
+    assert_eq!(out.len(), 1, "the row can fail");
+    for (items, pins) in [
+        (vec![entry(&big), entry(&late)], &known),
+        (vec![entry(&big)], &held),
+    ] {
+        let (out, short) = plan_noted(&pass(free), &items, pins, &p);
+        let for_a_budget = |e: &&super::plan::Evict| (2..=5).contains(&e.step);
+        assert_eq!(out.iter().filter(for_a_budget).count(), 0, "{out:?}");
+        assert!(short.is_empty(), "{short:?}");
+        let (out, _) = plan_noted(&pass(0), &items, pins, &p);
+        assert_eq!((out.len(), out[0].step), (1, 1), "{out:?}");
+    }
 }

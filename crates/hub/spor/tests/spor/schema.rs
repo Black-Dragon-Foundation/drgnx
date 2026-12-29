@@ -42,6 +42,7 @@ fn text(b: &saman::Blocking, st: &mut Store, s: StreamId, doc: DocId) -> String 
 /// far above its numbers, and the store goes on taking its events.
 #[test]
 fn step_6_starts_the_writers_of_a_full_store_above_their_numbers() {
+    urdr::schema::testing::as_the_update();
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let (s, fork, doc, w, held, x, reverted, texts) = {

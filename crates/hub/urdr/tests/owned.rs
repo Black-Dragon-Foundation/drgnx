@@ -15,6 +15,7 @@ fn spec(dir: &std::path::Path) -> StoreSpec {
     StoreSpec {
         path: dir.join("owned.db"),
         mode: Mode::ReadWrite { file_mode: 0o600 },
+        must_exist: false,
         schema: Some(&OWNED),
     }
 }

@@ -34,6 +34,7 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+vitni = { path = "../vitni", version = "0.1.0", features = ["test-support"] }  # the openers that take a folder
 norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # a git that does not answer
 tempfile.workspace = true
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }  # `open_fixture`: a test's outside write

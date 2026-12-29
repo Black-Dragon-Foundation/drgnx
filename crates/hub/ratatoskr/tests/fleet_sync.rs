@@ -375,6 +375,7 @@ fn queue_on(
             exec_root: dir.join("exec"),
             local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("runtime.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         },
     );
@@ -1187,6 +1188,9 @@ mod telemetry_rows {
                             from: at - 60_000,
                             to: at + 1000,
                             step_ms: 0,
+                            room_bytes: 0,
+                            points: 0,
+                            place: None,
                         },
                     )
                     .expect("ask the history");
@@ -1195,7 +1199,8 @@ mod telemetry_rows {
                 })
                 .await;
                 assert!(
-                    h.series
+                    h.history
+                        .series
                         .iter()
                         .any(|s| s.id == "xtop" && s.metric == "mem_mib"),
                     "{h:?}"

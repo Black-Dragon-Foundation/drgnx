@@ -2,7 +2,8 @@
 //!
 //! - The file has the text that the steps stand on: they are replayed on it.
 //! - The file has another text, or is gone: the journal has the text itself (`skra::Record::Text`), so the user's text
-//!   shows, and the document is in conflict with the file.
+//!   shows, and the document looks at the file as at any other time ([`Document::look`]): changes on other lines come in,
+//!   and for the rest the user chooses.
 //! - The steps take each other back: nothing is unsaved, and the file's text shows.
 //! - A journal that does not say what text its events stand on: they are replayed on none, and stay in the journal.
 
@@ -11,10 +12,13 @@ use std::path::{Path, PathBuf};
 use skra::{Caret, DocId, Journal, Unsaved, Version, WriterId};
 use vefr::Buffer;
 
-use super::Document;
+use super::choice::Chosen;
+use super::disk::{self, FileText, Found, OnDisk, Seen};
+use super::{Document, Slot};
 use crate::delta::Delta;
+use crate::head::{head_of, with_git};
 use crate::history::History;
-use crate::state::{DocEvent, DocState, ReadOnlyWhy};
+use crate::state::{Conflict, DocEvent, DocState, ReadOnlyWhy, Unreadable};
 
 /// A text and its hash.
 type Text = (Buffer, [u8; 32]);
@@ -25,17 +29,46 @@ fn gone() -> villa::Error {
 
 /// The text that the unsaved events stand on, as the journal has it: none when the journal does not say it.
 fn journal_text(unsaved: &Unsaved) -> villa::Result<Option<Text>> {
-    let (Some(text), Some(base)) = (&unsaved.text, unsaved.base) else {
+    let Some(base) = unsaved.base else {
         return Ok(None);
     };
-    let mut buffer = Buffer::from_bytes(text);
-    for ev in &unsaved.since {
-        if let Some((edit, stamp)) = super::edit_of(ev) {
-            buffer.apply(edit, stamp)?;
+    Ok(unsaved.base_text()?.map(|text| (text, base)))
+}
+
+/// The text that the file had after the document took the first N of the texts that the journal says; with 0, the text that
+/// the unsaved events stand on. None when the journal does not have it.
+pub(super) fn taken_text(unsaved: &Unsaved, n: usize) -> villa::Result<Option<FileText>> {
+    let (Some(taken), Some((mut buffer, base))) = (unsaved.disk.get(..n), journal_text(unsaved)?)
+    else {
+        return Ok(None);
+    };
+    for e in taken.iter().flat_map(|t| &t.edits) {
+        let del = e.del.chars().count();
+        if e.at + del > buffer.len_chars() {
+            return Ok(None);
         }
+        let edit = vefr::Edit {
+            at: e.at,
+            del,
+            ins: e.ins.clone(),
+        };
+        let nobody = vefr::Stamp {
+            writer: vefr::WriterKey([0; 16]),
+            seq: 0,
+        };
+        buffer.apply(edit, nobody)?;
     }
-    let is_base = skra::content_hash_of(buffer.rope().chunks()) == base;
-    Ok(is_base.then_some((buffer, base)))
+    let hash = match (taken.last(), unsaved.over) {
+        (Some(last), _) => last.file,
+        (None, None) => base,
+        // a journal that started again stands on the user's text, and not on the file's
+        (None, Some(_)) => return Ok(None),
+    };
+    let is = skra::content_hash_of(buffer.rope().chunks()) == hash;
+    Ok(is.then(|| FileText {
+        text: buffer.rope().clone(),
+        hash,
+    }))
 }
 
 /// Whether the unsaved steps take each other back, also when the file got another text between them.
@@ -56,7 +89,7 @@ fn is_disk_text(unsaved: &Unsaved) -> bool {
     else {
         return false;
     };
-    let mut edits = unsaved.events.iter().filter_map(super::edit_of);
+    let mut edits = unsaved.events.iter().filter_map(skra::Event::edit);
     edits.all(|(edit, stamp)| buffer.apply(edit, stamp).is_ok())
         && skra::content_hash_of(buffer.rope().chunks()) == disk.file
 }
@@ -199,26 +232,42 @@ impl Document {
         id: DocId,
         binding: Option<&Path>,
     ) -> villa::Result<Document> {
-        let buffer = match binding {
-            Some(p) => Buffer::open_mapped(b, p)?,
-            None => Buffer::from_bytes(b""),
+        let Some(path) = binding else {
+            let empty = Buffer::from_bytes(b"");
+            let hash = skra::content_hash(b"");
+            return restored(b, root, id, None, Some((empty, hash)), None, None);
         };
+        let (buffer, git) = with_git(b, path, || Buffer::open_mapped(b, path));
+        let buffer = buffer?;
         let hash = skra::content_hash_of(buffer.rope().chunks());
         buffer.rope().check()?;
-        restored(b, root, id, binding, Some((buffer, hash)), None)
+        let found = Found::Text(FileText {
+            text: buffer.rope().clone(),
+            hash,
+        });
+        let now = OnDisk { found, git };
+        restored(b, root, id, binding, Some((buffer, hash)), Some(&now), None)
     }
 
-    /// [`Document::restore`] for the file `path` that the caller read: `text` is its bytes, none when it is gone
-    /// (`NotFound` when nothing of it is unsaved either). A file with no unsaved text opens read only for the reason `ro`.
+    /// [`Document::restore`] for the file `path` that the caller read: `now` is what it found. `NotFound` when the file has
+    /// no text and nothing of it is unsaved either. A file with no unsaved text opens read only for the reason `ro`.
     pub fn restore_text(
         b: &saman::Blocking,
         root: &Path,
         path: &Path,
-        text: Option<&[u8]>,
+        now: &OnDisk,
         ro: Option<ReadOnlyWhy>,
     ) -> villa::Result<Document> {
-        let now = text.map(|t| (Buffer::from_bytes(t), skra::content_hash(t)));
-        restored(b, root, skra::doc_id_of(path), Some(path), now, ro)
+        let text = match &now.found {
+            Found::Text(t) => Some((Buffer::from_rope(t.text.clone()), t.hash)),
+            Found::Gone | Found::Unreadable { .. } => None,
+        };
+        let id = skra::doc_id_of(path);
+        let d = restored(b, root, id, Some(path), text, Some(now), ro)?;
+        let own = Own(std::cell::RefCell::new(d));
+        // one that cannot come back now stays in the list of the kept texts
+        drop(gave_back(b, root, &own));
+        Ok(own.0.into_inner())
     }
 
     /// The cursors that the last unsaved step left, for the view that shows the document first after a restart.
@@ -263,11 +312,17 @@ impl Document {
         self.last_journaled = last.or(unsaved.aside.last().map(|e| e.id));
     }
 
-    /// The state after a restart that found unsaved events, or an unsaved text.
-    fn found(&mut self, unsaved: &Unsaved, outside: Option<Option<[u8; 32]>>) -> villa::Result<()> {
+    /// The state after a restart that found unsaved events, or an unsaved text. With events that are in no text, the user
+    /// chooses whatever the file has (`now`).
+    fn found(&mut self, unsaved: &Unsaved, now: Option<&OnDisk>) -> villa::Result<()> {
         let first = unsaved.aside.first().or(unsaved.events.first());
-        // "Keep mine" is about this text of the file
-        self.seen = outside;
+        let outside = now.map(|now| match &now.found {
+            Found::Text(t) => {
+                self.seen = Some(Seen::of(now));
+                Conflict::DiskChanged { hash: t.hash }
+            }
+            _ => Conflict::Gone,
+        });
         self.state = DocState::Opening {
             path: self.binding.clone(),
         };
@@ -279,16 +334,69 @@ impl Document {
     }
 }
 
-/// The document `id` over the file text `now` (none: the file is gone) with what its journal holds.
+/// A document that nobody else has.
+struct Own(std::cell::RefCell<Document>);
+
+impl Slot for Own {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R> {
+        f(&mut self.0.borrow_mut())
+    }
+}
+
+/// The text that is kept under `root` until git has the branch of the document `own` again comes back into it.
+fn gave_back(b: &saman::Blocking, root: &Path, own: &Own) -> villa::Result<()> {
+    let Some((path, head)) = own.with(|d| Ok(d.waits_for()))? else {
+        return Ok(());
+    };
+    let Some((id, kept)) = disk::waiting(b, root, &path, &head)? else {
+        return Ok(());
+    };
+    let Some(giving) = own.with(|d| Ok(d.giving_back(kept)))? else {
+        return Ok(());
+    };
+    if disk::give_back_in(b, own, WriterId::new_run(b)?, giving.run()?)? {
+        own.with(|d| d.sync_journal(b))?;
+        skra::KeptText::came_back(b, root, &id)?;
+    }
+    Ok(())
+}
+/// The document `d` of a start looks at what its file has.
+fn looked(b: &saman::Blocking, d: Document, now: &OnDisk) -> villa::Result<Document> {
+    let own = Own(std::cell::RefCell::new(d));
+    if let Some(merge) = own.with(|d| d.look(now))? {
+        let hash = merge.file_hash();
+        match merge.run() {
+            Ok(merged) => {
+                // a writer of its own: the numbers of this start's other documents are not known here
+                disk::take_in(b, &own, WriterId::new_run(b)?, merged)?;
+            }
+            Err(e) if e.kind() == villa::Kind::Invalid => {
+                let found = Found::Unreadable {
+                    why: Unreadable::NotText,
+                    hash: Some(hash),
+                };
+                let git = now.git.clone();
+                own.with(|d| d.look(&OnDisk { found, git }))?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(own.0.into_inner())
+}
+
+/// The document `id` over the file text `now` (none: the file has none) with what its journal holds. `at`: what the look at
+/// the file found; none for an untitled document.
 fn restored(
     b: &saman::Blocking,
     root: &Path,
     id: DocId,
     binding: Option<&Path>,
     mut now: Option<Text>,
+    at: Option<&OnDisk>,
     ro: Option<ReadOnlyWhy>,
 ) -> villa::Result<Document> {
     let loaded = now.as_ref().map(|(_, hash)| *hash);
+    let file = now.as_ref().map(|(buffer, _)| buffer.rope().clone());
     let mut unsaved = Journal::read_unsaved(b, root, id, &|hash| {
         Ok(binding.is_some() && Some(*hash) == loaded)
     })?;
@@ -307,7 +415,10 @@ fn restored(
         drop(point);
     }
     let clean = unsaved.events.is_empty() && unsaved.aside.is_empty() && unsaved.over.is_none();
-    let head = binding.and_then(|p| crate::head::head_of(b, p));
+    let head = match at {
+        Some(at) => at.git.as_ref().and_then(|g| g.head.clone()),
+        None => binding.and_then(|p| head_of(b, p)),
+    };
     let fresh = |(buffer, hash): Text, ro: Option<ReadOnlyWhy>| {
         let mut d = Document::over(id, binding, buffer, ro, Some(hash));
         d.journal_root = Some(root.to_path_buf());
@@ -335,7 +446,7 @@ fn restored(
         // no text to replay them on: what is typed next stands on the file's text, and the journal's open writes that,
         // which sets the events before it aside for good
         let mut d = fresh(now.ok_or_else(gone)?, None);
-        d.found(&unsaved, Some(loaded))?;
+        d.found(&unsaved, at)?;
         d.open_journal(b)?;
         return Ok(d);
     };
@@ -346,14 +457,21 @@ fn restored(
     if let Some(over) = unsaved.over {
         // the text itself is not saved: undo does not bring the file's back
         d.disk = over.file.filter(|_| binding.is_some());
+        d.file = None;
         d.saved_node = None;
     }
     if taken.is_some() {
         d.disk = taken;
+        d.file = taken_text(&unsaved, unsaved.disk.len())?.map(|f| f.text);
+        d.saved_node = None;
+        d.chosen = Chosen::of_journal(&unsaved)?;
+    }
+    if loaded.is_some() && d.disk == loaded {
+        d.file = file;
     }
     d.replay(&unsaved)?;
     // every step was taken back, also when the file got another text meanwhile
-    let back = d.history.node() == 0
+    let back = d.history.node() == 0 && taken.is_none()
         || taken.is_some_and(|file| skra::content_hash_of(d.buffer.rope().chunks()) == file);
     if back && unsaved.aside.is_empty() && !proved && unsaved.over.is_none() {
         // the text is the file's, whatever that is now
@@ -361,16 +479,17 @@ fn restored(
         d.owed = d.last_journaled.map(|upto| (upto, taken.unwrap_or(base)));
         return Ok(d);
     }
-    if d.history.node() != 0 || !unsaved.aside.is_empty() || unsaved.over.is_some() {
-        let same = match unsaved.over {
-            Some(over) => binding.is_none() || over.file == loaded,
-            None => proved || taken.is_some() && taken == loaded,
-        };
-        let conflict = !same || !unsaved.aside.is_empty();
-        d.found(&unsaved, conflict.then_some(loaded))?;
+    let some = !back || !unsaved.aside.is_empty() || unsaved.over.is_some();
+    if some {
+        d.found(&unsaved, at.filter(|_| !unsaved.aside.is_empty()))?;
+    } else {
+        d.head = head;
     }
     // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed steps
     // still need their save point
     d.open_journal(b)?;
-    Ok(d)
+    match at {
+        Some(now) if some && unsaved.aside.is_empty() => looked(b, d, now),
+        _ => Ok(d),
+    }
 }

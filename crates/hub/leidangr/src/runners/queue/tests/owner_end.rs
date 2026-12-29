@@ -345,6 +345,7 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
                 dir.path(),
             ),
             store: dir.path().join("jobs.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         };
         // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
@@ -383,6 +384,7 @@ fn a_queue_owner_dropped_without_end_panics() {
                     dir.path(),
                 ),
                 store: dir.path().join("jobs.db"),
+                store_must_exist: false,
                 disks: urdr::disk::Disks::default(),
             },
         )
@@ -714,6 +716,7 @@ fn rows_of(b: &saman::Blocking, dir: &std::path::Path, table: &str) -> i64 {
             mode: urdr::Mode::ReadOnly {
                 readers: urdr::READERS,
             },
+            must_exist: false,
             schema: Some(&crate::jobs_db::SCHEMA),
         },
     )

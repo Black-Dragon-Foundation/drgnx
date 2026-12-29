@@ -155,6 +155,32 @@ fn the_version_goes_up_with_every_change_of_the_list() {
 }
 
 #[test]
+fn a_waking_list_wakes_once_for_each_change() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let woke = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&woke);
+    let n = Notices::waking(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let clear = Notice {
+        key: Some(DedupTag("k".into())),
+        clear: true,
+        ..Notice::default()
+    };
+    n.post(clear.clone());
+    assert_eq!(woke.load(Ordering::SeqCst), 0, "nothing changed");
+    let a = n.post(notice(Level::Info, "One", None));
+    n.post(notice(Level::Info, "Two", Some("k")));
+    n.post(notice(Level::Info, "Two", Some("k")));
+    n.post(clear);
+    n.dismiss(a).expect("dismisses");
+    assert_eq!(woke.load(Ordering::SeqCst), 5);
+    assert!(n.dismiss(a).is_err());
+    assert_eq!(woke.load(Ordering::SeqCst), 5, "nothing changed");
+}
+
+#[test]
 fn the_ring_and_the_per_source_cap_drop_the_oldest() {
     let n = Notices::new();
     for i in 0..(tidindi::PER_SOURCE + 20) {

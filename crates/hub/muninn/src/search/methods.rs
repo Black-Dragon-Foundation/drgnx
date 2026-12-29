@@ -1274,8 +1274,9 @@ impl Hub {
             .view_asked(host, Path::new(q.root.as_str()), q.base == Some(true))
             .await?;
         let Asked { servers, touched } = asked;
+        let ignored = q.include_ignored == Some(true);
         let asides = self
-            .asides_for(host, &p, &mut of, q.session.as_deref())
+            .asides_for(host, &p, &mut of, q.session.as_deref(), ignored)
             .await?;
         if matches!(
             mode,

@@ -24,6 +24,7 @@ use leidangr::runners::leases::Leases;
 use leidangr::runners::queue::SendMode;
 use norn::write::exec::{ExecEnd, ExecNew};
 use runstav::service::{LinkCaller, SETTINGS};
+use runstav::stores::{Kind, Stores};
 use runstav::wire::{self, ErrorCode};
 use serde::Deserialize as _;
 use serde::de::DeserializeOwned;
@@ -101,23 +102,41 @@ pub const NEEDS: Needs = Needs {
 };
 
 /// The handler of the jobs service whose log folder is DIR (`<hub>/service/runners`).
+#[cfg(test)]
 pub fn composed(dir: &Path) -> Arc<dyn Handler> {
-    let inner = compose(dir);
+    composed_at(dir, Stores::under(hub_of(dir)))
+}
+
+/// The handler of the jobs service whose log folder is DIR, with the `jobs.db` of STORES.
+pub fn composed_at(dir: &Path, stores: Stores) -> Arc<dyn Handler> {
+    let inner = compose_at(dir, stores);
     // the cloud client and the credential command take their proxy from the job environment, as it is at each use
     let shell = inner.shell.clone();
     bifrost::upstream::use_proxies(move |name| shell.var_os(name)?.into_string().ok());
     Arc::new(Jobs(inner))
 }
 
-/// The jobs service over its folder DIR, before it is a handler.
+/// The hub's folder, of the service's log folder DIR.
+pub fn hub_of(dir: &Path) -> &Path {
+    dir.parent().and_then(Path::parent).unwrap_or(dir)
+}
+
+/// [`compose_at`] with the stores in the hub's folder.
+#[cfg(test)]
 pub(super) fn compose(dir: &Path) -> Arc<Inner> {
-    let hub_dir = dir.parent().and_then(Path::parent).unwrap_or(dir);
+    compose_at(dir, Stores::under(hub_of(dir)))
+}
+
+/// The jobs service over its folder DIR with the `jobs.db` of STORES, before it is a handler.
+pub(super) fn compose_at(dir: &Path, stores: Stores) -> Arc<Inner> {
+    let hub_dir = hub_of(dir);
     let bus = straumr::Bus::new(straumr::Limits::default());
     let runner = Runner::with_bus(bus.clone());
     // the hub takes each job's end ([`live::follow`]): a job that ended stays busy in its tree until then, also one that
     // the open below finds ended
     runner.settling();
     Arc::new(Inner {
+        stores,
         exec_root: hub_dir.join("exec"),
         link: OnceLock::new(),
         view: RwLock::new(None),
@@ -146,6 +165,8 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
 
 pub(super) struct Inner {
     exec_root: PathBuf,
+    /// Where `jobs.db` is.
+    stores: Stores,
     pub(super) link: OnceLock<Arc<Link>>,
     /// The hub's settings as they came last.
     view: RwLock<Option<Arc<View>>>,
@@ -469,7 +490,6 @@ impl Inner {
             let quiet_minutes = now.clone();
             let manifests_per_key = now.clone();
             let retention = now.clone();
-            let base = Hooks::new(b);
             #[cfg(all(unix, not(target_os = "android")))]
             let history = inner.link.get().cloned().map(|link| {
                 Arc::new(super::history::History::new(link)) as Arc<dyn ReturnedHistory>
@@ -477,7 +497,18 @@ impl Inner {
             #[cfg(not(all(unix, not(target_os = "android"))))]
             let history = None;
             // every field is named: a new hook does not build before this process has said what it is here
+            let store = match inner.stores.to_open(b, Kind::Jobs) {
+                Ok(store) => store,
+                Err(e) => return inner.runner.set_down(e.message().to_string()),
+            };
+            let base = Hooks::on(
+                b,
+                store,
+                inner.stores.must_exist(runstav::stores::Kind::Jobs),
+            );
             let hooks = Hooks {
+                store: base.store,
+                store_must_exist: base.store_must_exist,
                 confirm_ends: Some(confirm_ends),
                 work: Some(inner.clone() as Arc<dyn Work>),
                 events: Some(inner.clone() as Arc<dyn Events>),

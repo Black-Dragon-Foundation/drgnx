@@ -54,7 +54,11 @@ after a key press: the difference may not grow with the length of the file.
 ## Compare and merge
 
 `hlidskjalf::compare::compare(a, b)` is the line diff of two texts: the `Hunk`s (line ranges `a` of the first text that
-became `b` of the second), by the shortest edit script. Equal texts have none.
+became `b` of the second), by the shortest edit script. Equal texts have none. A line that only one of the texts has is
+taken out before the search, so a large file that is written new costs one pass. The search among the same lines in another
+order has a bound of steps (`compare::WORK`), and no clock: the same two texts give the same hunks on each machine. A stretch
+that the search does not end in the bound is one coarse hunk. A merge with a coarse hunk says so (`Merge3::coarse`): where
+the other side changed something in it too, it is a conflict and not a merge.
 
 `hlidskjalf::merge3::merge3(base, ours, theirs)` walks the base. A stretch that no side changed is `Same`. A stretch that
 one side changed, or that both changed to the same text, is `Clean` (with the side). Changes that overlap or touch and

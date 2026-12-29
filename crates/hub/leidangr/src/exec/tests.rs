@@ -2161,6 +2161,7 @@ fn left_starting_as(
             exec_root: exec.clone(),
             local: LocalRunner::new(b, Admission::Fixed(1), &exec),
             store: root.join("jobs.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         },
     );

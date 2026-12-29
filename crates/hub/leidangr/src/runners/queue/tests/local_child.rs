@@ -129,7 +129,12 @@ fn the_local_runner_is_a_child_process() {
             // the role is the hub's `machine` frame, no flag
             assert!(!args.contains(&"--profile"), "{args:?}");
             let ours = threads(b);
-            for gone in ["local-runner", "serve-link", "serve-telemetry"] {
+            for gone in [
+                "local-runner",
+                "serve-link",
+                "serve-telemetry",
+                "serve-history",
+            ] {
                 assert!(
                     !ours.iter().any(|t| t == gone),
                     "no thread {gone} in the hub: {ours:?}"

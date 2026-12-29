@@ -98,6 +98,22 @@ fn a_notice_wraps_its_text_and_grows() {
 }
 
 #[test]
+fn a_word_wider_than_its_notice_goes_on_in_the_next_line() {
+    let high = |words: &'static str| {
+        let all = boxes(move |ui| {
+            ui.notice("info", Tone::Info, move |_| words.to_owned());
+        });
+        text(&all, words).rect.h.0
+    };
+    let path =
+        "/people/dev/.local/state/drgnx/hub/streams/journals/files/5d0e61c2a94b7f38.damaged-1";
+    assert!(high(path) > high("short"), "a long path has one line");
+    let no_slash =
+        "a_name_with_no_place_to_break_it_that_is_a_good_deal_wider_than_the_notice_that_shows_it";
+    assert!(high(no_slash) > high("short"), "a long name has one line");
+}
+
+#[test]
 fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
     saman::entry(|b| {
         let (_sb, mut e) = engine();
@@ -255,6 +271,63 @@ fn a_button_draws_its_surface_ring_and_focus_in_the_looks_tokens() {
     let (fills, rings) = surfaces(&button(None, true).0);
     assert_eq!(fills, [(c(Token::AccentFill), radius)]);
     assert!(rings.is_empty(), "a primary button has no ring: {rings:?}");
+}
+
+#[test]
+fn a_quiet_button_has_no_surface_and_a_cap_makes_its_button_wider() {
+    let (prims, _, _) = drawn(|ui| {
+        ui.command_button("a.run").small().quiet();
+    });
+    let (fills, rings) = surfaces(&prims);
+    assert!(fills.is_empty() && rings.is_empty(), "{fills:?} {rings:?}");
+    let (prims, _, t) = drawn(|ui| {
+        ui.command_button("a.run")
+            .small()
+            .quiet()
+            .shows(State::Hover);
+    });
+    assert_eq!(
+        surfaces(&prims).0.first().map(|f| f.0),
+        Some(t.colour(Token::Hover).to_argb())
+    );
+    let all = boxes(|ui| {
+        ui.row(|ui| {
+            ui.command_button("a.run").small();
+            ui.command_button("a.run").small().key_hint("\u{21b5}");
+        });
+    });
+    let buttons = all.iter().filter(|x| x.kind == "button");
+    let sizes: Vec<(f32, f32)> = buttons.map(|x| (x.rect.w.0, x.rect.h.0)).collect();
+    let [(plain, _), (capped, _)] = sizes[..] else {
+        panic!("two buttons: {sizes:?}");
+    };
+    assert!(sizes.iter().all(|s| s.1 == 22.0), "{sizes:?}");
+    assert!(
+        capped >= plain + 20.0,
+        "10 to the cap, and the cap: {sizes:?}"
+    );
+}
+
+/// The cap in a small button leaves the focus ring (2 px, and a line of 1) and a px of ground free on each side.
+#[test]
+fn the_cap_in_a_button_that_has_the_focus_does_not_touch_the_ring() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.command_button("a.run")
+            .small()
+            .key_hint("\u{21b5}")
+            .shows(State::Focus);
+    });
+    let focus = t.colour(Token::Focus).to_argb();
+    let around = prims.iter().find_map(|p| match p {
+        Prim::Ring { rect, argb, .. } if *argb == focus => Some(*rect),
+        _ => None,
+    });
+    let around = around.expect("the ring");
+    let cap = prims.iter().find(|p| matches!(p, Prim::Path { .. }));
+    let cap = cap.expect("the cap").bounds();
+    assert!(cap.y - around.y >= 4, "{cap:?} in {around:?}");
+    assert!(around.y + around.h - cap.y - cap.h >= 4, "{cap:?}");
+    assert!(around.x + around.w - cap.x - cap.w >= 4, "{cap:?}");
 }
 
 #[test]
@@ -464,6 +537,43 @@ fn a_text_cut_in_the_middle_keeps_its_end() {
     assert_eq!(drawn[0].first(), Some(&a), "the start goes: {drawn:?}");
     assert_eq!(drawn[0].last(), Some(&z), "the end goes: {drawn:?}");
     assert_eq!(drawn[3], [a, a, z], "a name that fits is cut");
+}
+
+// Proves: a path that is cut gives up the end of its folder only: its last name is whole, right after the ellipsis, and a
+// last name with no room of its own is cut too.
+#[test]
+fn a_path_that_is_cut_keeps_its_last_name() {
+    let folder = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let path = |name: &str| format!("{folder}/{name}");
+    let (short, long) = (path("zzzz"), path(&"z".repeat(80)));
+    let (prims, _, _) = drawn(move |ui| {
+        for words in [short.as_str(), long.as_str(), "a/z"] {
+            ui.row(|ui| {
+                ui.label(words).cut_folder();
+            })
+            .width(Lp(100.0));
+        }
+        ui.label("a\u{2026}/z");
+    });
+    let drawn: Vec<Vec<u32>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } => {
+                Some(run.glyphs.iter().map(|g| g.key.glyph & 0xffff).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    let [a, dots, slash, z] = drawn[3][..] else {
+        panic!("{drawn:?}");
+    };
+    let kept = drawn[0].len() - 6;
+    assert!(kept > 0 && kept < folder.len(), "{drawn:?}");
+    let mut want = vec![a; kept];
+    want.extend([dots, slash, z, z, z, z]);
+    assert_eq!(drawn[0], want);
+    assert!(drawn[1].len() < 80 && drawn[1].last() == Some(&z));
+    assert_eq!(drawn[2], [a, slash, z], "a path that fits is cut");
 }
 
 // Proves: the marks of a row that is stale are drawn at the look's strength (55 %), except in high contrast.
