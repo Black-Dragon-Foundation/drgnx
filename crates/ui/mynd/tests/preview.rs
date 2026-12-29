@@ -276,6 +276,7 @@ fn the_words_on_marked_texts_have_their_numbers() {
     })
     .unwrap();
 }
+
 #[test]
 fn a_preview_takes_the_place_of_a_selection() {
     saman::entry(|b2| {

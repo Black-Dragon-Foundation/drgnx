@@ -100,8 +100,8 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
   kept.
 - `history.pause` stops the history (and the Clipboard) until you run it again. Nothing that you type meanwhile is
   kept, also when you save it after the pause.
-- `history.forget-file` and `history.forget-project` delete the older changes of one file or of the project. drgnx
-  asks first. The editor has no question window yet, so for now the history stays and a notice says so.
+- `history.forget-file` and `history.forget-project` delete the older changes of one file or of the project. The History
+  opens and asks first; the keys are on "Keep it". The text of the files stays.
 
 ## Input methods
 

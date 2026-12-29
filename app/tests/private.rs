@@ -440,6 +440,7 @@ fn keep_the_files_is_of_the_file_that_the_clipboard_covers() {
     })
     .unwrap();
 }
+
 /// With no word of the hub nobody knows whether the file is private: the same is asked, also before its tab closes.
 #[test]
 fn a_file_that_nobody_can_judge_is_asked_for_before_its_tab_closes() {

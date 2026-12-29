@@ -394,6 +394,7 @@ impl Pasts {
     pub(crate) fn has(&self, tab: u64) -> bool {
         self.open.contains_key(&tab)
     }
+
     /// The view in tab TAB, whose picture is in the place of the text of the file.
     pub(crate) fn shows_in(&self, tab: u64) -> bool {
         self.open.get(&tab).is_some_and(|v| v.covers)

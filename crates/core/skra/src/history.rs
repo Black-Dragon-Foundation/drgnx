@@ -730,6 +730,7 @@ impl History {
         let journal = Journal::read_unsaved(b, &self.shared.journals, doc, &|_| Ok(false))?;
         Ok(journal.draft()?.map(|d| d.text))
     }
+
     /// Waits until a reader of the disk sees all that this process has given its journals so far.
     pub fn caught_up(&self, b: &saman::Blocking) -> villa::Result<()> {
         crate::syncer::flush(b)
@@ -1198,6 +1199,7 @@ impl Owner {
             _ => Ok(()),
         }
     }
+
     fn take(&mut self, b: &saman::Blocking, take: Take) -> villa::Result<()> {
         let Take {
             doc,

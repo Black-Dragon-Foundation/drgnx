@@ -22,6 +22,7 @@ use tokio::sync::watch;
 
 /// The answer of [`Owned::cut_log`].
 pub type Cut = tokio::sync::oneshot::Receiver<Result<bool>>;
+
 /// What [`open_owned`] keeps for the caller that owns the file: the writer's connection, which it lends
 /// ([`Owned::conn`], [`Owned::conn_mut`]), its upkeep and its read lane. The connection lives and ends here, so no
 /// caller holds one (store standard, `no-raw-connection`).

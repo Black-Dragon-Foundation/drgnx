@@ -858,6 +858,8 @@ impl App {
             post: self.post.clone(),
         }
     }
+
+    /// The first tab that shows PATH: window OS's own when it has one.
     fn tab_showing(&self, os: u64, path: &Path) -> villa::Result<TabId> {
         let shows = |t: &&Tab| t.path.as_deref() == Some(path);
         let tabs = &self.panes.tabs;

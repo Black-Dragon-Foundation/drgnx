@@ -721,6 +721,7 @@ impl ChromeDocs {
     pub(crate) fn small(&self, w: u64) -> Option<(InstanceId, LpRect)> {
         self.open.get(&w).and_then(|o| o.small)
     }
+
     /// The notices' document of window W.
     pub fn notices_root(&self, w: u64) -> Option<InstanceId> {
         self.open.get(&w).map(|o| o.notices)

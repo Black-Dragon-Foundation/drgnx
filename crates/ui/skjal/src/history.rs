@@ -320,6 +320,7 @@ impl Default for History {
         }
     }
 }
+
 impl History {
     /// Whether a step of `whose` that does `edits` and grows by `grow` goes on with the step before it: the same kind of
     /// change, with the cursors where that one left them, and no new word after a blank.

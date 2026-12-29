@@ -257,6 +257,7 @@ keys = "ctrl+shift+v"
 command = "edit.paste-indented"
 keys = "ctrl+k ctrl+v"
 when = "fileText"
+
 [[bind]]
 command = "edit.delete-word-backward"
 keys = "ctrl+backspace"

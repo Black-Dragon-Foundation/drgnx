@@ -1048,6 +1048,7 @@ impl App {
             .map(|b| docs.text(&mut self.engine, b))
             .unwrap_or_default()
     }
+
     /// The placed blocks of window ID's `window` document, in document order (the last frame's).
     pub fn window_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
         let Some(root) = self.docs.window_root(id) else {

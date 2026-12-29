@@ -94,6 +94,7 @@ pub(super) struct Place {
     /// The step that took the text away.
     pub step: Option<skra::EventId>,
 }
+
 pub(crate) struct Views {
     /// By the tab.
     pub(super) open: BTreeMap<u64, View>,

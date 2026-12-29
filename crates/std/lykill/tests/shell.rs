@@ -196,9 +196,10 @@ fn the_shipped_profiles_read_clean() {
         let (p, problems) = lykill::Profile::parse(name, text.as_bytes()).expect("parses");
         assert!(problems.is_empty(), "{name}: {problems:?}");
         // the palette's and the zoom keys, the keys of a file's view (the cursor's, the selection's and those of several
-        // cursors among them), the keys that change text and lines, undo and save, those of the Clipboard, those that
-        // move the focus, and the vscode profile's quick open and folder
-        let want = if name == "emacs" { 114 } else { 96 };
+        // cursors among them), the keys that change text and lines, undo and save, those of the Clipboard, of the page
+        // that deletes a text and of the History, those that move the focus, and the vscode profile's quick open and
+        // folder
+        let want = if name == "emacs" { 131 } else { 107 };
         assert_eq!(p.bindings.len(), want, "{name}: its shipped rows");
     }
 }

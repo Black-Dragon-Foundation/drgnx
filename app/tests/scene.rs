@@ -686,6 +686,7 @@ fn the_scenes_of_the_small_list_show_their_states() {
     })
     .unwrap();
 }
+
 /// Each state of the Clipboard has its scene, and the scene shows the state.
 #[test]
 fn the_scenes_of_the_clipboard_show_their_states() {

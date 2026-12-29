@@ -531,6 +531,7 @@ impl App {
     pub(crate) fn is_private(&self, path: &Path) -> bool {
         self.copies.said.get(path) == Some(&Privacy::Ignored) || self.copies.is_secret(path)
     }
+
     /// The run of kills ends: its text is whole, and the hub is asked if the disk may have it.
     fn end_run(&mut self) {
         let run = self.copies.kill.as_mut().and_then(|k| k.run.take());

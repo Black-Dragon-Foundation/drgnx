@@ -310,6 +310,7 @@ when = "fileText"
 command = "edit.copy-append"
 keys = "C-M-w"
 when = "fileText"
+
 # these kill: `C-y` puts the text in again, and the clipboard of the desktop does not change
 [[bind]]
 command = "edit.kill-word-backward"

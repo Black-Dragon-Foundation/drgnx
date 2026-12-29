@@ -194,6 +194,7 @@ its file. The clipboard stays as it is.
 it has the keys, the keymap has the flag `clipboardEdit` in the place of `clipboard`: all keys are those of a text, but
 `Ctrl+Enter` and `Esc`. The edit ends with a paste, with Esc, when another row is selected, or with the view; only Esc drops a
 changed text. The disk may have the result only when it may have the piece that it was made of.
+
 ## The small list (`app/src/clipboard/small.rs`, `small_page.rs`)
 
 `edit.paste-older` opens a Clipboard view over the text of a window. It is one of `Views` too, with the number `small_of(os)`

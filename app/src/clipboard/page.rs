@@ -37,6 +37,7 @@ const TIME: f32 = 34.0;
 const SWITCH: f32 = 530.0;
 /// The room of a blank in a small text.
 const WORD_GAP: f32 = 3.0;
+
 tafl::model! {
     /// A row as it is drawn.
     pub struct PieceRow {

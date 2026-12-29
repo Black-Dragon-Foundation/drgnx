@@ -80,6 +80,7 @@ name is a piece from then on, and stays when drgnx closes, unless it is from a p
 
 In an edit the keys are those of a text. `Ctrl+Enter` (`C-RET`) pastes the result, and `Esc` (`C-g`) drops it. The result is a
 new piece, and the old one stays. When you select another row, the result is kept too. A text above 1 MiB cannot be edited here.
+
 ## Find a piece
 
 Type a letter in the list: it goes to the search. All words that you type must be in the text, the name or the place of the
