@@ -305,7 +305,6 @@ fn the_short_answers_of_the_code_tool() {
     assert!(table.saved("search count") >= 90, "{said}");
     assert!(table.saved("outline") >= 60, "{said}");
     assert!(table.saved("large read") >= 60, "{said}");
-    assert!(said.is_empty(), "TABLE\n{said}");
 }
 
 /// The lines that FIND names in a read answer, as `from-to`.

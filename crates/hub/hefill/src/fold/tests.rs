@@ -181,11 +181,11 @@ fn a_document_is_folded_to_its_headings_and_first_lines() {
 #[test]
 fn a_range_inside_one_section_of_a_document_is_never_folded() {
     let mut file = String::from("## One\n\n");
-    for i in 0..600 {
+    for i in 0..900 {
         file.push_str(&format!("More words of the section, line {i}.\n"));
     }
-    assert!(matches!(shape("a.md", &file, 1, 602, &[]), Shape::Cut(_)));
-    assert!(matches!(shape("a.md", &file, 300, 602, &[]), Shape::Full));
+    assert!(matches!(shape("a.md", &file, 1, 902, &[]), Shape::Cut(_)));
+    assert!(matches!(shape("a.md", &file, 600, 902, &[]), Shape::Full));
 }
 
 /// A function is the one thing asked for also with its doc comment above it and a function inside it.
