@@ -53,7 +53,8 @@ pub fn local(secs: u64) -> Local {
         day: (secs / 86_400) as i64,
         minute: (secs % 86_400 / 60) as u32,
     };
-    let Ok(t) = libc::time_t::try_from(secs) else {
+    // the type is the one of localtime_r: its name is deprecated for musl
+    let Ok(t) = secs.try_into() else {
         return utc;
     };
     // SAFETY: `tm` is plain data, for which zeroed is a valid value; localtime_r writes only into it.
