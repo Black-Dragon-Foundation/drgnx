@@ -233,14 +233,41 @@ async fn open_briefs(front: &dyn Host, h: &Huddle, facts: &Facts) -> Result<(), 
         files: facts.files.clone(),
         roots,
     };
-    for p in &h.participants {
-        let text = brief(h, facts, p);
-        let Some(out) = crate::cleared::judged(front, from.clone(), text).await else {
-            return Err("your deny list keeps something in it from agents, or it cannot be asked");
-        };
-        tell(front, &h.id, p, out);
+    let briefs = h
+        .participants
+        .iter()
+        .map(|p| (p.clone(), brief(h, facts, p)))
+        .collect();
+    let sent = all_or_none(
+        briefs,
+        |text| crate::cleared::judged(front, from.clone(), text),
+        |to, out| tell(front, &h.id, to, out),
+    )
+    .await;
+    if !sent {
+        return Err("your deny list keeps something in it from agents, or it cannot be asked");
     }
     Ok(())
+}
+
+/// Judge each of TEXTS (a session and what it would get), and then send them all. One that the list keeps out, also by a
+/// change between two judgments, sends none. False: none was sent.
+async fn all_or_none<T, F: Future<Output = Option<T>>>(
+    texts: Vec<(String, String)>,
+    judge: impl Fn(String) -> F,
+    mut send: impl FnMut(&str, T),
+) -> bool {
+    let mut cleared = Vec::with_capacity(texts.len());
+    for (to, text) in texts {
+        let Some(out) = judge(text).await else {
+            return false;
+        };
+        cleared.push((to, out));
+    }
+    for (to, out) in cleared {
+        send(&to, out);
+    }
+    true
 }
 
 /// The brief session TO gets when huddle H opens: the facts, the other agent, how to reply.
@@ -777,6 +804,35 @@ fn tell(front: &dyn Host, id: &str, to: &str, text: crate::cleared::Out) {
             ),
             "huddle",
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The list is asked again for each brief. When it keeps the second one out, the first one has not gone.
+    #[test]
+    fn a_list_that_changes_during_the_open_briefs_nobody() {
+        saman::entry(|_| {
+            saman::block_on_current(async {
+                for (refused, gone) in [(Some(0), 0), (Some(1), 0), (None, 2)] {
+                    let asked = AtomicUsize::new(0);
+                    let mut got = Vec::new();
+                    let all = super::all_or_none(
+                        ["a", "b"].map(|p| (p.to_owned(), p.to_owned())).into(),
+                        |text| {
+                            let n = asked.fetch_add(1, Ordering::SeqCst);
+                            async move { (Some(n) != refused).then_some(text) }
+                        },
+                        |to, _: String| got.push(to.to_owned()),
+                    )
+                    .await;
+                    assert_eq!((got.len(), all), (gone, refused.is_none()), "{refused:?}");
+                }
+            });
+        })
+        .unwrap();
     }
 }
 
