@@ -1399,10 +1399,11 @@ fn a_key_on_a_tint_can_be_read() {
                 t.colour(Token::AttentionTint).to_argb(),
                 t.colour(ground).to_argb(),
             );
+            // the theme's colours have their alpha in them already
             let a = f64::from(top >> 24) / 255.0;
             let part = |shift: u32| {
                 let of = |c: u32| f64::from((c >> shift) & 0xff);
-                ((of(top) * a + of(under) * (1.0 - a)).round() as u32) << shift
+                ((of(top) + of(under) * (1.0 - a)).round() as u32) << shift
             };
             0xff00_0000 | part(16) | part(8) | part(0)
         };

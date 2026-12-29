@@ -440,7 +440,8 @@ impl Ui<'_> {
 
     /// The lines LINES of small code, which are only read: as high as they are, and at most MOST high. When there are more,
     /// a line under them says how many, with a button that runs MORE to go on, and its KEY while KEYS says that the list
-    /// has them. NAME is what an assistive technology calls the list, and GROUP its group and its tag.
+    /// has them. NAME is what an assistive technology calls the list, and GROUP its group and its tag. The state says how
+    /// many lines follow, and whether not all of them have room.
     pub fn code_reader<T: tafl::Model>(
         &mut self,
         lines: tafl::List<T>,
@@ -449,7 +450,7 @@ impl Ui<'_> {
         (more, key): (&'static str, &'static str),
         keys: impl Fn(&Rd) -> bool + 'static,
         f: impl Fn(&mut Ui, tafl::Obj<T>) + 'static,
-    ) {
+    ) -> tafl::State<(usize, bool)> {
         let (mut list, rest) = self.list_with_rest(lines, size::CODE_LINE, f);
         list.label(name)
             .group(group)
@@ -491,6 +492,7 @@ impl Ui<'_> {
                 .centre();
             },
         );
+        rest
     }
 
     /// A key as its cap with what it does after it, in a box with a tint of its own.
