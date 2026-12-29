@@ -535,7 +535,7 @@ fn a_symbol_hit_ends_with_a_handle_that_read_accepts() {
     let t = text(run_code(
         &b,
         "symbols",
-        json!({"name": "make_widget"}),
+        json!({"name": "make_widget", "handles": true}),
         true,
         None,
     ));
@@ -588,7 +588,7 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     let t = text(run_code(
         &b,
         "outline",
-        json!({"path": "src/widget.rs"}),
+        json!({"path": "src/widget.rs", "handles": true}),
         true,
         None,
     ));
@@ -605,7 +605,7 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     let t = text(run_code(
         &b,
         "find_usages",
-        json!({"name": "make_widget"}),
+        json!({"name": "make_widget", "handles": true}),
         true,
         None,
     ));
@@ -1450,4 +1450,173 @@ fn a_bare_repository_has_its_worktrees_and_a_claim_outside_home_runs_nothing_the
         assert_eq!(draugr::spawn::started() - before, 1, "only the pinned side");
     })
     .unwrap();
+}
+
+/// An entry of an outline answer.
+fn entry(kind: &str, name: &str, sig: &str, line: u32, depth: u32) -> Value {
+    json!({"name": name, "kind": kind, "sig": sig, "line_start": line, "line_end": line, "depth": depth})
+}
+
+fn outline_of(entries: Vec<Value>) -> w::OutlineAnswer {
+    serde_json::from_value(json!({
+        "path": "src/a.rs", "lang": "rust", "entries": entries,
+        "fresh": {"files_pending": 0, "view": view()}
+    }))
+    .unwrap()
+}
+
+/// Fields, variants and imports are a count in the row of their type, with no footer when the view is normal;
+/// `members` lists them.
+#[test]
+fn an_outline_counts_the_fields_in_the_row_of_their_type() {
+    let answer = outline_of(vec![
+        entry("use", "std", "use std::fmt;", 1, 0),
+        entry("struct", "Frame", "pub struct Frame", 3, 0),
+        entry("field", "a", "a: u8", 4, 1),
+        entry("field", "b", "b: u8", 5, 1),
+        entry("enum", "Kind", "enum Kind", 7, 0),
+        entry("variant", "One", "One", 8, 1),
+    ]);
+    assert_eq!(
+        render_outline(&answer),
+        "src/a.rs (rust)\n3-3  struct  pub struct Frame (2 fields)\n7-7  enum  enum Kind (1 variant)\n\
+         and 1 use (`members: true` lists them)\n"
+    );
+    let all = OutlineView {
+        members: true,
+        within: None,
+    };
+    let t = render_outline_view(&answer, None, all);
+    assert!(t.contains("\n  4-4  field  a: u8\n"), "{t}");
+    assert!(t.contains("1-1  use  use std::fmt;\n"), "{t}");
+}
+
+/// The doc line of a row is cut, and a long outline counts what is inside its impls; `within` opens one.
+#[test]
+fn a_long_outline_closes_its_impls_and_within_opens_one() {
+    let mut first = entry("function", "free", "fn free()", 1, 0);
+    first["doc1"] = json!("word ".repeat(40));
+    let mut entries = vec![first, entry("impl", "Frame", "impl Frame", 2, 0)];
+    entries.extend(
+        (0..200).map(|i| entry("method", &format!("m{i}"), &format!("fn m{i}()"), 3 + i, 1)),
+    );
+    let answer = outline_of(entries);
+    let t = render_outline(&answer);
+    assert!(t.contains("\n2-2  impl  impl Frame (200 methods)\n"), "{t}");
+    assert!(!t.contains("fn m7()"), "{t}");
+    assert!(t.contains("`within: \"Frame\"` opens one"), "{t}");
+    let doc = t.lines().nth(1).unwrap().split("  — ").nth(1).unwrap();
+    assert_eq!(doc.chars().count(), 80, "{doc}");
+    let within = OutlineView {
+        members: false,
+        within: Some("Frame"),
+    };
+    let t = render_outline_view(&answer, None, within);
+    assert!(t.contains("fn m7()") && !t.contains("fn free()"), "{t}");
+    let none = OutlineView {
+        members: false,
+        within: Some("Nothing"),
+    };
+    let t = render_outline_view(&answer, None, none);
+    assert!(
+        t.contains("no definition named Nothing in this file"),
+        "{t}"
+    );
+}
+
+/// A row has no handle and no hash is asked for unless the call says `handles: true`.
+#[test]
+fn rows_have_no_handles_until_they_are_asked_for() {
+    let answer =
+        serde_json::to_value(outline_of(vec![entry("function", "f", "fn f()", 2, 0)])).unwrap();
+    let b = Rec::new(vec![("search/outline", answer)]);
+    let t = text(run_code(
+        &b,
+        "outline",
+        json!({"path": "src/a.rs"}),
+        true,
+        None,
+    ));
+    assert_eq!(t, "src/a.rs (rust)\n2-2  function  fn f()\n");
+    assert!(saman::lock(&b.asked).is_empty());
+}
+
+/// One exact hit of a search answer.
+fn exact(path: &str, line: u32) -> Value {
+    json!({"path": path, "line": line, "start": 0, "end": 1, "text": "x"})
+}
+
+/// The words of a search: their lines, their files with counts, or the counts alone, and no footer when all is normal.
+#[test]
+fn a_search_for_words_answers_lines_files_or_counts() {
+    let answer = |hits: Vec<Value>| -> w::QueryAnswer {
+        serde_json::from_value(json!({
+            "hits": [], "exact": hits,
+            "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+            "lag_line": "", "view": view(), "epoch": 1, "complete": true
+        }))
+        .unwrap()
+    };
+    let words = [
+        (
+            "alpha".to_owned(),
+            answer(vec![
+                exact("a.rs", 1),
+                exact("a.rs", 1),
+                exact("a.rs", 4),
+                exact("b.rs", 2),
+            ]),
+        ),
+        ("beta".to_owned(), answer(Vec::new())),
+    ];
+    let place = |e: &w::ExactHit| format!("{}:{}", e.path, e.line);
+    assert_eq!(
+        render_words(&words, Wanted::Lines, place),
+        "== alpha\na.rs:1: x\na.rs:4: x\nb.rs:2: x\n== beta\nno results\n"
+    );
+    assert_eq!(
+        render_words(&words, Wanted::Files, place),
+        "== alpha\na.rs:2\nb.rs:1\n== beta\nno results\n"
+    );
+    assert_eq!(
+        render_words(&words, Wanted::Count, place),
+        "alpha: 3 lines in 2 files\nbeta: 0 lines in 0 files\n"
+    );
+    assert_eq!(
+        render_words(&words[..1], Wanted::Count, place),
+        "3 lines in 2 files\n"
+    );
+}
+
+/// `query` or `any`, not both; `any` and `answer` go with the exact modes.
+#[test]
+fn search_takes_words_in_the_exact_modes_only() {
+    for args in [
+        json!({"any": ["a", "b"]}),
+        json!({"query": "a", "answer": "files"}),
+        json!({"any": ["a"], "mode": "regex", "answer": "count"}),
+    ] {
+        assert!(checks("search", args.clone()).is_ok(), "{args}");
+    }
+    for args in [
+        json!({}),
+        json!({"query": "a", "any": ["b"]}),
+        json!({"any": []}),
+        json!({"any": ["a"], "mode": "meaning"}),
+        json!({"query": "a", "answer": "files", "scope": "history"}),
+    ] {
+        assert!(checks("search", args.clone()).is_err(), "{args}");
+    }
+    // each word is its own exact question, over every file
+    let b = Rec::new(Vec::new());
+    drop(run(
+        &b,
+        "search",
+        json!({"any": ["alpha"], "answer": "files"}),
+    ));
+    let asked = saman::lock(&b.queries);
+    assert_eq!(
+        (asked[0].text.as_str(), asked[0].mode, asked[0].scope),
+        ("alpha", Some(w::QueryMode::Text), Some(w::Scope::All))
+    );
 }

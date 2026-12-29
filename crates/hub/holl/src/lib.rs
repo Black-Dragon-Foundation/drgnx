@@ -134,6 +134,8 @@ pub use stjorn::hook_points;
 pub mod idle;
 #[cfg(test)]
 mod inline_tests;
+#[cfg(test)]
+mod short_answers_tests;
 pub use annall::daily as log;
 mod dirwatch;
 pub use kvedja::job_cli;
