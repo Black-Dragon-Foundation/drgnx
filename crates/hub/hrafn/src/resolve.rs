@@ -114,12 +114,19 @@ impl Parsed {
     }
 }
 
-/// Every node of the tree under N, parent first.
+/// Every node of the tree under N, parent first. A loop, not a call of itself: a file can nest deeper than a stack holds.
 fn walk<'t>(n: Node<'t>, f: &mut dyn FnMut(Node<'t>)) {
-    f(n);
     let mut cursor = n.walk();
-    for c in n.children(&mut cursor) {
-        walk(c, f);
+    loop {
+        f(cursor.node());
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
     }
 }
 
@@ -152,8 +159,9 @@ struct Import {
     public: bool,
 }
 
-/// The imports under the `use` argument N, with PREFIX before them.
-fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
+/// The imports under the `use` argument ARG, with PREFIX before them. A loop over its own list, not a call of itself: a
+/// `use` can nest deeper than a stack holds.
+fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
     let at = |n: Node<'_>| {
         (
             n.start_position().row as u32 + 1,
@@ -167,93 +175,97 @@ fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
             .filter(|s| !s.is_empty())
             .collect()
     };
-    match n.kind() {
-        "identifier" | "self" | "crate" | "super" => {
-            let mut path = prefix.to_vec();
-            let name = p.src(n).to_owned();
-            if name != "self" || prefix.is_empty() {
-                path.push(name.clone());
-            }
-            let (line, col) = at(n);
-            let local = path.last().cloned().unwrap_or_default();
-            out.push(Import {
-                path,
-                local,
-                glob: false,
-                line,
-                col,
-                public: false,
-            });
-        }
-        "scoped_identifier" => {
-            let mut path = prefix.to_vec();
-            path.extend(segs(n));
-            let name_node = n.child_by_field_name("name").unwrap_or(n);
-            let (line, col) = at(name_node);
-            let local = path.last().cloned().unwrap_or_default();
-            out.push(Import {
-                path,
-                local,
-                glob: false,
-                line,
-                col,
-                public: false,
-            });
-        }
-        "use_as_clause" => {
-            if let (Some(path), Some(alias)) = (
-                n.child_by_field_name("path"),
-                n.child_by_field_name("alias"),
-            ) {
-                let mut full = prefix.to_vec();
-                full.extend(segs(path));
-                // where the name itself stands: the alias is another name
-                let (line, col) = at(path.child_by_field_name("name").unwrap_or(path));
+    let mut todo = vec![(arg, prefix.to_vec())];
+    while let Some((n, prefix)) = todo.pop() {
+        match n.kind() {
+            "identifier" | "self" | "crate" | "super" => {
+                let mut path = prefix.to_vec();
+                let name = p.src(n).to_owned();
+                if name != "self" || prefix.is_empty() {
+                    path.push(name.clone());
+                }
+                let (line, col) = at(n);
+                let local = path.last().cloned().unwrap_or_default();
                 out.push(Import {
-                    path: full,
-                    local: p.src(alias).to_owned(),
+                    path,
+                    local,
                     glob: false,
                     line,
                     col,
                     public: false,
                 });
             }
-        }
-        "use_wildcard" => {
-            let mut path = prefix.to_vec();
-            let inner = p.src(n).trim_end_matches('*').trim_end_matches("::");
-            path.extend(
-                inner
-                    .split("::")
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty()),
-            );
-            let (line, col) = at(n);
-            out.push(Import {
-                path,
-                local: String::new(),
-                glob: true,
-                line,
-                col,
-                public: false,
-            });
-        }
-        "scoped_use_list" => {
-            let mut inner = prefix.to_vec();
-            if let Some(path) = n.child_by_field_name("path") {
-                inner.extend(segs(path));
+            "scoped_identifier" => {
+                let mut path = prefix.to_vec();
+                path.extend(segs(n));
+                let name_node = n.child_by_field_name("name").unwrap_or(n);
+                let (line, col) = at(name_node);
+                let local = path.last().cloned().unwrap_or_default();
+                out.push(Import {
+                    path,
+                    local,
+                    glob: false,
+                    line,
+                    col,
+                    public: false,
+                });
             }
-            if let Some(list) = n.child_by_field_name("list") {
-                flatten(p, list, &inner, out);
+            "use_as_clause" => {
+                if let (Some(path), Some(alias)) = (
+                    n.child_by_field_name("path"),
+                    n.child_by_field_name("alias"),
+                ) {
+                    let mut full = prefix.to_vec();
+                    full.extend(segs(path));
+                    // where the name itself stands: the alias is another name
+                    let (line, col) = at(path.child_by_field_name("name").unwrap_or(path));
+                    out.push(Import {
+                        path: full,
+                        local: p.src(alias).to_owned(),
+                        glob: false,
+                        line,
+                        col,
+                        public: false,
+                    });
+                }
             }
-        }
-        "use_list" => {
-            let mut cursor = n.walk();
-            for c in n.named_children(&mut cursor) {
-                flatten(p, c, prefix, out);
+            "use_wildcard" => {
+                let mut path = prefix.to_vec();
+                let inner = p.src(n).trim_end_matches('*').trim_end_matches("::");
+                path.extend(
+                    inner
+                        .split("::")
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
+                );
+                let (line, col) = at(n);
+                out.push(Import {
+                    path,
+                    local: String::new(),
+                    glob: true,
+                    line,
+                    col,
+                    public: false,
+                });
             }
+            "scoped_use_list" => {
+                let mut inner = prefix.to_vec();
+                if let Some(path) = n.child_by_field_name("path") {
+                    inner.extend(segs(path));
+                }
+                if let Some(list) = n.child_by_field_name("list") {
+                    todo.push((list, inner));
+                }
+            }
+            "use_list" => {
+                let mut cursor = n.walk();
+                let mut items: Vec<_> = n.named_children(&mut cursor).collect();
+                // the last one first onto the stack: they come off in the order of the file
+                items.reverse();
+                todo.extend(items.into_iter().map(|c| (c, prefix.clone())));
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -886,46 +898,123 @@ pub struct ParseFault {
     pub missing: Option<String>,
 }
 
-/// The faults of the tree of TEXT, a file of LANG, in the order of the tree: none when LANG has no grammar in SET.
-pub fn parse_faults(set: &ParserSet, lang: Lang, text: &str) -> Option<Vec<ParseFault>> {
-    let language = crate::structural::language(set, lang)?;
-    let mut parser = Parser::new();
-    parser.set_language(&language).ok()?;
-    let tree = parser.parse(text, None)?;
-    // The grammar does not know all of Rust (`&raw.field`, `unsafe extern`): a text that the language's own parser reads
-    // has no parse error. A bracket too few or too many never passes that parser.
-    if lang == Lang::Rust && tree.root_node().has_error() && syn::parse_file(text).is_ok() {
-        return Some(Vec::new());
+/// The faults of the tree of one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Faults {
+    /// In the order of the tree.
+    pub list: Vec<ParseFault>,
+    /// Why the Rust parser did not say whether `list` is only what the grammar does not know; none: it said so, or it
+    /// had nothing to say.
+    pub unconfirmed: Option<&'static str>,
+}
+
+/// The deepest [`nesting`] of a file that `syn` is given. `syn` calls itself once per level. Measured on 2026-12-29 over
+/// 37 kinds of nesting, the most stack that one level of tree-sitter's nesting takes is 36 KB in a debug build and 3.3 KB
+/// in a release build (`fn() -> fn() -> …` in both). This limit so needs at most 29 MB of [`SYN_STACK`] in debug.
+const SYN_NESTING_MAX: usize = 800;
+/// The stack of the thread that runs `syn`: its own, so that the limit does not hang on the stack of the caller.
+const SYN_STACK: usize = 64 << 20;
+
+/// How deep a parser that calls itself once per level can have to go in the tree under ROOT: its deepest node, and every
+/// node under an error, because a tree with an error can lie flat where the text nests.
+fn nesting(root: Node<'_>) -> usize {
+    let mut cursor = root.walk();
+    let (mut level, mut deepest, mut flat) = (0, 0, 0);
+    loop {
+        let n = cursor.node();
+        deepest = deepest.max(level);
+        if n.is_error() {
+            flat += n.descendant_count();
+        } else if cursor.goto_first_child() {
+            level += 1;
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return deepest + flat;
+            }
+            level -= 1;
+        }
     }
-    fn visit(n: Node<'_>, out: &mut Vec<ParseFault>) {
+}
+
+/// Whether `syn` reads TEXT, on a thread of its own; none: the system gave no thread.
+fn rust_reads(text: &str) -> Option<bool> {
+    let text = text.to_owned();
+    saman::spawn_thread_with_stack("rust-parse", Some(SYN_STACK), move |_| {
+        syn::parse_file(&text).is_ok()
+    })
+    .ok()?
+    .join()
+    .ok()
+}
+
+/// The nodes under ROOT that have an error or are missing. A loop: a file can nest deeper than a stack holds.
+fn faults_of(root: Node<'_>) -> Vec<ParseFault> {
+    let mut out = Vec::new();
+    let mut cursor = root.walk();
+    loop {
+        let n = cursor.node();
         let fault = |missing| ParseFault {
             line: n.start_position().row as u32 + 1,
             missing,
         };
+        let mut below = false;
         if n.is_missing() {
             out.push(fault((!n.is_named()).then(|| n.kind().to_owned())));
-            return;
-        }
-        if n.is_error() {
+        } else if n.is_error() {
             out.push(fault(None));
-            return;
+        } else if n.has_error() {
+            let mut children = n.walk();
+            below = n
+                .children(&mut children)
+                .any(|c| c.has_error() || c.is_missing());
+            // a fault with no node of its own is still a fault
+            if !below {
+                out.push(fault(None));
+            }
         }
-        if !n.has_error() {
-            return;
+        if below && cursor.goto_first_child() {
+            continue;
         }
-        let found = out.len();
-        let mut cursor = n.walk();
-        for c in n.children(&mut cursor) {
-            visit(c, out);
-        }
-        // a fault with no node of its own is still a fault
-        if out.len() == found {
-            out.push(fault(None));
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return out;
+            }
         }
     }
-    let mut faults = Vec::new();
-    visit(tree.root_node(), &mut faults);
-    Some(faults)
+}
+
+/// The faults of the tree of TEXT, a file of LANG: none when LANG has no grammar in SET.
+pub fn parse_faults(set: &ParserSet, lang: Lang, text: &str) -> Option<Faults> {
+    let language = crate::structural::language(set, lang)?;
+    let mut parser = Parser::new();
+    parser.set_language(&language).ok()?;
+    let tree = parser.parse(text, None)?;
+    let root = tree.root_node();
+    let mut unconfirmed = None;
+    // The grammar does not know all of Rust (`&raw.field`, `unsafe extern`): a text that the language's own parser reads
+    // has no parse error. A bracket too few or too many never passes that parser.
+    if lang == Lang::Rust && root.has_error() {
+        if nesting(root) > SYN_NESTING_MAX {
+            unconfirmed = Some("nested too deeply");
+        } else {
+            match rust_reads(text) {
+                Some(true) => {
+                    return Some(Faults {
+                        list: Vec::new(),
+                        unconfirmed: None,
+                    });
+                }
+                Some(false) => {}
+                None => unconfirmed = Some("no thread for it"),
+            }
+        }
+    }
+    Some(Faults {
+        list: faults_of(root),
+        unconfirmed,
+    })
 }
 
 /// Whether TEXT holds NAME as a whole word.

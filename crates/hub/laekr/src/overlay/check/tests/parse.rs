@@ -451,3 +451,27 @@ fn a_very_long_chain_of_else_if_gives_an_answer() {
 fn a_very_deep_use_gives_an_answer() {
     assert_too_deep(nested("use ", "a::{", "b", "}", ";", 5_000));
 }
+
+/// Just below the limit the Rust parser is asked, on the kinds of nesting that take the most of its stack: it reads them,
+/// so there is no parse error, and the process does not end.
+#[test]
+fn nesting_just_below_the_limit_is_read_by_the_rust_parser() {
+    let cases = [
+        ("struct S(", "fn() -> ", "u8", "", ");", 750),
+        ("struct S(", "*const ", "u8", "", ");", 750),
+        ("struct S(", "&'static ", "u8", "", ");", 750),
+        ("struct S(", "(", "u8", ",)", ");", 750),
+        ("struct S(", "Vec<", "u8", ">", ");", 370),
+        ("fn f() ", "{", "", "}", "", 370),
+        ("", "mod a { ", "", "}", "", 370),
+        ("fn f() { let _ = ", "(", "1", ")", "; }", 750),
+    ];
+    let mut wrong = Vec::new();
+    for (before, open, mid, close, after, n) in cases {
+        let t = deep(nested(before, open, mid, close, after, n));
+        if !says_no_problems(&t) {
+            wrong.push(format!("{open:?} {n}: {t}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

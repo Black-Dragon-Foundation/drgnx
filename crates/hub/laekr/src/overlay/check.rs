@@ -96,6 +96,8 @@ pub struct Verdict {
     pub problems: Vec<Problem>,
     /// The files that no parser read, each with why.
     pub not_checked: Vec<(String, String)>,
+    /// The Rust files whose parse errors the Rust parser did not confirm, each with why: the grammar alone reports them.
+    pub unconfirmed: Vec<(String, String)>,
     /// Whether a parser or a command of the settings read at least one file.
     pub ran: bool,
     /// The parts that ran with no setting (`format-command`, `file-rules-command`).
@@ -140,25 +142,32 @@ impl Problem {
     }
 }
 
+/// One line in NOTES for each reason of FILES (a path and why): WHAT, the files of that reason (their count when the
+/// names are long) and the reason.
+fn by_reason(notes: &mut String, what: &str, files: &[(String, String)]) {
+    let mut reasons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (path, why) in files {
+        reasons.entry(why).or_default().push(path);
+    }
+    for (why, paths) in reasons {
+        let mut names = paths.join(", ");
+        if names.len() > UNCHECKED_NAMES_MAX {
+            names = format!("{} files", paths.len());
+        }
+        notes.push_str(&format!("{what}: {names} ({why})\n"));
+    }
+}
 impl Verdict {
     /// The verdict as the agent reads it: at most [`VERDICT_MAX`] bytes; more problems end with their count. "no problems"
     /// stands only when a parser or a command read every file and none found a fault.
     pub fn text(&self) -> String {
         let mut notes = String::new();
-        let mut reasons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for (path, why) in &self.not_checked {
-            reasons.entry(why).or_default().push(path);
-        }
-        for (why, paths) in reasons {
-            let mut names = paths.join(", ");
-            if names.len() > UNCHECKED_NAMES_MAX {
-                names = format!("{} files", paths.len());
-            }
-            notes.push_str(&format!("not checked: {names} ({why})\n"));
-        }
+        by_reason(&mut notes, "not checked", &self.not_checked);
         for part in &self.not_set {
             notes.push_str(&format!("{part}: not set\n"));
         }
+        let what = "not confirmed by the Rust parser";
+        by_reason(&mut notes, what, &self.unconfirmed);
         // the notes come first, so that the last line is the count of the problems left out
         if !self.unsaved.is_empty() {
             notes.push_str(&format!(
@@ -260,13 +269,19 @@ fn paired(faults: Vec<ParseFault>, mut old: Vec<ParseFault>) -> Vec<(ParseFault,
     faults.into_iter().map(pair).collect()
 }
 
-/// Every parse error of AFTER, wherever it stands, each marked when the text before had it too; none: LANG has no grammar
-/// in SET. No filter by the changed lines: the parser reports a brace too few or too many where it stops, not at the edit.
-fn parse_problems(set: &ParserSet, lang: Lang, c: &Changed, after: &str) -> Option<Vec<Problem>> {
+/// Every parse error of AFTER, wherever it stands, each marked when the text before had it too, and why the Rust parser
+/// did not confirm them, if it did not; none: LANG has no grammar in SET. No filter by the changed lines: the parser
+/// reports a brace too few or too many where it stops, not at the edit.
+fn parse_problems(
+    set: &ParserSet,
+    lang: Lang,
+    c: &Changed,
+    after: &str,
+) -> Option<(Vec<Problem>, Option<&'static str>)> {
     let faults = parse_faults(set, lang, after)?;
     let mut old = Vec::new();
     if let Some(before) = c.before.as_deref() {
-        old = parse_faults(set, lang, before)?;
+        old = parse_faults(set, lang, before)?.list;
         move_faults(&mut old, before, after);
     }
     let problem = |(fault, old): (ParseFault, bool)| Problem::Parse {
@@ -275,7 +290,8 @@ fn parse_problems(set: &ParserSet, lang: Lang, c: &Changed, after: &str) -> Opti
         missing: fault.missing,
         old,
     };
-    Some(paired(faults, old).into_iter().map(problem).collect())
+    let problems = paired(faults.list, old).into_iter().map(problem).collect();
+    Some((problems, faults.unconfirmed))
 }
 
 /// Why no parser read a file of LANG.
@@ -298,6 +314,7 @@ pub fn check(
 ) -> villa::Result<Verdict> {
     let mut problems = Vec::new();
     let mut not_checked = Vec::new();
+    let mut unconfirmed = Vec::new();
     let mut ran = false;
     for c in changed {
         let Some(after) = &c.after else {
@@ -305,12 +322,13 @@ pub fn check(
             continue;
         };
         let (lang, _) = hrafn::files::classify(&c.path, after.as_bytes());
-        let Some(parse) = parse_problems(set, lang, c, after) else {
+        let Some((parse, why)) = parse_problems(set, lang, c, after) else {
             not_checked.push((c.path.clone(), no_parser_for(lang)));
             continue;
         };
         ran = true;
         problems.extend(parse);
+        unconfirmed.extend(why.map(|why| (c.path.clone(), why.to_owned())));
         if lang == Lang::Rust {
             let near = changed_lines(c.before.as_deref(), after);
             for (line, name) in hrafn::resolve::unresolved(b, set, view, &c.path, after)? {
@@ -385,6 +403,7 @@ pub fn check(
         token: spor::overlay::overlay_hash(&texts_of(changed)),
         problems,
         not_checked,
+        unconfirmed,
         ran,
         not_set,
         unsaved: Vec::new(),

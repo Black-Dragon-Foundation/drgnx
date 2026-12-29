@@ -195,6 +195,7 @@ fn the_verdict_names_the_files_with_unsaved_text() {
         token: "t".to_owned(),
         problems: Vec::new(),
         not_checked: Vec::new(),
+        unconfirmed: Vec::new(),
         ran: true,
         not_set: Vec::new(),
         unsaved: vec!["a.rs".to_owned(), "b.rs".to_owned()],

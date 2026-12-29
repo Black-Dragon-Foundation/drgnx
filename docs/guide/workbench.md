@@ -211,9 +211,11 @@ that drgnx runs): commit or discard first.
     C, C++, shell, Python, JavaScript, TypeScript, TSX, Go, Java, C# and Emacs Lisp. It lists every parse error of the
     file, at any line: for a bracket too few or too many, the parser often stops far from your edit. An error that the
     text had before your change ends with `(there before this change)`. A Rust file that the language's own parser
-    reads has no parse error. In the other languages, a grammar that does not know a new syntax can report a valid
-    file. In Rust it lists also a call of a name with no definition in sight, on the changed lines only (not in
-    a file with a glob import). It does not check types: your compiler does that.
+    reads has no parse error. That parser calls itself for each level of nesting, so a file that nests over 800 levels
+    of the syntax tree is not given to it: its parse errors are then the grammar's alone, and the answer says
+    `not confirmed by the Rust parser: … (nested too deeply)`. In the other languages, a grammar that does not know a
+    new syntax can report a valid file. In Rust it lists also a call of a name with no definition in sight, on the
+    changed lines only (not in a file with a glob import). It does not check types: your compiler does that.
   - **What it does not check.** A file of another type (TOML, Luau, Markdown, JSON), a deleted file, or a language
     whose grammar is not installed is `not checked: … (why)`. The last line is `no problems` only when every file was
     read and nothing was found. Otherwise it is `no problems found, but not every file was checked`, or `no check ran`.
