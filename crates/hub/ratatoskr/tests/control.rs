@@ -23,16 +23,9 @@ fn started(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf) {
     (hub, socket, ctl)
 }
 
-/// Both workers of the hub held in sync work for MS ms, from a moment after this returns.
-fn block_workers(b: &saman::Blocking, socket: &Path, ms: u64) {
-    let mut c = Client::open(b, socket);
-    c.send(json!({"id": 1, "method": "__test_block_workers", "params": {"ms": ms}}));
-    let (answer, _) = c.answer(1);
-    assert_eq!(answer["result"], json!(true), "{answer}");
-}
-
-/// [`block_workers`] that holds until a dump the user asked for is written (MS only guards a dump that never comes): the
-/// stall lasts as long as the row needs it, whatever the machine's speed.
+/// Both workers of the hub held in sync work, from a moment after this returns until a dump that the user asked for is
+/// written (MS only guards a dump that never comes): the stall lasts as long as the row needs it, whatever the machine's
+/// speed.
 fn block_workers_until_dump(b: &saman::Blocking, socket: &Path, ms: u64) {
     let mut c = Client::open(b, socket);
     c.send(json!({"id": 1, "method": "__test_block_workers",
@@ -55,6 +48,16 @@ fn stale_status(b2: &saman::Blocking, ctl: &Path) -> Value {
     })
 }
 
+/// Both workers were held all the time until now: the dump that lets them go still finds both in the hold.
+fn still_blocked(b: &saman::Blocking, ctl: &Path) {
+    let asked = ask(b, ctl, "stacks", FAILED_AFTER).unwrap();
+    let text = dump_text(b, asked["path"].as_str().expect("a path"));
+    if cfg!(target_os = "linux") {
+        let held = text.matches(": task `test:block`, ").count();
+        assert_eq!(held, 2, "{text}");
+    }
+}
+
 /// The proof is the order, not a time: the workers are held until a dump is written, and the row asks for that dump only
 /// after each answer is there.
 #[test]
@@ -70,13 +73,7 @@ fn status_answers_while_every_worker_is_blocked() {
         assert_eq!(pong["pong"], json!(true));
         let health = ask(b, &ctl, "health", FAILED_AFTER).unwrap();
         assert_eq!(health["ok"], json!(false), "{health}");
-        // the workers were held all the time: the dump that lets them go still finds both in the hold
-        let asked = ask(b, &ctl, "stacks", FAILED_AFTER).unwrap();
-        let text = dump_text(b, asked["path"].as_str().expect("a path"));
-        if cfg!(target_os = "linux") {
-            let held = text.matches(": task `test:block`, ").count();
-            assert_eq!(held, 2, "{text}");
-        }
+        still_blocked(b, &ctl);
         hub.end(b);
     })
     .unwrap();
@@ -321,16 +318,16 @@ fn hub_status_answers_while_every_worker_is_blocked() {
         let mut bridge = Bridge::start(b, &root);
         let tools = bridge.handshake(b);
         assert!(tools.iter().any(|t| t == "hub"), "hub is not in {tools:?}");
-        block_workers(b, &socket, 6000);
+        block_workers_until_dump(b, &socket, 120_000);
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "hub", "arguments": {"op": "status"}}}));
-        // within a second of real time
-        let answer = bridge.answer_in_time(b, (&hub, &root), 3, Duration::from_secs(1));
+        let answer = bridge.answer_in_time(b, (&hub, &root), 3, FAILED_AFTER);
         let text = tool_text(&answer);
         let status: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert_eq!(status["stalled"], json!(true), "{text}");
         assert!(text.contains("canary-0"), "{text}");
+        still_blocked(b, &ctl);
         hub.end(b);
     })
     .unwrap();
