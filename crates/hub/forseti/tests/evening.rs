@@ -482,10 +482,9 @@ impl World {
                 true => frame.clone(),
                 false => frame.beside_a_job(),
             };
-            let mut order = self.waiting();
-            room::kept_first(&self.rooms, &mut order, |i| {
-                (&self.jobs[*i].id, self.jobs[*i].prio())
-            });
+            let of = |i: usize| (self.jobs[i].id.clone(), self.jobs[i].prio(), i);
+            let mut order: Vec<_> = self.waiting().into_iter().map(of).collect();
+            room::kept_first(&self.rooms, &mut order, |job| (&job.0, job.1));
             let goes = |i: &usize| {
                 let j = &self.jobs[*i];
                 let ask = room::Ask {
@@ -501,7 +500,7 @@ impl World {
                     && admit_room(&j.est, 0, &frame).is_ok()
                     && room::may_start(self.rooms.get(RUNNER), ask).is_ok()
             };
-            let Some(i) = order.into_iter().find(goes) else {
+            let Some(i) = order.into_iter().map(|job| job.2).find(goes) else {
                 return;
             };
             let (f, est) = (self.facts(None), self.jobs[i].est);
