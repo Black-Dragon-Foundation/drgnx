@@ -15,7 +15,7 @@ use tafl::{AnyObj, Engine, List, Model};
 use super::list::{self, AgentLine, Choice, CodeLine, Core, MenuLine, Page};
 use super::rows::{self, Group, Line, RowState};
 use super::{AskKey, Team, ask};
-use crate::frame::App;
+use crate::frame::{App, Changed};
 use crate::models::Keep;
 
 /// From more agents than this the list has groups.
@@ -455,20 +455,29 @@ impl App {
             || docs.focus_press(os).is_some_and(|(cmd, _)| answers(&cmd.0))
     }
 
-    /// Each panel shows what is so now; whether one of them changed.
-    pub(crate) fn sync_agents(&mut self) -> bool {
+    /// Each panel shows what is so now. Only the windows whose panel changed draw again, and all of them when the number
+    /// in the title rows changed.
+    pub(crate) fn sync_agents(&mut self) -> Changed {
         let after: i64 = self.settings().get(GROUP_AFTER).unwrap_or(10);
         let after = after.max(1) as usize;
         let mut lines = None;
-        let mut changed = false;
+        let mut changed = Changed::Nothing;
         let windows: Vec<u64> = self.team.views.keys().copied().collect();
         for os in windows {
             if let Some(mut v) = self.team.views.remove(&os) {
-                changed |= self.sync_agents_of(os, &mut v, after, &mut lines);
+                let other = self.sync_agents_of(os, &mut v, after, &mut lines);
                 self.team.views.insert(os, v);
+                if other {
+                    let drawn = self.dirty(os);
+                    if drawn.redraws() {
+                        changed = drawn;
+                    }
+                }
             }
         }
-        changed |= self.agents_need();
+        if self.agents_need() {
+            changed = self.all_dirty();
+        }
         self.agents_minute();
         changed
     }

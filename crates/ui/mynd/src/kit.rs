@@ -75,7 +75,7 @@ pub mod size {
     pub const STATE_DOT: f32 = 8.0;
     pub const HALO: f32 = 3.0;
     /// A disc with a letter, and as wide as it is with two.
-    pub const DISC: f32 = 18.0;
+    pub const DISC: f32 = 16.0;
     pub const DISC_WIDE: f32 = 22.0;
     /// The number on an icon button: its height, how far it stands out of the corner, and the room at its sides.
     pub const BADGE: f32 = 14.0;

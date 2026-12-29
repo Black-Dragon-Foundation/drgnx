@@ -1109,11 +1109,14 @@ fn a_box_that_asks_shows_whether_it_has_the_keys() {
 fn a_picture_before_the_words_of_a_button_has_its_room() {
     let look = |lead: bool| {
         let (prims, all, _) = drawn(move |ui| {
-            let mut b = ui.command_button("a.run");
-            b.words("Go");
-            if lead {
-                b.lead(mynd::Icon("play"));
-            }
+            // in a row a button is as wide as what it has
+            ui.row(move |ui| {
+                let mut b = ui.command_button("a.run");
+                b.words("Go");
+                if lead {
+                    b.lead(mynd::Icon("play"));
+                }
+            });
         });
         let wide = all.iter().find(|x| x.kind == "button").expect("a button");
         let picture = prims.iter().find_map(|p| match p {

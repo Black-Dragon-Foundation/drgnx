@@ -207,7 +207,7 @@ impl App {
             feed.connected(now);
         }
         self.ask_agents();
-        self.sync_agents()
+        self.sync_agents().redraws()
     }
 
     /// The hub is asked for the rows that the feed wants, when it answers and no question is on its way.
@@ -266,7 +266,7 @@ impl App {
                     Taken::Failed(why) => self.say_agents_read(Some(&why)),
                 }
                 self.ask_agents();
-                self.sync_agents()
+                self.sync_agents().redraws()
             }
             Got::Did {
                 os,
@@ -277,7 +277,7 @@ impl App {
                 if let Err(e) = result.as_ref() {
                     self.agents_refused(*os, id, undo, e);
                 }
-                self.sync_agents()
+                self.sync_agents().redraws()
             }
             Got::Runs {
                 os,
@@ -290,14 +290,14 @@ impl App {
                         self.command_failed_in(*os, "agent.end", e);
                     }
                 }
-                self.sync_agents()
+                self.sync_agents().redraws()
             }
             Got::Minute(number) => {
                 if self.team.minute.take_if(|m| m.1 == *number).is_none() {
                     return false;
                 }
                 self.team.tick += 1;
-                self.sync_agents()
+                self.sync_agents().redraws()
             }
         }
     }

@@ -1096,6 +1096,8 @@ impl App {
             w.dirty = true;
         }
         self.show_unsaved();
+        // its first picture has its panel
+        self.sync_agents();
     }
 
     pub fn window(&self, id: u64) -> Option<&Win> {
