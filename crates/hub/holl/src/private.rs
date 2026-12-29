@@ -243,33 +243,36 @@ mod tests {
 
     #[test]
     fn equal_questions_at_one_moment_are_asked_once_and_a_later_one_anew() {
-        let questions: Arc<Questions<u8, u32>> = Arc::default();
-        let (started, is_running) = std::sync::mpsc::channel();
-        let (end, ended) = std::sync::mpsc::channel::<()>();
-        let ask = {
-            let questions = questions.clone();
-            move |_: &saman::Blocking| {
-                questions.ask(1, || {
-                    started.send(()).unwrap();
-                    ended.recv().unwrap();
-                    1
-                })
+        saman::entry(|b| {
+            let questions: Arc<Questions<u8, u32>> = Arc::default();
+            let (started, is_running) = std::sync::mpsc::channel();
+            let (end, ended) = std::sync::mpsc::channel::<()>();
+            let ask = {
+                let questions = questions.clone();
+                move |b: &saman::Blocking| {
+                    questions.ask(1, || {
+                        started.send(()).unwrap();
+                        saman::recv(b, &ended).unwrap();
+                        1
+                    })
+                }
+            };
+            let first = saman::spawn_thread("test:first", ask).unwrap();
+            saman::recv(b, &is_running).unwrap();
+            let second = {
+                let questions = questions.clone();
+                saman::spawn_thread("test:second", move |_| questions.ask(1, || 2)).unwrap()
+            };
+            // the second caller holds the running question (the map, the first and itself), or has asked on its own
+            let holders = || saman::lock(&questions.open).get(&1).map(Arc::strong_count);
+            while holders() < Some(3) && !second.is_finished() {
+                std::thread::yield_now();
             }
-        };
-        let first = saman::spawn_thread("test:first", ask).unwrap();
-        is_running.recv().unwrap();
-        let second = {
-            let questions = questions.clone();
-            saman::spawn_thread("test:second", move |_| questions.ask(1, || 2)).unwrap()
-        };
-        // the second caller holds the running question (the map, the first and itself), or has asked on its own
-        let holders = || saman::lock(&questions.open).get(&1).map(Arc::strong_count);
-        while holders() < Some(3) && !second.is_finished() {
-            std::thread::yield_now();
-        }
-        end.send(()).unwrap();
-        assert_eq!(first.join().unwrap(), 1);
-        assert_eq!(second.join().unwrap(), 1);
-        assert_eq!(questions.ask(1, || 3), 3, "nothing is kept");
+            end.send(()).unwrap();
+            assert_eq!(saman::join(b, first).unwrap(), 1);
+            assert_eq!(saman::join(b, second).unwrap(), 1);
+            assert_eq!(questions.ask(1, || 3), 3, "nothing is kept");
+        })
+        .unwrap();
     }
 }
