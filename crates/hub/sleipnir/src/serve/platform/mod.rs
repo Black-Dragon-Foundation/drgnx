@@ -31,6 +31,7 @@ mod caps_tests;
 mod container;
 #[cfg(target_os = "macos")]
 mod darwin;
+#[cfg(target_os = "linux")]
 mod debug_command;
 #[cfg(any(test, feature = "fake-platform"))]
 pub mod fake;

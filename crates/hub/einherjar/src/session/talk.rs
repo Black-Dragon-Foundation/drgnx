@@ -291,6 +291,7 @@ impl Session {
                 .map(|r| RowRequest {
                     id: r.id.clone(),
                     title: redact(&r.title),
+                    kind: r.kind.clone(),
                     detail: (!r.paths.is_empty()).then(|| redact(&r.paths.join(", "))),
                     options: r.options.iter().filter_map(row_option).collect(),
                 })
