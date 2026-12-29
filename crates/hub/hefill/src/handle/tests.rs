@@ -152,7 +152,8 @@ fn a_short_proof_does_not_follow_its_text_into_another_place() {
     let file = "[a]\nenabled = true\n[b]\nenabled = false\n";
     let held = sent(file, 2, 2, &MAIN, &MAIN);
     let swapped = "[a]\nenabled = false\n[b]\nenabled = true\n";
-    assert_eq!(found(&held, swapped), Found::Gone);
+    // not followed: the refusal shows the line, and nothing is written
+    assert_eq!(found(&held, swapped), Found::Near(4));
 }
 
 #[test]

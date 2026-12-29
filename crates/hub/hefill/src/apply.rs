@@ -37,6 +37,8 @@ pub enum Target {
     NewFile { path: String },
     /// A part of the range of HELD that its text names (`at`).
     Text { held: Handle, find: Find },
+    /// The one place of the whole file where the text OLD stands, with no proof.
+    PathText { path: String, old: String },
 }
 
 /// One change: the new text for the target.
@@ -83,7 +85,20 @@ pub enum RefuseWhy {
     Many(&'static str, Vec<u32>),
     /// `from` alone names the head of a body, and `new` brings a body.
     HeadAlone,
+    /// The `old` of a [`Target::PathText`] is nowhere in the file.
+    NotInFile,
+    /// It stands at these lines: more than one place.
+    ManyInFile(Vec<u32>),
+    /// It has more than [`OLD_LINES`] lines.
+    OldTooLong,
+    /// It is empty.
+    OldEmpty,
+    /// The editor holds text of the file that is not saved.
+    UnsavedFile,
 }
+
+/// The most lines of the `old` of a change with no proof.
+pub const OLD_LINES: usize = 40;
 
 /// What names a place in the range of a [`Target::Text`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +149,27 @@ pub fn name_unsaved(changes: &[Change], out: &mut [Outcome], unsaved: &[(String,
     }
 }
 
+/// Why a change of `old` with no proof of CHANGES cannot be made while the editor holds the UNSAVED text of its file,
+/// which counts as the text of that file: the place of the change (from 0) and the words. None when no such file is
+/// unsaved.
+pub fn on_unsaved(changes: &[Change], unsaved: &[(String, Arc<[u8]>)]) -> Option<(usize, String)> {
+    changes.iter().enumerate().find_map(|(i, ch)| {
+        let Target::PathText { path, old } = &ch.at else {
+            return None;
+        };
+        let (_, typed) = unsaved.iter().find(|(p, _)| p == path)?;
+        let lines = split(&String::from_utf8_lossy(typed));
+        let why = match find_once(&lines, old, &ch.new) {
+            Ok(_) => RefuseWhy::UnsavedFile,
+            Err(why) => why,
+        };
+        Some((
+            i,
+            format!("{path}, as the editor holds it: {}", why.words()),
+        ))
+    })
+}
+
 /// What became of one change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -155,6 +191,8 @@ pub enum Outcome {
         /// The first and last line that the change replaced, when their count is not the count of the new lines: an
         /// answer says it, so that more lines than meant are seen at once.
         was: Option<(u32, u32)>,
+        /// The `old` of the change began or ended inside a longer name.
+        inside: bool,
     },
     /// The change did not go in. CURRENT is the handle of the lines now (for a stale handle), DIFF what changed since the
     /// text the agent was sent (when the hub still has it); for a place with no hash, the lines as they are.
@@ -228,7 +266,25 @@ impl RefuseWhy {
             }
             RefuseWhy::HeadAlone => "`from` alone is the first line of a body and `new` brings a body, so the old body \
                  would stay below it: give `to` (the last line of the body), or `old` to change only the line"
-                .to_owned(),
+                 .to_owned(),
+            RefuseWhy::NotInFile => "`old` is nowhere in the file: it is the text as the file has it, with its spaces".to_owned(),
+            RefuseWhy::ManyInFile(at) => {
+                let shown: Vec<String> = at.iter().take(10).map(u32::to_string).collect();
+                let rest = match at.len() {
+                    n @ 11.. => format!(" and {} more", n - 10),
+                    _ => String::new(),
+                };
+                format!(
+                    "`old` stands at lines {}{rest}: it must stand once, so give more of the text around it",
+                    shown.join(", ")
+                )
+            }
+            RefuseWhy::OldTooLong => format!(
+                "`old` is more than {OLD_LINES} lines: this form is for a small change; read the lines and send their proof \
+                 (`at`)"
+            ),
+            RefuseWhy::OldEmpty => "`old` is empty".to_owned(),
+            RefuseWhy::UnsavedFile => "it holds text of this file that is not saved: save or drop it first".to_owned(),
         }
     }
 }
@@ -268,11 +324,15 @@ impl Outcome {
                 moved: None,
                 replaced,
                 was,
+                inside,
                 ..
             } => {
                 let mut s = format!("in {}", handle.text(at));
                 push_was(&mut s, *was);
                 push_replaced(&mut s, replaced.as_deref());
+                if *inside {
+                    s.push_str(INSIDE);
+                }
                 s
             }
             Outcome::In {
@@ -393,6 +453,48 @@ struct Edit {
     replaced: Option<String>,
     /// A place that its text names ([`Target::Text`]).
     text: bool,
+    /// [`Outcome::In`]'s `inside`.
+    inside: bool,
+}
+
+/// What an answer says of a change whose `old` began or ended inside a longer name.
+pub const INSIDE: &str = "; `old` was inside a longer name";
+
+/// Whether C can be a part of a name.
+fn of_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Where OLD stands in the whole of LINES, once: the lines that it covers (0-based, end out), their text with NEW in its
+/// place, and whether the match begins or ends inside a longer name.
+fn find_once(
+    lines: &[String],
+    old: &str,
+    new: &str,
+) -> Result<(usize, usize, String, bool), RefuseWhy> {
+    let old = old.replace("\r\n", "\n");
+    if old.is_empty() {
+        return Err(RefuseWhy::OldEmpty);
+    }
+    if old.trim_end_matches('\n').split('\n').count() > OLD_LINES {
+        return Err(RefuseWhy::OldTooLong);
+    }
+    match place_in(lines, 0, lines.len(), &Find::Old(old.clone()), new) {
+        Ok((s, e, Some(text))) => {
+            let joined: String = lines.iter().map(|l| format!("{}\n", bare(l))).collect();
+            let cuts = |at: usize| {
+                joined[..at].chars().next_back().is_some_and(of_name)
+                    && joined[at..].chars().next().is_some_and(of_name)
+            };
+            let inside = joined
+                .find(&old)
+                .is_some_and(|at| cuts(at) || cuts(at + old.len()));
+            Ok((s, e, text, inside))
+        }
+        Ok(_) | Err(RefuseWhy::NotFound(..)) => Err(RefuseWhy::NotInFile),
+        Err(RefuseWhy::Many(_, at)) => Err(RefuseWhy::ManyInFile(at)),
+        Err(why) => Err(why),
+    }
 }
 
 /// A file as the call found it, and the changes accepted so far.
@@ -585,7 +687,8 @@ pub fn apply_as(
             Target::Range { path, .. }
             | Target::Bare { path, .. }
             | Target::Insert { path, .. }
-            | Target::NewFile { path } => path.as_str(),
+            | Target::NewFile { path }
+            | Target::PathText { path, .. } => path.as_str(),
         };
         if outside(path) {
             out[i] = Some(refused(RefuseWhy::PathOutsideWorktree));
@@ -620,7 +723,18 @@ pub fn apply_as(
         let mut held = None;
         let mut moved = None;
         let mut rewritten = None;
+        let mut inside = false;
         let (s, e) = match &ch.at {
+            Target::PathText { old, .. } => match find_once(&file.lines, old, &ch.new) {
+                Ok((from, end, text, cut)) => {
+                    (rewritten, inside) = (Some(text), cut);
+                    (from, end)
+                }
+                Err(why) => {
+                    out[i] = Some(refused(why));
+                    continue;
+                }
+            },
             Target::Text { held: h, find } => match held_by(index, path, h, seen) {
                 Ok((_, _, Some(to)))
                     if matches!(find, Find::Numbers { .. } | Find::AfterLine(_)) =>
@@ -731,11 +845,17 @@ pub fn apply_as(
         // their end
         let ends_line = rewritten.is_none() && ch.new.ends_with('\n');
         let mut new = new_lines(rewritten.as_deref().unwrap_or(&ch.new));
-        // new lines end as the lines that they replace (for an insert: as the line above): a file can have both ends
-        let crlf = |i: usize| file.lines.get(i).is_some_and(|l| l.ends_with("\r\n"));
-        let windows = match e > s {
-            true => (s..e).all(crlf),
-            false => crlf(s.saturating_sub(1)),
+        // new lines end as the lines that they replace (for an insert: as the line above): a file can have both ends,
+        // and its last line can have none, which says nothing
+        let ends = |i: usize| {
+            let line = file.lines.get(i).filter(|l| l.ends_with('\n'));
+            line.map(|l| l.ends_with("\r\n"))
+        };
+        let windows = match (s..e).filter_map(ends).reduce(|a, b| a && b) {
+            Some(windows) => windows,
+            None => ends(s.saturating_sub(1))
+                .or_else(|| ends(0))
+                .unwrap_or(false),
         };
         if windows {
             for line in &mut new {
@@ -776,6 +896,7 @@ pub fn apply_as(
             moved,
             replaced,
             text,
+            inside,
         });
     }
     drop(indexes);
@@ -793,13 +914,15 @@ pub fn apply_as(
         let mut placed_as: Vec<(&Edit, u32, u32)> = Vec::new();
         for edit in &file.edits {
             result.extend_from_slice(&file.lines[cursor.min(edit.start)..edit.start]);
-            // lines put after a last line with no line end do not join it
-            if edit.start == edit.end
-                && !edit.new.is_empty()
-                && let Some(last) = result.last_mut()
-                && !last.ends_with('\n')
-            {
-                last.push('\n');
+            // lines put after a last line with no line end do not join it; it gets the end of the line above
+            if edit.start == edit.end && !edit.new.is_empty() {
+                let above = result.iter().rev().find(|l| l.ends_with('\n'));
+                let windows = above.is_some_and(|l| l.ends_with("\r\n"));
+                if let Some(last) = result.last_mut()
+                    && !last.ends_with('\n')
+                {
+                    last.push_str(if windows { "\r\n" } else { "\n" });
+                }
             }
             let first = result.len() as u32 + 1;
             let last = result.len() as u32 + edit.new.len() as u32;
@@ -830,6 +953,7 @@ pub fn apply_as(
                 places: None,
                 short: handles.then(|| index.short_key(first, last)).flatten(),
                 was: was_of(edit.start, edit.end, edit.new.len()),
+                inside: edit.inside,
             });
         }
         // a part of a handle's range answers with the whole range, which the next change can name
@@ -857,6 +981,7 @@ pub fn apply_as(
                     .then(|| index.short_key(from as u32 + 1, to as u32))
                     .flatten(),
                 was: was_of(edit.start, edit.end, edit.new.len()),
+                inside: edit.inside,
             });
         }
         made.push((path, whole));
@@ -879,6 +1004,7 @@ pub fn apply_as(
                 .then(|| Index::new(&text).short_key(1, last))
                 .flatten(),
             was: None,
+            inside: false,
         });
         made.push((path, text));
     }
@@ -1369,11 +1495,11 @@ pub fn edit_args_schema() -> serde_json::Value {
                         "edits": {"type": "array", "description": "with at: several places of that range, each {from,to,after,old,lines,new}", "items": {"type": "object"}},
                         "from": {"type": "string", "description": "with at: the first line of the place, whole, with its spaces (more lines when it stands twice)"},
                         "to": {"type": "string", "description": "with from: the last line of the place"},
-                        "old": {"type": "string", "description": "with at: a text that stands once in the range; `new` replaces it"},
+                        "old": {"type": "string", "description": "with path and no proof: a text that stands once in the whole file, of at most 40 lines, for a small change that you know; with at: once in the range. `new` replaces it"},
                         "handle": {"type": "string", "description": "a handle of a code answer (H:…), instead of at"},
                         "lines": {"type": "string", "description": "with at or handle: START-END, in the file's line numbers"},
                         "after": {"description": "with at: a line of the range, or its number: new lines go after it; with path: 0 only, at the start"},
-                        "path": {"type": "string", "description": "with create or after 0: the file"},
+                        "path": {"type": "string", "description": "with old, create or after 0: the file"},
                         "create": {"type": "boolean", "description": "a new file"},
                         "new": {"type": "string", "description": "the new text; empty deletes"}
                     },
@@ -1553,6 +1679,22 @@ pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>>
         };
         if c.contains_key("at") {
             out.extend(at_changes(n, c)?);
+            continue;
+        }
+        // a small change of a text that the caller knows: no proof, the text stands once in the file
+        if c.contains_key("old") && c.contains_key("path") && !c.contains_key("handle") {
+            let text = |k: &str| c.get(k).and_then(Value::as_str).map(str::to_owned);
+            match (text("path"), text("old"), text("new"), c.len()) {
+                (Some(path), Some(old), Some(new), 3) => out.push(Change {
+                    at: Target::PathText { path, old },
+                    new,
+                }),
+                _ => {
+                    return Err(form(format!(
+                        "change {n}: `old` with no `at` takes `path`, `old` and `new`, all texts, and nothing else"
+                    )));
+                }
+            }
             continue;
         }
         if let Some(k) = c

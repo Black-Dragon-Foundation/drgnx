@@ -1930,10 +1930,10 @@ fn change_words(cx: &Context, rel: &str) -> String {
         Some((w, p)) => (w.as_deref(), p.clone()),
         None => (None, rel.to_owned()),
     };
-    // the hook knows the file and no proof: the form it proposes takes the proof of the read it names
-    let one = args(
+    // the hook knows the file and no line of it: the form it proposes first needs no read
+    let small = args(
         &[
-            ("at", jstr("PATH@A-B PROOF")),
+            ("path", jstr(rel.as_str())),
             ("old", jstr("…")),
             ("new", jstr("…")),
         ],
@@ -1944,10 +1944,10 @@ fn change_words(cx: &Context, rel: &str) -> String {
         _ => "mcp__drgnx__change",
     };
     format!(
-        "One call edits, checks and writes: {tool} op=edit args={one}. `at` is the path and the last line of a read \
-         ({}); in place of `old`, `from` and `to` name the first and last line of the place, whole. A new file is \
-         {{\"path\":…,\"create\":true,\"new\":…}}. Several places or files go in `changes`, a list of these, with \
-         `commit: true`.",
+        "One call edits, checks and writes: {tool} op=edit args={small}, for a small change of a text that you know \
+         (`old` once in the file). Else read ({}) and send `at` (PATH@A-B PROOF, the path and the last line of the \
+         read) with `old`, or `from` and `to`. A new file is {{\"path\":…,\"create\":true,\"new\":…}}. Several places \
+         or files go in `changes`, a list of these, with `commit: true`.",
         code_call(cx, "read", &args(&[("path", jstr(rel.as_str()))], worktree)),
     )
 }

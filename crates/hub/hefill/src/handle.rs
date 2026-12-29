@@ -379,6 +379,8 @@ impl<'a> Index<'a> {
             [at] if text.len() == 1 => Found::At(*at),
             [at] => Found::Near(*at),
             [] if here && text.len() == 1 => Found::At(start),
+            // the text moved and what is around it changed too: the refusal shows where it stands now
+            [] if !here && text.len() == 1 => Found::Near(text[0]),
             [] if here => Found::Several,
             [] => Found::Gone,
             _ => Found::Several,

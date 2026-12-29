@@ -24,7 +24,8 @@ pub const OPS: [&str; 7] = [
 ];
 
 /// The places of `change op=edit`, the one to use first.
-const PLACES: &str = "A change of edit: {at, from, to, new}, where at is PATH@A-B PROOF (the file and the last line of a \
+const PLACES: &str = "A small change of a text that you know needs no read: {path, old, new}, where old stands once in \
+the whole file and has at most 40 lines. For all else read first. A change of edit: {at, from, to, new}, where at is PATH@A-B PROOF (the file and the last line of a \
 code op=read) and from and to are the first and last line of the place, whole; also {at, old, new} (a text that stands \
 once in the range), {at, after, new} (a line, or its number), {at, lines: \"A-B\", new}, {at, new} (all of it), and \
 {at, edits: [...]} for several places. {path, after: 0, new} and {path, create: true, new} need no read; a handle (H:…) \

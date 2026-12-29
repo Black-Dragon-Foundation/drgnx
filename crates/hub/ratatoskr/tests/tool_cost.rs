@@ -51,11 +51,12 @@ const SHELL_ABSOLUTE: f64 = 0.88;
 const TOOL_FOLDER: &str = "/work/dev/workspace/organisation/repositories/project-name/.claude/worktrees/feature-name-long/";
 
 /// The ops and tasks that are still above the shell: (name, the limits of [`ratios`], why, the task). A name that is
-/// not here has the limit 1.0. A limit is a value that was measured on 2026-12-29 and 0.01 (temporary paths differ from
-/// run to run): it goes down, and up only where an answer became longer to be safe. So it did with the repair of the
-/// review of 4c7d4951ea: a proof has 12 characters, and a change says what it replaced.
+/// not here has the limit 1.0. A limit is a value that was measured on 2026-12-29 and 0.01 (the proofs and the folder
+/// names differ from run to run): it goes down, and up only where an answer became longer to be safe, or where the
+/// same question now costs less on both sides and the shell's side more. So it did with a change of a known text,
+/// which needs no read: `edit` and `find-and-change` cost fewer tokens than before and stand further above the shell.
 const LIMITS: &[(&str, [f64; 4], &str, &str)] = &[
-    ("edit", [1.34, 1.52, 1.14, 1.16], READ_FIRST, CHANGES),
+    ("edit", [1.43, 1.61, 1.21, 1.23], READ_FIRST, CHANGES),
     ("patch", [1.34, 1.25, 1.13, 1.03], ENVELOPE, CHANGES),
     ("replace", [1.74, 1.71, 1.38, 1.28], ENVELOPE, CHANGES),
     ("read", [1.06, 1.16, 1.03, 1.05], ENVELOPE, READS),
@@ -70,7 +71,12 @@ const LIMITS: &[(&str, [f64; 4], &str, &str)] = &[
         ENVELOPE,
         CHANGES,
     ),
-    ("find-and-change", [1.0, 1.11, 1.0, 1.0], ENVELOPE, CHANGES),
+    (
+        "find-and-change",
+        [1.43, 1.59, 1.16, 1.18],
+        ENVELOPE,
+        CHANGES,
+    ),
     ("follow-callers", [1.12, 1.32, 1.03, 1.06], ENVELOPE, READS),
     (
         "read-design-and-module",
@@ -96,8 +102,8 @@ const CHANGES: &str = "bl-vjq66";
 const READS: &str = "bl-5ydmm";
 
 /// The questions of no task that are more than [`ALLOWED`] above the shell: (id, how far above, the task). The highest
-/// value measured on 2026-12-29 and 8 tokens, because a proof is of a temporary path and its tokens differ from run to
-/// run; it goes down, and up only for a longer proof or a longer answer that is needed to be safe.
+/// value measured on 2026-12-29 and 8 tokens, because the proofs differ from run to run; it goes down, and up only for
+/// a longer proof or a longer answer that is needed to be safe.
 const QUESTION_LIMITS: &[(&str, f64, &str)] = &[
     ("o06", 76.0, READS),
     ("e01", 65.0, CHANGES),
@@ -177,7 +183,11 @@ fn file_tools(b: &saman::Blocking, dir: &Path, q: &Value) -> Cost {
             sum.add(Cost::of(&call, SHELL_CALL, &answer));
             continue;
         }
-        let lines = q["read"]["lines"].as_str().unwrap_or("1-10");
+        // the file tools edit only what they read: the lines are those of the read, or the ones that `tool` names
+        let lines = q["tool"]["lines"]
+            .as_str()
+            .or(q["read"]["lines"].as_str())
+            .unwrap_or("1-10");
         let (from, to) = lines.split_once('-').unwrap();
         let (from, to): (usize, usize) = (from.parse().unwrap(), to.parse().unwrap());
         let call = json!({"file_path": path, "offset": from, "limit": to + 1 - from}).to_string();
@@ -199,8 +209,8 @@ fn file_tools(b: &saman::Blocking, dir: &Path, q: &Value) -> Cost {
 }
 
 /// The code of every short proof as it is counted: a proof is of the path of a temporary folder, and the tokens of
-/// random characters differ from run to run.
-const STEADY: &str = "k3x9q0m7d2vh";
+/// random characters differ from run to run. This one counts as the mean of random codes does, about 7 tokens.
+const STEADY: &str = "kq9md37vwtz5";
 
 /// TEXT with [`STEADY`] in place of each short proof, which is the word after `@A-B `.
 fn steady(text: &str) -> String {
@@ -567,29 +577,39 @@ fn one(
         let mut shell_cost = Cost::default();
         let mut folder_cost = Cost::default();
         let tool_cost = file_tools(b, sh, q);
-        // the lines that an edit by text needs: a read, on both sides
+        // what a text change needs before it: a search that shows the text
+        if let Some(find) = q.get("find") {
+            let (_, asked) = agent.ask(b, "code", "search", json!({"text": find["word"]}));
+            cost.add(asked);
+            let script = find["script"].as_str().unwrap();
+            let out = shell(b, sh, script);
+            shell_cost.add(Cost::of(script, SHELL_CALL, &out));
+            folder_cost.add(in_folder(script, &out));
+        }
+        // the lines that a change with a proof needs: a read, on both sides
         if let Some(read) = q.get("read") {
             let path = read["path"].as_str().unwrap();
             let lines = read["lines"].as_str().unwrap();
-            // a definition's name in place of the lines: one call of ours, where the shell looks for it first
-            let asked_for = match read["symbol"].as_str() {
-                Some(symbol) => json!({"symbol": symbol}),
-                None => json!({"path": format!("{path}:{lines}")}),
-            };
-            let (text, asked) = agent.ask(b, "code", "read", asked_for);
+            let (text, asked) = agent.ask(
+                b,
+                "code",
+                "read",
+                json!({"path": format!("{path}:{lines}")}),
+            );
             cost.add(asked);
             let script = format!("sed -n '{}p' {path}", lines.replace('-', ","));
-            for script in read["find"].as_str().into_iter().chain([script.as_str()]) {
-                let out = shell(b, sh, script);
-                shell_cost.add(Cost::of(script, SHELL_CALL, &out));
-                folder_cost.add(in_folder(script, &out));
-            }
+            let out = shell(b, sh, &script);
+            shell_cost.add(Cost::of(&script, SHELL_CALL, &out));
+            folder_cost.add(in_folder(&script, &out));
             let at = at_of(path, &text);
             for c in change["changes"].as_array_mut().unwrap() {
                 c["at"] = json!(at);
             }
         }
-        change["commit"] = json!(true);
+        // the flat form of one change writes with no `commit`
+        if change.get("path").is_none() {
+            change["commit"] = json!(true);
+        }
         let change_op = q["change_op"].as_str().unwrap_or("edit");
         let before: Vec<String> = q["files"]
             .as_array()

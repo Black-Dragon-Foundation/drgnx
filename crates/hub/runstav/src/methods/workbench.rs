@@ -119,7 +119,7 @@ pub const OP_ARGS: &[OpArgs] = &[
         &[],
         &[
             "changes", "at", "path", "handle", "from", "to", "old", "after", "lines", "create",
-            "new", "commit", "message", "token",
+            "new", "edits", "commit", "message", "token",
         ],
     ),
     takes("change", "patch", &["patch"], &WRITE),

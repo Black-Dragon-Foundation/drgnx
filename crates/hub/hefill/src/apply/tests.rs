@@ -58,6 +58,7 @@ fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
         places: None,
         short: crate::handle::Index::new(&t["a.rs"]).short_key(start, end),
         was: Some(was),
+        inside: false,
     };
     // the handles name the lines as the call leaves them, and what was replaced where the count differs
     assert_eq!(
@@ -341,7 +342,7 @@ fn a_refused_edit_says_the_next_call() {
     assert!(e.contains("code op=read"), "{e}");
     for args in [
         serde_json::json!({"edits": []}),
-        serde_json::json!({"changes": [{"path": "a.rs", "old": "a", "new": "b"}]}),
+        serde_json::json!({"changes": [{"path": "a.rs", "old": "a", "new": "b", "after": 1}]}),
         serde_json::json!({"changes": [{"path": "a.rs", "new": "b"}]}),
     ] {
         let e = refused(args);
@@ -365,6 +366,7 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
         places: None,
         short: None,
         was: None,
+        inside: false,
     };
     assert_eq!(ok.line(&MAIN), format!("in {}", h(&f, 1, 2).text(&MAIN)));
     let refused = Outcome::Refused {
@@ -541,7 +543,88 @@ fn covering(text: &str, start: u32, end: u32, was: Option<(u32, u32)>) -> Outcom
         places: None,
         short: crate::handle::Index::new(text).short_key(start, end),
         was,
+        inside: false,
     }
+}
+
+/// `change` of the path, the old text and the new one, with no proof, over TEXT.
+fn old_new(text: &str, old: &str, new: &str) -> (String, Outcome) {
+    let mut t = texts(text);
+    let mut out = apply(
+        &mut t,
+        &asked(serde_json::json!([{"path": "a.rs", "old": old, "new": new}])),
+        &no_old,
+    );
+    (t.remove("a.rs").unwrap(), out.remove(0))
+}
+
+fn refused_why(out: &Outcome) -> Option<&RefuseWhy> {
+    match out {
+        Outcome::Refused { why, .. } => Some(why),
+        Outcome::In { .. } => None,
+    }
+}
+
+#[test]
+fn an_old_text_with_no_proof_goes_in_when_it_stands_once() {
+    let (text, out) = old_new("a\nfoo bar\nc\n", "foo bar", "foo baz");
+    assert_eq!(text, "a\nfoo baz\nc\n");
+    assert!(matches!(out, Outcome::In { inside: false, .. }), "{out:?}");
+}
+
+#[test]
+fn an_old_text_that_stands_twice_is_refused_with_its_lines() {
+    let file = "x\nfoo\ny\nfoo\n";
+    let (text, out) = old_new(file, "foo", "bar");
+    assert_eq!(text, file);
+    assert_eq!(refused_why(&out), Some(&RefuseWhy::ManyInFile(vec![2, 4])));
+    let (text, out) = old_new(file, "gone", "bar");
+    assert_eq!(text, file);
+    assert_eq!(refused_why(&out), Some(&RefuseWhy::NotInFile));
+    let (_, out) = old_new(file, "", "bar");
+    assert_eq!(refused_why(&out), Some(&RefuseWhy::OldEmpty));
+}
+
+#[test]
+fn an_old_text_of_more_than_forty_lines_is_refused() {
+    let lines: String = (1..=41).map(|i| format!("line {i}\n")).collect();
+    let (text, out) = old_new(&lines, &lines, "x\n");
+    assert_eq!(text, lines);
+    assert_eq!(refused_why(&out), Some(&RefuseWhy::OldTooLong));
+    assert!(out.line(&MAIN).contains("more than 40 lines"), "{out:?}");
+    let forty: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+    let (text, _) = old_new(&forty, &forty, "x\n");
+    assert_eq!(text, "x\n");
+}
+
+#[test]
+fn an_old_text_of_a_file_of_windows_ends_keeps_them() {
+    let (text, _) = old_new("a\r\nb\r\nc\r\n", "b", "B\nD");
+    assert_eq!(text, "a\r\nB\r\nD\r\nc\r\n");
+}
+
+#[test]
+fn an_old_text_inside_a_longer_name_is_said() {
+    let (text, out) = old_new("let total = 1;\n", "tot", "sub");
+    assert_eq!(text, "let subal = 1;\n");
+    assert!(out.line(&MAIN).ends_with(INSIDE), "{}", out.line(&MAIN));
+}
+
+#[test]
+fn unsaved_text_of_the_editor_is_the_files_text_for_an_old_text() {
+    let changes = asked(serde_json::json!([{"path": "a.rs", "old": "typed", "new": "x"}]));
+    let held = |text: &str| {
+        vec![(
+            "a.rs".to_owned(),
+            std::sync::Arc::<[u8]>::from(text.as_bytes()),
+        )]
+    };
+    let (at, why) = on_unsaved(&changes, &held("typed\n")).unwrap();
+    assert_eq!(at, 0);
+    assert!(why.contains("not saved"), "{why}");
+    let (_, why) = on_unsaved(&changes, &held("typed typed\n")).unwrap();
+    assert!(why.contains("stands at lines 1, 1"), "{why}");
+    assert_eq!(on_unsaved(&changes, &[]), None);
 }
 
 /// A short proof whose text was swapped into another place of the file writes nothing, by any form of the change.
@@ -575,6 +658,32 @@ fn a_changed_line_keeps_its_own_line_end() {
     }];
     apply(&mut t, &changes, &no_old);
     assert_eq!(t["a.rs"], "one\nTWO\r\nthree\n");
+}
+
+/// A file of `\r\n` with no line end at its end keeps `\r\n` when its last lines change and when lines go below them.
+#[test]
+fn a_file_of_windows_ends_keeps_them_at_its_last_line() {
+    let f = "a\r\nb";
+    let mut t = texts(f);
+    let changes = [Change {
+        at: Target::Handle(h(f, 1, 2)),
+        new: "x\ny".to_owned(),
+    }];
+    apply(&mut t, &changes, &no_old);
+    assert_eq!(t["a.rs"], "x\r\ny");
+}
+
+#[test]
+fn lines_below_a_last_line_of_windows_get_the_same_end() {
+    let f = "a\r\nb";
+    let mut t = texts(f);
+    let out = apply(
+        &mut t,
+        &asked(serde_json::json!([{"path": "a.rs", "after": 2, "new": "c"}])),
+        &no_old,
+    );
+    assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
+    assert_eq!(t["a.rs"], "a\r\nb\r\nc");
 }
 
 #[test]

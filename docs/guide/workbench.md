@@ -103,9 +103,11 @@ that drgnx runs): commit or discard first.
   places (the answer names them), and for another checkout or path (the answer says which `worktree` to pass). A range
   whose text stands twice in the file gets the longer proof `HASH.K.WINDOW` (above), which is also accepted.
 - **`change`** puts changes into the overlay. Op `edit` takes `changes`, or the keys of ONE change as its `args`: that
-  one is checked and written at once (`commit: false` keeps it in the overlay). Each change names its place and gives the `new`
-  text. After a read, the place is `at` (`PATH@A-B PROOF`, the path and the last line of the read) with one of:
-  text. After a read, the place is `at` (`PATH@A-B PROOF`, the path and the last line of the read) with one of:
+  one is checked and written at once (`commit: false` keeps it in the overlay). A change with no proof of a line
+  (`create`, `after: 0`, a patch) that writes and names no `worktree` is refused when the project has more than one
+  checkout; the answer of a write with no `worktree` then names the checkout. Each change names its place and gives
+  the `new` text. After a read, the place is `at` (`PATH@A-B PROOF`, the path and the last line of the read) with one
+  of:
   - `from` and `to`: the first and the last line of the place, whole and with their spaces; `from` alone takes its own
     lines. A text that stands more than once in the range is refused with the lines where it stands (two lines may name
     a place). `from` alone on the first line of a body, with a whole new body, is refused: give `to`.
@@ -114,6 +116,12 @@ that drgnx runs): commit or discard first.
   - `lines: "A-B"`: those lines of the range, in the file's line numbers. Nothing: all of the range.
   - `edits: [...]`: several of these places of one `at`, in one entry.
 
+  **A small change with no read.** `{path, old, new}` names no proof: `old` must stand exactly once in the whole file
+  and has at most 40 lines. A text that stands in more places is refused with their lines; one that is not there is
+  refused too, so of two agents that change the same text the second one finds it gone. A match inside a longer name is
+  said. Text that your editor holds and has not saved counts as the text of the file, and nothing is written under it.
+  A file that you may not see is refused the same way whether it holds the text or not. There is no form of this for a
+  whole file or for all places: that is `replace`.
   A handle (`H:…`) of a search, symbols, outline or usages answer stands for `at`, with `lines` or `after`, or alone.
   With no read: `{path, after: 0}` (the start of a file) and `{path, create: true}` (a new file). The proof covers all
   of its range: when one of its lines changed, the place is refused, also when the part you named did not change. A

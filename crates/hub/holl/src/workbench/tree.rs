@@ -207,6 +207,47 @@ fn take_handle(handle: &mut Value, call: Option<&str>, by: By) -> Result<(), Str
     Ok(())
 }
 
+/// Whether each change of a `change` OP with ARGS carries a proof of the lines that it changes. A new file, a line
+/// named by its number alone, a text of a patch or of a file list carry none: they apply in any checkout.
+fn proven(op: &str, args: &Value) -> bool {
+    let proof = |v: &Value| {
+        v.as_str().is_some_and(|text| {
+            hefill::handle::is_proven(hefill::handle::untagged(text).0)
+                || Checkout::main().unsalt(text).is_some()
+        })
+    };
+    match op {
+        "edit" => args["changes"].as_array().is_some_and(|all| {
+            !all.is_empty() && all.iter().all(|c| proof(&c["at"]) || proof(&c["handle"]))
+        }),
+        "replace" => args["handles"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty() && all.iter().all(proof)),
+        _ => false,
+    }
+}
+
+/// The name of the main checkout of OWN's repository and the names of its linked ones; none for a repository with one
+/// checkout.
+async fn checkouts_of(own: PathBuf) -> Option<(String, Vec<String>)> {
+    crate::clock::blocking(move |b| {
+        let main = muninn::search::checkout::place(b, &own)?.main;
+        let name = |p: &Path| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let linked: Vec<String> = kvedja::agents_kit::hook::worktrees_of(b, &main)
+            .iter()
+            .map(|p| name(p))
+            .collect();
+        (!linked.is_empty()).then(|| (name(&main), linked))
+    })
+    .await
+    .ok()
+    .flatten()
+}
 /// A flat `change op=edit`, the keys of one change beside `commit`, as the list form with that one change; it is
 /// written at once, `commit: false` keeps it in the overlay. Any other call stays as it is.
 pub(super) fn one_edit(tool: &str, op: &str, args: &mut Value) {
@@ -506,6 +547,7 @@ pub(crate) async fn agent_call(
     }
     no_null_worktree(&mut args);
     let worktree = args.as_object_mut().and_then(|o| o.remove("worktree"));
+    let unnamed = worktree.is_none();
     let agent = match top_of(f, &home).await {
         Some(top) => top,
         None => real(&home).await,
@@ -527,6 +569,22 @@ pub(crate) async fn agent_call(
     };
     let mut proofs = Vec::new();
     one_edit(tool, op, &mut args);
+    // a write that names no `worktree`, in a repository where it could have meant another one
+    let other = match tool == "change" && unnamed && args["commit"] == true {
+        true => checkouts_of(root.clone()).await,
+        false => None,
+    };
+    if let Some((main, linked)) = &other
+        && !proven(op, &args)
+    {
+        let shown: Vec<&str> = linked.iter().take(5).map(String::as_str).collect();
+        return refused(format!(
+            "this change carries no proof of a line and names no `worktree`, and the project has {} checkouts: pass \
+             `worktree` ({}; the main one: {main}). Nothing is changed",
+            linked.len() + 1,
+            shown.join(", ")
+        ));
+    }
     if tool == "change" {
         if let Err(why) = one_checkout(f, &root, &agent, &args).await {
             return refused(why);
@@ -544,7 +602,14 @@ pub(crate) async fn agent_call(
         op,
         args,
     };
-    let answer = laekr::overlay::serve::serve(&**f, By::Agent, call).await;
+    let mut answer = laekr::overlay::serve::serve(&**f, By::Agent, call).await;
+    if let Some((main, _)) = &other
+        && !answer.refused
+    {
+        answer.text = answer
+            .text
+            .replacen("written: ", &format!("written in {main}: "), 1);
+    }
     // only a proof that names no lines here can name the lines of another checkout: no other refusal looks there
     if !answer.refused || proofs.is_empty() || !answer.text.contains("refused (hash differs)") {
         return answer;

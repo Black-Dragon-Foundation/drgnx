@@ -7,10 +7,12 @@ description: How to change files: drgnx's `change` tool for many places, your Re
 
 ## One place: one call
 
-Read with `code op=read`, then `change op=edit args={at: "PATH@A-B PROOF", old, new}`: the keys of one change are the
-args, with no list. It is checked and written to the disk in this one call (`commit: false` keeps it in your overlay).
-`at` is the path with the last line of the read; `code op=read args={symbol: "NAME"}` gives a definition's text and
-that line at once.
+A small change of a text that you know needs no read: `change op=edit args={path, old, new}`. `old` must stand once
+in the whole file and has at most 40 lines; else the answer names the lines where it stands. For all else, read with
+`code op=read`, then `change op=edit args={at: "PATH@A-B PROOF", old, new}`: the keys of one change are the args,
+with no list. Both are checked and written to the disk in this one call (`commit: false` keeps the change in your
+overlay). `at` is the path with the last line of the read; `code op=read args={symbol: "NAME"}` gives a definition's
+text and that line at once.
 
 ## Several places or files: one `change` call
 
@@ -26,6 +28,7 @@ files that they cover.
 
 | You want | Use |
 |---|---|
+| a small change of a text that you know | `change op=edit args={path, old, new}`: `old` once in the file, at most 40 lines |
 | edit lines that `code op=read` showed | `change op=edit args={changes: [{at: "PATH@A-B PROOF", from, to, new}]}`: `at` is the path with the last line of the read; `from` and `to` are the first and last line of the place, whole and with their spaces; also `{at, old, new}` (a part of a line), `{at, after: "line", new}`, `{at, lines: "A-B", new}` and `{at, new}` (all of it). `edits: [...]` makes several places of one `at` |
 | new lines at a place with no read | `{path, after: 0, new}` at the start, or `{path, create: true, new}` |
 | one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:all` or `crates/**/*.rs:all`; the answer counts each file, `show: true` lists the changed lines |

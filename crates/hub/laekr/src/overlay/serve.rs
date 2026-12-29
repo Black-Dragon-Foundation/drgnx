@@ -223,6 +223,12 @@ async fn write_now(
             answer.text.push_str(&why);
         }
     }
+    // a token whose check saw other texts lets nothing through: its other files stay where they are, and that is said
+    if seat.token.is_some() && made.allowed.is_empty() {
+        answer.text.push_str(
+            "\nthe token did not fit any more: its check saw other texts, so its other files are not written",
+        );
+    }
     answer
 }
 
@@ -238,6 +244,12 @@ pub(super) fn written_line(what: &str, also: &[&str], rest: &str) -> String {
     format!("written: {what}{also}{rest}")
 }
 
+/// An error of the hub itself does not say whether a file was written: WHY, and how to look.
+pub(super) fn not_known(why: &str) -> String {
+    format!(
+        "{why}\nit is not known if the files are written: compare the disk with your change, then `tx op=status`"
+    )
+}
 /// What the commit of MADE said after its count of files; else why nothing is written, and whether files are or can
 /// be on the disk all the same.
 async fn write_made(
@@ -264,10 +276,9 @@ async fn write_made(
     if let Some(message) = message {
         args["message"] = serde_json::json!(message);
     }
-    // an error of the hub itself does not say whether a file was written
     let (done, written) = commit_of(f, by, svc, seat, &args)
         .await
-        .map_err(|e| (e.to_string(), true))?;
+        .map_err(|e| (not_known(&e.to_string()), true))?;
     if done.refused {
         return Err((done.text, written));
     }
@@ -782,6 +793,13 @@ async fn outcomes(
         return Ok(refused(why));
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
+    // unsaved text counts as the file's text, and nothing is written under it
+    if let Some((i, why)) = hefill::apply::on_unsaved(&changes, &unsaved.texts) {
+        return Ok(refused(format!(
+            "nothing of this call is written: correct the refused changes and send the whole call again\n{}. {why}",
+            i + 1
+        )));
+    }
     let out = svc.overlay_edit(seat, changes.clone()).await?;
     if let Some(made) = saman::lock(&seat.made).as_mut() {
         made.plain = plain_of(&out, &seat.checkout);
@@ -794,6 +812,7 @@ async fn outcomes(
 /// the agent must see.
 pub(super) fn plain_of(out: &[Outcome], checkout: &Checkout) -> Option<String> {
     let mut each: Vec<(String, Vec<String>)> = Vec::new();
+    let mut cuts = false;
     for o in out {
         let Outcome::In {
             handle,
@@ -801,11 +820,13 @@ pub(super) fn plain_of(out: &[Outcome], checkout: &Checkout) -> Option<String> {
             replaced: None,
             short,
             was,
+            inside,
             ..
         } = o
         else {
             return None;
         };
+        cuts |= inside;
         let said = match handle.end >= handle.start {
             true => checkout.short_line(Some(&handle.path), handle, *short),
             false => handle.path.clone(),
@@ -826,7 +847,8 @@ pub(super) fn plain_of(out: &[Outcome], checkout: &Checkout) -> Option<String> {
             false => format!("{proof} (was {})", was.join(", ")),
         })
         .collect();
-    (!each.is_empty()).then(|| each.join(", "))
+    let note = if cuts { hefill::apply::INSIDE } else { "" };
+    (!each.is_empty()).then(|| format!("{}{note}", each.join(", ")))
 }
 
 /// The answer to CHANGES with their outcomes OUT: all of them went in, or the call is refused and none did.

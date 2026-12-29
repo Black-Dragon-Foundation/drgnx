@@ -4,7 +4,7 @@
 //! test-pattern: real store (D). One service for each test; nothing sleeps.
 
 use super::*;
-use crate::overlay::serve::{earlier, plain_of, stands, written_line};
+use crate::overlay::serve::{earlier, not_known, plain_of, stands, written_line};
 
 /// A change that puts fewer lines back than it replaced says which lines it replaced.
 #[test]
@@ -140,6 +140,16 @@ fn the_line_of_a_write_keeps_what_the_commit_said() {
     );
 }
 
+/// An error of the hub during a write is not "not written": it says that nobody knows, and how to look.
+#[test]
+fn an_error_of_the_hub_in_a_write_says_how_to_look() {
+    let said = not_known("the disk is busy");
+    assert!(said.starts_with("the disk is busy\n"), "{said}");
+    assert!(
+        said.contains("not known") && said.contains("tx op=status"),
+        "{said}"
+    );
+}
 #[test]
 fn a_change_of_another_call_between_the_edit_and_the_check_is_not_written() {
     let d = tempfile::tempdir().unwrap();

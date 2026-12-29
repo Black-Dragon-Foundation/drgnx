@@ -175,7 +175,8 @@ fn target_path(t: &Target) -> &str {
         Target::Range { path, .. }
         | Target::Bare { path, .. }
         | Target::Insert { path, .. }
-        | Target::NewFile { path } => path.as_str(),
+        | Target::NewFile { path }
+        | Target::PathText { path, .. } => path.as_str(),
     }
 }
 
