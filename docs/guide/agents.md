@@ -105,7 +105,7 @@ changed entry as drift.
 |---|---|---|
 | `pre-bash` | before a shell command | judges it by the rules below; a refusal names the call to make instead |
 | `pre-monitor` | before a Monitor | the wait rule only (a Monitor already runs in the background) |
-| `pre-grep` | before a Grep, Glob or Read | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`); a Read of a file that Hrafn holds is refused (`deny-read-file`) and names the `code op=read` call with the same lines (a file Hrafn does not hold is allowed) |
+| `pre-grep` | before a Grep, Glob or Read | judges a Grep as the shell's grep (a content search, a file list or a count over code is refused); a Glob lists names and is always allowed (`allow-glob`); a Read of a file that Hrafn holds is refused (`deny-read-file`) and names the `code op=read` call with the same lines (a file Hrafn does not hold is allowed) |
 | `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file of the agent's overlay (`deny-overlay`), a mirror of the hub's records, and a file that Hrafn holds (`deny-edit-file`) |
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
@@ -162,7 +162,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 | The command | Refused as | The refusal names |
 |---|---|---|
-| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `code op=usages` and `code op=symbols` for a name, `code op=search` for a string; a count or a file list (`grep -c`, `-l`) is allowed. Code is a repository inside the project, or the project's own folder when the hub serves no repository inside it (then only Markdown keeps its grep) |
+| a name or an exact string grepped over code, also to count or to list files (`grep -rn 'create_dir_all' crates`, `grep -rlF a app crates`) | `deny-name` | the one `code op=search` call that answers it: `any` with the words, `mode`, `answer` (`files` for `-l`, `count` for `-c`), `path` or `include`; for one name, its definition by `code op=symbols` too. A regex over code is refused with the same call in `mode: "regex"`. Code is a repository inside the project, or the project's own folder when the hub serves no repository inside it (then only Markdown keeps its grep) |
 | a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `code op=symbols args={name: "dial", match: "exact"}`, or `args={names: ["A","B"]}` |
 | a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `code op=symbols` or `code op=outline`, then a Read with offset and limit |
 | a regex search over the project's files | `deny-regex` | `code op=search` with a question |
@@ -186,7 +186,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
   (a local note, a build log). This needs an open index: without it, the rules of `agents/can-answer` alone decide. A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
   allows the search (there is no Hrafn to call instead).
-- **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
+- **Allowed:** names and exact strings in docs, kb and plans; over code, `-L`, `-v` and a count of every line. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git
   worktrees) count.
 - **The wait rule** refuses a sleep chain in the foreground, and lets a bare `sleep` and a chain that already runs in the

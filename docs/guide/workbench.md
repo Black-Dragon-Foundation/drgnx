@@ -124,9 +124,9 @@ that drgnx runs): commit or discard first.
   `path:line@hash` as a search answer gives it, or `path:all` for a
   whole file. A path with `*` and `:all` (`crates/**/*.rs:all`) names each file of the worktree that the glob matches:
   no file on the deny-list (the answer says how many it left out), at most 500 files, and a file with no match is not an error. A glob with no `/` matches at any
-  depth. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
-  When the line has another text now, `replace` refuses the place: search again. A ranked hit ends in a handle, which
-  does the same for all its lines. Give `old` and
+  depth. An exact line of a `code search` answer to an agent with `handles: true` reads `path:line@hash: text`; the hash
+  is of that line. When the line has another text now, `replace` refuses the place: search again. A ranked hit of such
+  an answer ends in a handle, which does the same for all its lines. Give `old` and
   `new` (literal text; with `word`, only whole words), or a structural `pattern` and its `rewrite` (only for a language
   with a grammar; a match belongs to a place when it begins in its lines).
   - All places are found on the text before the call. So a place that adds lines does not move the next one. Two places
@@ -292,8 +292,8 @@ its key. So use one writing agent for each worktree: give each agent that edits 
 - Your own `drgnx change` and `tx` compare the tag of a handle with the checkout of `--root`, so you can give them a
   handle from an agent's answer.
 - In a folder where git cannot say which checkout it is (a broken or pruned `.git`, a bare repository named by `.git`,
-  a repository of another owner, no `git` on the PATH), `code` answers with no handles and ends with one line
-  `no handles:` and git's words; `code read` by path works, and by a handle whose proof names the text of its lines.
+  a repository of another owner, no `git` on the PATH), `code` answers with no handles, and a `read` or a call with
+  `handles: true` ends with one line `no handles:` and git's words; `code read` by path works, and by a handle whose proof names the text of its lines.
   `change`, `tx check`, `tx commit` and `tx rebase` refuse with git's words; `tx status` and `tx discard` work, so you
   see and drop an overlay that was made before.
 
