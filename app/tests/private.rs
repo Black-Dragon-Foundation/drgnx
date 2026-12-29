@@ -248,7 +248,7 @@ fn a_kept_text_of_a_private_file_has_no_copy_of_the_files_text() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let rt = pool();
-        let (mut stub, mut app, file) = in_file(b, &rt, dir, "TOKEN=abc");
+        let (stub, mut app, file) = in_file(b, &rt, dir, "TOKEN=abc");
         for (word, theirs) in [("denied", "TOKEN=def"), ("normal", "TOKEN=ghi")] {
             stub.answer(ASKS, says(word));
             common::type_keys(&mut app, b, 1, "my ");

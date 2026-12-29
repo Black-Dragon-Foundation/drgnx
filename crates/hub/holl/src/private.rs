@@ -248,7 +248,7 @@ mod tests {
         let (end, ended) = std::sync::mpsc::channel::<()>();
         let ask = {
             let questions = questions.clone();
-            move || {
+            move |_: &saman::Blocking| {
                 questions.ask(1, || {
                     started.send(()).unwrap();
                     ended.recv().unwrap();
@@ -260,7 +260,7 @@ mod tests {
         is_running.recv().unwrap();
         let second = {
             let questions = questions.clone();
-            saman::spawn_thread("test:second", move || questions.ask(1, || 2)).unwrap()
+            saman::spawn_thread("test:second", move |_| questions.ask(1, || 2)).unwrap()
         };
         // the second caller holds the running question (the map, the first and itself), or has asked on its own
         let holders = || saman::lock(&questions.open).get(&1).map(Arc::strong_count);
