@@ -33,6 +33,7 @@ impl<W: Write + 'static> Serve<W> {
             && !self.look_due
             && self.look_again.is_none()
             && !self.disk.event_owed
+            && self.disk.pending.is_empty()
             && !self.disk.pass.running()
     }
 

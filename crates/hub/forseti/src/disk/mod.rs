@@ -339,6 +339,9 @@ pub struct ClassUse {
     pub items: u32,
     pub bytes: u64,
     pub evictable_bytes: u64,
+    /// How many of the items have a size that is not read: `bytes` is no size of the kind then.
+    #[serde(default)]
+    pub measuring: u32,
 }
 
 /// ITEMS per kind at NOW under PINS, in [`ItemKind::ALL`]'s order; a kind with no item is left out.
@@ -365,6 +368,7 @@ pub fn classes(items: &[DiskItem], now: u64, pins: &Pins, p: &policy::DiskPolicy
                 items: of.len() as u32,
                 bytes: of.iter().map(|i| weights.weight(&i.id)).sum(),
                 evictable_bytes,
+                measuring: of.iter().filter(|i| !i.sizing.settled()).count() as u32,
             })
         })
         .collect()
@@ -434,6 +438,10 @@ pub struct DiskReport {
     /// live item for it, and this names what holds the rest and the biggest pool folder (none: every budget met).
     #[serde(default)]
     pub quota_short: Option<QuotaShort>,
+    /// Why a build starts from an older result than the last one: the results whose parts did not become one folder, and the
+    /// parts whose files could not be made durable, a line each. Empty: nothing is wrong.
+    #[serde(default)]
+    pub stuck: Vec<String>,
 }
 
 /// A budget that no removal can meet ([`plan::Shortfall`] on the wire): BUDGET (the quota, a kind's `max`, `total`) stays

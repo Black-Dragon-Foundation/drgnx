@@ -229,6 +229,7 @@ mod refused_starts;
 mod reread;
 mod results;
 mod returned;
+mod sizes;
 mod trigger;
 mod wire;
 
@@ -1683,6 +1684,16 @@ fn hello(b: &saman::Blocking, s: &mut Serve<Out>) {
             hub_id: "hubA".into(),
         },
     );
+}
+
+/// REG's policy with an event that reads one size in one go, and at most QUOTA bytes.
+fn one_size_a_read(b: &saman::Blocking, reg: &mut Register, quota: Option<u64>) {
+    let role = forseti::MachineRole::Dedicated;
+    let own = Default::default();
+    let mut p = forseti::disk::policy::resolve(1000 * GB, role, &own, Default::default()).0;
+    p.measure_budget_s = 0;
+    p.quota = quota;
+    reg.set_policy(b, &p).unwrap();
 }
 
 /// [D] §4.8, batch 4: below the stop floor an offer is refused with the numbers (a pass holds no job) and that event

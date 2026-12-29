@@ -698,6 +698,12 @@ fn est_in(est: &KeyEstimate, mode: Mode, ceiling_mib: u64, pause_swap_mib: u64) 
     }
 }
 
+/// What a start asks for with the estimate EST_MIB: the estimate and its cache margin, `max(CACHE_MARGIN_MIB, 10 %)`. The room
+/// formula ([`fits`]) admits a job with it, and a pause asks by it whether a job took more than it was given (`rank::to_pause`).
+fn start_need(est_mib: u64, cache_margin_mib: u64) -> u64 {
+    est_mib + est_mib.div_ceil(10).max(cache_margin_mib)
+}
+
 /// The one room formula (the manager's call, 2026-12-20): whether a job with estimate EST, which declares at least
 /// MIN_MIB, fits a runner whose controller said FRAME, when FREE_MIB MiB are free for jobs: the memory terms of the start
 /// rule (5.3.3, rules 2 and 3 and the ceiling). The controller's start rule, the runner's admission ([`admit_room`]) and
@@ -718,8 +724,9 @@ pub fn fits(
         frame.mode
     };
     let e = est_in(est, mode, frame.ceiling_mib, frame.pause_swap_mib).max(min_mib);
-    let margin = e.div_ceil(10).max(frame.cache_margin_mib);
-    let need = frame.need_here(e + margin).max(min_mib);
+    let need = frame
+        .need_here(start_need(e, frame.cache_margin_mib))
+        .max(min_mib);
     if free_mib <= need as i64 {
         return Err(WaitReason::NoRoom {
             need_mib: need,

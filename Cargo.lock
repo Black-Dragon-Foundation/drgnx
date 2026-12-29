@@ -7427,6 +7427,7 @@ version = "0.1.0"
 dependencies = [
  "draugr",
  "eitri",
+ "hlidskjalf",
  "lykill",
  "proptest",
  "raun",
@@ -8020,6 +8021,7 @@ dependencies = [
 name = "stund"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "proptest",
  "rustix",
  "skuld",

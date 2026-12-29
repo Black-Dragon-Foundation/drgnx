@@ -75,6 +75,7 @@ fn a_seed_into_a_live_store_is_refused() {
         let spec = StoreSpec {
             path: path.clone(),
             mode: Mode::ReadWrite { file_mode: 0o600 },
+            must_exist: false,
             schema: Some(&SEEDED),
         };
         let (store, handle) = Store::spawn(b, spec).unwrap();

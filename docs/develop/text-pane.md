@@ -128,7 +128,8 @@ that a thread reads, and `app/tests/many.rs` compares that count for files and c
 `crates/ui/mynd/src/view/lines.rs` has the edits that know lines: the indent, Enter, and the commands that delete, move, copy,
 join and open lines. A line that two cursors are in is changed once.
 
-- The indent of a file is what the status bar says (`indent_of`: the first 200 lines). A file with none gets 4 spaces.
+- The indent of a file is what the status bar says (`indent_of`: the first 200 lines). A file with none gets 4 spaces
+  (`Indent::NEW`), and the status bar says so; a file with none that takes no edit says nothing.
 - Tab goes to the next level at a cursor. With a selection over more than one line it indents these lines, but not the empty
   ones.
 - Enter starts the new line with the blanks of the line before. After an opening bracket with nothing after it, it adds one
@@ -274,17 +275,52 @@ lines until the next change that differs there.
 
 | What happens | What the user sees |
 |---|---|
-| The file changes | the new text; with text that is not saved, that text stays, one notice says so, and a save is refused |
+| The file changes and nothing is unsaved | the new text |
+| The file changes on other lines than the unsaved text | the new lines come in, with marks |
+| The file changes on the same lines, on another branch, or cannot be compared | the unsaved text stays, and the strip asks |
 | The file is cut short | the new text and one notice |
-| The file is deleted | the last text stays, one warning, and the tab's name crossed out; it is read again when the file comes back |
+| The file is deleted | the last text stays, and its name is crossed out in the tab and in the Explorer, which keeps its row (`Explorer::lost_in`) while a tab has the text; with nothing unsaved one warning, else the strip; it is read again when the file comes back |
 | A first read finds no text to show (no permission, not text, links in a circle) | an empty state with the reason |
-| A later read of a file that shows fails | the last text stays, and one notice says why |
+| A later read of a file that shows fails, with nothing unsaved | the last text stays, and one notice says why |
+
+What a document does with a new text of its file is in [documents](documents.md), "The file changed". The view draws the
+blocks that came in (`Document::came_lines`, `crates/ui/mynd/src/view/rows.rs`): a ground for the lines, a bar where lines
+went away, and marks on the scroll bar. A block has no marks any more when the user's main cursor comes to it.
 
 The end of a watch or of a file's mapping can wait for a folder that does not answer, so a closed file is let go on a
 thread of its own. A tab that closes stops its read.
 
-`App::mark_file_tabs` is the one writer of a file tab's icon and of its `deleted` mark. A notice is dismissed by its close
-button (`notices.dismiss`).
+`App::mark_file_tabs` is the one writer of a file tab's icon and of its `deleted` mark; `Explorer::set_marks` gives the Explorer
+the same truth. A notice is dismissed by its close button (`notices.dismiss`). A notice that names a path has the path as its
+last line and the action `notices.copy-path`: the card gives the path one row, whose folder is cut and whose last name is
+whole, and the button copies it. A save that set another text aside has one such notice for each file that it kept.
+
+## The strip
+
+`app/src/strip.rs` says what happened to the file of a text that is not saved. The document's state is the only truth:
+`ask_of` gives the question from it, and the strip, the words of the status bar and the notice are made from that. The part is
+`app/chrome/strip.luau`, between the tabs and the breadcrumb of each group. Its model (`Strip`) is written by
+`Chrome::sync_groups`. So each pane of the file has the strip, and one choice ends all of them.
+
+- **A choice** is a job (`App::choose_text`): it asks for the state first, so a second press does nothing. A text that leaves
+  the window is in a file of its own (`skra::KeptText`) before the document lets go of it.
+- **"Keep mine"** is a merge with the user's side at each conflict ([documents](documents.md), "The file changed"). When the two
+  texts cannot be joined (`Document::keeps_whole`), the strip has the word `whole` and other words, as the whole text stays then.
+- **A save** while the strip asks writes nothing: `App::save_asks` gives the keys to the strip's first button, and the status
+  bar says why (`Told::refused`, for as long as that question stands). A save that failed is another question: there a save
+  tries again.
+- **The keys.** `strip.focus` goes to the first button. Enter in the text types a new line, always. Esc in the strip goes back
+  to the text (`App::leave_strip`). A character that is typed in the strip goes into the text, and the keys with it
+  (`App::field_input`).
+- **A narrow pane.** `ui.strip` gives way in a fixed order: the buttons go to a second row, the second sentence goes, then the
+  names end in an ellipsis. A button is never cut. The warning that a choice replaces the whole file (`Strip::warns`, for
+  `whole` and `text`) is never cut and never goes: it has a row of its own when it does not fit beside the first sentence.
+- **The compare view** (`app/src/pane/compare.rs`) takes the place of the text in one tab. Its rows are made off the UI thread
+  and are of the texts of now: `App::sync_compares` asks again when a text is another one. A change shows one line before it
+  and two after it. A line shows 2,000 characters at most, and a view 5,000 rows.
+- **Files that no pane shows** have one notice (`App::say_changed`), again for each new question. `file.open-changed` opens the
+  file, or a list when there are more. The list takes the notice away; the status bar goes on saying how many there are.
+- **Kept texts** (`app/src/kept.rs`) is a list in the palette's card. The folder is read each time the list opens.
 
 ## Huge files
 

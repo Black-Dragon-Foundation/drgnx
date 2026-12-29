@@ -334,6 +334,7 @@ impl History {
             StoreSpec {
                 path: db_path.to_path_buf(),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: Some(&store::SCHEMA_CHAIN),
             },
             disks,

@@ -100,17 +100,36 @@ impl Row {
         }
     }
 
+    /// The stretch from right to left that a cursor at column COL is in: the numbers of its first and last edges.
+    fn turned_at(&self, col: u32) -> Option<(usize, usize)> {
+        if self.turned.is_empty() || col < self.first.0 || col > self.end().0 {
+            return None;
+        }
+        let i = self.rest.partition_point(|e| e.0 <= col);
+        self.turned
+            .iter()
+            .copied()
+            .find(|t| (t.0..t.1).contains(&i))
+    }
+
     /// Where a cursor at column COL is: at the edge where the character after it starts. A column inside a wide character
     /// is at its start.
     pub fn x_of(&self, col: u32) -> i32 {
         let x = self.edge_of(col);
-        if self.turned.is_empty() || col < self.first.0 || col > self.end().0 {
-            return x;
-        }
-        let i = self.rest.partition_point(|e| e.0 <= col);
-        match self.turned.iter().find(|t| (t.0..t.1).contains(&i)) {
+        match self.turned_at(col) {
             Some(t) => self.edge(t.0).1 + self.edge(t.1).1 - x,
             None => x,
+        }
+    }
+
+    /// The left side of a cursor CARET px wide at column COL: it stands on the character after it, which in a stretch from
+    /// right to left is at the left of the edge. So it never hides a thin character before it.
+    pub fn caret_x(&self, col: u32, caret: i32) -> i32 {
+        let x = self.x_of(col);
+        if self.turned_at(col).is_some() {
+            x.saturating_sub(caret)
+        } else {
+            x
         }
     }
 
@@ -201,7 +220,7 @@ impl Row {
     /// The column at the left edge of a view WIDTH px wide in which a cursor CARET px wide at column COL shows, when
     /// column LEFT is at the edge now: the view moves as little as it must.
     pub fn side(&self, col: u32, left: u32, width: i32, caret: i32) -> u32 {
-        let at = self.x_of(col);
+        let at = self.caret_x(col, caret);
         // the column whose edge the cursor is at, in the order of the text
         let col = if self.turned.is_empty() {
             col
@@ -283,6 +302,7 @@ mod tests {
                 })
                 .collect(),
             color: 0,
+            masks: glitnir::masks::Masks::default(),
             clip: Rect::new(Px(0), Px(0), Px(0), Px(0)),
             ellipsis: None,
         }
@@ -304,6 +324,9 @@ mod tests {
         let row = turned();
         let at: Vec<i32> = (0..=8).map(|col| row.x_of(col)).collect();
         assert_eq!(at, [0, 10, 60, 50, 40, 30, 60, 70, 80]);
+        // the cursor stands on that character, also when it is drawn at its right side
+        let left: Vec<i32> = (0..=8).map(|col| row.caret_x(col, 2)).collect();
+        assert_eq!(left, [0, 10, 58, 48, 38, 28, 60, 70, 80]);
         // a press beside a letter goes to that place
         for (x, col) in [(1, 0), (11, 1), (49, 3), (38, 4), (31, 5), (68, 7)] {
             assert_eq!(row.col_near(x, 1000), col, "at {x}");
@@ -328,10 +351,10 @@ mod tests {
     #[test]
     fn a_view_moves_to_a_cursor_in_text_from_right_to_left() {
         let row = turned();
-        // 32 px wide: the cursor at column 5 is at x 30, the one at column 2 at x 60
+        // 32 px wide: the cursor at column 5 is at x 28, the one at column 2 at x 58
         assert_eq!(row.side(5, 0, 32, 2), 0);
         assert_eq!(row.side(2, 0, 32, 2), 3);
-        assert_eq!(row.side(5, 6, 32, 2), 3);
+        assert_eq!(row.side(5, 6, 32, 2), 2);
     }
 
     #[test]

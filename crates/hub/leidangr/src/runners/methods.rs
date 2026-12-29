@@ -5,6 +5,7 @@
 //! publishes one change of `runners` on the bus (naming the runners) and tells the machine registry which runners there are.
 
 use crate::host::{HandlerSetting, Host, unanswered};
+use crate::runners::telemetry::Onward;
 use runstav::line::REPLY_BUDGET;
 use runstav::methods::Empty;
 use runstav::methods::jobs_q::{
@@ -449,6 +450,7 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Er
             free: v.free,
             total: v.total,
             ours: v.ours,
+            measuring: v.measuring,
             counted: v.counted,
             quota: v.quota,
             btrfs_unallocated: v.btrfs_unallocated,
@@ -472,6 +474,7 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Er
                 .collect(),
             ephemeral: v.ephemeral,
             unknown: v.unknown.clone(),
+            stuck: v.stuck.clone(),
             stop_floor: v.policy.as_ref().map(|p| p.stop_floor),
             clean_below: v.policy.as_ref().map(|p| p.clean_below),
             clean_to: v.policy.as_ref().map(|p| p.clean_to),
@@ -484,6 +487,7 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Er
                     items: c.items,
                     bytes: c.bytes,
                     evictable_bytes: c.evictable_bytes,
+                    measuring: c.measuring,
                     budget: v.policy.as_ref().map(|p| p.budget(c.kind)),
                 })
                 .collect(),
@@ -497,6 +501,7 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Er
                         kind: i.kind.name().into(),
                         owner: i.owner.clone(),
                         bytes: i.bytes,
+                        measuring: !i.sizing.settled(),
                         last_used: i.last_used,
                         // an item the runner refused to remove says why, until the runner reports it changed
                         state: match v.refused.get(&i.id) {
@@ -644,10 +649,10 @@ pub async fn telemetry_range<H: Host>(
         TELEMETRY_LIMIT_MAX,
         &scope,
     )?;
-    let from = match after_key::<u64>(&page)? {
-        Some(at) if at > p.from && at < p.to => at,
+    let (from, place) = match after_key::<Onward>(&page)? {
+        Some((at, place)) if at > p.from && at < p.to => (at, place),
         Some(_) => return Err(cursor_gone()),
-        None => p.from,
+        None => (p.from, None),
     };
     // a stepped window holds a known count of points: it is cut before the runner is asked
     let to = match p.step_ms {
@@ -667,16 +672,20 @@ pub async fn telemetry_range<H: Host>(
                 from,
                 to,
                 step_ms: p.step_ms,
+                // no more over the link than the page can hold, so the runner's own stop is the page's end
+                room_bytes: REPLY_BUDGET as u64 / 2,
+                points: page.limit as u64,
+                place,
             },
         )
         .await
         .map_err(disk_error)?;
     match stund::timeout(RANGE_WITHIN, rx).await {
         Ok(Ok(h)) => {
-            let (mut h, cut) = h.cut_window(page.limit, REPLY_BUDGET / 2);
-            // where the next window starts: the first instant the cut left out, else the end of the stepped window
-            let next = cut.or((to < p.to).then_some(to));
-            h.next = next.map(|t| cursor_after(&serde_json::json!(t), &scope));
+            // where the next window starts: the first instant that this one left out, else the end of the stepped window
+            let end = (to < p.to).then_some(to);
+            let (mut h, next) = h.page(page.limit, REPLY_BUDGET / 2, end);
+            h.next = next.map(|on| cursor_after(&serde_json::json!(on), &scope));
             Ok(h)
         }
         Ok(Err(_)) => Err(error(

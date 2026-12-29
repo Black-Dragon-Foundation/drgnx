@@ -3,6 +3,7 @@
 //! ones in a temp folder, the keys come in as queued keys, and what the user sees is read from the app's window.
 
 use drgnx::frame::App;
+use serde_json::json;
 use std::path::Path;
 
 use crate::common::{self, Told};
@@ -78,6 +79,57 @@ fn typed_text_goes_in_and_the_tab_the_explorer_and_the_status_bar_say_not_saved(
         assert_eq!(app.unsaved_tabs(), ["a.txt", "b.txt"]);
         // nothing went to the disk by itself
         assert_eq!(on_disk(b, &root.join("a.txt")), "one\ntwo\n");
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_explorer_keeps_the_row_of_a_deleted_file_while_a_tab_has_its_text() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        // b.txt is made after the listing, which has it no more when it is deleted again; git has a letter for a.txt
+        let listed = json!({"total": 2, "entries": [
+            {"name": "a.txt", "folder": false, "git": "modified"},
+            {"name": "c.txt", "folder": false},
+        ]});
+        let (stub, mut app, root) = opened(b, &rt, dir.path(), listed);
+        for name in ["a.txt", "b.txt"] {
+            let file = root.join(name);
+            eitri::fs::write(b, &file, "one").unwrap();
+            app.pin_file_tab(1, &file).unwrap();
+            read_done(b, &rt, &mut app, &file);
+            let view = views(&mut app)[0];
+            common::click(&mut app, b, 1, start_of(view, 0));
+            common::type_keys(&mut app, b, 1, "my ");
+        }
+        assert!(app.gone_rows().is_empty());
+        for name in ["a.txt", "b.txt"] {
+            eitri::fs::remove_file(b, root.join(name)).unwrap();
+        }
+        until_app(b, &rt, &mut app, |app| app.gone_rows().len() == 2);
+        assert_eq!(app.gone_rows(), ["a.txt", "b.txt"]);
+        assert_eq!(app.unsaved_rows(), ["a.txt", "b.txt"]);
+        // a row that the listing still has keeps its letter; one that it has no more has none, and is there still
+        common::draw(&mut app, b, 1);
+        let boxes = app.window_boxes(1);
+        let list = boxes
+            .iter()
+            .find(|x| x.kind == "list")
+            .expect("the list")
+            .rect;
+        let rows = boxes.iter().filter(|x| {
+            let r = x.rect;
+            x.kind == "text" && r.x.0 < list.x.0 + list.w.0 && r.y.0 >= list.y.0
+        });
+        let said: Vec<&str> = rows.map(|x| x.text.as_str()).collect();
+        let of = |text: &str| said.iter().filter(|t| **t == text).count();
+        assert_eq!((of("a.txt"), of("b.txt"), of("M")), (1, 1, 1), "{said:?}");
+        assert_eq!(["D", "U", "A"].map(of), [0, 0, 0], "{said:?}");
+        // the file is there again
+        eitri::fs::write(b, root.join("a.txt"), "one").unwrap();
+        until_app(b, &rt, &mut app, |app| app.gone_rows() == ["b.txt"]);
         drop((stub, app, rt));
     })
     .unwrap();
@@ -213,14 +265,29 @@ run!(
 );
 
 run!(
-    an_undo_with_nothing_to_take_back_says_so_once,
+    an_undo_with_nothing_to_take_back_says_so_until_the_next_key,
     "one",
     |b, rt, app, file| {
+        let says = |app: &mut App, words: &str| app.window_text(1).contains(words);
         keys(&mut app, b, &["ctrl+z", "ctrl+z"]);
-        assert_eq!(titled(&app, "There is nothing to undo").len(), 1);
+        assert!(says(&mut app, "Nothing to undo"));
         keys(&mut app, b, &["ctrl+y"]);
-        assert_eq!(titled(&app, "There is nothing to redo").len(), 1);
-        assert_eq!(app.window_rows(1), ["one"]);
+        assert!(says(&mut app, "Nothing to redo"));
+        assert!(!says(&mut app, "Nothing to undo"));
+        keys(&mut app, b, &["right"]);
+        assert!(!says(&mut app, "Nothing to"));
+        // a click and a typed letter take it away too
+        let start = crate::cursor::start_of(crate::thumb::views(&mut app)[0], 0);
+        keys(&mut app, b, &["ctrl+z"]);
+        common::click(&mut app, b, 1, start);
+        assert!(!says(&mut app, "Nothing to"));
+        keys(&mut app, b, &["ctrl+z"]);
+        assert!(says(&mut app, "Nothing to undo"));
+        common::type_keys(&mut app, b, 1, "a");
+        assert!(!says(&mut app, "Nothing to"));
+        assert_eq!(app.window_rows(1), ["aone"]);
+        let said = crate::pane::notices(&app);
+        assert!(said.is_empty(), "{said:?}");
     }
 );
 
@@ -480,24 +547,18 @@ fn a_file_that_is_no_text_of_the_editor_refuses_typing_with_one_notice() {
 }
 
 run!(
-    a_change_of_the_disk_beside_unsaved_text_keeps_mine_and_no_save_goes_over_it,
+    the_end_of_a_save_wakes_an_editor_that_started_as_the_program_does,
     "one",
     |b, rt, app, file| {
+        // the start makes the documents a second time: the wake of a save and the user's writer are in them too
         common::type_keys(&mut app, b, 1, "my ");
-        assert_eq!(app.window_rows(1), ["my one"]);
-        eitri::fs::write(b, &file, "theirs\n").unwrap();
-        until_app(b, &rt, &mut app, |app| {
-            !titled(app, "The file changed on disk").is_empty()
-        });
-        assert_eq!(app.window_rows(1), ["my one"]);
         keys(&mut app, b, &["ctrl+s"]);
-        until_app(b, &rt, &mut app, |app| {
-            !titled(app, "The file was not saved.").is_empty()
-        });
-        assert_eq!(on_disk(b, &file), "theirs\n");
-        // and typing goes on
-        common::type_keys(&mut app, b, 1, "s");
-        assert_eq!(app.window_rows(1), ["my sone"]);
+        assert_eq!(app.saves_pending(), 1);
+        until_app(b, &rt, &mut app, |app| app.saves_pending() == 0);
+        assert_eq!(on_disk(b, &file), "my one");
+        assert!(app.unsaved_tabs().is_empty());
+        keys(&mut app, b, &["ctrl+z"]);
+        assert_eq!(app.window_rows(1), ["one"], "the user's own step");
     }
 );
 

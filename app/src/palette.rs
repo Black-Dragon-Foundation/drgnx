@@ -37,11 +37,17 @@ tafl::model! {
 }
 
 tafl::model! {
-    /// One file quick open lists.
+    /// One file quick open lists, or one row of another list of files.
+    #[derive(Default)]
     pub struct Entry {
+        /// The file's path, or the id of a kept text.
         pub path: String,
+        /// The icon of the row; empty: the plain file's.
+        pub icon: String,
         pub name: String,
-        /// The folder that holds it, as the project shows it.
+        /// What is said of it, after its name (empty: nothing).
+        pub detail: String,
+        /// The folder that holds it, as the project shows it; for a kept text the time.
         pub dir: String,
         /// Its place in the list, as a text that sorts.
         pub place: String,
@@ -53,13 +59,14 @@ tafl::model! {
 tafl::model! {
     /// What the palette document shows.
     pub struct Palette {
-        /// `commands` or `files`.
+        /// `commands`, `files`, `changed` or `kept` ([`Mode`]).
         pub mode: String,
-        /// Quick open's rows are the files the Explorer holds, which the typed text filters here (the hub's rows are
-        /// ranked already).
+        /// The rows are all there are, which the typed text filters here (the hub's rows are ranked already).
         pub held: bool,
-        /// A line under quick open's rows (why they are what they are).
+        /// A line under the rows of files (why they are what they are).
         pub note: String,
+        /// The key that copies a kept text (empty: it has none).
+        pub copy_key: String,
         pub commands: List<Command>,
         pub files: List<Entry>,
     }
@@ -70,6 +77,10 @@ tafl::model! {
 pub enum Mode {
     Commands,
     Files,
+    /// The files that changed on disk and that no pane shows (`crate::strip`).
+    Changed,
+    /// The kept texts (`crate::kept`).
+    Kept,
 }
 
 impl Mode {
@@ -78,6 +89,8 @@ impl Mode {
         match self {
             Mode::Commands => "commands",
             Mode::Files => "files",
+            Mode::Changed => "changed",
+            Mode::Kept => "kept",
         }
     }
 }
@@ -155,13 +168,36 @@ impl mynd::Present for Command {
     }
 }
 
+/// The icon that a row of files names: one of the Explorer's, or a line's.
+fn row_icon(name: &str) -> &'static str {
+    let mut all = crate::explorer::ICONS.iter().chain(&["list"]);
+    all.find(|i| **i == name).copied().unwrap_or("file")
+}
+
 impl mynd::Present for Entry {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
         ui.menu_row(move |ui| {
-            ui.icon(move |r| mynd::Icon(if it.line(r) { "list" } else { "file" }))
-                .colour(T::Subtle);
-            ui.text(move |r| it.name(r));
+            ui.switch(
+                move |r| match (it.line(r), it.icon(r)) {
+                    (true, _) => "list".to_owned(),
+                    (false, icon) if icon.is_empty() => "file".to_owned(),
+                    (false, icon) => icon,
+                },
+                |ui, icon| {
+                    let icon = mynd::Icon(row_icon(icon));
+                    ui.icon(move |_| icon).colour(T::Subtle);
+                },
+            );
+            ui.text(move |r| it.name(r)).cut();
+            ui.when(
+                move |r| !it.detail(r).is_empty(),
+                move |ui| {
+                    ui.text(move |r| it.detail(r))
+                        .style(mynd::Style::Subtle)
+                        .colour(T::Subtle);
+                },
+            );
             ui.spacer();
             ui.text(move |r| it.dir(r))
                 .style(mynd::Style::Subtle)
@@ -226,6 +262,7 @@ impl Models {
                 mode: Mode::Commands.word().to_owned(),
                 held: false,
                 note: String::new(),
+                copy_key: String::new(),
                 commands,
                 files,
             })
@@ -276,11 +313,11 @@ impl Models {
 
     /// The mode the document shows now.
     pub fn mode(&self, e: &mut Engine) -> Mode {
-        if e.pull(self.now).mode == Mode::Files.word() {
-            Mode::Files
-        } else {
-            Mode::Commands
-        }
+        let word = e.pull(self.now).mode;
+        [Mode::Files, Mode::Changed, Mode::Kept]
+            .into_iter()
+            .find(|m| m.word() == word)
+            .unwrap_or(Mode::Commands)
     }
 
     /// The mode the document shows (a writer: nothing else sets it).
@@ -338,6 +375,20 @@ impl Models {
             .map(|(_, f)| PathBuf::from(path_text::decode(&f.path)))
     }
 
+    /// What the row OBJ of the list of files names: a path, or the id of a kept text.
+    pub(crate) fn entry_of(&mut self, e: &mut Engine, obj: Option<AnyObj>) -> Option<String> {
+        let obj = obj?;
+        let rows = e.pull(self.shown_files);
+        let mut rows = rows.into_iter();
+        rows.find(|(o, _)| o.erase() == obj).map(|(_, f)| f.path)
+    }
+
+    /// KEY copies a kept text.
+    pub(crate) fn set_copy_key(&mut self, e: &mut Engine, key: String) {
+        let obj = self.obj;
+        e.write(Origin::Model, |w| obj.update(w, |m| m.copy_key = key));
+    }
+
     /// The files quick open lists are FILES (paths), in the order given, each shown from ROOT on; HELD and NOTE are what
     /// the card says about them.
     pub fn set_files(
@@ -348,7 +399,33 @@ impl Models {
         held: bool,
         note: String,
     ) {
-        self.set_mode(e, Mode::Files);
+        let row = |p: &PathBuf| {
+            let from = root.and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p);
+            Entry {
+                path: path_text::encode(p),
+                name: p
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                dir: from
+                    .parent()
+                    .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
+                ..Entry::default()
+            }
+        };
+        let rows = files.iter().map(row).collect();
+        self.set_entries(e, Mode::Files, rows, held, note);
+    }
+
+    /// The rows of files in MODE are ROWS, in the order given; a row keeps its object while what it names is there.
+    pub(crate) fn set_entries(
+        &mut self,
+        e: &mut Engine,
+        mode: Mode,
+        rows: Vec<Entry>,
+        held: bool,
+        note: String,
+    ) {
+        self.set_mode(e, mode);
         self.line = None;
         let obj = self.obj;
         e.write(Origin::Model, |w| {
@@ -363,26 +440,16 @@ impl Models {
             .map(|(o, f)| (number(&f.path), o))
             .collect();
         let list = self.files;
-        let mut looked = 0;
+        self.work += rows.len() as u64;
         e.write(Origin::Model, |w| {
             let by_path: HashMap<u64, Obj<Entry>> = have.iter().copied().collect();
-            let mut wanted = Vec::with_capacity(files.len());
-            for (at, p) in files.iter().enumerate() {
-                let path = path_text::encode(p);
-                let n = number(&path);
-                let from = root.and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p);
+            let mut wanted = Vec::with_capacity(rows.len());
+            for (at, row) in rows.into_iter().enumerate() {
+                let n = number(&row.path);
                 let row = Entry {
-                    name: p
-                        .file_name()
-                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                    dir: from
-                        .parent()
-                        .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
-                    path,
                     place: place(at),
-                    line: false,
+                    ..row
                 };
-                looked += 1;
                 match by_path.get(&n) {
                     Some(o) => {
                         o.update(w, |m| *m = row);
@@ -393,7 +460,6 @@ impl Models {
             }
             crate::models::order(w, list, &have, &wanted);
         });
-        self.work += looked;
     }
 
     /// The commands listed now, in order: id and title.
@@ -410,7 +476,6 @@ impl Models {
         self.ran.insert(0, command.to_owned());
     }
 
-    /// The rows the user chose since the last call: a command's id, or a file's path, each with which it is.
     /// Quick open's list for a field that says `:`: one row that goes to line LINE, or no row and what to type.
     pub(crate) fn set_line(&mut self, e: &mut Engine, line: Option<u64>) {
         let rows: Vec<PathBuf> = line
@@ -431,6 +496,7 @@ impl Models {
         });
     }
 
+    /// The rows the user chose since the last call: a command's id, or a file's path, each with which it is.
     pub fn take_chosen(&mut self, e: &mut Engine) -> Vec<Chosen> {
         let asked = std::mem::take(&mut *self.chosen.borrow_mut());
         if asked.is_empty() {
@@ -438,6 +504,7 @@ impl Models {
         }
         let commands = e.pull(self.shown_commands);
         let files = e.pull(self.shown_files);
+        let kept = self.mode(e) == Mode::Kept;
         self.work += (commands.len() + files.len()) as u64;
         asked
             .into_iter()
@@ -447,12 +514,14 @@ impl Models {
                     .find(|(o, _)| o.erase() == a)
                     .map(|(_, c)| Chosen::Command(c.id.clone()))
                     .or_else(|| {
-                        files.iter().find(|(o, _)| o.erase() == a).map(|(_, f)| {
-                            self.line.map_or_else(
-                                || Chosen::File(PathBuf::from(path_text::decode(&f.path))),
-                                Chosen::Line,
-                            )
-                        })
+                        files
+                            .iter()
+                            .find(|(o, _)| o.erase() == a)
+                            .map(|(_, f)| match self.line {
+                                Some(line) => Chosen::Line(line),
+                                None if kept => Chosen::Kept(f.path.clone()),
+                                None => Chosen::File(PathBuf::from(path_text::decode(&f.path))),
+                            })
                     })
             })
             .collect()
@@ -465,6 +534,8 @@ pub enum Chosen {
     Command(String),
     File(PathBuf),
     Line(u64),
+    /// The kept text with this id.
+    Kept(String),
 }
 
 impl App {
@@ -499,6 +570,18 @@ impl App {
                 self.palette
                     .set_files(&mut self.engine, None, &[], false, listing);
             }
+            Mode::Changed => {
+                let rows = self.changed_rows();
+                self.palette
+                    .set_entries(&mut self.engine, mode, rows, true, String::new());
+            }
+            Mode::Kept => {
+                let copy = self.chord_of("edit.copy");
+                self.palette.set_copy_key(&mut self.engine, copy);
+                let reading = "Reading the kept texts\u{2026}".to_owned();
+                self.palette
+                    .set_entries(&mut self.engine, mode, Vec::new(), true, reading);
+            }
         }
         // a new card, or another list in it, starts with no text and no selection
         if self.palette.at == Some(os) {
@@ -515,6 +598,8 @@ impl App {
             }
         }
         self.palette.at = Some(os);
+        // the field is there from now, not from the next frame: a caller may write in it
+        self.docs.documents().sync(&mut self.engine);
         self.quick_sync();
         self.all_dirty()
     }
@@ -703,6 +788,7 @@ impl App {
                     self.run_id(b, os, "file.open", json!({ "path": path }))
                 }
                 Chosen::Line(line) => self.run_id(b, os, "view.goto-line", json!({ "line": line })),
+                Chosen::Kept(id) => self.compare_kept(os, &id),
             };
             out = if ran == Changed::Nothing { closed } else { ran };
         }

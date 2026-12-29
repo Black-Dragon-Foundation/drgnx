@@ -95,12 +95,13 @@ async fn until(stub: &mut Stub, method: &str) -> Value {
 }
 
 /// The next request that is the index's: the Explorer's (`explorer/list`, the follow of its bus store) is the Explorer's own
-/// test's (`tests/explorer.rs`), and arrives in no fixed order beside the index's.
+/// test's (`tests/explorer.rs`), and the start page's (`status`) is the start page's. They arrive in no fixed order beside
+/// the index's.
 async fn next_index(stub: &mut Stub) -> Value {
     stund::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let r = stub.next().await;
-            if !is_explorer(&r) {
+            if !is_other(&r) {
                 return r;
             }
         }
@@ -109,10 +110,11 @@ async fn next_index(stub: &mut Stub) -> Value {
     .unwrap_or_else(|_| panic!("the hub stub never got a request of the index's"))
 }
 
-/// A request that is not the index's: the Explorer's listing, or a subscription (the link sends every followed store's
-/// cursor again each time a store joins, so the store the index follows may be any of its cursors).
-fn is_explorer(r: &Value) -> bool {
-    r["method"] == "explorer/list" || r["method"] == "bus/subscribe"
+/// A request that is not the index's: the Explorer's listing, the start page's read of the hub's status, or a subscription
+/// (the link sends every followed store's cursor again each time a store joins, so the store the index follows may be any of
+/// its cursors).
+fn is_other(r: &Value) -> bool {
+    r["method"] == "explorer/list" || r["method"] == "status" || r["method"] == "bus/subscribe"
 }
 
 /// Whether the request R subscribes to STORE (among its cursors).
@@ -123,10 +125,10 @@ fn follows(r: &Value, store: &str) -> bool {
             .is_some_and(|c| c.iter().any(|c| c["store"] == store))
 }
 
-/// No more of the index's requests wait (the Explorer's are left out).
+/// No more of the index's requests wait (the others are left out).
 fn no_more_index(stub: &mut Stub) -> bool {
     while let Some(r) = stub.try_next() {
-        if !is_explorer(&r) {
+        if !is_other(&r) {
             return false;
         }
     }
@@ -430,7 +432,8 @@ fn delete_with(
                 if r["method"] == "search/pause" {
                     break;
                 }
-                if !is_explorer(&r) {
+                // the reads that the link makes by itself are not what the delete sent
+                if r["method"] == "search/delete" {
                     seen.push(r);
                 }
             }

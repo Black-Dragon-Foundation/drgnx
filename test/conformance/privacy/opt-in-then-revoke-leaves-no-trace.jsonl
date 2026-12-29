@@ -22,7 +22,13 @@
 {"do": "sql_expect", "sql": "select count(*) from event where kind = 'status' and summary = 'personal-file opt-ins changed: +0 / −1; 1 excised' and data not like '%reading%'", "rows": [[1]]}
 {"do": "file_grep", "paths": ["$DATA/work.db", "$DATA/work.db-*"], "absent": "CANARY9bReadingQx71"}
 {"do": "file", "path": "$DATA/backup/work-pre7-19990101.db", "exists": true}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "graph/privacy", "params": {"reload": true, "delete_copies": ["$DATA/backup/work-pre7-19990101.db", "$DATA/work.db"]}}}
+{"do": "send", "conn": "c", "json": {"id": 40, "method": "graph/privacy", "params": {"reload": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 40, "result": {"backups_listed": [{"path": "$DATA/backup/work-pre7-19990101.db", "mark": "$capture:before"}]}}}
+{"do": "write_file", "path": "$DATA/backup/work-pre7-19990101.db", "text": "made again under the same name: CANARY9bReadingQx71"}
+{"do": "send", "conn": "c", "json": {"id": 41, "method": "graph/privacy", "params": {"reload": true, "delete_copies": [{"path": "$DATA/backup/work-pre7-19990101.db", "mark": "$before"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 41, "result": {"backups_removed": [], "backups_listed": [{"path": "$DATA/backup/work-pre7-19990101.db", "mark": "$capture:now"}]}}}
+{"do": "file", "path": "$DATA/backup/work-pre7-19990101.db", "exists": true}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "graph/privacy", "params": {"reload": true, "delete_copies": [{"path": "$DATA/backup/work-pre7-19990101.db", "mark": "$now"}, {"path": "$DATA/work.db", "mark": "$now"}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"backups_removed": ["$DATA/backup/work-pre7-19990101.db"]}}}
 {"do": "file", "path": "$DATA/backup/work-pre7-19990101.db", "exists": false}
 {"do": "file", "path": "$DATA/work.db", "exists": true}

@@ -316,13 +316,8 @@ end)
             .expect("open");
         assert_eq!(text(&docs, &mut e, i), "main.rs");
         e.write(Origin::Model, |w| f.update(w, |v| v.name = "loop".into()));
-        let t0 = stund::real::Instant::now();
+        // when the stop comes is `lua::proxy`'s own test: the wall clock here would measure the machine's load
         assert_eq!(text(&docs, &mut e, i), "main.rs", "the old value went");
-        assert!(
-            t0.elapsed() < Duration::from_secs(1),
-            "the loop ran {:?}",
-            t0.elapsed()
-        );
         let err = docs.error(&e, first(&docs, i, "text"));
         assert!(
             err.as_deref().is_some_and(|m| m.contains("8 ms")),

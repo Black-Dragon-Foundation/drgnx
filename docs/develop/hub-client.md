@@ -30,6 +30,11 @@ queued before the proof) is `Kind::Refused`, and nothing is subscribed. The mach
 the property test. Delays go 1 s, 2 s, 4 s ... up to 30 s; after 600 s waited the link gives up (`Hub::retry` starts it
 again). A lost `Ready` connection starts the delays over.
 
+A reader that keeps a copy of the state takes the receiver first (`Hub::watch_state`), reads its first state from that
+receiver (`borrow_and_update`), and waits on the same receiver. `watch_state` counts the present value as seen, so a change
+between a read of `Hub::state` and a later `watch_state` is never told. The editor's cell (`app/src/models/hub.rs`) is made
+so. Code that waits for what the pages show looks at the cell, not at the link.
+
 ## Calls
 
 Calls queue in order and are sent after the proven `hello`. Each call ends exactly once: answered, answered with an error,

@@ -88,7 +88,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 30: the frame `returned-taken` (hub → runner: the credit of the returned files); the wait reason `OverCeiling` and the
 /// controller's reason of the same name in the `state` frame (the machine's ceiling for jobs refuses, not its free memory),
 /// and the wait reasons `LastAttempt` and `LogAside`.
-pub const PROTO_VERSION: u32 = 30;
+/// 31: the `disk-policy` frame's policy carries `stack_max`, the most parts of a build's result (`disk.stack-max`); the `disk`
+/// report carries `stuck` and each kind's `measuring`; `telemetry-range` carries `room_bytes`, `points` and `place`, and
+/// `telemetry-ranged` carries `next`, `place` and `missing`, so a long history comes in several answers.
+pub const PROTO_VERSION: u32 = 31;
 /// A job's returned outputs larger than this stay on the runner, for a `fetch`; the hub's limit and the runner's are this
 /// one. The install package is 276 MB; both sides hold the archive in memory while they move it.
 pub const OUTPUTS_MAX: u64 = 512 << 20;
@@ -217,6 +220,7 @@ mod tests {
                 items: 1,
                 bytes: 5 << 30,
                 evictable_bytes: 5 << 30,
+                measuring: 1,
             }],
             items: vec![DiskItem {
                 id: "build:s1".into(),
@@ -253,6 +257,7 @@ mod tests {
                 what: "podman images".into(),
                 bytes: 3 << 30,
             }],
+            stuck: vec!["b2/target: its parts did not become one folder".into()],
             quota_short: Some(forseti::disk::QuotaShort {
                 budget: forseti::disk::plan::Budget::Total,
                 over: 9 << 30,
@@ -861,6 +866,9 @@ mod tests {
                     from: 1,
                     to: 2,
                     step_ms: 1000,
+                    room_bytes: 1 << 19,
+                    points: 1024,
+                    place: Some(telemetry::Place { day: 0, offset: 96 }),
                 },
             },
             Frame::TelemetryRanged {
@@ -879,6 +887,9 @@ mod tests {
                         }],
                     }],
                     markers: vec![],
+                    next: Some(2),
+                    place: Some(telemetry::Place { day: 0, offset: 96 }),
+                    missing: vec!["2026-12-27.bin".into()],
                 },
             },
             Frame::Rules {

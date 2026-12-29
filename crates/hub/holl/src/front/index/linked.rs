@@ -14,6 +14,7 @@ use muninn::search::needs;
 use norn::deny::SharedDeny;
 use runstav::paths::Env;
 use runstav::service::{LinkCaller, Service, ServiceState};
+use runstav::stores::Numbers;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -162,17 +163,18 @@ pub(crate) fn service(front: &Arc<Front>, deny: SharedDeny, mut base: Spec) -> S
     base
 }
 
-/// The search in its own process, with its folders as ENV says: what serves the lines of its hub.
-pub(crate) fn in_process(env: Env) -> Arc<dyn Handler> {
-    Arc::new(InProcess(OnceLock::new(), env))
+/// The search in its own process, with its folders as ENV says and its store in the folder that NUMBERS says: what
+/// serves the lines of its hub.
+pub(crate) fn in_process(env: Env, numbers: Numbers) -> Arc<dyn Handler> {
+    Arc::new(InProcess(OnceLock::new(), env, numbers))
 }
 
 /// The search and its link, once there is one.
-struct InProcess(OnceLock<(Arc<Process>, Arc<Link>)>, Env);
+struct InProcess(OnceLock<(Arc<Process>, Arc<Link>)>, Env, Numbers);
 
 impl Handler for InProcess {
     fn linked(&self, link: Arc<Link>) {
-        let search = Process::new(self.1.clone(), Arc::new(Line(link.clone())));
+        let search = Process::with(self.1.clone(), self.2.clone(), Arc::new(Line(link.clone())));
         if self.0.set((search, link)).is_err() {
             tracing::error!("the search has a link already");
         }

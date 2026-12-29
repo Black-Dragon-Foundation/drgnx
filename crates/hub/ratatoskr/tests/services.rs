@@ -374,6 +374,7 @@ fn each_service_of_the_registry_is_closed_to_other_processes() {
                     name.into(),
                     root.dir.path().join("d").join(name).into(),
                     root.dir.path().join("r").join(name).into(),
+                    "without-state-file".into(),
                 ],
                 env: root
                     .vars()

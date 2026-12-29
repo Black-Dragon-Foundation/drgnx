@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use skra::{Caret, DocId, Event, EventId, Head, Journal, JournalPos, Keep, Made, Op, Probe};
+use skra::{Caret, DocId, Event, EventId, Head, Journal, JournalPos, Keep, Made, Probe};
 use skra::{Settled, Step, StepEdit, StepKind, StreamId, Trouble, Version, WriterId};
 use vefr::{Buffer, Edit, Rope, Stamp, WriterKey};
 
@@ -24,8 +24,16 @@ use crate::port::StreamPort;
 use crate::seq::SeqSpace;
 use crate::state::{Conflict, DocEvent, DocState, ReadOnlyWhy};
 
+mod choice;
+mod disk;
+mod moves;
 mod replay;
 
+pub use choice::KEEP_MINE;
+pub use disk::{
+    CameLines, FileText, Found, Given, Giving, Keeping, Merge, Merged, OnDisk, StagedDisk, Took,
+    give_back_in, keep_mine_in, take_in, waiting,
+};
 pub use replay::{Kept, Unread, WhyUnread, forget_saved, unsaved_files};
 
 /// The settings key a document's language is saved under (`Level::Document`).
@@ -131,9 +139,19 @@ pub struct Document {
     /// The text the journal's next events stand on, and its hash, when the journal does not say it yet: written as `Base`
     /// and `Text` records before the next step.
     base: Option<([u8; 32], Rope)>,
-    /// What the file held as this document last saw another text in it (none inside: no file): a refused save, or
-    /// `DiskChanged`. `KeepMine` takes it as `disk`.
-    seen: Option<Option<[u8; 32]>>,
+    /// What the file held as this document last saw another text in it: a refused save, or a look ([`Document::look`]).
+    /// `KeepMine` takes it as `disk`.
+    seen: Option<disk::Seen>,
+    /// The text with the hash `disk`: what a merge starts from. None when only the hash is known.
+    file: Option<Rope>,
+    /// The text that a save is writing.
+    saving: Option<Rope>,
+    /// What the file's text was before the last change of it came in.
+    before: Option<disk::Before>,
+    /// The user's last "Keep mine" since the last save, for an undo of it.
+    chosen: Option<choice::Chosen>,
+    /// The lines that came in from the disk beside unsaved text, until the user has been there.
+    came: Vec<disk::Came>,
     /// The writers that have edited this document (the numbers are the space's).
     writers: BTreeSet<WriterId>,
     /// The events the document has, by number: what the hub sends back is not applied again.
@@ -243,8 +261,10 @@ impl SaveJob {
             Err(refused) => {
                 return Err(SaveFailed {
                     found: Some(refused.found),
+                    gone: self.expected.is_some() && is_gone(&refused.why),
                     written: refused.written,
-                    error: refused.into(),
+                    why: words_of(&refused.why),
+                    error: Box::new(refused.into()),
                 });
             }
         };
@@ -264,12 +284,34 @@ impl SaveJob {
     }
 }
 
+/// Whether WHY says that the file is not there, or its folder.
+fn is_gone(why: &eitri::safe::Why) -> bool {
+    use eitri::safe::Why;
+    matches!(why, Why::Gone | Why::Io(std::io::ErrorKind::NotFound))
+}
+/// The usual reasons of a write that failed, WHY, in words that go on a sentence; none for another one.
+fn words_of(why: &eitri::safe::Why) -> Option<&'static str> {
+    use eitri::safe::Why;
+    use std::io::ErrorKind as E;
+    match why {
+        Why::Io(E::StorageFull | E::QuotaExceeded) => Some("the disk is full"),
+        Why::Io(E::PermissionDenied) => Some("you do not have the permission to write it"),
+        Why::Io(E::ReadOnlyFilesystem) => Some("the disk is read only"),
+        Why::OpenForWriting => Some("another program has it open to write"),
+        _ => None,
+    }
+}
+
 /// A save that did not come to its end.
 #[derive(Debug)]
 pub struct SaveFailed {
-    pub error: villa::Error,
+    pub error: Box<villa::Error>,
+    /// The reason in a few words, when it is a usual one.
+    pub why: Option<&'static str>,
     /// The text at the path as the safe write left it (none inside: no file); none when the write was not tried.
     pub found: Option<Option<[u8; 32]>>,
+    /// The document's file was there before, and it is not there now.
+    pub gone: bool,
     /// The new text is at the path, and the write did not end.
     pub written: bool,
 }
@@ -277,8 +319,10 @@ pub struct SaveFailed {
 impl From<villa::Error> for SaveFailed {
     fn from(error: villa::Error) -> SaveFailed {
         SaveFailed {
-            error,
+            error: Box::new(error),
+            why: None,
             found: None,
+            gone: false,
             written: false,
         }
     }
@@ -497,6 +541,11 @@ pub trait Slot {
     fn commit(&self, staged: Staged) -> villa::Result<()> {
         self.with(|d| d.commit(staged))
     }
+
+    /// The commit of a text of the file, as [`Slot::commit`].
+    fn commit_disk(&self, staged: StagedDisk) -> villa::Result<()> {
+        self.with(|d| d.commit_disk(staged))
+    }
 }
 
 /// The edit `e` by `by` in the document `slot` holds, piece by piece: each is checked and built, queued in the journal
@@ -537,13 +586,42 @@ pub fn keep_in<S: Slot>(b: &saman::Blocking, slot: &S) -> villa::Result<()> {
 }
 
 /// The next undo (or, with `redo`, the next redo) of `by` in the document `slot` holds, with the view's cursors `before`
-/// now. The caller keeps other steps of the document out until this returns (the store's one writer).
+/// now. An undo of the user's "Keep mine" asks the user again (`choice.rs`). The caller keeps other steps of the document out
+/// until this returns (the store's one writer).
 pub fn undo_in<S: Slot>(
     b: &saman::Blocking,
     slot: &S,
     by: WriterId,
     user: bool,
     redo: bool,
+    before: Vec<Caret>,
+) -> villa::Result<Undone> {
+    let choice = user && !redo && slot.with(|d| Ok(d.at_choice()))?;
+    if !choice {
+        return undo_step_in(b, slot, by, (user, redo), before);
+    }
+    keep_in(b, slot)?;
+    let mut undone = Undone::Done(before.clone());
+    if let Some(back) = slot.with(|d| Ok(d.unchoosing()))? {
+        let has_step = back.has_step;
+        let kept = back.keep(b)?;
+        slot.with(|d| {
+            d.unchose(kept);
+            Ok(())
+        })?;
+        if has_step {
+            undone = undo_step_in(b, slot, by, (user, redo), before)?;
+        }
+        slot.with(Document::ask_again)?;
+    }
+    Ok(undone)
+}
+
+fn undo_step_in<S: Slot>(
+    b: &saman::Blocking,
+    slot: &S,
+    by: WriterId,
+    (user, redo): (bool, bool),
     before: Vec<Caret>,
 ) -> villa::Result<Undone> {
     let (undone, step) = slot.with(|d| d.undo_step(by, user, redo, before))?;
@@ -553,26 +631,13 @@ pub fn undo_in<S: Slot>(
     Ok(undone)
 }
 
-/// The edit that a text event makes, with its stamp; none for any other event.
-fn edit_of(ev: &Event) -> Option<(Edit, Stamp)> {
-    let edit = match &ev.op {
-        Op::Insert { pos, text, .. } => Edit {
-            at: *pos,
-            del: 0,
-            ins: text.clone(),
-        },
-        Op::Delete { pos, len, .. } => Edit {
-            at: *pos,
-            del: *len,
-            ins: String::new(),
-        },
-        _ => return None,
-    };
-    let stamp = Stamp {
-        writer: WriterKey(ev.id.writer.0),
-        seq: ev.id.seq,
-    };
-    Some((edit, stamp))
+/// A document that its caller holds alone.
+struct Held<'a>(std::cell::RefCell<&'a mut Document>);
+
+impl Slot for Held<'_> {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R> {
+        f(&mut self.0.borrow_mut())
+    }
 }
 
 fn now_ms() -> u64 {
@@ -606,6 +671,12 @@ impl Document {
     pub fn open_bytes(path: &Path, bytes: &[u8], ro: Option<ReadOnlyWhy>) -> Document {
         let base = ro.is_none().then(|| skra::content_hash(bytes));
         Document::of_file(path, Buffer::from_bytes(bytes), ro, base)
+    }
+
+    /// [`Document::open_bytes`] for a text that the caller has already.
+    pub fn open_text(path: &Path, file: &FileText, ro: Option<ReadOnlyWhy>) -> Document {
+        let base = ro.is_none().then_some(file.hash);
+        Document::of_file(path, Buffer::from_rope(file.text.clone()), ro, base)
     }
 
     /// The document of the file `path`, read only and mapped from `real` (`path` with its links followed): for a file
@@ -667,9 +738,15 @@ impl Document {
         read_only: Option<ReadOnlyWhy>,
         base: Option<[u8; 32]>,
     ) -> Document {
+        let disk = base.filter(|_| binding.is_some());
         Document {
             id,
             seen: None,
+            file: disk.map(|_| buffer.rope().clone()),
+            saving: None,
+            before: None,
+            chosen: None,
+            came: Vec::new(),
             stream: None,
             stream_name: None,
             binding: binding.map(Path::to_path_buf),
@@ -677,7 +754,7 @@ impl Document {
             language: LanguageId("text".to_string()),
             state: DocState::loaded(read_only),
             base: base.map(|hash| (hash, buffer.rope().clone())),
-            disk: base.filter(|_| binding.is_some()),
+            disk,
             buffer,
             journal: None,
             journal_root: None,
@@ -716,13 +793,9 @@ impl Document {
                 upto: self.last_journaled,
             })
             .map_err(|e| match &self.state {
-                DocState::Conflicted {
-                    why: Conflict::OutsideChange { hash },
-                    ..
-                } => villa::Error::refused(match hash {
-                    Some(_) => "The file changed on disk. Your text is kept.",
-                    None => "The file was deleted. Your text is kept.",
-                }),
+                DocState::Conflicted { why, .. } if why.is_outside() => {
+                    villa::Error::refused(why.words())
+                }
                 _ => e,
             })?;
         let Some(path) = self.binding.clone() else {
@@ -732,6 +805,7 @@ impl Document {
         };
         let rope = self.buffer.rope();
         let bytes = rope.bytes_in(0..rope.len())?;
+        self.saving = Some(rope.clone());
         // the owner only takes what the job needs: the bytes, the event they reach and the writers' numbers. The hash, the
         // journal records, the disk waits and the file write are all the job's, on its worker (spec 4.7.1).
         let (doc, upto, seqs) = (self.id, self.last_journaled, self.seqs_list());
@@ -757,12 +831,34 @@ impl Document {
     /// in the journal), and it holds what the save saw at the path.
     pub fn save_failed(&mut self, failed: &SaveFailed) -> villa::Result<()> {
         self.saving_node = None;
-        let kind = failed.error.kind();
-        self.transition(DocEvent::SaveFailed { kind })?;
+        let wrote = self.saving.take();
+        self.transition(DocEvent::SaveFailed {
+            kind: failed.error.kind(),
+            why: failed
+                .why
+                .map_or_else(|| failed.error.message().to_owned(), str::to_owned),
+        })?;
+        // what a look saw while the save ran says more
+        if failed.gone
+            && matches!(&self.state, DocState::Conflicted { why, .. } if !why.is_outside())
+        {
+            let why = Conflict::Gone;
+            self.transition(DocEvent::Outside { why })?;
+        }
         match failed.found {
             // the new text is at the path: the file holds it
-            Some(found) if failed.written => self.disk = found,
-            Some(found) => self.seen = Some(found),
+            Some(found) if failed.written => {
+                self.disk = found;
+                self.file = wrote.filter(|_| found.is_some());
+            }
+            Some(hash) => {
+                self.seen = Some(disk::Seen {
+                    hash,
+                    text: None,
+                    git: None,
+                    whole: false,
+                });
+            }
             None => {}
         }
         Ok(())
@@ -783,11 +879,17 @@ impl Document {
         }
         self.transition(DocEvent::Saved { hash: receipt.hash })?;
         self.disk = Some(receipt.hash);
+        self.file = self.saving.take();
         self.head = receipt.head;
-        self.seen = None;
+        if !matches!(self.state, DocState::Conflicted { .. }) {
+            self.seen = None;
+        }
+        self.before = None;
+        self.chosen = None;
+        self.came.clear();
         self.point = receipt.upto;
         self.saved_node = self.saving_node.take();
-        self.settle()
+        self.settle(false)
     }
 
     /// The hash of the text that the file had when the document last read or wrote it: a file with this hash is no change
@@ -796,11 +898,15 @@ impl Document {
         self.disk
     }
 
-    /// A text that the user brought back to the file's, by undo or redo, is not unsaved.
-    fn settle(&mut self) -> villa::Result<()> {
-        if matches!(self.state, DocState::Dirty { .. })
-            && self.saved_node == Some(self.history.node())
-        {
+    /// A text that the user brought back to the file's, by undo or redo (BACK: the last step is one), is not unsaved. After
+    /// lines came in from the disk no number of the history says it: the text itself does.
+    fn settle(&mut self, back: bool) -> villa::Result<()> {
+        let node = self.history.node();
+        let same = |d: &Document| {
+            d.saved_node == Some(node) || back && d.saved_node.is_none() && d.has_file_text()
+        };
+        if matches!(self.state, DocState::Dirty { .. }) && same(self) {
+            self.saved_node = Some(node);
             self.transition(DocEvent::BackToSaved {
                 v: self.last_journaled,
             })?;
@@ -883,7 +989,7 @@ impl Document {
             Ok(receipt) => self.saved(receipt)?,
             Err(failed) => {
                 self.save_failed(&failed)?;
-                return Err(failed.error);
+                return Err(*failed.error);
             }
         }
         // the file has the text: a journal that keeps more than it needs fails no save
@@ -1164,7 +1270,7 @@ impl Document {
         self.version = Version(vec![last]);
         self.last_journaled = Some(last);
         self.transition(DocEvent::Edited { id: step.first })?;
-        self.settle()
+        self.settle(!matches!(step.kind, StepKind::Typed { .. }))
     }
 
     /// The edit `e` is inside the text: the buffer would take it.
@@ -1230,7 +1336,7 @@ impl Document {
 
     /// The edit an event of this document makes; `None` for any other event.
     fn edit_of(&self, ev: &Event) -> Option<Edit> {
-        edit_of(ev)
+        ev.edit()
             .filter(|_| ev.op.doc() == Some(self.id))
             .map(|(edit, _)| edit)
     }
@@ -1294,12 +1400,19 @@ impl Document {
     pub fn transition(&mut self, ev: DocEvent) -> villa::Result<&DocState> {
         self.state = self.state.next(&ev)?;
         match ev {
-            DocEvent::DiskChanged { hash } => self.seen = Some(hash),
             // the user keeps the buffer over that text: the next save replaces it and no other one
             DocEvent::KeepMine => {
                 if let Some(seen) = self.seen.take() {
-                    self.disk = seen;
+                    self.disk = seen.hash;
+                    self.file = seen.text.filter(|_| seen.hash.is_some());
+                    self.head = seen.git.and_then(|g| g.head).or(self.head.take());
+                    self.saved_node = None;
+                    self.before = None;
+                    self.chosen = None;
                 }
+            }
+            DocEvent::DiskSame if !matches!(self.state, DocState::Conflicted { .. }) => {
+                self.seen = None;
             }
             _ => {}
         }
@@ -1362,11 +1475,8 @@ impl Document {
         redo: bool,
         before: Vec<Caret>,
     ) -> villa::Result<Undone> {
-        let (undone, step) = self.undo_step(by, user, redo, before)?;
-        if let Some(step) = step {
-            self.step(b, step)?;
-        }
-        Ok(undone)
+        let held = Held(std::cell::RefCell::new(self));
+        undo_in(b, &held, by, user, redo, before)
     }
 
     /// The next step of `by` is an undo step of its own: the cursors moved, or a command ran.

@@ -9,6 +9,7 @@ use drgnx::raster::{Compose, Composed, Painted, Raster, Scenes, Units};
 use drgnx::run::Targets;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind, LayerProps};
+use glitnir::paint::Painters;
 use glitnir::pool::{Leases, Memory};
 use glitnir::prim::Work;
 use kvardi::Px;
@@ -53,16 +54,21 @@ struct Gated {
 }
 
 impl Compose for Gated {
-    fn compose(&mut self, _b2: &saman::Blocking, f: &Frame, _: &mut Leases) -> Painted {
+    fn compose(
+        &mut self,
+        _b2: &saman::Blocking,
+        f: &Frame,
+        _: &mut Leases,
+    ) -> villa::Result<Painted> {
         saman::lock(&self.took).push_back(f.scale_gen);
         // after the test's end nobody listens
         self.signal.write_all(&[1]).unwrap_or_default();
         let mut b = [0u8; 1];
         self.gate.read(&mut b).unwrap_or_default();
-        Painted {
+        Ok(Painted {
             damage: Vec::new(),
             work: Work::default(),
-        }
+        })
     }
 }
 
@@ -445,7 +451,7 @@ fn a_composed_frame_counts_its_work() {
         let mut scenes = Scenes::new(0);
         let mut picture = |frame: &Frame| {
             let mut leases = buffers.next(W, (64, 32));
-            let painted = scenes.compose(b2, frame, &mut leases);
+            let painted = scenes.compose(b2, frame, &mut leases).unwrap();
             buffers.show(W, leases, &painted.damage);
             painted.work
         };
@@ -500,8 +506,10 @@ fn a_gpu_unit_change_rasters_on_the_device_and_matches_the_cpu() {
         let mut on_gpu = Scenes::with_units(BG, Units::new(plan, gpu));
         let mut on_cpu = Scenes::new(BG);
         let (mut g, mut c) = (leases(size), leases(size));
-        on_gpu.compose(b2, &quads_frame(prims.clone()), &mut g);
-        on_cpu.compose(b2, &quads_frame(prims), &mut c);
+        on_gpu
+            .compose(b2, &quads_frame(prims.clone()), &mut g)
+            .unwrap();
+        on_cpu.compose(b2, &quads_frame(prims), &mut c).unwrap();
         assert_eq!(
             on_gpu.units().map(Units::gpu_rasters),
             Some(1),
@@ -538,11 +546,16 @@ struct Due {
 }
 
 impl Compose for Due {
-    fn compose(&mut self, _b: &saman::Blocking, _: &Frame, _: &mut Leases) -> Painted {
-        Painted {
+    fn compose(
+        &mut self,
+        _b: &saman::Blocking,
+        _: &Frame,
+        _: &mut Leases,
+    ) -> villa::Result<Painted> {
+        Ok(Painted {
             damage: Vec::new(),
             work: Work::default(),
-        }
+        })
     }
     fn due(&mut self, _b: &saman::Blocking) -> Option<Duration> {
         (self.left > 0).then_some(Duration::from_millis(1))
@@ -638,4 +651,99 @@ fn a_frame_that_is_dropped_gives_its_buffers_back() {
         "a frame of an old scale was painted"
     );
     assert!(answers[1].leases.memory().ptr_eq(&memory));
+}
+
+/// The windows that wait are painted in the order in which they came, whatever their numbers are. A newer frame of a window
+/// that waits has the place of the older one: a window that changes all the time does not hold the others up, nor itself.
+#[test]
+fn the_window_that_waits_longest_is_painted_first() {
+    let (raster, mut probe) = gated();
+    hold_up(&raster, &mut probe);
+    for (window, scale_gen) in [(9, 1), (8, 2), (W, 3), (9, 4), (8, 5)] {
+        let frame = Frame {
+            window,
+            ..frame_at(scale_gen)
+        };
+        raster.submit(frame, leases((8, 8)));
+    }
+    let order = [(); 3].map(|()| {
+        probe.open();
+        probe.next()
+    });
+    probe.open();
+    assert_eq!(order, [4, 5, 3]);
+    let answers = answers(&raster, 6);
+    let count = answers.iter().filter(|a| a.painted.is_some()).count();
+    assert_eq!(count, 4, "three windows and the one that held them up");
+}
+
+/// Scenes whose painters are three, and the band at which one of them breaks (0: none does).
+fn brittle() -> (Scenes, Arc<Mutex<usize>>) {
+    let at = Arc::new(Mutex::new(0usize));
+    let breaks = Arc::clone(&at);
+    let mut scenes = Scenes::new(0xff20_2020);
+    scenes.set_painters(Painters::exactly(3).at_band(move |_| {
+        let left = {
+            let mut at = saman::lock(&breaks);
+            let left = *at;
+            *at = left.saturating_sub(1);
+            left
+        };
+        assert!(left != 1, "a band is broken");
+    }));
+    (scenes, at)
+}
+
+/// A frame whose picture has several bands when three paint it.
+fn tall_frame() -> Frame {
+    let theme = &mot::Theme::builtin()[0];
+    quads_frame(vec![glitnir::frames::background(1, (64, 32), theme)])
+}
+
+/// A band of a picture panics: the frame is answered, its buffers come back, and the raster goes on. It paints the next
+/// picture of the window alone, and the one after that with the others again.
+#[test]
+fn a_panic_in_a_band_ends_the_picture_and_not_the_raster() {
+    let (scenes, at) = brittle();
+    *saman::lock(&at) = 2;
+    let raster = Raster::start(scenes).unwrap();
+    let first = leases((64, 32));
+    let memory = first.memory();
+    raster.submit(tall_frame(), first);
+    let lost = answers(&raster, 1).remove(0);
+    assert!(lost.painted.is_none(), "a broken picture is shown");
+    assert!(lost.leases.memory().ptr_eq(&memory));
+    let mut plain = Vec::new();
+    for bands in [1..=1, 2..=18] {
+        raster.submit(tall_frame(), leases((64, 32)));
+        let next = answers(&raster, 1).remove(0);
+        let work = next.painted.expect("it is painted").work;
+        assert!(bands.contains(&work.bands), "{work:?}");
+        plain.push(next.leases.pixels());
+    }
+    assert!(plain[0] == plain[1]);
+    let gap = mot::Theme::builtin()[0].colour(mot::Token::Gap).to_argb();
+    assert!(plain[0].iter().all(|p| *p == gap));
+    raster.end();
+}
+
+/// The picture after a panic panics too, on one thread: it is no matter of the bands, and the raster does not go on as if
+/// nothing was.
+#[test]
+fn a_second_panic_goes_on() {
+    saman::entry(|b| {
+        let (mut scenes, at) = brittle();
+        *saman::lock(&at) = 1;
+        let mut target = leases((64, 32));
+        let e = scenes.compose(b, &tall_frame(), &mut target);
+        let e = e.expect_err("a band panicked");
+        assert!(format!("{e:?}").contains("a band is broken"), "{e:?}");
+        *saman::lock(&at) = 1;
+        let again = saman::crew::caught(|| scenes.compose(b, &tall_frame(), &mut target));
+        assert_eq!(
+            again.err().map(|p| p.to_string()),
+            Some("a band is broken".into())
+        );
+    })
+    .unwrap();
 }

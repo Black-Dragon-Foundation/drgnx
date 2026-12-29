@@ -2,9 +2,11 @@
 //! documents apply it, because a handler does not see them. The save goes through the document store
 //! (docs/develop/documents.md, "The document store"): the UI thread takes the job under the store's lock
 //! (`DocStore::save_job`), the work pool writes the file off it (`SaveJob::run`, on a file thread) and lands the
-//! receipt under it (`DocStore::saved`, the journal's save point). A refusal (a read-only document, one with no file) or
-//! a failed write is a notice, never an error. A save that is asked while one runs is made when that one ends.
+//! receipt under it (`DocStore::saved`, the journal's save point). A refusal (a read-only document, one with no file) is a
+//! notice, never an error; a failed write is the state of the document, which the app shows above the text. A save that is
+//! asked while one runs is made when that one ends.
 
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -25,14 +27,14 @@ const SAVE: &str = "save";
 bod::command! {
     id: "file.save",
     title: "Save the file",
-    doc: "Write the document of the focused view to its file. The file is written on the work pool, so typing goes on while it is written; an edit made meanwhile stays unsaved and comes back after a restart. A save during a save is made when that one ends. A read-only document, a document with no file and a failed write each show a notice.",
+    doc: "Write the document of the focused view to its file. The file is written on the work pool, so typing goes on while it is written; an edit made meanwhile stays unsaved and comes back after a restart. A save during a save is made when that one ends. A read-only document and a document with no file each show a notice. A write that failed shows above the text.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
 }
 
-/// How a save ended: what to tell of a text that it set aside, or why it did not come to its end.
-type Ended = Result<Option<String>, SaveFailed>;
+/// How a save ended: the files with a text that it set aside, or why it did not come to its end.
+type Ended = Result<Vec<PathBuf>, SaveFailed>;
 
 /// A save on the pool: its task writes the file, lands the receipt in the store, puts its result in `done` (the one place
 /// the result is kept) and then calls the wake.
@@ -86,22 +88,39 @@ pub fn run(
     Ok(())
 }
 
-/// What a finished save has to say, posted on NOTICES. Whether the save came to its end.
-fn post(res: Ended, notices: &Notices) -> bool {
+/// The notice of a save that found another text at its path and set it aside: KEPT is the file that has it now. Its path is
+/// the last line, and the app has a button that copies it.
+pub fn kept_beside(kept: &Path) -> tidindi::Notice {
+    let kept = kept.display();
+    tidindi::Notice {
+        source: "editor".into(),
+        level: tidindi::Level::Warning,
+        title: "Another text of the file is kept".into(),
+        text: format!(
+            "The file is saved. A text that came to its place at the same time is kept in:\n{kept}"
+        ),
+        actions: vec![tidindi::Action {
+            id: "notices.copy-path".into(),
+            label: "Copy the path".into(),
+        }],
+        ..tidindi::Notice::default()
+    }
+}
+
+/// What a finished save has to say, posted on NOTICES. A failure that the state of the document SAYS is no notice: the view
+/// of the text shows it. Whether the save came to its end.
+fn post(res: Ended, says: bool, notices: &Notices) -> bool {
     match res {
-        Ok(None) => true,
-        Ok(Some(kept)) => {
-            notices.post(tidindi::Notice {
-                source: "editor".into(),
-                level: tidindi::Level::Warning,
-                title: "The file was saved, and a text is kept beside it.".into(),
-                text: kept,
-                ..tidindi::Notice::default()
-            });
+        Ok(kept) => {
+            for kept in &kept {
+                notices.post(kept_beside(kept));
+            }
             true
         }
         Err(failed) => {
-            notices.post(notice(&failed.error, failed.written));
+            if failed.written || !says {
+                notices.post(notice(&failed.error, failed.written));
+            }
             false
         }
     }
@@ -110,7 +129,7 @@ fn post(res: Ended, notices: &Notices) -> bool {
 /// How the save of P ended, whose task JOINED: a task that ended with no result (it panicked) says why itself.
 fn ended(p: &Pending, joined: villa::Result<()>) -> Ended {
     let done = saman::lock(&p.done).take();
-    done.unwrap_or_else(|| joined.map(|()| None).map_err(SaveFailed::from))
+    done.unwrap_or_else(|| joined.map(|()| Vec::new()).map_err(SaveFailed::from))
 }
 
 impl Documents {
@@ -137,11 +156,11 @@ impl Documents {
                     if let Some(why) = receipt.unkept() {
                         tracing::warn!("the file is saved, and its journal does not say so: {why}");
                     }
-                    let kept = eitri::safe::kept_note(receipt.kept());
+                    let kept = receipt.kept().to_vec();
                     let landed = store.saved(doc, receipt);
                     landed.map(|()| kept).map_err(SaveFailed::from)
                 }
-                // the state ends the save (`Conflicted`, with the kind); the failure is the one notice
+                // the state ends the save (`Conflicted`, with the kind and the words)
                 Err(failed) => match store.save_failed(doc, &failed) {
                     Ok(()) => Err(failed),
                     Err(why) => Err(why.into()),
@@ -174,11 +193,13 @@ impl Documents {
         });
     }
 
-    /// The save of P ended with RES: a failure is on NOTICES, and a save that was asked meanwhile is made when there is
-    /// something to save. Whether the save came to its end.
+    /// The save of P ended with RES: what the state of the document does not say is on NOTICES, and a save that was asked
+    /// meanwhile is made when there is something to save. Whether the save came to its end.
     fn save_ended(&mut self, p: Pending, res: Ended, notices: &Notices) -> bool {
-        let written = post(res, notices);
-        let more = matches!(self.text.store.doc_state(p.doc), Ok(DocState::Dirty { .. }));
+        let state = self.text.store.doc_state(p.doc);
+        let says = matches!(state, Ok(DocState::Conflicted { .. }));
+        let written = post(res, says, notices);
+        let more = matches!(state, Ok(DocState::Dirty { .. }));
         if written && p.again && more {
             self.start_save(p.pool, p.doc, notices);
         }
@@ -195,10 +216,10 @@ impl Documents {
         self.text.save_wake = Some(Arc::new(wake));
     }
 
-    /// Take the saves that finished, posting each failure on NOTICES. Never waits (the app's loop calls it). Whether each
-    /// of them wrote its file.
-    pub fn land_saves(&mut self, notices: &Notices) -> bool {
-        let mut written = true;
+    /// Take the saves that finished, posting what the state of the document does not say on NOTICES. Never waits (the
+    /// app's loop calls it). The document of each of them, and whether it wrote its file.
+    pub fn land_saves(&mut self, notices: &Notices) -> Vec<(DocId, bool)> {
+        let mut ended = Vec::new();
         for mut p in std::mem::take(&mut self.text.saves) {
             let mut res = saman::lock(&p.done).take();
             if res.is_none()
@@ -212,11 +233,11 @@ impl Documents {
                 res = Some(Err(err.into()));
             }
             match res {
-                Some(res) => written &= self.save_ended(p, res, notices),
+                Some(res) => ended.push((p.doc, self.save_ended(p, res, notices))),
                 None => self.text.saves.push(p),
             }
         }
-        written
+        ended
     }
 
     /// Wait for every save on the pool, posting each failure on NOTICES (tests and tools; never on the UI thread).

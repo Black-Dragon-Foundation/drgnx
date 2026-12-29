@@ -2080,13 +2080,12 @@ pub async fn pass(front: &dyn Host) {
     }
 }
 
-/// A copy of the graph store (`work.db`) beside the backed-up files: urdr's one backup, checked.
+/// urdr's one checked copy of the graph store (`work.db`, by the name of the file in use) beside the backed-up files.
 async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
-    let r = db.backup(dir.join(urdr::graph::WORK_DB)).await;
-    match r.error {
-        None => Ok(()),
-        Some(e) => Err(err(format!("backup: {e}"))),
-    }
+    let file = db.graph_writer().and_then(|w| w.path().file_name());
+    let file = file.ok_or_else(|| err("backup: the graph store has no name".to_string()))?;
+    let done = db.backup(dir.join(file)).await.error;
+    done.map_or(Ok(()), |e| Err(err(format!("backup: {e}"))))
 }
 
 /// The import of ROOT's record files: when a file is new to the graph the files and the graph store are backed up and

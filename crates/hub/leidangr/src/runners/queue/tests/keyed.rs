@@ -35,6 +35,7 @@ impl Leasing {
                 exec_root: dir.to_path_buf(),
                 local: one_slot_runner(b, dir),
                 store: dir.join("jobs.db"),
+                store_must_exist: false,
                 disks: urdr::disk::Disks::default(),
             },
             keys,

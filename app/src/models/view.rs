@@ -11,7 +11,7 @@ use std::sync::Arc;
 use smidja::{Draft, Focus, GroupId, Node, SideFold, WinId};
 use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, SlabId, Stage};
 
-use super::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
+use super::chrome::{Crumbs, DockHeader, GroupObjs, StatusBar, Strip, TitleRow};
 use super::workbench::{Group, Models};
 use crate::start::Start;
 
@@ -23,7 +23,8 @@ tafl::model! {
         pub weight: u64,
         pub focused: bool,
         pub group: Option<Obj<Group>>,
-        /// The group's own breadcrumb ([`super::chrome::Chrome::sync_crumbs`] writes it); none for a split.
+        /// The group's own strip and breadcrumb ([`super::chrome::Chrome::sync_groups`] writes them); none for a split.
+        pub strip: Option<Obj<Strip>>,
         pub crumbs: Option<Obj<Crumbs>>,
         pub kids: List<Slot>,
     }
@@ -272,7 +273,7 @@ impl Views {
         w: u64,
         spec: ViewSpec,
         objs: ChromeObjs,
-        crumbs: &BTreeMap<u64, Obj<Crumbs>>,
+        around: &BTreeMap<u64, GroupObjs>,
     ) -> bool {
         if let Some(v) = self.by_window.get(&w)
             && v.spec == spec
@@ -322,7 +323,7 @@ impl Views {
                 let back = (back_row, back_folder);
                 let new = if replaced {
                     let gen_ = old.tree_gen + 1;
-                    let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree, crumbs);
+                    let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree, around);
                     let old_slab = std::mem::replace(&mut v.tree_slab, slab);
                     (value(center, gen_, back), Some(old_slab))
                 } else {
@@ -335,7 +336,7 @@ impl Views {
                 v.spec = spec;
             }
             None => {
-                let (center, tree_slab) = write_tree(e, wb, w, 0, &spec.tree, crumbs);
+                let (center, tree_slab) = write_tree(e, wb, w, 0, &spec.tree, around);
                 let slab = e.slab(InstanceKey {
                     doc: format!("window-view-{w}").into(),
                     path: Arc::from(&[][..]),
@@ -373,7 +374,7 @@ fn write_tree(
     w: u64,
     gen_: u64,
     spec: &SlotSpec,
-    crumbs: &BTreeMap<u64, Obj<Crumbs>>,
+    around: &BTreeMap<u64, GroupObjs>,
 ) -> (Obj<Slot>, SlabId) {
     fn lists(e: &mut Engine, slab: SlabId, s: &SlotSpec, out: &mut Vec<List<Slot>>) {
         match s {
@@ -408,7 +409,7 @@ fn write_tree(
             weight: u64,
             lists: &mut std::vec::IntoIter<List<Slot>>,
             groups: &BTreeMap<u64, Obj<Group>>,
-            crumbs: &BTreeMap<u64, Obj<Crumbs>>,
+            around: &BTreeMap<u64, GroupObjs>,
         ) -> Obj<Slot> {
             let own = lists.next().expect("a list for every slot");
             match s {
@@ -419,14 +420,15 @@ fn write_tree(
                         weight,
                         focused: *focused,
                         group: groups.get(id).copied(),
-                        crumbs: crumbs.get(id).copied(),
+                        strip: around.get(id).map(|a| a.strip),
+                        crumbs: around.get(id).map(|a| a.crumbs),
                         kids: own,
                     },
                 ),
                 SlotSpec::Split { axis, kids } => {
                     let objs: Vec<Obj<Slot>> = kids
                         .iter()
-                        .map(|(wt, k)| put(w, slab, k, *wt, lists, groups, crumbs))
+                        .map(|(wt, k)| put(w, slab, k, *wt, lists, groups, around))
                         .collect();
                     let mut prev = None;
                     for o in &objs {
@@ -446,6 +448,7 @@ fn write_tree(
                             weight,
                             focused: false,
                             group: None,
+                            strip: None,
                             crumbs: None,
                             kids: own,
                         },
@@ -453,7 +456,7 @@ fn write_tree(
                 }
             }
         }
-        put(w, slab, spec, 1000, &mut lists, &groups, crumbs)
+        put(w, slab, spec, 1000, &mut lists, &groups, around)
     });
     (center, slab)
 }

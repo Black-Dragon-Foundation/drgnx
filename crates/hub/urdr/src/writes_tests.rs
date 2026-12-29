@@ -14,6 +14,7 @@ fn spec(path: &Path) -> StoreSpec {
     StoreSpec {
         path: path.to_path_buf(),
         mode: Mode::ReadWrite { file_mode: 0o600 },
+        must_exist: false,
         schema: Some(&GROUPS),
     }
 }
@@ -815,6 +816,7 @@ fn a_store_with_an_opening_rule_waits_for_its_folder() {
             StoreSpec {
                 path: path.clone(),
                 mode: Mode::ReadWrite { file_mode: 0o600 },
+                must_exist: false,
                 schema: None,
             },
             &Disks::default(),
@@ -1085,4 +1087,108 @@ fn a_store_thread_that_panics_reads_ended_panicked_at_once() {
         store.shutdown();
     })
     .unwrap();
+}
+
+// a store whose file must be there: a file that is missing, of 0 bytes or with no tables does not open, and stays as it is
+#[test]
+fn a_store_that_must_exist_is_never_made() {
+    saman::entry(|b| {
+        for rule in [false, true] {
+            for holds in ["nothing", "0 bytes", "no tables"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("g.db");
+                match holds {
+                    "0 bytes" => eitri::fs::write(b, &path, "").unwrap(),
+                    "no tables" => crate::open_fixture(&path)
+                        .unwrap()
+                        .pragma_update(None, "user_version", 7)
+                        .unwrap(),
+                    _ => {}
+                }
+                let before = eitri::fs::read(b, &path).ok();
+                match open_existing(b, &path, rule) {
+                    // a store with a rule starts, and waits for its file
+                    Ok((store, h)) => {
+                        assert!(rule, "{holds}: it opened");
+                        let refused = saman::block_on_current(h.write(insert(1)));
+                        assert!(matches!(refused, Err(Error::NotReady(_))), "{refused:?}");
+                        store.shutdown();
+                    }
+                    Err(e) => {
+                        assert!(!rule, "{holds}: {e}");
+                        assert!(e.to_string().contains("g.db"), "{e}");
+                    }
+                }
+                assert!(eitri::fs::read(b, &path).ok() == before, "{holds}, {rule}");
+            }
+        }
+    })
+    .unwrap();
+}
+
+// the same store, its file moved away while it runs: each write is refused and no file is made; with the file back at its
+// place, the next write is in it
+#[test]
+fn a_store_that_must_exist_is_not_made_again_while_it_runs() {
+    saman::entry(|b| {
+        for rule in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("g.db");
+            let (made, h) = open(b, &path, Writes::default()).unwrap();
+            saman::block_on_current(h.write(insert(1))).unwrap();
+            made.shutdown();
+            let moved = |from: &str, to: &str| {
+                for suffix in ["", "-wal", "-shm"] {
+                    let from = dir.path().join(format!("{from}{suffix}"));
+                    if eitri::fs::present(b, &from) {
+                        eitri::rename_file(b, &from, &dir.path().join(format!("{to}{suffix}")))
+                            .unwrap();
+                    }
+                }
+            };
+            let (store, h) = open_existing(b, &path, rule).unwrap();
+            saman::block_on_current(h.write(insert(2))).unwrap();
+            moved("g.db", "away.db");
+            for i in 3..6 {
+                let refused = saman::block_on_current(h.write(insert(i)));
+                assert!(refused.is_err(), "{refused:?}");
+                assert!(!eitri::fs::present(b, &path), "write {i}, {rule}");
+            }
+            assert!(
+                matches!(
+                    h.state(),
+                    StoreState::NotReady(crate::state::NotReady::Missing(_))
+                ),
+                "{:?}",
+                h.state()
+            );
+            moved("away.db", "g.db");
+            saman::block_on_current(async {
+                h.write(insert(6)).await.unwrap();
+                assert_eq!(rows(&h).await, [1, 2, 6]);
+                end(store).await;
+            });
+        }
+    })
+    .unwrap();
+}
+
+/// The store on the file at PATH that must be there: with its schema, or with an opening RULE that would make the table.
+fn open_existing(b: &saman::Blocking, path: &Path, rule: bool) -> crate::Result<(Store, Handle)> {
+    let open: crate::writes::OpenRule = Arc::new(|_b, c, _path| {
+        match c.execute_batch("create table if not exists t(x integer);") {
+            Ok(()) => crate::writes::OpenOutcome::Ready { schema: 1 },
+            Err(e) => crate::writes::OpenOutcome::Failed(e.to_string()),
+        }
+    });
+    let spec = StoreSpec {
+        must_exist: true,
+        schema: (!rule).then_some(&GROUPS),
+        ..spec(path)
+    };
+    let writes = Writes {
+        open: rule.then_some(open),
+        ..Writes::default()
+    };
+    Store::spawn_writes(b, spec, &Disks::default(), Health::Shown, writes)
 }

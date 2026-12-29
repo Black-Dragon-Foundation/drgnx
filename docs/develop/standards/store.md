@@ -8,7 +8,7 @@ the read lane, the checkpoint, the hold of background writes) is in
 Owner: `urdr`. Conformance: `crates/hub/urdr/tests/conformance.rs`. The owner is the `owner` of the `store` row in
 `standards.toml`; no path is written in the scanner. `no-sqlite-open`, `no-raw-connection`, `no-pragma` and
 `no-sqlite-dep` skip the owner's crate (it is the crate that opens, holds and tunes a connection); `one-writer`,
-`one-door` and `raw-graph-write` scan it as any other, so a urdr file outside the writer modules of the graph is a
+`one-door`, `store-path` and `raw-graph-write` scan it as any other, so a urdr file outside the writer modules of the graph is a
 finding.
 
 ## The store map
@@ -42,6 +42,60 @@ restart = "queued jobs are kept; running attempts end as lost and are requeued b
 A table that several stores name (`meta`, which `urdr::schema` makes in every store) may be written from the writer
 modules of any of them: the scanner reads SQL text, not the connection it runs on. This leaves no hole: `one-door` keeps
 a module from naming another store's file, so a writer module has no connection to another store's `meta`.
+
+## One owner of the paths
+
+The folder of a kept store has a number, so that an update can give one store a new folder and leave the old one as it is.
+`runstav::stores` is the one owner of these paths (`[store_paths]` in `standards.toml`):
+
+- `Stores::of(env)`, or `Stores::at(data, hub, numbers)` for folders by their true names, is where the stores of an install
+  are. `file(kind)` is the database, `folder(kind)` the folder that holds it.
+- Number 0 is the place that the store always had. Another number is `stores/<name>.<number>/`, beside it.
+  `Stores::renumbered(numbers)` and `Stores::first()` are the same install with other numbers.
+- The state file `<data>/install.json` (`runstav::install`) says which folder each version uses. Its one writer is
+  `kvedja::update::record`; `serve`, `ensure` and the commands read it. A program that it does not name as current does
+  not serve.
+- The older folder of a store stays, as the way back. A process that does not know the numbers would open it and write into
+  it. So there are no paths without `Numbers`, and `Numbers` has no default. `Numbers::WITHOUT_STATE_FILE` is the one named
+  value of an install that has no state file.
+- No state file and a numbered folder present is an error of every reader and of the update: which folder is current is
+  lost. Nothing is opened and nothing is deleted.
+- A store folder is deleted only when the record lists it as `retired`: a folder that this install made and that an update
+  or a way back left. It goes only when no version names it, no program holds its lease, and its fingerprint (size and
+  newest write) is the one of when it was left. A folder that the record does not list is said and stays. The clean-up
+  renames a folder to `*.removing` before it removes it; at number 0 it removes the database first. With no database at
+  number 0, the rest goes only when its fingerprint is not above that of when it was left: presence alone removes
+  nothing. The one other deletion is the user's removal of a `work.db` (excise, revoke), and only of a copy that
+  `runstav::stores::work_copy` does not call the only one; no request deletes a copy that the user did not see by name.
+- A file that is put aside because a store is replaced is kept by `urdr::schema::keep` under `<data>/backup/replaced/`
+  (`store reset`, `store restore`, and a rebuild that has no copy of its own). No clean-up removes it.
+- Each start of a hub takes the leases that the update holds by value, so that they are dropped before it.
+- The hub reads the numbers once, at its start, and gives them to its processes in their start arguments
+  (`drgnx service NAME DIR SOCKET STORES`). A process that gets no numbers, or not all of them, does not start.
+- An open asks `Stores::to_open(kind)`. With no state file, the open may make the store. With a state file, a store that is
+  missing or empty is an error with its path, and nothing is made; the streams must have their `seal.key` too.
+- The open itself has the same rule: each opener gives `Stores::must_exist()` to `StoreSpec::must_exist` (`work.db` through
+  `WriterOpts::must_exist` and `norn::schema::open_rule_of`). A file that is missing, has 0 bytes or has no tables is refused
+  (`RefuseWhy::Missing`) at the first open and at each open again, also when it goes away while the hub runs. Put the file
+  back, and the next write opens it. `status` (`store.stores`) and the doctor name the file; for the streams they name the
+  file or the key. The store step of an update has the rule too, for all kept stores before it opens the first one. Only the
+  user's own `drgnx store reset` makes such a file again.
+- The openers take a `Stores` (`runtime_db::open_at`, `jobs_db::make_at`, `spor` through `laekr::streams::Places`). The
+  forms that take a folder (`open`, `open_on`, `make`, `Stores::under`) are number 0 in that folder. Only the `test-support`
+  feature builds them.
+- The data folder is not the folder of `work.db`: `WriterHandle::data` is where its backups and exports are.
+- The streams are a folder. Its journals and worktrees are not of the store: they stay in `Stores::streams_home`
+  (`<state>/hub/streams`) at every number, because the editor finds its journals with no hub and git holds the paths of the
+  worktrees.
+
+The rule `store-path` refuses a path that another file builds. It also refuses `Stores::at`, `Stores::of` and the makers of
+`Numbers` (`makers`) outside a short list of files (`made_in`): the start of the hub, the start of its processes, and the
+commands. A schema's `place` is a fact of the schema, and a test holds each one equal to the owner's number 0. The derived
+stores (`code/`, `vectors/`, the history indexes) have no number.
+
+Limits of the rule: it sees a path only when a literal name, or one of the constants in `names`, is the argument of
+`join`, `push`, `with_file_name` or `set_file_name`. It does not see a name that `format!` makes, a name that a variable
+holds, or a whole path in `Path::new` or `PathBuf::from`. A review must catch these.
 
 ## Records
 
@@ -92,6 +146,7 @@ row that names a missing key is refused, not kept as an orphan. The bundled SQLi
 |---|---|
 | `one-writer` | SQL that writes a table (`insert`, `replace`, `update`, `delete`, `create`, `alter`, `drop`) outside its store's writer or schema modules; a table no store names; SQL built at run time outside a writer; a raw graph write of a lifecycle kind outside its writer |
 | `one-door` | a store's database file name (`db`), or the folder of its files (`dir`: `.join("code")`, `.join("vectors")`), outside its owner's modules |
+| `store-path` | a call (`join`, `push`, `with_file_name`, `set_file_name`) that puts the file or the folder of a store of `[store_paths]` on a path, by a literal or by a listed constant (`names`), outside the paths' owner: also in the store's own modules |
 | `raw-graph-write` | `entity::create`, `update`, `retire`, `link::add`, `retire` or an `EntityNew` outside `[raw_graph]` |
 | `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside the owner's crate (the `store` row's `owner`): a store is opened through urdr's `open_store` and `open_readonly` (`open_store` is the schema manager's door, below) |
 | `no-checkpoint-outside-sync` | a SQL text with `pragma wal_checkpoint` outside `urdr/src/sync.rs` (non-test code): a store's log is copied back only by its sync thread, through `urdr::sync::checkpoint` |
@@ -235,7 +290,7 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
 - **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
   runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
   group; writes answer `Error::NotReady`) or `Failed` (the store ends). A store with a rule whose file cannot be made
-  yet (its folder is not there) starts `NotReady(Missing(why))`: its writes answer `Error::NotReady` with
+  yet (its folder is not there), or must be there and is not (`StoreSpec::must_exist`), starts `NotReady(Missing(why))`: its writes answer `Error::NotReady` with
   `<path>: cannot open: <why>`, and each group (or `open_again`) tries the lease and the open again (a failed try
   keeps the state with its newest reason).
 - **A replaced file.** Once for each group the thread compares the file at the path with the one it holds. If the file
@@ -270,8 +325,8 @@ as written is in the file.
 What an open does, by number and class: no file is made; the target is kept; between `base` and the target is migrated in
 one `BEGIN IMMEDIATE` transaction after a backup (`VACUUM INTO` and `integrity_check`, under
 `<data>/backup/pre-<commit>/`), with `foreign_key_check`, `quick_check` and a schema compare against `create` before the
-commit; below the base, a failed step or a failed check is a rebuild (backup first for a source or live store, none for
-a derived one); a newer file is a rebuild for a live or derived store and a refusal for a source store. At hub start
+commit; below the base, a failed step or a failed check is a rebuild (the file kept first under `backup/replaced/` for a
+source or live store, none for a derived one); a newer file is a rebuild for a live or derived store and a refusal for a source store. At hub start
 a source store that a rebuild would empty is refused and left as it is; only `drgnx update` with the user's answer
 and `drgnx store reset NAME` rebuild it. A file of another application (`application_id`) is refused. A backup that
 cannot finish is a refusal, never a change.
@@ -299,7 +354,8 @@ A copy of a store is urdr's: `urdr::schema` makes the checked copy before a chan
 (`<hub>/records-backup/<date>/work.db`): `VACUUM INTO` through `<file>.tmp`, an integrity check of the copy, then the
 rename (the folder 0700, the copy 0600). No other code copies a store.
 
-The user's own commands, `store reset` and `store restore`, keep the file they replace with `urdr::schema::keep`: the bytes
+The user's own commands, `store reset` and `store restore`, and a rebuild keep the file they replace with
+`urdr::schema::keep` (a rebuild inside an update's copy makes none: the older folder is the file as it was): the bytes
 of the file, its `-wal` and its `-shm`, under the next free number at `backup/replaced/<path>.<N>`. It is not a `VACUUM INTO`:
 a file that cannot be read must be kept too, and a `-wal` that belongs to another file would be read into the copy. The
 check runs on the copy and only says whether it passes. The rotation of the `pre-<commit>` sets never removes these copies,

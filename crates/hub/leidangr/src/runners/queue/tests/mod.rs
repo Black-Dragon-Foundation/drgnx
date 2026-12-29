@@ -125,6 +125,7 @@ fn test_queue_unrestored(
             exec_root: dir.to_path_buf(),
             local: one_slot_runner(b, dir),
             store: dir.join("jobs.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         },
     );
@@ -151,6 +152,7 @@ fn live_queue(
             exec_root: dir.to_path_buf(),
             local,
             store: dir.join("jobs.db"),
+            store_must_exist: false,
             disks: urdr::disk::Disks::default(),
         },
     );
@@ -844,6 +846,7 @@ fn a_started_attempt_is_kept_running_in_jobs_db() {
                     mode: urdr::Mode::ReadOnly {
                         readers: urdr::READERS,
                     },
+                    must_exist: false,
                     schema: Some(&crate::jobs_db::SCHEMA),
                 },
             )

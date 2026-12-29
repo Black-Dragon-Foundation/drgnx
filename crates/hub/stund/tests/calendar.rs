@@ -29,6 +29,20 @@ fn day_and_the_civil_pair_agree() {
 }
 
 #[test]
+fn a_local_time_is_at_most_a_day_from_utc() {
+    // whichever zone the machine has
+    for secs in [86_400_u64, 951_782_400 + 86_399, 1_793_923_200] {
+        let at = stund::local(secs);
+        let far = at.day * 1440 + i64::from(at.minute) - (secs / 60) as i64;
+        assert!((-12 * 60..=14 * 60).contains(&far), "{secs}: {at:?}");
+        assert!(at.minute < 1440);
+        let later = stund::local(secs + 60);
+        let minutes = |t: stund::Local| t.day * 1440 + i64::from(t.minute);
+        assert_eq!(minutes(later) - minutes(at), 1);
+    }
+}
+
+#[test]
 fn parse_rfc3339_takes_what_providers_print() {
     let t = stund::parse_rfc3339;
     assert_eq!(t("2026-11-06T00:00:00Z"), Some(1_793_923_200));

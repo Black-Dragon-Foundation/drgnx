@@ -732,6 +732,29 @@ fn a_notices_second_line_has_the_size_of_the_approved_picture(b) {
     (stub, app, rt)
 }
 
+// Proves: a notice whose words need many lines shows all of them, and its card still ends above the status bar.
+fn a_notice_with_a_long_path_shows_all_of_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let text = format!("It is kept in {}", "/a-folder-with-a-long-name".repeat(8));
+    app.notices().post(tidindi::Notice {
+        source: "editor".into(),
+        title: "A text is kept".into(),
+        text: text.clone(),
+        ..tidindi::Notice::default()
+    });
+    common::draw(&mut app, b, 1);
+    let boxes = app.notice_boxes(1);
+    let words = boxes.iter().find(|x| x.kind == "text" && x.text == text).expect("the words").rect;
+    assert!(words.h.0 >= 5.0 * 16.0, "{words:?}");
+    let card = boxes.iter().find(|x| x.kind == "card").expect("the notice's card").rect;
+    let bottom = card.y.0 + card.h.0;
+    assert!((bottom - (900.0 - 24.0 - 16.0)).abs() <= 1.0, "lower edge {bottom}");
+    (stub, app, rt)
+}
+
 fn a_file_changed_on_disk_is_read_again_and_a_deleted_one_keeps_its_text(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
@@ -1720,16 +1743,15 @@ pub(crate) fn until_app(
 ) {
     let begun = stund::Instant::now();
     while !done(app) {
+        let limit = std::time::Duration::from_secs(10);
+        let woke = begun.elapsed() < limit && rt.drive(stund::timeout(limit, woken(app))).is_ok();
         assert!(
-            begun.elapsed() < std::time::Duration::from_secs(10),
-            "the change never showed: {}",
-            app.window_text(1)
+            woke,
+            "the change never showed: {}\nrows {:?}\nnotices {:?}",
+            app.window_text(1),
+            app.window_rows(1).iter().take(20).collect::<Vec<_>>(),
+            notices(app)
         );
-        rt.drive(stund::timeout(
-            std::time::Duration::from_secs(10),
-            woken(app),
-        ))
-        .expect("no wake came");
         let (changed, _) = app.poll_hub_told(b).unwrap();
         if changed != Changed::Nothing {
             assert!(

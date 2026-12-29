@@ -21,6 +21,7 @@ use hattr::reads::Reads;
 use norn::deny::SharedDeny;
 use runstav::paths::{self, Env};
 use runstav::service::{CHANGE, RESYNC, SETTINGS};
+use runstav::stores::{Numbers, Stores};
 use runstav::wire::{Error, ErrorCode};
 use saman::Cancel;
 use saman::tree::{Kind, Mode, Spec, Tree};
@@ -84,6 +85,8 @@ impl Reads for Held {
 /// The search of one link.
 pub struct Process {
     env: Env,
+    /// The folders of the stores, as the hub said in the start arguments.
+    numbers: Numbers,
     wire: Arc<dyn Wire>,
     reads: Arc<Held>,
     deny: SharedDeny,
@@ -101,14 +104,21 @@ pub struct Process {
 }
 
 impl Process {
-    /// The search of the hub behind WIRE, with its folders as ENV says.
+    /// The search of a hub with no state file.
+    #[cfg(test)]
     pub fn new(env: Env, wire: Arc<dyn Wire>) -> Arc<Process> {
+        Process::with(env, Numbers::WITHOUT_STATE_FILE, wire)
+    }
+
+    /// The search of the hub behind WIRE, with its folders as ENV says and its store in the folder that NUMBERS says.
+    pub fn with(env: Env, numbers: Numbers, wire: Arc<dyn Wire>) -> Arc<Process> {
         let tree = Tree::new("search", Mode::InOrder);
         let bus = straumr::Bus::new(straumr::Limits::default());
         let settings = straumr::Volatile::new(&bus, hattr::BUS_STORE, urdr::new_instance());
         let hub = Hub::new(&tree);
         Arc::new(Process {
             env,
+            numbers,
             deny: asks_hub(wire.clone()),
             wire,
             reads: Arc::default(),
@@ -210,11 +220,12 @@ impl Process {
     async fn start(&self, data: &Value) -> Result<Value, Error> {
         self.set(View::new(data).map_err(failed)?);
         let disks = urdr::disk::Disks::default();
-        let (env, on) = (self.env.clone(), disks.clone());
+        let (env, numbers, on) = (self.env.clone(), self.numbers.clone(), disks.clone());
         let opened = crate::clock::blocking(move |b| {
-            let dir = eitri::fs::canonicalize(b, paths::state_dir(&env).join("hub"))
+            let hub = eitri::fs::canonicalize(b, paths::state_dir(&env).join("hub"))
                 .map_err(|e| villa::Error::io(format!("the hub's folder: {e}")))?;
-            let opened = kept::spawn_on(b, &dir, &on)?;
+            let stores = Stores::at(paths::data_dir(&env), hub, numbers);
+            let opened = kept::spawn_at(b, &stores, &on)?;
             Ok::<_, villa::Error>((opened, parse_worker::load(b, &env)))
         });
         let ((store, kept), parsers) = opened.await.map_err(failed)?.map_err(failed)?;

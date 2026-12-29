@@ -13,7 +13,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub(crate) fn from_rope(rope: Rope) -> Buffer {
+    pub fn from_rope(rope: Rope) -> Buffer {
         Buffer {
             rope,
             version: 0,

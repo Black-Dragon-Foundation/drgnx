@@ -163,8 +163,8 @@ pub struct QueryView {
     /// was brought up to the checkout's git state when it was asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lags: Vec<QueryViewLag>,
-    /// How many documents of the user's editor have unsaved text and no file that the hub knows, so the answer cannot
-    /// show it: a new file, or the old journal of one that is gone. It does not make the answer less than exact.
+    /// How many journals of the user's editor cannot be read and name no file, so the answer cannot show the text that
+    /// they may hold. It does not make the answer less than exact.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unplaced: u32,
 }
@@ -228,12 +228,14 @@ impl QueryView {
             out.push_str("; lags: ");
             out.push_str(&lags.join("; "));
         }
-        if self.unplaced > 0 {
-            out.push_str(&format!(
-                "; the editor has {} unsaved text{} with no known file (a new file, or one that is gone)",
-                self.unplaced,
-                if self.unplaced == 1 { "" } else { "s" }
-            ));
+        match self.unplaced {
+            0 => {}
+            1 => out.push_str(
+                "; the editor has 1 unsaved text that cannot be read and that names no file",
+            ),
+            n => out.push_str(&format!(
+                "; the editor has {n} unsaved texts that cannot be read and that name no file"
+            )),
         }
         out
     }
@@ -2877,8 +2879,8 @@ mod tests {
         }
     }
 
-    /// The line says that the editor's unsaved text was not read, and how many unsaved texts have no known file: that
-    /// number leaves an exact answer exact.
+    /// The line says that the editor's unsaved text was not read, and how many unsaved texts name no file: that number
+    /// leaves an exact answer exact.
     #[test]
     fn the_view_line_tells_what_it_could_not_show_of_the_editor() {
         let unread = QueryViewLag {
@@ -2896,11 +2898,11 @@ mod tests {
         };
         assert_eq!(
             of(1).line(),
-            "base at a96363f; exact; the editor has 1 unsaved text with no known file (a new file, or one that is gone)"
+            "base at a96363f; exact; the editor has 1 unsaved text that cannot be read and that names no file"
         );
         assert_eq!(
             of(2).line(),
-            "base at a96363f; exact; the editor has 2 unsaved texts with no known file (a new file, or one that is gone)"
+            "base at a96363f; exact; the editor has 2 unsaved texts that cannot be read and that name no file"
         );
     }
 

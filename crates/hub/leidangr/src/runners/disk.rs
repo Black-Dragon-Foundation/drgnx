@@ -76,6 +76,10 @@ pub struct DiskView {
     pub refused: BTreeMap<String, String>,
     /// The hub's own sources that did not answer at the last pass: what they hold is not known, and not 0.
     pub unknown: Vec<String>,
+    /// How many items that count for `ours` have a size that the runner did not read yet: `ours` is no total then.
+    pub measuring: u32,
+    /// Why a build there starts from an older result than the last one ([`DiskReport::stuck`]).
+    pub stuck: Vec<String>,
     /// The policy the hub resolves for this machine's disk (the floors, the total and each kind's rules); none when the
     /// hub has no source of policies.
     pub policy: Option<forseti::disk::policy::DiskPolicy>,
@@ -873,6 +877,7 @@ impl DiskRegister {
                 let items: Vec<DiskItem> = m.items.values().cloned().collect();
                 Some(DiskView {
                     unknown: m.unknown.clone(),
+                    stuck: rep.stuck.clone(),
                     machine: name.clone(),
                     free: rep.free,
                     total: rep.total,
@@ -885,6 +890,10 @@ impl DiskRegister {
                     ephemeral: rep.ephemeral,
                     reclaim_still_s: m.reclaim_still_s,
                     classes: classes(&items, now, &m.pins, &policy),
+                    measuring: items
+                        .iter()
+                        .filter(|i| !forseti::disk::freed::all_read([*i]))
+                        .count() as u32,
                     items: items
                         .into_iter()
                         .map(|i| {
@@ -923,6 +932,8 @@ pub fn low_line(room: forseti::attempt::DiskRoom, view: Option<&DiskView>) -> Op
     items.sort_by_key(|(i, _)| std::cmp::Reverse(i.bytes));
     let largest: Vec<String> = items
         .iter()
+        // a size that is not read yet is too low
+        .filter(|(i, _)| i.sizing.settled())
         .take(3)
         .map(|(i, _)| format!("{} {:.1} GB", i.id, gb(i.bytes >> 20)))
         .collect();
@@ -950,7 +961,11 @@ pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
                 s if s >= 3600 => format!("{}h", s / 3600),
                 s => format!("{}m", s / 60),
             };
-            format!("output {}: {} MiB, idle {idle}", i.id, i.bytes >> 20)
+            let size = match i.sizing.settled() {
+                true => format!("{} MiB", i.bytes >> 20),
+                false => "is measured".into(),
+            };
+            format!("output {}: {size}, idle {idle}", i.id)
         })
         .collect()
 }
@@ -1032,6 +1047,41 @@ mod tests {
             "{line}"
         );
         assert!(line.ends_with("nothing there may go now"), "{line}");
+    }
+
+    /// [D] pure (review of the flat folder, 2026-12-28) A size that the runner did not read yet is no number in any view: it is
+    /// too low. The view counts what is not read, and it carries what the runner says of results that are stuck.
+    #[test]
+    fn a_size_that_is_not_read_is_no_number_in_a_view() {
+        let mut late = item("late", ItemKind::Output, 0);
+        late.sizing = forseti::disk::Sizing::Measuring;
+        let mut strange = item("strange", ItemKind::Unknown, 0);
+        strange.sizing = forseti::disk::Sizing::Measuring;
+        let read = item("read", ItemKind::Output, 0);
+        let mut reg = DiskRegister::new();
+        let rep = DiskReport {
+            stuck: vec!["b2/target: why".into()],
+            ..report(15, vec![late, read, strange])
+        };
+        reg.report("r1", &rep, NOW);
+        let view = reg.view(Some("r1"), NOW).remove(0);
+        assert_eq!(view.measuring, 1, "an unknown folder does not count");
+        assert_eq!(view.stuck, ["b2/target: why"]);
+        let room = forseti::attempt::DiskRoom {
+            free_mib: 15 * 1024,
+            stop_mib: 20 * 1024,
+        };
+        let line = low_line(room, Some(&view)).unwrap();
+        assert!(line.contains("the largest there: read 0.9 GB"), "{line}");
+        assert!(!line.contains("late"), "{line}");
+        let lines = pool_lines(&view, NOW);
+        assert_eq!(
+            lines,
+            [
+                "output late: is measured, idle 0m",
+                "output read: 953 MiB, idle 0m"
+            ]
+        );
     }
 
     /// [D] pure (spec §6.2): a report with an older `round` than the last one kept is dropped, whole: a late report

@@ -19,7 +19,8 @@ villa.workspace = true
 saman.workspace = true
 vefr = { path = "../vefr", version = "0.1.0" }  # the text the model reads: chars, lines, versions
 regex-lite = { workspace = true }
-similar = { workspace = true }  # the line diff of `compare` and `merge3`
 
+[dev-dependencies]
+similar = { workspace = true }  # the line diff that `compare` is tested against
 [lints]
 workspace = true

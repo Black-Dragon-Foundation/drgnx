@@ -66,8 +66,11 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
 - `eitri::tree_blocks(root, out_of_time)` sizes a tree as the disk holds it (`st_blocks` × 512, so a sparse file
   counts what it uses). No link is followed: a link counts its own blocks. `out_of_time` is asked between entries (a
   time budget); once it says so the walk stops and the answer is marked incomplete. A root that is gone is 0.
+- `eitri::tree_blocks_once` and `eitri::tree_extents_once` count a file with many names one time: the caller's `FilesSeen` has
+  what was counted, also in other trees.
 - `eitri::remove_tree(root, rel)` removes `root/rel` whole: each folder on the way opened with `O_NOFOLLOW`, a link
-  inside unlinked as a link, a read-only folder made writable by its owner to be emptied.
+  inside unlinked as a link, a read-only folder made writable by its owner to be emptied. The bytes that it gives as freed
+  leave out a file that has another name: the disk gives nothing back for it.
 
 The scanner rule `no-tree-walk` refuses `.blocks()` in a file that brings in `MetadataExt` outside `eitri`: a size walk
 of its own.
@@ -122,7 +125,7 @@ process overwrite a file it was never given. Both have happened to tools like th
 `eitri::safe::write(b, &Request { path, expected, new, mode, op, root })`: `expected` is the SHA-256
 (`eitri::safe::id`) of the text that the caller read, or none when there must be no file; `new` is the new bytes, or
 none to remove the file; `op` names the write in its record. The editor's save, `tx commit`, the hub's writes into a
-file (paired agents, Replace in Search), the finish of a revert, the patch that a runner returns, the notebook's save
+file (paired agents; Replace in Search has the call too, but it is off and not built), the finish of a revert, the patch that a runner returns, the notebook's save
 and `drgnx agents setup` all use it.
 
 **The order of one write.** The lock of the path (`flock`, held to the end); the new text in a side file; an intent
@@ -163,8 +166,8 @@ them.
 whether the new text is at the path (`written`). The caller keeps its own text. To try again, it reads the file again
 and writes against that text. A write with `written` set is a write: a caller counts the file and gives its undo. A
 write that was done can still have set a text aside: `Done::into_parts` gives those files, and each caller passes
-`eitri::safe::kept_note` on to the person or the agent: the editor as a notice, an agent in its step, Replace and
-revert in their lists, a notebook in its kernel log, `drgnx agents setup` in its output, a recovery as a notice of the
+`eitri::safe::kept_note` on to the person or the agent: the editor as a notice, an agent in its step,
+a revert in its list, a notebook in its kernel log, `drgnx agents setup` in its output, a recovery as a notice of the
 project.
 
 A kill between the move of a text to `kept/` and the answer leaves the text there with no notice.
@@ -180,10 +183,3 @@ outside `movers`. A finding is a call or the function as a value, also by `crate
 not. A module that begins to write files of a project is added to `files` in the same change. Tests:
 `crates/hub/eitri/src/safe/tests.rs` (crashes at each step, random writers, and two older forms that must lose a
 text) and `safe/tests/orders.rs` (each order of one write or removal, another program, and two recoveries).
-
-**Enforced by:** the scanner rule `project-write-past-safe-write`: in the modules of `[project_writes] files`
-(`standards.toml`) a call of a write that does not compare (`apis`) is a finding, in every crate; in the files of
-`[project_writes.removal]` a call that removes a file is a finding outside the one function; a test's call is not. A
-module that begins to write files of a project is added to `files` in the same change. Tests:
-`crates/hub/eitri/src/safe/tests.rs` (crashes at each step, random writers, and two older forms that must lose a
-text).

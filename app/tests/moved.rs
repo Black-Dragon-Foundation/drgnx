@@ -10,6 +10,7 @@ use glitnir::backing::Backing;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerId, Move};
+use glitnir::paint::Painters;
 use glitnir::prim::Work;
 use kvardi::{Lp, Px, Scale};
 use mynd::LpRect;
@@ -52,6 +53,8 @@ struct Painter {
     last: Layers,
     /// For each window, a buffer that got the damage of each picture and nothing else.
     shown: BTreeMap<u64, Vec<u32>>,
+    /// How many pictures there were.
+    painted: usize,
 }
 
 impl Painter {
@@ -63,6 +66,7 @@ impl Painter {
             now: BTreeMap::new(),
             last: Layers::new(),
             shown: BTreeMap::new(),
+            painted: 0,
         };
         for w in windows {
             app.uncommitted(*w);
@@ -111,7 +115,14 @@ impl Painter {
         let mut leases = self.buffers.next(frame.window, size);
         let (before, source) = (leases.pixels(), leases.source_pixels());
         leases.canvas().target.px.fill(MARK);
-        let pic = self.scenes.compose(b, frame, &mut leases);
+        // one painter for the first picture, two for the next one, and so on
+        self.painted += 1;
+        self.scenes
+            .set_painters(Painters::exactly(1 + self.painted % 5));
+        let pic = self
+            .scenes
+            .compose(b, frame, &mut leases)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(
             leases.source_pixels() == source,
             "{what}: the source was written"
@@ -616,7 +627,7 @@ fn a_missing_glyph_is_painted_where_the_next_scroll_takes_it() {
         keep(&mut p.last, &frame);
         let mut leases = p.buffers.next(1, size);
         let masks = with_shared(std::mem::take);
-        let pic = p.scenes.compose(b, &frame, &mut leases);
+        let pic = p.scenes.compose(b, &frame, &mut leases).unwrap();
         with_shared(|a| *a = masks);
         assert!(
             leases.pixels() != whole(&p.last, 1, size),

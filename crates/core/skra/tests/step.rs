@@ -434,6 +434,14 @@ fn a_disk_step_is_not_unsaved_after_a_restart() {
             .expect("typed");
         took(1, "one two three", (10, "", " three"), false);
         let got = unsaved(b, &root, b"one two three");
+        assert_eq!(
+            got.draft().expect("the text"),
+            Some(skra::Draft {
+                text: b"my one two three".to_vec(),
+                file: Some(content_hash(b"one two three")),
+            }),
+            "what the document shows, and the file that it stands on"
+        );
         let base = String::from_utf8(got.text.expect("the text")).expect("utf-8");
         let base = apply(&base, got.since.into_iter().map(|e| e.op));
         assert_eq!(base, "one two");
@@ -448,4 +456,39 @@ fn a_disk_step_is_not_unsaved_after_a_restart() {
         );
     })
     .unwrap();
+}
+
+/// The text of a document now is the one that its events stand on with them on it, or none: never another one.
+#[test]
+fn a_draft_is_the_whole_text_or_none() {
+    let typed = || Unsaved {
+        events: step(0, &[(3, "", "!"), (0, "o", "O")]).events(),
+        base: Some(content_hash(b"one")),
+        text: Some(b"one".to_vec()),
+        ..Unsaved::default()
+    };
+    let draft = |u: Unsaved| u.draft().expect("the events apply");
+    let of = |file| {
+        Some(skra::Draft {
+            text: b"One!".to_vec(),
+            file,
+        })
+    };
+    assert_eq!(draft(typed()), of(Some(content_hash(b"one"))));
+    // the journal started again with the whole text: its file had another one, or was not there
+    for file in [None, Some(content_hash(b"old"))] {
+        let over = Some(skra::Over { file, upto: None });
+        assert_eq!(draft(Unsaved { over, ..typed() }), of(file));
+    }
+    let base = Some(content_hash(b"another"));
+    assert_eq!(draft(Unsaved { base, ..typed() }), None);
+    assert_eq!(
+        draft(Unsaved {
+            text: None,
+            ..typed()
+        }),
+        None
+    );
+    let aside = step(9, &[(0, "", "x")]).events();
+    assert_eq!(draft(Unsaved { aside, ..typed() }), None);
 }

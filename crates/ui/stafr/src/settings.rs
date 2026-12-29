@@ -33,10 +33,12 @@ pub enum Role {
     Section,
     /// A git letter (the code font, 11 px, weight 600).
     Mark,
+    /// A line of a compare view (the code font, 12.5 px on 21 px lines).
+    Compare,
 }
 
 impl Role {
-    pub const ALL: [Role; 16] = [
+    pub const ALL: [Role; 17] = [
         Role::Ui,
         Role::UiStrong,
         Role::UiItalic,
@@ -53,6 +55,7 @@ impl Role {
         Role::Small,
         Role::Section,
         Role::Mark,
+        Role::Compare,
     ];
 
     /// The role's name in a setting key (`font.<name>.family`).
@@ -75,6 +78,7 @@ impl Role {
             Role::Small => "small",
             Role::Section => "section",
             Role::Mark => "mark",
+            Role::Compare => "compare",
         }
     }
 
@@ -112,7 +116,7 @@ impl RoleFont {
 /// A font for every role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
-    roles: [RoleFont; 16],
+    roles: [RoleFont; 17],
     /// [`Role::Code`] in italic, kept by [`FontSettings::set`].
     code_italic: RoleFont,
     quality: TextQuality,
@@ -149,6 +153,7 @@ impl Default for FontSettings {
                 ui(12.0, 400, 16.0),
                 ui(11.5, 600, 16.0),
                 RoleFont::new("JetBrains Mono", 11.0, 600, 15.0),
+                code(12.5, 21.0),
             ],
             quality: TextQuality::default(),
         }

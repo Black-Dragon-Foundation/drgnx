@@ -77,7 +77,8 @@ run!(
         keys(&mut app, b, &["ctrl+s"]);
         saves_end(b, &rt, &mut app);
         eitri::fs::set_permissions(b, folder, mode(0o700)).unwrap();
-        assert_eq!(titled(&app, NOT_SAVED).len(), 1, "{:?}", notices(&app));
+        assert!(app.window_text(1).contains("is not saved:"));
+        assert!(notices(&app).is_empty(), "{:?}", notices(&app));
         assert_eq!(on_disk(b, &file), "one");
         assert_eq!(app.window_rows(1), ["my one"]);
         assert_eq!(app.unsaved_tabs(), ["long.txt"]);
@@ -159,7 +160,8 @@ fn text_that_no_journal_takes_is_said_while_it_lasts_and_a_save_still_goes() {
             titled(&app, NOT_KEPT),
             [(
                 NOT_KEPT.to_owned(),
-                "The disk is full. A crash would lose it.".to_owned()
+                "The disk is full. A crash would lose it. Free some space, or save your files."
+                    .to_owned()
             )]
         );
         common::type_keys(&mut app, b, 1, "b");
@@ -204,7 +206,9 @@ run!(
             titled(&app, CLOSES),
             [(
                 CLOSES.to_owned(),
-                "If you close it now, your text is kept.".to_owned()
+                "It closes also when you close this notice. \u{201c}Close now\u{201d} does not wait, and your \
+                 text is kept."
+                    .to_owned()
             )]
         );
         gate.wait();
@@ -249,7 +253,8 @@ run!(
         common::turn_only(&mut app, b);
         assert!(closed().is_empty(), "the user must see why");
         assert!(titled(&app, CLOSES).is_empty());
-        assert_eq!(titled(&app, NOT_SAVED).len(), 1);
+        common::draw(&mut app, b, 1);
+        assert!(app.window_text(1).contains("is not saved:"));
     }
 );
 
@@ -305,10 +310,13 @@ fn a_restart_with_another_text_in_the_file_has_the_text_and_no_save_goes_over_it
         common::configure(&mut app, 1, (1440, 900));
         app.open_now(b, file.parent().unwrap()).unwrap();
         rows_are(b, &rt, &mut app, &["my one"]);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("See both")
+        });
         let view = views(&mut app)[0];
         common::click(&mut app, b, 1, start_of(view, 0));
         keys(&mut app, b, &["ctrl+s"]);
-        until_app(b, &rt, &mut app, |app| !titled(app, NOT_SAVED).is_empty());
+        assert_eq!(app.saves_pending(), 0);
         assert_eq!(on_disk(b, &file), "theirs");
         assert_eq!(app.window_rows(1), ["my one"]);
         drop((stub, app, rt));
@@ -339,17 +347,35 @@ fn a_start_with_a_damaged_safety_copy_names_the_folder_that_it_is_kept_in() {
         until_app(b, &rt, &mut app, |app| !titled(app, title).is_empty());
         let name = at.file_name().unwrap().to_string_lossy().into_owned();
         let said = titled(&app, title).remove(0).1;
-        assert!(said.ends_with(&format!("{name}.")), "{said}");
+        assert!(said.ends_with(&format!("\n{}", at.display())), "{said}");
         // the file opens with its own text, and the notice then names the place that the copy was moved to
         app.pin_file_tab(1, &file).unwrap();
         rows_are(b, &rt, &mut app, &["one"]);
         let said = titled(&app, title);
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].1.ends_with(&format!("{name}.damaged-1.")),
-            "{said:?}"
-        );
         assert!(said[0].1.contains("long.txt is damaged"), "{said:?}");
+        let moved = at.with_file_name(format!("{name}.damaged-1"));
+        let moved = moved.display().to_string();
+        assert!(said[0].1.ends_with(&format!("\n{moved}")), "{said:?}");
+        // the path has one row, and the button copies all of it
+        common::draw(&mut app, b, 1);
+        let boxes = app.notice_boxes(1);
+        let part = |text: &str| {
+            let found = boxes.iter().find(|x| x.text == text);
+            found.unwrap_or_else(|| panic!("no {text}: {boxes:?}")).rect
+        };
+        assert_eq!(part(&moved).h.0, 16.0, "one line");
+        let button = part("Copy the path");
+        let middle = (button.x.0 + button.w.0 / 2.0, button.y.0 + button.h.0 / 2.0);
+        common::acts();
+        common::click(&mut app, b, 1, middle);
+        let copied = [(1, WindowAct::Copy(moved))];
+        assert_eq!(common::acts(), copied);
+        assert_eq!(titled(&app, title).len(), 1, "it can be read still");
+        // and by its name
+        app.run_id(b, 1, "notices.copy-path", serde_json::Value::Null);
+        common::turn(&mut app, b, 1);
+        assert_eq!(common::acts(), copied);
         drop((stub, app, rt));
     })
     .unwrap();

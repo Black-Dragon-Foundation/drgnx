@@ -54,8 +54,8 @@ pub struct PlanPins {
     pub active: BTreeSet<String>,
     pub queued: BTreeSet<String>,
     pub user: BTreeSet<String>,
-    /// Items that nothing can use again (a part of a build of a toolchain that was superseded): every step takes them before
-    /// any other item, whatever their value. A pin still holds them.
+    /// Items that nothing needs again (a part of a build of a toolchain that was superseded, a part whose files a flat folder
+    /// has): every step takes them before any other item, whatever their value, the oldest first. A pin still holds them.
     pub dead: BTreeSet<String>,
     /// The parts of the newest result of each stage: with them its next build is not cold. No protection, an order: in each
     /// step they go after every other output, job folder, build dir and slot (a cold build costs far more than an old folder).
@@ -66,6 +66,8 @@ pub struct PlanPins {
     /// The bytes of the items that are not at rest (a running job writes in them): they count for `total` and the quota, and
     /// the plan does not name them.
     pub held_bytes: u64,
+    /// The size of an item that is not at rest is not read, so the total is not known ([`super::freed::all_read`]).
+    pub unread: bool,
     /// The role of each part of a build (by id): the runner reads it from the partition of its result. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,
@@ -233,7 +235,8 @@ pub fn plan(pass: &Pass, items: &[Entry], pins: &PlanPins, p: &DiskPolicy) -> Ve
     plan_noted(pass, items, pins, p).0
 }
 
-/// [`plan`], and the [`Shortfall`] of each budget the plan could not meet, in the order of the steps.
+/// [`plan`], and the [`Shortfall`] of each budget the plan could not meet, in the order of the steps. While a size is not read
+/// ([`super::freed::all_read`]) the steps for the budgets (2, 4 and 5) do not run; the ones for the free space always do.
 pub fn plan_noted(
     pass: &Pass,
     items: &[Entry],
@@ -256,19 +259,23 @@ pub fn plan_noted(
         .map(|e| Cand::new(e, pins, p, &held, pass.now))
         .collect();
     let mut run = Run::new(pass, items, pins, p);
+    // a sum with a size that is not read is too low: no budget is judged by it
+    let known = !pins.unread && super::freed::all_read(items.iter().map(|e| &e.item));
     let starts_below_f_low = run.free < p.clean_below;
     if run.free < p.stop_floor {
         run.step1(&cands);
     }
-    if let Some(quota) = p.quota {
+    if let Some(quota) = p.quota.filter(|_| known) {
         run.step2(&cands, quota, items, pins);
     }
     if starts_below_f_low {
         run.step3(&cands);
     }
     if pass.idle {
-        run.step4(&cands, items, pins);
-        run.step5(&cands, items, pins);
+        if known {
+            run.step4(&cands, items, pins);
+            run.step5(&cands, items, pins);
+        }
         run.step6(&cands);
     }
     (run.out, run.short)
@@ -429,12 +436,14 @@ fn rebuild_class(c: &Cand) -> u8 {
     }
 }
 
-/// The order of lists of candidates: `never` items last, the dead before the rest whatever their value, by value (lowest
-/// first), then by id.
+/// The order of lists of candidates: `never` items last, the dead before the rest whatever their value and the oldest of them
+/// first (a flat folder is newer than the parts that hold its files too), by value (lowest first), then by id.
 fn by_value(a: &Cand, b: &Cand) -> Ordering {
+    let made = |c: &Cand| c.dead.then_some(c.e.item.created);
     a.never()
         .cmp(&b.never())
         .then_with(|| b.dead.cmp(&a.dead))
+        .then_with(|| made(a).cmp(&made(b)))
         .then_with(|| a.per_gb.total_cmp(&b.per_gb))
         .then_with(|| a.id().cmp(b.id()))
 }

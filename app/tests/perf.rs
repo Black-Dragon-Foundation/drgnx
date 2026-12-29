@@ -14,10 +14,11 @@ use drgnx::frame::{App, Changed};
 use drgnx::raster::{Compose as _, Composed, Painted, Scenes};
 use drgnx::run::{Presented, Targets as _, present};
 use glitnir::layer::{Frame, LayerKind};
+use glitnir::paint::Painters;
 use glitnir::pool::Leases;
 use glitnir::prim::Work;
 use skel::api::{NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, WindowDesc};
-use skel::event::{NHSHELL_BUTTON_PRESSED, Record, ShellEvent};
+use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, Record, ShellEvent};
 use skel::shell::{Native, Shell as _};
 use skel::wayland::WaylandShell;
 
@@ -254,7 +255,9 @@ impl Screen {
         frame: &Frame,
         leases: &mut Leases,
     ) -> Painted {
-        self.scenes.compose(b, frame, leases)
+        self.scenes
+            .compose(b, frame, leases)
+            .expect("the picture is painted")
     }
 
     pub(crate) fn show(
@@ -385,44 +388,88 @@ pub(crate) fn long_file(
     (stub, app, screen)
 }
 
-/// What N pictures that each scroll a long source file by one line in a 4K window took; the numbers are said on stdout,
-/// with the work of the last picture.
-fn scroll_frames(b: &saman::Blocking, n: usize) -> Vec<Took> {
+/// What moves the text of the pane.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// The view goes on by one line.
+    Line,
+    /// The pointer pulls the thumb of the scroll bar to another place of the file.
+    Bar,
+}
+
+/// The pointer on the scroll bar of the first pane of APP's window ID, at the share Y of its height.
+fn on_the_bar(app: &mut App, id: u64, y: f32, state: u32) -> PointerEv {
+    let pane = views_of(app, id)[0];
+    let at = (pane.x.0 + pane.w.0 - 6.0, pane.y.0 + y * pane.h.0);
+    pointer_at(at, 1.0, state)
+}
+
+fn step(b: &saman::Blocking, app: &mut App, id: u64, ev: ShellEvent) {
+    app.step(Record::new(ev, id, 0)).unwrap();
+    common::turn_only(app, b);
+}
+
+/// The pointer has the thumb of the scroll bar; the file is at its start.
+fn take_the_thumb(b: &saman::Blocking, app: &mut App, id: u64) {
+    let over = on_the_bar(app, id, 0.002, 0);
+    step(b, app, id, ShellEvent::PointerMotion(over));
+    let press = on_the_bar(app, id, 0.002, NHSHELL_BUTTON_PRESSED);
+    step(b, app, id, ShellEvent::Button(press));
+}
+
+fn pull_the_thumb(b: &saman::Blocking, app: &mut App, id: u64, y: f32) {
+    let pull = on_the_bar(app, id, y, NHSHELL_BUTTON_PRESSED);
+    step(b, app, id, ShellEvent::PointerMotion(pull));
+}
+
+/// What N pictures of a long source file in a 4K window took, each after one STEP and painted by PAINTERS; the numbers are
+/// said on stdout, with the work of the last picture.
+fn frames(b: &saman::Blocking, what: Step, n: usize, painters: Painters) -> Vec<Took> {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), (3840, 2160));
+    screen.scenes.set_painters(painters);
     let id = screen.id;
+    if let Step::Bar = what {
+        take_the_thumb(b, &mut app, id);
+        while screen.next(b, &mut app).is_some() {}
+    }
     let mut work = Work::default();
     let times: Vec<Took> = (0..n)
-        .map(|_| {
+        .map(|i| {
             let start = stund::Instant::now();
-            app.run_id(b, id, "view.scroll-down", serde_json::Value::Null);
+            match what {
+                Step::Line => {
+                    app.run_id(b, id, "view.scroll-down", serde_json::Value::Null);
+                }
+                Step::Bar => {
+                    pull_the_thumb(b, &mut app, id, 0.1 + (i * 37 % 80) as f32 / 100.0);
+                }
+            }
             let (took, cost) = screen
                 .picture(b, &mut app, start)
-                .expect("a scroll draws a picture");
+                .expect("a step draws a picture");
             work = cost;
             took
         })
         .collect();
+    let name = format!("{what:?} at 4K, {} threads", work.threads);
     let missed = times.iter().filter(|t| t.whole() > VBLANK).count();
-    for (name, (middle, p99)) in [
+    for (part, (middle, p99)) in [
         ("picture", middle_and_p99(&times, Took::whole)),
         ("build", middle_and_p99(&times, |t| t.build)),
         ("raster", middle_and_p99(&times, |t| t.raster)),
         ("show", middle_and_p99(&times, |t| t.show)),
     ] {
-        annall::cli_out(&format!(
-            "scroll at 4K: {name}: middle {middle:?}, p99 {p99:?}"
-        ))
-        .unwrap();
+        annall::cli_out(&format!("{name}: {part}: middle {middle:?}, p99 {p99:?}")).unwrap();
     }
     annall::cli_out(&format!(
-        "scroll at 4K: {missed} of {} pictures miss a vblank at 120 Hz; the last one: {work:?}",
+        "{name}: {missed} of {} pictures miss a vblank at 120 Hz; the last one: {work:?}",
         times.len()
     ))
     .unwrap();
     annall::cli_out(&format!(
-        "scroll at 4K: new pages for each raster: middle {}",
+        "{name}: new pages for each raster: middle {}",
         middle_faults(&times)
     ))
     .unwrap();
@@ -439,9 +486,11 @@ fn middle_faults(times: &[Took]) -> u64 {
 
 /// The memory of a picture is there already when the next one is made, also in the second window that a process opens and
 /// on another thread. A picture at 4K is 8,100 pages: to take them new for each picture costs more than to paint it.
+/// One thread paints: the pages are counted by thread.
 #[test]
 fn a_picture_takes_no_new_memory() {
-    let twice = |b: &saman::Blocking| [scroll_frames(b, 9), scroll_frames(b, 9)];
+    let twice =
+        |b: &saman::Blocking| [(); 2].map(|()| frames(b, Step::Line, 9, Painters::up_to(1)));
     saman::entry(|b| {
         let mut runs = Vec::from(twice(b));
         let other = saman::spawn_thread("test:raster", move |b| twice(b)).unwrap();
@@ -455,64 +504,113 @@ fn a_picture_takes_no_new_memory() {
     .unwrap();
 }
 
-/// What a picture costs at 4K, in counts: a scroll of one line, a jump of the scroll bar and a step of the cursor, each
-/// after others of its kind, so that every buffer of the window is in use. No picture is copied on its way to the screen:
-/// the bytes that are copied are only what the buffer of the picture had missed.
+/// The sizes of a window, and what a screen with so many pixels is called.
+const SIZES: [(&str, (i32, i32)); 3] = [
+    ("1080p", (1920, 1080)),
+    ("1440p", (2560, 1440)),
+    ("4K", (3840, 2160)),
+];
+
+/// The work of a scroll of one line, a jump of the scroll bar and a step of the cursor in a window of SIZE, each after others
+/// of its kind, so that every buffer of the window is in use. At most THREADS threads paint.
+fn costs(b: &saman::Blocking, size: (i32, i32), threads: usize) -> [Work; 3] {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), size);
+    screen.scenes.set_painters(Painters::up_to(threads));
+    let id = screen.id;
+    let [mut line, mut jump, mut cursor] = [Work::default(); 3];
+    for _ in 0..4 {
+        app.run_id(b, id, "view.scroll-down", serde_json::Value::Null);
+        line = screen.next(b, &mut app).expect("a scroll draws a picture");
+    }
+    take_the_thumb(b, &mut app, id);
+    for i in 1..5 {
+        pull_the_thumb(b, &mut app, id, 0.1 * i as f32);
+        jump = screen.next(b, &mut app).expect("a jump draws a picture");
+    }
+    let release = on_the_bar(&mut app, id, 0.4, 0);
+    step(b, &mut app, id, ShellEvent::Button(release));
+    for _ in 0..6 {
+        keys(&mut app, b, id, "down");
+        cursor = screen.next(b, &mut app).expect("a step draws a picture");
+    }
+    screen.close();
+    drop((stub, app, rt));
+    [line, jump, cursor]
+}
+
+/// WORKS as [`costs`] gives them, in words, for a window CALLED so.
+fn in_words(called: &str, works: &[Work; 3]) -> String {
+    let steps = [
+        "a scroll of one line",
+        "a jump of the scroll bar",
+        "a step of the cursor",
+    ];
+    let lines = steps.iter().zip(works);
+    lines
+        .map(|(what, work)| format!("{called}: {what}: {work:?}\n"))
+        .collect()
+}
+
+/// What a picture costs at 4K, in counts, with one thread and with several. No picture is copied on its way to the screen:
+/// the bytes that are copied are only what the buffer of the picture had missed. The masks of the text are found when it is
+/// laid out, and not again. More threads have the same work, but for the items that a cut goes through; a step of the cursor
+/// stays on one thread.
 #[test]
 fn what_a_picture_costs_at_4k() {
     saman::entry(|b| {
-        let rt = pool();
-        let dir = tempfile::tempdir().unwrap();
-        let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), (3840, 2160));
-        let id = screen.id;
-        let mut costs = Vec::new();
-        let mut last = Work::default();
-        for _ in 0..4 {
-            app.run_id(b, id, "view.scroll-down", serde_json::Value::Null);
-            last = screen.next(b, &mut app).expect("a scroll draws a picture");
-        }
-        costs.push(("a scroll of one line", last));
-        let pane = views_of(&mut app, id)[0];
-        let bar = |y: f32, state| {
-            let at = (pane.x.0 + pane.w.0 - 6.0, pane.y.0 + y * pane.h.0);
-            pointer_at(at, 1.0, state)
-        };
-        let step = |app: &mut App, ev| {
-            app.step(Record::new(ev, id, 0)).unwrap();
-            common::turn_only(app, b);
-        };
-        // the first press on the thumb, and then the pointer pulls it
-        step(&mut app, ShellEvent::PointerMotion(bar(0.002, 0)));
-        step(
-            &mut app,
-            ShellEvent::Button(bar(0.002, NHSHELL_BUTTON_PRESSED)),
-        );
-        for i in 1..5 {
-            step(
-                &mut app,
-                ShellEvent::PointerMotion(bar(0.1 * i as f32, NHSHELL_BUTTON_PRESSED)),
-            );
-            last = screen.next(b, &mut app).expect("a jump draws a picture");
-        }
-        costs.push(("a jump of the scroll bar", last));
-        step(&mut app, ShellEvent::Button(bar(0.4, 0)));
-        for _ in 0..6 {
-            keys(&mut app, b, id, "down");
-            last = screen.next(b, &mut app).expect("a step draws a picture");
-        }
-        costs.push(("a step of the cursor", last));
-        let picture = 3840 * 2160 * 4;
-        let mut said = String::new();
-        for (what, work) in &costs {
-            said.push_str(&format!("{what}: {work:?}\n"));
-        }
+        let all = [1, 4, 8].map(|threads| (threads, costs(b, (3840, 2160), threads)));
+        let said: String = all
+            .iter()
+            .map(|(threads, works)| in_words(&format!("4K, {threads} threads"), works))
+            .collect();
         annall::cli_out(&said).unwrap();
-        assert!(
-            costs.iter().all(|(_, w)| w.copied_bytes < picture / 20),
-            "a picture was copied:\n{said}"
-        );
-        screen.close();
-        drop((stub, app, rt));
+        let picture = 3840 * 2160 * 4;
+        for (threads, works) in &all {
+            for (work, alone) in works.iter().zip(&all[0].1) {
+                assert!(
+                    work.copied_bytes < picture / 20,
+                    "a picture was copied:\n{said}"
+                );
+                assert_eq!((work.missing, work.looked_up), (0, 0), "{said}");
+                assert_eq!(
+                    (work.composed_px, work.items, work.glyphs, work.laid_px),
+                    (alone.composed_px, alone.items, alone.glyphs, alone.laid_px),
+                    "{said}"
+                );
+                assert!(work.threads <= *threads as u64, "{said}");
+                let bands = work.threads * 4..=work.threads * 8;
+                assert!(
+                    (work.threads, work.bands) == (1, 1) || bands.contains(&work.bands),
+                    "{said}"
+                );
+            }
+            let [line, jump, cursor] = works;
+            assert_eq!(cursor.bands, 1, "{said}");
+            // the whole pane is copied, and the text of the whole pane is painted
+            assert_eq!(line.threads > 1, *threads > 1, "{said}");
+            assert!(jump.threads >= (*threads).min(4) as u64, "{said}");
+        }
+    })
+    .unwrap();
+}
+
+/// A page in a small window has one painter: no other thread wakes. A larger one has as many as its work is worth, and only a
+/// page at 4K has all four.
+#[test]
+fn a_small_page_has_one_painter() {
+    saman::entry(|b| {
+        let all = SIZES.map(|(called, size)| (called, costs(b, size, 4)));
+        let said: String = all
+            .iter()
+            .map(|(called, works)| in_words(called, works))
+            .collect();
+        annall::cli_out(&said).unwrap();
+        let painters = all.map(|(_, [_, jump, _])| jump.threads);
+        assert_eq!(painters, [1, 2, 4], "{said}");
+        let [(_, small), ..] = all;
+        assert_eq!(small.map(|w| w.bands), [1, 1, 1], "{said}");
     })
     .unwrap();
 }
@@ -521,7 +619,8 @@ fn what_a_picture_costs_at_4k() {
 #[ignore = "timing: a quiet desktop"]
 fn scroll_p99_under_8_3ms_at_4k() {
     saman::entry(|b| {
-        let (_, p99) = middle_and_p99(&scroll_frames(b, 500), Took::whole);
+        let times = frames(b, Step::Line, 500, Painters::up_to(4));
+        let (_, p99) = middle_and_p99(&times, Took::whole);
         assert!(p99 < Duration::from_micros(8_300), "{p99:?}");
     })
     .unwrap();
@@ -531,7 +630,8 @@ fn scroll_p99_under_8_3ms_at_4k() {
 #[ignore = "timing: a quiet desktop"]
 fn ui_thread_work_per_scroll_frame_under_2ms() {
     saman::entry(|b| {
-        let (middle, _) = middle_and_p99(&scroll_frames(b, 500), Took::ui);
+        let times = frames(b, Step::Line, 500, Painters::up_to(4));
+        let (middle, _) = middle_and_p99(&times, Took::ui);
         assert!(middle < Duration::from_millis(2), "{middle:?}");
     })
     .unwrap();
@@ -568,6 +668,24 @@ fn a_key_at_a_thousand_cursors_p99_under_8_3ms_at_4k() {
         assert!(p99 < Duration::from_micros(8_300), "{p99:?}");
         screen.close();
         drop((stub, app, rt));
+    })
+    .unwrap();
+}
+/// The raster's time by the count of threads, for a scroll of one line and for a jump of the scroll bar: the numbers are
+/// said. Each picture has that many threads, also when its work is worth fewer. More threads are never slower than one.
+#[test]
+#[ignore = "timing: a quiet desktop"]
+fn more_threads_paint_a_picture_sooner_at_4k() {
+    saman::entry(|b| {
+        for what in [Step::Line, Step::Bar] {
+            let middle = |threads| {
+                let times = frames(b, what, 300, Painters::exactly(threads));
+                middle_and_p99(&times, |t| t.raster).0
+            };
+            let [one, two, four, eight] = [1, 2, 4, 8].map(middle);
+            let said = format!("{what:?}: 1: {one:?}, 2: {two:?}, 4: {four:?}, 8: {eight:?}");
+            assert!(two < one && four < one && eight < one, "{said}");
+        }
     })
     .unwrap();
 }

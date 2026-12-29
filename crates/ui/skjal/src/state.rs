@@ -5,29 +5,84 @@
 //! | State | Data | Exits (event, state) |
 //! |---|---|---|
 //! | `Opening` | the path, if any | `Loaded` gives `Clean` or `ReadOnly`; `Restored` gives `Clean`, `Dirty` or `Conflicted` |
-//! | `Clean` | the event the file holds | `Edited` gives `Dirty`; `SaveStarted` gives `Saving`; `DiskChanged` of a file that is there stays, of a deleted file gives `Conflicted` |
-//! | `Dirty` | the first unsaved event | `BackToSaved` gives `Clean`; `SaveStarted` gives `Saving`; `DiskChanged` gives `Conflicted` |
-//! | `Saving` | since, upto, the first edit made meanwhile, the content the file was seen with | `Edited` and `DiskChanged` are kept; `Saved` gives `Clean`, or `Dirty` after an edit, or `Conflicted` when the file was seen with another content than the save wrote; `SaveFailed` gives `Conflicted` |
-//! | `Conflicted` | why, the first unsaved event | `Edited` stays; `SaveStarted` gives `Saving` after a failed save, and is refused after a change from outside: `KeepMine` (gives `Dirty`) or `Reloaded` (gives `Clean`) comes first; `DiskSame` ends a change from outside |
-//! | `ReadOnly` | why | `Edited` and `SaveStarted` are refused; `DiskChanged`, `DiskSame` and `Reloaded` stay |
+//! | `Clean` | the event the file holds | `Edited` gives `Dirty`; `SaveStarted` gives `Saving`; `Outside` of a file that is there stays (its text is taken, `Reloaded`), of a file that is gone gives `Conflicted` |
+//! | `Dirty` | the first unsaved event | `BackToSaved` and `Reloaded` give `Clean`; `TookIn` stays; `SaveStarted` gives `Saving`; `Outside` gives `Conflicted` |
+//! | `Saving` | since, upto, the first edit made meanwhile, what the file was seen with | `Edited` and `Outside` are kept; `Saved` gives `Clean`, or `Dirty` after an edit, or `Conflicted` when the file was seen with another content than the save wrote; `SaveFailed` gives `Conflicted` |
+//! | `Conflicted` | why, the first unsaved event | `Edited` stays; `SaveStarted` gives `Saving` after a failed save, and is refused after a change from outside: `KeepMine` (gives `Dirty`) or `Reloaded` (gives `Clean`) comes first; `DiskSame` and `TookIn` end a change from outside |
+//! | `ReadOnly` | why | `Edited` and `SaveStarted` are refused; `Outside`, `DiskSame` and `Reloaded` stay |
 //! | `Closed` | why | terminal: every event is refused |
 //!
 //! `Close` is allowed from every state but `Closed`. A refused event is [`villa::Kind::Refused`] and names the state.
 
 use std::path::PathBuf;
 
-use skra::EventId;
+use skra::{EventId, Head};
 
 /// A file's content hash; `None` is a file that is gone.
 pub type FileHash = Option<[u8; 32]>;
 
+/// Why a file has no text that can be compared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    /// It is not UTF-8 text now.
+    NotText,
+    /// It is too large to edit now.
+    TooLarge,
+    NoPermission,
+    /// The read failed, in the system's words.
+    Failed(String),
+}
+
 /// Why a document is in `Conflicted`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Conflict {
-    /// The file changed (or was deleted) outside the editor.
-    OutsideChange { hash: FileHash },
-    /// The save did not reach the file.
-    SaveFailed { kind: villa::Kind },
+    /// The file has another text, on the same lines as the unsaved one, or nobody knows on which.
+    DiskChanged {
+        hash: [u8; 32],
+    },
+    /// The file is not there any more.
+    Gone,
+    /// git has another branch now, `head`, where the file has another text, or is not there (`hash`).
+    BranchChanged {
+        hash: FileHash,
+        head: Option<Head>,
+    },
+    Unreadable {
+        why: Unreadable,
+    },
+    /// The save did not reach the file, `why` in words.
+    SaveFailed {
+        kind: villa::Kind,
+        why: String,
+    },
+}
+
+impl Conflict {
+    /// Whether another program or git did it, and not a save of this editor.
+    pub fn is_outside(&self) -> bool {
+        !matches!(self, Conflict::SaveFailed { .. })
+    }
+
+    /// Whether the file is not there.
+    pub fn is_gone(&self) -> bool {
+        matches!(
+            self,
+            Conflict::Gone | Conflict::BranchChanged { hash: None, .. }
+        )
+    }
+
+    /// Why a save is refused.
+    pub(crate) fn words(&self) -> &'static str {
+        match self {
+            Conflict::DiskChanged { .. } => "The file changed on disk. Your text is kept.",
+            Conflict::Gone => "The file is not on disk any more. Your text is kept.",
+            Conflict::BranchChanged { .. } => "The branch changed. Your text is kept.",
+            Conflict::Unreadable { .. } => {
+                "The file changed on disk and cannot be compared. Your text is kept."
+            }
+            Conflict::SaveFailed { .. } => "The last save failed. Your text is kept.",
+        }
+    }
 }
 
 /// Why a document is `ReadOnly`.
@@ -86,13 +141,13 @@ pub enum DocState {
         since: EventId,
     },
     /// A save is on its way: it writes the text up to event `upto`. `since` is the first unsaved event before it,
-    /// `edited` the first edit made while it runs. `changed`: the file was seen with this content meanwhile, which is the
-    /// save's own write or a change from outside; the end of the save tells which.
+    /// `edited` the first edit made while it runs. `changed`: what the file was seen with meanwhile, which is the save's
+    /// own write or a change from outside; the end of the save tells which.
     Saving {
         since: Option<EventId>,
         upto: Option<EventId>,
         edited: Option<EventId>,
-        changed: Option<FileHash>,
+        changed: Option<Conflict>,
     },
     Conflicted {
         why: Conflict,
@@ -113,10 +168,10 @@ pub enum DocEvent {
     Loaded {
         ro: Option<ReadOnlyWhy>,
     },
-    /// A restart found the journal: the first unsaved event, and whether the file changed outside since the last save.
+    /// A restart found the journal: the first unsaved event, and what is wrong with the file since the last save.
     Restored {
         unsaved: Option<EventId>,
-        outside: Option<FileHash>,
+        outside: Option<Conflict>,
     },
     /// An edit made event `id`.
     Edited {
@@ -134,17 +189,20 @@ pub enum DocEvent {
     BackToSaved {
         v: Option<EventId>,
     },
-    /// The save did not reach the file.
+    /// The save did not reach the file, `why` in words.
     SaveFailed {
         kind: villa::Kind,
+        why: String,
     },
-    /// The file on disk changed (`hash`; none: it is gone).
-    DiskChanged {
-        hash: FileHash,
+    /// The file on disk is not as the document knows it, and the user must choose.
+    Outside {
+        why: Conflict,
     },
     /// The file was read, and it has the text that the document last read or wrote.
     DiskSame,
-    /// The text was read again from the file; `v` is the last event it holds.
+    /// The file has another text, and the document took the changes in beside its unsaved ones.
+    TookIn,
+    /// The document has the file's text now; `v` is the last event it holds.
     Reloaded {
         v: Option<EventId>,
     },
@@ -205,8 +263,8 @@ impl DocState {
             (_, E::Close(why)) => S::Closed { why: why.clone() },
             (S::Opening { .. }, E::Loaded { ro }) => S::loaded(ro.clone()),
             (S::Opening { .. }, E::Restored { unsaved, outside }) => match (unsaved, outside) {
-                (Some(s), Some(hash)) => S::Conflicted {
-                    why: Conflict::OutsideChange { hash: *hash },
+                (Some(s), Some(why)) => S::Conflicted {
+                    why: why.clone(),
                     since: Some(*s),
                 },
                 (Some(s), None) => S::Dirty { since: *s },
@@ -219,21 +277,21 @@ impl DocState {
                 edited: None,
                 changed: None,
             },
-            (S::Clean { v }, E::DiskChanged { hash: Some(_) }) => S::Clean { v: *v },
-            (S::Clean { .. }, E::DiskChanged { hash: None }) => S::Conflicted {
-                why: Conflict::OutsideChange { hash: None },
+            (S::Clean { .. }, E::Outside { why }) if why.is_gone() => S::Conflicted {
+                why: why.clone(),
                 since: None,
             },
-            (S::Clean { .. }, E::Reloaded { v }) => S::Clean { v: *v },
-            (S::Dirty { since }, E::Edited { .. }) => S::Dirty { since: *since },
+            (S::Clean { .. }, E::Outside { .. }) => self.clone(),
+            (S::Clean { .. } | S::Dirty { .. }, E::Reloaded { v }) => S::Clean { v: *v },
+            (S::Dirty { since }, E::Edited { .. } | E::TookIn) => S::Dirty { since: *since },
             (S::Dirty { since }, E::SaveStarted { upto }) => S::Saving {
                 since: Some(*since),
                 upto: *upto,
                 edited: None,
                 changed: None,
             },
-            (S::Dirty { since }, E::DiskChanged { hash }) => S::Conflicted {
-                why: Conflict::OutsideChange { hash: *hash },
+            (S::Dirty { since }, E::Outside { why }) => S::Conflicted {
+                why: why.clone(),
                 since: Some(*since),
             },
             (
@@ -248,7 +306,7 @@ impl DocState {
                 since: *since,
                 upto: *upto,
                 edited: edited.or(Some(*id)),
-                changed: *changed,
+                changed: changed.clone(),
             },
             (
                 S::Saving {
@@ -260,8 +318,8 @@ impl DocState {
                 E::Saved { hash },
             ) => match changed {
                 // the file was seen with another content than the save wrote: what it has now is not known
-                Some(seen) if *seen != Some(*hash) => S::Conflicted {
-                    why: Conflict::OutsideChange { hash: *seen },
+                Some(seen) if *seen != (Conflict::DiskChanged { hash: *hash }) => S::Conflicted {
+                    why: seen.clone(),
                     since: edited.or(*since).or(*upto),
                 },
                 _ => match edited {
@@ -276,12 +334,12 @@ impl DocState {
                     changed,
                     ..
                 },
-                E::SaveFailed { kind },
+                E::SaveFailed { kind, why },
             ) => S::Conflicted {
-                why: match changed {
-                    Some(hash) => Conflict::OutsideChange { hash: *hash },
-                    None => Conflict::SaveFailed { kind: *kind },
-                },
+                why: changed.clone().unwrap_or_else(|| Conflict::SaveFailed {
+                    kind: *kind,
+                    why: why.clone(),
+                }),
                 since: since.or(*edited),
             },
             // the save's own write moves the file too: its end tells the two apart. The last look counts
@@ -292,13 +350,13 @@ impl DocState {
                     edited,
                     ..
                 },
-                E::DiskChanged { .. } | E::DiskSame,
+                E::Outside { .. } | E::DiskSame,
             ) => S::Saving {
                 since: *since,
                 upto: *upto,
                 edited: *edited,
                 changed: match ev {
-                    E::DiskChanged { hash } => Some(*hash),
+                    E::Outside { why } => Some(why.clone()),
                     _ => None,
                 },
             },
@@ -320,9 +378,11 @@ impl DocState {
                 changed: None,
             },
             (S::Conflicted { .. }, E::Reloaded { v }) => S::Clean { v: *v },
-            (S::Conflicted { since: Some(s), .. }, E::KeepMine) => S::Dirty { since: *s },
-            (S::Conflicted { since, .. }, E::DiskChanged { hash }) => S::Conflicted {
-                why: Conflict::OutsideChange { hash: *hash },
+            (S::Conflicted { since: Some(s), .. }, E::KeepMine | E::TookIn) => {
+                S::Dirty { since: *s }
+            }
+            (S::Conflicted { since, .. }, E::Outside { why }) => S::Conflicted {
+                why: why.clone(),
                 since: *since,
             },
             (S::Conflicted { why, since }, E::DiskSame) => match (why, since) {
@@ -332,7 +392,7 @@ impl DocState {
             },
             (S::Dirty { .. }, E::BackToSaved { v }) => S::Clean { v: *v },
             (S::Clean { .. } | S::Dirty { .. }, E::DiskSame) => self.clone(),
-            (S::ReadOnly { .. }, E::DiskChanged { .. } | E::DiskSame | E::Reloaded { .. }) => {
+            (S::ReadOnly { .. }, E::Outside { .. } | E::DiskSame | E::Reloaded { .. }) => {
                 self.clone()
             }
             _ => return Err(refused()),
@@ -351,7 +411,8 @@ impl DocEvent {
             DocEvent::SaveStarted { .. } => "save-started",
             DocEvent::Saved { .. } => "saved",
             DocEvent::SaveFailed { .. } => "save-failed",
-            DocEvent::DiskChanged { .. } => "disk-changed",
+            DocEvent::Outside { .. } => "outside",
+            DocEvent::TookIn => "took-in",
             DocEvent::DiskSame => "disk-same",
             DocEvent::Reloaded { .. } => "reloaded",
             DocEvent::KeepMine => "keep-mine",

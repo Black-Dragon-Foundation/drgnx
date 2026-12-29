@@ -15,7 +15,7 @@
 //! events touch a `Ready` result and neither changes the files that a job reads: a sync (its parts are on the disk) and
 //! the flat folder, which holds the same files in one part.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -187,6 +187,40 @@ impl Refused {
     }
 }
 
+/// How many parts a result may have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Depth {
+    /// A result of this many parts is owed a flat folder.
+    pub most: usize,
+    /// The most parts that one mount takes.
+    pub mount: usize,
+}
+
+impl Depth {
+    /// No bound: a new build has no part under it (the file system stacks nothing).
+    pub const ANY: Depth = Depth {
+        most: usize::MAX,
+        mount: usize::MAX,
+    };
+
+    /// The depth where one mount takes MOUNT parts and the setting `disk.stack-max` is SET: the smaller one binds. One part
+    /// is flat already, so the least is two.
+    pub fn of(mount: usize, set: usize) -> Depth {
+        Depth {
+            most: mount.min(set).max(2),
+            mount,
+        }
+    }
+
+    /// Whether a new build may put its part on a result of PARTS parts. One of exactly `most` parts waits for its flat
+    /// folder, so no chain of builds gets deeper than `most`; the result that it was built from has one part fewer and is a
+    /// start until then. One that is deeper was made under a larger depth: it is a start while the mount has room, so a
+    /// smaller depth makes no build cold.
+    pub fn leaves_room(self, parts: usize) -> bool {
+        parts < self.mount && parts != self.most
+    }
+}
+
 /// What happens to the results.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -232,6 +266,9 @@ pub struct Results {
     needed: BTreeSet<Name>,
     /// The parts that a sync covered.
     durable: BTreeSet<Part>,
+    /// Each part whose files a flat folder has too, with that folder.
+    #[serde(default)]
+    joined: BTreeMap<Part, Part>,
     boot: String,
     seq: u64,
 }
@@ -254,10 +291,10 @@ impl Results {
     pub fn transition(&mut self, e: &Event) -> villa::Result<()> {
         let mut n = self.clone();
         n.step(e)?;
-        n.durable = {
-            let named: BTreeSet<Part> = n.parts().into_iter().cloned().collect();
-            n.durable.intersection(&named).cloned().collect()
-        };
+        let named: BTreeSet<Part> = n.parts().into_iter().cloned().collect();
+        n.durable.retain(|p| named.contains(p));
+        n.joined
+            .retain(|p, flat| named.contains(p) && named.contains(flat));
         *self = n;
         Ok(())
     }
@@ -356,6 +393,8 @@ impl Results {
                     }
                 }
                 self.durable.insert(flat.clone());
+                let from = from.iter().cloned();
+                self.joined.extend(from.map(|p| (p, flat.clone())));
             }
             Event::Needed { names } => {
                 self.needed.clone_from(names);
@@ -462,14 +501,36 @@ impl Results {
         self.parts().difference(&kept).copied().collect()
     }
 
-    /// The results of STACK_MAX parts and more, all of them on the disk: each is owed a flat folder.
-    pub fn owed_flat(&self, stack_max: usize) -> impl Iterator<Item = &Record> {
-        // one part is flat already
-        let most = stack_max.max(2);
-        self.records.iter().filter(move |r| {
-            matches!(&r.state, State::Ready { parts, .. }
-                if parts.len() >= most && parts.iter().all(|p| self.durable.contains(p)))
-        })
+    /// The parts that only joined results have: a flat folder that a result of today has holds the files of every part of
+    /// theirs. No next build is colder without them.
+    pub fn taken_over(&self) -> BTreeSet<&Part> {
+        let mut out = self.parts();
+        for r in &self.records {
+            if r.state.parts().any(|p| !self.joined.contains_key(p)) {
+                out.retain(|p| !r.state.parts().any(|x| x == *p));
+            }
+        }
+        out
+    }
+
+    /// The results that are owed a flat folder, the newest first: all their parts are on the disk, and they have MOST parts.
+    /// Of the deeper ones (made under a larger depth) only the newest of its place is owed one: the next builds start from it,
+    /// and the older ones go with their parts by the disk plan.
+    pub fn owed_flat(&self, most: usize) -> Vec<&Record> {
+        let ready = || {
+            let all = self.records.iter();
+            all.filter(|r| matches!(r.state, State::Ready { .. }))
+        };
+        let newest = |r: &Record| !ready().any(|o| o.place == r.place && o.seq > r.seq);
+        let mut owed: Vec<&Record> = ready()
+            .filter(|r| {
+                let deep = r.state.parts().count();
+                (deep == most || deep > most && newest(r))
+                    && r.state.parts().all(|p| self.durable.contains(p))
+            })
+            .collect();
+        owed.sort_by_key(|r| std::cmp::Reverse(r.seq));
+        owed
     }
 
     /// The results that a job may start from, the oldest first: what the runner tells the hub. One with no key (its job came
@@ -505,19 +566,19 @@ impl Results {
     }
 
     /// The result that the first stage of a check starts from: of PLACE, the closest by DISTANCE (of a source record; none:
-    /// it cannot be read), then the one with fewer parts, then the newest. MOST: a result of more parts leaves no room in
-    /// the mount for the new build's own part.
+    /// it cannot be read), then the one with fewer parts, then the newest. DEPTH says which of them leave room for the new
+    /// build's own part.
     pub fn closest(
         &self,
         place: &Place,
-        most: usize,
+        depth: Depth,
         distance: impl Fn(&str) -> Option<usize>,
     ) -> Option<&Record> {
         self.records
             .iter()
             .filter(|r| r.place == *place)
             .filter_map(|r| match &r.state {
-                State::Ready { parts, source, .. } if parts.len() <= most => {
+                State::Ready { parts, source, .. } if depth.leaves_room(parts.len()) => {
                     Some((distance(source)?, parts.len(), std::cmp::Reverse(r.seq), r))
                 }
                 _ => None,
@@ -527,6 +588,8 @@ impl Results {
     }
 }
 
+#[cfg(test)]
+mod depth_tests;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]

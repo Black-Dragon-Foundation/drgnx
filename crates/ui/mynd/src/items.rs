@@ -14,12 +14,15 @@ use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, Kind, Size, Tree};
+use crate::block::{BlockId, BlockName, Cut, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::text::{ellipsize, ellipsize_middle, wrap_lines};
+use crate::layout::text::{ellipsize, ellipsize_folder, ellipsize_middle};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
+
+/// The strength of the cap of a key in a button, of its colour's 255 (the look's `.btn .k`).
+const CAP_ALPHA: u8 = 179;
 
 /// One placing walk: it fills the layout's places and gives the items.
 pub(crate) struct Emit<'a> {
@@ -99,8 +102,8 @@ impl Emit<'_> {
         let Some(en) = self.lay.cache.get(&b) else {
             return Ok(());
         };
-        let (size, kids, baseline, content) =
-            (en.size, en.kids.clone(), en.baseline, en.content.clone());
+        let (size, kids, baseline) = (en.size, en.kids.clone(), en.baseline);
+        let (content, lines) = (en.content.clone(), en.lines.clone());
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
@@ -127,7 +130,8 @@ impl Emit<'_> {
             _ => {}
         }
         if !px.intersect(&clip).is_empty() {
-            self.items(b2, b, px, clip, content.as_deref().unwrap_or(""))?;
+            let shown = (content.as_deref().unwrap_or(""), lines.as_slice());
+            self.items(b2, b, px, clip, shown)?;
         }
         let inner = match kind {
             Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),
@@ -219,14 +223,15 @@ impl Emit<'_> {
             .any(|x| self.tree.get(x).is_some_and(|n| f(n, x)))
     }
 
-    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows.
+    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows, and LINES that text as the layout broke it,
+    /// when it wraps.
     fn items(
         &mut self,
         b2: &saman::Blocking,
         b: BlockId,
         r: Rect,
         clip: Rect,
-        text: &str,
+        (text, lines): (&str, &[String]),
     ) -> villa::Result<()> {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
@@ -253,7 +258,8 @@ impl Emit<'_> {
                 rect: r.intersect(&clip),
             });
         }
-        if let Some(fill) = n.mods.fill.filter(|_| own) {
+        let strong = n.mods.fill_current.filter(|_| t.current_rings());
+        if let Some(fill) = strong.or(n.mods.fill).filter(|_| own) {
             let (rect, radius) = shape;
             let fill = t.colour(fill).to_argb();
             self.push(match n.mods.gradient {
@@ -518,9 +524,8 @@ impl Emit<'_> {
                 let style = (role, ink(n.mods.colour.unwrap_or(colour)));
                 if n.mods.wrap {
                     let line = self.fonts.metrics(b2, role, s).line_height.0;
-                    let lines = wrap_lines(b2, self.fonts, role, text, r.w, s);
                     // the sub ids 16.. are the lines'; a text of more lines than the ids hold shows the first
-                    for (i, words) in (0u8..200).zip(&lines) {
+                    for (i, words) in (0u8..200).zip(lines) {
                         let y = r.y + i32::from(i) * line;
                         let at = Placed {
                             r: Rect { y, h: line, ..r },
@@ -533,10 +538,10 @@ impl Emit<'_> {
                 {
                     // a text its row made narrower than its words ends in an ellipsis; "narrower" is by the width the
                     // cached shaped line has, not by the sum of the rounded glyph advances
-                    let cut = if n.mods.cut_middle {
-                        ellipsize_middle
-                    } else {
-                        ellipsize
+                    let cut = match n.mods.cut_at {
+                        Cut::End => ellipsize,
+                        Cut::Middle => ellipsize_middle,
+                        Cut::Folder => ellipsize_folder,
                     };
                     let words = cut(b2, self.fonts, role, text, r.w, s);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
@@ -575,7 +580,8 @@ impl Emit<'_> {
                 let focused =
                     self.focus == Some(b) || n.mods.shows == Some(crate::kit::State::Focus);
                 let primary = n.mods.primary && !off;
-                let bare = icon.is_some() || n.mods.flat;
+                let quiet = n.mods.quiet;
+                let bare = icon.is_some() || n.mods.flat || quiet;
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
                 } else if hovered {
@@ -583,6 +589,8 @@ impl Emit<'_> {
                 } else if bare {
                     let fg = if icon.is_some() {
                         Token::Subtle
+                    } else if quiet {
+                        Token::Muted
                     } else {
                         Token::Fg
                     };
@@ -601,7 +609,7 @@ impl Emit<'_> {
                     });
                 }
                 // the hover's surface is near the button's own in a dark theme: a strong ring says where the pointer is
-                if hovered || (!primary && !bare) {
+                if (hovered && !quiet) || (!primary && !bare) {
                     let ring = if hovered {
                         Token::BorderStrong
                     } else {
@@ -661,6 +669,16 @@ impl Emit<'_> {
                             Placed { r, clip },
                             Lp(pad).to_px(s).0,
                         )?;
+                        if let Some(key) = &n.mods.cap {
+                            use crate::kit::size;
+                            let high = if n.mods.small {
+                                size::KEY_SMALL
+                            } else {
+                                size::KEY
+                            };
+                            let room = (Lp(pad).to_px(s).0, Lp(high).to_px(s).0);
+                            self.cap(b2, name, key, fg, Placed { r, clip }, room)?;
+                        }
                     }
                 }
             }
@@ -918,19 +936,70 @@ impl Emit<'_> {
             return Ok(None);
         }
         let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
-        for g in &run.glyphs {
-            stafr::rasterise(self.fonts, g.key, self.atlases)?;
-        }
-        if let Some(e) = run.ellipsis {
-            stafr::rasterise(self.fonts, e.key, self.atlases)?;
-        }
         let m = self.fonts.metrics(b, role, self.scale);
         let mut run = (*run).clone();
+        stafr::place_masks(self.fonts, &mut run, self.atlases)?;
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
         run.color = self.ink(colour);
         run.clip = r.intersect(&clip);
         Ok(Some(Prim::Text { id, run }))
+    }
+
+    /// The cap of the key KEY at the right end of button NAME, which is at R with ROOM px at its sides, HIGH px high: the
+    /// button's own colour FG at 70 % (the look's `.btn .k`).
+    fn cap(
+        &mut self,
+        b: &saman::Blocking,
+        name: BlockName,
+        key: &str,
+        fg: Token,
+        Placed { r, clip }: Placed,
+        (room, high): (i32, i32),
+    ) -> villa::Result<()> {
+        let s = self.scale;
+        let role = TextRole::Caption;
+        let mut ink = self.theme.colour(fg);
+        ink.a = CAP_ALPHA;
+        let ink = ink.to_argb();
+        let pad = Lp(crate::kit::size::KEY_PAD).to_px(s).0;
+        let wide = self.cache.get(b, self.fonts, role, key, None, s).width() + 2 * pad;
+        let rect = Rect::new(
+            Px(r.x + r.w - room - wide),
+            Px(r.y + (r.h - high) / 2),
+            Px(wide),
+            Px(high),
+        );
+        let radius = self.theme.metric(Token::RChip).to_px_f32(s);
+        self.push(Prim::Ring {
+            id: name.item(16),
+            rect,
+            radius,
+            width: hairline(s),
+            argb: ink,
+        });
+        // the lower hairline, a px above the ring's own
+        let line = hairline(s) as i32;
+        let corner = radius.round() as i32;
+        self.push(Prim::Quad {
+            id: name.item(17),
+            rect: Rect::new(
+                Px(rect.x + corner),
+                Px(rect.y + rect.h - 2 * line),
+                Px((rect.w - 2 * corner).max(0)),
+                Px(line),
+            ),
+            radius: 0.0,
+            fill: ink,
+        });
+        let at = Placed { r: rect, clip };
+        if let Some(Prim::Text { id, mut run }) =
+            self.text_prim(b, name.item(18), (role, fg), key, at, pad)?
+        {
+            run.color = ink;
+            self.push(Prim::Text { id, run });
+        }
+        Ok(())
     }
 
     /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.

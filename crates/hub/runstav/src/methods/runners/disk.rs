@@ -4,6 +4,11 @@ use crate::types::null_as_empty;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Whether N says nothing.
+fn none(n: &u32) -> bool {
+    *n == 0
+}
+
 /// One kind's use of a machine's disk.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +19,9 @@ pub struct DiskClass {
     pub bytes: u64,
     /// What may go now (past its age, not pinned or in use).
     pub evictable_bytes: u64,
+    /// How many of the items have a size that the runner did not read yet: the two sums above are too low until then.
+    #[serde(default, skip_serializing_if = "none")]
+    pub measuring: u32,
     /// The kind's soft budget there (its share of `budget`; none: the hub has no policy for the machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u64>,
@@ -27,6 +35,9 @@ pub struct DiskEntry {
     pub kind: String,
     pub owner: String,
     pub bytes: u64,
+    /// The runner reads the size now: `bytes` is not the size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub measuring: bool,
     /// Seconds since the epoch.
     pub last_used: u64,
     /// `active`, `idle`, `evictable` or `pinned`; `refused: REASON` for an item the runner refused to remove.
@@ -61,6 +72,10 @@ pub struct MachineDisk {
     pub total: u64,
     /// What drgnx keeps there, in bytes that the disk gave: the limits compare with it.
     pub ours: u64,
+    /// How many items have a size that the runner did not read yet: `ours` and `counted` are too low until then, and the
+    /// runner judges no limit with them.
+    #[serde(default, skip_serializing_if = "none")]
+    pub measuring: u32,
     /// The same items counted before compression, where the disk holds less: the size of one item or kind is then an
     /// estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +120,13 @@ pub struct MachineDisk {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub unknown: Vec<String>,
+    /// Why a build there starts from an older result than the last one, a line for each cause.
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub stuck: Vec<String>,
 }
 
 /// A budget that no removal can meet (bytes): OVER stay above it although everything that may go would go.

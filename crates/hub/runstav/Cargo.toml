@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# `stores::TEST_NUMBERS`: a test gives the numbers of the stores to the real binary. `ratatoskr/test-hooks` forwards to it.
+test-hooks = []
+# The stores of a test in one folder (`Stores::under`, `Numbers::with`): only dev-dependencies turn it on.
+test-support = []
+
 [dependencies]
 tokio-util.workspace = true
 stund.workspace = true

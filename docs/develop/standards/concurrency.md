@@ -70,6 +70,21 @@ through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-na
   starts; a computation, `CPU`. A store thread of `urdr` is its own
   thread and needs no class.
 
+**A crew** (`saman::crew::Crew`). One short computation that is cut into parts, whose caller waits for it on a thread of its
+own (the raster and the bands of a picture): `Crew::shared().each(threads, parts, |part| …)`.
+
+- The parts and the closure may borrow from the caller: the call returns only when no other thread is in the closure, also
+  after a panic. The one `unsafe` of this is in `crew.rs`.
+- The caller takes parts too, so a call never waits for a thread to come, and a slow thread costs one part. Make more parts
+  than threads.
+- The threads are made when a call first asks for that many, and they stay. Between the calls they sleep on a condition:
+  no spin, no timer. Several callers share them; the oldest call gets a helper first.
+- The helpers have the priority of the thread that made them, never a lower one: the caller waits for the last part, so it
+  would wait for the least important thread of the machine. To take less of the machine, ask for fewer threads.
+- A part that panics ends the call: the parts that nobody has are dropped, and the answer is `crew::Panicked`.
+- A call blocks its thread: never on the UI thread or on a runtime's worker. Work that can be `'static` and that a task waits
+  for goes to `blocking::CPU`.
+
 **The `&Blocking` token** (`saman::Blocking`). A call that blocks its thread on a disk or a child process takes a
 `&saman::Blocking` as its first argument. The compiler then refuses a blocking call from code that has no token, and an
 async task has none:
@@ -252,7 +267,7 @@ async task has none:
 **The control plane** (`saman::plane`, prevention B, 2026-12-21). A thread that answers the runners and the user (the
 hub's queue owner `runners-queue`, `serve`'s loop `serve-loop`) marks itself with `saman::plane::enter(NAME)` for the
 time it answers. The owner crates' primitives that wait ask `saman::plane::check(WHAT)` first: `draugr::run` and its
-kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks`, the atomic writes `eitri::replace_file` (and `_mode`,
+kin, `eitri::fs::remove_dir_all`, `eitri::tree_blocks` (and `_links`, `_once`), the atomic writes `eitri::replace_file` (and `_mode`,
 `replace_via`: each syncs, and a sync waits behind every other write of the disk; desktop 2026-12-22, a `result.json`
 write on `serve`'s loop stood still 52 s behind a pool release and the link was lost), and `stund::sleep_blocking`
 through a hook that the first

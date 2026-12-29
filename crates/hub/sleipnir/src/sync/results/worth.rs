@@ -13,8 +13,8 @@ use crate::sync::outputs::TOOLCHAIN_PIN;
 /// The parts of the results, by their item ids.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Worth {
-    /// The parts of superseded toolchains only: no job starts from one again, so the plan takes them before any other item
-    /// (`PlanPins::dead`).
+    /// The parts of superseded toolchains only: no job starts from one again. And the parts whose files a flat folder has
+    /// ([`Results::taken_over`]). The plan takes them before any other item (`PlanPins::dead`).
     pub dead: BTreeSet<String>,
     /// The parts of the newest result of each stage (role, toolchain, output and share), without the dead ones: the plan takes
     /// them last (`PlanPins::latest`). The newest that passed, whichever worktree made it and whatever its lock files: with it, the stage's next build is not cold.
@@ -97,6 +97,9 @@ pub fn worth(results: &Results, pins: &PlanPins) -> Worth {
         }
     }
     out.dead.retain(|id| !kept.contains(id));
+    let taken_over = results.taken_over();
+    out.dead
+        .extend(taken_over.into_iter().map(|p| item_id(&p.0)));
     // the newest that passed; the newest of all only where none passed: a red build may have made next to nothing
     let rank = |r: &Record| (matches!(r.state, State::Ready { passed: true, .. }), r.seq);
     let mut last: BTreeMap<(&Words, &str), &Record> = BTreeMap::new();
@@ -191,5 +194,40 @@ mod tests {
         let got = worth(&all, &PlanPins::default());
         assert_eq!(got.latest, ["gate", "two", "red-only"].map(item_id).into());
         assert!(got.dead.is_empty());
+    }
+
+    // [D] After a join the old parts go before anything that a build can still use: their files are in the flat folder.
+    #[test]
+    fn the_parts_that_a_flat_folder_took_over_are_dead() {
+        let mut all = results(&[("one", "p/private/author/%/target")]);
+        let (two, one) = (Name::new("two", "target"), Name::new("one", "target"));
+        let part = |p: &str| Part(p.to_string());
+        for e in [
+            Event::Begin {
+                name: two.clone(),
+                place: all.records()[0].place.clone(),
+                key: String::new(),
+                own: part("two"),
+                from: Some(one),
+            },
+            Event::End {
+                name: two.clone(),
+                source: "s".into(),
+                passed: true,
+            },
+            Event::Synced {
+                parts: vec![part("one"), part("two")],
+            },
+            Event::Flattened {
+                name: two,
+                from: vec![part("two"), part("one")],
+                flat: part("flat"),
+            },
+        ] {
+            all.transition(&e).unwrap();
+        }
+        let got = worth(&all, &PlanPins::default());
+        assert_eq!(got.dead, [item_id("one")].into());
+        assert_eq!(got.latest, [item_id("flat")].into());
     }
 }

@@ -40,7 +40,8 @@ that started last:
   when the pressure is under the target, or the memory is no longer short, for two windows (4 s).
 - **Freeze** (the machine has swap): it pauses the job and moves as much of its memory to swap as the machine needs. The
   job goes on by itself when the memory has room for it. Builds and code checks are paused before test jobs of the same
-  priority. The time of a pause does not count against the job's time limit. If the job fails after a pause, it runs once
+  priority. A job near its end is left alone, unless it uses more memory than its start was planned with (`need` in
+  `jobs why J`). The time of a pause does not count against the job's time limit. If the job fails after a pause, it runs once
   more, and that run is not counted as a fail or a retry. After `freeze-max` (10 minutes) the job goes on, whatever the
   memory; only when you are present is it stopped. While a job is paused for memory, the runner starts only jobs that are
   more important.
@@ -242,9 +243,10 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   what to keep, and the runner tells the hub which artifacts it is about to remove first.
 - **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are kept
   as the results of builds: a result is closed when its build ends, and the next build starts from it, so a second worktree
-  rebuilds only what differs. A result is a stack of parts, one for each build; from time to time the runner makes one flat
-  folder of a deep stack, without the units that the last build did not use (the preset's `prune` rule). The disk plan
-  removes parts when the disk needs room, and never one that a job uses or that a waiting job needs. The first start after the
+  rebuilds only what differs. A result is a stack of parts, one for each build. When a stack has 8 parts
+  (`disk.stack-max`), the runner makes one flat folder of it, without the units that the last build did not use (the preset's
+  `prune` rule). It is made of links, so no file is copied, and jobs run on meanwhile. The disk plan then
+  removes the older parts when the disk needs room, and never one that a job uses or that a waiting job needs. The first start after the
   update removes the folders of the old output pool. `runner.conf` `[outputs]` is no longer read.
   `drgnx runner disk` lists them.
 - **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets
@@ -321,6 +323,10 @@ count; the count is taken then.
 - **Hosted and ephemeral storage.** In `runner.conf`, `[disk] hosted = true` scales the floors to the disk (a seventh
   of it stops work, two sevenths start cleaning) and logs the notices instead of asking you; `[disk] ephemeral = true`
   pins nothing, since the disk may vanish.
+- **`is measured`** in `drgnx runner disk` stands where the runner has not read a size yet. The limits on what drgnx keeps are
+  judged when every size is read; the free-space floors act always.
+- **A build result that is stuck** has a line of its own in `drgnx runner disk`, with the reason: until it is repaired, a build
+  there may start from an older result.
 
 ## Watching a runner
 
@@ -331,6 +337,8 @@ once a second (kept 14 days), and as fast as every 5 ms while you watch.
 |---|---|
 | `drgnx runner top [NAME] [--every MS]` | a live view of the machine, its slots and its jobs, redrawn until you end it (the first ready runner without a name) |
 | `drgnx runner telemetry NAME [--since 1h] [--level runner\|slot\|reservation\|job] [--ids A,B] [--step MS] [--json]` | the stored history, with each window's lowest and highest value kept so a short spike still shows; `--json` for scripts |
+
+A line `not read: DAY.bin` says that the runner could not read that day's file, so its part of the history is not there.
 
 To change the rates, put this in the runner's `runner.conf`; it applies within a second, with no restart:
 

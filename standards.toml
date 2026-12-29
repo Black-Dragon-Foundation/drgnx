@@ -483,6 +483,7 @@ owner = "urdr"
 scan = [
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
@@ -1054,6 +1055,36 @@ restart = "read from the file"
 [raw_graph]
 writers = ["crates/hub/urdr/", "crates/hub/norn/"]
 
+# The stores whose folder has a number (docs/develop/standards/store.md, "One owner of the paths"): `owner` is the one file
+# that builds their paths. `names` are the constants that hold a file name of theirs. `makers` say where the stores of an
+# install are, and only the files of `made_in` use one: the start of the hub, the start of its processes, and the commands.
+[store_paths]
+owner = "crates/hub/runstav/src/stores.rs"
+files = ["work.db", "jobs.db", "runtime.db", "decisions.db", "search.db"]
+names = ["WORK_DB", "schema::FILE", "SCHEMA.file", "SCHEMA_CHAIN.file"]
+makers = [
+    "Stores::at",
+    "Stores::of",
+    "Stores::under",
+    "Numbers::of_install",
+    "Numbers::WITHOUT_STATE_FILE",
+]
+made_in = [
+    "crates/hub/holl/src/doctor.rs",
+    "crates/hub/holl/src/server.rs",
+    "crates/hub/holl/src/service_child.rs",
+    "crates/hub/kvedja/src/store_cli.rs",
+    "crates/hub/kvedja/src/update/guard.rs",
+    "crates/hub/kvedja/src/update/mod.rs",
+    "crates/hub/kvedja/src/update/plan.rs",
+    "crates/hub/muninn/src/process.rs",
+]
+# The streams are a folder: spor names the database in the folder that it was given
+[[store_paths.folder]]
+name = "streams"
+file = "streams.db"
+inside = "crates/hub/spor/src/store.rs"
+
 # State types with one owner module (rule `state-owner`, docs/develop/standards/state.md "State types"): the type is a
 # struct with private fields at the top of `file`, which has no child module but its tests; a public method that changes
 # it is one of `writers`. Rust's privacy then holds every write in the module. `only_from` names a function of the file
@@ -1175,6 +1206,7 @@ apis = [
     "eitri::replace_via",
     "eitri::tree_blocks",
     "eitri::tree_blocks_links",
+    "eitri::tree_blocks_once",
     "flock",
     "stund::sleep_blocking",
     "thread::sleep",

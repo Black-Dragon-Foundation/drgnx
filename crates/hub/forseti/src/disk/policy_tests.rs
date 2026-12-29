@@ -409,6 +409,26 @@ fn a_policy_of_an_older_hub_reads_with_the_default_share_copy_cap() {
     assert_eq!(old.share_copy_cap, crate::share::COPY_CAP_BYTES);
 }
 
+/// [D] pure: the depth of a build's result is 8, or what `disk.stack-max` says; a policy of an older hub has the default.
+#[test]
+fn the_depth_of_a_result_is_a_setting_with_the_default_8() {
+    let depth = |raw: &RawPolicy| {
+        let role = MachineRole::Dedicated;
+        resolve(475 * GB, role, raw, OwnerCaps::default()).0
+    };
+    assert_eq!(depth(&raw()).stack_max, 8);
+    let set = RawPolicy {
+        stack_max: Some(4),
+        ..raw()
+    };
+    assert_eq!(depth(&set).stack_max, 4);
+    let mut doc = serde_json::to_value(depth(&set)).unwrap();
+    let gone = doc.as_object_mut().unwrap().remove("stack_max");
+    assert!(gone.is_some(), "the policy has the field to remove");
+    let old: DiskPolicy = serde_json::from_value(doc).expect("an older policy reads");
+    assert_eq!(old.stack_max, 8);
+}
+
 /// [D] pure (the wire): a policy of a hub that has no `idle_s` reads a kind with none (the kind never ages), and a
 /// policy that has it reads it back.
 #[test]

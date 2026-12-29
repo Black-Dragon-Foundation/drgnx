@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use muninn::host::WhyNotKnown;
 use runstav::methods::files::Privacy;
 use skra::{
     BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, JournalPos, MarkWhat, Op, StreamId,
@@ -277,13 +278,32 @@ fn kept_out(
     Ok(s)
 }
 
+/// Why the hub gives nobody the text of a file that is WORD; none: it is a normal file.
+fn why_private(word: Privacy) -> Option<String> {
+    let (begins, reason) = match word {
+        Privacy::Normal => return None,
+        Privacy::NotKnown => (UNASKED, "the deny list or git gives no answer"),
+        Privacy::Ignored => (WITHHELD, "git ignores it"),
+        Privacy::Denied => (
+            WITHHELD,
+            "it is on the deny list or has the name of a secret file",
+        ),
+    };
+    Some(format!("{begins}: {reason}"))
+}
+
 /// Nobody can tell now whether the file is private: no text is kept and the position stays, so the next event (typing,
 /// a change of the deny list, a new connection) asks again. Its unsaved text is not known until then.
-fn hold(b: &saman::Blocking, st: &mut Store, p: Project<'_>, news: &News<'_>) -> villa::Result<()> {
+fn hold(
+    b: &saman::Blocking,
+    st: &mut Store,
+    p: Project<'_>,
+    news: &News<'_>,
+    why: String,
+) -> villa::Result<()> {
     if !news.events.iter().any(|e| is_text(&e.op)) {
         return Ok(());
     }
-    let why = format!("{UNASKED}: the deny list or git gives no answer");
     // the last place there is: the row is the newest one, and it is no record's
     kept_out(b, st, p, news, (u32::MAX, 0), why, true)?;
     Ok(())
@@ -300,15 +320,10 @@ fn withhold(
     news: &News<'_>,
     cause: &Cause,
     (from, pos): (JournalPos, JournalPos),
-    word: Privacy,
+    why: String,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
     let doc = news.doc;
-    let reason = match word {
-        Privacy::Ignored => "git ignores it",
-        _ => "it is on the deny list or has the name of a secret file",
-    };
-    let why = format!("{WITHHELD}: {reason}");
     let unsaved = match Journal::read_unsaved(b, p.root, doc, &|_| Ok(false)) {
         Ok(read) => !read.events.is_empty() || !read.aside.is_empty() || read.over.is_some(),
         Err(_) => true,
@@ -387,13 +402,17 @@ fn intake_doc(
         file,
         events: &events,
     };
-    if word == Privacy::NotKnown {
-        hold(b2, st, p, &news)?;
-        return Ok(sum);
-    }
-    st.drop_unasked(p.root, doc)?;
-    if word != Privacy::Normal {
-        return withhold(b2, st, p, &news, cause, (from, pos), word, told);
+    match why_private(word) {
+        Some(why) if word == Privacy::NotKnown => {
+            hold(b2, st, p, &news, why)?;
+            return Ok(sum);
+        }
+        why => {
+            st.drop_unasked(p.root, doc)?;
+            if let Some(why) = why {
+                return withhold(b2, st, p, &news, cause, (from, pos), why, told);
+            }
+        }
     }
     let Project { root, dir, branch } = p;
     // the records that are rows already (a pass that did not move the position reads them again) are not told again,
@@ -920,11 +939,8 @@ impl Service {
         Ok((done.taken, done.failed))
     }
 
-    /// [`Service::intake_here`] for a caller on the runtime.
-    async fn intake_of(
-        &self,
-        projects: Vec<(String, PathBuf)>,
-    ) -> villa::Result<(Taken, Vec<NotTaken>)> {
+    /// [`Service::intake_here`] for a caller on the runtime. What it took.
+    async fn intake_of(&self, projects: Vec<(String, PathBuf)>) -> villa::Result<Taken> {
         let causes = saman::lock(&self.noted).clone();
         let mut done = Rounds::default();
         let mut files = Files::default();
@@ -949,145 +965,41 @@ impl Service {
             .await?;
         }
         self.used_up(&done.caused);
-        Ok((done.taken, done.failed))
+        Ok(done.taken)
     }
 
     /// Reads every journal of every project an editor opened, each from its position in the store, and takes the new events;
     /// the take, its cause and the new position commit together, so a crash takes nothing twice. What it took.
     pub async fn intake_once(&self) -> villa::Result<Taken> {
-        Ok(self.intake_of(self.projects()).await?.0)
+        self.intake_of(self.projects()).await
     }
 }
 
 impl Service {
     /// The texts of the checkout at ROOT that an editor holds and has not saved, each with its path below ROOT, in path
-    /// order: what the editors' journals say is not in the file, as the branch's trunk has it once the journals are taken.
-    /// The journals are read as files first, so a checkout with nothing unsaved costs no work of the store. A journal or
-    /// a trunk that cannot be read is an error, never an empty list; so is unsaved text of a document that the intake
-    /// could not take in full (the error names it), since its file would else count as saved.
+    /// order. A text is what its journal says that the editor shows ([`skra::Unsaved::draft`]), so a reader gets the file
+    /// or the whole draft, never a mixture: the store and its streams have no part in it. A journal that cannot be read,
+    /// or that does not say the text, leaves its file in `unknown` with why, since the file would else count as saved. So
+    /// does a file that is not a normal one now ([`Hooks::private`], asked at each call): nobody gets its text here.
     pub async fn unsaved_texts(&self, root: &Path) -> villa::Result<muninn::host::EditorTexts> {
         let (journals, checkout) = (self.journals(), root.to_path_buf());
-        let (unsaved, mut failed) =
-            crate::clock::blocking(move |b| unsaved_in(b, &journals, &checkout)).await??;
-        if unsaved.is_empty() {
-            return Ok(Default::default());
-        }
-        let name = self.branch_at(root).await.ok_or_else(|| {
-            villa::Error::invalid(format!("{} is on no branch the hub knows", root.display()))
-        })?;
-        let taking = vec![(name.clone(), root.to_path_buf())];
-        failed.extend(self.intake_of(taking).await?.1);
-        let (journals, checkout) = (self.journals(), root.to_path_buf());
-        let waits = self.waits.clone();
-        self.call(move |b, st| -> villa::Result<_> {
-            let trunk = st.trunk(&repo_branch(b, &checkout, &name))?;
-            let known = st.paths(b, trunk)?;
-            let mut out = BTreeMap::new();
-            let mut unplaced = Vec::new();
-            let mut unknown = BTreeMap::new();
-            // where the typing is: from the top of the checkout
-            let top = Top::of(b, &checkout);
-            let below = |rel: &Path| {
-                let file = top.join(rel);
-                let below = file.strip_prefix(&checkout).ok()?;
-                Some(below.to_string_lossy().into_owned())
-            };
-            for Held { doc, whole } in unsaved {
-                // the document that the intake placed the journal's typing on
-                let row = st.journal_bases(&journals, doc)?.pop();
-                let of = row.as_ref().map(|r| r.stream_doc);
-                let placed: Vec<_> = known
-                    .iter()
-                    .filter(|(rel, d)| {
-                        **d == doc || Some(**d) == of || skra::doc_id_of(&top.join(rel)) == doc
-                    })
-                    .collect();
-                let marked = match st.why_not_known(of.unwrap_or(doc))? {
-                    None if whole => Some(WHOLE.to_owned()),
-                    marked => marked,
-                };
-                if placed.is_empty() {
-                    // a file that no document of the trunk has, with typing whose text the hub does not know
-                    if let (Some(why), Some(rel)) = (&marked, row.and_then(|r| r.rel))
-                        && let Some(below) = below(&rel)
-                    {
-                        unknown.insert(below, why.clone());
-                        continue;
-                    }
-                    // not an error, whatever the intake said: an old journal of a file that is gone would refuse
-                    // every commit of the checkout
-                    unplaced.push(doc.0);
-                    continue;
-                }
-                let records = st.quarantined(&journals, doc)?;
-                // one file, not the whole answer: its text is one that no editor or file has
-                if let Some(why) = marked {
-                    for (rel, _) in &placed {
-                        unknown.extend(below(rel).map(|at| (at, why.clone())));
-                    }
-                    continue;
-                }
-                let why = if let Some((_, why)) = failed.iter().find(|f| f.0 == doc) {
-                    Some(why.clone())
-                } else if records
-                    .iter()
-                    .any(|r| !matches!(r.why, BadWhy::Unanchored { .. } | BadWhy::Private { .. }))
-                {
-                    Some("a record of its journal is set aside".to_owned())
-                } else if saman::lock(&waits.seen)
-                    .keys()
-                    .any(|k| k.0 == journals && k.1 == doc)
-                {
-                    Some("an edit of it waits for another".to_owned())
-                } else {
-                    None
-                };
-                for (rel, _) in placed {
-                    if let Some(why) = &why {
-                        return Err(villa::Error::invalid(format!(
-                            "{}: the editor holds unsaved text that cannot be read ({why})",
-                            top.join(rel).display()
-                        )));
-                    }
-                    let Some(below) = below(rel) else {
-                        continue;
-                    };
-                    match st.text(b, trunk, rel)? {
-                        Some(text) => {
-                            out.insert(below, Arc::from(text));
-                        }
-                        None => unplaced.push(doc.0),
-                    }
-                }
-            }
-            Ok(muninn::host::EditorTexts {
-                texts: out.into_iter().collect(),
-                unplaced,
-                unknown: unknown.into_iter().collect(),
-            })
-        })
-        .await?
+        let private = self.hooks().private;
+        crate::clock::blocking(move |b| unsaved_in(b, &journals, &checkout, &*private)).await?
     }
 }
 
-/// Why the hub does not know a text that a journal started again with ([`skra::Whole`]).
-const WHOLE: &str = "the editor's history of this text has a gap";
+/// Why the text of a document is not known: its journal does not say it.
+const NOT_SAID: &str = "the file changed under text that was not saved, and the editor's journal does not say what the text is now";
 
-/// A document with text that its file does not have, as its journal says.
-struct Held {
-    doc: DocId,
-    /// The journal started again with the whole text, which no event of the store makes.
-    whole: bool,
-}
-
-/// The journals in the folder JOURNALS with unsaved text of the checkout at ROOT, and those that do not read: they fail
-/// the caller, where the trunk can name their files.
+/// The unsaved texts of the checkout at ROOT, from the journals in the folder JOURNALS. PRIVATE says what each file is.
 fn unsaved_in(
     b: &saman::Blocking,
     journals: &Path,
     root: &Path,
-) -> villa::Result<(Vec<Held>, Vec<NotTaken>)> {
-    let (mut held, mut unread) = (Vec::new(), Vec::new());
+    private: &super::PrivateFn,
+) -> villa::Result<muninn::host::EditorTexts> {
+    let (mut texts, mut unknown) = (BTreeMap::new(), BTreeMap::new());
+    let mut unplaced = Vec::new();
     let top = Top::of(b, root);
     for doc in Journal::documents(b, journals)? {
         let file = Journal::file_of(b, journals, doc);
@@ -1095,22 +1007,56 @@ fn unsaved_in(
             continue;
         }
         // whether the file holds a save that has no save point yet is judged by the caller, who compares texts
-        let whole = match Journal::read_unsaved(b, journals, doc, &|_| Ok(false)) {
-            // a journal that names no file is of no project
-            Ok(_) if file.is_none() => continue,
-            Ok(read) => {
-                let whole = read.over.is_some();
-                if read.events.is_empty() && read.aside.is_empty() && !whole {
-                    continue;
-                }
-                whole
+        let draft = match Journal::read_unsaved(b, journals, doc, &|_| Ok(false)) {
+            Ok(read) if !read.is_some() => continue,
+            Ok(read) => read.draft(),
+            Err(e) => Err(e),
+        };
+        let Some(file) = file else {
+            // a journal that names no file is of no project; one that cannot be read may be of this one
+            if draft.is_err() {
+                unplaced.push(doc.0);
+            }
+            continue;
+        };
+        // ROOT can be a folder in the checkout
+        let Ok(below) = file.strip_prefix(root) else {
+            continue;
+        };
+        let below = below.to_string_lossy().into_owned();
+        match draft {
+            // the steps took each other back
+            Ok(Some(draft)) if draft.file == Some(skra::content_hash(&draft.text)) => {}
+            Ok(Some(draft)) => {
+                texts.insert(below, Arc::from(draft.text));
+            }
+            Ok(None) => {
+                unknown.insert(below, WhyNotKnown::from(NOT_SAID));
             }
             Err(e) => {
-                unread.push((doc, e.to_string()));
-                false
+                unknown.insert(below, e.to_string().into());
             }
-        };
-        held.push(Held { doc, whole });
+        }
     }
-    Ok((held, unread))
+    // asked after the read: a list that changed until now counts
+    if !texts.is_empty() {
+        let files: Vec<PathBuf> = texts.keys().map(|below| root.join(below)).collect();
+        let words = private(files).unwrap_or_default();
+        let mut words = words.into_iter();
+        // a file with no answer is not known
+        texts.retain(|below, _| {
+            let word = words.next().unwrap_or(Privacy::NotKnown);
+            let Some(words) = why_private(word) else {
+                return true;
+            };
+            let ignored = word == Privacy::Ignored;
+            unknown.insert(below.clone(), WhyNotKnown { words, ignored });
+            false
+        });
+    }
+    Ok(muninn::host::EditorTexts {
+        texts: texts.into_iter().collect(),
+        unplaced,
+        unknown: unknown.into_iter().collect(),
+    })
 }

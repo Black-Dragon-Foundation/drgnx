@@ -34,6 +34,12 @@ fn says(word: &str) -> Value {
     json!({ "files": [word] })
 }
 
+/// WORD goes in at the cursor as one step, so its bytes stand together in the journal.
+fn put(b: &saman::Blocking, app: &mut App, word: &str) {
+    common::set_clipboard(word);
+    keys(app, b, &["ctrl+v"]);
+}
+
 /// The app takes what the hub said, until the journal of FILE has no WORD.
 fn until_gone(
     b: &saman::Blocking,
@@ -77,7 +83,7 @@ run!(
     |b, rt, dir, stub, app, file| {
         for word in ["ignored", "denied"] {
             stub.answer(ASKS, says(word));
-            common::type_keys(&mut app, b, 1, word);
+            put(b, &mut app, word);
             app.keep_unsaved(b).unwrap();
             assert!(has(b, dir, &file, word), "it is not saved");
             save(b, &rt, &mut app);
@@ -97,7 +103,7 @@ run!(
     with_no_word_nothing_is_removed_and_the_next_connection_asks_again,
     |b, rt, dir, stub, app, file| {
         stub.answer(ASKS, says("not-known"));
-        common::type_keys(&mut app, b, 1, "typed ");
+        put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
         answered(b, &rt, &mut app);
         assert!(has(b, dir, &file, "typed "));
@@ -112,7 +118,7 @@ run!(
     a_normal_file_keeps_what_the_hub_has_not_read,
     |b, rt, dir, stub, app, file| {
         stub.answer(ASKS, says("normal"));
-        common::type_keys(&mut app, b, 1, "typed ");
+        put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
         answered(b, &rt, &mut app);
         assert!(has(b, dir, &file, "typed "));
@@ -125,11 +131,41 @@ run!(
 );
 
 run!(
+    a_part_of_the_journal_that_the_hub_has_not_read_stays_after_a_later_save,
+    |b, rt, dir, stub, app, file| {
+        let parts = |b: &saman::Blocking| -> Vec<std::ffi::OsString> {
+            let all = eitri::fs::read_dir(b, journal(dir, &file)).unwrap();
+            let names = all.map(|e| e.unwrap().file_name());
+            names.filter(|n| n != "lock").collect()
+        };
+        stub.answer(ASKS, says("normal"));
+        put(b, &mut app, "typed ");
+        save(b, &rt, &mut app);
+        answered(b, &rt, &mut app);
+        let old = parts(b);
+        // the file is opened again, so its journal has a second part
+        app.close_file_tab(1, &file).unwrap();
+        common::draw(&mut app, b, 1);
+        app.pin_file_tab(1, &file).unwrap();
+        rows_are(b, &rt, &mut app, &["typed TOKEN=abc"]);
+        let view = views(&mut app)[0];
+        common::click(&mut app, b, 1, start_of(view, 0));
+        put(b, &mut app, "new ");
+        save(b, &rt, &mut app);
+        answered(b, &rt, &mut app);
+        let now = parts(b);
+        assert!(now.len() > old.len(), "{old:?} {now:?}");
+        assert!(old.iter().all(|p| now.contains(p)), "{old:?} {now:?}");
+    }
+);
+
+run!(
     a_text_that_is_the_files_again_with_no_save_leaves_the_journal,
     |b, rt, dir, stub, app, file| {
         stub.answer(ASKS, says("denied"));
-        common::type_keys(&mut app, b, 1, "typed");
+        put(b, &mut app, "typed");
         app.keep_unsaved(b).unwrap();
+        assert!(has(b, dir, &file, "typed"));
         keys(&mut app, b, &["ctrl+z"]);
         until_gone(b, &rt, &mut app, (dir, &file), "typed");
     }
@@ -139,7 +175,7 @@ run!(
     a_file_that_closes_before_the_word_comes_leaves_no_text,
     |b, rt, dir, stub, app, file| {
         stub.hold(ASKS);
-        common::type_keys(&mut app, b, 1, "typed ");
+        put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
         let ask = rt.block_on(until(stub, ASKS));
         app.close_file_tab(1, &file).unwrap();
@@ -152,17 +188,29 @@ run!(
     }
 );
 
-run!(
-    a_start_asks_for_the_journals_of_the_last_time_also_when_the_file_shows,
-    |b, rt, dir, stub, app, file| {
-        // the editor ends before the hub says anything
+#[test]
+fn a_start_asks_for_the_journals_of_the_last_time_also_when_the_file_shows() {
+    saman::entry(|b| {
+        let temp = tempfile::tempdir().unwrap();
+        let (first, dir) = (&temp.path().join("first"), &temp.path().join("next"));
+        let rt = pool();
+        let (stub, mut app, file) = in_file(b, &rt, first, "TOKEN=abc");
+        // the editor ends before the hub says anything: what is on the disk now is all that is left of it
         stub.hold(ASKS);
-        common::type_keys(&mut app, b, 1, "typed ");
+        put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
-        assert!(has(b, dir, &file, "typed "));
-        drop(app);
+        assert!(has(b, first, &file, "typed "));
+        let (from, to) = (journal(first, &file), journal(dir, &file));
+        eitri::fs::create_dir_all(b, &to).unwrap();
+        for e in eitri::fs::read_dir(b, &from).unwrap() {
+            let name = e.unwrap().file_name();
+            let bytes = eitri::fs::read(b, from.join(&name)).unwrap();
+            eitri::fs::write(b, to.join(&name), bytes).unwrap();
+        }
+        drop((app, stub));
+        let stub = Wire::start(&rt);
         stub.answer(ASKS, says("ignored"));
-        app = app_at(b, &rt, dir, stub.socket());
+        let mut app = app_at(b, &rt, dir, stub.socket());
         common::configure(&mut app, 1, (1440, 900));
         app.open_now(b, file.parent().unwrap()).unwrap();
         app.pin_file_tab(1, &file).unwrap();
@@ -173,9 +221,11 @@ run!(
         app.poll_hub(b).unwrap();
         let view = views(&mut app)[0];
         common::click(&mut app, b, 1, start_of(view, 0));
-        common::type_keys(&mut app, b, 1, "new ");
+        put(b, &mut app, "new ");
         app.keep_unsaved(b).unwrap();
         assert!(has(b, dir, &file, "new "));
         assert!(notices(&app).is_empty(), "{:?}", notices(&app));
-    }
-);
+        drop((app, stub, rt));
+    })
+    .unwrap();
+}

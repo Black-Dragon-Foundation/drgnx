@@ -278,7 +278,21 @@ pub fn lease(
             Register::open(b, root)
                 .and_then(|mut r| register(b, &mut r, &paths, key, n, super::register::epoch_s()))
                 .map_err(|e| SyncError::Io(io::Error::other(e.to_string())))?;
-            let Some(held) = hold(b, &paths, inputs, || move_to(&paths))? else {
+            let mut wrote = false;
+            let held = hold(b, &paths, inputs, || {
+                wrote = true;
+                move_to(&paths)
+            });
+            // a read of its size that met the checkout, also one that failed on the way, does not stay
+            let noted = if wrote {
+                let id = format!("slot:{}", key.instance_id(n));
+                Register::open(b, root).and_then(|mut r| r.wrote(b, &[id]))
+            } else {
+                Ok(())
+            };
+            let held = held?;
+            noted.map_err(|e| SyncError::Io(io::Error::other(e.to_string())))?;
+            let Some(held) = held else {
                 return Ok(None);
             };
             if let Some(w) = worktree {
@@ -1569,6 +1583,30 @@ mod tests {
                 reg.state(&slots[0].id),
                 Some(forseti::disk::state::ItemState::Kept { .. })
             ));
+        })
+        .unwrap();
+    }
+
+    /// [D] (the fourth review of the flat folder, 2026-12-28) A read of the slot's size meets its checkout: the size is that of a
+    /// half slot, so it does not stay, also when the checkout fails.
+    #[test]
+    fn a_slot_is_read_again_after_its_checkout() {
+        saman::entry(|b| {
+            for fails in [false, true] {
+                let t = tempfile::tempdir().unwrap();
+                let r = lease(b, t.path(), &key("p"), "in", None, 4, |_| {
+                    let mut reg = Register::open(b, t.path()).unwrap();
+                    assert!(reg.measure(b, Duration::from_secs(60)) > 0, "the setup");
+                    assert!(reg.unread().is_empty(), "the setup");
+                    if fails {
+                        return Err(SyncError::Io(io::Error::other("the disk is full")));
+                    }
+                    Ok(())
+                });
+                assert_eq!(r.is_err(), fails);
+                let reg = Register::open(b, t.path()).unwrap();
+                assert_eq!(reg.unread().len(), 1, "fails: {fails}");
+            }
         })
         .unwrap();
     }

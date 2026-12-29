@@ -45,6 +45,10 @@ pub struct WriterOpts {
     /// What a stall of the store means for the hub (`Health::Service` in the hub: a group that stands still stops the
     /// hub's work).
     pub health: saman::beat::Health,
+    /// The data folder, which holds the file's backups and exports. None: the folder of the file.
+    pub data: Option<PathBuf>,
+    /// The file must be there ([`crate::StoreSpec::must_exist`]). The caller's RULE must refuse a missing file too.
+    pub must_exist: bool,
 }
 
 impl Default for WriterOpts {
@@ -55,6 +59,8 @@ impl Default for WriterOpts {
             bus: None,
             disks: None,
             health: saman::beat::Health::Shown,
+            data: None,
+            must_exist: false,
         }
     }
 }
@@ -199,6 +205,7 @@ pub struct Writer {
 #[derive(Clone)]
 pub struct WriterHandle {
     path: Arc<PathBuf>,
+    data: Arc<PathBuf>,
     store: crate::Handle,
     shared: Arc<Shared>,
     guard: Arc<Guard>,
@@ -362,6 +369,7 @@ fn spawn(
     let spec = crate::StoreSpec {
         path: path.clone(),
         mode: crate::Mode::ReadWrite { file_mode: 0o600 },
+        must_exist: opts.must_exist,
         schema: None,
     };
     let (store, handle) = crate::Store::spawn_in(
@@ -376,8 +384,13 @@ fn spawn(
             ..crate::thread::Opts::standard()
         },
     )?;
+    let data = opts.data.unwrap_or_else(|| {
+        path.parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    });
     let handle = WriterHandle {
         path: Arc::new(path),
+        data: Arc::new(data),
         store: handle,
         shared,
         guard: opts.guard,
@@ -766,6 +779,11 @@ impl WriterHandle {
     /// The database file the writer owns.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The data folder: the backups and the exports of the graph are in it ([`WriterOpts::data`]).
+    pub fn data(&self) -> &Path {
+        &self.data
     }
 }
 

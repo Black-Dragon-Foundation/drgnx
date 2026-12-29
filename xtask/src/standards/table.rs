@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::Finding;
 use super::schema;
-use super::stores::{self, RawGraph, Store};
+use super::stores::{self, RawGraph, Store, StorePaths};
 
 /// The rule ids the scanner implements (`scan.rs`).
 pub const SCAN_RULES: &[&str] = &[
@@ -50,6 +50,7 @@ pub const SCAN_RULES: &[&str] = &[
     "publish-in-transition",
     "one-writer",
     "one-door",
+    "store-path",
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
@@ -85,6 +86,9 @@ pub struct Table {
     pub store: Vec<Store>,
     #[serde(default)]
     pub raw_graph: RawGraph,
+    /// The one owner of the stores' paths (`stores.rs`, rule `store-path`).
+    #[serde(default)]
+    pub store_paths: StorePaths,
     /// The state types with one owner module (`state_types.rs`, rule `state-owner`).
     #[serde(default)]
     pub state_type: Vec<super::state_types::StateType>,
@@ -528,6 +532,7 @@ pub fn check(
         root,
         &table.store,
         &table.raw_graph,
+        &table.store_paths,
         &names,
     ));
     out.extend(schema::check(b, root, &table.store));
