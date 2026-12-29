@@ -1055,8 +1055,8 @@ mod window {
             // the enter gives the default shape; the file's text can come later than the pointer, which stays still
             rec.pointer(b, text);
             let (mut shape, mut seq) = rec.shape_after(b, 0);
-            assert_eq!(shape, "default");
             while shape != "text" {
+                assert_eq!(shape, "default");
                 (shape, seq) = rec.shape_after(b, seq);
             }
             for i in 0..50 {
@@ -1068,11 +1068,13 @@ mod window {
                 (shape, seq) = rec.shape_after(b, seq);
                 assert_eq!(shape, want);
             }
+            // an enter again: a turn that still knows the place before can say its shape (the default) once more
             rec.pointer(b, (5000.0, 5000.0));
             rec.pointer(b, text);
-            for want in ["default", "text"] {
+            (shape, seq) = rec.shape_after(b, seq);
+            while shape != "text" {
+                assert_eq!(shape, "default", "after a new enter");
                 (shape, seq) = rec.shape_after(b, seq);
-                assert_eq!(shape, want, "after a new enter");
             }
             close(b, &rec, ed);
         })

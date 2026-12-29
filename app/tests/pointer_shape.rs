@@ -166,7 +166,7 @@ fn the_palette_takes_the_shape_of_all_that_is_under_it() {
         common::press(&mut app, b, 1, "palette.quick-open", None);
         assert_eq!(still(&mut app), DEFAULT, "the palette lies over the window");
         let field = app
-            .window_boxes(1)
+            .palette_boxes(1)
             .into_iter()
             .find(|x| x.kind == "input")
             .expect("the palette's field")
