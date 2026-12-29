@@ -248,6 +248,20 @@ impl Highlighter {
         h
     }
 
+    /// Whether GRAMMARS has for this language the same libraries that this colours with, and none where it has none:
+    /// then the colours stay as they are under GRAMMARS.
+    pub fn same_grammars(&self, grammars: &Grammars) -> bool {
+        let hash = |g: &Arc<Loaded>| g.sha256().to_owned();
+        let second = inline_of(&self.language).and_then(|(name, _)| grammars.get(name).ok());
+        self.grammar.as_ref().map(hash)
+            == grammars
+                .get(grammar_of(&self.language))
+                .ok()
+                .as_ref()
+                .map(hash)
+            && self.inline.as_ref().map(|i| hash(&i.grammar)) == second.as_ref().map(hash)
+    }
+
     /// On the UI thread, after the document changed: installs a finished parse that is of BUF's version, drops one that is
     /// not, and starts the parse of BUF's version.
     pub fn sync(&mut self, buf: &Buffer) {

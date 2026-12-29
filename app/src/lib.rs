@@ -32,6 +32,7 @@ pub mod nav;
 pub(crate) mod open;
 #[cfg(test)]
 mod order;
+pub mod packs;
 pub mod palette;
 pub mod pane;
 pub(crate) mod parts;

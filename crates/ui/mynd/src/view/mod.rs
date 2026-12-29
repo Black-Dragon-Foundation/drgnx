@@ -393,9 +393,12 @@ impl Documents {
         });
     }
 
-    /// The text of the views is coloured with H from the next frame on.
+    /// The text of the views is coloured with H from the next frame on. A text whose grammars H did not change keeps
+    /// its colours; each other one is parsed again.
     pub fn set_highlighting(&mut self, h: Highlighting) {
-        self.text.highlights.clear();
+        self.text
+            .highlights
+            .retain(|_, x| x.same_grammars(&h.grammars));
         self.text.colour = Some(h);
     }
 

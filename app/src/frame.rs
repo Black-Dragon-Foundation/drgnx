@@ -196,6 +196,8 @@ pub struct App {
     pub(crate) shell_acts: Vec<(u64, WindowAct)>,
     /// What tells the UI thread that the hub link's state changed.
     _hub_watch: Option<saman::Task<()>>,
+    /// The task that follows the bus store `packs` ([`crate::packs`]).
+    _packs_watch: Option<saman::Task<()>>,
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
     pub(crate) explorer: Option<crate::explorer::Explorer>,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
@@ -457,6 +459,7 @@ impl App {
                 }
             })
         });
+        let _packs_watch = link.as_ref().map(crate::packs::follow);
         // a link that was ready at the first read gets no message for it: the embedder is read now. One that is ready since
         // then gets its message, which reads the embedder (`App::poll_hub_told`)
         if let Some(l) = link.as_ref().filter(|_| ready) {
@@ -484,6 +487,7 @@ impl App {
             hover: None,
             shell_acts: Vec::new(),
             _hub_watch,
+            _packs_watch,
             explorer: None,
             _explorer_watch: None,
             file_intents: Vec::new(),
@@ -927,6 +931,11 @@ impl App {
                     if up && self.embedder != **read {
                         self.embedder = (**read).clone();
                         shown = true;
+                    }
+                }
+                Msg::Packs => {
+                    if let Err(e) = self.read_grammars() {
+                        tracing::warn!("the grammars were not read again: {e}");
                     }
                 }
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
