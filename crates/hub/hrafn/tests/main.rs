@@ -25,7 +25,6 @@ mod listing;
 mod live;
 mod map;
 mod meaning_time;
-mod measure_tmp;
 mod merges;
 mod ngram;
 mod notebook;
