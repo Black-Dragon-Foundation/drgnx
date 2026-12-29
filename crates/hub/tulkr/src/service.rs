@@ -81,8 +81,8 @@ pub fn language_of(path: &Path) -> Option<&'static str> {
         .and_then(|e| e.to_str())
         .unwrap_or_default();
     skald::builtin::manifests().iter().find_map(|m| {
-        let is = m.files.extensions.iter().any(|e| e == ext)
-            || m.files.filenames.iter().any(|f| f == name);
+        let is =
+            m.files.extensions.iter().any(|e| e == ext) || m.files.names.iter().any(|f| f == name);
         is.then_some(m.pack.as_str())
     })
 }
