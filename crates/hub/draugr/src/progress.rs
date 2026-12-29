@@ -11,9 +11,15 @@
 //!
 //! Other platforms read none.
 
+/// The groups that [`group_work`] was asked about: a test sees by it that a run read no list of processes.
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+pub(crate) static GROUPS_READ: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
 /// The work of the members of group PGID so far; none where it cannot be read (no `/proc`).
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn group_work(b: &saman::Blocking, pgid: i32) -> Option<u64> {
+    #[cfg(test)]
+    saman::lock(&GROUPS_READ).push(pgid);
     let entries = eitri::fs::read_dir(b, "/proc").ok()?;
     let mut total = 0u64;
     for entry in entries.flatten() {

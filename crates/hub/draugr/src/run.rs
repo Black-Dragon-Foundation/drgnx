@@ -219,6 +219,24 @@ mod tests {
         }
     }
 
+    /// A real run whose child ends in its window: the child's own files are read at its start, and the list of every process
+    /// is not.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_real_run_that_ends_in_its_window_reads_no_list_of_processes() {
+        saman::entry(|b| {
+            // the child leads its group: its pid is the group's id
+            let out = run_supervised(b, sh("echo $$"), Duration::from_secs(600)).unwrap();
+            let pgid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+            let read = saman::lock(&crate::progress::GROUPS_READ).clone();
+            assert!(
+                !read.contains(&pgid),
+                "the list of processes was read: {read:?}"
+            );
+        })
+        .unwrap();
+    }
+
     // [D] a wait on a control-plane thread is a fault of whoever asks for the run: the fault names that line, not this file's
     #[test]
     fn a_run_on_a_control_plane_thread_names_the_line_that_asked_for_it() {
