@@ -400,6 +400,15 @@ step-days = 180
 spend-days = 90
 message-days = 180
 
+# the language servers (docs/guide/servers.md): none starts until `here` is true
+[servers]
+here = false
+idle-stop = 10
+restarts = 2
+wait = 20
+each = {}
+project-code = []
+
 [sandbox]
 proxy-pinned-addresses = {}
 

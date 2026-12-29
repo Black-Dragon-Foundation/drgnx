@@ -36,7 +36,7 @@ indent = [["class_body", 4]]
 
 [[servers]]
 id = "scala-language-server"
-modes = ["drgnx-scala-ts-mode"]
+languages = ["scala"]
 command = ["scala-language-server"]
 find = {{ path = "scala-language-server" }}
 install = {{ into = "scala-ls", platforms = [{{ platform = "linux-x64", url = "https://example.org/k.zip", sha256 = "{TREE}" }}] }}
@@ -114,6 +114,38 @@ fn an_unknown_field_is_refused_with_its_path() {
     assert!(e.message.contains("bogus"), "{e}");
     let top = scala_with("nope = 1");
     assert!(read(top.as_bytes()).unwrap_err().message.contains("nope"));
+}
+
+#[test]
+fn a_server_names_its_languages_and_an_old_modes_key_is_refused() {
+    let old = scala().replace("languages = [\"scala\"]", "modes = [\"scala-mode\"]");
+    let e = read(old.as_bytes()).unwrap_err();
+    assert!(e.message.contains("modes"), "{e}");
+    let none = scala().replace("languages = [\"scala\"]\n", "");
+    assert!(has(
+        &problems(&none, Source::Fetched),
+        ProblemKind::Schema,
+        "servers[0].languages"
+    ));
+}
+
+#[test]
+fn the_word_of_a_fetched_pack_on_project_code_is_shown_as_not_checked() {
+    let offer = skald::operate::Offer {
+        name: "scala".into(),
+        tree: TREE.into(),
+        origin: skald::installed::Origin::Folder {
+            path: "/tmp/scala".into(),
+        },
+        units: Vec::new(),
+        servers: vec![skald::operate::NamedServer {
+            command: "scala-language-server".into(),
+            project_code: Some("nothing".into()),
+        }],
+        dir: "/tmp/scala".into(),
+    };
+    let rights = offer.rights().join("\n");
+    assert!(rights.contains("(not checked): nothing"), "{rights}");
 }
 
 #[test]

@@ -32,6 +32,7 @@ pub mod hub;
 pub mod jobs;
 pub mod jobs_q;
 pub mod lanes;
+pub mod lsp;
 pub mod matrix;
 pub mod mcp;
 pub mod memory;
@@ -528,6 +529,19 @@ params! {
     PacksInstall(packs::InstallParams),
     PacksRemove(packs::RemoveParams),
     PacksMissing(packs::MissingParams),
+    LspDefinition(lsp::PlaceParams),
+    LspReferences(lsp::ReferencesParams),
+    LspHover(lsp::PlaceParams),
+    LspCompletion(lsp::PlaceParams),
+    LspResolve(lsp::ResolveParams),
+    LspSignature(lsp::PlaceParams),
+    LspDiagnostics(lsp::FileParams),
+    LspFormat(lsp::FormatParams),
+    LspActions(lsp::ActionsParams),
+    LspHold(lsp::HoldParams),
+    ServersList(Empty),
+    ServersStart(lsp::ServerParams),
+    ServersStop(lsp::ServerParams),
     RunnersKeys(runners::KeysParams),
     RunnersKeysHeld(Empty),
     RunnersAudit(runners::AuditParams),
@@ -661,6 +675,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(jobs_q::methods());
     v.extend(extensions::methods());
     v.extend(packs::methods());
+    v.extend(lsp::methods());
     v.extend(plugins::methods());
     v.extend(history::methods());
     v.extend(pair::methods());

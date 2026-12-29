@@ -91,6 +91,23 @@ pub fn high_events(text: &str) -> Option<u64> {
         .and_then(|n| n.trim().parse().ok())
 }
 
+/// The most memory that UNIT's cgroup held so far, in bytes, as systemd says it; none once the unit is gone.
+pub async fn scope_peak(unit: &str) -> Option<u64> {
+    let out = crate::clock::timeout(
+        std::time::Duration::from_secs(2),
+        crate::proc::Command::new("systemctl")
+            .args(["--user", "show", "-P", "MemoryPeak", unit])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output_async(),
+    )
+    .await;
+    match out {
+        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().parse().ok(),
+        _ => None,
+    }
+}
+
 /// A browser session's memory watch (Linux, with a user systemd): its scope's cgroup is read once (`systemctl --user
 /// show -P ControlGroup UNIT`, within 2 s) and given `MemoryHigh` at HIGH percent of CAP (`systemctl --user
 /// set-property`); the kernel then counts each crossing in the cgroup's `memory.events` and announces it as a change of

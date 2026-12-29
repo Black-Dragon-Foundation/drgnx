@@ -27,6 +27,74 @@ fn all(b2: &saman::Blocking) -> Vec<(String, Manifest)> {
 }
 
 #[test]
+fn every_server_of_our_packs_says_its_ready_rule_its_memory_and_what_project_code_it_runs() {
+    saman::entry(|b| {
+        let packs = all(b);
+        let mut servers = 0;
+        for (name, m) in &packs {
+            for s in &m.servers {
+                servers += 1;
+                let at = format!("{name}: {}", s.id);
+                assert!(s.ready.is_some(), "{at}: ready");
+                assert!(s.memory.is_some(), "{at}: memory");
+                assert!(s.project_code.is_some(), "{at}: project_code");
+                for language in &s.languages {
+                    assert!(packs.iter().any(|(n, _)| n == language), "{at}: {language}");
+                }
+            }
+        }
+        assert!(servers >= 13, "{servers} servers");
+    })
+    .unwrap();
+}
+
+/// The .rs files under DIR that are not tests.
+fn sources(b: &saman::Blocking, dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    for e in eitri::fs::read_dir(b, dir).expect("a folder of crates/") {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if e.file_type().unwrap().is_dir() {
+            // the debugger starts its own server
+            if name != "target" && name != "tests" && name != "skyggna" {
+                sources(b, &e.path(), out);
+            }
+        } else if name.ends_with(".rs") && !name.starts_with("test") && !name.ends_with("tests.rs")
+        {
+            out.push(e.path());
+        }
+    }
+}
+
+#[test]
+fn no_crate_names_a_server() {
+    saman::entry(|b| {
+        let ids: Vec<String> = all(b)
+            .iter()
+            .flat_map(|(_, m)| m.servers.iter().map(|s| format!("\"{}\"", s.id)))
+            .collect();
+        let mut files = Vec::new();
+        sources(
+            b,
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            &mut files,
+        );
+        assert!(files.len() > 500, "{} files", files.len());
+        let named: Vec<String> = files
+            .iter()
+            .flat_map(|path| {
+                let text = eitri::fs::read_to_string(b, path).expect("a source file");
+                ids.iter()
+                    .filter(|id| text.contains(id.as_str()))
+                    .map(|id| format!("{}: {id}", path.display()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(named.is_empty(), "{named:#?}");
+    })
+    .unwrap();
+}
+
+#[test]
 fn every_builtin_pack_passes_and_is_named_for_its_folder() {
     saman::entry(|b| {
         let packs = all(b);

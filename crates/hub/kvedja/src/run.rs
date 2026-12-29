@@ -76,6 +76,7 @@ pub fn run_client(
         Command::Settings(s) => code(settings_cli::run(b2, &env(), s)),
         Command::Trust(t) => code(trust_cli::run(b2, &env(), t)),
         Command::Transcripts(t) => code(transcripts_cli::run(b2, &env(), t)),
+        Command::Servers(s) => code(crate::servers_cli::run(b2, &env(), s)),
         Command::Door(d) => code(door_cli::run(b2, &env(), d)),
         // Its own current-thread runtime for the download; never started but by this command.
         Command::Browser(b) => code(kanna::run(b2, &env(), b, || {

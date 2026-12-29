@@ -24,10 +24,14 @@ generic = true
 indent = [["class_body", 4], ["function_body", 4], ["lambda_literal", 4]]
 
 [[servers]]
-id = "kotlin-language-server"
-modes = ["drgnx-pack-ts-mode"]
-command = ["kotlin-language-server"]
-find = { path = "kotlin-language-server" }
+id = "kotlin-lsp"
+languages = ["kotlin"]
+command = ["kotlin-lsp", "--stdio"]
+find = { path = "kotlin-lsp" }
+ready = { rule = "initialized" }
+project_code = "the Gradle or Maven build scripts of the project"
+needs_project_code = true
+memory = 4096
 
 [format]
 formatter = "ktfmt"

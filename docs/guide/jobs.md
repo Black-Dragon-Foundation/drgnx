@@ -147,7 +147,7 @@ controller's last state, the same room that runner gives its own jobs; while it 
 controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold
 (light jobs only, and no job on battery when you set that pause). `jobs why J` says when a job started on battery.
 
-Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
+Your servers (a job you start with no time box) run on this machine at once and
 take none of its job slots. They are jobs like any other: they show in the jobs list as running, waiting on you ("the
 user stops it"), and `stop` ends them. After a restart of the hub or of its jobs service, a server whose process still runs is watched again; one
 whose process is gone ends as infra (`the jobs service restarted: the server … was gone`), so you know to start it again.
@@ -233,7 +233,8 @@ by user (drgnx runner resume local)`, and the job starts at the next try after y
 `--jobs off` is the pause of the runner `local` ([runners](runners.md), "Pause a runner"): `runner pause local` and
 `runner resume local` do the same. `drgnx jobs` shows the machine as `jobs off`, and `status` and `doctor` list a
 `jobs-off` part. All the switches are kept in this machine's runner record, so a restart of the jobs service or of the hub keeps them (a laptop-only
-mode that has run out by then is over). Your own servers (the editor's language servers) are not jobs for it.
+mode that has run out by then is over). Your own servers (a job you start with no time box) are not jobs for it. A
+language server is not a job: [language servers](servers.md).
 
 ## How a job is sized
 

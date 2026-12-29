@@ -25,9 +25,13 @@ classic = "haskell-mode"
 
 [[servers]]
 id = "haskell-language-server"
-modes = ["haskell-ts-mode", "haskell-mode"]
+languages = ["haskell"]
 command = ["haskell-language-server-wrapper", "--lsp"]
 find = { path = "haskell-language-server-wrapper" }
+ready = { rule = "progress" }
+project_code = "the cabal or stack build of the project, with Template Haskell"
+needs_project_code = true
+memory = 4096
 
 [format]
 formatter = "ormolu"
