@@ -229,6 +229,7 @@ impl Documents {
 
     /// The list of group GROUP in window WINDOW, which follows its end, goes to it and stays there.
     pub fn go_to_end(&mut self, window: u64, group: &str) {
+        self.inp.places.remove(&(window, group.to_owned()));
         if let Some(b) = self.list_in_window(window, group) {
             self.lay.loose.remove(&b);
             self.lay.shows.remove(&b);
@@ -238,17 +239,40 @@ impl Documents {
 
     /// Where the list of group GROUP in window WINDOW stands, when the user moved it away from the end that it follows.
     pub fn place_in_list(&self, window: u64, group: &str) -> Option<Anchor> {
+        if let Some(waits) = self.inp.places.get(&(window, group.to_owned())) {
+            return Some(*waits);
+        }
         let b = self.list_in_window(window, group)?;
         self.lay.loose.contains(&b).then(|| self.anchor(b))?
     }
 
-    /// The list of group GROUP in window WINDOW stands at A ([`Documents::place_in_list`]); whether there is such a list.
-    pub fn put_list_at(&mut self, window: u64, group: &str, a: Anchor) -> bool {
-        let Some(b) = self.list_in_window(window, group) else {
-            return false;
-        };
-        self.scroll_to(b, a);
-        true
+    /// The list of group GROUP in window WINDOW stands at A ([`Documents::place_in_list`]). A list that is not built yet
+    /// stands there in its first frame.
+    pub fn put_list_at(&mut self, window: u64, group: &str, a: Anchor) {
+        match self.list_in_window(window, group) {
+            Some(b) => self.scroll_to(b, a),
+            None => {
+                self.inp.places.insert((window, group.to_owned()), a);
+            }
+        }
+    }
+
+    /// The lists of window WINDOW that were waited for take their places, when they are built now.
+    pub(crate) fn place_built_lists(&mut self, window: u64) {
+        let waits: Vec<String> = self
+            .inp
+            .places
+            .keys()
+            .filter(|(of, _)| *of == window)
+            .map(|(_, group)| group.clone())
+            .collect();
+        for group in waits {
+            if let Some(b) = self.list_in_window(window, &group)
+                && let Some(a) = self.inp.places.remove(&(window, group))
+            {
+                self.scroll_to(b, a);
+            }
+        }
     }
 
     /// Move the rows LIST of list block B by BY; whether they moved.

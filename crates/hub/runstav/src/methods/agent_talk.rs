@@ -159,6 +159,9 @@ pub struct Talk {
     /// 0 for a saved conversation. Another number: the numbers of the blocks can mean other entries, so the view asks
     /// again.
     pub epoch: u64,
+    /// The number of the last event `agent-talk` that these blocks hold: the next one is this and one. 0 for a saved one.
+    #[serde(default)]
+    pub seq: u64,
     /// At most 200 and 1 MiB, the oldest first.
     pub blocks: Vec<TalkBlock>,
     /// There are blocks before the first one.

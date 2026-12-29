@@ -394,6 +394,7 @@ impl Session {
             Talk {
                 source: TalkSource::Live,
                 epoch: live.epoch,
+                seq: live.seq,
                 blocks: page.blocks,
                 earlier: page.earlier,
                 later: page.later,
@@ -608,6 +609,7 @@ async fn talk(f: &dyn Host, sid: &str, epoch: Option<u64>, want: Want) -> Result
     Ok(Talk {
         source,
         epoch: 0,
+        seq: 0,
         blocks: page.blocks,
         earlier: page.earlier,
         later: page.later,

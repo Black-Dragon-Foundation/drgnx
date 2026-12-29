@@ -74,16 +74,19 @@ session that no view holds.
 
 | Method | What it does |
 |---|---|
-| `agents/talk/open {session, holder, last?}` | the view `holder` of this connection holds the session (and no other): `{source, epoch, blocks, earlier, later, tail}`. `last` is 100 without one, at most 200. `source.from`: `live`, `stored`, `gone` (no conversation), `unreadable {why}` |
+| `agents/talk/open {session, holder, last?}` | the view `holder` of this connection holds the session (and no other): `{source, epoch, seq, blocks, earlier, later, tail}`. `last` is 100 without one, at most 200. `source.from`: `live`, `stored`, `gone` (no conversation), `unreadable {why}` |
 | `agents/talk/page {session, epoch, before \| after, limit?}` | the blocks before or after one. With an old epoch: the last blocks of the current one |
 | `agents/talk/block {session, epoch, block}` | the inside of a block: `steps`, `diffs` (each side cut at 256 KiB), the whole `text`, or `output`, the tool call that `agents/tool-output` reads |
 | `agents/talk/close {holder}` | the view holds nothing now. The end of the connection does the same for all its views |
 | `agents/talk/focus {holder}` | the user's last key or click was in this view |
 
 The event `agent-talk {session, epoch, seq, from?, blocks, tail?, reset}` goes to the connections with a view (a
-connection gets events once it has sent `subscribe`), at most
-once in 50 ms for a session. The blocks from `from` on are `blocks` now. `reset: true`: the change does not fit one
-event, or the epoch is new, so the view asks again. An event of an old epoch is dropped.
+connection gets events once it has sent `subscribe`), at most once in 50 ms for a session. The blocks from `from` on are
+`blocks` now. `reset: true`: the change does not fit one event, or the epoch is new, so the view asks again. An event of an
+old epoch is dropped.
+
+`seq` in an answer is the number of the last event that the answer has in it (0 for a saved conversation). An event with
+this number or a lower one is dropped, the next number is applied, and after a gap the view opens the conversation again.
 
 - A block's `id` is the number of its first entry. It does not change within an epoch. The number of an entry never
   moves: a line of the file that cannot be read is a block `lost`.

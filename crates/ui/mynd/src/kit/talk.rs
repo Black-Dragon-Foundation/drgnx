@@ -69,10 +69,10 @@ impl Ui<'_> {
     ) -> BlockRef<'_> {
         let mut b = self.card(crate::Level::Overlay, move |ui| {
             ui.row(move |ui| {
-                ui.text(words).style(Style::LabelMedium);
                 ui.icon(|_| Icon("chevron-down"))
                     .width(Lp(size::GIT_MARK))
                     .colour(Token::Muted);
+                ui.text(words).style(Style::LabelMedium);
             })
             .gap(Lp(size::TREE_GAP))
             .height(Lp(size::BUTTON))

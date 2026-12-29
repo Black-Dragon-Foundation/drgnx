@@ -122,4 +122,32 @@ impl Documents {
         });
         Ok(v)
     }
+
+    /// The text of document DOC is WORDS from now on, as one step of the user, which an undo takes back. The user's cursor
+    /// of each of its views is at its end.
+    pub fn put_words(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        doc: skra::DocId,
+        words: &str,
+    ) -> villa::Result<()> {
+        let me = self.user_writer();
+        let del = self.text_doc(doc, |d| d.buffer().len_chars())?;
+        let ins = words.to_owned();
+        self.write_text(b, e, doc, me, vec![vefr::Edit { at: 0, del, ins }])?;
+        let over: Vec<Obj<ViewModel>> = {
+            let st = self.text.store.state();
+            let panes = self.text.panes.values();
+            panes
+                .filter(|p| st.view(p.n).is_ok_and(|v| v.doc == doc))
+                .map(|p| p.obj)
+                .collect()
+        };
+        let end = skjal::Sel::caret(words.chars().count());
+        for v in over {
+            self.set_cursors(e, v, me, &[end])?;
+        }
+        Ok(())
+    }
 }
