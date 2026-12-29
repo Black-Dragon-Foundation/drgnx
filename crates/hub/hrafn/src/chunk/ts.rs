@@ -175,23 +175,30 @@ fn cuts(
     out
 }
 
-/// The cut points inside N: each child that begins a line and fits the budget, the cut points inside the others.
-fn nested_cuts(n: Node, text: &str, nws: &Nws, budget: usize, out: &mut Vec<(usize, usize)>) {
-    let mut cursor = n.walk();
-    for c in n
-        .named_children(&mut cursor)
-        .filter(|c| !c.kind().contains("comment"))
-    {
+/// The cut points inside ROOT: each child that begins a line and fits the budget, the cut points inside the others. A
+/// loop: a file can nest deeper than a stack holds.
+fn nested_cuts(root: Node, text: &str, nws: &Nws, budget: usize, out: &mut Vec<(usize, usize)>) {
+    // the children of N, the first on top: the cuts are in the order of the file
+    fn below<'t>(n: Node<'t>, todo: &mut Vec<Node<'t>>) {
+        let mut cursor = n.walk();
+        let from = todo.len();
+        todo.extend(
+            n.named_children(&mut cursor)
+                .filter(|c| !c.kind().contains("comment")),
+        );
+        todo[from..].reverse();
+    }
+    let mut todo = Vec::new();
+    below(root, &mut todo);
+    while let Some(c) = todo.pop() {
         let (s, e) = (c.start_byte(), c.end_byte());
-        let begins_line = text[..s]
-            .rfind('\n')
-            .map_or(&text[..s], |nl| &text[nl + 1..s])
-            .trim()
-            .is_empty();
+        // only the white space before it is read: a whole line can hold the file
+        let before = text[..s].trim_end_matches(|c: char| c != '\n' && c.is_whitespace());
+        let begins_line = before.is_empty() || before.ends_with('\n');
         if begins_line && (nws.count(s, e) <= budget || c.named_child_count() == 0) {
             out.push((s, e));
         } else {
-            nested_cuts(c, text, nws, budget, out);
+            below(c, &mut todo);
         }
     }
 }

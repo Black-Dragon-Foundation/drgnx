@@ -160,7 +160,8 @@ struct Import {
 }
 
 /// The imports under the `use` argument ARG, with PREFIX before them. A loop over its own list, not a call of itself: a
-/// `use` can nest deeper than a stack holds.
+/// `use` can nest deeper than a stack holds. One prefix that is cut back, not a copy at each level: the time grows with
+/// the size of the `use`, not with the square of its depth.
 fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
     let at = |n: Node<'_>| {
         (
@@ -175,13 +176,16 @@ fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) 
             .filter(|s| !s.is_empty())
             .collect()
     };
-    let mut todo = vec![(arg, prefix.to_vec())];
-    while let Some((n, prefix)) = todo.pop() {
+    let mut shared = prefix.to_vec();
+    // each node with how much of the shared prefix is its own
+    let mut todo = vec![(arg, shared.len())];
+    while let Some((n, len)) = todo.pop() {
+        shared.truncate(len);
         match n.kind() {
             "identifier" | "self" | "crate" | "super" => {
-                let mut path = prefix.to_vec();
+                let mut path = shared.clone();
                 let name = p.src(n).to_owned();
-                if name != "self" || prefix.is_empty() {
+                if name != "self" || shared.is_empty() {
                     path.push(name.clone());
                 }
                 let (line, col) = at(n);
@@ -196,7 +200,7 @@ fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) 
                 });
             }
             "scoped_identifier" => {
-                let mut path = prefix.to_vec();
+                let mut path = shared.clone();
                 path.extend(segs(n));
                 let name_node = n.child_by_field_name("name").unwrap_or(n);
                 let (line, col) = at(name_node);
@@ -215,7 +219,7 @@ fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) 
                     n.child_by_field_name("path"),
                     n.child_by_field_name("alias"),
                 ) {
-                    let mut full = prefix.to_vec();
+                    let mut full = shared.clone();
                     full.extend(segs(path));
                     // where the name itself stands: the alias is another name
                     let (line, col) = at(path.child_by_field_name("name").unwrap_or(path));
@@ -230,7 +234,7 @@ fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) 
                 }
             }
             "use_wildcard" => {
-                let mut path = prefix.to_vec();
+                let mut path = shared.clone();
                 let inner = p.src(n).trim_end_matches('*').trim_end_matches("::");
                 path.extend(
                     inner
@@ -249,12 +253,11 @@ fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) 
                 });
             }
             "scoped_use_list" => {
-                let mut inner = prefix.to_vec();
                 if let Some(path) = n.child_by_field_name("path") {
-                    inner.extend(segs(path));
+                    shared.extend(segs(path));
                 }
                 if let Some(list) = n.child_by_field_name("list") {
-                    todo.push((list, inner));
+                    todo.push((list, shared.len()));
                 }
             }
             "use_list" => {
@@ -262,7 +265,7 @@ fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) 
                 let mut items: Vec<_> = n.named_children(&mut cursor).collect();
                 // the last one first onto the stack: they come off in the order of the file
                 items.reverse();
-                todo.extend(items.into_iter().map(|c| (c, prefix.clone())));
+                todo.extend(items.into_iter().map(|c| (c, len)));
             }
             _ => {}
         }

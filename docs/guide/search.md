@@ -192,7 +192,9 @@ a generated file that large (the wire's `methods.json`) is found through its sou
   The list is complete: every file of the snapshot was searched, a file over 1 MiB, a generated one and a data file
   included. A file changed after the index read it is named, not searched.
 - `name`: the text as a whole word, then the ranked hits. `pattern`: a structural pattern (`$A` metavariables) in the
-  language `lang` names (`rust`, `python`, …).
+  language `lang` names (`rust`, `python`, …). A pattern whose syntax tree is deeper than 500 levels is refused. A
+  pattern that names one metavariable two times (`f($A, $A)`) compares two places of a file, so it skips a file that is
+  deeper than that (`change replace` then names the file and changes nothing).
 - `meaning`: the ranked hits alone.
 
 `case` is `smart` by default (any case unless the text has an upper-case letter), or `sensitive`, or `insensitive`;
