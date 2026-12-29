@@ -89,19 +89,22 @@ impl Writing {
         }
     }
 
-    /// What READ gives of PATH, when no program wrote the file from before the read until after it. Else an `Unavailable`
-    /// error: the event of the write, or of its close, wakes the reader again.
+    /// What READ gives of PATH, when no program wrote the file from before the read until after it. A change that ended during
+    /// the read, or a watch that began then, does not refuse: the file is read again as it is now. While a program is writing
+    /// it: an `Unavailable` error; the event of its close wakes the reader again.
     pub(crate) fn whole<T>(
         &self,
         path: &Path,
-        read: impl FnOnce() -> villa::Result<T>,
+        mut read: impl FnMut() -> villa::Result<T>,
     ) -> villa::Result<T> {
-        let before = self.mark(path);
-        if before.is_some() {
+        let mut before = self.mark(path);
+        while before.is_some() {
             let got = read();
-            if self.mark(path) == before {
+            let after = self.mark(path);
+            if after == before {
                 return got;
             }
+            before = after;
         }
         Err(villa::Error::unavailable(format!(
             "a program is writing {} now: try again when it is saved",
