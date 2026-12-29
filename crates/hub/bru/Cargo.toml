@@ -6,9 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-# the tests of `tests/bridge` are a module of the library (`src/lib.rs`), so they call what only tests can call
-autotests = false
-
 [features]
 # the four functions that no product code may call yet (`snapshot`, `mirror`, `ingest_commit`, `materialise`)
 test-hooks = []

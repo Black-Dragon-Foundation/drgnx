@@ -19,8 +19,7 @@ mod top;
 #[cfg(test)]
 extern crate self as bru;
 #[cfg(test)]
-#[path = "../tests/bridge/main.rs"]
-mod bridge;
+mod bridge_tests;
 
 use std::path::{Component, Path};
 
