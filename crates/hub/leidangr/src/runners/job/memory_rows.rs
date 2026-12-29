@@ -122,3 +122,81 @@ fn the_queue_names_its_records() {
     })
     .unwrap();
 }
+
+// A list reads no more than it shows: the test rows of a check and the artifact lists of a job are most of their text,
+// and a list of some hundred of them kept that much in the service's free memory. Each is taken out of the file here, so
+// a list that reads it cannot answer.
+#[test]
+fn the_lists_read_neither_test_rows_nor_artifact_lists() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        let mut j = job("x1", &[]);
+        // enough entries that the list is a value of its own in `job_blob`
+        j.spec.artifacts = (0..100)
+            .map(|n| {
+                serde_json::from_value(serde_json::json!({
+                    "name": format!("zz-an-artifact-{n}"), "kind": "image", "use_": "image",
+                    "key": "0".repeat(64),
+                }))
+                .unwrap()
+            })
+            .collect::<Vec<_>>()
+            .into();
+        s.enter(j, None, &ctx(100)).unwrap();
+        let rec = crate::runners::checks::CheckRec {
+            check: "c1".into(),
+            project: Default::default(),
+            tree: "t".into(),
+            commit: None,
+            worktree: None,
+            tag: None,
+            role: Default::default(),
+            stages: vec![crate::runners::checks::StageRec {
+                stage: "test".into(),
+                job: "x1".into(),
+                command: None,
+                filter: None,
+                needs: vec![],
+            }],
+            artifacts: vec![],
+            submitter: String::new(),
+            pipeline: vec![],
+            refused: None,
+        };
+        drop(s.open_check(&rec, &Default::default(), &ctx(100)));
+        let row =
+            serde_json::from_value(serde_json::json!({"name": "zz_a_row", "verdict": "pass"}))
+                .unwrap();
+        s.put_tests("x1", 1, 0, &[row]).unwrap();
+        let stop = Stop {
+            by: "you".into(),
+            at: 101,
+        };
+        s.apply("x1", Event::Stop(stop), &ctx(101)).unwrap();
+        s.seal();
+        s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
+        drop(s);
+
+        let c = urdr::open_scratch(&dir.path().join("jobs.db")).unwrap();
+        // the store's writer thread lets go of the file a moment after the drop
+        c.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
+        let gone = c
+            .execute(
+                "delete from job_blob where body like '%zz_a_row%' or body like '%zz-an-artifact%'",
+                (),
+            )
+            .unwrap();
+        assert!(
+            gone >= 2,
+            "the rows and the list are each a value of their own: {gone}"
+        );
+        let listed = super::check::listing_in(&c, 10).unwrap();
+        assert_eq!(listed.len(), 1, "the check is listed");
+        assert!(listed[0].stages[0].end.is_some(), "with its stage's end");
+        let job = super::check::job_bare_of(&c, "x1").unwrap().unwrap();
+        assert!(job.spec.artifacts.is_empty());
+        assert!(job.phase.ended().is_some());
+    })
+    .unwrap();
+}

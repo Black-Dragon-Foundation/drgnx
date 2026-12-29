@@ -459,7 +459,8 @@ pub(in crate::runners) enum RecordAt {
 }
 
 /// The records of the ended jobs IDS, one answer for each, from a reader of the file: it waits for no write. None for a
-/// job that the file no longer holds; an error for a row that cannot be read.
+/// job that the file no longer holds; an error for a row that cannot be read. They are for a list, which shows no
+/// artifact list: theirs are empty (a list of a few hundred jobs read some hundred megabytes of them).
 pub(in crate::runners) async fn records_in(
     reader: urdr::Handle,
     ids: Vec<String>,
@@ -468,10 +469,9 @@ pub(in crate::runners) async fn records_in(
         .read(move |c| {
             #[cfg(test)]
             read_fails()?;
-            let mut lists = Default::default();
             Ok(ids
                 .iter()
-                .map(|id| super::check::job_of(c, id, &mut lists))
+                .map(|id| super::check::job_bare_of(c, id))
                 .collect::<Vec<_>>())
         })
         .await

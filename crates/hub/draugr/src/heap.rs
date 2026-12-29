@@ -2,9 +2,9 @@
 //! by name. The hub, the runners' service and the search service are long-lived processes with many threads; glibc gives
 //! each thread group an arena of its own and keeps what is freed in it, so at 20,000 vectors a search held 147 MiB where
 //! 40 MiB were in use (measured 2026-12-25; with two arenas 96 MiB, and the index and a question took the same time).
-//! Two answers, both only of the glibc allocator: [`limit_arenas`] once, at a process's start, and [`trim`] at an event
-//! that freed much (a pass or a merge that ended, a project that closed). Where there is no such allocator both say
-//! [`villa::Kind::Unavailable`].
+//! Three answers, all only of the glibc allocator: [`limit_arenas`] once, at a process's start, [`trim`] at an event
+//! that freed much (a pass or a merge that ended, a project that closed), and [`trim_if_grown`] at the end of each call
+//! that a service answers. Where there is no such allocator they say [`villa::Kind::Unavailable`].
 //!
 //! The report: [`usage`] is the process's own numbers, and each large owner says its bytes through [`Owners`]. The
 //! allocator cannot say who asked for a byte, so what no owner names stays visible as the rest.
@@ -28,6 +28,31 @@ pub fn limit_arenas() -> villa::Result<()> {
     }
 }
 
+/// A process has grown by this much, past what its last trim left, before [`trim_if_grown`] trims again: less than this
+/// is not worth holding every thread for.
+pub const GROWN: u64 = 64 << 20;
+
+/// The private memory that the last [`trim_if_grown`] left (or the least seen since).
+static LEFT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a process of PRIVATE bytes, of which LEFT were left by its last trim, has grown enough to trim again.
+fn grown(private: u64, left: u64) -> bool {
+    private >= left.saturating_add(GROWN)
+}
+
+/// [`trim`] when the private memory grew by [`GROWN`] since the last one: what a long-lived process calls at the end of
+/// each of its works, so a large one gives its pages back and a small one costs one read of the process's status.
+/// Whether it trimmed.
+pub fn trim_if_grown(b: &saman::Blocking) -> villa::Result<bool> {
+    let private = own(b)?.private;
+    if !grown(private, LEFT.load(Ordering::Relaxed)) {
+        LEFT.fetch_min(private, Ordering::Relaxed);
+        return Ok(false);
+    }
+    trim()?;
+    LEFT.store(own(b)?.private, Ordering::Relaxed);
+    Ok(true)
+}
 /// The trims of this process so far.
 static TRIMS: AtomicU64 = AtomicU64::new(0);
 
@@ -308,6 +333,27 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         drop(held);
         assert_eq!(list.counted(), []);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn a_process_that_grew_much_gives_its_free_pages_back_once() {
+        saman::entry(|b| {
+            let start = own(b).unwrap().private;
+            LEFT.store(start, Ordering::Relaxed);
+            // small blocks, so they come from an arena; every 64th stays, so the free pages are holes
+            let mut blocks: Vec<Vec<u8>> = (0..200_000).map(|_| vec![7u8; 1024]).collect();
+            let kept: Vec<Vec<u8>> = blocks.iter_mut().step_by(64).map(std::mem::take).collect();
+            drop(blocks);
+            let grown = own(b).unwrap().private;
+            assert!(grown >= start + GROWN, "{start} {grown}");
+            assert!(trim_if_grown(b).unwrap());
+            let left = own(b).unwrap().private;
+            assert!(left < start + GROWN / 2, "{start} {grown} {left}");
+            assert!(!trim_if_grown(b).unwrap(), "nothing grew since");
+            drop(std::hint::black_box(kept));
+        })
+        .unwrap();
     }
 
     #[test]
