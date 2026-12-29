@@ -592,6 +592,9 @@ impl Emit<'_> {
                 let bare = icon.is_some() || n.mods.flat;
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
+                } else if main_off && hc {
+                    // the subtle words of high contrast are near its full ones, and its disabled ones can be read
+                    (None, Token::Disabled)
                 } else if main_off {
                     (None, Token::Subtle)
                 } else if hovered {
@@ -624,6 +627,8 @@ impl Emit<'_> {
                 if hovered || (!primary && !bare) {
                     let ring = if hovered {
                         Token::BorderStrong
+                    } else if main_off && hc {
+                        Token::BorderSubtle
                     } else {
                         Token::Border
                     };

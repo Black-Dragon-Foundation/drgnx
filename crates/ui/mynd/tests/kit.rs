@@ -747,7 +747,11 @@ fn the_key_of_a_main_button_is_as_strong_as_its_words() {
 // has its surface, so that the two are not one look.
 #[test]
 fn a_main_button_that_is_off_has_a_ring_and_words_that_can_be_read() {
-    for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+    for (theme, words, ring) in [
+        ("dark", Token::Subtle, Token::Border),
+        ("light", Token::Subtle, Token::Border),
+        ("high-contrast", Token::Disabled, Token::BorderSubtle),
+    ] {
         let look = |primary: bool| {
             drawn_in(theme, move |ui| {
                 let mut b = ui.command_button("a.run");
@@ -759,13 +763,13 @@ fn a_main_button_that_is_off_has_a_ring_and_words_that_can_be_read() {
         };
         let (prims, _, t) = look(true);
         let c = |x: Token| t.colour(x).to_argb();
-        let edge = vec![(c(Token::Border), 1)];
+        let edge = vec![(c(ring), 1)];
         assert_eq!(surfaces(&prims), (Vec::new(), edge), "{theme}");
         for (_, _, ink) in runs(&prims) {
-            assert_eq!(ink, c(Token::Subtle), "{theme}");
+            assert_eq!(ink, c(words), "{theme}");
             for ground in [Token::Editor, Token::Panel, Token::Raised] {
                 let got = contrast(ink, c(ground));
-                assert!(got >= least, "{theme}: {got} on {ground:?}");
+                assert!(got >= 4.5, "{theme}: {got} on {ground:?}");
             }
         }
         let (second, _, _) = look(false);

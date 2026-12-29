@@ -74,7 +74,7 @@ and `ui.keycap`.
 | `field_box` | 28 | A field inside a card (a filter, a query). It has the room at the sides, a plain field in it has none. While the field has the keys the box has the focus ring and a soft line of 2 px outside it (high contrast: the ring alone) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
-| `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read |
+| `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command |
 | `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
