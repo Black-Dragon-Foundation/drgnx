@@ -493,7 +493,7 @@ impl World {
                     free_mib: now.free_for_jobs_mib,
                     running: &running,
                 };
-                holds_for(&frame, &j.id, j.prio(), &j.est, j.row.2).is_none()
+                holds_for(&frame, j.prio(), &j.est, j.row.2).is_none()
                     && admit_room(&j.est, 0, &frame).is_ok()
                     && room::may_start(self.rooms.get(RUNNER), ask).is_ok()
             };

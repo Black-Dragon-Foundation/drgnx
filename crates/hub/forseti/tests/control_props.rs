@@ -527,8 +527,7 @@ impl World {
             let frame = self.ctl.sent.clone().expect("a step sends its state");
             let at = self.queue.iter().position(|p| {
                 let (est, prio) = (est_of(p), Priority::from_number(p.prio));
-                holds_for(&frame, &JobId("q".into()), prio, &est, true).is_none()
-                    && admit_room(&est, 0, &frame).is_ok()
+                holds_for(&frame, prio, &est, true).is_none() && admit_room(&est, 0, &frame).is_ok()
             });
             let plan = at.map(|i| self.queue.remove(i));
             if let Some(p) = &plan {
