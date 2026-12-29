@@ -771,11 +771,15 @@ fn the_hook_command_guards_a_repositorys_worktree() {
 }
 
 /// Hrafn answers a name or a string over code, and its count and its files: the refusal names the one `search` call with
-/// the words, the answer, the paths and the worktree filled in; `-L`, `-v`, a count of every line and the docs, kb and
-/// plans stay grep's.
+/// the words, the answer, the paths and the worktree filled in. A grep that no call asks the same way (a flag, a
+/// revision, a pathspec, a path or a pattern of its own) goes through when it lists or counts, and a refusal of its
+/// lines says so. `-L`, `-v`, a count of every line and the docs, kb and plans stay grep's.
 #[test]
 fn a_grep_over_code_is_refused_with_the_search_call_that_answers_it() {
-    let cx = org(&["runners-a3b"]);
+    let cx = Context {
+        dirs: vec![format!("{W}/app"), format!("{W}/crates")],
+        ..org(&["runners-a3b"])
+    };
     let ask = |cmd: &str| message(&judge(cmd, Path::new(ORG), &cx), &cx);
     let call =
         |args: &str| format!("mcp__drgnx__code op=search args={{{args},\"worktree\":\"{W}\"}}");
@@ -793,8 +797,27 @@ fn a_grep_over_code_is_refused_with_the_search_call_that_answers_it() {
             r#""any":["alpha","beta"],"mode":"text","case":"insensitive","word":true,"path":"app/src/frame.rs""#,
         ),
         (
+            "grep -c 'alpha\\|beta' app/src/frame.rs",
+            r#""query":"alpha|beta","mode":"regex","answer":"count","case":"sensitive","path":"app/src/frame.rs""#,
+        ),
+        (
             "grep -rl 'spawn.*timeout' crates",
-            r#""query":"spawn.*timeout","mode":"regex","answer":"files","case":"sensitive","path":"crates""#,
+            r#""query":"spawn.*timeout","mode":"regex","answer":"files","case":"sensitive","path":"crates/""#,
+        ),
+        // a `(` of a basic regex is itself
+        (
+            "grep -rl 'spawn(.*timeout' crates",
+            r#""query":"spawn\\(.*timeout","mode":"regex","answer":"files","case":"sensitive","path":"crates/""#,
+        ),
+        // fixed words stay as they are
+        (
+            "grep -rlF 'a.b(' crates",
+            r#""query":"a.b(","mode":"text","answer":"files","case":"sensitive","path":"crates/""#,
+        ),
+        // a file at the root is that file, not each file of its name
+        (
+            "grep -c name Cargo.toml",
+            r#""query":"name","mode":"text","answer":"count","case":"sensitive","include":["Cargo.toml","Cargo.toml/"],"exclude":["*/**/Cargo.toml"]"#,
         ),
     ] {
         let said = ask(&format!("cd {W} && {cmd}"));
@@ -808,12 +831,41 @@ fn a_grep_over_code_is_refused_with_the_search_call_that_answers_it() {
         "{name}"
     );
     for cmd in [
-        format!("cd {W} && grep -rL create_dir_all crates"),
-        format!("cd {W} && grep -v create_dir_all crates/x.rs"),
-        format!("cd {W} && grep -c '' crates/x.rs"),
-        format!("cd {W} && grep -n create_dir_all kb/x.md"),
+        "grep -rL create_dir_all crates",
+        "grep -v create_dir_all crates/x.rs",
+        "grep -c '' crates/x.rs",
+        "grep -n create_dir_all kb/x.md",
+        "grep -rl --include=*.rs create_dir_all crates",
+        "grep -rl --exclude-dir=target create_dir_all crates",
+        "rg -l -g '*.rs' create_dir_all crates",
+        "rg -l -t rust create_dir_all crates",
+        "grep -rlo create_dir_all crates",
+        "grep -rl \"$w\" crates",
+        "grep -rl 'a\\d' crates",
+        "grep -rl create_dir_all crates /etc",
+        "grep -rl create_dir_all crates/*/src",
+        "grep -rl -f words.txt crates",
+        "git grep -l create_dir_all HEAD~3 -- crates",
+        "git grep -l create_dir_all main -- app",
+        "git grep -l --cached create_dir_all",
+        "git grep -l create_dir_all -- crates ':!crates/x'",
     ] {
+        let cmd = format!("cd {W} && {cmd}");
         assert_eq!(rule(&cmd, &cx), "allow-literal", "{cmd}");
+    }
+    // lines that no call asks the same way are refused as before, with the way on
+    for (cmd, refused) in [
+        ("grep -rn --include=*.rs create_dir_all crates", "deny-name"),
+        ("git grep -n create_dir_all main -- crates", "deny-name"),
+        ("grep -rn -f words.txt crates", "deny-regex"),
+    ] {
+        let cmd = format!("cd {W} && {cmd}");
+        assert_eq!(rule(&cmd, &cx), refused, "{cmd}");
+        let said = ask(&cmd);
+        assert!(
+            said.contains("use grep -l to go on") && !said.contains("\"mode\""),
+            "{cmd}: {said}"
+        );
     }
     assert_eq!(rule("grep -rn 'plain words' kb", &cx), "allow-literal");
 }

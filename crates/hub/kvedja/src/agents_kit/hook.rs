@@ -7,9 +7,10 @@
 //! - a markdown file's headings by grep: `outline`;
 //! - a served file read through a pipe, sed/awk/perl on one, a heredoc written into one: Read, Edit, Write;
 //! - exact strings and names stay allowed over docs, kb and plans: that is grep's job there;
-//! - a name or an exact string grepped over code (`deny-name`), also to count it or to list its files (`-c`, `-l`):
-//!   the one `search` call that answers the same question, its arguments filled in. `-L`, `-v` and a count of every
-//!   line stay grep's;
+//! - a name or an exact string grepped over code (`deny-name`): the `search` call that answers the same question, its
+//!   arguments filled in. A list or a count (`-c`, `-l`) is refused only when there is such a call: with a flag, a
+//!   path or a pattern that the search has no same form for, it goes through, and a refusal of lines then says so.
+//!   `-L`, `-v` and a count of every line stay grep's;
 //! - a wait by sleep loop and a build on a machine that lets none (`deny-wait`, `deny-build`, [`super::shell`]).
 //!
 //! The command is parsed once and every rule judges it; the refusal of the highest rank wins and the verdict names every
@@ -113,6 +114,8 @@ pub struct Context {
     /// Files under a served root that Hrafn does not hold (git ignores them, they hold a secret, they are binary): the
     /// search rules leave them alone. The hook asks the hub before a refusal and fills this in ([`command_files`]).
     pub unheld: Vec<String>,
+    /// The folders among the files of a refused grep: the call in its place says so in its globs.
+    pub dirs: Vec<String>,
     /// The `worktree` and the path that `change` takes for the file of an edit refusal, as the hub named them; none:
     /// the path below the served root.
     pub writes: Option<(Option<String>, String)>,
@@ -197,6 +200,8 @@ pub struct Verdict {
     pub fired: Vec<String>,
     /// The options of a refused grep that the call in its place keeps.
     pub ask: GrepAsk,
+    /// The arguments of the `search` call that asks the same as a refused grep; empty: there is none.
+    pub call: Vec<(&'static str, String)>,
 }
 
 /// The options of a grep that the `search` call in its place keeps.
@@ -492,6 +497,10 @@ fn unknown(p: &str) -> bool {
 enum Dialect {
     Basic,
     Extended,
+    /// rg's and the native Grep's: the search's own engine.
+    Rust,
+    /// `-P`.
+    Perl,
     Fixed,
 }
 
@@ -504,6 +513,8 @@ struct Grep {
     ask: GrepAsk,
     /// The grep asks what no `code` call answers: the files without a match (`-L`), the lines without one (`-v`).
     no_call: bool,
+    /// A flag, a revision or a pathspec that the `search` call has no same form for.
+    unsame: bool,
 }
 
 /// The options of grep, rg and git grep that take the next word.
@@ -537,8 +548,40 @@ static SHORT_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SHORT_COUNT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^-[ABCm][0-9]*$").expect("a fixed pattern"));
-static GIT_REV: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\w./-]*(HEAD|rel|main)[\w./~^-]*$").expect("a fixed pattern"));
+/// A word of `git grep` that names a revision, not a path.
+static GIT_REV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^((HEAD|main|master|origin/[\w./-]+|rel/\d[\w.]*|[0-9a-f]{7,40})([~^]\d*)*|[\w./-]+([~^]\d*)+|.*@\{.*)$")
+        .expect("a fixed pattern")
+});
+
+/// The options that change nothing of what a grep asks, or that the call in its place keeps.
+const SAME_LONG: &[&str] = &[
+    "--count",
+    "--files-with-matches",
+    "--files-without-match",
+    "--invert-match",
+    "--ignore-case",
+    "--word-regexp",
+    "--fixed-strings",
+    "--extended-regexp",
+    "--perl-regexp",
+    "--line-number",
+    "--recursive",
+    "--dereference-recursive",
+    "--with-filename",
+    "--no-filename",
+    "--no-messages",
+    "--heading",
+    "--no-heading",
+    "--line-buffered",
+    "--color",
+    "--colour",
+    "--regexp",
+    "--context",
+    "--after-context",
+    "--before-context",
+];
+const SAME_SHORT: &str = "nHhrRiwFEGPclsILvea";
 
 /// The folder `git -C DIR …` runs in.
 fn git_dir(pre: &[String], d: &str, cx: &Context) -> String {
@@ -569,7 +612,8 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
         rec = true;
     } else if ["grep", "egrep", "fgrep", "rg"].contains(&tool) {
         dialect = match tool {
-            "egrep" | "rg" => Dialect::Extended,
+            "egrep" => Dialect::Extended,
+            "rg" => Dialect::Rust,
             "fgrep" => Dialect::Fixed,
             _ => Dialect::Basic,
         };
@@ -580,11 +624,14 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
     }
     let (mut pats, mut rest) = (Vec::new(), Vec::new());
     let (mut from_file, mut context, mut no_call) = (false, false, false);
+    // `git grep` takes revisions and pathspecs; a flag the hook does not know may change what is asked
+    let (mut unsame, mut dashes) = (false, None);
     let mut ask = GrepAsk::default();
     let mut i = 0;
     while i < a.len() {
         let t = a[i].as_str();
         if t == "--" {
+            dashes = Some(rest.len());
             rest.extend(a[i + 1..].iter().cloned());
             break;
         }
@@ -604,6 +651,16 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
                 || t == "--invert-match"
                 || has('L')
                 || has('v');
+            unsame = unsame
+                || !(SHORT_CONTEXT.is_match(t)
+                    || if t.starts_with("--") {
+                        let name = t.split('=').next().unwrap_or(t);
+                        SAME_LONG.contains(&name)
+                    } else if SHORT_COUNT.is_match(t) {
+                        !t.starts_with("-m")
+                    } else {
+                        t[1..].chars().all(|c| SAME_SHORT.contains(c))
+                    });
             if (t == "-e" || t == "--regexp") && i + 1 < a.len() {
                 pats.push(a[i + 1].clone());
                 i += 2;
@@ -635,7 +692,9 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
                 let flags = &t[1..];
                 if flags.contains('F') {
                     dialect = Dialect::Fixed;
-                } else if flags.contains('E') || flags.contains('P') {
+                } else if flags.contains('P') {
+                    dialect = Dialect::Perl;
+                } else if flags.contains('E') && dialect != Dialect::Rust {
                     dialect = Dialect::Extended;
                 }
                 if flags.contains('r') || flags.contains('R') {
@@ -643,7 +702,9 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
                 }
             } else if t == "--fixed-strings" {
                 dialect = Dialect::Fixed;
-            } else if t == "--extended-regexp" || t == "--perl-regexp" {
+            } else if t == "--perl-regexp" {
+                dialect = Dialect::Perl;
+            } else if t == "--extended-regexp" {
                 dialect = Dialect::Extended;
             } else if t == "--recursive" || t == "--dereference-recursive" {
                 rec = true;
@@ -659,9 +720,17 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
     }
     if pats.is_empty() && !from_file && !rest.is_empty() {
         pats.push(rest.remove(0));
+        dashes = dashes.map(|n| n.saturating_sub(1));
     }
     if tool == "git" {
-        rest.retain(|r| !GIT_REV.is_match(r));
+        let revs = dashes.unwrap_or(rest.len());
+        let mut at = 0;
+        rest.retain(|r| {
+            let other = r.starts_with(':') || (at < revs && GIT_REV.is_match(r));
+            at += 1;
+            unsame = unsame || other;
+            !other
+        });
     }
     let mut paths: Vec<String> = rest.iter().map(|p| cx.norm(&d, p)).collect();
     if paths.is_empty() && rec {
@@ -675,6 +744,7 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
         from_file,
         ask,
         no_call,
+        unsame,
     })
 }
 
@@ -683,7 +753,7 @@ fn alternatives(p: &str, dialect: Dialect) -> Vec<String> {
     match dialect {
         Dialect::Fixed => vec![p.to_owned()],
         Dialect::Basic => p.split("\\|").map(str::to_owned).collect(),
-        Dialect::Extended => {
+        Dialect::Extended | Dialect::Rust | Dialect::Perl => {
             let (mut out, mut cur, mut prev) = (Vec::new(), String::new(), None);
             for c in p.chars() {
                 if c == '|' && prev != Some('\\') {
@@ -807,8 +877,13 @@ fn judge_grep(g: &Grep, cx: &Context) -> Verdict {
     if g.context {
         return Verdict::about("deny-body", &g.paths);
     }
+    let listing = g.ask.answer.is_some();
     if g.from_file || g.pats.is_empty() {
-        return Verdict::about("deny-regex", &g.paths);
+        return if listing {
+            Verdict::of("allow-literal")
+        } else {
+            Verdict::about("deny-regex", &g.paths)
+        };
     }
     let plain = g.pats.iter().all(|p| {
         alternatives(p, g.dialect)
@@ -818,34 +893,33 @@ fn judge_grep(g: &Grep, cx: &Context) -> Verdict {
     let code = |p: &String| {
         cx.guarded(p) && !p.ends_with(".md") && cx.root_of(p).is_some_and(|s| cx.holds_code(s))
     };
-    if plain {
-        // over code a name or a string, its count and its files are `code`'s job (`search`, `find_usages`); what it
-        // cannot answer stays grep's: the files or lines without a match, and a count of every line. Docs, kb and plans
-        // keep the exact-string grep.
-        let every_line = g.pats.iter().all(|p| p.chars().count() < 2);
-        if !g.no_call && !(every_line && g.ask.answer.is_some()) && g.paths.iter().any(code) {
-            return Verdict {
-                names: g
-                    .pats
-                    .iter()
-                    .flat_map(|p| alternatives(p, g.dialect))
-                    .collect(),
-                ask: g.ask,
-                ..Verdict::about("deny-name", &g.paths)
-            };
-        }
+    let over_code = g.paths.iter().any(code);
+    // what no `code` call answers stays grep's: the files or lines without a match, a count of every line, and an
+    // exact string in docs, kb and plans
+    let every_line = g.pats.iter().all(|p| p.chars().count() < 2);
+    if g.no_call || (plain && (!over_code || (every_line && listing))) {
         return Verdict::of("allow-literal");
     }
-    // a pattern over code that `search` takes as a regex
-    let names = match g.dialect {
-        _ if g.no_call || !g.paths.iter().any(code) => Vec::new(),
-        Dialect::Basic => g.pats.iter().map(|p| p.replace("\\|", "|")).collect(),
-        Dialect::Extended | Dialect::Fixed => g.pats.clone(),
+    let call = if over_code { same_call(g, cx) } else { None };
+    // a list or a count that no call asks the same way goes through; lines are refused, with the way on
+    if call.is_none() && listing {
+        return Verdict::of("allow-literal");
+    }
+    let (rule, names) = if plain {
+        let names = g
+            .pats
+            .iter()
+            .flat_map(|p| alternatives(p, g.dialect))
+            .collect();
+        ("deny-name", names)
+    } else {
+        ("deny-regex", Vec::new())
     };
     Verdict {
         names,
         ask: g.ask,
-        ..Verdict::about("deny-regex", &g.paths)
+        call: call.unwrap_or_default(),
+        ..Verdict::about(rule, &g.paths)
     }
 }
 
@@ -1223,12 +1297,16 @@ fn native_grep(input: &Value, cx: &Context) -> Grep {
         _ => Some("files"),
     };
     let lines = |k: &str| ti[k].as_u64().unwrap_or(0) > 0;
+    // a narrowing that the search has no same form for
+    let unsame = ["glob", "type", "multiline", "-o"]
+        .iter()
+        .any(|k| !matches!(&ti[*k], Value::Null | Value::Bool(false)));
     Grep {
         pats: ti["pattern"]
             .as_str()
             .map(|p| vec![p.to_owned()])
             .unwrap_or_default(),
-        dialect: Dialect::Extended,
+        dialect: Dialect::Rust,
         paths: vec![cx.norm(cwd, path)],
         context: lines("-A") || lines("-B") || lines("-C") || lines("context"),
         from_file: false,
@@ -1238,6 +1316,7 @@ fn native_grep(input: &Value, cx: &Context) -> Grep {
             word: false,
         },
         no_call: false,
+        unsame,
     }
 }
 
@@ -1281,7 +1360,7 @@ pub fn grep_files(input: &Value, cx: &Context) -> Vec<String> {
 }
 
 /// The hook's answer to the agent's native Grep, Glob or Read tool: a Glob is allowed (`allow-glob`); a Grep is judged as
-/// the shell's grep is (a list of files or a count is allowed); a Read of a file under a served root that the hub holds is
+/// the shell's grep is; a Read of a file under a served root that the hub holds is
 /// refused (`deny-read-file`), the refusal naming the `code op=read` call with the same lines.
 pub fn decide_grep(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
     let tool = input["tool_name"].as_str();
@@ -1359,84 +1438,255 @@ fn jstr(s: &str) -> String {
     json!(s).to_string()
 }
 
-/// PAT as the text that a `search` of mode `text` looks for: without the backslashes of an escaped punctuation mark;
-/// a shell variable, whose value the hook does not know, as `<word>`.
-fn as_text(pat: &str) -> String {
-    if pat.starts_with('$') && pat.len() > 1 {
-        return "<word>".to_owned();
-    }
-    let mut out = String::with_capacity(pat.len());
-    let mut chars = pat.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' || !chars.peek().is_some_and(char::is_ascii_punctuation) {
-            out.push(c);
-        }
-    }
-    out
+/// A shell variable or a command's output in a pattern: the hook does not know its value.
+static VARIABLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"`|\$[A-Za-z0-9_{(@*#?!]").expect("a fixed pattern"));
+
+/// A grep pattern as the search asks it.
+struct Asked {
+    regex: String,
+    /// The pattern's plain text, when it has no regex meaning.
+    text: Option<String>,
 }
 
-/// The one `search` call that answers the grep of the verdict V over its paths, in the checkout at ROOT: REGEX, or text
-/// when no word is anchored.
-fn search_call(
-    cx: &Context,
-    v: &Verdict,
-    regex: bool,
-    root: Option<&Path>,
-    wt: Option<&str>,
-) -> String {
-    let regex = regex
-        || v.names
-            .iter()
-            .any(|n| n.starts_with('^') || (n.ends_with('$') && !n.ends_with("\\$")));
-    let words: Vec<String> = v
-        .names
-        .iter()
-        .map(|n| if regex { n.clone() } else { as_text(n) })
-        .collect();
-    // one word needs no list: `query` says it in the fewest characters
-    let asked = match words.as_slice() {
-        [one] => ("query", jstr(one)),
-        many => ("any", json!(many).to_string()),
+impl Asked {
+    fn plain(&mut self, c: char) {
+        self.regex
+            .push_str(&regex::escape(c.encode_utf8(&mut [0; 4])));
+        if let Some(t) = &mut self.text {
+            t.push(c);
+        }
+    }
+
+    fn meta(&mut self, s: &str) {
+        self.regex.push_str(s);
+        self.text = None;
+    }
+}
+
+/// PAT of DIALECT as the search's engine takes it, with the same meaning; none when it has no such form.
+fn translate(pat: &str, dialect: Dialect) -> Option<Asked> {
+    if pat.contains('\n') || VARIABLE.is_match(pat) {
+        return None;
+    }
+    if dialect == Dialect::Fixed {
+        return Some(Asked {
+            regex: regex::escape(pat),
+            text: Some(pat.to_owned()),
+        });
+    }
+    let ere = dialect != Dialect::Basic;
+    let cs: Vec<char> = pat.chars().collect();
+    let mut out = Asked {
+        regex: String::new(),
+        text: Some(String::new()),
     };
-    let mut pairs = vec![asked, ("mode", jstr(if regex { "regex" } else { "text" }))];
-    if let Some(a) = v.ask.answer {
-        pairs.push(("answer", jstr(a)));
+    let (mut i, mut start) = (0, true);
+    while i < cs.len() {
+        let at_start = std::mem::replace(&mut start, false);
+        match cs[i] {
+            '\\' => {
+                i += 1;
+                match *cs.get(i)? {
+                    n @ ('|' | '(') if !ere => {
+                        out.meta(&n.to_string());
+                        start = true;
+                    }
+                    n @ (')' | '+' | '?' | '{' | '}') if !ere => out.meta(&n.to_string()),
+                    n @ ('b' | 'B' | 'w' | 'W' | 's' | 'S') => out.meta(&format!("\\{n}")),
+                    n @ ('d' | 'D') if dialect == Dialect::Rust => out.meta(&format!("\\{n}")),
+                    '<' | '>' | '`' | '\'' => return None,
+                    n if n.is_ascii_punctuation() => out.plain(n),
+                    _ => return None,
+                }
+            }
+            '.' => out.meta("."),
+            // a `*` with nothing before it: itself in a basic regex, an error or a guess elsewhere
+            '*' if at_start && !ere => out.plain('*'),
+            '*' if at_start => return None,
+            '*' => out.meta("*"),
+            '[' => {
+                let (class, end) = bracket(&cs, i, dialect)?;
+                out.meta(&class);
+                i = end;
+            }
+            '^' if ere || at_start => {
+                out.meta("^");
+                start = true;
+            }
+            '$' if ere
+                || i + 1 == cs.len()
+                || (cs[i + 1] == '\\' && matches!(cs.get(i + 2), Some('|' | ')'))) =>
+            {
+                out.meta("$");
+            }
+            c @ ('|' | '(') if ere => {
+                out.meta(&c.to_string());
+                start = true;
+            }
+            c @ (')' | '+' | '?' | '{' | '}') if ere => out.meta(&c.to_string()),
+            c => out.plain(c),
+        }
+        i += 1;
+    }
+    // `(?` sets flags in the search's engine and is no group of grep's; PCRE is not the search's engine
+    if (dialect != Dialect::Rust && out.regex.contains("(?"))
+        || (dialect == Dialect::Perl && out.text.is_none())
+    {
+        return None;
+    }
+    Regex::new(&out.regex).ok()?;
+    Some(out)
+}
+
+/// The bracket expression that starts at AT of CS, and where it ends.
+fn bracket(cs: &[char], at: usize, dialect: Dialect) -> Option<(String, usize)> {
+    let mut i = at + 1;
+    let mut out = String::from("[");
+    if cs.get(i) == Some(&'^') {
+        out.push('^');
+        i += 1;
+    }
+    if cs.get(i) == Some(&']') {
+        out.push_str("\\]");
+        i += 1;
+    }
+    loop {
+        match *cs.get(i)? {
+            ']' => {
+                out.push(']');
+                return Some((out, i));
+            }
+            '\\' if dialect == Dialect::Rust => {
+                out.push('\\');
+                i += 1;
+                out.push(*cs.get(i)?);
+            }
+            '\\' | '[' => return None,
+            c @ ('&' | '~' | '-') if cs.get(i + 1) == Some(&c) => return None,
+            c => out.push(c),
+        }
+        i += 1;
+    }
+}
+
+/// The arguments of the one `search` call that asks what G asks, over the same files; none when a flag, a path or a
+/// pattern has no form there.
+fn same_call(g: &Grep, cx: &Context) -> Option<Vec<(&'static str, String)>> {
+    if g.unsame || g.no_call {
+        return None;
+    }
+    let root = &cx.root_of(g.paths.first()?)?.root;
+    let mut paths = Vec::new();
+    for p in &g.paths {
+        if !cx.guarded(p) || p.contains(['*', '?', '[', '{', ',']) || &cx.root_of(p)?.root != root {
+            return None;
+        }
+        let rel = Path::new(p).strip_prefix(root).ok()?.display().to_string();
+        paths.push((rel, cx.dirs.contains(p)));
+    }
+    let words: Option<Vec<String>> = g
+        .pats
+        .iter()
+        .flat_map(|p| alternatives(p, g.dialect))
+        .map(|a| translate(&a, g.dialect).and_then(|a| a.text))
+        .collect();
+    // several words are a list of up to 20; a count of them is one count, as grep's, so they are one regex
+    let words = words.filter(|w| {
+        (w.len() == 1 || (w.len() <= 20 && g.ask.answer != Some("count")))
+            && w.iter().all(|w| (1..=200).contains(&w.chars().count()))
+    });
+    let (asked, mode, said) = match words {
+        Some(words) => {
+            let asked = match words.as_slice() {
+                [one] => ("query", jstr(one)),
+                many => ("any", json!(many).to_string()),
+            };
+            (asked, "text", words.concat())
+        }
+        None => {
+            let each: Option<Vec<String>> = g
+                .pats
+                .iter()
+                .map(|p| translate(p, g.dialect).map(|a| a.regex))
+                .collect();
+            let regex = each?.join("|");
+            if regex.is_empty() {
+                return None;
+            }
+            // an escape such as `\S` is no capital letter
+            let mut said = String::new();
+            let mut chars = regex.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    chars.next();
+                } else {
+                    said.push(c);
+                }
+            }
+            (("query", jstr(&regex)), "regex", said)
+        }
+    };
+    let mut pairs = vec![asked, ("mode", jstr(mode))];
+    match g.ask.answer {
+        // grep counts each file: one number for one file, a count per file for more
+        Some("count") => {
+            let one =
+                matches!(paths.as_slice(), [(p, false)] if Path::new(p).extension().is_some());
+            pairs.push(("answer", jstr(if one { "count" } else { "files" })));
+        }
+        Some(a) => pairs.push(("answer", jstr(a))),
+        None => {}
     }
     // grep's case: the search's own is any case for a pattern with no upper-case letter
-    if v.ask.ignore_case {
+    if g.ask.ignore_case {
         pairs.push(("case", jstr("insensitive")));
-    } else if !words.iter().any(|w| w.chars().any(char::is_uppercase)) {
+    } else if !said.chars().any(char::is_uppercase) {
         pairs.push(("case", jstr("sensitive")));
     }
-    if v.ask.word {
+    if g.ask.word {
         pairs.push(("word", "true".to_owned()));
     }
-    let rel: Vec<String> = v
-        .paths
-        .iter()
-        .filter_map(|p| root.and_then(|r| p.strip_prefix(r).ok()))
-        .map(|p| p.display().to_string())
-        .collect();
     // the root itself keeps to nothing
-    if !rel.iter().any(String::is_empty) {
-        match rel.as_slice() {
-            [] => {}
-            [one] => pairs.push(("path", jstr(one))),
-            several => {
-                // a name with no extension is a folder: everything below it
-                let globs: Vec<String> = several
-                    .iter()
-                    .map(|p| match Path::new(p).extension() {
-                        Some(_) => p.clone(),
-                        None => format!("{}/", p.trim_end_matches('/')),
-                    })
-                    .collect();
-                pairs.push(("include", json!(globs).to_string()));
+    if paths.iter().any(|(p, _)| p.is_empty()) {
+        return Some(pairs);
+    }
+    match paths.as_slice() {
+        [(p, false)] if p.contains('/') => pairs.push(("path", jstr(p))),
+        [(p, true)] => {
+            let p = if p.contains('/') {
+                p.clone()
+            } else {
+                format!("{p}/")
+            };
+            pairs.push(("path", jstr(&p)));
+        }
+        several => {
+            let (mut include, mut exclude) = (Vec::new(), Vec::new());
+            for (p, folder) in several {
+                if *folder {
+                    include.push(format!("{p}/"));
+                    continue;
+                }
+                include.push(p.clone());
+                // a name with no `/` is that name at any depth: below the root, it is left out
+                if !p.contains('/') {
+                    include.push(format!("{p}/"));
+                    exclude.push(format!("*/**/{p}"));
+                }
+            }
+            if include.len() > 20 {
+                return None;
+            }
+            pairs.push(("include", json!(include).to_string()));
+            if !exclude.is_empty() {
+                pairs.push(("exclude", json!(exclude).to_string()));
             }
         }
     }
-    code_call(cx, "search", &args(&pairs, wt))
+    Some(pairs)
 }
+
 /// The served root the verdict's files are about: a worktree first, then a repository, then the project's folder.
 fn target<'a>(v: &Verdict, cx: &'a Context) -> Option<&'a Served> {
     let roots: Vec<&Served> = v
@@ -1520,13 +1770,12 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             "Refused: a document's headings by grep. One call lists them with their line ranges: {}; {read}.",
             code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
-        "deny-regex" if !v.names.is_empty() => format!(
+        "deny-regex" if !v.call.is_empty() => format!(
             "Refused: a regex search over code. The same question, one call: {}.",
-            search_call(cx, v, true, t.map(|s| s.root.as_path()), wt),
+            code_call(cx, "search", &args(&v.call, wt)),
         ),
         "deny-regex" => format!(
-            "Refused: a regex search over {}. Ask {}. grep stays allowed for exact strings and names: -F, plain \
-             words, or several as a\\|b.",
+            "Refused: a regex search over {}. Ask {}. Where `code` has no answer, use grep -l to go on.",
             if code { "code" } else { "the project's files" },
             code_call(
                 cx,
@@ -1561,8 +1810,8 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
                 pairs.push(("lines", jstr(&v.why)));
             }
             format!(
-                "Refused: a project file read by the Read tool. One call gives the same lines and sends only what you \
-                 have not seen yet: {}.",
+                "Refused: a project file read by the Read tool. One call gives the same lines (a large range comes \
+                 folded; `full: true` sends all of it): {}.",
                 code_call(cx, "read", &args(&pairs, wt)),
             )
         }
@@ -1578,7 +1827,6 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             format!("Refused: {path} is in your overlay: tx op=commit or tx op=discard first.")
         }
         "deny-name" => {
-            let call = search_call(cx, v, false, t.map(|s| s.root.as_path()), wt);
             let name = v
                 .names
                 .first()
@@ -1598,10 +1846,19 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             } else {
                 String::new()
             };
-            format!(
-                "Refused: grep over code. The same question, one call: {call}.{definition} If Hrafn misses it, \
-                 report that as a Hrafn bug."
-            )
+            if v.call.is_empty() {
+                format!(
+                    "Refused: grep over code. `code` has no call that asks exactly this: ask {} or use grep -l to go \
+                     on.{definition}",
+                    code_call(cx, "search", &args(&[("query", jstr(name))], wt)),
+                )
+            } else {
+                format!(
+                    "Refused: grep over code. The same question, one call: {}.{definition} If Hrafn misses it, \
+                     report that as a Hrafn bug.",
+                    code_call(cx, "search", &args(&v.call, wt)),
+                )
+            }
         }
         "deny-wait" => return wait_message(v, cx),
         "deny-build" => return build_message(v, cx),
