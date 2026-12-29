@@ -758,8 +758,8 @@ fn a_paste_from_another_program_goes_by_the_file_that_got_it() {
         for word in [Some("denied"), Some("ignored"), None, Some("normal")] {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
-            // the name of this one is a secret one only at the top of a project: only the hub knows it
-            let (stub, mut app) = stored(b, &rt, dir.path(), ("auth.json", "x"));
+            // a name that says nothing: only the hub knows that the file is on the user's list
+            let (stub, mut app) = stored(b, &rt, dir.path(), ("plan.md", "x"));
             match word {
                 Some(word) => stub.answer(ASKS, says(word)),
                 None => stub.hold(ASKS),
