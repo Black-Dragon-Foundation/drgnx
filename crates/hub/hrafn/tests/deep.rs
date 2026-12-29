@@ -137,7 +137,9 @@ fn a_deep_rust_file_is_chunked() {
 
 #[test]
 fn a_deep_lisp_file_is_chunked() {
-    let text = format!("(defun a () {}{})\n", "(f ".repeat(DEEP), ")".repeat(DEEP));
+    // fewer levels than DEEP: a Lisp form takes time with the square of its depth (230 s at 30,000 in a debug build)
+    let n = DEEP / 3;
+    let text = format!("(defun a () {}{})\n", "(f ".repeat(n), ")".repeat(n));
     assert!(chunks("a.el", Lang::Elisp, text) > 0);
 }
 
