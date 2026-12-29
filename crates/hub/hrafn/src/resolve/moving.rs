@@ -120,15 +120,19 @@ fn tests_start(p: &Parsed) -> Option<usize> {
 
 /// Whether the condition CONDITION holds `test` other than under `not`.
 fn asks_for_test(p: &Parsed, condition: Node<'_>) -> bool {
-    let mut at = condition.walk();
-    let mut before = "";
-    for part in condition.children(&mut at) {
-        match part.kind() {
-            "identifier" if p.src(part) == "test" => return true,
-            "token_tree" if before != "not" && asks_for_test(p, part) => return true,
-            _ => {}
+    // a loop over its own list, not a call of itself: a condition can nest deeper than a stack holds
+    let mut todo = vec![condition];
+    while let Some(condition) = todo.pop() {
+        let mut at = condition.walk();
+        let mut before = "";
+        for part in condition.children(&mut at) {
+            match part.kind() {
+                "identifier" if p.src(part) == "test" => return true,
+                "token_tree" if before != "not" => todo.push(part),
+                _ => {}
+            }
+            before = p.src(part);
         }
-        before = p.src(part);
     }
     false
 }

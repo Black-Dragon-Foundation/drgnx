@@ -59,33 +59,39 @@ fn attributed(n: Node<'_>) -> bool {
         .is_some_and(|s| s.kind() == "attribute_item")
 }
 
-/// The leaves of the argument N of a `use` declaration, with PREFIX before them.
-fn leaves<'t>(p: &Parsed, n: Node<'t>, prefix: &[String], out: &mut Vec<Leaf<'t>>) {
-    match n.kind() {
-        "scoped_use_list" => {
-            let mut inner = prefix.to_vec();
-            if let Some(path) = n.child_by_field_name("path") {
-                inner.extend(segments(p.src(path)));
+/// The leaves of the argument ARG of a `use` declaration, with PREFIX before them. A loop: a `use` can nest deeper than
+/// a stack holds.
+fn leaves<'t>(p: &Parsed, arg: Node<'t>, prefix: &[String], out: &mut Vec<Leaf<'t>>) {
+    let mut shared = prefix.to_vec();
+    let mut todo = vec![(arg, shared.len())];
+    while let Some((n, len)) = todo.pop() {
+        shared.truncate(len);
+        match n.kind() {
+            "scoped_use_list" => {
+                if let Some(path) = n.child_by_field_name("path") {
+                    shared.extend(segments(p.src(path)));
+                }
+                if let Some(list) = n.child_by_field_name("list") {
+                    todo.push((list, shared.len()));
+                }
             }
-            if let Some(list) = n.child_by_field_name("list") {
-                leaves(p, list, &inner, out);
+            "use_list" => {
+                let mut cursor = n.walk();
+                let from = todo.len();
+                todo.extend(n.named_children(&mut cursor).map(|c| (c, len)));
+                // the first one comes off first: the leaves are in the order of the file
+                todo[from..].reverse();
             }
-        }
-        "use_list" => {
-            let mut cursor = n.walk();
-            for c in n.named_children(&mut cursor) {
-                leaves(p, c, prefix, out);
+            _ => {
+                let mut found = Vec::new();
+                flatten(p, n, &shared, &mut found);
+                out.extend(found.into_iter().map(|i| Leaf {
+                    path: i.path,
+                    local: i.local,
+                    glob: i.glob,
+                    node: n,
+                }));
             }
-        }
-        _ => {
-            let mut found = Vec::new();
-            flatten(p, n, prefix, &mut found);
-            out.extend(found.into_iter().map(|i| Leaf {
-                path: i.path,
-                local: i.local,
-                glob: i.glob,
-                node: n,
-            }));
         }
     }
 }
@@ -274,45 +280,64 @@ pub fn add_use(
     Ok(Some(spliced(&p.text, at..at, &line)))
 }
 
-/// TEXT without the leaf NODE of a `use` tree: its declaration goes when nothing is left of it.
+/// The nodes from ROOT down to NODE, found once: `Node::parent` walks from the root at each call.
+fn path_to<'t>(root: Node<'t>, node: Node<'t>) -> Vec<Node<'t>> {
+    let mut cursor = root.walk();
+    let mut path = vec![root];
+    while cursor.node() != node
+        && cursor
+            .goto_first_child_for_byte(node.start_byte())
+            .is_some()
+    {
+        path.push(cursor.node());
+    }
+    path
+}
+
+/// TEXT without the leaf NODE of a `use` tree: its declaration goes when nothing is left of it. A loop up the tree: a
+/// `use` can nest deeper than a stack holds.
 fn without(p: &Parsed, node: Node<'_>) -> String {
     let text = &p.text;
-    let Some(parent) = node.parent() else {
-        return text.clone();
-    };
-    if parent.kind() == "use_declaration" {
-        // the whole lines of the declaration, with its attributes
-        let mut first = parent;
-        while let Some(before) = first
-            .prev_named_sibling()
-            .filter(|s| s.kind() == "attribute_item")
-        {
-            first = before;
-        }
-        let line = text[..first.start_byte()].rfind('\n').map_or(0, |i| i + 1);
-        let from = match text[line..first.start_byte()].trim().is_empty() {
-            true => line,
-            false => first.start_byte(),
+    let mut above = path_to(p.tree.root_node(), node);
+    let mut node = above.pop().unwrap_or(node);
+    let (parent, members) = loop {
+        let Some(parent) = above.pop() else {
+            return text.clone();
         };
-        let mut to = parent.end_byte();
-        if !text[..to].ends_with('\n') && text[to..].starts_with('\n') {
-            to += 1;
+        if parent.kind() == "use_declaration" {
+            // the whole lines of the declaration, with its attributes
+            let mut first = parent;
+            while let Some(before) = first
+                .prev_named_sibling()
+                .filter(|s| s.kind() == "attribute_item")
+            {
+                first = before;
+            }
+            let line = text[..first.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+            let from = match text[line..first.start_byte()].trim().is_empty() {
+                true => line,
+                false => first.start_byte(),
+            };
+            let mut to = parent.end_byte();
+            if !text[..to].ends_with('\n') && text[to..].starts_with('\n') {
+                to += 1;
+            }
+            return spliced(text, from..to, "");
         }
-        return spliced(text, from..to, "");
-    }
-    let mut cursor = parent.walk();
-    let members: Vec<Node<'_>> = parent.named_children(&mut cursor).collect();
-    if parent.kind() != "use_list" || members.iter().all(|m| m.id() == node.id()) {
+        let mut cursor = parent.walk();
+        let members: Vec<Node<'_>> = parent.named_children(&mut cursor).collect();
+        if parent.kind() == "use_list" && !members.iter().all(|m| m.id() == node.id()) {
+            break (parent, members);
+        }
         // an emptied group goes, and its own group after it
-        let outer = match parent.kind() {
-            "use_list" => parent
-                .parent()
-                .filter(|g| g.kind() == "scoped_use_list")
-                .unwrap_or(parent),
+        node = match above.last() {
+            Some(&group) if parent.kind() == "use_list" && group.kind() == "scoped_use_list" => {
+                above.pop();
+                group
+            }
             _ => parent,
         };
-        return without(p, outer);
-    }
+    };
     // one name is left: it needs no braces
     let rest: Vec<Node<'_>> = members
         .iter()
@@ -323,7 +348,8 @@ fn without(p: &Parsed, node: Node<'_>) -> String {
         has_child_of_kind(parent, "line_comment") || has_child_of_kind(parent, "block_comment");
     if let [only] = rest.as_slice()
         && !commented
-        && let Some(group) = parent.parent().filter(|g| g.kind() == "scoped_use_list")
+        && let Some(&group) = above.last()
+        && group.kind() == "scoped_use_list"
         && let Some(path) = group.child_by_field_name("path")
     {
         let new = match p.src(*only) {

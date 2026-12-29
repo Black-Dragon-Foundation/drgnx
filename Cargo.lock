@@ -3836,6 +3836,7 @@ dependencies = [
  "straumr",
  "stund",
  "styri",
+ "syn 2.0.119",
  "tempfile",
  "tokio",
  "toml_edit",
