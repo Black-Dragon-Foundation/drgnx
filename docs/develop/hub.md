@@ -4900,7 +4900,7 @@ value in one level's file, both user class). The hub's own readers of the store'
 `hattr::migrate::move_user_file` (the old user file) are the start's install migration. An edit of a file while
 the hub runs applies when the OS says the file changed (`settings::watch`: the task waits on the OS watch of the files'
 folders, with no timer; on an event it checks the stamps, then `refresh_settings`; a file that does not parse keeps the
-last good values). A repository's `.drgnx/settings.toml` also comes in as parsed
+last good values, and a file that a program is writing in place is read when it is closed). A repository's `.drgnx/settings.toml` also comes in as parsed
 `option:shared/…` entities through `graph/put-parsed` (`norn::parsed`). The code is
 the `hattr` crate, `crates/hub/hattr/src/` (`lib.rs`: the runtime settings and `Settings`; `load.rs`: the checks,
 reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub re-exports as `settings`.
