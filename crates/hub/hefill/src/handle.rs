@@ -8,9 +8,13 @@
 //! `HASH.K.WINDOW`, the K lines on each side of the range (at least [`MOVE_K`], fewer at the start and end of the file)
 //! that make it stand in one place. WINDOW is 32 bits of the hash of the window with [`MOVE_K`] lines and 32 bits of the
 //! hash of the window with K lines: the first finds the places, the second compares them, so one map of a file serves
-//! every K. When [`MAX_K`] lines are not enough (long runs of equal lines), the handle says so
+//! every K. With K = [`MOVE_K`] the two halves are one number, which is written once (the form with both halves is read
+//! too). When [`MAX_K`] lines are not enough (long runs of equal lines), the handle says so
 //! (`HASH.0`) and no change takes it. [`Index::find`] judges a place against a file by it.
 //!
+//! What each part of `H:PATH:A-B@HASH.K.WINDOW~TAG` protects: PATH, A and B say the place that was shown; HASH says
+//! that the lines there still hold the text that was seen; K and WINDOW say that this is the same place among equal
+//! texts, and find it when lines above it moved it; TAG says the checkout, so a handle of one worktree changes no other.
 //! An [`Index`] is one file as one call reads it: each pass over it is made once, so that the handles of many places cost
 //! the length of the file and not that length for each place.
 
@@ -175,13 +179,15 @@ fn mix((before, after, run): Key) -> u64 {
     x ^ (x >> 31)
 }
 
-/// The two 32 bits of a window of a proof ([`Rolling::short`] with [`MOVE_K`] lines, and with its own K).
+/// The two 32 bits of a window of a proof ([`Rolling::short`] with [`MOVE_K`] lines, and with its own K). One number is
+/// both, which is the form of a window of [`MOVE_K`] lines.
 fn halves(window: &str) -> Option<(u32, u32)> {
+    let number = |s: &str| u32::from_str_radix(s, 16).ok();
+    if window.len() == WINDOW_HEX / 2 {
+        return number(window).map(|n| (n, n));
+    }
     let (three, full) = window.split_at_checked(WINDOW_HEX / 2)?;
-    Some((
-        u32::from_str_radix(three, 16).ok()?,
-        u32::from_str_radix(full, 16).ok()?,
-    ))
+    Some((number(three)?, number(full)?))
 }
 
 /// Whether the text of the range of LEN lines at AT (from 0) has the hash BASE: of one line as a search shows it
@@ -300,6 +306,9 @@ impl<'a> Index<'a> {
             } else {
                 low = mid + 1;
             }
+        }
+        if low == MOVE_K {
+            return format!("{base}.{low}.{three:08x}");
         }
         format!(
             "{base}.{low}.{three:08x}{:08x}",
@@ -426,7 +435,11 @@ pub fn is_proof(proof: &str, hex: usize) -> bool {
     match (parts.next(), parts.next(), parts.next()) {
         (None, ..) | (Some("0"), None, _) => base,
         (Some(k), Some(window), None) => {
-            base && k.parse::<usize>().is_ok_and(|k| k > 0) && is_hex(window, WINDOW_HEX)
+            base && k.parse::<usize>().is_ok_and(|k| {
+                k > 0
+                    && (is_hex(window, WINDOW_HEX)
+                        || (k == MOVE_K && is_hex(window, WINDOW_HEX / 2)))
+            })
         }
         _ => false,
     }

@@ -62,6 +62,20 @@ fn a_text_that_is_no_handle_is_none() {
     assert!(Handle::parse(&sample().text(&MAIN)).is_some());
 }
 
+/// A window of three lines on each side has two equal halves: it is written once, and the form with both halves is
+/// still read.
+#[test]
+fn a_window_of_three_lines_is_written_once_and_the_long_form_is_still_read() {
+    let file = "a\nb\nc\nd\ne\nf\ng\nh\ni\n";
+    let proof = proof_of(file, 5, 5, "0123456789ab".to_owned());
+    let (_, tail) = proof.split_once('.').expect("a place");
+    let (k, window) = tail.split_once('.').expect("a window");
+    assert_eq!((k, window.len()), ("3", 8), "{proof}");
+    assert!(is_proof(&proof, 12), "{proof}");
+    assert!(is_proof(&format!("{proof}{window}"), 12), "{proof}");
+    assert_eq!(halves(window), halves(&format!("{window}{window}")));
+}
+
 mod cost;
 mod place;
 
