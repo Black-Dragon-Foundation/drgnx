@@ -133,7 +133,7 @@ const BUDGET_HUDDLE: usize = 800;
 const BUDGET_COMMENT: usize = 600;
 /// `procedure_get`, which every agent has (the job's pack's procedures).
 const BUDGET_PROCEDURE: usize = 600;
-/// The six debugger tools a session gets once its project debugs (graphical debugging D4; the matrix's `debug.*` rows
+/// The seven debugger tools a session gets once its project debugs (graphical debugging D4; the matrix's `debug.*` rows
 /// decide each call).
 const BUDGET_DEBUG: usize = 5_000;
 const _: () = assert!(
@@ -165,7 +165,7 @@ const BUDGET_OUTSIDE: usize = 23_500;
 /// 43,100 since `ui_call` joined (435 bytes; measured 43,084): the manager's word of 2026-12-26.
 const BUDGET_OUTSIDE_LIST: usize = 43_100;
 
-/// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's six
+/// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's seven
 /// (`BUDGET_DEBUG`) and the two record-conflict tools (under 1,000).  Set before its first measurement (Task 36): the
 /// gate prints the figure in the line `the full tier's list: N bytes`.
 ///

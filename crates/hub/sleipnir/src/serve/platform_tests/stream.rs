@@ -318,6 +318,18 @@ const OPS: [Op; 9] = [
     Op::Restart,
 ];
 
+/// An event of the loop, given to it: a stream's, or the end of a call (the loop holds an attempt's frames until then).
+fn given(b: &saman::Blocking, s: &mut Serve<Out>, ev: Event) {
+    match ev {
+        Event::Done(id, done) => {
+            s.call_done(b, id, done);
+        }
+        ev => {
+            s.on_stream_event(ev);
+        }
+    }
+}
+
 /// The state's name, and whether it is final.
 fn state(s: &Serve<Out>) -> Option<(&'static str, bool)> {
     s.live.get(&("j1".to_string(), 1)).map(|l| match l.stream {
@@ -391,7 +403,11 @@ fn a_stream_reaches_an_end_in_any_order() {
                         }
                     }
                     while let Ok(ev) = rx.try_recv() {
-                        s.on_stream_event(ev);
+                        given(b, &mut s, ev);
+                    }
+                    while s.busy(&("j1".to_string(), 1)) {
+                        let ev = skuld::wait_until("a call's end", BOUND, || rx.try_recv().ok());
+                        given(b, &mut s, ev);
                     }
                     let now = state(&s);
                     prop_assert!(!ended || now.is_none_or(|(_, e)| e), "{now:?}");
@@ -407,7 +423,7 @@ fn a_stream_reaches_an_end_in_any_order() {
                 if let Some(("up" | "connected" | "waiting", _)) = state(&s) {
                     skuld::wait_until(&format!("the stream ends after {ops:?}"), BOUND, || {
                         while let Ok(ev) = rx.try_recv() {
-                            s.on_stream_event(ev);
+                            given(b, &mut s, ev);
                         }
                         state(&s).is_none_or(|(_, e)| e).then_some(())
                     });
