@@ -117,15 +117,20 @@ fn renders_at_s1_and_s2(n: usize) {
                     .any(|p| name.starts_with(p))
                 {
                     3
-                } else if name.starts_with("clipboard")
-                    && ![
-                        "clipboard-empty",
-                        "clipboard-on",
-                        "clipboard-alone",
-                        "clipboard-low",
-                    ]
+                } else if ["history-tile", "history-more"]
                     .iter()
                     .any(|p| name.starts_with(p))
+                    || name.starts_with("clipboard")
+                        && ![
+                            "clipboard-empty",
+                            "clipboard-on",
+                            "clipboard-alone",
+                            "clipboard-low",
+                            // the small list is over the file, and is no card
+                            "clipboard-small",
+                        ]
+                        .iter()
+                        .any(|p| name.starts_with(p))
                 {
                     2
                 } else {
@@ -134,6 +139,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 // the cards sit in a row below the title row, a gap apart
                 let m = i64::from(m);
                 let g = 6 * m;
+                assert!(cards.len() >= shown, "{name} has {} cards", cards.len());
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
                 assert_eq!(at(0, "x"), g);
                 if shown > 2 {
@@ -589,9 +595,9 @@ fn the_clipboard_has_its_parts_where_the_picture_has_them() {
         near("the tile's left edge", x, 702.0);
         near("the tile's width", w, 732.0);
         let all = boxes(b, name);
-        // the words, or the button that has them
+        // the words, or the button that has them; a heading comes after the filter with its name
         let of = |words: &str| {
-            let found = all.iter().find(|x| x.text == words);
+            let found = all.iter().rfind(|x| x.text == words);
             found.unwrap_or_else(|| panic!("no {words}"))
         };
         // the middle of a line of text

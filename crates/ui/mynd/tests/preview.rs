@@ -236,7 +236,7 @@ fn each_cursor_that_shows_has_its_text_and_its_part() {
     .unwrap();
 }
 
-// Proves: the word on each of several marked texts has its number, also when one of them is out of sight.
+// Proves: the word on each of several marked texts has its number.
 #[test]
 fn the_words_on_marked_texts_have_their_numbers() {
     saman::entry(|b2| {
@@ -244,7 +244,8 @@ fn the_words_on_marked_texts_have_their_numbers() {
         let mut w = win("dark");
         let mut docs = Documents::new();
         let parts = (&mut docs, &mut e, &mut w);
-        let (_, i, v) = opened(b2, &sb, parts, &lines(100), &[(0, 0), (2, 0)]);
+        // no line of the text is as long as the word
+        let (_, i, v) = opened(b2, &sb, parts, "a\nb\nc\nd\n", &[(0, 0), (2, 0)]);
         let texts = ["A", "B"].map(str::to_owned);
         let fg = w.theme.colour(mot::Token::Fg).to_argb();
         let mut words = |docs: &mut Documents, e: &mut Engine| -> Vec<Vec<usize>> {

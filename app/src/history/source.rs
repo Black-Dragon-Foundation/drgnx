@@ -16,6 +16,8 @@ pub(super) enum Source {
     Kept {
         history: History,
         docs: mynd::DocStore,
+        /// They say which files keep no history.
+        settings: Arc<skipan::Settings>,
     },
     Made(Arc<Held>),
 }
@@ -78,7 +80,7 @@ impl Source {
     /// The disk has all that the open texts did.
     pub fn catch_up(&self, b: &saman::Blocking) -> villa::Result<()> {
         match self {
-            Source::Kept { history, docs } => {
+            Source::Kept { history, docs, .. } => {
                 docs.sync_journals(b)?;
                 history.caught_up(b)
             }
@@ -96,7 +98,15 @@ impl Source {
 
     pub fn timeline(&self, b: &saman::Blocking, path: &Path) -> villa::Result<Timeline> {
         match self {
-            Source::Kept { history, .. } => Timeline::read(b, history, path),
+            Source::Kept {
+                history, settings, ..
+            } => {
+                if super::is_off(settings, path) {
+                    Timeline::read_left_out(b, history, path)
+                } else {
+                    Timeline::read(b, history, path)
+                }
+            }
             Source::Made(held) => Ok(match held.files.get(path) {
                 Some(file) => Timeline::of(file.entries.clone(), file.gone),
                 None => Timeline::default(),
@@ -133,6 +143,7 @@ impl App {
         Some(Source::Kept {
             history: self.history.clone()?,
             docs: self.docs.docs().store(),
+            settings: self.settings.shared(),
         })
     }
 

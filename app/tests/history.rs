@@ -436,7 +436,8 @@ fn text_is_after_forget(b: &saman::Blocking, rt: &saman::Executor, app: &mut App
 fn deleted(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, file: &std::path::Path) {
     two_changes(b, rt, app);
     save(b, rt, app);
-    keys(app, b, &["ctrl+w"]);
+    app.close_file_tab(1, file).unwrap();
+    common::turn(app, b, 1);
     eitri::fs::remove_file(b, file).unwrap();
     command(app, b, "history.open-project");
     rows(b, rt, app);

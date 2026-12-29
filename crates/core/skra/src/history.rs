@@ -420,6 +420,11 @@ fn cuts_in(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Cut>> {
     Ok(cuts)
 }
 
+/// Whether E has text that a change took out or put in.
+fn is_change(e: &Entry) -> bool {
+    matches!(e, Entry::Step(_) | Entry::Other(_))
+}
+
 /// `entries` of the file `path` without the text that `cuts` name. A gap stands where text is left out; `before`: the
 /// history has text before the first entry, so also a gap at the start says something.
 fn cut(cuts: &[Cut], path: &Path, entries: Vec<Entry>, before: bool) -> Vec<Entry> {
@@ -427,7 +432,7 @@ fn cut(cuts: &[Cut], path: &Path, entries: Vec<Entry>, before: bool) -> Vec<Entr
     let mut left = None;
     let mut text = before;
     for e in entries {
-        let held = matches!(e, Entry::Step(_) | Entry::Other(_));
+        let held = is_change(&e);
         let hit = cuts.iter().find(|c| held && c.holds(path, e.time_ms()));
         if let Some(cut) = hit {
             left = Some((e.time_ms(), cut.why));
@@ -703,6 +708,29 @@ impl History {
     ) -> villa::Result<(Vec<Entry>, Option<Gone>)> {
         let (dir, journals) = (&self.shared.dir, &self.shared.journals);
         read_of(b, dir, journals, path, Committed::all)
+    }
+
+    /// The history of the file `path` while the rule ([`History::set_rule`]) keeps nothing of it: what was kept before, and
+    /// a gap for what the journal still has. The owner removes that at the next save, when the hub has the text; no reader
+    /// shows it before. With nothing kept there is no entry.
+    pub fn read_left_out(
+        &self,
+        b: &saman::Blocking,
+        path: &Path,
+    ) -> villa::Result<(Vec<Entry>, Option<Gone>)> {
+        let (dir, journals) = (&self.shared.dir, &self.shared.journals);
+        let (mut entries, gone) = read_of(b, dir, journals, path, |committed| {
+            let last = committed.all().into_iter().rfind(is_change);
+            let gap = last.map(|e| Entry::Gap {
+                time_ms: e.time_ms(),
+                why: Why::Off,
+            });
+            gap.into_iter().collect()
+        })?;
+        if !entries.iter().any(is_change) {
+            entries.clear();
+        }
+        Ok((entries, gone))
     }
 
     /// The files that have a history, in packs or in their journal, for a view that asks for more files than the open

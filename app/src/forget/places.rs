@@ -227,12 +227,18 @@ impl Stores {
         let mut files: BTreeSet<PathBuf> = self.from.iter().cloned().collect();
         for f in open {
             // a text that is closed meanwhile has no undo steps
-            if self.docs.undo_has(f.doc, text).unwrap_or(false) {
+            let undo = self.docs.undo_has(f.doc, text).unwrap_or(false);
+            if undo {
                 changes.entry(f.path.clone()).or_default();
             }
             if f.unsaved {
                 match (f.text)() {
                     Ok(bytes) if as_text(&bytes).contains(text) => {
+                        // the journal has it only because it starts with the whole text that is not saved, and that
+                        // has a row of its own
+                        if !undo && changes.get(&f.path) == Some(&0) {
+                            changes.remove(&f.path);
+                        }
                         unsaved.insert(f.path.clone());
                     }
                     Ok(_) => {}

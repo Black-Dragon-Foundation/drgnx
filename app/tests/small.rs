@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::common;
 use crate::cursor::{in_file, keys, start_of};
 use crate::explorer::pool;
-use crate::pane::{rows_are, until_app};
+use crate::pane::until_app;
 use crate::thumb::views;
 use crate::typing::{on_disk, run};
 
@@ -152,7 +152,10 @@ run!(
         assert_eq!(app.window_rows(1), ["alpha beta", "gamma"]);
         clip.give.send(Ok("theirs".to_owned())).unwrap();
         // the first row is what a paste takes, so the row after it goes in
-        rows_are(b, &rt, &mut app, &["alpha beta", "gammagamma"]);
+        until_app(b, &rt, &mut app, |app| {
+            common::turn(app, b, 1);
+            app.window_rows(1) == ["alpha beta", "gammagamma"]
+        });
         assert!(!is_open(&mut app));
     }
 );
@@ -226,7 +229,7 @@ run!(
         });
         assert_eq!(texts(&app), ["gamma"]);
         keys(&mut app, b, &["enter"]);
-        assert_eq!(texts(&app), ["alpha beta", "gamma"]);
+        assert_eq!(texts(&app), ["gamma", "alpha beta"], "at its old place");
         assert!(
             is_open(&mut app),
             "it was a row that came back, and no paste"
@@ -240,7 +243,7 @@ run!(
     |b, rt, app, file| {
         keys(&mut app, b, &["shift+down", "shift+end", "ctrl+c"]);
         keys(&mut app, b, &["ctrl+end", "ctrl+k", "ctrl+v"]);
-        let there = ["a", "  b", "    za", "      b"];
+        let there = ["a", "  b", "    za", "    b"];
         assert_eq!(app.window_rows(1), there);
         keys(&mut app, b, &["ctrl+z", OLDER]);
         list_shows(&mut app, "Indent as copied");

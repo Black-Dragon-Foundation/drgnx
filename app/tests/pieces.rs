@@ -808,10 +808,10 @@ fn a_deleted_token_is_never_in_the_list() {
     .unwrap();
 }
 
-// Proves: a text that was read from another program before its paste into a private file stays as a piece: the user took it
-// there, and not from that file.
+// Proves: a text that was read from another program before its paste into a private file is no piece after it, and on no
+// disk.
 #[test]
-fn an_outside_text_that_was_a_piece_before_its_paste_into_a_private_file_stays() {
+fn an_outside_text_that_was_a_piece_before_its_paste_into_a_private_file_goes() {
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
@@ -824,10 +824,9 @@ fn an_outside_text_that_was_a_piece_before_its_paste_into_a_private_file_stays()
         assert_eq!(texts(&app), ["a-line-of-a-page"]);
         keys(&mut app, b, &["escape", "ctrl+v"]);
         rows_are(b, &rt, &mut app, &["a-line-of-a-pagex"]);
-        until_app(b, &rt, &mut app, |app| !app.pieces().waits());
-        let rows = app.pieces().rows();
-        assert!(rows.iter().all(|p| !app.pieces().asked(p.id)));
-        assert_eq!(texts(&app), ["a-line-of-a-page"]);
+        until_app(b, &rt, &mut app, |app| texts(app).is_empty());
+        app.end_pieces(b);
+        assert!(!bytes_have(b, &store(dir.path()), "a-line-of-a-page"));
         drop((stub, app, rt));
     })
     .unwrap();
@@ -954,7 +953,10 @@ fn no_deletion_of_a_closed_private_file_stays_in_the_list() {
                     }
                     app.flush_io();
                     common::turn(app, b, 1);
-                    app.journals_asked() == 0 && app.window_text(1).contains("Nothing deleted yet.")
+                    // with no piece either the view says that nothing is here
+                    let text = app.window_text(1);
+                    let none = ["Nothing deleted yet.", "Nothing here yet"];
+                    app.journals_asked() == 0 && none.iter().any(|n| text.contains(n))
                 });
                 drop((stub, app, rt));
             }
@@ -1138,5 +1140,5 @@ fn no_agent_tool_wire_method_or_luau_type_reads_a_piece() {
             assert!(users, "{id} is not only the user's");
         }
     }
-    assert_eq!(acts, 32);
+    assert_eq!(acts, 35);
 }

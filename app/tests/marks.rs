@@ -249,12 +249,10 @@ run!(
         common::type_keys(&mut app, b, 1, "end");
         assert_eq!(app.window_rows(1), ["gamma"]);
         hides(&mut app, "alpha beta");
-        // an empty name takes the name away, and the pin stays
-        keys(
-            &mut app,
-            b,
-            &["escape", "f2", "ctrl+a", "backspace", "enter"],
-        );
+        // an empty name takes the name away, and the pin stays; a field has no selection
+        keys(&mut app, b, &["escape", "f2"]);
+        keys(&mut app, b, &["backspace"; "the end".len()]);
+        keys(&mut app, b, &["enter"]);
         assert!(is_pinned(&app, "gamma"));
         let rows = app.pieces().rows();
         assert!(rows.iter().all(|p| p.name.is_none()));

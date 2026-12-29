@@ -223,10 +223,12 @@ fn beyond_a_gap_only_the_change_itself_is_known() {
     assert_eq!(list.reach(), 2);
 }
 
-// Proves: a save stands between the changes that it came between.
+// Proves: a save stands between the changes that it came between, and a save with nothing before it is no mark.
 #[test]
 fn the_marks_stand_at_their_moments() {
     let mut h = Hand::new(FILE);
+    h.save();
+    assert!(h.list().marks.is_empty(), "nothing is known before it");
     h.mine("two", "TWO");
     h.save();
     h.mine("five", "FIVE");

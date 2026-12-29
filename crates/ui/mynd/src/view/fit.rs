@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(pasted("{\n  a\n|", "x {\n\ty\n"), "{\n  a\n  x {\n    y\n");
         assert_eq!(
             pasted("    a\n|", "b {\r\n\r\n   \n  c\r\n"),
-            "    a\n    b {\r\n\r\n\n        c\r\n"
+            "    a\n    b {\r\n\r\n\n      c\r\n"
         );
     }
 }

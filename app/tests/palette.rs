@@ -465,8 +465,9 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
     // palette, or a block of the window
     let seen = |app: &mut App| {
         format!(
-            "{:?} {} {:?} {:?} {:?}",
+            "{:?} {:?} {} {:?} {:?} {:?}",
             app.window_boxes(W),
+            app.small_boxes(W),
             app.notices().len(),
             app.picking(),
             app.palette_mode(W),
@@ -495,7 +496,7 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
         let changed = acted || asked.is_some() || seen(&mut app) != before;
         // a reset of what is as it shipped changes nothing
         if !changed && !id.ends_with("reset") {
-            nothing.push(id.clone());
+            nothing.push((id.clone(), title.clone()));
         }
         let said = app.notices().window(0, 200).entries;
         assert!(
@@ -509,6 +510,20 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
         // a pick or a palette that the command left ends
         key(&mut app, b, W, named(Named::Escape));
     }
+    // a page that an earlier command opened can take the keys: each one is run again in a window of its own
+    nothing.retain(|(_, title)| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(b, &rt, dir.path());
+        key(&mut app, b, W, named(Named::F(1)));
+        type_keys(&mut app, b, W, &title.to_lowercase());
+        app.palette_close(W);
+        let before = seen(&mut app);
+        key(&mut app, b, W, named(Named::F(1)));
+        type_keys(&mut app, b, W, &title.to_lowercase());
+        key(&mut app, b, W, named(Named::Enter));
+        crate::common::turn(&mut app, b, W);
+        seen(&mut app) == before
+    });
     assert!(nothing.is_empty(), "these commands did nothing: {nothing:?}");
     (app, rt)
 }

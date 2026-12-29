@@ -113,8 +113,8 @@ fn back(edits: &[StepEdit], part: &Range<usize>) -> (Range<usize>, bool) {
         went += del;
         came += ins;
     }
-    let start = start.unwrap_or(part.start + went - came);
-    let end = end.unwrap_or(part.end + went - came);
+    let start = start.unwrap_or_else(|| part.start + went - came);
+    let end = end.unwrap_or_else(|| part.end + went - came);
     (start..end.max(start), hit)
 }
 

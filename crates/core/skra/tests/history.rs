@@ -610,7 +610,7 @@ fn a_forgotten_text_is_in_no_pack() {
     .unwrap();
 }
 
-/// A journal that cannot be read is named as a whole, and only such a folder can be removed.
+/// A journal that cannot be read and has the text is named as a whole, and only such a folder can be removed.
 #[test]
 fn a_damaged_journal_is_named_and_goes_as_a_whole() {
     saman::entry(|b| {
@@ -623,9 +623,10 @@ fn a_damaged_journal_is_named_and_goes_as_a_whole() {
         let Bed { sb, journal, .. } = bed;
         drop(journal);
         let aside = Journal::set_aside(b, &root, doc).expect("no one writes it");
-        let found = history.find_text(b, "another-word");
+        let found = history.find_text(b, "the-word");
         let named: Vec<&Path> = found.damaged.iter().map(|d| d.folder.as_path()).collect();
         assert_eq!(named, [aside.as_path()]);
+        assert!(history.find_text(b, "another-word").damaged.is_empty());
         eitri::fs::create_dir_all(b, &live).expect("a live journal");
         for other in [live.as_path(), root.as_path(), sb.home()] {
             let refused = Journal::remove_damaged(b, &root, other);
@@ -634,7 +635,7 @@ fn a_damaged_journal_is_named_and_goes_as_a_whole() {
         }
         Journal::remove_damaged(b, &root, &aside).expect("it goes");
         assert!(!eitri::fs::present(b, &aside));
-        assert!(history.find_text(b, "another-word").damaged.is_empty());
+        assert!(history.find_text(b, "the-word").damaged.is_empty());
         history.end(b);
     })
     .unwrap();

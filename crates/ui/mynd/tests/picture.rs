@@ -24,9 +24,12 @@ fn a_picture_has_a_ground_on_each_line_that_differs_and_a_mark_for_each_place() 
             let (sb, mut e) = engine();
             let mut w = win(theme);
             let mut docs = Documents::new();
-            let was = "one\nTWO\nthree\nfour\n";
-            let picture = Picture::of("one\ntwo\nthree\n".to_owned(), was.to_owned());
-            assert_eq!(picture.text, "one\ntwo\nTWO\nthree\nfour\n");
+            // so many lines that the view scrolls: a text that fits has no bar
+            let rest = "same\n".repeat(100);
+            let was = format!("one\nTWO\nthree\nfour\n{rest}");
+            let picture = Picture::of(format!("one\ntwo\nthree\n{rest}"), was);
+            let both = format!("one\ntwo\nTWO\nthree\nfour\n{rest}");
+            assert_eq!(picture.text, both);
             let doc = docs.open_text(document(b, &sb, "a.txt", &picture.text));
             let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
                 ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));

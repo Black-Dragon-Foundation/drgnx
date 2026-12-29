@@ -125,6 +125,16 @@ impl Timeline {
         Ok(Timeline::of(entries, gone))
     }
 
+    /// [`Timeline::read`] for a file that the settings leave out of the history ([`History::read_left_out`]).
+    pub fn read_left_out(
+        b: &saman::Blocking,
+        history: &History,
+        path: &Path,
+    ) -> villa::Result<Timeline> {
+        let (entries, gone) = history.read_left_out(b, path)?;
+        Ok(Timeline::of(entries, gone))
+    }
+
     pub fn of(entries: Vec<Entry>, gone: Option<Gone>) -> Timeline {
         let mut out = Timeline {
             gone,
@@ -181,6 +191,9 @@ impl Timeline {
             }
             r.time_ms = time;
         }
+        if out.changes.is_empty() && out.gaps.is_empty() {
+            out.marks.clear();
+        }
         out
     }
 
@@ -209,6 +222,10 @@ impl Timeline {
 
     fn mark(&mut self, time_ms: u64, kind: MarkKind) {
         let at = self.changes.len();
+        // with nothing known before it, a save is a text that nobody can go back to
+        if kind == MarkKind::Saved && at == 0 && self.gaps.is_empty() {
+            return;
+        }
         let again = |m: &Mark| m.at == at && m.kind == kind;
         if !self.marks.last().is_some_and(again) {
             self.marks.push(Mark { at, time_ms, kind });

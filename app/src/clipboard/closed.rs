@@ -86,9 +86,11 @@ impl Closed {
         some
     }
 
-    /// The rows of the files that are not OPEN, as many as LIMITS let in, the newest first.
+    /// The rows of the files that are not OPEN, as many as LIMITS let in, the newest first. Those of a picture are of its
+    /// open file too.
     pub fn rows(&self, limits: Limits, open: impl Fn(&Path) -> bool) -> Vec<Row> {
-        let files = self.files.iter().filter(|(path, _)| !open(path));
+        let files = self.files.iter();
+        let files = files.filter(|(path, _)| self.held || !open(path));
         limited(
             files.flat_map(|(_, f)| f.1.iter().cloned()).collect(),
             limits,
