@@ -564,8 +564,7 @@ fn edit_in<T>(
     st: &mut Store,
     seat: &Seat,
     changes_of: impl FnOnce(&BTreeMap<String, String>) -> villa::Result<(Vec<Change>, T)>,
-    disk: &BTreeMap<String, Option<String>>,
-    words: &Words,
+    (disk, words): (&BTreeMap<String, Option<String>>, &Words),
     now: u64,
     handles: Handles,
 ) -> villa::Result<(Vec<Outcome>, T)> {
@@ -787,8 +786,7 @@ impl Service {
                 st,
                 &seat,
                 |_| Ok((changes, ())),
-                &disk,
-                &words,
+                (&disk, &words),
                 now,
                 Handles::Shown,
             )
@@ -833,7 +831,7 @@ impl Service {
                 let changes = patch.changes(texts)?;
                 Ok((changes.clone(), changes))
             };
-            edit_in(b, st, &seat, place, &disk, &words, now, Handles::Shown)
+            edit_in(b, st, &seat, place, (&disk, &words), now, Handles::Shown)
         })
         .await?
     }
@@ -886,8 +884,7 @@ impl Service {
                     st,
                     &seat,
                     |texts| replace::plan(texts, &replace, &set, &seen, &seat.checkout),
-                    &disk,
-                    &words,
+                    (&disk, &words),
                     now,
                     Handles::Dropped,
                 )
@@ -964,8 +961,7 @@ impl Service {
                     st,
                     &seat,
                     |_| Ok((changes, ())),
-                    &disk,
-                    &words,
+                    (&disk, &words),
                     now,
                     Handles::Dropped,
                 )?
@@ -1012,8 +1008,7 @@ impl Service {
                     st,
                     &seat,
                     |_| Ok((changes, ())),
-                    &disk,
-                    &words,
+                    (&disk, &words),
                     now,
                     Handles::Dropped,
                 )?
@@ -1065,8 +1060,7 @@ impl Service {
                     st,
                     &seat,
                     |_| Ok((changes, ())),
-                    &disk,
-                    &words,
+                    (&disk, &words),
                     now,
                     Handles::Dropped,
                 )?
@@ -1135,8 +1129,7 @@ impl Service {
                     st,
                     &seat,
                     |_| Ok((changes, ())),
-                    &disk,
-                    &words,
+                    (&disk, &words),
                     now,
                     Handles::Dropped,
                 )?
