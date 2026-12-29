@@ -26,6 +26,7 @@ mod paste;
 mod picture;
 mod preview;
 mod rows;
+pub(crate) mod words;
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
@@ -106,6 +107,8 @@ pub(crate) struct Pane {
     pub through: Option<preview::Through>,
     /// The text is two texts in one, and how its lines are drawn.
     pub looks: Option<std::sync::Arc<picture::Looks>>,
+    /// The row at the top of a view of words ([`ViewBlock::words`]): it is scrolled by its rows, not by its lines.
+    pub down: u64,
 }
 
 /// What a view's last frame drew, logical px.
@@ -192,6 +195,8 @@ pub(crate) struct Texts {
     pub spare: Vec<Obj<ViewModel>>,
     /// What the last copy took from several cursors: a paste of the same text gives each cursor its part.
     pub copied: Option<Taken>,
+    /// How wide the letters of a text of words are, and for which scale and which fonts.
+    pub letters: Option<((u32, u64), skuggsja::wrap::Words)>,
 }
 
 /// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
@@ -221,6 +226,7 @@ impl Texts {
             highlights: HashMap::new(),
             spare: Vec::new(),
             copied: None,
+            letters: None,
         }
     }
 }
@@ -251,6 +257,8 @@ pub(crate) enum Gutter {
     Part {
         first: usize,
     },
+    /// Nothing: the text is words, not the lines of a file ([`ViewBlock::words`]).
+    Words,
 }
 
 impl Gutter {
@@ -258,7 +266,7 @@ impl Gutter {
     fn first(self) -> usize {
         match self {
             Gutter::Part { first } => first,
-            Gutter::None | Gutter::File => 1,
+            Gutter::None | Gutter::File | Gutter::Words => 1,
         }
     }
 }
@@ -335,6 +343,15 @@ impl ViewBlock<'_> {
             v.gutter = Gutter::Part { first };
         }
         self
+    }
+
+    /// The text is words: it has the letters of the interface, and with no height of its own the view is as high as its rows
+    /// and at most MOST rows high. Its document has a view of [`Documents::open_words`].
+    pub fn words(mut self, most: usize) -> Self {
+        if let Some(v) = self.kind() {
+            v.gutter = Gutter::Words;
+        }
+        self.mods(|m| m.max_rows = Some(most))
     }
 
     /// Decorate the view with SET's ranges as KIND: each item's range comes from its type's [`Ranged`], and a
@@ -476,6 +493,7 @@ impl Documents {
                 preview: None,
                 through: None,
                 looks: None,
+                down: 0,
             },
         );
         Ok(obj)

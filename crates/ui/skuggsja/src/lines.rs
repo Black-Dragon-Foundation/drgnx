@@ -28,6 +28,8 @@ pub struct DisplayCfg {
     pub cell: Lp,
     /// The empty place after a last newline is a line: text can be typed there. In a text that takes no typing it is none.
     pub last_empty: bool,
+    /// The text is words in letters of many widths: a wrapped line breaks between two words.
+    pub words: Option<wrap::Words>,
 }
 
 /// A position in the display: a row, and a column counted in cells (a wide char is two, a tab up to its stop).
@@ -276,8 +278,15 @@ impl DisplayMap {
     fn measure(&self, buf: &Buffer, line: usize) -> u32 {
         let r = buf.line_chars(line).unwrap_or(0..0);
         let raw = buf.slice(r);
-        u32::try_from(wrap::breaks(&raw, self.cols(), self.cfg.tab_width).len() + 1)
-            .unwrap_or(u32::MAX)
+        u32::try_from(self.breaks(&raw).len() + 1).unwrap_or(u32::MAX)
+    }
+
+    /// Where RAW, a line of the text, goes on in the next row.
+    fn breaks(&self, raw: &str) -> Vec<usize> {
+        match &self.cfg.words {
+            Some(words) => words.breaks(raw, self.cfg.width.0),
+            None => wrap::breaks(raw, self.cols(), self.cfg.tab_width),
+        }
     }
 
     /// The rows before each line (wrap on): a hidden line has none, a fold's head one.
@@ -426,7 +435,7 @@ impl DisplayMap {
         let raw = self.copy(buf, r.clone());
         let len = r.end - r.start;
         let rel_breaks = if self.wrap && !head {
-            wrap::breaks(&raw, self.cols(), self.cfg.tab_width)
+            self.breaks(&raw)
         } else {
             Vec::new()
         };

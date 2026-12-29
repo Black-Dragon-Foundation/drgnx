@@ -206,23 +206,29 @@ impl Documents {
     }
 
     /// Put row ROW of the display at the top of view V, as far as the text allows; whether the view moved. The top of a
-    /// view is a line: of a wrapped line only the first row can be there, so a way down goes on to the next line.
+    /// view is a line: of a wrapped line only the first row can be there, so a way down goes on to the next line. Only a
+    /// view of words has any row there.
     pub(super) fn scroll_to_row(&mut self, v: Obj<ViewModel>, row: i64) -> bool {
-        let Some(line) = self.on_text(v, |t| {
+        let Some((line, row)) = self.on_text(v, |t| {
             let last = t.seen.total.saturating_sub(t.seen.rows);
             let row = u64::try_from(row.max(0)).unwrap_or(0).min(last);
             let (line, part) = t.map.line_of_row(row);
             if part > 0 && row > t.top_row() {
-                (line + 1).min(t.lines - 1)
+                ((line + 1).min(t.lines - 1), row)
             } else {
-                line
+                (line, row)
             }
         }) else {
             return false;
         };
-        let Some(n) = self.text.panes.get(&v.key()).map(|p| p.n) else {
+        let Some(p) = self.text.panes.get_mut(&v.key()) else {
             return false;
         };
+        if let Some(was) = p.words_top() {
+            p.down = row;
+            return row != was;
+        }
+        let n = p.n;
         self.text.store.scroll(n, line)
     }
 
@@ -397,7 +403,9 @@ impl Documents {
         let st = self.text.store.state();
         let view = st.view(p.n).ok()?;
         let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
-        let row = (map.row_of_line(view.scroll.top_line) + row).min(map.display_lines().max(1) - 1);
+        let top = p.words_top();
+        let top = top.unwrap_or_else(|| map.row_of_line(view.scroll.top_line));
+        let row = (top + row).min(map.display_lines().max(1) - 1);
         // the pointer's place from where column 0 of the row is, and no further than a cursor that shows
         let edges = p.rows.row(row);
         let origin = edges.edge_of(u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX));

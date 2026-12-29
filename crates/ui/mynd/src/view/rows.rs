@@ -162,13 +162,23 @@ struct Back {
     obj: Option<AnyObj>,
 }
 
+/// The letters of a view's text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Face {
+    /// Those of a file.
+    Code,
+    /// Those of the code in a list.
+    List,
+    /// Those of the interface: the text is words.
+    Words,
+}
+
 /// A row's text as it is drawn: its runs, one for each piece of one colour, each with its x from where column 0 of the
 /// row is, and where its columns are.
 struct Shaped {
     pieces: Vec<(Arc<TextRun>, i32, Token)>,
     columns: columns::Row,
-    /// It has the letters of the code in a list.
-    small: bool,
+    face: Face,
 }
 
 /// The mark of a closed fold as it is drawn: its left and right edge and where the text that closes the fold starts and
@@ -197,13 +207,14 @@ fn on_selection(colour: Token, strong: bool) -> Token {
 }
 
 /// The role of text in the colour COLOUR: the look writes a comment in italic, also in a preview, where its colour is the
-/// stronger one. SMALL: the letters of the code in a list.
-fn role_of(colour: Token, small: bool) -> Role {
-    match (matches!(colour, Token::Comment | Token::Faded), small) {
-        (false, false) => Role::Code,
-        (true, false) => Role::CodeItalic,
-        (false, true) => Role::ListCode,
-        (true, true) => Role::ListCodeItalic,
+/// stronger one.
+fn role_of(colour: Token, face: Face) -> Role {
+    match (matches!(colour, Token::Comment | Token::Faded), face) {
+        (_, Face::Words) => Role::Ui,
+        (false, Face::Code) => Role::Code,
+        (true, Face::Code) => Role::CodeItalic,
+        (false, Face::List) => Role::ListCode,
+        (true, Face::List) => Role::ListCodeItalic,
     }
 }
 
@@ -227,15 +238,15 @@ fn gaps_in(text: &str, from: u32, gaps: &[(u32, i32)]) -> Vec<(usize, i32)> {
 
 /// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it, with the room of
 /// GAPS (at which column, how many px) between them. The pieces go as far as a view WIDTH px wide with column LEFT at its
-/// edge can show. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour. SMALL: it
-/// has the letters of the code in a list. CUT: a row that does not fit ends in dots.
+/// edge can show. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour. It has
+/// the letters FACE. CUT: a row that does not fit ends in dots.
 fn shape_row(
     b: &saman::Blocking,
     (fonts, cache, scale): (&Fonts, &mut LineCache, &Scale),
     (line, from, cell): (&skuggsja::DisplayLine, u32, f32),
     gaps: &[(u32, i32)],
     (left, width): (u32, i32),
-    (small, cut): (bool, bool),
+    (face, cut): (Face, bool),
 ) -> Shaped {
     let text = line.text.as_str();
     let chars: Vec<usize> = text
@@ -262,7 +273,7 @@ fn shape_row(
         let from = pieces.last().map_or(0, |p| p.0.end);
         pieces.push((from..end, None));
     }
-    let dots = role_of(Token::Fg, small);
+    let dots = role_of(Token::Fg, face);
     let dots = if cut {
         cache.get(b, fonts, dots, ELLIPSIS, None, scale).width()
     } else {
@@ -271,7 +282,7 @@ fn shape_row(
     let mut shaped = Shaped {
         pieces: Vec::with_capacity(pieces.len()),
         columns: columns::Row::new(from, cell),
-        small,
+        face,
     };
     for (r, token) in pieces {
         let piece = &text[chars[r.start]..chars[r.end]];
@@ -279,7 +290,7 @@ fn shape_row(
             continue;
         }
         let token = token.unwrap_or(Token::Fg);
-        let role = role_of(token, small);
+        let role = role_of(token, face);
         let run = cache.get(b, fonts, role, piece, None, scale);
         let room = gaps.iter().find(|g| g.0 == r.start).map_or(0, |g| g.1);
         let x = shaped.columns.end().1 + room;
@@ -365,13 +376,13 @@ impl Emit<'_> {
             .max(1)
     }
 
-    /// Row text TEXT (SMALL: in the letters of the code in a list) as item ID in its row ROW_R (device px), clipped to CLIP,
-    /// in the colour COLOUR; the x after it.
+    /// Row text TEXT in the letters FACE as item ID in its row ROW_R (device px), clipped to CLIP, in the colour COLOUR; the
+    /// x after it.
     fn row_text(
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        (text, small): (&str, bool),
+        (text, face): (&str, Face),
         row_r: Rect,
         clip: Rect,
         colour: Token,
@@ -379,25 +390,25 @@ impl Emit<'_> {
         if text.is_empty() {
             return Ok(row_r.x);
         }
-        let role = role_of(colour, small);
+        let role = role_of(colour, face);
         let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
-        self.place_run(b, id, (&run, small), row_r, clip, colour)?;
+        self.place_run(b, id, (&run, face), row_r, clip, colour)?;
         Ok(row_r.x + run.width())
     }
 
-    /// The shaped text RUN (SMALL: in the letters of the code in a list) as item ID from the start of ROW_R, clipped to it
-    /// and to CLIP, in the colour COLOUR.
+    /// The shaped text RUN in the letters FACE as item ID from the start of ROW_R, clipped to it and to CLIP, in the colour
+    /// COLOUR.
     fn place_run(
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        (run, small): (&TextRun, bool),
+        (run, face): (&TextRun, Face),
         row_r: Rect,
         clip: Rect,
         colour: Token,
     ) -> villa::Result<()> {
         // one base line for the letters of a row, also where some of them are italic
-        let role = role_of(Token::Fg, small);
+        let role = role_of(Token::Fg, face);
         self.place_role(b, id, (run, role), row_r, clip, colour)
     }
 
@@ -444,7 +455,7 @@ impl Emit<'_> {
             }
             let at = Rect::new(Px(x), Px(row_r.y), Px(right - x), Px(row_r.h));
             let end = x.saturating_add(run.width());
-            let run = (&**run, shaped.small);
+            let run = (&**run, shaped.face);
             let ink = on_selection(*token, strong);
             let over = &selected[selected.partition_point(|s| s.1 <= x)..];
             let over = &over[..over.partition_point(|s| s.0 < end)];
@@ -580,10 +591,16 @@ impl Emit<'_> {
     ) -> villa::Result<Drawn> {
         let s = self.scale;
         let eff = s.effective();
-        let lh = self.code_lh(b);
-        // a part of a file has the letters of the code in a list, on the lines of a file
-        let small = matches!(gutter_of, Gutter::Part { .. });
-        let letters = role_of(Token::Fg, small);
+        // a text of words has the lines of a text, a part of a file has the letters of the code in a list on the lines of a
+        // file
+        let words = gutter_of == Gutter::Words;
+        let words = words.then(|| self.text.words_cfg(b, (self.fonts, s), r.w as f32 / eff));
+        let (lh, face) = match gutter_of {
+            Gutter::Words => (Lp(super::words::LINE).to_px(s).0.max(1), Face::Words),
+            Gutter::Part { .. } => (self.code_lh(b), Face::List),
+            Gutter::None | Gutter::File => (self.code_lh(b), Face::Code),
+        };
+        let letters = role_of(Token::Fg, face);
         // the advance of one column, as the shaper gives it (not rounded to a px: columns add it up)
         let cell_px = stafr::advance(b, self.fonts, letters, "0", None, s);
         // one read of the store for the whole view: its buffer and its cursors (no IO, nothing waits under it)
@@ -603,7 +620,7 @@ impl Emit<'_> {
         let view = st.view(p.n)?;
         let doc = st.docs.get(view.doc)?;
         let buf = doc.buffer();
-        let numbers = gutter_of != Gutter::None;
+        let numbers = matches!(gutter_of, Gutter::File | Gutter::Part { .. });
         // the gutter is as wide as the look's, or as the last line's number needs; with a closed fold it has a chevron
         let folds = numbers && !view.folds.ranges(buf)?.is_empty();
         let (number_gap, number_least, chevrons) = if folds {
@@ -630,11 +647,16 @@ impl Emit<'_> {
             0
         };
         let r = Rect::new(Px(r.x + gutter), Px(r.y), Px(r.w - gutter - bar), Px(r.h));
-        let cfg = DisplayCfg {
-            tab_width: TAB,
-            width: Lp(r.w as f32 / eff),
-            cell: Lp(cell_px / eff),
-            last_empty: super::last_empty(doc),
+        let cfg = match words {
+            // the edges of a box are rounded to whole px: the rows are those that the layout gave the view its height for
+            Some(now) => p.cfg.filter(|was| was.near(&now)).unwrap_or(now),
+            None => DisplayCfg {
+                tab_width: TAB,
+                width: Lp(r.w as f32 / eff),
+                cell: Lp(cell_px / eff),
+                last_empty: super::last_empty(doc),
+                words: None,
+            },
         };
         // the colours of the text, or of the last text that was parsed, moved through the edits since
         let hl: &dyn Highlights = match colour {
@@ -660,6 +682,9 @@ impl Emit<'_> {
         sync_map(p, buf, view, cfg, caret)?;
         // the one scale of the scroll bar and of the marks on it: the rows of the display, where a fold is one
         let total = p.map.as_ref().map_or(1, DisplayMap::display_lines).max(1);
+        // a view of words is scrolled by its rows: a paragraph can be higher than the view
+        p.down = p.down.min(total.saturating_sub(fit));
+        let down = words.map(|_| p.down);
         let top_line = view.scroll.top_line;
         if let Some(lines) = nav::lines_from(buf, top_line) {
             let cursor = caret.map(|c| {
@@ -717,6 +742,8 @@ impl Emit<'_> {
             }
         }
         let (n, reveal, looks) = (p.n, p.reveal.take(), p.looks.clone());
+        // a row of words is never wider than its view
+        let reveal = reveal.filter(|_| words.is_none());
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
         };
@@ -747,13 +774,23 @@ impl Emit<'_> {
             let gaps = gaps.unwrap_or_default().into_iter();
             gaps.map(|(col, room)| (col, Lp(room).to_px(s).0)).collect()
         };
+        // the layout counts lines of code: the rows of words are asked for by their number
+        let by_row = down.map(|down| {
+            let (line, part) = map.line_of_row(down);
+            let rows = part as f32 + fit as f32 + 1.0;
+            let scroll = skjal::Scroll {
+                top_line: line,
+                left_col: 0,
+            };
+            (scroll, Lp(rows * self.code_lh(b) as f32 / eff))
+        });
         let win = Window {
-            scroll: &view.scroll,
-            height: Lp(r.h as f32 / eff),
+            scroll: by_row.as_ref().map_or(&view.scroll, |x| &x.0),
+            height: by_row.as_ref().map_or(Lp(r.h as f32 / eff), |x| x.1),
             scale: s,
         };
         let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, hl)?;
-        let top = map.row_of_line(view.scroll.top_line);
+        let top = down.unwrap_or_else(|| map.row_of_line(view.scroll.top_line));
         // the strip of the scroll bar stays out: its thumb goes the other way
         let area = Rect::new(Px(whole.x), Px(r.y), Px(gutter + r.w), Px(r.h));
         self.stands.push(crate::layers::Stand {
@@ -829,7 +866,7 @@ impl Emit<'_> {
         // the line of the user's main caret has a surface, across the gutter too; the lines of a picture have their own
         let current = caret
             .filter(|_| match gutter_of {
-                Gutter::None => false,
+                Gutter::None | Gutter::Words => false,
                 Gutter::File => looks.is_none(),
                 Gutter::Part { .. } => vin.focused,
             })
@@ -859,7 +896,7 @@ impl Emit<'_> {
                     (line, from_of(line), cell_px),
                     &gaps_of(line.row),
                     (at.col, r.w),
-                    (small, false),
+                    (face, false),
                 );
                 let was = u32::try_from(was).unwrap_or(u32::MAX);
                 left = shaped.columns.side(at.col, was, r.w, measure.caret());
@@ -911,7 +948,7 @@ impl Emit<'_> {
                     (line, from_of(line), cell_px),
                     &gaps_of(line.row),
                     (left, end.unwrap_or(r.w)),
-                    (small, small || end.is_some()),
+                    (face, face == Face::List || end.is_some()),
                 );
                 // a comment is too weak on the ground of these lines
                 let tinted = is_from_disk(line.buffer_line)
@@ -985,7 +1022,7 @@ impl Emit<'_> {
                 (&closing, 0, cell_px),
                 &[],
                 (0, r.w),
-                (small, false),
+                (face, false),
             );
             let over =
                 |k: &Back| k.deco == Deco::Selection && k.from <= line.chars.end && k.to >= f.to;
@@ -1450,7 +1487,7 @@ impl Emit<'_> {
                 } else {
                     Token::Subtle
                 };
-                let words = (number.as_str(), small);
+                let words = (number.as_str(), face);
                 self.row_text(b, id, words, at, whole.intersect(&clip), ink)?;
             }
             let selected = picked.get(&line.row).map_or(&[][..], Vec::as_slice);
@@ -1743,7 +1780,7 @@ impl Emit<'_> {
             self.row_text(
                 b,
                 row_id(name, row as u64, 1),
-                (&text, false),
+                (&text, Face::Code),
                 row_r,
                 r.intersect(&clip),
                 Token::Fg,
