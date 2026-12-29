@@ -524,6 +524,7 @@ mod tests {
             cache_stats: None,
             no_trace: None,
             own: None,
+            debug: false,
         }
     }
 

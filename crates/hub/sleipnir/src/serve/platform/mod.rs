@@ -30,8 +30,11 @@ mod caps_tests;
 mod container;
 #[cfg(target_os = "macos")]
 mod darwin;
+mod debug_command;
 #[cfg(any(test, feature = "fake-platform"))]
 pub mod fake;
+#[cfg(any(test, feature = "fake-platform"))]
+pub mod fake_stream;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(all(test, target_os = "linux"))]
@@ -326,6 +329,15 @@ pub trait Platform: Send + Sync {
     /// Starts the attempt (its `job.json` written, job-exec running past this `serve`): the name the attempt runs
     /// under (its unit) and job-exec's pid (0 when unknown).
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)>;
+    /// Listens in the attempt's folder DIR for the adapter of a debug job, which its job-exec connects
+    /// ([`super::stream`]). A platform that runs a debug job's command has to; the default is the unix socket.
+    fn stream_listen(
+        &self,
+        b: &saman::Blocking,
+        dir: &std::path::Path,
+    ) -> villa::Result<std::sync::Arc<dyn super::stream::Listener>> {
+        super::stream_unix::listen(b, dir)
+    }
     /// Runs ARGV (a stage's units command) as the attempt would run its command (REQ's image, source and mounts, with
     /// no keys and no network) and returns its output, within a time limit. A command that ran and failed is an error with
     /// the detail [`forseti::classify::LISTING`]: the stage's fault. Any other error is the runner's, which could not run it.

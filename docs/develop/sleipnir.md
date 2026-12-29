@@ -2659,6 +2659,27 @@ them with its own `memory.max` and `cpu.max`. The result, as JSON on stdout:
 The run is bounded at 120 s, start-up included: past it the bench fails and removes its container. The caps it ran
 under go to stderr.
 
+## Debug jobs
+
+A job whose spec has `derived.debug` (the adapter's command) is a debug job. Only a Linux runner that says
+`debug-stream` runs one, and the hub gives it only to a `mine` runner.
+
+- **The command.** The job runs the stage's own command first, with its output in the log, and then the debug adapter
+  on the container's stdio (`serve/platform/debug_command.rs`). An image with no adapter fails at once, with the
+  reason in the log. The container has no extra network: the adapter is reached only over its stdio.
+- **The stream** (`serve/stream.rs`). `serve` listens on `dap.sock` (mode 0600) in the attempt's folder before it
+  launches, and job-exec connects to it and joins it to the command's stdin and stdout (`linux/jobexec/relay.rs`).
+  The loop holds the attempt's one stream: waiting, connected, up, or ended with a `StreamEnd`. `stream-open` is
+  answered `stream-open` when the adapter and the hub are both there; a stream that cannot be joined, or ends, is
+  `stream-close` with its reason. Each half has the log's credit window: the reader thread stops at it, and the writer
+  thread credits only what it wrote to the adapter.
+- **The end.** The job ends with the adapter. A socket that ends first (the hub closed the session, the link or
+  `serve` went) ends the job with `infra: the debug session ended`. A `serve` that starts again takes the attempt up
+  with its stream ended.
+- **No progress guard.** A job that waits at a breakpoint uses no CPU and writes nothing, so its stall and silent
+  limits are off. Its time box stays. Nothing wakes while it waits: the two threads block on the socket and on the
+  hub's frames.
+
 ## The watchdog
 
 ```

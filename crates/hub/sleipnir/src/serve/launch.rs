@@ -108,6 +108,8 @@ enum Launched {
         ran_in: Option<String>,
         slot_held: Option<slot::Held>,
         lent: Option<Starts>,
+        /// Where a debug job's adapter connects; none for every other job.
+        listener: Option<std::sync::Arc<dyn super::stream::Listener>>,
     },
     /// It couldn't start: its result says why (`infra: setup`, or the pack's refusal).
     Failed,
@@ -372,11 +374,16 @@ impl Ctx {
             if let Some(v) = &vplan {
                 self.attach_view(b, &mut req, v)?;
             }
-            self.platform.launch(b, &req)
+            // a debug job's job-exec connects to it as it starts, so `serve` listens first
+            let listener = match req.meta.spec.derived.debug {
+                Some(_) => Some(self.platform.stream_listen(b, &dir)?),
+                None => None,
+            };
+            Ok((self.platform.launch(b, &req)?, listener))
         });
         note_phase(b, &dir, name::LAUNCH, &lap);
         match launched {
-            Ok((unit, _pid)) => {
+            Ok(((unit, _pid), listener)) => {
                 let at = now_s();
                 meta.unit = Some(unit.clone());
                 if let Err(e) = meta.record.step(forseti::attempt::Event::Launch { at }) {
@@ -392,6 +399,7 @@ impl Ctx {
                     ran_in,
                     slot_held,
                     lent,
+                    listener,
                 }
             }
             Err(why) => {
@@ -891,6 +899,7 @@ impl<W: Write + 'static> Serve<W> {
                 ran_in,
                 slot_held,
                 lent,
+                listener,
             } => {
                 self.images.extend(ran_in);
                 let began_as = meta.priority;
@@ -907,6 +916,9 @@ impl<W: Write + 'static> Serve<W> {
                     }
                 }
                 // a priority told while it started: its slice began with the weights of its offer's
+                if let Some(listener) = listener {
+                    self.stream_listening(r, listener);
+                }
                 self.started_as(r, began_as);
                 self.send(&Frame::Started {
                     r: r.clone(),

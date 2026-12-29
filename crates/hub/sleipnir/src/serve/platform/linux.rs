@@ -479,6 +479,8 @@ impl Platform for LinuxPlatform {
         // `nested-containers`, or `nested-containers-no:WORD` saying why not (the runner list shows it); the hub
         // advertises it only on a `mine` runner where the user enabled it for the project
         features.push(podman::nested::fact(&self.nested_facts(b)));
+        // it serves a debug job's stream: the hub gives a debug job only to a `mine` runner that says so
+        features.push(hofr::FEATURE_DEBUG_STREAM.into());
         // an administrator's login is taken as any other; the runner list shows what that exposes
         if probe::is_admin(&probe::own_groups(b)) {
             features.push("account:admin".into());
@@ -767,6 +769,11 @@ impl Platform for LinuxPlatform {
             // layers of the runner's own: job-exec makes the container and mounts them, the command starts it
             Some(creq) => crate::linux::jobexec::container_start(creq, &caps, &ra, &container)?,
         };
+        let mut own = own;
+        // a debug job's stdin is the debug stream
+        if meta.spec.derived.debug.is_some() {
+            crate::linux::jobexec::interactive(&mut argv, own.as_mut());
+        }
         // the download phase first: its command, then `--` and the container's command
         if let Some(mut first) = download {
             first.push("--".to_string());
@@ -810,6 +817,7 @@ impl Platform for LinuxPlatform {
             cache_stats,
             no_trace: meta.no_trace,
             own,
+            debug: meta.spec.derived.debug.is_some(),
         }
         .write(b, dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;

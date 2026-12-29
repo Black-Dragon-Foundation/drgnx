@@ -229,6 +229,7 @@ mod reread;
 mod results;
 mod returned;
 mod sizes;
+mod stream;
 mod time_limit;
 mod trigger;
 mod wire;

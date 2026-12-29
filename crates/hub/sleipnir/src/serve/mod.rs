@@ -64,6 +64,8 @@ mod real;
 mod rest;
 mod results;
 mod starting;
+pub mod stream;
+mod stream_unix;
 mod sync_in;
 pub mod telemetry;
 mod telemetry_link;
@@ -368,6 +370,8 @@ struct Live {
     /// `serve` started, when this `serve` took it up. In memory only: a reading of this clock says nothing to another
     /// process. So a restart counts the time box anew, and a job-exec that hangs is ended later, never a healthy one sooner.
     runs_from: stund::Pace,
+    /// The stream of a debug job's adapter ([`stream`]); only the loop changes it.
+    stream: stream::DebugStream,
 }
 
 impl Live {
@@ -441,6 +445,7 @@ impl Live {
     fn new(dir: PathBuf, meta: Meta) -> Live {
         Live {
             dir,
+            stream: stream::DebugStream::of(&meta.spec),
             meta,
             pump: None,
             acked: 0,
@@ -459,6 +464,13 @@ impl Live {
             control: act::HeldControl::default(),
             runs_from: stund::Pace::sent_at(stund::Instant::now()),
         }
+    }
+
+    /// An attempt that an earlier `serve` started, taken up from its folder.
+    fn adopted(dir: PathBuf, meta: Meta) -> Live {
+        let mut l = Live::new(dir, meta);
+        l.stream = stream::DebugStream::adopted(&l.meta.spec);
+        l
     }
 }
 
@@ -536,6 +548,13 @@ enum Event {
     RootLock(Result<eitri::claim::Claim, eitri::claim::ClaimError>),
     /// The telemetry's thread opened a new day's file.
     TelemetryDay,
+    /// The wait for an attempt's debug adapter ended ([`stream`]).
+    StreamLink {
+        r: JobRef,
+        link: Result<std::sync::Arc<dyn stream::Link>, String>,
+    },
+    /// A debug stream's thread made a frame for the hub.
+    Stream(Frame),
     /// A test asks to hear when the loop rests ([`rest`]).
     #[cfg(any(test, feature = "fake-platform"))]
     Rest(rest::Said),
@@ -561,6 +580,7 @@ impl Event {
             Event::Pressure => 11,
             Event::Presence(_) => 12,
             Event::OutputLet(_) => 13,
+            Event::StreamLink { .. } | Event::Stream(_) => 14,
             // the start's own label
             Event::RootLock(_) => 3,
         }
@@ -994,7 +1014,7 @@ impl<W: Write + 'static> Serve<W> {
                 // controller's start rebuilds its state from the facts that carry it
                 let control = act::HeldControl::restored(f.control);
                 let pool = lent.remove(&key);
-                let l = self.live.entry(key).or_insert(Live::new(f.dir, f.meta));
+                let l = self.live.entry(key).or_insert(Live::adopted(f.dir, f.meta));
                 l.control = control;
                 if pool.is_some() {
                     l.pool = pool;
@@ -1201,6 +1221,10 @@ impl<W: Write + 'static> Serve<W> {
                 self.units_plan(&r, plan)
             }
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
+            f @ (Frame::StreamOpen { .. }
+            | Frame::StreamData { .. }
+            | Frame::StreamCredit { .. }
+            | Frame::StreamClose { .. }) => self.stream_frame(f),
             Frame::Cancel { r } => self.cancel(&r),
             // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the
             // user, changes nothing: the controller's freezes are its own)
@@ -1539,7 +1563,7 @@ impl<W: Write + 'static> Serve<W> {
             },
             move |s, _b, done| match done {
                 Ok(Some((dir, meta))) => {
-                    s.live.entry(key).or_insert(Live::new(dir, meta));
+                    s.live.entry(key).or_insert(Live::adopted(dir, meta));
                     s.attached(&r, offset)
                 }
                 Ok(None) => {

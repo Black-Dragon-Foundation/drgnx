@@ -541,10 +541,14 @@ pub(super) fn prepare(
 /// The command a job runs, before its placeholders are expanded: a job in the machine's jobserver has no jobs flag of its
 /// own ([`expand::without_jobs_flag`]).
 fn command_of(spec: &JobSpec) -> Vec<String> {
-    if spec.derived.jobserver {
+    let stage = if spec.derived.jobserver {
         expand::without_jobs_flag(&spec.command)
     } else {
         spec.command.clone()
+    };
+    match &spec.derived.debug {
+        Some(d) => super::debug_command::wrap(&d.adapter, stage),
+        None => stage,
     }
 }
 
