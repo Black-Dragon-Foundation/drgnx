@@ -1210,11 +1210,20 @@ fn a_box_that_asks_shows_whether_it_has_the_keys() {
         let soft = t.colour(Token::AccentTint).to_argb();
         let rings = surfaces(&prims).1;
         assert_eq!(rings.iter().any(|r| r.0 == soft), keys, "{rings:?}");
-        // high contrast has one ring: the one of the keys, or the box's own
+        // high contrast has one ring: the box's own, or the one of the keys, which is two times as wide
         let (prims, _, t) = drawn_in("high-contrast", ask(keys));
         let own = t.colour(Token::Attention).to_argb();
         let rings = surfaces(&prims).1;
         assert_eq!(rings.iter().any(|r| r.0 == own), !keys, "{rings:?}");
+        let focus = t.colour(Token::Focus).to_argb();
+        let widths = prims.iter().filter_map(|p| match p {
+            Prim::Ring {
+                argb, width, rect, ..
+            } if *argb == focus && rect.w == 400 => Some(*width),
+            _ => None,
+        });
+        let want: &[u32] = if keys { &[2] } else { &[] };
+        assert_eq!(widths.collect::<Vec<_>>(), want);
     }
 }
 
@@ -1291,6 +1300,7 @@ fn a_dialog_stands_over_its_pane() {
             ui.dialog(
                 "ask",
                 "End it?",
+                size::DIALOG_TOP,
                 |ui| {
                     ui.label("This stops.");
                 },
@@ -1311,4 +1321,95 @@ fn a_dialog_stands_over_its_pane() {
     let yes = text(&all, "yes").rect;
     assert_eq!(yes.x.0, 400.0 - 2.0 * size::S4 - 60.0);
     assert!(yes.y.0 > text(&all, "This stops.").rect.bottom().0);
+}
+
+// Proves: code that is higher than its box says how many lines follow, each step on takes from that number, and at the
+// end the line stays and says that all is shown; code that fits has no such line.
+#[test]
+fn code_that_is_cut_says_how_many_lines_follow() {
+    let steps = |n: usize| {
+        saman::entry(|b| {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let (l, _) = files(&mut e, n);
+            let mut docs = Documents::new();
+            docs.register("one", move |ui, a| {
+                let l = a.list::<File>(0)?;
+                ui.column(move |ui| {
+                    let names = ("What it runs", "code");
+                    let more = ("a.more", "Page Down");
+                    ui.code_reader(
+                        l,
+                        90.0,
+                        names,
+                        more,
+                        |_| true,
+                        |ui, f| {
+                            ui.row(move |ui| {
+                                ui.text(move |r| f.name(r).to_string());
+                            })
+                            .height(Lp(size::CODE_LINE));
+                        },
+                    );
+                });
+                Ok(())
+            });
+            let i = docs
+                .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+                .expect("open");
+            let mut said = Vec::new();
+            for _ in 0..4 {
+                for _ in 0..2 {
+                    frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+                }
+                let all = docs.boxes(docs.root(i).expect("a root"));
+                let line = all.into_iter().map(|x| x.text);
+                said.push(line.filter(|t| t.contains("line")).collect::<String>());
+                assert!(docs.read_on(&mut e, 1, "code"));
+            }
+            said
+        })
+        .unwrap()
+    };
+    // five lines are in the box, and a step is four
+    assert_eq!(
+        steps(14),
+        [
+            "9 more lines",
+            "5 more lines",
+            "1 more line",
+            "All lines shown"
+        ]
+    );
+    assert_eq!(steps(5), ["", "", "", ""]);
+}
+
+// Proves: the name of a key on a tint can be read there: it has the muted colour, not the subtle one.
+#[test]
+fn a_key_on_a_tint_can_be_read() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.key_words("Esc", "deny");
+        });
+        let muted = t.colour(Token::Muted).to_argb();
+        assert!(runs(&prims).iter().all(|r| r.2 == muted), "{theme}");
+        // the tint lies over the panel; the title row's pill has the same tint over the window's ground
+        let over = |ground: Token| {
+            let (top, under) = (
+                t.colour(Token::AttentionTint).to_argb(),
+                t.colour(ground).to_argb(),
+            );
+            // the theme's colours have their alpha in them already
+            let a = f64::from(top >> 24) / 255.0;
+            let part = |shift: u32| {
+                let of = |c: u32| f64::from((c >> shift) & 0xff);
+                ((of(top) + of(under) * (1.0 - a)).round() as u32) << shift
+            };
+            0xff00_0000 | part(16) | part(8) | part(0)
+        };
+        let least = if theme == "high-contrast" { 7.0 } else { 4.5 };
+        assert!(contrast(muted, over(Token::Panel)) >= least, "{theme}");
+        let words = t.colour(Token::AttentionFg).to_argb();
+        assert!(contrast(words, over(Token::Gap)) >= least, "{theme}");
+    }
 }

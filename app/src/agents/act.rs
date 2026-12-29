@@ -76,6 +76,13 @@ impl App {
             "agent.menu" => self.open_agent_menu(os)?,
             "agent.choose" => return self.choose_agent_act(os, arg),
             "agent.copy-setup" => return Ok(self.copied_words(os, list::SETUP)),
+            "agent.show-more" => {
+                let docs = self.docs.documents();
+                // the keys go on with what the button began
+                if docs.read_on(&mut self.engine, os, &list::card(os)) {
+                    docs.want_list(os, &list::card(os));
+                }
+            }
             "agent.dialog-no" => {
                 self.close_question(os);
             }
@@ -328,8 +335,8 @@ impl App {
         Ok(())
     }
 
-    /// Where the menu stands in the panel of window OS: at the end edge, under the selected row, or over it when there is
-    /// no room under it.
+    /// Where the menu stands in the panel of window OS: at the end edge, a little under the selected row, or over it when
+    /// there is no room under it.
     fn agent_menu_place(&self, os: u64) -> Option<(u32, u32)> {
         let docs = self.docs.docs();
         let tagged = |tag: &str| {
@@ -343,8 +350,8 @@ impl App {
         let x = whole.w.0 - size::MENU - size::S3;
         // as high as the most rows that a menu has
         let high = 3.0 * size::FIELD + 2.0 * size::S1;
-        let under = rect.bottom().0 - whole.y.0;
-        let over = rect.y.0 - whole.y.0 - high;
+        let under = rect.bottom().0 - whole.y.0 + size::S2;
+        let over = rect.y.0 - whole.y.0 - high - size::S2;
         let y = if under + high > whole.h.0 && over > 0.0 {
             over
         } else {
@@ -671,6 +678,10 @@ impl App {
             Some(Named::Enter) if tag.is_some_and(|t| *t == list::card(os)) => {
                 return Some(Changed::Nothing);
             }
+            // from a button of the card too
+            Some(Named::PageDown) if in_card => {
+                return Some(self.agents_do(os, "agent.show-more"));
+            }
             Some(Named::Escape) if !in_card && self.docs.drawer_root(os).is_some() => {
                 return Some(self.close_agents_drawer(os));
             }
@@ -882,6 +893,12 @@ agent_command!(
     "agent.answer",
     "Answer the agent",
     "Give the answer of the button that was clicked: one that the agent itself offers.",
+    KeyOnly
+);
+agent_command!(
+    "agent.show-more",
+    "Show more of what the agent asks for",
+    "Go on in a command that is longer than the card of the question. Only while the question shows.",
     KeyOnly
 );
 agent_command!(

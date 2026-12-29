@@ -43,9 +43,11 @@ tafl::model! {
 }
 
 tafl::model! {
-    /// A line of a command that the user is asked about.
+    /// A line of what the user is asked about.
     pub struct CodeLine {
         pub text: String,
+        /// The words of a question, not a command or a path.
+        pub prose: bool,
     }
 }
 
@@ -88,6 +90,8 @@ tafl::model! {
         /// The agents of another project that need the user.
         pub others: String,
         pub dialog: Keep<Option<ask::Dialog>>,
+        /// The list has two rows or more: a dialog stands under the second one.
+        pub low: bool,
         /// Where the menu of the selected agent stands, while it is open.
         pub menu: Keep<Option<(u32, u32)>>,
         /// How many agents need the user, for the strip; and whether the panel shows.
@@ -199,7 +203,9 @@ pub(super) fn install(docs: &mut mynd::Documents, os: u64, core: Core) {
         let mut built = Ok(());
         ui.card(mynd::Level::Modal, |ui| built = ui.embed(&panel(os)))
             .width(Size::Fill(1.0))
-            .height(Size::Fill(1.0));
+            .height(Size::Fill(1.0))
+            // the surface that it has in the dock
+            .fill(T::Panel);
         built
     });
 }
@@ -271,10 +277,10 @@ fn over(ui: &mut Ui, core: Core, os: u64, now: State<(usize, usize)>) {
             },
         );
         ui.switch(
-            move |r| p.dialog(r).0,
-            move |ui, dialog| {
+            move |r| (p.dialog(r).0, p.low(r)),
+            move |ui, (dialog, low)| {
                 if let Some(d) = dialog {
-                    ask::dialog(ui, d, &self::dialog(os));
+                    ask::dialog(ui, d, &self::dialog(os), *low);
                 }
             },
         );
@@ -509,10 +515,19 @@ fn agent_line(ui: &mut Ui, it: Obj<AgentLine>, wide: bool, (need, faded): (bool,
 }
 
 pub(super) fn code_line(ui: &mut Ui, it: Obj<CodeLine>) {
-    ui.text(move |r| it.text(r))
-        .style(Style::SmallCode)
-        .width(Size::Fill(1.0))
-        .wrap();
+    ui.switch(
+        move |r| it.prose(r),
+        move |ui, prose| {
+            ui.text(move |r| it.text(r))
+                .style(if *prose {
+                    Style::Label
+                } else {
+                    Style::SmallCode
+                })
+                .width(Size::Fill(1.0))
+                .wrap();
+        },
+    );
 }
 
 fn menu_line(ui: &mut Ui, it: Obj<MenuLine>) {

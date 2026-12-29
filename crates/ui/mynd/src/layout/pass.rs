@@ -176,6 +176,8 @@ pub(crate) struct Pass<'a> {
     pub windows: Vec<(BlockId, usize, usize)>,
     /// The columns whose room is another one now ([`crate::Ui::room`]).
     pub rooms: Vec<(BlockId, (usize, usize))>,
+    /// The lists with another number of lines below their view now ([`crate::Ui::code_reader`]).
+    pub rests: Vec<(BlockId, (usize, bool))>,
 }
 
 impl<'a> Pass<'a> {
@@ -199,6 +201,7 @@ impl<'a> Pass<'a> {
             content: HashMap::new(),
             windows: Vec::new(),
             rooms: Vec::new(),
+            rests: Vec::new(),
         }
     }
 
@@ -1147,6 +1150,16 @@ impl<'a> Pass<'a> {
                 };
                 self.lay.anchors.insert(b, held);
                 anchor = Some(held);
+            }
+        }
+        if let Some(rest) = n.mods.rest {
+            // (the sums are of floats: a part of a pixel is no line)
+            let below = off + sum(a, len) - height;
+            let lines = ((below - 0.5) / rest.line).ceil().max(0.0) as usize;
+            let now = (lines, off + sum(a, len) - (off - sum(0, a)) > height + 0.5);
+            self.rests.retain(|(x, _)| *x != b);
+            if self.e.peek(rest.now) != now {
+                self.rests.push((b, now));
             }
         }
         let want = if len == 0 {

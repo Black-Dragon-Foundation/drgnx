@@ -359,6 +359,8 @@ pub(crate) struct Mods {
     pub max_height: Option<f32>,
     /// A list that is only read: no row is selected, and the keys scroll it.
     pub reader: bool,
+    /// The list says how much of it is below its view ([`crate::Ui::code_reader`]).
+    pub rest: Option<Rest>,
     /// A small number on the upper corner of an icon button.
     pub badge: Option<String>,
     /// A picture before the words of a button.
@@ -415,6 +417,14 @@ pub(crate) struct RoomSteps {
     pub widths: Vec<f32>,
     pub heights: Vec<f32>,
     pub now: State<(usize, usize)>,
+}
+
+/// What a list that scrolls says of itself: NOW is how many lines, each LINE high (logical px), are below its view, and
+/// whether it is higher than its view at all. The layout writes it.
+#[derive(Clone, Copy)]
+pub(crate) struct Rest {
+    pub line: f32,
+    pub now: State<(usize, bool)>,
 }
 
 /// One block.
