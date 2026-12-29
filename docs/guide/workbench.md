@@ -94,6 +94,10 @@ that drgnx runs): commit or discard first.
   (`1. in H:…` or `1. refused (…)`). **A call is made whole or not at all:** when one change is refused, nothing of the
   call is written, the answer is an error that says so, and the other changes read `not made`. Send the whole call
   again.
+- **A private file is not changed here.** The overlay keeps the text of its drafts, so `change` refuses a call that
+  would change a file that is on the deny list, has the name of a secret file, or that git ignores, and a file that the
+  hub cannot ask about now. Nothing of the call is written. Use your own edit tool for such a file. A file that only a
+  glob of `replace` named is left out.
 - **A place with no hash is refused** for an agent: `path` with `lines` or with `after` above 0, and `path:line` or
   `path:A-B` of `replace` and of the `def` of `rename`, `signature` and `move`. Line numbers prove nothing about the text,
   and the agents of one session share one key, so the hub cannot know which of them saw the lines. The refusal writes

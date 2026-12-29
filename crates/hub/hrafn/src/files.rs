@@ -723,22 +723,8 @@ pub(crate) fn visible_flags(flags: u8, include_ignored: bool, caller: Caller) ->
     include_ignored || flags & NAME_DOT == 0
 }
 
-/// What a secret looks like inside a file: a private key block with the start of its body (a header alone, in prose, is
-/// none), a cloud key id, a GitHub token, a Slack token.
-static SECRET_CONTENT: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
-    regex::RegexSet::new([
-        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\r?\n[A-Za-z0-9+/=]{16,}",
-        r"\bAKIA[0-9A-Z]{16}\b",
-        r"\bgh[pousr]_[A-Za-z0-9]{36,}",
-        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-    ])
-    .expect("fixed patterns")
-});
-
-/// Whether BYTES hold a secret ([`SECRET_CONTENT`]): the file is not listed, whatever its name.
-pub fn secret_content(bytes: &[u8]) -> bool {
-    SECRET_CONTENT.is_match(&String::from_utf8_lossy(bytes))
-}
+/// Whether BYTES hold a secret: the file is not listed, whatever its name. The rule is [`stig::secret::content`].
+pub use stig::secret::content as secret_content;
 
 fn is_test(path: &str) -> bool {
     let mut comps: Vec<&str> = path.split('/').collect();

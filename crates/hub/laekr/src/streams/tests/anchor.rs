@@ -699,16 +699,15 @@ case!(a_returned_patch_takes_the_disk_first, b, {
     let p = proj("v0\n", b).await;
     p.tool_text("v0\n").await;
     p.write(b, "v0\nX\n");
-    let (dir, s) = (p.dir.clone(), p.trunk);
-    p.svc
-        .call(move |b, st| {
-            let key = crate::streams::sessions::repo_branch(b, &dir, "main");
-            let writes = [("a.txt".to_owned(), Some(b"v0\nX\nA\n".to_vec()))];
-            crate::streams::returned::record_returned(b, st, &key, &dir, &writes, None, "desk")
-                .unwrap();
-        })
-        .await
-        .unwrap();
+    let (svc, dir, s) = (p.svc.clone(), p.dir.clone(), p.trunk);
+    crate::clock::blocking(move |b| {
+        let key = crate::streams::sessions::repo_branch(b, &dir, "main");
+        let writes = [("a.txt".to_owned(), Some(b"v0\nX\nA\n".to_vec()))];
+        svc.record_returned(b, &key, &dir, &writes, None, "desk")
+            .unwrap();
+    })
+    .await
+    .unwrap();
     let disk = p.disk_events().await;
     let has = |c: char| {
         disk.iter()
@@ -740,7 +739,13 @@ async fn claimed_after_outside_change(p: &Proj, b: &saman::Blocking, before: boo
         };
         let start = before.then(|| Start {
             mark: tree.mark(b, &cause).unwrap(),
-            tree: crate::snapshot::write_tree_before(b, &checkpoints, &dir, "a1").unwrap(),
+            tree: crate::snapshot::write_tree_before(
+                b,
+                &crate::snapshot::Checkpoints::unguarded(checkpoints.clone()),
+                &dir,
+                "a1",
+            )
+            .unwrap(),
             checkpoints: checkpoints.clone(),
             before_run: true,
         });
@@ -796,7 +801,13 @@ case!(a_claim_after_the_stream_moved_is_unsure, b, {
             .unwrap();
         Start {
             mark: tree.mark(b, &c).unwrap(),
-            tree: crate::snapshot::write_tree_before(b, &at, &dir, "a1").unwrap(),
+            tree: crate::snapshot::write_tree_before(
+                b,
+                &crate::snapshot::Checkpoints::unguarded(at.clone()),
+                &dir,
+                "a1",
+            )
+            .unwrap(),
             checkpoints: at,
             before_run: true,
         }
@@ -1492,6 +1503,11 @@ impl Proj {
 
     /// What `streams/text` answers for the file.
     async fn text_method(&self) -> Result<Option<String>, String> {
+        self.text_method_as(false).await
+    }
+
+    /// What `streams/text` answers for the file, to an agent with NAMED, else to the user.
+    async fn text_method_as(&self, named: bool) -> Result<Option<String>, String> {
         let p = runstav::methods::streams::TextParams {
             stream: self.trunk.0,
             path: "a.txt".to_owned(),
@@ -1499,10 +1515,73 @@ impl Proj {
             max_bytes: None,
         };
         self.svc
-            .text(p, false)
+            .text(p, named)
             .await
             .map(|(answer, ..)| answer.text)
             .map_err(|e| e.message().to_owned())
+    }
+}
+
+// a runner's patch of a private file is applied, and the stream takes no text of it, neither old nor new
+case!(a_returned_patch_of_a_private_file_is_not_taken, b, {
+    for word in [Privacy::Denied, Privacy::Ignored, Privacy::NotKnown] {
+        let p = proj("v0\n", b).await;
+        p.answers(&Arc::new(std::sync::Mutex::new(word)));
+        p.write(b, "made-up before\n");
+        let (svc, dir) = (p.svc.clone(), p.dir.clone());
+        crate::clock::blocking(move |b| {
+            let key = crate::streams::sessions::repo_branch(b, &dir, "main");
+            let writes = [("a.txt".to_owned(), Some(b"made-up after\n".to_vec()))];
+            svc.record_returned(b, &key, &dir, &writes, None, "desk")
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let held = p.held().await;
+        assert!(!held.contains("made-up"), "{word:?}: {held}");
+    }
+});
+
+case!(an_agent_gets_no_secret_that_is_read_from_the_disk, b, {
+    let mut p = proj("v0\n", b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    // made up, and in two parts so that no scanner takes the source for a key
+    p.type_text(b, &mut r, concat!("AKIA", "ABCDEFGHIJKLMNOP"));
+    p.save(b, &mut r);
+    p.intake().await;
+    let users = p.text_method().await;
+    assert!(
+        matches!(&users, Ok(Some(t)) if t.contains("ABCDEFGHIJKLMNOP")),
+        "{users:?}"
+    );
+    let agents = p.text_method_as(true).await;
+    assert!(
+        matches!(&agents, Err(why) if why.contains("has a secret inside")),
+        "{agents:?}"
+    );
+});
+// what the hub said of a document is not said of its next version: a secret that is typed after a look is seen
+case!(a_secret_typed_after_a_look_is_seen_at_the_next_look, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "made-up ");
+    p.intake().await;
+    assert_eq!(p.secrets_seen().await, 0);
+    // made up, and in two parts so that no scanner takes the source for a key
+    p.type_text(b, &mut r, concat!("AKIA", "ABCDEFGHIJKLMNOP"));
+    p.intake().await;
+    assert_eq!(p.secrets_seen().await, 1);
+});
+
+impl Proj {
+    /// How many documents of the trunk an agent's look at the whole stream holds back for a secret.
+    async fn secrets_seen(&self) -> usize {
+        let p = StreamRef {
+            stream: self.trunk.0,
+        };
+        let (_, names) = self.svc.status(p, true).await.unwrap();
+        names.unwrap().secrets()
     }
 }
 
@@ -2541,7 +2620,12 @@ impl Proj {
             };
             let start = Start {
                 mark: tree.mark(b, &cause)?,
-                tree: crate::snapshot::write_tree_before(b, checkpoints.path(), &dir, "a1")?,
+                tree: crate::snapshot::write_tree_before(
+                    b,
+                    &crate::snapshot::Checkpoints::unguarded(checkpoints.path().to_path_buf()),
+                    &dir,
+                    "a1",
+                )?,
                 checkpoints: checkpoints.path().to_path_buf(),
                 before_run: true,
             };
@@ -2866,7 +2950,13 @@ case!(only_a_file_that_the_call_named_is_the_agents_alone, b, {
             };
             let start = Start {
                 mark: tree.mark(b, &cause).unwrap(),
-                tree: crate::snapshot::write_tree_before(b, &checkpoints, &dir, "a1").unwrap(),
+                tree: crate::snapshot::write_tree_before(
+                    b,
+                    &crate::snapshot::Checkpoints::unguarded(checkpoints.clone()),
+                    &dir,
+                    "a1",
+                )
+                .unwrap(),
                 checkpoints,
                 before_run: true,
             };

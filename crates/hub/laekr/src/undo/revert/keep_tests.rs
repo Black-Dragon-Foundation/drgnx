@@ -17,7 +17,7 @@ struct Fx {
     d: tempfile::TempDir,
     top: PathBuf,
     cwd: PathBuf,
-    checkpoints: PathBuf,
+    checkpoints: snapshot::Checkpoints,
     svc: Arc<Service>,
 }
 
@@ -25,7 +25,7 @@ async fn fx(below: &str) -> Fx {
     let d = tempfile::tempdir().unwrap();
     let top = d.path().join("work");
     let cwd = top.join(below);
-    let checkpoints = d.path().join("checkpoints");
+    let checkpoints = snapshot::Checkpoints::unguarded(d.path().join("checkpoints"));
     eitri::fs::create_dir_all_async(&cwd).await.unwrap();
     eitri::fs::create_dir_all_async(top.join(".git"))
         .await
@@ -257,7 +257,7 @@ fn a_revert_tells_of_a_text_that_its_write_set_aside() {
                 message: None,
                 acp_before: None,
             };
-            let (written, _, aside) = write_files(b, &saved).unwrap();
+            let (written, _, aside) = write_files(b, &f.checkpoints, &saved).unwrap();
             assert_eq!(written, [PathBuf::from("a.txt")]);
             let (path, note) = aside.first().expect("the text set aside is told");
             assert_eq!(path, Path::new("a.txt"));

@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+[features]
+# the four functions that no product code may call yet (`snapshot`, `mirror`, `ingest_commit`, `materialise`)
+test-hooks = []
 
 [dependencies]
 villa.workspace = true

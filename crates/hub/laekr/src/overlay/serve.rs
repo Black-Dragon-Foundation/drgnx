@@ -2,10 +2,12 @@
 //! caller's session in the folder it works in. The tools (`verk::change`, `verk::tx`) check the call's shape and ask the hub
 //! ([`verk::Hub::workbench`]); the hub's CLI and its methods call the same function.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use hefill::apply::{Change, Outcome, Target};
 use hefill::handle::Checkout;
+use muninn::host::{EDITOR_WAIT, EditorTexts};
 use runstav::methods::workbench::{
     HoldsAnswer, HoldsParams, ImportSpec, WorkbenchAnswer, WorkbenchParams,
 };
@@ -35,6 +37,19 @@ fn refused(text: impl Into<String>) -> WorkbenchAnswer {
     }
 }
 
+/// The editor's unsaved text as ASKED gives it, within the limit of a search. Without it the call does nothing: a write
+/// over text that the user has not saved cannot be taken back.
+pub(super) async fn unsaved_within(
+    asked: impl Future<Output = villa::Result<EditorTexts>>,
+) -> villa::Result<EditorTexts> {
+    // timer: deadline — a store that is held or a disk that is stuck sends no event about it
+    match crate::clock::timeout(EDITOR_WAIT, asked).await {
+        Ok(told) => told,
+        Err(_) => Err(villa::Error::timeout(
+            "the editor's unsaved text did not come within 1 s, so nothing is done: send the call again",
+        )),
+    }
+}
 /// Who calls: the agent itself, whose commit asks the user's matrix, or the user (the wire methods, user class), who is
 /// the one that the matrix asks. Paths, the deny list and unsaved text hold for both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,7 +273,7 @@ async fn check(
     if let Err(why) = door_of_files(f, svc, seat, only.as_deref()).await {
         return Ok(refused(why));
     }
-    let unsaved = f.editor_unsaved(&seat.root).await?;
+    let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     let verdict = svc
         .overlay_check(seat, f.parser_set(), commands, unsaved, only)
         .await?;
@@ -518,7 +533,7 @@ async fn patch(
     if let Err(why) = super::door::paths(f, &seat.root, patch.paths()).await {
         return Ok(refused(why));
     }
-    let unsaved = f.editor_unsaved(&seat.root).await?;
+    let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     let (out, changes) = svc.overlay_patch(seat, patch).await?;
     Ok(answer(&changes, out, &unsaved, &seat.checkout))
 }
@@ -537,7 +552,7 @@ async fn outcomes(
     if let Err(why) = super::door::paths(f, &seat.root, paths).await {
         return Ok(refused(why));
     }
-    let unsaved = f.editor_unsaved(&seat.root).await?;
+    let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     let out = svc.overlay_edit(seat, changes.clone()).await?;
     Ok(answer(&changes, out, &unsaved, &seat.checkout))
 }
@@ -634,7 +649,7 @@ async fn commit(
     if let Err(why) = door_of_files(f, svc, seat, Some(&files)).await {
         return Ok(refused(format!("nothing is written: {why}")));
     }
-    let unsaved = f.editor_unsaved(&seat.root).await?;
+    let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     if by == By::Agent {
         if let Err(why) = svc.overlay_ready(seat, token, &unsaved).await? {
             return not_committed(svc, seat, why).await;
@@ -652,7 +667,7 @@ async fn commit(
                 seat,
                 token.to_owned(),
                 git_commit,
-                f.editor_unsaved(&seat.root),
+                unsaved_within(f.editor_unsaved(&seat.root)),
                 |files| super::door::paths(f, &seat.root, files),
             )
             .await?

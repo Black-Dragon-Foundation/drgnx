@@ -23,6 +23,12 @@ local answers = {
     { "file.compare", "See your text" }, { "file.look-again", "Try again" } },
   save = { cap = true,
     { "file.save", "Try again" } },
+  -- no copy of the text would be kept: the choice is asked once more, and the key with the cap goes back. The keys are
+  -- on that button also when the arm of the question before had them (`focus`).
+  lose = { cap = true, focus = true,
+    { "file.go-back", "Go back" }, { "file.keep-disk", "Lose my text" } },
+  ["lose-tab"] = { cap = true, focus = true,
+    { "file.go-back", "Go back" }, { "file.close-changed", "Lose my text" } },
 }
 
 ui.present("Strip", function(ui, s)
@@ -44,12 +50,13 @@ ui.present("Strip", function(ui, s)
           ui.text(function() return s.rest end, rest)
         end)
       end)
-      -- the warning before a choice that takes the whole file: a row of its own in a narrow pane, and never cut
-      if ask == "whole" or ask == "text" then
+      -- the warning before a choice that takes a whole text: a row of its own in a narrow pane, and never cut
+      if ask == "whole" or ask == "text" or ask == "lose" or ask == "lose-tab" then
         ui.text(function() return s.warns end, { style = "label", colour = "muted", wrap = true })
       end
       for i, b in ipairs(buttons) do
-        ui.button(b[1], s, { small = true, quiet = i > 1, words = b[2], cap = i == 1 and buttons.cap and "↵" or nil })
+        ui.button(b[1], s, { small = true, quiet = i > 1, words = b[2], cap = i == 1 and buttons.cap and "↵" or nil,
+          autofocus = i == 1 and buttons.focus or nil })
       end
     end)
   end)

@@ -39,6 +39,8 @@ pub const MANIFEST_MAX: usize = 100_000;
 /// code what-if changed is measured from them.
 pub struct DirTrees {
     pub root: PathBuf,
+    /// The hub's checkpoints, for the rule of the trees that a fork's restore writes.
+    checkpoints: Option<eykt::snapshot::Checkpoints>,
     made: Mutex<HashMap<PathBuf, BTreeMap<String, u64>>>,
 }
 
@@ -72,9 +74,10 @@ pub fn sweep(b: &saman::Blocking, root: &Path) {
 }
 
 impl DirTrees {
-    pub fn new(root: PathBuf) -> DirTrees {
+    pub fn new(root: PathBuf, checkpoints: Option<eykt::snapshot::Checkpoints>) -> DirTrees {
         DirTrees {
             root,
+            checkpoints,
             made: Mutex::default(),
         }
     }
@@ -143,6 +146,11 @@ impl Trees for DirTrees {
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
             let target = w.clone();
+            let trees = self
+                .checkpoints
+                .as_ref()
+                .ok_or_else(|| villa::Error::invalid("the store is not open yet".to_string()))?
+                .at(snap.checkpoints.clone());
             let r = crate::clock::blocking(move |b| {
                 let what = crate::timeline::snapshot::Restore {
                     to: &snap.tree,
@@ -150,13 +158,7 @@ impl Trees for DirTrees {
                     extra: &[],
                     restorable: &|p| las::restorable(p, &[]),
                 };
-                crate::timeline::snapshot::restore_into(
-                    b,
-                    &snap.checkpoints,
-                    &snap.source,
-                    &target,
-                    &what,
-                )
+                crate::timeline::snapshot::restore_into(b, &trees, &snap.source, &target, &what)
             })
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))??;

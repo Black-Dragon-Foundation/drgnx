@@ -5,9 +5,43 @@
 use crate::front::Front;
 use runstav::methods::files::{Privacy, PrivateAnswer, PrivateParams};
 use runstav::wire::{Error, ErrorCode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+/// The questions that run now. Equal ones at the same moment are one question, and each caller gets its answer; nothing is
+/// kept of one that ended, so who comes after it asks anew.
+pub(crate) struct Questions<K, V> {
+    open: Mutex<HashMap<K, Arc<OnceLock<V>>>>,
+}
+
+impl<K, V> Default for Questions<K, V> {
+    fn default() -> Self {
+        Questions {
+            open: Mutex::default(),
+        }
+    }
+}
+
+impl<K: Hash + Eq + Clone, V: Clone> Questions<K, V> {
+    fn ask(&self, key: K, ask: impl FnOnce() -> V) -> V {
+        let cell = saman::lock(&self.open)
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let answer = cell.get_or_init(|| {
+            let answer = ask();
+            saman::lock(&self.open).remove(&key);
+            answer
+        });
+        answer.clone()
+    }
+}
+
+/// The questions to git what it ignores: the repository and the names in it; none is an answer that git did not give.
+pub(crate) type GitQuestions = Questions<(PathBuf, Vec<PathBuf>), Option<BTreeSet<PathBuf>>>;
 
 /// What git says of a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,9 +72,10 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
     // none: nobody knows now what the user keeps out
     let denied = f.search.refusals(paths.clone()).await.ok();
     let asked = paths.clone();
+    let questions = f.git_questions.clone();
     let (named, git) = crate::clock::blocking(move |b| {
         let named: Vec<bool> = asked.iter().map(|p| secret_name(b, p)).collect();
-        (named, git_says(b, &asked))
+        (named, git_says(b, &questions, &asked))
     })
     .await
     .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
@@ -116,8 +151,8 @@ fn names(b: &saman::Blocking, path: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// What git says of each of PATHS, one question for each repository: the one of the nearest folder above the file that
-/// holds a `.git`.
-fn git_says(b: &saman::Blocking, paths: &[PathBuf]) -> Vec<Git> {
+/// holds a `.git`. Equal ones that QUESTIONS has running are joined.
+fn git_says(b: &saman::Blocking, questions: &GitQuestions, paths: &[PathBuf]) -> Vec<Git> {
     let mut says = vec![Git::default(); paths.len()];
     let mut asks: BTreeMap<PathBuf, Vec<(usize, PathBuf)>> = BTreeMap::new();
     for (i, path) in paths.iter().enumerate() {
@@ -136,19 +171,108 @@ fn git_says(b: &saman::Blocking, paths: &[PathBuf]) -> Vec<Git> {
         }
     }
     for (top, files) in asks {
-        let rels: Vec<&Path> = files.iter().map(|(_, rel)| rel.as_path()).collect();
-        let ignored = stofn::git::ignored(b, &top, &rels);
-        if let Err(e) = &ignored {
-            tracing::warn!("git does not say what it ignores in {}: {e}", top.display());
-        }
+        let rels: Vec<PathBuf> = files.iter().map(|(_, rel)| rel.clone()).collect();
+        let ignored = questions.ask((top.clone(), rels.clone()), || {
+            let rels: Vec<&Path> = rels.iter().map(PathBuf::as_path).collect();
+            stofn::git::ignored(b, &top, &rels)
+                .inspect_err(|e| {
+                    tracing::warn!("git does not say what it ignores in {}: {e}", top.display());
+                })
+                .ok()
+        });
         for (i, rel) in &files {
             let word = match &ignored {
-                Ok(set) if set.contains(rel) => Git::Ignored,
-                Ok(_) => Git::NotIgnored,
-                Err(_) => Git::NotKnown,
+                Some(set) if set.contains(rel) => Git::Ignored,
+                Some(_) => Git::NotIgnored,
+                None => Git::NotKnown,
             };
             says[*i] = says[*i].max(word);
         }
     }
     says
+}
+
+/// The rule of the trees of the agents' steps ([`laekr::snapshot::KeepOut`]): a tree holds no copy of a file of the
+/// deny list. The names of secrets and what git ignores are left out by the trees themselves.
+struct KeptOut(Weak<Front>);
+
+impl KeptOut {
+    fn front(&self) -> villa::Result<Arc<Front>> {
+        let front = self.0.upgrade();
+        front.ok_or_else(|| villa::Error::cancelled("the hub is ending"))
+    }
+}
+
+impl laekr::snapshot::KeepOut for KeptOut {
+    fn reaches(&self, b: &saman::Blocking, worktree: &Path) -> villa::Result<bool> {
+        let root = eitri::fs::canonicalize(b, worktree)?;
+        let front = self.front()?;
+        let asked = saman::apart(b, "checkpoints:deny", async move {
+            front.search.deny_reaches(&root).await
+        })?;
+        asked.map_err(|e| villa::Error::unavailable(e.message))
+    }
+
+    fn kept_out(
+        &self,
+        b: &saman::Blocking,
+        worktree: &Path,
+        paths: &[PathBuf],
+    ) -> villa::Result<Vec<bool>> {
+        let front = self.front()?;
+        let asked = paths.iter().map(|p| worktree.join(p)).collect();
+        let whys = saman::apart(b, "checkpoints:deny", async move {
+            front.search.refusals(asked).await
+        })?;
+        let whys = whys.map_err(|e| villa::Error::unavailable(e.message))?;
+        Ok(whys.iter().map(Option::is_some).collect())
+    }
+}
+
+/// DIR, the hub's checkpoints folder, with its rule: its trees hold no copy of a file that the user keeps out.
+pub(crate) fn checkpoints(front: &Arc<Front>, dir: PathBuf) -> laekr::snapshot::Checkpoints {
+    let rule = KeptOut(Arc::downgrade(front));
+    laekr::snapshot::Checkpoints::new(dir, Arc::new(rule))
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: forced order: the first question runs until the second one stands at it.
+
+    use super::*;
+
+    #[test]
+    fn equal_questions_at_one_moment_are_asked_once_and_a_later_one_anew() {
+        saman::entry(|b| {
+            let questions: Arc<Questions<u8, u32>> = Arc::default();
+            let (started, is_running) = std::sync::mpsc::channel();
+            let (end, ended) = std::sync::mpsc::channel::<()>();
+            let ask = {
+                let questions = questions.clone();
+                move |b: &saman::Blocking| {
+                    questions.ask(1, || {
+                        started.send(()).unwrap();
+                        saman::recv(b, &ended).unwrap();
+                        1
+                    })
+                }
+            };
+            let first = saman::spawn_thread("test:first", ask).unwrap();
+            saman::recv(b, &is_running).unwrap();
+            let second = {
+                let questions = questions.clone();
+                saman::spawn_thread("test:second", move |_| questions.ask(1, || 2)).unwrap()
+            };
+            // the second caller holds the running question (the map, the first and itself), or has asked on its own
+            let holders = || saman::lock(&questions.open).get(&1).map(Arc::strong_count);
+            while holders() < Some(3) && !second.is_finished() {
+                std::thread::yield_now();
+            }
+            end.send(()).unwrap();
+            assert_eq!(saman::join(b, first).unwrap(), 1);
+            assert_eq!(saman::join(b, second).unwrap(), 1);
+            assert_eq!(questions.ask(1, || 3), 3, "nothing is kept");
+        })
+        .unwrap();
+    }
 }

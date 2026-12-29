@@ -25,7 +25,7 @@ use spor::{
     CoarseWhy, Kept, Store, StreamState, UndoScope, WriterKind, WriterSpec, id_str, parse_id,
 };
 
-use super::door::{self, Names};
+use super::door::{self, Judge, Names};
 use super::edit::{Agent, ids_of, version_of};
 use super::journals::{files_in, is_of};
 use super::{Places, Service};
@@ -228,11 +228,11 @@ impl Service {
         p: StreamRef,
         named: bool,
     ) -> villa::Result<(Status, Option<Names>)> {
-        let journals = self.journals();
+        let (journals, secrets) = (self.journals(), self.secrets.clone());
         self.call(move |b, st| {
             let s = StreamId(p.stream);
             let names = named
-                .then(|| Names::read(b, st, s, &journals))
+                .then(|| Names::read(b, st, s, &journals, Judge::All(&secrets)))
                 .transpose()?;
             let stream = view(st, s)?;
             let version = st.version()?;
@@ -304,11 +304,12 @@ impl Service {
         named: bool,
     ) -> villa::Result<(Vec<Event>, Vec<String>, Option<Names>)> {
         let (from, journals) = (version_of(&p.from)?, self.journals());
+        let secrets = self.secrets.clone();
         self.call(move |b, st| {
             let s = StreamId(p.stream);
             st.stream(s)?;
             let names = named
-                .then(|| Names::read(b, st, s, &journals))
+                .then(|| Names::read(b, st, s, &journals, Judge::All(&secrets)))
                 .transpose()?;
             let events = st.events(b, s, p.doc.map(DocId), &from)?;
             Ok((events, ids_of(&st.stream_version(b, s)?), names))
@@ -331,7 +332,7 @@ impl Service {
                 let s = StreamId(p.stream);
                 let info = st.stream(s)?;
                 let names = named
-                    .then(|| Names::read(b, st, s, &journals))
+                    .then(|| Names::read(b, st, s, &journals, Judge::At(&at)))
                     .transpose()?;
                 let doc = st.paths(b, s)?.get(&at).copied();
                 // a fork's text is not the text of the checkout: only a trunk has its file on the disk
@@ -360,6 +361,11 @@ impl Service {
             .await??;
         if let Some(branch) = on_disk {
             let text = self.disk_text(branch, path).await?;
+            // NAMED: the reader is an agent, and the store has no events of this file for the door to judge
+            let secret = |t: &str| stig::secret::content(t.as_bytes());
+            if named && text.as_deref().is_some_and(secret) {
+                return Err(villa::Error::refused(door::SECRET));
+            }
             answer.bytes = text.as_ref().map(|t| t.len() as u64);
             answer.text = text;
         }
@@ -405,7 +411,7 @@ impl Service {
         let journals = self.journals();
         self.call(move |b, st| {
             let s = StreamId(stream);
-            let names = Names::read(b, st, s, &journals)?;
+            let names = Names::read(b, st, s, &journals, Judge::At(Path::new(&path)))?;
             let doc = st.paths(b, s)?.get(Path::new(&path)).copied();
             Ok((doc, names))
         })

@@ -311,6 +311,7 @@ impl Live {
                     home: p("home"),
                     config: p("config"),
                     hub: p("hub"),
+                    checkpoints: snapshot::Checkpoints::unguarded(p("hub").join("checkpoints")),
                 }),
                 "live",
             );

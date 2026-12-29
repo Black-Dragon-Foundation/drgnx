@@ -80,25 +80,12 @@ impl ReturnedHistory for Histories {
             return Ok(());
         };
         let branch = laekr::streams::sessions::repo_branch(b, tree, &branch);
-        let (root, writes) = (tree.to_path_buf(), writes.to_vec());
-        let (session, runner) = (session.map(str::to_owned), runner.to_owned());
         if let Err(e) = svc.read_journals(b) {
             tracing::warn!("the typing before a returned patch is not taken: {e}");
         }
-        svc.call_sync(b, move |b, st| {
-            laekr::streams::returned::record_returned(
-                b,
-                st,
-                &branch,
-                &root,
-                &writes,
-                session.as_deref(),
-                &runner,
-            )
-        })
-        .and_then(|r| r)
-        .map(|_| ())
-        .map_err(|e| crate::runners::returned::Unrecorded::Failed(e.to_string()))
+        svc.record_returned(b, &branch, tree, writes, session, runner)
+            .map(|_| ())
+            .map_err(|e| crate::runners::returned::Unrecorded::Failed(e.to_string()))
     }
 
     fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool {

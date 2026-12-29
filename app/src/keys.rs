@@ -590,7 +590,9 @@ impl App {
             "file.show-kept" => self.show_kept(os),
             "notices.copy-path" => self.copy_notice_path(os, None),
             "strip.focus" | "file.compare" | "file.keep-mine" | "file.keep-disk"
-            | "file.close-changed" | "file.look-again" => self.strip_command(os, id, None),
+            | "file.close-changed" | "file.look-again" | "file.go-back" => {
+                self.strip_command(os, id, None)
+            }
             "focus.next" | "focus.previous" => {
                 let docs = self.docs.documents();
                 docs.walk_focus(os, id == "focus.previous");

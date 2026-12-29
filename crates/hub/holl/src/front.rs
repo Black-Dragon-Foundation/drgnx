@@ -137,6 +137,8 @@ pub struct Front {
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
+    /// The questions to git of `files/private` that run now.
+    pub(crate) git_questions: Arc<crate::private::GitQuestions>,
     /// The hub's stop tree: every long-lived owner the hub starts is started through it and ends with the hub's stop, last
     /// started first (`docs/develop/hub.md`, "The stop"). It ends only through [`Front::end`].
     pub tree: saman::tree::Tree,
@@ -332,6 +334,7 @@ impl Front {
             bus,
             streams: laekr::streams::Hub::default(),
             browser_nevers: crate::browser::nevers::Nevers::default(),
+            git_questions: Arc::default(),
             tools,
             tool_hub,
             runner_jobs: crate::runners_jobs::RunnerJobs::new(services.clone()),

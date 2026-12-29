@@ -304,6 +304,12 @@ whole, and the button copies it. A save that set another text aside has one such
 
 - **A choice** is a job (`App::choose_text`): it asks for the state first, so a second press does nothing. A text that leaves
   the window is in a file of its own (`skra::KeptText`) before the document lets go of it.
+- **A choice that takes the text out** (`file.keep-disk`, `file.close-changed`) asks the hub `files/private` first
+  (`App::ask_to_lose`, `App::loses_told`). Only for a `normal` file is the text kept and the choice made. For another word,
+  or none, nothing is written: the strip has the word `lose` or `lose-tab`, says that the text is gone then, and its first
+  button is `file.go-back`. The same command once more takes the text with no copy, and the journal of the file is asked
+  for, so that it lets go of the text too. The choice that waits is in `Told::losing`, by document; it ends with the
+  question of the file, with `file.go-back` and with Esc.
 - **"Keep mine"** is a merge with the user's side at each conflict ([documents](documents.md), "The file changed"). When the two
   texts cannot be joined (`Document::keeps_whole`), the strip has the word `whole` and other words, as the whole text stays then.
 - **A save** while the strip asks writes nothing: `App::save_asks` gives the keys to the strip's first button, and the status

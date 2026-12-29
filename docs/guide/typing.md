@@ -167,7 +167,8 @@ With unsaved text, the editor compares the lines:
 - "Keep my text" keeps your whole text over the file of the other branch.
 - After each of these choices nothing is written until you save.
 - "Put the file back" keeps your text too. The file is there again when you save.
-- "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first.
+- "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first, but
+  not for a private file ([Kept texts](#kept-texts)).
 - When you go back to the branch that your text was made on, and the text of that file has no other change, your text comes
   back by itself.
 
@@ -178,6 +179,7 @@ With unsaved text, the editor compares the lines:
 | keep your text | `file.keep-mine` | | |
 | keep the file's text | `file.keep-disk` | | |
 | close the tab of a file that is gone | `file.close-changed` | | |
+| keep your text, when the strip asks once more | `file.go-back` | | |
 | look at the file again | `file.look-again` | | |
 | open the files that ask and that no pane shows | `file.open-changed` | | |
 | see the kept texts | `file.show-kept` | | |
@@ -192,3 +194,13 @@ long as a file asks: click the words to open the file, or the list when there ar
 `file.show-kept` lists the texts that you did not save and that left their window: the file, how many lines are different, why
 it was kept, and when. `enter` opens the file and compares the two. The key for a copy copies the text. drgnx never deletes a
 kept text. They are in the folder `kept` beside the safety copies ([drgnx's folders](folders.md)).
+
+A private file (git ignores it, it is on your deny list, or it has the name of a secret file) has no kept text. When you
+choose "Keep the file's", "Show the file" or "Close the tab" for such a file, the strip asks once more: your text will be
+lost, and you cannot get it back. "Go back" (or `escape`) keeps your text in the window. "Lose my text" takes it out. The
+strip asks the same when drgnx cannot tell whether the file is private, and when your text, or the file's text that you
+started from, has a secret inside (a key or a token), whatever the file's name is.
+
+For a text with a secret inside, the strip says: "So drgnx does not keep your unsaved text for you, and it will be lost.
+The history on this computer can still hold parts of what you typed." The history took your typing before it was known
+that the text has a secret.

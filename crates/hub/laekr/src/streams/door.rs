@@ -1,5 +1,6 @@
 //! The deny list at the stream methods that an agent may call. A stream holds the text of the user's files, so an agent gets
 //! of a document what it would get of the file: nothing, while the list keeps one of the paths out that the document had.
+//! Nothing too of a document whose text holds a secret ([`stig::secret::content`]), whatever its name.
 //! The user's own editor has its whole view, and is not asked about here.
 //!
 //! A stream knows its files by their paths below a project, and a trunk by the name of its branch only, so two projects on
@@ -9,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use runstav::registry::Class;
 use runstav::wire::{Error, ErrorCode};
@@ -87,6 +89,97 @@ pub(super) struct Names {
     docs: BTreeMap<DocId, Doc>,
     /// The documents that each event says something of.
     of: BTreeMap<EventId, BTreeSet<DocId>>,
+    /// The documents whose text holds a secret, now or in an event of theirs: of those that [`Judge`] names.
+    secret: BTreeSet<DocId>,
+}
+
+/// How many events gave a document text, and the last of them.
+type DocVersion = (usize, EventId);
+
+/// What the content rule said of each document of each stream, for the version of it that was read. A document that has
+/// other events is judged again, so an entry is never a wrong answer. (A text that is zeroed in place keeps its events
+/// and stays kept out: the side that shows less.)
+pub(super) type Secrets = Mutex<BTreeMap<(StreamId, DocId), (DocVersion, bool)>>;
+
+/// Which documents of a stream the content rule is asked about: the work and the memory of a text are spent only on
+/// what the call can give.
+pub(super) enum Judge<'a> {
+    /// The document at the path that the call names: the others are not given.
+    At(&'a Path),
+    /// Each document, from what was said of the same version of it before.
+    All(&'a Secrets),
+}
+
+/// The documents of S, of those that JUDGE names, whose text holds a secret. EVENTS are the stream's, LIVE its paths.
+fn secret_docs(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    events: &[Event],
+    live: &BTreeMap<PathBuf, DocId>,
+    judge: Judge<'_>,
+) -> BTreeSet<DocId> {
+    let mut versions: BTreeMap<DocId, DocVersion> = BTreeMap::new();
+    for ev in events {
+        if let Op::Insert { doc, .. } | Op::Delete { doc, .. } = &ev.op {
+            let v = versions.entry(*doc).or_insert((0, ev.id));
+            *v = (v.0 + 1, ev.id);
+        }
+    }
+    let (docs, cache): (BTreeSet<DocId>, _) = match judge {
+        Judge::At(path) => (live.get(path).into_iter().copied().collect(), None),
+        Judge::All(cache) => (
+            versions.keys().chain(live.values()).copied().collect(),
+            Some(cache),
+        ),
+    };
+    let mut secret = BTreeSet::new();
+    let mut unsaid = BTreeSet::new();
+    for doc in docs {
+        // a document with no event (its text is in a snapshot) has no version: it is judged each time
+        let said = cache.zip(versions.get(&doc)).and_then(|(cache, version)| {
+            let cache = saman::lock(cache);
+            let (of, said) = cache.get(&(s, doc))?;
+            (of == version).then_some(*said)
+        });
+        match said {
+            Some(true) => {
+                secret.insert(doc);
+            }
+            Some(false) => {}
+            None => {
+                unsaid.insert(doc);
+            }
+        }
+    }
+    for ev in events {
+        if let Op::Insert { doc, text, .. } | Op::Delete { doc, text, .. } = &ev.op
+            && unsaid.contains(doc)
+            && stig::secret::content(text.as_bytes())
+        {
+            secret.insert(*doc);
+        }
+    }
+    // a secret that was typed key by key is in the whole text only
+    for (path, doc) in live {
+        // a document with no text to give has nothing to leave out
+        if unsaid.contains(doc)
+            && !secret.contains(doc)
+            && let Ok(Some(text)) = st.text(b, s, path)
+            && stig::secret::content(&text)
+        {
+            secret.insert(*doc);
+        }
+    }
+    if let Some(cache) = cache {
+        let mut cache = saman::lock(cache);
+        for doc in unsaid {
+            if let Some(version) = versions.get(&doc) {
+                cache.insert((s, doc), (*version, secret.contains(&doc)));
+            }
+        }
+    }
+    secret
 }
 
 impl Names {
@@ -96,6 +189,7 @@ impl Names {
         st: &mut Store,
         s: StreamId,
         journals: &Path,
+        judge: Judge<'_>,
     ) -> villa::Result<Names> {
         let parent = st.stream(s)?.parent;
         let mut trunk = st.stream(s)?;
@@ -118,6 +212,7 @@ impl Names {
             _ => BTreeSet::new(),
         };
         let live = st.paths(b, s)?;
+        let secret = secret_docs(b, st, s, &events, &live, judge);
         let mut specs: BTreeMap<WriterId, Option<WriterSpec>> = BTreeMap::new();
         for ev in &events {
             let of = ev.id.writer;
@@ -146,12 +241,19 @@ impl Names {
             worktrees,
             docs,
             of,
+            secret,
         })
     }
 
     /// The documents that the event ID says something of.
     pub(super) fn of(&self, id: &EventId) -> BTreeSet<DocId> {
         self.of.get(id).cloned().unwrap_or_default()
+    }
+
+    /// How many of the documents that were asked about hold a secret.
+    #[cfg(test)]
+    pub(super) fn secrets(&self) -> usize {
+        self.secret.len()
     }
 }
 
@@ -283,6 +385,7 @@ fn refusal(why: &str) -> Error {
     Error::new(ErrorCode::NotAllowed, why)
 }
 
+pub(super) const SECRET: &str = "this file of the stream has a secret inside (a key or a token), so its text is not shown to an agent";
 /// What of the documents NAMES, and of the path PATH that the call names, is kept from the agent C: by one look, after they
 /// were read. An error while nobody knows what the user keeps out.
 pub(super) async fn judge(
@@ -333,6 +436,9 @@ pub(super) async fn judge(
             (None, Some(why)) => kept.path = Some(why),
             (_, None) => {}
         }
+    }
+    for id in &names.secret {
+        kept.docs.entry(*id).or_insert_with(|| SECRET.to_owned());
     }
     Ok(kept)
 }

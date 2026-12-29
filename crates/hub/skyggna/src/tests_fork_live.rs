@@ -179,7 +179,10 @@ async fn fixture_at(
         .await
         .unwrap();
     let checkpoints = base.as_path().join("checkpoints");
-    let (cp, r) = (checkpoints.clone(), root.clone());
+    let (cp, r) = (
+        eykt::snapshot::Checkpoints::unguarded(checkpoints.clone()),
+        root.clone(),
+    );
     let tree = crate::clock::blocking(move |b| {
         crate::timeline::snapshot::tree_now(b, &cp, &r, &r, &[]).unwrap()
     })
@@ -254,7 +257,12 @@ async fn fixture_at(
     let forks = Forks::new(
         events.clone(),
         Arc::new(OneRun(run)),
-        Arc::new(DirTrees::new(base.as_path().join("runs/debug-forks"))),
+        Arc::new(DirTrees::new(
+            base.as_path().join("runs/debug-forks"),
+            Some(eykt::snapshot::Checkpoints::unguarded(
+                base.as_path().join("checkpoints"),
+            )),
+        )),
         Arc::new(Sealed {
             env,
             path: std::env::split_paths(&path_env).collect(),
@@ -849,7 +857,9 @@ fn a_recorded_python_run_is_forked_end_to_end() {
             let dbg = super::Debug::new(ev.clone(), Arc::new(NoTerms));
             let rec = dbg.record_into(super::record::Opts::new(
                 d.path().join("runs"),
-                d.path().join("checkpoints"),
+                Some(eykt::snapshot::Checkpoints::unguarded(
+                    d.path().join("checkpoints"),
+                )),
             ));
             let (r, p, t) = (root_s.clone(), path.clone(), text.clone());
             super::tests_record::on_rec(&rec, move |b, rec| {
@@ -971,7 +981,12 @@ fn a_recorded_python_run_is_forked_end_to_end() {
             let forks = Forks::new(
                 fev.clone(),
                 rec.clone(),
-                Arc::new(DirTrees::new(d.path().join("runs/debug-forks"))),
+                Arc::new(DirTrees::new(
+                    d.path().join("runs/debug-forks"),
+                    Some(eykt::snapshot::Checkpoints::unguarded(
+                        d.path().join("checkpoints"),
+                    )),
+                )),
                 Arc::new(Sealed {
                     env,
                     path: std::env::split_paths(&path_env).collect(),

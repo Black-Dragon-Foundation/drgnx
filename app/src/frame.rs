@@ -836,6 +836,7 @@ impl App {
                 Msg::Trouble => shown = true,
                 Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
                 Msg::Private(told) => self.private_told(told),
+                Msg::Loses(doc, word) => shown |= self.loses_told(*doc, *word),
                 Msg::Copied(told) => self.copies_told(told),
                 Msg::Offered(number) => self.offer_came(*number),
                 Msg::Closed(path) => self.journals_left([path.clone()]),

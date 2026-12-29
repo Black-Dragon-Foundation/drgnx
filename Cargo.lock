@@ -7876,6 +7876,7 @@ name = "stig"
 version = "0.1.0"
 dependencies = [
  "eitri",
+ "regex",
  "rustix",
  "saman",
  "tempfile",

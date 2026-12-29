@@ -1644,6 +1644,7 @@ pub(super) fn assemble(
             crate::work::bases::session_started(
                 front.writer().clone(),
                 d.hub.clone(),
+                d.checkpoints.clone(),
                 i.id.clone(),
                 i.cwd.clone(),
             ),

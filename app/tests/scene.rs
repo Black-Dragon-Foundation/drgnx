@@ -106,6 +106,7 @@ fn renders_at_s1_and_s2(n: usize) {
                     "file-changed",
                     "file-names",
                     "file-narrow",
+                    "file-lose-secret-narrow",
                 ]
                 .iter()
                 .any(|p| name.starts_with(p))

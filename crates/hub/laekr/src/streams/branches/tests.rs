@@ -103,7 +103,7 @@ impl Fx {
             .on(|b, st| {
                 let key = |st: &Store, name| crate::streams::repo_branch_in(st, name);
                 let (main, fork) = (key(st, "main"), key(st, "fork"));
-                seed_fork(b, st, &main, "s1", 1, &fork)
+                seed_fork(b, st, &main, "s1", 1, &fork, Path::new("/no-tree"))
             })
             .await;
         assert_eq!(seeded, 1, "the cut holds b.txt");
@@ -182,9 +182,10 @@ fn a_fork_starts_with_the_sources_texts_at_the_cut() {
                     repo: main.repo.clone(),
                     name: name.to_owned(),
                 };
-                let one = seed_fork(b, st, &main, "s1", 1, &cut("cut1"))?;
-                let two = seed_fork(b, st, &main, "s1", 2, &cut("cut2"))?;
-                let none = seed_fork(b, st, &main, "s1", 0, &cut("cut0"))?;
+                let none_there = Path::new("/no-tree");
+                let one = seed_fork(b, st, &main, "s1", 1, &cut("cut1"), none_there)?;
+                let two = seed_fork(b, st, &main, "s1", 2, &cut("cut2"), none_there)?;
+                let none = seed_fork(b, st, &main, "s1", 0, &cut("cut0"), none_there)?;
                 Ok((one, two, none))
             })
             .await;
@@ -442,12 +443,26 @@ fn a_fork_leaves_a_saved_private_file_out() {
                         repo: main.repo.clone(),
                         name: format!("cut-{unsaved}"),
                     };
-                    seed_fork(b, st, &main, "s1", 1, &new)
+                    seed_fork(b, st, &main, "s1", 1, &new, Path::new("/no-tree"))
                 })
                 .await
                 .unwrap();
             match unsaved {
-                false => assert_eq!(got.ok(), Some(1), "b.txt alone"),
+                false => {
+                    assert_eq!(got.ok(), Some(1), "b.txt alone");
+                    let told = f.svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+                    let told: Vec<String> = told
+                        .into_iter()
+                        .filter(|e| e.kind == "notice")
+                        .map(|e| e.payload)
+                        .collect();
+                    assert!(
+                        told.iter().any(|t| t.contains("a.txt")
+                            && t.contains("keeps no copy")
+                            && t.contains("does not have the file")),
+                        "{told:?}"
+                    );
+                }
                 true => {
                     let why = got.err().map(|e| e.to_string()).unwrap_or_default();
                     assert!(why.contains("does not know"), "{why}");

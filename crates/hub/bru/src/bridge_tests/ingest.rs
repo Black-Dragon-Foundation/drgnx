@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use spor::WriterKind;
 
-use crate::common::{
+use super::common::{
     Ins, files, insert, on, person, put, remove, repo, store, text, tip, tree_files,
 };
 

@@ -52,7 +52,8 @@ pub struct Asides {
 impl Asides {
     /// The texts that a query of CALLER reads under ROOT. An agent sees its session's OVERLAY first, then the UNSAVED
     /// texts of the other paths; the user sees the unsaved texts alone. A path that ALLOW refuses is dropped, and so is a
-    /// text with the bytes of the file on disk.
+    /// text with the bytes of the file on disk. An unsaved text with a secret inside is dropped too: the index leaves such
+    /// a file out under any name ([`crate::files::secret_content`]).
     pub fn of(
         b: &saman::Blocking,
         root: &Path,
@@ -80,6 +81,9 @@ impl Asides {
             by_path.insert(path, aside);
         }
         for (path, text) in unsaved {
+            if crate::files::secret_content(&text) {
+                continue;
+            }
             let body = Body::Text(text);
             if !allow(b, &path) || disk.holds(b, &path, &body) {
                 continue;

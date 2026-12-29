@@ -361,6 +361,51 @@ fn a_write_that_does_not_land_is_not_recorded() {
     })
 }
 
+/// What the user's holding of the wheel gives back has no line of a file with a secret inside, and says which file it is.
+#[test]
+fn the_changes_since_a_place_show_no_text_of_a_file_with_a_secret() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
+        let svc = service(d.path()).await;
+        opened(&svc, &root).await;
+        let s2 = svc.clone();
+        let (diff, tracked) = crate::clock::blocking(move |b| {
+            let tree = Sessions::new(s2, alive())
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            let since = tree.boundary(b, 1.0).unwrap();
+            // made up, and in two parts so that no scanner takes the source for a key
+            let keyed = concat!("made-up line\nkey AKIA", "ABCDEFGHIJKLMNOP\n");
+            // no task: the writes go to the trunk, which holds what the wheel gives back
+            let plain = Cause {
+                task: None,
+                ..cause("3")
+            };
+            for (name, text) in [("keyed.txt", keyed), ("plain.txt", "plain line\n")] {
+                tree.on_agent_write(
+                    b,
+                    name,
+                    text.as_bytes(),
+                    "a1",
+                    plain.clone(),
+                    &Landing::landed(),
+                )
+                .unwrap();
+            }
+            tree.changes_since(b, since).unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(diff.contains("plain line"), "{diff}");
+        assert!(diff.contains("# not shown: keyed.txt"), "{diff}");
+        assert!(!diff.contains("ABCDEFGHIJKLMNOP"), "{diff}");
+        assert!(!diff.contains("made-up line"), "{diff}");
+        assert_eq!(tracked.len(), 2, "{tracked:?}");
+    })
+}
+
 /// The temporary file of a write that waits for its step is no file of the agent's: a claim that found its name (git
 /// lists it as untracked) takes nothing.
 #[test]
@@ -407,5 +452,152 @@ fn a_claim_leaves_out_the_temporary_file_of_a_write() {
             .unwrap();
         let paths: Vec<PathBuf> = paths.into_keys().collect();
         assert_eq!(paths, [PathBuf::from("a.txt")]);
+    })
+}
+
+/// The words of a hub where `made-up.secret` is secret and `not-asked.txt` cannot be asked about.
+fn some_private() -> crate::streams::Hooks {
+    use runstav::methods::files::Privacy;
+    crate::streams::Hooks {
+        private: Arc::new(|paths: Vec<PathBuf>| {
+            let word = |at: &PathBuf| match at.file_name().and_then(|n| n.to_str()) {
+                Some("made-up.secret") => Privacy::Denied,
+                Some("not-asked.txt") => Privacy::NotKnown,
+                _ => Privacy::Normal,
+            };
+            Ok(paths.iter().map(word).collect())
+        }),
+        ..crate::streams::Hooks::default()
+    }
+}
+
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    let ran = crate::proc::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status(b)
+        .unwrap();
+    assert!(ran.success(), "git {args:?}");
+}
+
+/// The paths of task 7's stream and the text of each notice.
+async fn held_and_told(svc: &Service) -> (Vec<PathBuf>, Vec<String>) {
+    let s = svc
+        .stream_for(Some(TaskId(7)), &main_of(svc).await)
+        .await
+        .unwrap();
+    let paths = svc
+        .call(move |b, st| st.paths(b, s))
+        .await
+        .unwrap()
+        .unwrap();
+    let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+    let told = told.into_iter().filter(|e| e.kind == "notice");
+    (
+        paths.into_keys().collect(),
+        told.map(|e| e.payload).collect(),
+    )
+}
+
+/// A step's claim takes no text of a secret file or of one that nobody can ask about, also not of one that git lists as
+/// changed, and the user is told which files the history has no copy of.
+#[test]
+fn a_claim_takes_no_text_of_a_private_file() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
+        let svc = service(d.path()).await;
+        svc.set_hooks(some_private());
+        let repo = root.clone();
+        crate::clock::blocking(move |b| {
+            git(b, &repo, &["init", "-q", "-b", "main"]);
+            for n in ["a.txt", "made-up.secret"] {
+                eitri::fs::write(b, repo.join(n), "made-up 1\n").unwrap();
+            }
+            git(b, &repo, &["add", "."]);
+            git(b, &repo, &["commit", "-qm", "one"]);
+        })
+        .await
+        .unwrap();
+        opened(&svc, &root).await;
+        let s2 = svc.clone();
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(s2, alive())
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            for n in ["a.txt", "made-up.secret", "not-asked.txt"] {
+                eitri::fs::write(b, root.join(n), "made-up 2\n").unwrap();
+            }
+            let named = ["not-asked.txt".to_owned()];
+            tree.claim(
+                b,
+                StepClaim {
+                    named: &named,
+                    plain_git: true,
+                    reports: &[],
+                    sid: "a1",
+                    cause: claimed("5"),
+                    end: 11.0,
+                    start: None,
+                },
+            )
+            .unwrap();
+        })
+        .await
+        .unwrap();
+        let (paths, told) = held_and_told(&svc).await;
+        assert_eq!(paths, [PathBuf::from("a.txt")]);
+        assert_eq!(told.len(), 2, "{told:?}");
+        for name in ["made-up.secret", "not-asked.txt"] {
+            assert!(told.iter().any(|t| t.contains(name)), "{told:?}");
+        }
+    })
+}
+
+/// A session's write of a secret file lands, the stream takes neither the text before it nor the written one, and the
+/// user is told.
+#[test]
+fn a_write_of_a_private_file_lands_and_is_not_taken() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
+        let svc = service(d.path()).await;
+        svc.set_hooks(some_private());
+        opened(&svc, &root).await;
+        let (s2, file) = (svc.clone(), root.join("made-up.secret"));
+        let written = crate::clock::blocking(move |b| {
+            let tree = Sessions::new(s2, alive())
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            eitri::fs::write(b, &file, "made-up 1\n").unwrap();
+            let at = file.clone();
+            let landing = Landing::new(move |b| Ok(eitri::fs::write(b, &at, "made-up 2\n")?));
+            tree.on_agent_write(
+                b,
+                "made-up.secret",
+                b"made-up 2\n",
+                "a1",
+                cause("3"),
+                &landing,
+            )
+            .unwrap();
+            landing.end(b).unwrap();
+            eitri::fs::read_to_string(b, &file).unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(written, "made-up 2\n");
+        let (paths, told) = held_and_told(&svc).await;
+        assert!(paths.is_empty(), "{paths:?}");
+        assert!(
+            told.iter().any(|t| t.contains("made-up.secret")),
+            "{told:?}"
+        );
     })
 }

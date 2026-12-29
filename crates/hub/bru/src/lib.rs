@@ -15,16 +15,24 @@ mod mirror;
 mod snapshot;
 mod top;
 
+// tests of the whole bridge, which also call the four functions that no product code may call
+#[cfg(test)]
+extern crate self as bru;
+#[cfg(test)]
+mod bridge_tests;
+
 use std::path::{Component, Path};
 
 pub use ingest::{
-    By, Ingested, git_writer, ingest_commit, ingest_dir, ingest_files, outside_writer,
-    take_disk_dir, take_disk_files,
+    By, Ingested, git_writer, ingest_dir, ingest_files, outside_writer, take_disk_dir,
+    take_disk_files,
 };
-pub use materialise::{Written, materialise};
-pub use mirror::{Pushed, mirror, push_mirror};
-pub use snapshot::snapshot;
+pub use materialise::Written;
+pub use mirror::{Pushed, push_mirror};
+// no product code can name these: the dev-dependencies of the crates whose tests call them turn the feature on
 pub use top::Top;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use {ingest::ingest_commit, materialise::materialise, mirror::mirror, snapshot::snapshot};
 
 /// An error of another crate as a `villa::Error` that names what failed.
 pub(crate) fn io_err<E: std::error::Error + Send + Sync + 'static>(

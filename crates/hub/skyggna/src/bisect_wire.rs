@@ -488,10 +488,10 @@ fn bisect_dir(front: &dyn Host) -> PathBuf {
     super::fork_seal::slots_root(&front.shell_env().paths_env())
 }
 
-fn checkpoints(front: &dyn Host) -> PathBuf {
-    runstav::paths::state_dir(&front.shell_env().paths_env())
-        .join("hub")
-        .join("checkpoints")
+fn checkpoints(front: &dyn Host) -> Result<eykt::snapshot::Checkpoints, Error> {
+    front
+        .checkpoints()
+        .ok_or_else(|| err(ErrorCode::Internal, "the store is not open yet".to_string()))
 }
 
 /// The states of ROOT from GOOD to now, oldest first: the good state, the later ones, and now (the folder as it is);
@@ -538,7 +538,7 @@ async fn gather(
     if let Some(r) = &rec {
         r.written().await;
     }
-    let cp = checkpoints(front);
+    let cp = checkpoints(front)?;
     let good = good.cloned();
     let now = now.map(str::to_owned);
     let root = root.to_owned();
@@ -728,7 +728,7 @@ async fn start(front: &dyn Host, p: DebugBisect) -> Result<DebugBisectStarted, E
             .filter_map(|k| live.remove(&k).map(|l| (k, l)))
             .collect()
     };
-    let cp = checkpoints(front);
+    let cp = checkpoints(front)?;
     for (_, l) in old {
         let (work, cp, root) = (l.stage.work.clone(), cp.clone(), PathBuf::from(&p.root));
         annall::done(
@@ -761,7 +761,7 @@ async fn start(front: &dyn Host, p: DebugBisect) -> Result<DebugBisectStarted, E
     if states.len() < 2 {
         return Err(invalid("nothing changed after the good state"));
     }
-    let stage = Stage::new(work.clone(), source, work);
+    let stage = Stage::new(checkpoints(front)?.at(work.clone()), source, work);
     let jobs = Jobs::new(Arc::downgrade(&me), id.clone(), p.predicate.clone());
     let slots = p.parallel.map_or(bisect::SLOTS, |n| n as usize);
     let events = Arc::new(Events::new(front.sink()));

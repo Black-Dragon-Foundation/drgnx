@@ -87,7 +87,16 @@ fn mode(b: &saman::Blocking, p: &Path) -> u32 {
 
 /// WT made equal to the checkpoint TO, every path.
 fn restore(b: &saman::Blocking, root: &Path, wt: &Path, to: &str) -> Restored {
-    snapshot::restore_into(b, root, wt, wt, to, None, &[]).unwrap()
+    snapshot::restore_into(
+        b,
+        &snapshot::Checkpoints::unguarded(root.to_path_buf()),
+        wt,
+        wt,
+        to,
+        None,
+        &[],
+    )
+    .unwrap()
 }
 
 #[test]
@@ -97,7 +106,15 @@ fn restore_keeps_the_executable_bit() {
         eitri::fs::write(b, wt.join("run.sh"), "v1").unwrap();
         eitri::fs::set_permissions(b, wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
-        let cp = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
+        let cp = snapshot::take(
+            b,
+            &snapshot::Checkpoints::unguarded(root.clone()),
+            &wt,
+            "s1",
+            1,
+            &[],
+        )
+        .unwrap();
         eitri::fs::write(b, wt.join("run.sh"), "v2").unwrap();
         eitri::fs::set_permissions(b, wt.join("run.sh"), std::fs::Permissions::from_mode(0o644))
             .unwrap();
@@ -120,7 +137,15 @@ fn restore_never_writes_protected_paths() {
         eitri::fs::write(b, wt.join(".claude/settings.json"), "{}").unwrap();
         eitri::fs::write(b, wt.join(".envrc"), "export A=1").unwrap();
         eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
-        let cp = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
+        let cp = snapshot::take(
+            b,
+            &snapshot::Checkpoints::unguarded(root.clone()),
+            &wt,
+            "s1",
+            1,
+            &[],
+        )
+        .unwrap();
         eitri::fs::write(b, wt.join(".claude/settings.json"), "{\"allow\": true}").unwrap();
         eitri::fs::write(b, wt.join(".envrc"), "export A=2").unwrap();
         eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
@@ -206,7 +231,15 @@ fn restore_keeps_a_link_as_a_link() {
         let outside = d.path().join("outside");
         eitri::fs::write(b, &outside, "keep").unwrap();
         eitri::fs::symlink(b, "target-a", wt.join("l")).unwrap();
-        let cp = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
+        let cp = snapshot::take(
+            b,
+            &snapshot::Checkpoints::unguarded(root.clone()),
+            &wt,
+            "s1",
+            1,
+            &[],
+        )
+        .unwrap();
         // the agent planted a link to a file outside its tree in its place
         eitri::fs::remove_file(b, wt.join("l")).unwrap();
         eitri::fs::symlink(b, &outside, wt.join("l")).unwrap();
@@ -226,7 +259,15 @@ fn gitlink_is_skipped_and_listed() {
     saman::entry(|b| {
         let (_d, root, wt) = trees(b);
         eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
-        let base = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
+        let base = snapshot::take(
+            b,
+            &snapshot::Checkpoints::unguarded(root.clone()),
+            &wt,
+            "s1",
+            1,
+            &[],
+        )
+        .unwrap();
         // a checkpoint holding a submodule: written by hand into the shadow repository
         let repo = snapshot::repo_of(&root, &wt);
         let idx = repo.join("index-gitlink");
@@ -351,7 +392,15 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
         eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
         eitri::fs::write(b, wt.join("new.txt"), "n").unwrap();
         eitri::fs::remove_file(b, wt.join("gone.txt")).unwrap();
-        let cp = snapshot::take(b, &root, &wt, "s1", 2, &[]).unwrap();
+        let cp = snapshot::take(
+            b,
+            &snapshot::Checkpoints::unguarded(root.clone()),
+            &wt,
+            "s1",
+            2,
+            &[],
+        )
+        .unwrap();
         (head, cp)
     })
     .await
@@ -422,6 +471,7 @@ async fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
             home: d.join("home"),
             config: d.join("config"),
             hub: d.join("hub"),
+            checkpoints: laekr::snapshot::Checkpoints::unguarded(d.join("hub").join("checkpoints")),
         }),
         "tests",
     );
@@ -553,10 +603,19 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
                 .is_ok_and(|s| !s.success())
         );
         let (r, p) = (root.clone(), src.path.clone());
-        let cp = crate::clock::blocking(move |b| snapshot::take(b, &r, &p, "s1", 2, &[]))
-            .await
-            .unwrap()
-            .unwrap();
+        let cp = crate::clock::blocking(move |b| {
+            snapshot::take(
+                b,
+                &snapshot::Checkpoints::unguarded(r.clone()),
+                &p,
+                "s1",
+                2,
+                &[],
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
         let (cwd, h, c, r, b) = (
             src.path.to_string_lossy().into_owned(),
             head.clone(),
