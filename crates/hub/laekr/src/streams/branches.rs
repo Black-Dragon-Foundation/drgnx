@@ -183,11 +183,16 @@ pub(crate) fn compare(
         remaining: None,
     })
 }
-/// What the user is told when a new branch does not take the text of the private file at PATH.
-fn left_out(path: &Path) -> String {
+/// What the user is told when a new branch does not take the text of the private file at PATH. HAS: the new checkout
+/// has a file at that path, from git or from the step's snapshot.
+fn left_out(path: &Path, has: bool) -> String {
+    let lacks = match has {
+        true => "may not have your latest text of it",
+        false => "does not have the file",
+    };
     format!(
-        "drgnx keeps no copy of {}, because it is or may be a private file, so the new branch does not get its text. \
-         Copy the file yourself if the new branch needs it.",
+        "drgnx keeps no copy of {}, because it is or may be a private file. So the new branch {lacks}. Copy the file \
+         yourself if the branch needs it.",
         path.display()
     )
 }
@@ -200,6 +205,7 @@ pub(crate) fn seed_fork(
     sid: &str,
     seq: i64,
     new_branch: &RepoBranch,
+    tree: &Path,
 ) -> villa::Result<usize> {
     let s = view_stream(b, st, source_branch, Some(sid))?;
     // the cut: after the session's newest write at or before the step
@@ -229,7 +235,7 @@ pub(crate) fn seed_fork(
             // a saved private file has all of its text on the disk: the branch starts, the file is left out, and the
             // user is told which one
             if !st.not_known_for_disk(doc)? {
-                let told = left_out(&path);
+                let told = left_out(&path, eitri::fs::present(b, tree.join(&path)));
                 st.notice(dst, &format!("left-out:{}", path.display()), &told)?;
                 continue;
             }

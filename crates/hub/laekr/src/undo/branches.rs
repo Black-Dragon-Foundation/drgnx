@@ -139,7 +139,8 @@ async fn branch_fork(
         name: new_branch.to_owned(),
     };
     let (s2, sid, seq) = (source.clone(), t.sid.clone(), t.seq);
-    svc.call(move |b, st| crate::streams::branches::seed_fork(b, st, &s2, &sid, seq, &nb))
+    let tree = dst.to_path_buf();
+    svc.call(move |b, st| crate::streams::branches::seed_fork(b, st, &s2, &sid, seq, &nb, &tree))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
