@@ -29,10 +29,10 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
   `worktree` (its absolute path) in `args` on every call: the answer is that worktree's, its uncommitted changes
   included.
 - The hook judges your native Grep tool as it judges the shell's grep, and your Glob tool is always allowed (it lists
-  names). A content search, a file list or a count over code is refused with the call to make.
+  names). A content search over code is refused with the call to make, and so is a file list or a count that `code` asks the same way.
 - Grep stays right for docs, kb and plans (one exact string), for a file Hrafn does not hold (a git-ignored local file,
-  a secret, a binary: before it refuses, the hook asks Hrafn, and a file Hrafn "does not hold" is allowed), for `-L`
-  and `-v`, and for filtering a command's own output (git, a log). `code op=why args={path}`
+  a secret, a binary: before it refuses, the hook asks Hrafn, and a file Hrafn "does not hold" is allowed), for `-L`,
+  `-v` and a `-l` or `-c` with a flag, path or pattern that `code` has no form for, and for filtering a command's own output (git, a log). `code op=why args={path}`
   says why a file is or is not in the index.
 - If `symbols` answers "no definitions" for code that exists, the hub has no grammars for that language yet
   (`drgnx packs install`).

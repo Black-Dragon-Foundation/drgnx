@@ -228,8 +228,8 @@ reads the two traits and refuses any other call.
   from the file's definitions, parsed in the hub: signatures and one line for each long body, with no handle. It asks
   the search only where a symbol is defined.
 - **The text of the `code` tool's answers** is made in `kvedja::mcp` (and `kvedja/src/mcp/short.rs`): handles only
-  with `handles: true`; an outline's fields as counts; footers only when the view lags or the vectors are not current;
-  a memory line once per session (`hefill::seen::unshown`).
+  with `handles: true`; an outline's fields as counts; footers only when the view lags or the vectors are not current.
+  The user's `drgnx search` prints the long forms (`render`, `render_outline`, and so on).
 
 ## The hub and its jobs
 

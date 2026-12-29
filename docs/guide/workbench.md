@@ -175,12 +175,14 @@ that drgnx runs): commit or discard first.
   name the file uses). An added import joins the declaration of its module when there is one. `prune: true` removes the
   unused imports of the files that the overlay has changed.
   - A removal of an import that is not there changes nothing at all.
-  - `pub use`, a glob, `as _` and a declaration with an attribute are never pruned.
-  - A trait is used through its methods, with no mention of its name, and the tool reads no types. So an unused import
-    is removed only when it is surely no trait: a module, a function, a macro or a constant by its name, or a type that
-    the workspace declares. The answer lists each other one; put it in `remove` when you know that it is no trait.
-- **`change signature`** changes the parameters of one Rust function and the arguments of every call that the resolver
-  proves. `def` is the place of the function; `edits` is a list, applied in order, of `{"add": {"at", "decl", "value"}}`,
+**A large read is folded.** A range of more than 12,000 bytes that covers several definitions answers the signatures,
+the first doc line, the small items, and one line for each long body and each further run of doc lines (its lines and
+size). A document (Markdown, Org) answers its headings and the first line of each section. Such an answer has **no
+handle**, so no change can name lines that the agent did not see: read a body by `lines` or `symbol` for one.
+`full: true` sends every line. A range inside one definition (with the doc lines above it) or inside one section is
+never folded; past 24,000 bytes it is cut, and `more: lines A-B` names the rest. Each range that a folded answer names
+leads to its text. Only the lines that were sent are recorded as seen.
+
   `{"remove": {"at"}}` and `{"move": {"from", "to"}}`. Positions count from 0 and leave out `self`. Every call gets
   `value` for an added parameter.
   - A use that is not proven refuses the call, and `include` and `skip` answer it, as for `rename`. A use as a function
