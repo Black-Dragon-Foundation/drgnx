@@ -145,8 +145,8 @@ fn the_state_frame_is_sent_on_change_only_with_a_version_that_only_grows() {
 /// [D] (proof run ipf8b: job x1a27b78dec4f waited for hours on a runner that had refused it for room, while the memory
 /// had been free for long) Another process frees memory with no event (a PSI trigger fires when pressure rises, never
 /// when it falls), and an idle runner with a platform trigger read the machine only at a pressure event, so it never told
-/// the hub that the room had grown. A runner that holds a refused job (a wait for room) reads the machine on the interval
-/// while it holds one, with nothing started: the read says the room, and with the wait gone the runner is idle again.
+/// the hub that the room had grown. A runner for which the hub says that a job waits (`job-waiting`) reads the machine on
+/// the interval, with nothing started: the read says the room, and with no job waiting the runner is idle again.
 /// `stund::Manual` clock; no real wait.
 #[test]
 fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_started() {
@@ -202,6 +202,14 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
             },
         );
         out.take();
+        // the runner keeps no job of its own: the hub's word that one waits for it is what keeps it looking
+        s.handle(
+            b,
+            Frame::JobWaiting {
+                yes: true,
+                disk_mib: None,
+            },
+        );
         // the read that the refusal asked for: the machine is as short as it was
         assert!(s.ready(b) == Next::Go);
         out.take();
@@ -220,8 +228,15 @@ fn a_runner_that_refused_a_job_for_room_reads_the_machine_again_with_nothing_sta
         let free =
             wire::state_free(&sent).unwrap_or_else(|| panic!("no state after the read: {sent:?}"));
         assert!(free >= 20_000, "the state covers the refused need: {free}");
-        // the hub withdraws the job that waited: it is no wait now, and the idle runner has no timer again
+        // the hub withdraws the job that waited and says that none waits: the idle runner has no timer again
         s.handle(b, Frame::Cancel { r: jr() });
+        s.handle(
+            b,
+            Frame::JobWaiting {
+                yes: false,
+                disk_mib: None,
+            },
+        );
         assert!(s.tick(b) == Next::Go);
         out.take();
         assert!(
@@ -288,6 +303,14 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
                 est: Default::default(),
             },
         );
+        // the runner keeps no job of its own: the hub's word that one waits for it is what keeps it looking
+        s.handle(
+            b,
+            Frame::JobWaiting {
+                yes: true,
+                disk_mib: None,
+            },
+        );
         assert!(s.ready(b) == Next::Go);
         out.take();
         assert!(
@@ -304,6 +327,14 @@ fn the_hubs_cancel_of_a_refused_job_ends_its_wait_and_the_timer() {
         assert!(
             held.last().is_none_or(|(_, _, holds)| !holds),
             "the state no longer holds for the withdrawn job: {sent:?}"
+        );
+        // and no job waits for this runner any more, by the hub's word
+        s.handle(
+            b,
+            Frame::JobWaiting {
+                yes: false,
+                disk_mib: None,
+            },
         );
         assert!(
             s.next_wait() > super::super::READY_EVERY,

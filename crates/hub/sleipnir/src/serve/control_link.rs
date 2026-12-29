@@ -516,7 +516,7 @@ impl<W: Write + 'static> Serve<W> {
             c
         });
         let sizing = self.control_sizing();
-        let (mut ctl, acts) = step(&ctl, &facts, &e, &self.link.targets, &sizing);
+        let (ctl, acts) = step(&ctl, &facts, &e, &self.link.targets, &sizing);
         if let Some(w) = ctl.disk_window {
             self.link
                 .disk_minutes
