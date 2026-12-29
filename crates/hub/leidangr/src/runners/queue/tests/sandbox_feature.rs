@@ -69,3 +69,20 @@ fn a_runner_advertises_nested_containers_only_with_its_offer_and_the_grant() {
         assert!(!has(advertised(&offers, &on, &p, t)), "{t:?} never");
     }
 }
+
+// [D] pure (debug sessions reach into the job): a runner's `debug-stream` is offered only when the runner is `mine`,
+// so no debug job is ever placed on a shared or a cloud runner
+#[test]
+fn only_a_mine_runner_offers_the_debug_stream() {
+    let probed = vec!["podman".to_string(), hofr::FEATURE_DEBUG_STREAM.to_string()];
+    let p = forseti::ProjectId::from("p");
+    let has = |t| {
+        advertised(&probed, &enabled(&[]), &p, t)
+            .iter()
+            .any(|x| x == hofr::FEATURE_DEBUG_STREAM)
+    };
+    assert!(has(RunnerTrust::Mine));
+    for t in [RunnerTrust::Shared, RunnerTrust::MyCloud] {
+        assert!(!has(t), "{t:?} never");
+    }
+}
