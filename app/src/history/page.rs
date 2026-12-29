@@ -397,7 +397,7 @@ fn waits(ui: &mut Ui, p: Obj<Page>, at: State<(u64, u64)>, tag: String) {
             .pad(Pad {
                 left: TEXT_AT,
                 top: 0.0,
-                right: size::S1,
+                right: size::S3,
                 bottom: 0.0,
             })
             .gap(Lp(size::S2))

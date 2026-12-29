@@ -3,8 +3,8 @@
 //! always one of the text as it is now. Nothing but the drawing of this one view reads the copy: not the document, its
 //! journal, another view, a search or a screen reader.
 //!
-//! Each cursor that the view shows has its text. Together they take at most half of the view's rows; a longer one ends
-//! with how many lines are left out, and its last line.
+//! Each cursor that the view shows has its text. Together they take at most half of the view's rows, and a short one leaves
+//! its rows to the others; a longer one ends with how many lines are left out, and its last line.
 
 use std::ops::Range;
 
@@ -103,10 +103,9 @@ impl Head {
 
     /// The text for ROOM rows; with COLS a longer line takes more rows than one.
     fn cut(&self, room: usize, cols: Option<u32>) -> Cut {
-        let rows = |l: &String| cols.map_or(1, |c| l.chars().count() / c.max(1) as usize + 1);
         let fit = |room: usize| {
             let sums = self.lines.iter().scan(0, |sum, l| {
-                *sum += rows(l);
+                *sum += rows_of(l, cols);
                 Some(*sum)
             });
             sums.take_while(|sum| *sum <= room).count()
@@ -138,6 +137,34 @@ impl Head {
             more: Some(more),
         }
     }
+
+    /// How many rows the whole text takes; more than there can be when not all of it is kept.
+    fn need(&self, cols: Option<u32>) -> usize {
+        if self.lines.len() < self.total {
+            return usize::MAX;
+        }
+        self.lines.iter().map(|l| rows_of(l, cols)).sum()
+    }
+}
+
+/// The rows that LINE takes: with COLS a longer line takes more than one.
+fn rows_of(line: &str, cols: Option<u32>) -> usize {
+    cols.map_or(1, |c| line.chars().count() / c.max(1) as usize + 1)
+}
+
+/// The rows for each of the texts that need NEEDS rows, of ROWS in all: what a short text does not need goes to the longer
+/// ones.
+fn rooms(needs: &[usize], rows: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..needs.len()).collect();
+    order.sort_by_key(|i| needs[*i]);
+    let mut out = vec![0; needs.len()];
+    let (mut left, mut texts) = (rows, needs.len());
+    for i in order {
+        out[i] = needs[i].min(left / texts);
+        left -= out[i];
+        texts -= 1;
+    }
+    out
 }
 
 /// What a view shows at its cursors.
@@ -228,20 +255,23 @@ impl Preview {
                     .is_some_and(|row| (top..top + rows).contains(&row))
             })
             .collect();
-        let half = usize::try_from(rows / 2).unwrap_or(usize::MAX);
-        let room = half / seen.len().max(1);
-        let room = room.clamp(ROOM_LEAST, LINES_MOST - 1);
         let cols = (view.wrap == skjal::Wrap::Soft).then(|| map.cols());
+        let mut heads = Vec::with_capacity(seen.len());
+        for (place, _) in &seen {
+            heads.push(match self.heads.as_slice() {
+                [one] => one,
+                many => many.get(*place)?,
+            });
+        }
+        let needs: Vec<usize> = heads.iter().map(|h| h.need(cols)).collect();
+        let half = usize::try_from(rows / 2).unwrap_or(usize::MAX);
+        let rooms = rooms(&needs, half);
         let mut puts: Vec<Put> = Vec::with_capacity(seen.len());
         let mut edits: Vec<Edit> = Vec::with_capacity(seen.len());
         // the end of what went, in the text; and how many chars went and came until there
         let (mut end, mut gone, mut came) = (0, 0, 0);
-        for (place, cursor) in seen {
-            let head = match self.heads.as_slice() {
-                [one] => one,
-                many => many.get(place)?,
-            };
-            let cut = head.cut(room, cols);
+        for (((place, cursor), head), room) in seen.into_iter().zip(heads).zip(rooms) {
+            let cut = head.cut(room.clamp(ROOM_LEAST, LINES_MOST - 1), cols);
             let r = sels[cursor].range();
             let was = r.start.max(end)..r.end.max(end);
             let n = cut.text.chars().count();
@@ -749,6 +779,17 @@ mod tests {
         let wrapped = head(&format!("{}\nb\nc\nd", "a".repeat(25)));
         assert_eq!(wrapped.cut(6, Some(10)).more, None);
         assert!(wrapped.cut(5, Some(10)).text.contains("\n2 more lines\nd"));
+    }
+
+    // Proves: a text gets the rows that the shorter ones do not need, and all of them together have no more than there are.
+    #[test]
+    fn the_short_texts_leave_their_rows_to_the_long_one() {
+        assert_eq!(rooms(&[9, 1, 1], 17), [9, 1, 1]);
+        assert_eq!(rooms(&[40, 1, 40], 17), [8, 1, 8]);
+        assert_eq!(rooms(&[40, 40], 17), [8, 9]);
+        assert_eq!(head("a\nb").need(None), 2);
+        assert_eq!(head(&"a".repeat(25)).need(Some(10)), 3);
+        assert_eq!(head(&"x\n".repeat(2_000)).need(None), usize::MAX);
     }
 
     fn put(was: Range<usize>, now: Range<usize>, above: bool) -> Put {

@@ -616,6 +616,13 @@ fn small(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> vill
         }
     }
     if scene == "smallfield" {
+        // the filter of the Explorer is the field with the keys
+        super::made::explorer(app, scene);
+        app.intent(WINDOW, |d, w| {
+            d.side(w, Region::Left, Vis::Show, smidja::Origin::User)
+        })
+        .map_err(refused)?;
+        show(b, app, theme)?;
         app.run_id(b, WINDOW, "explorer.filter", serde_json::Value::Null);
         show(b, app, theme)?;
     }
