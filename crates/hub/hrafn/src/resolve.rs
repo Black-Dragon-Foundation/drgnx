@@ -892,6 +892,11 @@ pub fn parse_faults(set: &ParserSet, lang: Lang, text: &str) -> Option<Vec<Parse
     let mut parser = Parser::new();
     parser.set_language(&language).ok()?;
     let tree = parser.parse(text, None)?;
+    // The grammar does not know all of Rust (`&raw.field`, `unsafe extern`): a text that the language's own parser reads
+    // has no parse error. A bracket too few or too many never passes that parser.
+    if lang == Lang::Rust && tree.root_node().has_error() && syn::parse_file(text).is_ok() {
+        return Some(Vec::new());
+    }
     fn visit(n: Node<'_>, out: &mut Vec<ParseFault>) {
         let fault = |missing| ParseFault {
             line: n.start_position().row as u32 + 1,

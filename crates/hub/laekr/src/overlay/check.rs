@@ -226,8 +226,9 @@ fn changed_lines(before: Option<&str>, after: &str) -> BTreeSet<u32> {
     lines
 }
 
-/// Where each line of BEFORE that the change kept stands in AFTER, and the end of BEFORE at the end of AFTER.
-fn moved_lines(before: &str, after: &str) -> BTreeMap<u32, u32> {
+/// Moves each of FAULTS, found in BEFORE, to its line of AFTER: a line that the change kept keeps its faults, a line that
+/// it took away has none (line 0). A bracket missing at the end of the text stays at the end.
+fn move_faults(faults: &mut [ParseFault], before: &str, after: &str) {
     let mut moved = BTreeMap::new();
     for op in similar::TextDiff::from_lines(before, after).ops() {
         let (tag, old, new) = op.as_tag_tuple();
@@ -235,10 +236,28 @@ fn moved_lines(before: &str, after: &str) -> BTreeMap<u32, u32> {
             moved.extend(old.zip(new).map(|(o, n)| (o as u32 + 1, n as u32 + 1)));
         }
     }
-    // the parser puts what is missing at the end of a text one line after its last line break
-    let end = |text: &str| text.matches('\n').count() as u32 + 1;
-    moved.insert(end(before), end(after));
-    moved
+    // the parser puts a missing closing bracket behind the last token, which the change may have moved
+    let last = |text: &str| text.trim_end().matches('\n').count() as u32 + 1;
+    for fault in faults {
+        let closer = matches!(fault.missing.as_deref(), Some("}" | ")" | "]"));
+        fault.line = if closer && fault.line == last(before) {
+            last(after)
+        } else {
+            moved.get(&fault.line).copied().unwrap_or(0)
+        };
+    }
+}
+
+/// Each of FAULTS with whether OLD had it. One old fault stands for one only: a second one at the same place is new.
+fn paired(faults: Vec<ParseFault>, mut old: Vec<ParseFault>) -> Vec<(ParseFault, bool)> {
+    let pair = |fault: ParseFault| {
+        let was = old.iter().position(|o| *o == fault);
+        if let Some(i) = was {
+            old.swap_remove(i);
+        }
+        (fault, was.is_some())
+    };
+    faults.into_iter().map(pair).collect()
 }
 
 /// Every parse error of AFTER, wherever it stands, each marked when the text before had it too; none: LANG has no grammar
@@ -248,26 +267,15 @@ fn parse_problems(set: &ParserSet, lang: Lang, c: &Changed, after: &str) -> Opti
     let mut old = Vec::new();
     if let Some(before) = c.before.as_deref() {
         old = parse_faults(set, lang, before)?;
-        let moved = moved_lines(before, after);
-        for fault in &mut old {
-            // a line that the change took away has no place in AFTER: no fault of AFTER matches it
-            fault.line = moved.get(&fault.line).copied().unwrap_or(0);
-        }
+        move_faults(&mut old, before, after);
     }
-    let problem = |fault: ParseFault| {
-        // each old fault stands for one of AFTER: a second one at the same place is new
-        let was = old.iter().position(|o| *o == fault);
-        if let Some(i) = was {
-            old.swap_remove(i);
-        }
-        Problem::Parse {
-            path: c.path.clone(),
-            line: fault.line,
-            missing: fault.missing,
-            old: was.is_some(),
-        }
+    let problem = |(fault, old): (ParseFault, bool)| Problem::Parse {
+        path: c.path.clone(),
+        line: fault.line,
+        missing: fault.missing,
+        old,
     };
-    Some(faults.into_iter().map(problem).collect())
+    Some(paired(faults, old).into_iter().map(problem).collect())
 }
 
 /// Why no parser read a file of LANG.

@@ -371,3 +371,16 @@ fn valid_rust_that_the_grammar_does_not_know_is_no_parse_error() {
     let t = one("src/a.rs", valid, broken).text();
     assert!(reports_a_new_parse_error(&t), "{t}");
 }
+
+#[test]
+fn one_old_fault_stands_for_one_fault_only() {
+    let fault = || ParseFault {
+        line: 3,
+        missing: Some("}".to_owned()),
+    };
+    let old: Vec<bool> = paired(vec![fault(), fault()], vec![fault()])
+        .into_iter()
+        .map(|(_, old)| old)
+        .collect();
+    assert_eq!(old, [true, false]);
+}
