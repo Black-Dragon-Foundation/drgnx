@@ -45,6 +45,9 @@ snapshot, whatever you edit meanwhile.
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. When the tree does not compile, the
   exit is 1, also for the stages that did not run for that: such a stage has `rc=no-result` and the line `STAGE: not run:
   the tree does not compile (stage S)`, where S found it (`jobs why` names its job too). `--detach` starts and returns.
+  When you use a tag (or an `--out`) again, the `summary.txt` of the earlier check goes at the start, with the log of
+  each stage that it named. So a log in the folder is of the check that you follow, and a stage that did not run has
+  no log.
   After the `rc=` lines, `summary.txt` has what the hub says of a stage, as `STAGE: WORDS`: its listing of units failed,
   no test ran with its filter, or its run made no pass record. For a stage that counts tests it says how many ran, as
   `nextest: 812 tests ran; 11188 tests in the records of 90 units; no test in 1 unit: mal`. A check

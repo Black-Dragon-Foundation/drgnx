@@ -44,6 +44,11 @@ match stund::timeout(Duration::from_secs(5), reply).await {
   The window looks at every process the wait depends on (`hub::watched`: the hub, the child of a connection such as a
   bridge, each process the row spawned or runs), not the hub alone: a bridge that a loaded host has only just started is
   not read as a hub that did not answer.
+  The programs that the hub started (an agent, a tool, and what these started) are in it too (`Deadline::of_hub`), read
+  again at each look: `agents/start` answers with what the agent said, so a hub is idle while its agent's process waits
+  on a disk that stands still. The same two windows bound it, and the failure says it apart ("N ms a program that it
+  started waited on its disk"). A child that runs the hub's own program is a service: its disk time is charged, because
+  it works for many callers, and a hub that hangs must not hide behind it.
   A wait the host never runs, or never charges, ends at six windows of wall time ([`stund::Budget::OUTER`]) and says it
   (`stund::Over::HostStalled`: "the host did not run the wait for N s"), so nobody reads it as a slow answer. Under a
   virtual clock a window is plain virtual time. `domr`'s waits (`hub::Deadline`), `draugr::run`'s deadline and
