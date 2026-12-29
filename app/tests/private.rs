@@ -229,3 +229,44 @@ fn a_start_asks_for_the_journals_of_the_last_time_also_when_the_file_shows() {
     })
     .unwrap();
 }
+
+/// The file's own text of each kept text of the editor whose folders are in DIR, the newest first.
+fn kept_bases(b: &saman::Blocking, dir: &Path) -> Vec<Vec<u8>> {
+    let root = runstav::paths::file_journals_in(&dir.join("streams"));
+    let list = skra::KeptText::list(b, &root).unwrap();
+    list.texts
+        .iter()
+        .map(|(id, _)| skra::KeptText::read(b, &root, id).unwrap())
+        .map(|kept| kept.base.expect("a file's text").text)
+        .collect()
+}
+
+/// A text that the user lets go is kept without the file's own text, until the hub says that the file is a normal one.
+#[test]
+fn a_kept_text_of_a_private_file_has_no_copy_of_the_files_text() {
+    saman::entry(|b| {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let rt = pool();
+        let (mut stub, mut app, file) = in_file(b, &rt, dir, "TOKEN=abc");
+        for (word, theirs) in [("denied", "TOKEN=def"), ("normal", "TOKEN=ghi")] {
+            stub.answer(ASKS, says(word));
+            common::type_keys(&mut app, b, 1, "my ");
+            eitri::fs::write(b, &file, theirs).unwrap();
+            until_app(b, &rt, &mut app, |app| {
+                app.window_text(1).contains("See both")
+            });
+            app.run_id(b, 1, "file.keep-disk", Value::Null);
+            rows_are(b, &rt, &mut app, &[theirs]);
+            until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        }
+        // the newer one, of the normal file, gets the text that it was made on; the answer for the older one came first
+        until_app(b, &rt, &mut app, |app| {
+            app.flush_io();
+            kept_bases(b, dir)[0] == b"TOKEN=def"
+        });
+        assert_eq!(kept_bases(b, dir)[1], b"");
+        drop((stub, app, rt, file));
+    })
+    .unwrap();
+}
