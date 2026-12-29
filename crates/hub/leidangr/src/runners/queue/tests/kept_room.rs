@@ -46,7 +46,8 @@ fn a_large_job_starts_at_the_first_empty_moment_with_enough_memory() {
     .unwrap();
 }
 
-// [D] pure: the job that acts in place asks the same rule as a pull, so it does not take the kept room
+// [D] pure: the job that acts in place asks the same rule as a pull, so it does not take the kept room; a job that fits
+// the empty runner beside the kept one starts
 #[test]
 fn a_job_that_acts_in_place_does_not_take_the_kept_room() {
     saman::entry(|b| {
@@ -58,8 +59,13 @@ fn a_job_that_acts_in_place_does_not_take_the_kept_room() {
             q.submit_on_owner(stage_job("big", Priority::P2, 20_000), 100);
             q.tick(100);
             q.submit_on_owner(here_job("here", Priority::P3, 10_000), 101);
+            q.submit_on_owner(here_job("tiny", Priority::P3, 1000), 101);
             q.tick(101);
             assert_eq!(machine(&q, "here"), None, "it takes the room of big");
+            assert!(
+                machine(&q, "tiny").is_some(),
+                "it takes nothing of big's room"
+            );
         })
     })
     .unwrap();

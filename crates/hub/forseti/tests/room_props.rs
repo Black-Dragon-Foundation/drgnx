@@ -489,13 +489,15 @@ impl World {
                     .find(|j| {
                         room::may_start(
                             self.rooms.get(runner),
-                            &j.id,
-                            Priority::from_number(j.prio),
-                            &j.est(),
-                            0,
-                            &frame,
-                            free,
-                            &seat.running,
+                            room::Ask {
+                                job: &j.id,
+                                priority: Priority::from_number(j.prio),
+                                est: &j.est(),
+                                min_mib: 0,
+                                frame: &frame,
+                                free_mib: free,
+                                running: &seat.running,
+                            },
                         )
                         .is_ok()
                     })

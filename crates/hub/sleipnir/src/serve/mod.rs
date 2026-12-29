@@ -1125,21 +1125,13 @@ impl<W: Write + 'static> Serve<W> {
                 expected,
                 input_key,
                 est,
-                head,
             } => {
-                // the pull it answers is spent; the head it carries is the drain rule's input
+                // the pull it answers is spent
                 self.pull_answered();
-                self.head_told(head.map(|h| *h));
                 self.offer(r, *spec, priority, expected, input_key, est)
             }
-            // the hub has no job for the pull: the pull stands; the frame only tells the head
-            Frame::NoJob { head } => self.head_told_step(head),
-            Frame::JobWaiting {
-                yes,
-                head,
-                disk_mib,
-            } => match self.disk_wanted(disk_mib) {
-                Next::Go => self.job_waiting(yes, head),
+            Frame::JobWaiting { yes, disk_mib } => match self.disk_wanted(disk_mib) {
+                Next::Go => self.job_waiting(yes),
                 stop => stop,
             },
             Frame::SyncHave {

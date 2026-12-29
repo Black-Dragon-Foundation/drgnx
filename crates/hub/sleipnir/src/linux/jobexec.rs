@@ -267,9 +267,6 @@ pub struct Control {
     pub pct: u32,
     /// The job's need at the freeze, MiB.
     pub need_mib: u64,
-    /// A priority freeze: for a waiting head of this priority (the priority-room design, 4); none: a freeze for pressure.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub for_prio: Option<forseti::Priority>,
     /// A freeze for the disk: the job's disk work then, MB/s; none: another freeze, or it was not measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_mbs: Option<u64>,

@@ -4,7 +4,7 @@
 //! never named by a kill. A job that holds no memory (admitted, its inputs still on their way) is never named: an act on it
 //! gives nothing back.
 
-use crate::model::{JobId, Priority};
+use crate::model::JobId;
 
 use super::{Facts, Knobs, Running, est_mib, start_need};
 
@@ -54,12 +54,7 @@ pub(super) fn to_pause<'a>(
 /// The jobs that a shed may end, in the order to act: those of [`order`], and beside them the jobs frozen for a pressure of
 /// the machine, which still hold memory. A less important job that is paused ends before a more important one that runs.
 pub(super) fn shed<'a>(f: &'a Facts, k: &Knobs, skip: &[JobId]) -> Vec<&'a Running> {
-    list(
-        f,
-        skip,
-        |r| near_end(r, k),
-        |r| !r.est.protected && (r.frozen_since_ms.is_none() || r.frozen_for.is_none()),
-    )
+    list(f, skip, |r| near_end(r, k), |r| !r.est.protected)
 }
 
 /// The jobs of F that PICK takes and that are not in SKIP, in the order to act. One that WAITS says yes to is left out,
@@ -82,46 +77,12 @@ fn list<'a>(
     v
 }
 
-/// The candidates of the priority room for a head of PRIO (the priority-room design, 4): running jobs of a lower
-/// priority, not frozen, not protected, not near their end (even alone) and not in SKIP (their freeze cooldown), in the
-/// order to act. A job whose memory cannot go to swap, one that another can wait for, and one that the user paused give no
-/// room.
-pub(super) fn room<'a>(
-    f: &'a Facts,
-    k: &Knobs,
-    prio: Priority,
-    skip: &[JobId],
-) -> Vec<&'a Running> {
-    let mut v: Vec<&Running> = f
-        .running
-        .iter()
-        .filter(|r| r.frozen_since_ms.is_none() && r.need_mib > 0 && r.priority < prio)
-        .filter(|r| !r.est.protected && !near_end(r, k) && !skip.contains(&r.job))
-        .filter(|r| r.may_swap && !r.shares_lock && !r.held)
-        .collect();
-    sort(&mut v);
-    v
-}
-
-/// The priority-frozen jobs of F in the reverse of the order to act: the one frozen last thaws first (the priority-room
-/// design, 5).
-pub(super) fn thaw_order(f: &Facts) -> Vec<&Running> {
-    let mut v: Vec<&Running> = f
-        .running
-        .iter()
-        .filter(|r| r.frozen_since_ms.is_some() && r.frozen_for.is_some())
-        .collect();
-    sort(&mut v);
-    v.reverse();
-    v
-}
-
 /// The jobs of F frozen for a pressure of the machine, in the order to act: they thaw in the reverse of it.
 pub(super) fn paused(f: &Facts) -> Vec<&Running> {
     let mut v: Vec<&Running> = f
         .running
         .iter()
-        .filter(|r| r.frozen_since_ms.is_some() && r.frozen_for.is_none())
+        .filter(|r| r.frozen_since_ms.is_some())
         .collect();
     sort(&mut v);
     v

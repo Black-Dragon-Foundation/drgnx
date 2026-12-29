@@ -68,7 +68,6 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                     acted: 0,
                     slowed: false,
                     frozen_since_ms: None,
-                    frozen_for: None,
                     tokens: 1,
                     freezes: 0,
                     cool_until_ms: 0,
@@ -101,7 +100,6 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                 est: j.est,
                 min_mib: 0,
             }),
-            head: None,
             waiting: next < jobs.len(),
             psi: true,
         }
