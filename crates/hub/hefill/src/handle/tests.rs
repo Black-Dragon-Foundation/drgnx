@@ -132,16 +132,27 @@ fn found(handle: &Handle, file: &str) -> Found {
 
 #[test]
 fn a_short_proof_names_its_lines_until_their_text_changes_or_stands_twice() {
-    let file = "one\ntwo\nthree\nfour\n";
-    let held = sent(file, 2, 3, &MAIN, &MAIN);
-    assert_eq!(found(&held, file), Found::At(2));
-    assert_eq!(found(&held, &format!("new\n{file}")), Found::At(3), "moved");
-    assert_eq!(found(&held, "one\nTWO\nthree\nfour\n"), Found::Gone);
+    let file = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+    let held = sent(file, 5, 6, &MAIN, &MAIN);
+    assert_eq!(found(&held, file), Found::At(5));
+    assert_eq!(found(&held, &format!("new\n{file}")), Found::At(6), "moved");
+    assert_eq!(found(&held, &file.replace("six", "SIX")), Found::Gone);
+    // the lines around changed and the lines themselves did not: the place is the one that was shown
+    assert_eq!(found(&held, &file.replace("four", "FOUR")), Found::At(5));
     let twice = format!("{file}{file}");
     assert_eq!(found(&held, &twice), Found::Several);
-    assert_eq!(Index::new(&twice).short_places(2, &held.hash), vec![2, 6]);
+    assert_eq!(Index::new(&twice).short_places(2, &held.hash), vec![5, 15]);
     // lines that stand twice get the long proof
-    assert_eq!(Index::new(&twice).short_key(2, 3), None);
+    assert_eq!(Index::new(&twice).short_key(5, 6), None);
+}
+
+/// A short proof does not follow its text to a place that was not shown: another table of the same file.
+#[test]
+fn a_short_proof_does_not_follow_its_text_into_another_place() {
+    let file = "[a]\nenabled = true\n[b]\nenabled = false\n";
+    let held = sent(file, 2, 2, &MAIN, &MAIN);
+    let swapped = "[a]\nenabled = false\n[b]\nenabled = true\n";
+    assert_eq!(found(&held, swapped), Found::Gone);
 }
 
 #[test]

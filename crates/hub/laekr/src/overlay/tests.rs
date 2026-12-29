@@ -45,6 +45,7 @@ async fn seat(svc: &Service, root: &Path, key: &str) -> Seat {
         branch: "main".to_owned(),
         checkout: hefill::handle::Checkout::main(),
         made: Default::default(),
+        token: None,
     }
 }
 

@@ -28,7 +28,9 @@ const PLACES: &str = "A change of edit: {at, from, to, new}, where at is PATH@A-
 code op=read) and from and to are the first and last line of the place, whole; also {at, old, new} (a text that stands \
 once in the range), {at, after, new} (a line, or its number), {at, lines: \"A-B\", new}, {at, new} (all of it), and \
 {at, edits: [...]} for several places. {path, after: 0, new} and {path, create: true, new} need no read; a handle (H:…) \
-of a search, symbols, outline or usages answer stands for at. path:line and {path, lines} have no hash and are refused.";
+of a search, symbols, outline or usages answer stands for at. path:line and {path, lines} have no hash and are refused. \
+One change needs no list: give its keys as the args, {at, old, new}; it is checked and written at once (commit: false \
+keeps it in the overlay). Several go in `changes`: [{...}, {...}].";
 
 /// The forms of the string arguments, and what a tool's ops do where the name does not say it: (tool, ops, one line).
 const FORMS: &[(&str, &[&str], &str)] = &[

@@ -97,11 +97,14 @@ session and worktree. The files on the disk stay as they are until a commit. Whi
 in an overlay, the agent's own edit of it is refused (the hook of an outside agent, and the file requests of a session
 that drgnx runs): commit or discard first.
 
-- **The proof of a read** is its last line, `@A-B CODE`: 8 characters for the text of the lines, the checkout and the
-  path. A call with it names those lines wherever they stand now. It is refused when the text changed, when it stands
-  in two places (the answer names them), and for another checkout or path (the answer says which `worktree` to pass).
-  A range whose text stands twice in the file gets the longer proof `HASH.K.WINDOW` (above), which is also accepted.
-- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names its place and gives the `new`
+- **The proof of a read** is its last line, `@A-B CODE`: 12 characters for the text of the lines, the lines around
+  them, the checkout and the path. A call with it names those lines, also when lines added above moved them. It is
+  refused when the text changed, when the same text now stands where other lines are around it, when it stands in two
+  places (the answer names them), and for another checkout or path (the answer says which `worktree` to pass). A range
+  whose text stands twice in the file gets the longer proof `HASH.K.WINDOW` (above), which is also accepted.
+- **`change`** puts changes into the overlay. Op `edit` takes `changes`, or the keys of ONE change as its `args`: that
+  one is checked and written at once (`commit: false` keeps it in the overlay). Each change names its place and gives the `new`
+  text. After a read, the place is `at` (`PATH@A-B PROOF`, the path and the last line of the read) with one of:
   text. After a read, the place is `at` (`PATH@A-B PROOF`, the path and the last line of the read) with one of:
   - `from` and `to`: the first and the last line of the place, whole and with their spaces; `from` alone takes its own
     lines. A text that stands more than once in the range is refused with the lines where it stands (two lines may name
@@ -117,7 +120,8 @@ that drgnx runs): commit or discard first.
   range that lines added above moved is followed, for a place by its text. Several changes of one call can name parts
   of one range; they are judged against the text as the call found it, and parts that overlap are refused. The answer
   says where each place was and where it is now (`7-9 -> 7-10`), then the proof of each range as the call leaves it,
-  so the next change needs no read. A file with `\r\n` line ends keeps them. Op `patch` takes a patch in the form of
+  so the next change needs no read (with `commit: true` it is the one line below). New lines end as the lines that they
+  replace, `\r\n` or `\n`. Op `patch` takes a patch in the form of
   git (`--- a/FILE`, `+++ b/FILE`, hunks after `@@`) or with
   not read. It changes and adds files; it does not remove or rename one. Each change has its own outcome line
   (`1. in H:…` or `1. refused (…)`). **A call is made whole or not at all:** when one change is refused, nothing of the
@@ -261,10 +265,13 @@ leads to its text. Only the lines that were sent are recorded as seen.
   own check saw. It writes nothing when your overlay already held a change of one of these files from an earlier call,
   when another call changes one of them while this one runs, or when the check finds a new problem. The change stays in
   the overlay then, and the answer says why. After a new problem the answer gives a `token`: correct the text and send
-  that change with `commit: true` and `token`, and the earlier text of the token is written with it. The separate calls
-  `tx check` and `tx commit` stay. When the call did what was asked and the check has nothing to say, the answer is
-  one line, `written: PATH@A-B CODE`, which is the proof of the new lines for the next change. `replace` answers the
-  count of each file, and where the old text still stands as a word; `show: true` lists each changed line.
+  that change with `commit: true` and `token`, and the other files of the token are written with it and named in the
+  answer. The separate calls `tx check` and `tx commit` stay. When the call did what was asked, the answer is one line,
+  `written: PATH@A-B CODE`, which is the proof of the new lines for the next change. `(was C-D)` says which lines were
+  replaced when their count is another one; a git commit and its notices follow; `not checked` says that a file was
+  not read by every check. A refusal after a file was written (a git hook that says no) says that the files are on the
+  disk. `replace` answers the count of each file, where the old text still stands as a word, and the matches that are
+  a part of a longer name; `show: true` lists each changed line.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
   other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
   those files are the ones `check` saw, and each file on the disk is as it was when the overlay first touched it, or

@@ -152,6 +152,9 @@ pub enum Outcome {
         places: Option<Placed>,
         /// The number of the text of HANDLE's lines for a short proof; none when they do not stand once.
         short: Option<u64>,
+        /// The first and last line that the change replaced, when their count is not the count of the new lines: an
+        /// answer says it, so that more lines than meant are seen at once.
+        was: Option<(u32, u32)>,
     },
     /// The change did not go in. CURRENT is the handle of the lines now (for a stale handle), DIFF what changed since the
     /// text the agent was sent (when the hub still has it); for a place with no hash, the lines as they are.
@@ -264,9 +267,11 @@ impl Outcome {
                 handle,
                 moved: None,
                 replaced,
+                was,
                 ..
             } => {
                 let mut s = format!("in {}", handle.text(at));
+                push_was(&mut s, *was);
                 push_replaced(&mut s, replaced.as_deref());
                 s
             }
@@ -312,6 +317,20 @@ fn push_replaced(s: &mut String, replaced: Option<&str>) {
         s.push_str("\nreplaced:\n");
         s.push_str(replaced);
     }
+}
+
+/// ` (was A-B)`: the lines that a change replaced, when it did not put as many back.
+pub fn push_was(s: &mut String, was: Option<(u32, u32)>) {
+    match was {
+        Some((a, b)) if a == b => s.push_str(&format!(" (was {a})")),
+        Some((a, b)) => s.push_str(&format!(" (was {a}-{b})")),
+        None => {}
+    }
+}
+
+/// The lines `start..end` (0-based, `end` out) that ADDED new lines replaced, when the counts differ.
+fn was_of(start: usize, end: usize, added: usize) -> Option<(u32, u32)> {
+    (end > start && end - start != added).then(|| (start as u32 + 1, end as u32))
 }
 
 /// The most lines of a place that moved that an outcome shows.
@@ -712,8 +731,13 @@ pub fn apply_as(
         // their end
         let ends_line = rewritten.is_none() && ch.new.ends_with('\n');
         let mut new = new_lines(rewritten.as_deref().unwrap_or(&ch.new));
-        // a file whose lines end in `\r\n` gets new lines that do too
-        if file.lines.first().is_some_and(|l| l.ends_with("\r\n")) {
+        // new lines end as the lines that they replace (for an insert: as the line above): a file can have both ends
+        let crlf = |i: usize| file.lines.get(i).is_some_and(|l| l.ends_with("\r\n"));
+        let windows = match e > s {
+            true => (s..e).all(crlf),
+            false => crlf(s.saturating_sub(1)),
+        };
+        if windows {
             for line in &mut new {
                 if line.ends_with('\n') && !line.ends_with("\r\n") {
                     line.pop();
@@ -805,6 +829,7 @@ pub fn apply_as(
                 replaced: edit.replaced.clone(),
                 places: None,
                 short: handles.then(|| index.short_key(first, last)).flatten(),
+                was: was_of(edit.start, edit.end, edit.new.len()),
             });
         }
         // a part of a handle's range answers with the whole range, which the next change can name
@@ -831,6 +856,7 @@ pub fn apply_as(
                 short: handles
                     .then(|| index.short_key(from as u32 + 1, to as u32))
                     .flatten(),
+                was: was_of(edit.start, edit.end, edit.new.len()),
             });
         }
         made.push((path, whole));
@@ -852,6 +878,7 @@ pub fn apply_as(
             short: handles
                 .then(|| Index::new(&text).short_key(1, last))
                 .flatten(),
+            was: None,
         });
         made.push((path, text));
     }

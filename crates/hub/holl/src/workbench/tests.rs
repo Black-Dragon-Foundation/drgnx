@@ -487,10 +487,12 @@ fn a_session_is_sent_the_text_by_every_read() {
 /// `tx` is on one of the two lists, so a new one is sorted when it is added.
 #[test]
 fn each_argument_of_the_workbench_is_known_to_hold_a_place_or_none() {
-    /// `changes` holds a `handle` in each of its own items.
-    const NO_PLACE: [&str; 16] = [
+    /// `changes` holds a `handle` or an `at` in each of its own items, and a flat edit becomes one of them before any
+    /// place is read ([`tree::one_edit`]).
+    const NO_PLACE: [&str; 22] = [
         "changes", "patch", "old", "new", "word", "pattern", "rewrite", "partial", "to", "add",
-        "remove", "prune", "edits", "paths", "commit", "show",
+        "remove", "prune", "edits", "paths", "commit", "show", "at", "path", "from", "after",
+        "lines", "create",
     ];
     const TEXT: [&str; 2] = ["token", "message"];
     for op in runstav::methods::workbench::OP_ARGS {
@@ -601,5 +603,65 @@ fn the_tag_of_a_folder_is_the_tag_of_its_checkout() {
             below.tag(),
             Some(hefill::handle::checkout_tag(&top.to_string_lossy()).as_str())
         );
+    });
+}
+
+/// The checkout that a short proof was read in is looked for among the checkouts of the repository of the call.
+#[test]
+fn a_refused_proof_is_found_in_another_checkout_of_the_repository() {
+    let d = tempfile::tempdir().unwrap();
+    let main = d.path().join("p");
+    saman::entry(|b| {
+        eitri::fs::create_dir_all(b, &main).unwrap();
+        let git = |args: &[&str]| {
+            let st = crate::proc::Command::new("git")
+                .arg("-C")
+                .arg(&main)
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        eitri::fs::write(b, main.join("a.txt"), "one\n").unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ]);
+        for name in ["x", "y"] {
+            let dir = d.path().join(name);
+            git(&["worktree", "add", "-q", "-b", name, dir.to_str().unwrap()]);
+        }
+        let x = d.path().join("x");
+        eitri::fs::write(b, x.join("a.txt"), "only here\n").unwrap();
+    })
+    .unwrap();
+    saman::Executor::new(1).unwrap().block_on(async {
+        let (x, y) = (d.path().join("x"), d.path().join("y"));
+        let (there, at_y) = crate::clock::blocking(move |b| {
+            let there = eitri::fs::canonicalize(b, &x).unwrap();
+            (there, eitri::fs::canonicalize(b, &y).unwrap())
+        })
+        .await
+        .unwrap();
+        let tag = hefill::handle::checkout_tag(&there.to_string_lossy());
+        let index = hefill::handle::Index::new("only here\n");
+        let handle = index.handle("a.txt", None, 1, 1);
+        let proof = hefill::handle::Checkout::linked(tag).short_line(
+            Some("a.txt"),
+            &handle,
+            index.short_key(1, 1),
+        );
+        let why = super::tree::of_another_checkout(at_y, vec![proof])
+            .await
+            .expect("x has the line");
+        assert!(why.contains("pass `worktree`: \"x\""), "{why}");
     });
 }

@@ -201,6 +201,8 @@ pub struct Replaced {
     pub moved: Vec<String>,
     /// The places, `PATH:LINE`, of the files named where the old text still stands as a whole word.
     pub left: Vec<String>,
+    /// The place, `PATH:LINE`, of each match that was a part of a longer name.
+    pub inside: Vec<String>,
 }
 
 /// The most changed blocks, and the most places with no match, that an answer names.
@@ -256,20 +258,17 @@ impl Replaced {
 
     /// What the agent must know beside what changed.
     pub fn notes(&self, out: &mut String) {
-        if !self.left.is_empty() {
-            let shown: Vec<&str> = self
-                .left
-                .iter()
-                .take(BLOCKS_SHOWN)
-                .map(String::as_str)
-                .collect();
-            let rest = match self.left.len().checked_sub(BLOCKS_SHOWN) {
-                Some(n @ 1..) => format!(" and {n} more"),
-                _ => String::new(),
-            };
+        if !self.inside.is_empty() {
             out.push_str(&format!(
-                "the old text still stands, not changed: {}{rest}\n",
-                shown.join(", ")
+                "{} of them inside a longer name: {}\n",
+                self.inside.len(),
+                some_of(&self.inside)
+            ));
+        }
+        if !self.left.is_empty() {
+            out.push_str(&format!(
+                "the old text still stands, not changed: {}\n",
+                some_of(&self.left)
             ));
         }
         if !self.unmatched.is_empty() {
@@ -284,9 +283,26 @@ impl Replaced {
     }
 }
 
+/// The first [`BLOCKS_SHOWN`] of PLACES, and how many more there are.
+fn some_of(places: &[String]) -> String {
+    let shown: Vec<&str> = places
+        .iter()
+        .take(BLOCKS_SHOWN)
+        .map(String::as_str)
+        .collect();
+    let rest = match places.len().checked_sub(BLOCKS_SHOWN) {
+        Some(n @ 1..) => format!(" and {n} more"),
+        _ => String::new(),
+    };
+    format!("{}{rest}", shown.join(", "))
+}
+
+fn of_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 /// The numbers of the lines of TEXT where WORD stands as a whole word at a byte that no hit of HITS covers.
 fn left_in(text: &str, word: &str, hits: &[Hit]) -> Vec<usize> {
-    let of_name = |c: char| c.is_alphanumeric() || c == '_';
     let mut lines: Vec<usize> = text
         .match_indices(word)
         .filter(|(at, _)| !hits.iter().any(|h| h.from < at + word.len() && *at < h.to))
@@ -298,6 +314,18 @@ fn left_in(text: &str, word: &str, hits: &[Hit]) -> Vec<usize> {
         .collect();
     lines.dedup();
     lines
+}
+
+/// The line of each hit of HITS that cuts a name in TEXT: the name goes on before it or after it.
+fn inside_of(text: &str, hits: &[Hit]) -> Vec<usize> {
+    let cuts = |at: usize| {
+        text[..at].chars().next_back().is_some_and(of_name)
+            && text[at..].chars().next().is_some_and(of_name)
+    };
+    hits.iter()
+        .filter(|h| cuts(h.from) || cuts(h.to))
+        .map(|h| text[..h.from].matches('\n').count() + 1)
+        .collect()
 }
 
 /// BLOCK on one line, cut at [`LINE_SHOWN`] characters.
@@ -454,6 +482,9 @@ pub(super) fn plan(
         {
             let left = left_in(text, old, &edits);
             done.left.extend(left.iter().map(|n| format!("{path}:{n}")));
+            let inside = inside_of(text, &edits);
+            done.inside
+                .extend(inside.iter().map(|n| format!("{path}:{n}")));
         }
         if file.read_as_other(seen) {
             done.changed_since_read.insert(path.to_owned());

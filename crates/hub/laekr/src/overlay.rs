@@ -62,6 +62,8 @@ pub struct Seat {
     pub checkout: Checkout,
     /// What the call's change left in the overlay: set by the one step that writes it.
     pub made: Made,
+    /// The token of a refusal that the call sends: the step that edits the overlay compares its texts with it.
+    pub token: Option<String>,
 }
 
 /// What one call of `change` left in the overlay, as the store's thread saw it in the step that wrote it, so that no
@@ -70,10 +72,25 @@ pub struct Seat {
 pub struct Touched {
     /// Those of the touched files of which the overlay already held a change.
     held: BTreeSet<String>,
-    /// The text that the call left for each file that it touched.
+    /// The files of the call's token, when the overlay held exactly its texts as the call changed them.
+    allowed: BTreeSet<String>,
+    /// The text of each file that the call writes: of the files that it touched, and of the files of its token.
     texts: BTreeMap<String, Option<String>>,
+    /// The files that the call touched itself.
+    touched: BTreeSet<String>,
     /// The one line that says what the call did, when that is all there is to say.
     plain: Option<String>,
+}
+
+impl Touched {
+    /// The files that the call writes and did not touch: the other files of its token.
+    fn also(&self) -> Vec<&str> {
+        self.texts
+            .keys()
+            .filter(|p| !self.touched.contains(*p))
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 /// See [`Seat::made`].
@@ -588,6 +605,11 @@ fn edit_in<T>(
         return Err(villa::Error::conflict(RUNNING));
     }
     let base = base_of(&state);
+    // before the call changes a text: the files and texts of its token, while the overlay holds exactly those
+    let of_token = match &seat.token {
+        Some(token) => token_texts(b, st, seat, &state, token)?,
+        None => BTreeMap::new(),
+    };
     // the texts the call finds: the overlay's for a path it has touched, the disk's for any other
     let mut before: BTreeMap<String, String> = BTreeMap::new();
     for (path, on_disk) in disk {
@@ -655,21 +677,45 @@ fn edit_in<T>(
         touched.push((path.clone(), hash));
     }
     if !touched.is_empty() {
+        let allowed: BTreeSet<String> = of_token.keys().cloned().collect();
+        let mut left = of_token;
+        for (path, _) in &touched {
+            left.insert(path.clone(), texts.get(path).cloned());
+        }
         *saman::lock(&seat.made) = Some(Touched {
             held: touched
                 .iter()
                 .filter(|(path, _)| base.contains_key(path))
                 .map(|(path, _)| path.clone())
                 .collect(),
-            texts: touched
-                .iter()
-                .map(|(path, _)| (path.clone(), texts.get(path).cloned()))
-                .collect(),
+            allowed,
+            texts: left,
+            touched: touched.iter().map(|(path, _)| path.clone()).collect(),
             plain: None,
         });
         st.overlay_event(s, &OverlayEvent::Changed { paths: touched })?;
     }
     Ok((out, extra))
+}
+
+/// The files of TOKEN with their texts while the overlay holds exactly the texts that its check saw; else none.
+fn token_texts(
+    b: &saman::Blocking,
+    st: &mut Store,
+    seat: &Seat,
+    state: &OverlayState,
+    token: &str,
+) -> villa::Result<BTreeMap<String, Option<String>>> {
+    let Ok(paths) = files_of_token(state, token) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut files = files_in(b, st, seat)?;
+    files.retain(|c| paths.contains(&c.path));
+    let texts = texts_of(&files);
+    Ok(match spor::overlay::overlay_hash(&texts) == token {
+        true => texts,
+        false => BTreeMap::new(),
+    })
 }
 
 /// What a commit that has begun works from: the overlay's stream, the token's files and their base, and the hold that

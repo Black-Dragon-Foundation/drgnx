@@ -16,7 +16,8 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
 |---|---|
 | a file's sections or definitions (a doc's headings too) | `code op=outline args={path}`; fields and variants are counted (`members: true`), `within: "NAME"` opens one definition |
 | part of a file | `code op=read args={path: "src/x.rs:1-20"}`; several at once: `args={paths: ["a.rs:1-20", "b.rs"]}`; also `args={symbol}` or `args={handle}`; a large range answers folded (`full: true` for every line) |
-| a definition | `code op=symbols args={name, match: "exact"}`; several at once: `args={names: ["a","b"]}` |
+| a definition's text, to read or to change it | `code op=read args={symbol: "NAME"}`: one call, and its last line is the proof for an edit |
+| where names are defined | `code op=symbols args={name, match: "exact"}`; several at once: `args={names: ["a","b"]}` |
 | where something lives, how it works | `code op=search args={query}` (a question or a name) |
 | who calls it | `code op=usages args={name}` |
 | an exact string or name in code (an error text, a setting key) | `code op=search args={text: "…"}` lists every exact match with its line; `code op=usages args={name}` for a name |

@@ -50,16 +50,20 @@ fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
         t["a.rs"],
         "line 1\ntwo\nmore\nthree\nline 4\nfive\nfive b\nline 6\nline 7\neight\nline 10\n"
     );
-    let at = |start: u32, end: u32| Outcome::In {
+    let at = |start: u32, end: u32, was: (u32, u32)| Outcome::In {
         handle: h(&t["a.rs"], start, end),
         moved: None,
         place: None,
         replaced: None,
         places: None,
         short: crate::handle::Index::new(&t["a.rs"]).short_key(start, end),
+        was: Some(was),
     };
-    // the handles name the lines as the call leaves them
-    assert_eq!(out, vec![at(2, 4), at(6, 7), at(10, 10),]);
+    // the handles name the lines as the call leaves them, and what was replaced where the count differs
+    assert_eq!(
+        out,
+        vec![at(2, 4, (2, 2)), at(6, 7, (5, 5)), at(10, 10, (8, 9))]
+    );
 }
 
 #[test]
@@ -360,6 +364,7 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
         replaced: None,
         places: None,
         short: None,
+        was: None,
     };
     assert_eq!(ok.line(&MAIN), format!("in {}", h(&f, 1, 2).text(&MAIN)));
     let refused = Outcome::Refused {
@@ -527,7 +532,7 @@ fn asked(changes: serde_json::Value) -> Vec<Change> {
     changes_from_args(&serde_json::json!({ "changes": changes })).unwrap()
 }
 
-fn covering(text: &str, start: u32, end: u32) -> Outcome {
+fn covering(text: &str, start: u32, end: u32, was: Option<(u32, u32)>) -> Outcome {
     Outcome::In {
         handle: h(text, start, end),
         moved: None,
@@ -535,7 +540,41 @@ fn covering(text: &str, start: u32, end: u32) -> Outcome {
         replaced: None,
         places: None,
         short: crate::handle::Index::new(text).short_key(start, end),
+        was,
     }
+}
+
+/// A short proof whose text was swapped into another place of the file writes nothing, by any form of the change.
+#[test]
+fn a_short_proof_does_not_change_a_line_that_was_not_shown() {
+    let read = "[a]\nenabled = true\n[b]\nenabled = false\n";
+    let now = "[a]\nenabled = false\n[b]\nenabled = true\n";
+    let index = crate::handle::Index::new(read);
+    let line = MAIN.short_line(Some("a.rs"), &h(read, 2, 2), index.short_key(2, 2));
+    let at = MAIN.unsalt(&line).unwrap();
+    for place in [
+        serde_json::json!({"at": at, "new": "enabled = maybe"}),
+        serde_json::json!({"at": at, "old": "true", "new": "maybe"}),
+        serde_json::json!({"at": at, "from": "enabled = true", "new": "enabled = maybe\n"}),
+    ] {
+        let mut t = texts(now);
+        let out = apply(&mut t, &asked(serde_json::json!([place])), &no_old);
+        assert!(matches!(out[0], Outcome::Refused { .. }), "{out:?}");
+        assert_eq!(t["a.rs"], now);
+    }
+}
+
+/// The new lines of a change end as the lines that they replace, also in a file that has both ends.
+#[test]
+fn a_changed_line_keeps_its_own_line_end() {
+    let f = "one\ntwo\r\nthree\n";
+    let mut t = texts(f);
+    let changes = [Change {
+        at: Target::Handle(h(f, 2, 2)),
+        new: "TWO\n".to_owned(),
+    }];
+    apply(&mut t, &changes, &no_old);
+    assert_eq!(t["a.rs"], "one\nTWO\r\nthree\n");
 }
 
 #[test]
@@ -560,8 +599,8 @@ fn a_part_of_a_handle_is_named_by_the_files_line_numbers_and_the_answer_holds_th
         "{out:?}"
     );
     // the range the agent held, as the call leaves it: the next change needs no read
-    assert_eq!(out[1], covering(&now, 6, 15), "{out:?}");
-    assert_eq!(out[2], covering(&now, 6, 15), "{out:?}");
+    assert_eq!(out[1], covering(&now, 6, 15, Some((7, 8))), "{out:?}");
+    assert_eq!(out[2], covering(&now, 6, 15, None), "{out:?}");
     let next = asked(serde_json::json!([
         {"handle": h(&now, 6, 15).text(&MAIN), "lines": "15-15", "new": "last\n"},
     ]));

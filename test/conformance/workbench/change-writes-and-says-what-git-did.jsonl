@@ -1,0 +1,20 @@
+{"scenario": "workbench/change-writes-and-says-what-git-did", "requires": ["v1"], "doc": "`change` with `commit: true` and a `message` answers in one line with the commit id. When git refuses, the answer says that the files are on the disk and are not committed, and never that the change is NOT written."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/docs && cd $ROOT/p && git init -q -b main && git config user.name t && git config user.email t@t && printf 'one\\ntwo\\n' > docs/a.md && git add -A && git commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { cells = [{ action = \"commit\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "outside/bind", "params": {"kind": "codex", "root": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "a", "argv": ["$ROOT/bin/drgnx", "mcp-bridge", "--outside", "--kind", "codex", "--cwd", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/p"}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "docs/a.md", "after": 0, "new": "zero\n"}], "commit": true, "message": "add zero"}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["written: docs/a.md@1-1 ", "; git commit "]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && printf '#!/bin/sh\\necho no 1>&2\\nexit 1\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit"], "expect_code": 0}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "docs/a.md", "after": 0, "new": "minus\n"}], "commit": true, "message": "add minus"}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["\nthese files are written to the disk and are NOT committed: docs/a.md"]}}], "isError": true}}, "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && test \"$(sed -n 1p docs/a.md)\" = minus && test \"$(git log -1 --format=%s)\" = 'add zero'"], "expect_code": 0}

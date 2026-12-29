@@ -1931,11 +1931,12 @@ fn change_words(cx: &Context, rel: &str) -> String {
         None => (None, rel.to_owned()),
     };
     // the hook knows the file and no proof: the form it proposes takes the proof of the read it names
-    let changes = args(
-        &[(
-            "changes",
-            "[{\"at\":\"PATH@A-B PROOF\",\"from\":\"…\",\"to\":\"…\",\"new\":\"…\"}]".to_owned(),
-        )],
+    let one = args(
+        &[
+            ("at", jstr("PATH@A-B PROOF")),
+            ("old", jstr("…")),
+            ("new", jstr("…")),
+        ],
         worktree,
     );
     let tool = match cx.kind.as_str() {
@@ -1943,10 +1944,10 @@ fn change_words(cx: &Context, rel: &str) -> String {
         _ => "mcp__drgnx__change",
     };
     format!(
-        "One call changes many places in many files and writes nothing until you commit: {tool} op=edit \
-         args={changes}. `at` is the path and the last line of a read ({}); `from` and `to` are the first and last line \
-         of the place, whole. A new file is {{\"path\":…,\"create\":true,\"new\":…}} in `changes`. Then tx op=check \
-         and tx op=commit.",
+        "One call edits, checks and writes: {tool} op=edit args={one}. `at` is the path and the last line of a read \
+         ({}); in place of `old`, `from` and `to` name the first and last line of the place, whole. A new file is \
+         {{\"path\":…,\"create\":true,\"new\":…}}. Several places or files go in `changes`, a list of these, with \
+         `commit: true`.",
         code_call(cx, "read", &args(&[("path", jstr(rel.as_str()))], worktree)),
     )
 }

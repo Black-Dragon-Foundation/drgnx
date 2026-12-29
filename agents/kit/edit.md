@@ -5,11 +5,19 @@ description: How to change files: drgnx's `change` tool for many places, your Re
 
 # Editing files
 
+## One place: one call
+
+Read with `code op=read`, then `change op=edit args={at: "PATH@A-B PROOF", old, new}`: the keys of one change are the
+args, with no list. It is checked and written to the disk in this one call (`commit: false` keeps it in your overlay).
+`at` is the path with the last line of the read; `code op=read args={symbol: "NAME"}` gives a definition's text and
+that line at once.
+
 ## Several places or files: one `change` call
 
-A change goes into your overlay, not to the disk. `tx op=check` shows the parse errors and other problems (it runs no
-compiler) and gives a token; `tx op=commit args={token}` writes the files that the check saw. `tx op=discard` drops them.
-`commit: true` on a `change` call does the three in one: it writes only what that call changed.
+With `changes` (and with `patch`, `replace` and the other ops) a change goes into your overlay, not to the disk.
+`tx op=check` shows the parse errors and other problems (it runs no compiler) and gives a token; `tx op=commit
+args={token}` writes the files that the check saw. `tx op=discard` drops them. `commit: true` on a `change` call does
+the three in one: it writes only what that call changed.
 
 All agents of one session (you and your subagents) share one overlay. Pass `args={paths: [...]}` with your own files
 to `tx op=check` and `tx op=discard`: then your commit writes only those files, and you drop only their text. `paths`
@@ -35,13 +43,13 @@ files that they cover.
 - A text of a place must stand exactly once in the range: else the call is refused with the lines where it stands.
   Give more lines of it (two lines may name a place). `from` alone with a whole new body under the first line of a
   body is refused: give `to`.
-- The answer of an `edit` says where each place was and where it is now, then the proof of each range: use it for the
-  next change there.
+- The answer of an `edit` gives the proof of each new range (`PATH@A-B PROOF`), for the next change there; `(was
+  C-D)` behind it says which lines were replaced, when their count is another one: look at it, it is how a forgotten
+  `from` shows.
 
-## One place
+## When you use your own edit tool
 
-- Change a file with Read, then Edit (the exact old and new text), or Write for a new file. When the edit hook refuses
-  it, make the `change` call that the refusal names, then `tx op=check` and `tx op=commit`.
+- When the edit hook refuses Edit or Write for a file, make the `change` call that the refusal names.
 - In a git worktree, pass `worktree` (its folder name or absolute path) in `args` of `change` and `tx`, as for `code`.
 - Never write a `sed -i`, `perl -pi` or `python3` script to change one file or a few, and never a heredoc into a
   project file: the shell hook refuses them.

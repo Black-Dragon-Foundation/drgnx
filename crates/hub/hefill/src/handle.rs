@@ -18,10 +18,11 @@
 //! An [`Index`] is one file as one call reads it: each pass over it is made once, so that the handles of many places cost
 //! the length of the file and not that length for each place.
 //!
-//! **A read ends with a short proof**, `@A-B CODE`: 8 base32 characters (40 bits) of the text of the lines, mixed with
-//! the checkout and the path ([`Checkout::short_line`]). Only a range whose text stands once in the file gets one; any
-//! other gets the long form. Who takes the call takes the checkout and the path out again ([`Checkout::unsalt`]), so
-//! that a proof of another checkout or another file names no lines.
+//! **A read ends with a short proof**, `@A-B CODE`: 12 base32 characters, 40 bits of the text of the lines and 20 bits
+//! of those lines with [`MOVE_K`] lines on each side, mixed with the checkout and the path ([`Checkout::short_line`]).
+//! Only a range whose text stands once in the file gets one; any other gets the long form. A text that moved is taken
+//! only when the lines around it moved with it. Who takes the call takes the checkout and the path out again
+//! ([`Checkout::unsalt`]), so that a proof of another checkout or another file names no lines.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -82,8 +83,13 @@ const MODULUS: u64 = (1 << 61) - 1;
 
 /// The characters of a short proof, Crockford's base32: no `i`, `l`, `o` or `u`.
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+/// The bits of a short proof that are of the text of the lines, and those that are of the lines around them too.
+const TEXT_BITS: u32 = 40;
+const AROUND_BITS: u32 = 20;
+const TEXT_MASK: u64 = (1 << TEXT_BITS) - 1;
+const AROUND_MASK: u64 = (1 << AROUND_BITS) - 1;
 /// The characters of a short proof, of 5 bits each.
-pub const SHORT_LEN: usize = 8;
+pub const SHORT_LEN: usize = ((TEXT_BITS + AROUND_BITS) / 5) as usize;
 const SHORT_BITS: u64 = (1 << (5 * SHORT_LEN)) - 1;
 /// The mark of a short proof that the checkout and the path are taken out of ([`Checkout::unsalt`]).
 const OPEN: char = '=';
@@ -316,7 +322,8 @@ impl<'a> Index<'a> {
             .is_some_and(|p| p.len() == 1)
     }
 
-    /// The number of the text of the lines START to END for a short proof; none when they do not stand once.
+    /// The number of the lines START to END for a short proof, of their text and of what is around them; none when the
+    /// text does not stand once.
     pub fn short_key(&self, start: u32, end: u32) -> Option<u64> {
         let (start, end) = (start as usize, end as usize);
         if start == 0 || end < start || end > self.lines.len() {
@@ -324,23 +331,58 @@ impl<'a> Index<'a> {
         }
         let (at, len) = (start - 1, end - start + 1);
         self.alone(at, len)
-            .then(|| mix(self.rolling().key(at, len, 0)) & SHORT_BITS)
+            .then(|| (self.text_part(at, len) << AROUND_BITS) | self.around_part(at, len))
     }
 
-    /// The first lines (from 1) of the places of LEN lines that the short proof PROOF, with the checkout taken out,
-    /// names; none for a proof of another form.
+    fn text_part(&self, at: usize, len: usize) -> u64 {
+        mix(self.rolling().key(at, len, 0)) & TEXT_MASK
+    }
+
+    fn around_part(&self, at: usize, len: usize) -> u64 {
+        mix(self.rolling().key(at, len, MOVE_K)) >> (u64::BITS - AROUND_BITS)
+    }
+
+    /// The first lines (from 1) of the places of LEN lines that have the text of the short proof PROOF, with the
+    /// checkout taken out; none for a proof of another form.
     pub fn short_places(&self, len: u32, proof: &str) -> Vec<u32> {
         let Some(key) = proof.strip_prefix(OPEN).and_then(decode) else {
             return Vec::new();
         };
+        if len == 0 {
+            return Vec::new();
+        }
         let mut at: Vec<u32> = self
             .windows(len as usize, 0)
             .iter()
-            .filter(|(number, _)| *number & SHORT_BITS == key)
+            .filter(|(number, _)| *number & TEXT_MASK == key >> AROUND_BITS)
             .flat_map(|(_, places)| places.iter().map(|&p| p as u32 + 1))
             .collect();
         at.sort_unstable();
         at
+    }
+
+    /// [`Index::find`] of a short proof: as of a long one, by the text and by what is around it.
+    fn find_short(&self, start: u32, len: u32, proof: &str) -> Found {
+        let Some(key) = proof.strip_prefix(OPEN).and_then(decode) else {
+            return Found::Gone;
+        };
+        let text = self.short_places(len, proof);
+        let near: Vec<u32> = text
+            .iter()
+            .copied()
+            .filter(|&p| self.around_part(p as usize - 1, len as usize) == key & AROUND_MASK)
+            .collect();
+        let here = text.contains(&start);
+        match near.as_slice() {
+            [at] if *at == start => Found::At(start),
+            [at] if here => Found::Either(*at),
+            [at] if text.len() == 1 => Found::At(*at),
+            [at] => Found::Near(*at),
+            [] if here && text.len() == 1 => Found::At(start),
+            [] if here => Found::Several,
+            [] => Found::Gone,
+            _ => Found::Several,
+        }
     }
 
     /// BASE (the hash of the text of the lines START to END) with the window that makes them one place of the file: the
@@ -405,12 +447,7 @@ impl<'a> Index<'a> {
     /// - with no full window, the text must stand at START and in no other place.
     pub fn find(&self, start: u32, end: u32, proof: &str) -> Found {
         if proof.starts_with(OPEN) {
-            let len = (end + 1).saturating_sub(start);
-            return match self.short_places(len, proof).as_slice() {
-                [] => Found::Gone,
-                [at] => Found::At(*at),
-                _ => Found::Several,
-            };
+            return self.find_short(start, (end + 1).saturating_sub(start), proof);
         }
         let mut parts = proof.split('.');
         let base = parts.next().unwrap_or_default();
@@ -553,8 +590,8 @@ impl Handle {
         match self.hash.strip_prefix(OPEN) {
             Some(code) => {
                 let index = Index::new(text);
-                let key = mix(index.rolling().key(0, index.line_count(), 0)) & SHORT_BITS;
-                decode(code) == Some(key)
+                let part = index.text_part(0, index.line_count());
+                decode(code).is_some_and(|key| key >> AROUND_BITS == part)
             }
             None => hash_of(text) == self.text_hash(),
         }

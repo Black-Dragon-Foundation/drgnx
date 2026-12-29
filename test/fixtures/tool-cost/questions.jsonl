@@ -61,8 +61,7 @@
 {"id":"p01","op":"patch","change_op":"patch","change":{"patch":"*** Begin Patch\n*** Update File: src/hold.rs\n@@\n+/// Ends the held calls.\n impl Drop for Hold {\n*** End Patch\n"},"shell":"git apply <<'EOF'\n--- a/src/hold.rs\n+++ b/src/hold.rs\n@@ -46,3 +46,4 @@\n \n+/// Ends the held calls.\n impl Drop for Hold {\n     fn drop(&mut self) {\nEOF","files":["src/hold.rs"],"tool":{"old":"impl Drop for Hold {","new":"/// Ends the held calls.\nimpl Drop for Hold {"}}
 {"id":"f01","op":"files","word":"fold","must":["src/fold.rs"]}
 {"id":"f02","op":"files","word":"work","must":["src/worktree.rs"]}
-{"id":"t1-a","task":"find-and-change","op":"symbols","name":"SIG_LINES","must":["src/fold.rs","17","SIG_LINES"]}
-{"id":"t1-b","task":"find-and-change","op":"edit","read":{"path":"src/fold.rs","lines":"16-18"},"change":{"changes":[{"at":"{at}","old":"= 8;","new":"= 9;"}]},"shell":"sed -i '/const SIG_LINES/s/= 8;/= 9;/' src/fold.rs","files":["src/fold.rs"],"tool":{"old":"= 8;","new":"= 9;"}}
+{"id":"t1-b","task":"find-and-change","op":"edit","read":{"path":"src/fold.rs","symbol":"SIG_LINES","lines":"16-18","find":"grep -rnw SIG_LINES src"},"change":{"changes":[{"at":"{at}","old":"= 8;","new":"= 9;"}]},"shell":"sed -i '/const SIG_LINES/s/= 8;/= 9;/' src/fold.rs","files":["src/fold.rs"],"tool":{"old":"= 8;","new":"= 9;"}}
 {"id":"t2-a","task":"follow-callers","op":"usages","name":"fitting"}
 {"id":"t2-b","task":"follow-callers","op":"read","path":"src/read.rs","lines":"150-176"}
 {"id":"t3-a","task":"read-design-and-module","op":"outline","path":"docs/search.md","must":["#"]}

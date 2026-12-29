@@ -7102,11 +7102,15 @@ worktree).
     `hefill::apply` as an edit. A handle carries the hash of its text, and a `path:line@hash` place the hash of its line
     (`hefill::handle::line_hash`, which the `search` tool writes on each exact line). A `path:line` place has none; the
     only other proof is the seen ledger (`laekr::host::Host::seen`), which records what `code read` sent and not what a search showed.
-  - **The short proof** (`hefill::handle`): a read ends with `PATH@A-B CODE`. CODE is 40 bits of the number of the text
-    of the lines, mixed with a number of the checkout tag and the path (SHA-256), in 8 characters. The front that knows
-    the call's checkout (`holl::workbench::tree`) removes that number and gives the workbench `=CODE`, which names a
-    text and no checkout. So a proof of another checkout or path names no text, and the front then says which checkout it
-    is of. Lines that do not stand once get the long handle. The long form stays accepted.
+  - **The short proof** (`hefill::handle`): a read ends with `PATH@A-B CODE`. CODE is 60 bits in 12 characters: 40 of
+    the number of the text of the lines and 20 of those lines with 3 lines on each side, mixed with a number of the
+    checkout tag and the path (SHA-256). A text that stands at another line than the read's is taken only when the lines
+    around it are the ones of the read. The front that knows the call's checkout (`holl::workbench::tree`) removes the
+    number of checkout and path and gives the workbench `=CODE`, which names a text and no checkout. So a proof of
+    another checkout or path names no text, and the front then says which checkout it is of. Lines that do not stand
+    once get the long handle. The long form stays accepted.
+  - **One edit** (`holl::workbench::tree::one_edit`): `change/edit` with the keys of one change as its args is that
+    change with `commit: true`.
   - **Rename** (`laekr::overlay::rename`, on `hrafn::resolve`): `def_at` names the definition on a line, `uses_of`
     lists every occurrence of its name in the project as proven or ambiguous (a file that does not hold the name is not
     parsed). No occurrence is left out: what no rule proves is listed. The resolver reads no types, so a method on a

@@ -10,7 +10,7 @@
 use crate::control::{Bridge, tool_text};
 use crate::support::{Client, FAILED_AFTER, Hub, Root};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const QUESTIONS: &str = include_str!("../../../../test/fixtures/tool-cost/questions.jsonl");
@@ -120,8 +120,8 @@ struct Cost {
 impl Cost {
     fn of(call: &str, per_call: f64, answer: &str) -> Cost {
         Cost {
-            answer: raun::tokens::PER_ANSWER + raun::tokens::of(answer),
-            call: per_call + raun::tokens::of(call),
+            answer: raun::tokens::PER_ANSWER + raun::tokens::of(&steady(answer)),
+            call: per_call + raun::tokens::of(&steady(call)),
         }
     }
 
@@ -202,6 +202,38 @@ fn file_tools(b: &saman::Blocking, dir: &Path, q: &Value) -> Cost {
     sum
 }
 
+/// The code of every short proof as it is counted: a proof is of the path of a temporary folder, and the tokens of
+/// random characters differ from run to run.
+const STEADY: &str = "k3x9q0m7d2vh";
+
+/// TEXT with [`STEADY`] in place of each short proof, which is the word after `@A-B `.
+fn steady(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('@') {
+        let (before, from) = rest.split_at(at + 1);
+        out.push_str(before);
+        let range = from.len()
+            - from
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == '-')
+                .len();
+        out.push_str(&from[..range]);
+        rest = &from[range..];
+        if let Some(code) = rest.strip_prefix(' ') {
+            let len = code
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(code.len());
+            if range > 0 && len == STEADY.len() {
+                out.push(' ');
+                out.push_str(STEADY);
+                rest = &code[len..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The facts of MUST that ANSWER lacks.
 fn missing<'a>(answer: &str, must: &'a [String]) -> Vec<&'a String> {
     must.iter().filter(|m| !answer.contains(*m)).collect()
@@ -226,6 +258,160 @@ fn a_fact_taken_out_is_refused(answer: &str, must: &[String]) -> bool {
         })
         .collect();
     taken && !missing(&without.join("\n"), must).is_empty()
+}
+
+/// A hit: its file, its line and the line's text.
+type Hit = (String, u32, String);
+
+/// `LINE:text` as LINE and text.
+fn numbered(row: &str) -> Option<(u32, &str)> {
+    let (line, text) = row.split_once(':')?;
+    Some((line.parse().ok()?, text))
+}
+
+/// The hits of an answer of ours: each `LINE:text` row under the path line of its file.
+fn hits_of(answer: &str) -> Vec<Hit> {
+    let mut path = "";
+    let mut hits = Vec::new();
+    for row in answer.lines() {
+        match numbered(row) {
+            Some((line, text)) => hits.push((path.to_owned(), line, text.to_owned())),
+            None if !row.contains(' ') && row.contains('.') => path = row,
+            None => {}
+        }
+    }
+    hits.sort();
+    hits
+}
+
+/// The hits of `grep -rn`, with no leading `./`.
+fn grep_hits(found: &str) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = found
+        .lines()
+        .filter_map(|row| {
+            let (path, rest) = row.split_once(':')?;
+            let (line, text) = numbered(rest)?;
+            let path = path.trim_start_matches("./");
+            Some((path.to_owned(), line, text.trim().to_owned()))
+        })
+        .collect();
+    hits.sort();
+    hits
+}
+
+/// The hits of the shell that ours does not give as they are, and the ones of ours that the shell does not have. Behind
+/// its text a row of ours may say more, two spaces away; a line that ours cuts holds `…`.
+fn hits_differ(ours: &[Hit], theirs: &[Hit]) -> Vec<String> {
+    let same = |a: &Hit, b: &Hit| {
+        let cut = a.2.split("  ").next().unwrap_or_default().trim_matches('…');
+        a.0 == b.0
+            && a.1 == b.1
+            && (a.2 == b.2
+                || a.2.strip_prefix(&b.2).is_some_and(|r| r.starts_with("  "))
+                || a.2.contains('…') && b.2.contains(cut))
+    };
+    let not_in = |a: &[Hit], b: &[Hit], swap: bool| -> Vec<String> {
+        a.iter()
+            .filter(|x| !b.iter().any(|y| if swap { same(y, x) } else { same(x, y) }))
+            .map(|x| format!("{}:{}:{}", x.0, x.1, x.2))
+            .collect()
+    };
+    let lacks = not_in(theirs, ours, true).into_iter();
+    let adds = not_in(ours, theirs, false).into_iter();
+    lacks
+        .map(|x| format!("lacks {x}"))
+        .chain(adds.map(|x| format!("adds {x}")))
+        .collect()
+}
+
+/// The rows that an outline of FILE (at PATH) owes for the rows FOUND of the shell's grep: `A-B`, and the name.
+fn outline_rows(path: &str, file: &str, found: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = file.lines().collect();
+    let level = |line: &str| line.len() - line.trim_start_matches('#').len();
+    found
+        .lines()
+        .filter_map(numbered)
+        .filter_map(|(start, text)| {
+            let at = start as usize - 1;
+            let indent = &text[..text.len() - text.trim_start().len()];
+            let text = text.trim();
+            let (end, name) = if path.ends_with(".md") {
+                let next = lines[at + 1..]
+                    .iter()
+                    .position(|l| level(l) > 0 && level(l) <= level(text) && l.contains("# "));
+                (next.map_or(lines.len(), |n| at + 1 + n), text.to_owned())
+            } else {
+                let mut words = text
+                    .split_whitespace()
+                    .skip_while(|w| w.starts_with("pub") || *w == "async");
+                let kind = words.next()?;
+                let name = words
+                    .next()?
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()?;
+                let closes: &[char] = match kind {
+                    "const" | "static" | "type" => &[';'],
+                    _ => &['}'],
+                };
+                let end = if text.ends_with(';') || text.ends_with('}') {
+                    at + 1
+                } else if closes == [';'] {
+                    at + 1 + lines[at..].iter().position(|l| l.ends_with(';'))?
+                } else {
+                    let close = format!("{indent}}}");
+                    at + 2 + lines[at + 1..].iter().position(|l| l.starts_with(&close))?
+                };
+                (end, name.to_owned())
+            };
+            Some((format!("{start}-{end} "), name))
+        })
+        .collect()
+}
+
+/// The rows of ROWS that no line of ANSWER gives.
+fn rows_lacked(answer: &str, rows: &[(String, String)]) -> Vec<String> {
+    rows.iter()
+        .filter(|(range, name)| {
+            !answer
+                .lines()
+                .any(|l| l.trim_start().starts_with(range.as_str()) && l.contains(name.as_str()))
+        })
+        .map(|(range, name)| format!("{range}{name}"))
+        .collect()
+}
+
+/// Why ANSWER to a change does not say where FILE changed from BEFORE to AFTER: a range that holds the new lines, and,
+/// where their count is another one, the lines that were there.
+fn place_unsaid(answer: &str, file: &str, before: &str, after: &str) -> Option<String> {
+    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (first, last) = (head + 1, new.len() - tail);
+    let said = answer.split(&format!("{file}@")).skip(1).any(|rest| {
+        let range = rest.split(' ').next().unwrap_or_default();
+        let (a, b) = range.split_once('-').unwrap_or((range, range));
+        let held = |a: usize, b: usize| a <= first && b >= last;
+        matches!((a.parse(), b.parse()), (Ok(a), Ok(b)) if held(a, b))
+    });
+    if !said {
+        return Some(format!(
+            "{file}: no range that holds the new lines {first}-{last}"
+        ));
+    }
+    (old.len() != new.len() && old.len() - tail > head && !answer.contains("(was "))
+        .then(|| format!("{file}: the lines that were replaced are not said"))
+}
+
+/// The words of TEXT that are WORD.
+fn words_of(text: &str, word: &str) -> usize {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| *w == word)
+        .count()
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
@@ -253,7 +439,7 @@ fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, PathBuf, PathBuf) {
     git(b, &proj, &["config", "user.email", "t@example.invalid"]);
     git(b, &proj, &["add", "-A"]);
     git(b, &proj, &["commit", "-q", "-m", "one"]);
-    let [wt, sh] = ["wt", "sh"].map(|name| {
+    let [wt, sh] = [OURS, "sh"].map(|name| {
         let dir = root.dir.path().join("h").join(name);
         git(
             b,
@@ -293,7 +479,7 @@ impl Agent {
         op: &str,
         mut args: Value,
     ) -> (String, Cost) {
-        args["worktree"] = json!("wt");
+        args["worktree"] = json!(OURS);
         let arguments = json!({"op": op, "args": args});
         self.id += 1;
         self.bridge.send(
@@ -331,28 +517,11 @@ fn at_of(path: &str, read: &str) -> String {
     format!("{path}{}", proof.trim_end())
 }
 
-/// The facts of the rows of `grep -rn`: each file, each line number and the text of the line.
-fn rows(found: &str) -> Vec<String> {
-    found
-        .lines()
-        .flat_map(|row| {
-            let mut parts = row.splitn(3, ':');
-            let (path, line, text) = (
-                parts.next().unwrap_or_default(),
-                parts.next().unwrap_or_default(),
-                parts.next().unwrap_or_default().trim(),
-            );
-            // a long line is cut around the hit
-            let text = (text.len() <= 100).then(|| text.to_owned());
-            [Some(path.to_owned()), Some(format!("{line}:")), text]
-        })
-        .flatten()
-        .collect()
-}
+/// The name of our worktree: as long as a worktree's name is.
+const OURS: &str = "tools-cheaper";
 
 struct Answer {
     ours: String,
-    theirs: String,
     cost: Cost,
     shell: Cost,
     folder: Cost,
@@ -391,17 +560,19 @@ fn one(
         if let Some(read) = q.get("read") {
             let path = read["path"].as_str().unwrap();
             let lines = read["lines"].as_str().unwrap();
-            let (text, asked) = agent.ask(
-                b,
-                "code",
-                "read",
-                json!({"path": format!("{path}:{lines}")}),
-            );
+            // a definition's name in place of the lines: one call of ours, where the shell looks for it first
+            let asked_for = match read["symbol"].as_str() {
+                Some(symbol) => json!({"symbol": symbol}),
+                None => json!({"path": format!("{path}:{lines}")}),
+            };
+            let (text, asked) = agent.ask(b, "code", "read", asked_for);
             cost.add(asked);
             let script = format!("sed -n '{}p' {path}", lines.replace('-', ","));
-            let out = shell(b, sh, &script);
-            shell_cost.add(Cost::of(&script, SHELL_CALL, &out));
-            folder_cost.add(in_folder(&script, &out));
+            for script in read["find"].as_str().into_iter().chain([script.as_str()]) {
+                let out = shell(b, sh, script);
+                shell_cost.add(Cost::of(script, SHELL_CALL, &out));
+                folder_cost.add(in_folder(script, &out));
+            }
             let at = at_of(path, &text);
             for c in change["changes"].as_array_mut().unwrap() {
                 c["at"] = json!(at);
@@ -409,31 +580,50 @@ fn one(
         }
         change["commit"] = json!(true);
         let change_op = q["change_op"].as_str().unwrap_or("edit");
+        let before: Vec<String> = q["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let file = wt.join(f.as_str().unwrap());
+                eitri::read_string(b, &file, 1 << 20).unwrap_or_default()
+            })
+            .collect();
         let (ours, asked) = agent.ask(b, "change", change_op, change);
         cost.add(asked);
         let script = str_of("shell");
         let theirs = shell(b, sh, &script);
         shell_cost.add(Cost::of(&script, SHELL_CALL, &theirs));
         folder_cost.add(in_folder(&script, &theirs));
+        let read = |dir: &Path, file: &str| {
+            eitri::read_string(b, &dir.join(file), 1 << 20).unwrap_or_default()
+        };
         for file in q["files"].as_array().unwrap() {
             let file = file.as_str().unwrap();
-            let read = |dir: &Path| eitri::read_string(b, &dir.join(file), 1 << 20).unwrap();
-            if read(wt) != read(sh) {
+            if read(wt, file) != read(sh, file) {
                 problems.push(format!(
                     "{id}: {file} is not as the shell leaves it\n{ours}"
                 ));
             }
         }
-        let must = q["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|f| f.as_str())
-            .map(str::to_owned)
-            .collect();
+        let mut must = Vec::new();
+        for (file, before) in q["files"].as_array().unwrap().iter().zip(&before) {
+            let file = file.as_str().unwrap();
+            must.push(file.to_owned());
+            let unsaid = match change_op {
+                "replace" => {
+                    let n = words_of(before, q["change"]["old"].as_str().unwrap_or_default());
+                    let said = format!("{n} matches replaced: {file}");
+                    (!ours.contains(&said)).then(|| format!("no `{said}`"))
+                }
+                _ => place_unsaid(&ours, file, before, &read(wt, file)),
+            };
+            if let Some(why) = unsaid {
+                problems.push(format!("{id}: {why}\n{ours}"));
+            }
+        }
         return Answer {
             ours,
-            theirs: String::new(),
             cost,
             shell: shell_cost,
             folder: folder_cost,
@@ -445,19 +635,10 @@ fn one(
         "read" => {
             let lines = str_of("lines");
             let (from, to) = lines.split_once('-').unwrap();
-            let (from, to): (usize, usize) = (from.parse().unwrap(), to.parse().unwrap());
-            let file = eitri::read_string(b, &wt.join(&path), 1 << 20).unwrap();
-            let mut must: Vec<String> = file
-                .lines()
-                .skip(from - 1)
-                .take(to + 1 - from)
-                .map(str::to_owned)
-                .collect();
-            must.push(format!("@{from}-{}", to.min(file.lines().count())));
             (
                 json!({"path": format!("{path}:{lines}")}),
                 format!("sed -n '{from},{to}p' {path}"),
-                must,
+                Vec::new(),
             )
         }
         "search" => (
@@ -498,14 +679,33 @@ fn one(
     let theirs = shell(b, wt, &script);
     let shell_cost = Cost::of(&script, SHELL_CALL, &theirs);
     let folder_cost = in_folder(&script, &theirs);
-    let must = match op.as_str() {
-        "search" => rows(&theirs),
-        "usages" => rows(&uses(&theirs, &str_of("name"))),
-        _ => must,
+    let wrong = match op.as_str() {
+        "read" => {
+            let lines = str_of("lines");
+            let (from, to) = lines.split_once('-').unwrap();
+            let (from, to): (usize, usize) = (from.parse().unwrap(), to.parse().unwrap());
+            let file = eitri::read_string(b, &wt.join(&path), 1 << 20).unwrap();
+            let end = format!("@{from}-{} ", to.min(file.lines().count()));
+            match ours.strip_prefix(theirs.as_str()) {
+                Some(rest) if rest.starts_with(&end) => Vec::new(),
+                _ => vec![format!("not the shell's text and then `{end}`")],
+            }
+        }
+        "search" => hits_differ(&hits_of(&ours), &grep_hits(&theirs)),
+        "usages" => hits_differ(&hits_of(&ours), &grep_hits(&uses(&theirs, &str_of("name")))),
+        "outline" => {
+            let file = eitri::read_string(b, &wt.join(&path), 1 << 20).unwrap();
+            let rows = outline_rows(&path, &file, &theirs);
+            assert!(!rows.is_empty(), "{id}: the shell has no rows");
+            rows_lacked(&ours, &rows)
+        }
+        _ => Vec::new(),
     };
+    if !wrong.is_empty() {
+        problems.push(format!("{id}: {wrong:?}\n{ours}"));
+    }
     Answer {
         ours,
-        theirs,
         cost,
         shell: shell_cost,
         folder: folder_cost,
@@ -549,7 +749,6 @@ fn asked(b: &saman::Blocking) -> (Vec<String>, Vec<String>, String) {
     let (mut facts, mut over) = (Vec::new(), Vec::new());
     let mut ops: BTreeMap<String, Sums> = BTreeMap::new();
     let mut tasks: BTreeMap<String, Sums> = BTreeMap::new();
-    let mut checked = BTreeSet::new();
     let mut count = 0;
     for line in QUESTIONS.lines().filter(|l| !l.is_empty()) {
         let q: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
@@ -560,25 +759,12 @@ fn asked(b: &saman::Blocking) -> (Vec<String>, Vec<String>, String) {
         if !lacks.is_empty() {
             facts.push(format!("{id}: the answer lacks {lacks:?}\n{}", a.ours));
         }
-        // the shell's command gives the same facts, or the two are not compared
-        let unheard: Vec<&String> = a
-            .must
-            .iter()
-            .filter(|_| q["op"] == "read" || q["op"] == "search")
-            .filter(|m| !a.theirs.is_empty() && m.contains(' ') && !a.theirs.contains(*m))
-            .collect();
-        if !unheard.is_empty() {
-            facts.push(format!("{id}: the shell lacks {unheard:?}"));
-        }
         let op = q["op"].as_str().unwrap().to_owned();
-        if !a.must.is_empty() && !checked.contains(&op) {
-            if !a_fact_taken_out_is_refused(&a.ours, &a.must) {
-                facts.push(format!(
-                    "{id}: an answer with a fact taken out passes\n{}",
-                    a.ours
-                ));
-            }
-            checked.insert(op.clone());
+        if !a.must.is_empty() && !a_fact_taken_out_is_refused(&a.ours, &a.must) {
+            facts.push(format!(
+                "{id}: an answer with a fact taken out passes\n{}",
+                a.ours
+            ));
         }
         let sum = |into: &mut BTreeMap<String, Sums>, key: String| {
             let row = into.entry(key).or_default();
@@ -604,12 +790,6 @@ fn asked(b: &saman::Blocking) -> (Vec<String>, Vec<String>, String) {
         }
     }
     assert!(count >= 60, "{count} questions");
-    for op in ops.keys() {
-        assert!(
-            checked.contains(op),
-            "{op}: no question of it names a fact that its answer must hold"
-        );
-    }
     let mut table = String::from(
         "op or task  n  ours  shell  shell+folder  file-tools | x5: ours  shell  shell+folder  file-tools\n",
     );

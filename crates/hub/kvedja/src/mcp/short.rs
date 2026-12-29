@@ -82,7 +82,15 @@ pub(super) fn usage_rows<'a>(out: &mut String, last: &mut &'a str, u: &'a w::Usa
     }
     let rest = (u.n as usize).saturating_sub(u.lines.len());
     if rest > 0 {
-        out.push_str(&format!("… {rest} more uses in this file\n"));
+        // the step to them, once in an answer
+        let step = match out.contains("more uses in this file:") {
+            true => String::new(),
+            false => format!(
+                ": code op=search {{text: \"{name}\", path: \"{}\"}}",
+                u.path
+            ),
+        };
+        out.push_str(&format!("… {rest} more uses in this file{step}\n"));
     }
 }
 

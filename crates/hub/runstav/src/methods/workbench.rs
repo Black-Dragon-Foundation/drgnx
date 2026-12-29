@@ -112,7 +112,16 @@ const fn takes(
 
 /// What each op takes: the one list for `op=help` and for the refusal of a key that the op does not take.
 pub const OP_ARGS: &[OpArgs] = &[
-    takes("change", "edit", &["changes"], &WRITE),
+    // `changes`, or the keys of ONE change beside the others (a flat edit), which writes at once
+    takes(
+        "change",
+        "edit",
+        &[],
+        &[
+            "changes", "at", "path", "handle", "from", "to", "old", "after", "lines", "create",
+            "new", "commit", "message", "token",
+        ],
+    ),
     takes("change", "patch", &["patch"], &WRITE),
     takes(
         "change",
