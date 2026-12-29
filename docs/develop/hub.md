@@ -1718,9 +1718,11 @@ in the same transaction as the change they record:
   second for each scope whose spend moved (bursts coalesce, the last value wins; ancestors count). The burn is a
   per-hour rate over the last hour from an in-memory ring (empty before ten minutes of spend; lost on restart). A
   cost an agent reports is a number or `{"amount", "currency"}`: `budget::cost_amount` reads both, everywhere.
-  `budget/raise` (`budget::raise`) reads the card's `data.scope` and `data.sessions` (as `reached_limit` wrote them),
-  settles the card with choice `raise` and `data.raised` in one write (a second raise is refused), then
-  `Budgets::raise` merges the new limits over the scope's other units and keeps a joint scope joint. What still holds
+  `budget/raise {card, seen, limit, resume}` (`budget::raise`) reads the card's `data.scope`, `data.unit` and
+  `data.sessions` (as `reached_limit` wrote them). In one write it settles the card with choice `raise` and
+  `data.raised`, and `Budgets::raise` changes the limit of that unit from `seen` to `limit`; the scope's other units
+  stay, and the two dollar limits of a joint scope are one. When the limit is not `seen` now, or the card is settled,
+  nothing changes and the error's data is `{kind: "limit-changed", limit}`: two clicks raise once. What still holds
   a session is `Budgets::holder_of_session`: the nearest scope on its chain whose own limit its spend has reached. A
   free session of the card has the budget's pause of its running turn dropped (`Agents::drop_pending`) and the
   budget's hold on its queue lifted by its owner (`Agents::lift_budget`); with `resume` the wheel's no-change give
