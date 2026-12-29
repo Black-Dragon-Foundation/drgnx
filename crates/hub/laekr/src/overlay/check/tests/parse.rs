@@ -450,7 +450,7 @@ fn a_very_long_chain_of_else_if_gives_an_answer() {
 /// The walk over the imports of a file does not call itself once per brace of a `use`.
 #[test]
 fn a_very_deep_use_gives_an_answer() {
-    assert_too_deep(nested("use ", "a::{", "b", "}", ";", 5_000));
+    assert_too_deep(nested("use ", "a::{", "b", "}", ";", 100_000));
 }
 
 /// Just below the limit the Rust parser is asked, on the kinds of nesting that take the most of its stack: it reads them,
