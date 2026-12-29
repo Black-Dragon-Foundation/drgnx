@@ -58,10 +58,10 @@ unit_of() {
     u=${u%/*}
     u=${u%/fingerprint}
     if [ -n "$(find "$u" -samefile "$1" -print -quit)" ]; then
-      echo "-${u: -16}"
+      echo "-${u##*[-/]}"
       return
     fi
-    all+="-${u: -16}"$'\n'
+    all+="-${u##*[-/]}"$'\n'
   done
   printf %s "$all"
 }
