@@ -411,6 +411,10 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             super::retention::set(other, n, &mut values.retention);
         }
+        other if super::servers::is_key(other) => {
+            super::servers::set(other, v, &mut values.servers)
+                .map_err(|e| refused("", e.message()))?;
+        }
         other => return Err(refused("", format!("{other} is not a runtime setting"))),
     }
     Ok(())
@@ -594,6 +598,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         other if super::retention::is_key(other) => {
             json!(super::retention::get(other, &values.retention)?)
         }
+        other if super::servers::is_key(other) => super::servers::get(other, &values.servers)?,
         _ => return None,
     })
 }

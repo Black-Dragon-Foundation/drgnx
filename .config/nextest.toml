@@ -61,3 +61,8 @@ test-group = "hubs"
 [[profile.default.overrides]]
 filter = "binary_id(drgnx::it) & test(/^frame::/)"
 test-group = "windows"
+
+# A test whose name starts with `measure_` prints numbers: the log shows them also when it passes.
+[[profile.default.overrides]]
+filter = "test(/(^|::)measure_/)"
+success-output = "immediate"

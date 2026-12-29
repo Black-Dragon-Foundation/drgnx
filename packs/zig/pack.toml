@@ -26,9 +26,13 @@ indent = [["block", 4], ["struct_declaration", 4], ["initializer_list", 4]]
 
 [[servers]]
 id = "zls"
-modes = ["drgnx-pack-ts-mode", "zig-mode"]
+languages = ["zig"]
 command = ["zls"]
 find = { path = "zls" }
+ready = { rule = "initialized" }
+project_code = "build.zig, to find the modules of the project"
+needs_project_code = true
+memory = 512
 
 [format]
 formatter = "zig"

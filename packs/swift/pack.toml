@@ -25,9 +25,13 @@ indent = [["class_body", 4], ["function_body", 4], ["enum_class_body", 4], ["pro
 
 [[servers]]
 id = "sourcekit-lsp"
-modes = ["drgnx-pack-ts-mode"]
+languages = ["swift"]
 command = ["sourcekit-lsp"]
 find = { path = "sourcekit-lsp" }
+ready = { rule = "progress" }
+project_code = "the package manifest (Package.swift) and the build plugins"
+needs_project_code = true
+memory = 2048
 
 [format]
 formatter = "swift-format"

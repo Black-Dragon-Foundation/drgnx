@@ -251,6 +251,27 @@ impl DocEngine {
             .map_or(self.chars.len() as u32, |(s, _)| *s);
         Some((Lv(first), (end - first) as usize))
     }
+
+    /// Every op up to the tip, in an order in which each can be applied to an empty text. The base is the first one.
+    pub(crate) fn ops_from_start(&self) -> villa::Result<Vec<XfOp>> {
+        self.g.transform(&Frontier::root(), self.tip(), 0)
+    }
+
+    /// The length of the event's op that starts at the local version `first`.
+    pub(crate) fn len_at(&self, first: Lv) -> usize {
+        let i = self.spans.partition_point(|(s, _)| *s <= first.0);
+        let end = self
+            .spans
+            .get(i)
+            .map_or(self.chars.len(), |(s, _)| *s as usize);
+        end - first.0 as usize
+    }
+
+    /// Whether the document ever had each char of `needle`.
+    pub(crate) fn has_chars(&self, needle: &[char]) -> bool {
+        let had: HashSet<char> = self.chars.iter().copied().collect();
+        !needle.is_empty() && needle.iter().all(|c| had.contains(c))
+    }
 }
 
 /// Applies `ops` to `text`; `chars` has the chars of each local version.

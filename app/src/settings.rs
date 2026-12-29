@@ -32,6 +32,8 @@ pub struct Files {
     pub streams: PathBuf,
     /// The folder of the clipboard's pieces, which only the editor reads; none: only the memory has them.
     pub pieces: Option<PathBuf>,
+    /// The folder of what an update put aside (`<data>/backup`), for the page that deletes a text; none: it names none.
+    pub backups: Option<PathBuf>,
 }
 
 impl Files {
@@ -44,6 +46,7 @@ impl Files {
             recent: config.join(RECENT_FILE),
             streams: runstav::stores::streams_under(config),
             pieces: None,
+            backups: None,
         }
     }
 

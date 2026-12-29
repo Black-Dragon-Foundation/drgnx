@@ -67,7 +67,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         let opts = hub_opts(b, args.no_ensure);
         Ok(erindi::Hub::open(b, &env, opts, &pool.handle()))
     })?;
-    let files = Files::in_dir(stig::config()).recent_in(stig::state());
+    let mut files = Files::in_dir(stig::config()).recent_in(stig::state());
+    files.backups = Some(runstav::paths::data_dir(&env).join("backup"));
     let mut app = start_step("the settings and the models", || {
         App::open(b, &files, hub, pool.handle())
     })?;
@@ -130,6 +131,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         // the file chooser's requests whose window the compositor has not given a handle yet, by window
         let mut dialog = BTreeMap::new();
         loop {
+            let mut pointed = false;
             while let Some(rec) = shell.next_event() {
                 if matches!(rec.event, ShellEvent::FrameReady) {
                     let bits = shell.backend().window_ready(rec.window).unwrap_or(0);
@@ -147,6 +149,12 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                     }
                 }
                 let window = rec.window;
+                pointed |= matches!(
+                    rec.event,
+                    ShellEvent::PointerEnter(_)
+                        | ShellEvent::PointerMotion(_)
+                        | ShellEvent::Button(_)
+                );
                 if app.step(rec)? == Changed::Quit {
                     return Ok(ExitCode::SUCCESS);
                 }
@@ -158,6 +166,10 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                 {
                     say_open(&mut announce, args.detach_output);
                 }
+            }
+            // the pointer moved: it has its new shape before the turn's work and before any frame
+            if pointed {
+                crate::pointer::show(&mut app, shell.backend());
             }
             // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
             app.poll_hub(b)?;
@@ -192,6 +204,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             if free {
                 submit(b, &mut app, &raster, &mut shell)?;
             }
+            // what is under a pointer that stays still can be another thing now (a scroll, a tab, the palette)
+            crate::pointer::show(&mut app, shell.backend());
             if app.presented && !idle_said {
                 trace(Trace::Idle);
                 idle_said = true;
@@ -215,6 +229,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         annall::log_error(&e);
     }
     app.end_pieces(b);
+    app.end_history(b);
     raster.end();
     shell.backend().close();
     if app.saves_pending() > 0 {

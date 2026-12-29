@@ -518,6 +518,130 @@ fn hunk_at(
         .map(|h| (n(take), h.index)))
 }
 
+/// A mark of KIND with no fields of its kind yet.
+fn mark(kind: w::MarkKind, time_ms: u64) -> w::Mark {
+    w::Mark {
+        kind,
+        time_ms,
+        session: None,
+        step: None,
+        writer: None,
+        seq: None,
+        sha: None,
+        summary: None,
+        command: None,
+        passed: None,
+        failed: None,
+        claim: false,
+    }
+}
+
+/// The writes of agents that changed `rel`, from the stream that holds it.
+fn agent_marks(
+    b: &saman::Blocking,
+    st: &mut Store,
+    branch: &RepoBranch,
+    rel: &Path,
+) -> villa::Result<Vec<w::Mark>> {
+    let s = stream_with_path(b, st, branch, rel)?;
+    let takes = st.takes_of_doc(b, s, rel)?;
+    Ok(takes
+        .into_iter()
+        // an undo of the user names the session too
+        .filter(|t| t.cause.session.is_some() && t.cause.step.as_deref() != Some("undo"))
+        .map(|t| {
+            let writer = t.first.writer.0;
+            w::Mark {
+                session: t.cause.session,
+                step: t.cause.step,
+                writer: Some(writer.iter().map(|x| format!("{x:02x}")).collect()),
+                seq: Some(t.first.seq),
+                ..mark(w::MarkKind::Agent, t.time_ms)
+            }
+        })
+        .collect())
+}
+
+/// The newest test reports whose data names the folder `root`.
+async fn test_marks(f: &dyn Host, root: String, limit: usize) -> Vec<w::Mark> {
+    let read = f
+        .writer()
+        .db
+        .read(move |c| {
+            let mut st = c.prepare(
+                "select at, data from event where kind = 'test' and data is not null order by id desc",
+            )?;
+            let mut rows = st.query([])?;
+            let mut out = Vec::new();
+            while out.len() < limit
+                && let Some(row) = rows.next()?
+            {
+                let at: f64 = row.get(0)?;
+                let data: String = row.get(1)?;
+                let Ok(data) = serde_json::from_str::<Value>(&data) else {
+                    continue;
+                };
+                if data["root"].as_str() != Some(root.as_str()) {
+                    continue;
+                }
+                out.push(w::Mark {
+                    command: data["command"].as_str().map(str::to_owned),
+                    passed: data["passed"].as_u64(),
+                    failed: data["failed"].as_u64(),
+                    claim: data["claim"].as_bool().unwrap_or(false),
+                    ..mark(w::MarkKind::Tests, (at * 1000.0) as u64)
+                });
+            }
+            Ok::<_, norn::store::CoordError>(out)
+        })
+        .await;
+    read.unwrap_or_else(|e| {
+        tracing::debug!("a file's marks have no tests: {e}");
+        Vec::new()
+    })
+}
+
+/// `history/marks`.
+pub async fn marks(f: &dyn Host, c: &Caller, p: w::MarksParams) -> Result<w::Marks, Error> {
+    user_only(c)?;
+    let limit = p.limit.unwrap_or(w::MARKS_DEFAULT_LIMIT);
+    if limit == 0 || limit > w::MARKS_MAX_LIMIT {
+        let range = format!("from 1 to {}", w::MARKS_MAX_LIMIT);
+        return Err(invalid("limit", range));
+    }
+    let rel = PathBuf::from(&p.path);
+    if rel.is_absolute() || rel.components().any(|c| c.as_os_str() == "..") {
+        return Err(invalid("path", "a path relative to the worktree"));
+    }
+    let (svc, root, branch) = at(f, &p.worktree).await?;
+    let (br, of) = (branch.clone(), rel.clone());
+    let mut marks = on(&svc, move |b, st| agent_marks(b, st, &br, &of)).await?;
+    let folder = root.to_string_lossy().into_owned();
+    let path = p.path.clone();
+    let commits = blocked(
+        crate::clock::blocking(move |b| {
+            let co = checkout(b, &root);
+            // a repository with no commit has no commit marks
+            match co.head {
+                Some(_) => crate::git_actions::blob::log_of(b, &co.git_dir, &co.root, &path, limit),
+                None => Ok(Vec::new()),
+            }
+        })
+        .await,
+    )?;
+    marks.extend(commits.into_iter().map(|(sha, at, summary)| w::Mark {
+        sha: Some(sha),
+        summary: Some(summary),
+        ..mark(w::MarkKind::Commit, at.saturating_mul(1000))
+    }));
+    marks.extend(test_marks(f, folder, limit as usize).await);
+    let since = p.since_ms.unwrap_or(0);
+    marks.retain(|m| m.time_ms >= since);
+    marks.sort_by_key(|m| m.time_ms);
+    let older = marks.len().saturating_sub(limit as usize);
+    marks.drain(..older);
+    Ok(w::Marks { marks })
+}
 /// An entity's kind, title and body.
 type EntityText = (String, Option<String>, Option<String>);
 

@@ -113,6 +113,26 @@ fn a_choice_draws_the_part_that_is_on_raised_and_the_keys_on_it() {
     }
 }
 
+// Proves: the parts of a choice over the whole width share it, and the sign of a writer is its large first letter on its
+// colour.
+#[test]
+fn a_wide_choice_shares_its_width_and_a_writer_has_its_letter() {
+    let (prims, all, t) = drawn("dark", 1.0, |ui| {
+        ui.column(|ui| {
+            ui.wide_choice("Show", &FILTERS, |_| 1);
+        })
+        .width(Lp(308.0));
+        ui.initial("claude", Token::A2);
+    });
+    let wide = FILTERS.map(|(_, word)| around(&all, word).rect.w.0);
+    assert_eq!(wide, [100.0; 3]);
+    let sign = around(&all, "C").rect;
+    assert_eq!((sign.w.0, sign.h.0), (size::INITIAL, size::INITIAL));
+    let orange = t.colour(Token::A2).to_argb();
+    let filled = |p: &Prim| matches!(p, Prim::Quad { fill, .. } if *fill == orange);
+    assert!(prims.iter().any(filled));
+}
+
 // Proves: a found part of a text has the tint and the accent's ring under exactly its letters; a text that is cut before
 // it draws no mark; high contrast draws a line under the letters and no tint.
 #[test]

@@ -81,10 +81,20 @@ impl Held {
     }
 }
 
+/// Whether the command ID copies, and leaves the text as it is.
+pub(crate) fn is_copy(id: &str) -> bool {
+    id == "edit.copy" || id == "edit.copy-append"
+}
+
 /// Whether the command ID acts on the text that a paste before it makes.
 fn needs_the_text(id: &str) -> bool {
-    let own = ["edit.paste", "edit.undo", "edit.redo", "edit.copy"];
-    id == "file.save" || (id.starts_with("edit.") && !own.contains(&id))
+    let own = [
+        "edit.paste",
+        "edit.paste-indented",
+        "edit.undo",
+        "edit.redo",
+    ];
+    id == "file.save" || (id.starts_with("edit.") && !own.contains(&id) && !is_copy(id))
 }
 
 impl App {
@@ -243,7 +253,7 @@ impl App {
                 }
                 let done = if id == "file.save" {
                     self.save_in(os, view)
-                } else if id.starts_with("edit.") && id != "edit.copy" {
+                } else if id.starts_with("edit.") && !is_copy(&id) {
                     match self.refuse_edit(view) {
                         Some(said) => Ok(said),
                         None => self.edit_in(b, os, view, &id),
@@ -305,8 +315,8 @@ impl App {
                 self.give_up_pastes(doc);
             }
             self.run_held(b);
-            if let Some((window, view)) = self.paste.take() {
-                self.paste_newest(b, window, view, desk);
+            if let Some(ask) = self.paste.take() {
+                self.paste_newest(b, ask, desk);
             }
         }
     }

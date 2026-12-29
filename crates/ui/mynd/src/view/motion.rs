@@ -282,6 +282,7 @@ impl<'a> Body<'a> {
             Erase::WordForward if head < end => head..self.word_right(head).min(end),
             Erase::LineEnd if head < end => head..end,
             Erase::Forward | Erase::WordForward | Erase::LineEnd => head..self.right(head),
+            Erase::Line => start..self.right(end),
         }
     }
 
@@ -614,10 +615,10 @@ impl Documents {
         }
     }
 
-    /// The text that the user selected in view V, for the clipboard; none with nothing selected. Several cursors give one
-    /// part each, in the order of the text, with a new line between two. The mark ends. A selection of more than
-    /// [`COPY_MAX`] bytes is refused, and its text is not made.
-    pub fn copy_selection(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<Taken>> {
+    /// The text that the user selected in view V; none with nothing selected. Several cursors give one part each, in the
+    /// order of the text, with a new line between two. Nothing changes. A selection of more than [`COPY_MAX`] bytes is
+    /// refused, and its text is not made.
+    pub fn selected(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<Taken>> {
         let read = self.on_text(v, |t| {
             let mut parts: Vec<Range<usize>> = t.sels.iter().map(Sel::range).collect();
             parts.sort_by_key(|r| (r.start, r.end));
@@ -635,14 +636,18 @@ impl Documents {
         let Some(read) = read else {
             return Ok(None);
         };
-        let taken = read.map_err(|size| {
+        read.map_err(|size| {
             villa::Error::refused(format!(
                 "The selection is {} MiB. A copy takes at most {} MiB.",
                 size.div_ceil(1 << 20),
                 COPY_MAX >> 20
             ))
-        })?;
-        let Some(taken) = taken else {
+        })
+    }
+
+    /// The [`Documents::selected`] text of view V, for the clipboard. The mark ends.
+    pub fn copy_selection(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<Taken>> {
+        let Some(taken) = self.selected(v)? else {
             return Ok(None);
         };
         if let Some(p) = self.text.panes.get_mut(&v.key()) {

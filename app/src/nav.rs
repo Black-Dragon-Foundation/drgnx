@@ -83,12 +83,20 @@ impl App {
         self.docs.documents().focused_view(os).is_some()
     }
 
-    /// The view of the file that shows in window OS, or of the text of the piece in its Clipboard.
+    /// The view of the file that shows in window OS, of its older text in the History, or of the text of the piece in its
+    /// Clipboard.
     pub(crate) fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
         let win = *self.wins.get(&os)?;
         let snap = self.workbench.snapshot(&mut self.engine);
         let tab = shown_tab(snap.parts(), win)?;
-        let view = self.view_of_tab(tab).or_else(|| self.piece_view(tab))?;
+        let past = self.past_text(tab);
+        let view = if self.past.shows_in(tab.0) {
+            // the text under it is not on the screen: no command changes it
+            past?
+        } else {
+            let text = self.view_of_tab(tab).or_else(|| self.piece_view(tab));
+            text.or(past)?
+        };
         Some((tab, view))
     }
 
@@ -175,7 +183,7 @@ impl App {
     /// none when it takes one.
     pub(crate) fn refuse_edit(&mut self, view: Obj<ViewModel>) -> Option<Changed> {
         let why = self.docs.docs().editable(view).err()?;
-        // the text of a piece in the Clipboard: nobody takes it for a file
+        // the text of a piece in the Clipboard, or an older text in the History: nobody takes it for a file
         if self.is_piece(view) {
             return Some(Changed::Nothing);
         }

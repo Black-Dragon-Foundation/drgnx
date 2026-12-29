@@ -61,6 +61,9 @@ pub mod size {
     pub const CHOICE_GAP: f32 = 2.0;
     pub const CHOICE_PART: f32 = 24.0;
     pub const CHOICE_PAD: f32 = 10.0;
+    /// The same for the parts of a small choice.
+    pub const CHOICE_SMALL_PART: f32 = 20.0;
+    pub const CHOICE_SMALL_PAD: f32 = 8.0;
     /// The corners of a choice and of its parts (logical px).
     pub const CHOICE_ROUND: f32 = 7.0;
     pub const CHOICE_PART_ROUND: f32 = 5.0;
@@ -69,6 +72,14 @@ pub mod size {
     pub const KNOB: f32 = 10.0;
     pub const KNOB_ROOM: f32 = 4.0;
     pub const SWITCH_RING: f32 = 1.5;
+    /// The box of a row that can be marked, how much a marked one is larger at each side, and its corner.
+    pub const MARK: f32 = 14.0;
+    pub const MARK_MORE: f32 = 1.0;
+    pub const MARK_ROUND: f32 = 4.0;
+    /// The sign in the box of a chosen row.
+    pub const MARK_CHECK: f32 = 10.0;
+    /// The round sign of a writer.
+    pub const INITIAL: f32 = 16.0;
     /// The room between the words of a button and its key.
     pub const BUTTON_KEY_GAP: f32 = 10.0;
     /// The dot of a state, and the halo around the one of a thing that runs.

@@ -1,10 +1,10 @@
 //! The raster thread: it paints each window's frames off the UI thread, straight into the buffer that the compositor reads
 //! ([`glitnir::pool`], [`glitnir::paint`]). It has no picture of its own: it writes pixels through the leases that come with
 //! a frame, and gives them back with its answer. Each frame has one answer ([`Raster::composed`]), also one that is not
-//! a frame, and gives them back with its answer. Each frame has one answer ([`Raster::composed`]), also one that is not
-//! when a newer one of its window came (latest wins), and a frame whose paint panicked. Only a closed window's waiting frame
-//! has none: its buffers went with the window. The UI thread hands a frame over and goes on ([`Raster::submit`] never waits
-//! on a compose), and the raster's wake descriptor turns readable for its wait when there is an answer.
+//! painted, when a newer one of its window came (latest wins), and a frame whose paint panicked. Only a closed window's
+//! waiting frame has none: its buffers went with the window. The UI thread hands a frame over and goes on
+//! ([`Raster::submit`] never waits on a compose), and the raster's wake descriptor turns readable for its wait when there
+//! is an answer.
 //!
 //! A large picture is painted by the raster thread and its helpers together ([`glitnir::paint::Painters`]). One picture is
 //! painted at a time, for all windows: the one that waits longest is next.
@@ -14,11 +14,12 @@
 
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
-use glitnir::layer::{Frame, LayerId, Move};
+use glitnir::layer::{Frame, LayerCommit, LayerId, Move};
 use glitnir::paint::{By, Painters, Parts, paint};
 use glitnir::plan::{Change, CostModel, Device, GpuMode, Plan, Unit};
 use glitnir::pool::Leases;
 use glitnir::prim::{Prim, Target, Work};
+use kvardi::Px;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -134,12 +135,21 @@ impl Units {
 /// The frame budget the plan weighs a change against (120 Hz).
 const FRAME: Duration = Duration::from_micros(8_333);
 
+/// A layer as the last picture of its window has it.
+struct Shown {
+    /// Its scene, in its own coordinates.
+    own: Arc<Committed>,
+    pos: (Px, Px),
+    /// The scene where the layer stands in the window.
+    here: Arc<Committed>,
+}
+
 /// The editor's compose: the background, then each layer's committed scene, into the damage.
 pub struct Scenes {
     /// The background, premultiplied ARGB.
     bg: u32,
-    /// Each window's layers' last scenes, kept while a frame does not change them.
-    scenes: BTreeMap<(u64, LayerId), Arc<Committed>>,
+    /// Each window's layers, kept while a frame does not change them.
+    shown: BTreeMap<(u64, LayerId), Shown>,
     /// The places in each window's last picture where the mask of a glyph was missing: its next picture paints them again.
     missing: BTreeMap<u64, Vec<Rect>>,
     /// The plan and the GPU; `None`: every change on the CPU.
@@ -154,7 +164,7 @@ impl Scenes {
     pub fn new(bg: u32) -> Scenes {
         Scenes {
             bg,
-            scenes: BTreeMap::new(),
+            shown: BTreeMap::new(),
             missing: BTreeMap::new(),
             units: None,
             painters: Painters::of_machine(),
@@ -178,6 +188,28 @@ impl Scenes {
     pub fn units(&self) -> Option<&Units> {
         self.units.as_ref()
     }
+
+    /// The commit L of window WINDOW is what its layer shows from now on, and what it changes joins DAMAGE. The place that
+    /// the layer left is not in it.
+    fn take(&mut self, window: u64, l: &LayerCommit, damage: &mut Vec<Rect>) {
+        let key = (window, l.id);
+        let pos = l.props.pos;
+        let old = self.shown.get(&key);
+        let went = old.is_some_and(|s| s.pos != pos);
+        let own = match (&l.scene, old) {
+            (Some(s), _) => Some(Arc::clone(s)),
+            (None, Some(s)) if went => Some(Arc::clone(&s.own)),
+            _ => None,
+        };
+        if let Some(own) = own {
+            let here = own.moved(pos);
+            if went {
+                damage.push(here.reach());
+            }
+            self.shown.insert(key, Shown { own, pos, here });
+        }
+        damage.extend(l.damage.iter().map(|d| d.translate(pos.0, pos.1)));
+    }
 }
 
 impl Compose for Scenes {
@@ -187,22 +219,28 @@ impl Compose for Scenes {
         frame: &Frame,
         leases: &mut Leases,
     ) -> villa::Result<Painted> {
+        let mut damage = self.missing.remove(&frame.window).unwrap_or_default();
+        // a layer that goes to another place leaves its old one, which the moves carry as well
+        for l in &frame.layers {
+            if let Some(s) = self.shown.get(&(frame.window, l.id))
+                && s.pos != l.props.pos
+            {
+                damage.push(s.here.reach());
+            }
+        }
         // the picture moves first: the damage is in the coordinates after the moves
         let moves: Vec<Move> = frame.layers.iter().flat_map(|l| l.moves.clone()).collect();
-        let mut damage = self.missing.remove(&frame.window).unwrap_or_default();
         for m in &moves {
             m.carry(&mut damage);
         }
         for l in &frame.layers {
-            if let Some(s) = &l.scene {
-                self.scenes.insert((frame.window, l.id), Arc::clone(s));
-            }
-            damage.extend_from_slice(&l.damage);
+            self.take(frame.window, l, &mut damage);
         }
+        damage.retain(|d| !d.is_empty());
         let layers: Vec<&Committed> = self
-            .scenes
+            .shown
             .range((frame.window, LayerId(0))..=(frame.window, LayerId(u32::MAX)))
-            .map(|(_, s)| &**s)
+            .map(|(_, s)| &*s.here)
             .collect();
         let mut canvas = leases.canvas();
         let parts = Parts::of(&canvas, &moves, &damage);
@@ -272,7 +310,7 @@ impl Compose for Scenes {
     }
 
     fn forget(&mut self, window: u64) {
-        self.scenes.retain(|(w, _), _| *w != window);
+        self.shown.retain(|(w, _), _| *w != window);
         self.missing.remove(&window);
         self.panicked.remove(&window);
     }

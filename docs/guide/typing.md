@@ -45,9 +45,10 @@ Each of these is a command too: look in [the palette](palette.md) for `edit.undo
 | join the line with the one before | `edit.join-line-above` | `ctrl+k shift+j` | `M-^` |
 | start a new line below or above | `edit.insert-line-below`, `edit.insert-line-above` | `ctrl+enter`, `ctrl+shift+enter` | `C-RET`, `C-S-RET` |
 
-- With Emacs keys these three deletes are the commands `edit.kill-word-backward`, `edit.kill-word-forward` and
-  `edit.kill-to-line-end`: `C-y` puts the text in again, until you copy something. The clipboard of your desktop does not
-  change. Kills one after the other are one text.
+- With Emacs keys the deletes of a word, of the rest of a line and of a line are the commands `edit.kill-word-backward`,
+  `edit.kill-word-forward`, `edit.kill-to-line-end` and `edit.kill-line`: `C-y` puts the text in again, until you copy
+  something, and `M-y` after it gives the earlier ones. The clipboard of your desktop does not change. Kills one after the
+  other are one text.
 - The indent is the one that the file has: tabs, or a number of spaces. The status bar shows it. A file with no indent gets
   4 spaces.
 - With a selection over more than one line, `tab` indents these lines.
@@ -90,8 +91,20 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
 - An undo takes back your own changes only. What an agent or a different program changed in the file stays.
 - After an undo, a redo brings the change back, until you type again. When there is no step to take back, the status bar says
   "Nothing to undo" until your next key or click.
-- Undo works after a restart too, for the text that is not saved.
-- When the undo steps of a file take more than 64 MB of memory, the oldest ones go. Your text stays.
+- Undo works after a save, a close and a restart too. The status bar says when an older change is from another day.
+- An undo stops where the history has a hole, and the status bar says why: a change of the file that another program
+  made while it was closed, a pause, a change that was too large, a secret text, another branch of git, or the limit.
+- `edit.undo-in-selection` (Emacs keys: `C-/` with a region) takes back your newest change in the selected lines only.
+  The [History](history.md#look-at-the-older-changes) (`ctrl+alt+z`, `C-c h`) shows all older changes, also those of others.
+- When the undo steps of a file take more than 64 MB of memory, the oldest ones go from memory. Your text stays.
+- drgnx keeps the changes of your files for 90 days and at most 256 MB (settings `history.days`, `history.limit-mib`).
+  `history.keep` off keeps nothing new. `history.leave-out` names files and folders, by their full path, that keep no
+  history: `history.leave-out = ["/srv/work/notes"]`. Private, denied and ignored files, and secret texts, are not
+  kept.
+- `history.pause` stops the history (and the Clipboard) until you run it again. Nothing that you type meanwhile is
+  kept, also when you save it after the pause.
+- `history.forget-file` and `history.forget-project` delete the older changes of one file or of the project. The History
+  opens and asks first; the keys are on "Keep it". The text of the files stays.
 
 ## Input methods
 
@@ -204,5 +217,6 @@ strip asks the same when drgnx cannot tell whether the file is private, and when
 started from, has a secret inside (a key or a token), whatever the file's name is.
 
 For a text with a secret inside, the strip says: "So drgnx does not keep your unsaved text for you, and it will be lost.
-The history on this computer can still hold parts of what you typed." The history took your typing before it was known
-that the text has a secret.
+drgnx deletes what you typed from its history too." The history took your typing before it was known that the text has a
+secret, so "Lose my text" also deletes it there: from the journal of the file, from the parts that were set aside, and from
+the hub. When the hub is not there, drgnx asks it again at the next connection of this window.

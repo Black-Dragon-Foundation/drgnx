@@ -176,6 +176,16 @@ impl App {
                 Some(Privacy::Normal) if !again => Keep::Text,
                 _ => continue,
             };
+            // a file that is private now: also what its history has of earlier times goes
+            if keep == Keep::Nothing
+                && let Some(history) = self.history.clone()
+            {
+                let path = path.clone();
+                self.io.run("app:history", move |b| {
+                    history.forget_file(b, &path);
+                    Ok(())
+                });
+            }
             if let Some(after) = self.after_save(path) {
                 self.private.left.remove(path);
                 let taken = told.taken.get(&skra::doc_id_of(path));
@@ -186,6 +196,15 @@ impl App {
             {
                 self.forget_journal(path.clone());
             }
+            if keep == Keep::Nothing {
+                // after the jobs above: a Clipboard or a History that is open shows no text of it any more
+                let path = path.clone();
+                let read = move |app: &mut App, _| {
+                    app.past.again += 1;
+                    app.read_closed(Some(path));
+                };
+                self.work_then("app:deletions", |_| Ok(()), read);
+            }
         }
         if again {
             self.ask_private();
@@ -193,7 +212,7 @@ impl App {
     }
 
     /// The journal of AFTER keeps KEEP, off this thread, when all of the text is still saved.
-    fn settle_journal(&self, after: skjal::AfterSave, keep: Keep, taken: JournalPos) {
+    pub(crate) fn settle_journal(&self, after: skjal::AfterSave, keep: Keep, taken: JournalPos) {
         self.io.run("app:journal", move |b| {
             if let Err(e) = after.run(b, keep, Some(taken)) {
                 tracing::warn!("a journal keeps more than it needs: {e}");

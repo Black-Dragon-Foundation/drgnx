@@ -26,6 +26,7 @@ use crate::state::{Conflict, DocEvent, DocState, ReadOnlyWhy};
 
 mod choice;
 mod disk;
+mod forget;
 mod moves;
 mod replay;
 
@@ -34,6 +35,7 @@ pub use disk::{
     CameLines, FileText, Found, Given, Giving, Keeping, Merge, Merged, OnDisk, StagedDisk, Took,
     give_back_in, keep_mine_in, take_in, waiting,
 };
+pub use forget::{hand_over_closed, hand_over_in, unsaved_typing};
 pub use replay::{Kept, Unread, WhyUnread, forget_saved, unsaved_files};
 
 /// The settings key a document's language is saved under (`Level::Document`).
@@ -167,6 +169,8 @@ pub struct Document {
     history: History,
     /// The history's number of the text that the file has, and of the text that a save is writing.
     saved_node: Option<u64>,
+    /// When the step of the last undo or redo was made, when that was before this start.
+    undone_old: Option<u64>,
     saving_node: Option<u64>,
     /// The cursors that a restart found ([`Document::restored_carets`]).
     carets: Vec<Caret>,
@@ -507,6 +511,8 @@ pub enum Undone {
     Gone,
     /// The text changed; the cursors go here.
     Done(Vec<Caret>),
+    /// The undo steps end here, and this is why.
+    End(crate::history::End),
 }
 
 /// A step checked and built ([`Document::stage`]), not yet in the journal or the buffer.
@@ -767,6 +773,7 @@ impl Document {
             had: Had::default(),
             history: History::default(),
             saved_node: Some(0),
+            undone_old: None,
             saving_node: None,
             carets: Vec::new(),
             unkept: false,
@@ -881,6 +888,7 @@ impl Document {
         self.disk = Some(receipt.hash);
         self.file = self.saving.take();
         self.head = receipt.head;
+        self.history.saved(receipt.hash);
         if !matches!(self.state, DocState::Conflicted { .. }) {
             self.seen = None;
         }
@@ -1435,8 +1443,10 @@ impl Document {
     ) -> villa::Result<(Undone, Option<NewStep>)> {
         self.state.editable()?;
         let whose = Whose::of(by, user);
+        self.undone_old = self.history.old_time(whose, redo);
         Ok(match self.history.way(whose, redo) {
             Way::Nothing => (Undone::Nothing, None),
+            Way::End(end) => (Undone::End(end), None),
             Way::Gone => {
                 self.history.drop_gone(whose, redo);
                 (Undone::Gone, None)
@@ -1463,6 +1473,11 @@ impl Document {
                 (Undone::Done(carets), Some(step))
             }
         })
+    }
+
+    /// When the step that the last undo or redo took back was made, when that was before this start.
+    pub fn undone_old(&self) -> Option<u64> {
+        self.undone_old
     }
 
     /// Takes back the last step of `by` (with `user`, of the person at this editor), or with `redo` brings back the last

@@ -66,6 +66,18 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "who wrote a range of a tracked file's text and in which record and step, from the edit history (not git's blame), a page of spans at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
+            "history/marks", HistoryMarks(MarksParams) -> Marks,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "what the hub knows of a file's changes: the writes of agents, the commits that changed it and the test reports from its worktree, the oldest first, at most `limit` of each kind",
+        ),
+        method!(
+            "history/forget-text", HistoryForgetText(ForgetTextParams) -> ForgottenText,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "a text, or what a writer typed from an event on, removed from the records of the files that the hub took (the streams with their forks and snapshots, and the refused records of the journals); without `delete` only looked for, with the commits and the agents' snapshots that have it, which cannot be cleaned; what a file still has stays",
+        ),
+        method!(
             "history/hunks", HistoryHunks(BranchHunksParams) -> BranchHunks,
             size: Paged { default: SPANS_DEFAULT_LIMIT, max: SPANS_MAX_LIMIT },
             classes: [User], writes: false,
@@ -424,6 +436,139 @@ pub struct Compared {
     /// the editor).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
+}
+
+/// `history/marks`: what the hub knows of the changes of PATH in the worktree at WORKTREE that the editor does not: the
+/// writes of agents, the commits that changed the file and the test reports from that worktree.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarksParams {
+    pub worktree: String,
+    /// Relative to the worktree.
+    pub path: String,
+    /// Only marks at this time or later, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// The most marks, the newest of them: 1 to [`MARKS_MAX_LIMIT`]; [`MARKS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+pub const MARKS_DEFAULT_LIMIT: u32 = 100;
+pub const MARKS_MAX_LIMIT: u32 = 500;
+
+/// What a mark is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkKind {
+    Agent,
+    Commit,
+    Tests,
+}
+
+/// One mark. The fields that are given are those of its kind.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    pub kind: MarkKind,
+    pub time_ms: u64,
+    /// Agent: the session and the step that wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// Agent: the first event of the write (the writer in hex and its number). The editor's change with the same event
+    /// is the same change, so it is one row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// Commit: its name and its subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Tests: the command and the counts. `claim`: no run of the hub is behind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claim: bool,
+}
+
+/// The marks, the oldest first.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Marks {
+    #[schemars(length(max = 500))]
+    pub marks: Vec<Mark>,
+}
+
+/// `history/forget-text`: a text (TEXT), or what a writer typed (WRITER, from its event FROM_SEQ on), at every place of
+/// the hub. Without DELETE it is only looked for.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForgetTextParams {
+    /// The text; empty with `writer`.
+    #[serde(default = "no_text", with = "crate::secret_text")]
+    #[schemars(with = "String")]
+    pub text: hulda::Secret<String>,
+    /// The writer in hex, as an event of the editor's journal names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_seq: Option<u64>,
+    #[serde(default)]
+    pub delete: bool,
+    /// With `delete`: the `id` of each file to clean; empty for each file that has it.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Without `delete`: absolute paths whose commits and snapshots are looked at too, beside those of the answer.
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+fn no_text() -> hulda::Secret<String> {
+    hulda::Secret::new(String::new())
+}
+
+/// A file whose records in the hub have the text.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileWithText {
+    pub id: String,
+    /// None when no record names the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The events, snapshots and refused records that have it and can be cleaned.
+    pub records: u64,
+    /// The file has the text now, in this branch or in an agent's work: that part stays.
+    pub live: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommitWithText {
+    pub path: String,
+    pub sha: String,
+    pub summary: String,
+}
+
+/// What has the text (without `delete`), or what had it until now (with `delete`). The commits and the snapshots can not
+/// be cleaned: they are named without `delete`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct ForgottenText {
+    pub files: Vec<FileWithText>,
+    pub commits: Vec<CommitWithText>,
+    /// The sessions of agents whose snapshots of a step have it.
+    pub snapshots: Vec<String>,
+    /// False: a reader held the old pages of the hub's database, so the call must be made again.
+    pub clean: bool,
 }
 
 /// `history/blame`: who wrote the characters START..END (0-based offsets in the document's LF text) of PATH in the

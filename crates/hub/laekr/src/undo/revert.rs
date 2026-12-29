@@ -385,7 +385,7 @@ async fn plan_for(f: &dyn Host, t: &Target) -> Result<(Plan, Vec<w::RevertOverla
 }
 
 /// The checkpoints of the hub's state folder, where the trees of an undo are written.
-pub(super) fn checkpoints(f: &dyn Host) -> Result<snapshot::Checkpoints, Error> {
+pub(crate) fn checkpoints(f: &dyn Host) -> Result<snapshot::Checkpoints, Error> {
     f.dirs()
         .get()
         .map(|d| d.checkpoints.clone())

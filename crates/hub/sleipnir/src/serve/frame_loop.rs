@@ -253,6 +253,11 @@ fn run_with<R: Read + Send + 'static>(
             }
             // no state to take: the tick that follows every event runs the pump, and the attempts it left stay in `dirty`
             Ok(Event::Drained) => {}
+            Ok(ev @ (Event::StreamLink { .. } | Event::Stream(_))) => {
+                if s.on_stream_event(ev) == Next::Stop {
+                    return (0, "the hub did not read a frame");
+                }
+            }
             Ok(Event::Pressure) => s.pressure_event(),
             Ok(Event::Presence(seen)) => s.presence_event(&seen),
             Ok(Event::Cleaned) => s.cleaned(b2),

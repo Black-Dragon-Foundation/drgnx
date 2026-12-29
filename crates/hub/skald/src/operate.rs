@@ -42,6 +42,14 @@ pub enum Wanted {
     },
 }
 
+/// A language server that a pack's source names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedServer {
+    pub command: String,
+    /// The pack's own word on what the server runs of the project.
+    pub project_code: Option<String>,
+}
+
 /// A pack's source that was read: what the user is asked about.
 #[derive(Clone, Debug)]
 pub struct Offer {
@@ -51,8 +59,9 @@ pub struct Offer {
     pub origin: Origin,
     /// The grammars that would be fetched and compiled.
     pub units: Vec<Unit>,
-    /// The commands of the language servers that the pack names. Nothing starts one of them.
-    pub servers: Vec<String>,
+    /// The language servers that the pack names: each command, and what the pack says it runs of the project. A yes to
+    /// the pack starts none of them.
+    pub servers: Vec<NamedServer>,
     /// The staged source.
     pub dir: PathBuf,
 }
@@ -67,7 +76,11 @@ impl Offer {
             )
         });
         let servers = self.servers.iter().map(|s| {
-            format!("names the language server {s}; this version of drgnx does not start it")
+            format!(
+                "names the language server {}; what it can run of the project, as the pack says it (not checked): {}",
+                s.command,
+                s.project_code.as_deref().unwrap_or("the pack does not say")
+            )
         });
         grammars.chain(servers).collect()
     }
@@ -177,7 +190,10 @@ fn read_source(
         servers: manifest
             .servers
             .iter()
-            .map(|s| s.command.join(" "))
+            .map(|s| NamedServer {
+                command: s.command.join(" "),
+                project_code: s.project_code.clone(),
+            })
             .collect(),
         dir,
     })

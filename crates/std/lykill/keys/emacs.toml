@@ -296,6 +296,21 @@ command = "edit.paste"
 keys = "C-y"
 when = "fileText"
 
+# directly after a paste an older piece takes its place; else the small list of the older pieces opens, also in a field
+[[bind]]
+command = "edit.yank-older"
+keys = "M-y"
+
+[[bind]]
+command = "edit.paste-indented"
+keys = "C-c y"
+when = "fileText"
+
+[[bind]]
+command = "edit.copy-append"
+keys = "C-M-w"
+when = "fileText"
+
 # these kill: `C-y` puts the text in again, and the clipboard of the desktop does not change
 [[bind]]
 command = "edit.kill-word-backward"
@@ -338,7 +353,7 @@ keys = "C-x TAB"
 when = "fileText"
 
 [[bind]]
-command = "edit.delete-line"
+command = "edit.kill-line"
 keys = "C-S-backspace"
 when = "fileText"
 
@@ -457,6 +472,21 @@ keys = "S-RET"
 when = "clipboard"
 
 [[bind]]
+command = "clipboard.replace"
+keys = "M-r"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.indent"
+keys = "M-i"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.indent"
+keys = "C-c i"
+when = "clipboard"
+
+[[bind]]
 command = "clipboard.copy"
 keys = "M-w"
 when = "clipboard"
@@ -500,3 +530,126 @@ when = "clipboard && !fileText"
 command = "clipboard.previous"
 keys = "M-p"
 when = "clipboard && !fileText"
+
+[[bind]]
+command = "clipboard.mark"
+keys = "insert"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.name"
+keys = "f2"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.pin"
+keys = "C-c p"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.edit"
+keys = "C-c e"
+when = "clipboard"
+
+# The text of a piece that is edited has the keys of a file, and these.
+[[bind]]
+command = "clipboard.paste"
+keys = "C-RET"
+when = "clipboardEdit"
+
+[[bind]]
+command = "clipboard.back"
+keys = "C-g"
+when = "clipboardEdit"
+
+[[bind]]
+command = "clipboard.back"
+keys = "escape"
+when = "clipboardEdit"
+
+# The page that deletes a text.
+[[bind]]
+command = "forget.yes"
+keys = "C-RET"
+when = "forget"
+
+[[bind]]
+command = "forget.back"
+keys = "C-g"
+when = "forget"
+
+[[bind]]
+command = "forget.back"
+keys = "escape"
+when = "forget"
+
+[[bind]]
+command = "forget.next"
+keys = "C-n"
+when = "forget"
+
+[[bind]]
+command = "forget.previous"
+keys = "C-p"
+when = "forget"
+
+# An undo of the newest change in the region only.
+[[bind]]
+command = "edit.undo-in-selection"
+keys = "C-/"
+when = "fileText && selection"
+
+# The older changes of a file, or of the region. The same keys again go to the next older one.
+[[bind]]
+command = "history.open"
+keys = "C-c h"
+
+[[bind]]
+command = "history.open"
+keys = "C-M-z"
+
+# The keys in the History, also while its older text has them.
+[[bind]]
+command = "history.older"
+keys = "C-n"
+when = "history"
+
+[[bind]]
+command = "history.older"
+keys = "C-/"
+when = "history"
+
+[[bind]]
+command = "history.newer"
+keys = "C-p"
+when = "history"
+
+[[bind]]
+command = "history.next-mark"
+keys = "M-n"
+when = "history"
+
+[[bind]]
+command = "history.previous-mark"
+keys = "M-p"
+when = "history"
+
+[[bind]]
+command = "history.next-place"
+keys = "f7"
+when = "history"
+
+[[bind]]
+command = "history.previous-place"
+keys = "S-f7"
+when = "history"
+
+[[bind]]
+command = "history.back"
+keys = "C-g"
+when = "history"
+
+[[bind]]
+command = "history.back"
+keys = "escape"
+when = "history"

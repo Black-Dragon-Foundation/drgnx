@@ -48,7 +48,7 @@ pub use open::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use open::{open_fixture, open_memory};
-pub use owned::{Owned, ReadLane, open_owned};
+pub use owned::{Cut, Owned, ReadLane, open_owned};
 pub use reopen::Reopen;
 pub use rusqlite::types::{FromSql, Value};
 pub use rusqlite::{Connection, Row, Transaction, params_from_iter};

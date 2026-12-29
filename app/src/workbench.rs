@@ -65,6 +65,22 @@ pub fn declarations() -> Vec<Decl> {
             selects: None,
             view: None,
         },
+        Decl::PageKind {
+            kind: crate::forget::PAGE.into(),
+            title: "Delete a text".into(),
+            icon: "trash-2".into(),
+            place: None,
+            selects: None,
+            view: None,
+        },
+        Decl::PageKind {
+            kind: crate::history::act::PAGE.into(),
+            title: "History".into(),
+            icon: "history".into(),
+            place: None,
+            selects: None,
+            view: None,
+        },
     ]
 }
 
@@ -164,6 +180,8 @@ pub(crate) fn install_documents(
     welcome.install(docs);
     palette.install(docs);
     docs.present::<crate::clipboard::PieceRow>();
+    docs.present::<crate::forget::ForgetRow>();
+    docs.present::<crate::history::page::HistoryRow>();
     docs.present::<crate::pane::CompareRow>();
 }
 
@@ -324,6 +342,13 @@ impl App {
             return Some((tab, true));
         }
         if let Some(tab) = self.clip_at(os) {
+            // the small list is over the text, and is no tab
+            return self.is_page_tab(tab).then_some((TabId(tab), true));
+        }
+        if let Some(tab) = self.forget_at(os) {
+            return Some((TabId(tab), true));
+        }
+        if let Some(tab) = self.past_at(os) {
             return Some((TabId(tab), true));
         }
         let (_, arg) = self.docs.docs().focus_press(os)?;
@@ -350,6 +375,12 @@ impl App {
     pub(crate) fn keys_to(&mut self, os: u64, tab: Option<TabId>) {
         if let Some(tab) = tab.filter(|t| self.is_clipboard(*t)) {
             return self.keys_to_clipboard(os, tab);
+        }
+        if let Some(tab) = tab.filter(|t| self.forget_tabs().contains(&t.0)) {
+            return self.keys_to_forget(os, tab);
+        }
+        if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
+            return self.keys_to_past(os, tab.0);
         }
         match tab.and_then(|t| self.view_cell(t)) {
             Some(view) => self.docs.documents().focus_view(os, view),
@@ -428,6 +459,10 @@ impl App {
         let (unsaved, gone) = (self.unsaved_paths(), self.gone_paths());
         if let Some(x) = self.explorer.as_mut() {
             x.set_marks(&mut self.engine, &unsaved, &gone);
+        }
+        // `history.pause` stops the history of files with the Clipboard
+        if let Some(history) = &self.history {
+            history.pause(self.pieces.paused());
         }
         self.say_trouble();
         self.say_held();
@@ -637,7 +672,7 @@ impl App {
                 } else {
                     String::new()
                 },
-                said: self.said.get(&os).copied().unwrap_or_default().to_owned(),
+                said: self.said.get(&os).cloned().unwrap_or_default(),
                 hold,
                 empty,
                 ..StatusBar::default()
@@ -653,30 +688,30 @@ impl App {
         }
     }
 
-    /// The breadcrumb of the file that shows in group GROUP: its path under the project.
+    /// The breadcrumb of the file that shows in group GROUP. The History of a file has one of its own.
     fn crumbs(&self, parts: &Parts, group: GroupId) -> Crumbs {
-        let tab = parts
-            .groups
-            .get(&group)
-            .and_then(|g| g.active)
-            .and_then(|t| parts.tabs.get(&t));
-        let Some(Ref::File { path, .. }) = tab.map(|t| &t.r) else {
+        let tab = parts.groups.get(&group).and_then(|g| g.active);
+        let tab = tab.filter(|t| !self.past.shows_in(t.0));
+        let Some(Ref::File { path, .. }) = tab.and_then(|t| parts.tabs.get(&t)).map(|t| &t.r)
+        else {
             return Crumbs::default();
         };
-        let path = std::path::PathBuf::from(path_text::decode(path));
-        let rel = self
-            .project
-            .as_ref()
-            .and_then(|p| path.strip_prefix(p.root()).ok())
-            .unwrap_or(&path)
-            .to_string_lossy();
-        let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
-        let name = parts.pop().unwrap_or_default().to_owned();
+        let (path, name) = self.crumbs_of(Path::new(&path_text::decode(path)));
         Crumbs {
-            path: parts.join(" \u{203a} "),
+            path,
             name,
             symbol: String::new(),
         }
+    }
+
+    /// The folders of the file PATH under the project, and its name, as a breadcrumb has them.
+    pub(crate) fn crumbs_of(&self, path: &Path) -> (String, String) {
+        let root = self.project.as_ref().map(|p| p.root());
+        let rel = root.and_then(|root| path.strip_prefix(root).ok());
+        let rel = rel.unwrap_or(path).to_string_lossy();
+        let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        let name = parts.pop().unwrap_or_default().to_owned();
+        (parts.join(" \u{203a} "), name)
     }
 
     /// A left-button release at AT in OS window OS: the button under it runs its command.
@@ -685,6 +720,9 @@ impl App {
         // the palette lies over the window: a click outside it closes it and runs nothing below
         if self.palette_mode(os).is_some() && self.docs.docs().hit(os, at).is_none() {
             return self.palette_close(os);
+        }
+        if self.click_ends_small(os, at) {
+            return self.all_dirty();
         }
         // what lies over the Agents panel goes in the same way
         if let Some(did) = self.agents_click_outside(os, at) {
@@ -853,6 +891,8 @@ impl App {
             "file.open-folder" if self.project.is_none() => self.welcome_press(os, id, arg),
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
             i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
+            i if i.starts_with("forget.") => self.forget_press(os, i, arg),
+            i if i.starts_with("history.") => self.past_press(os, i),
             i if i.starts_with("agent.") => self.agents_press(os, i, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
@@ -1024,6 +1064,24 @@ impl App {
         };
         let docs = self.docs.documents();
         docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
+    }
+
+    /// The boxes of the small list of the clipboard over window ID; none when it is not open (a test reads them).
+    pub fn small_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
+        let Some((root, _)) = self.docs.small(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
+    }
+
+    /// The text of the small list of the clipboard over window ID, in reading order.
+    pub fn small_text(&mut self, id: u64) -> String {
+        let root = self.docs.small(id);
+        let docs = self.docs.documents();
+        root.and_then(|(root, _)| docs.root(root))
+            .map(|b| docs.text(&mut self.engine, b))
+            .unwrap_or_default()
     }
 
     /// The placed blocks of window ID's `window` document, in document order (the last frame's).

@@ -136,7 +136,7 @@ pub struct App {
     /// The displays and each window's scale: the one writer of the windows' scale cells.
     pub(crate) displays: Displays,
     /// The settings the app reads: `ui.zoom` is the app's zoom. Read only: a change goes to the hub.
-    settings: Settings,
+    pub(crate) settings: Settings,
     /// What changed in the settings since the last [`App::poll_settings`].
     changes: Receiver<skipan::Changed>,
     /// The commands the app runs for a key or the palette.
@@ -164,7 +164,7 @@ pub struct App {
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
-    ask: Option<spurn::Ask>,
+    pub(crate) ask: Option<spurn::Ask>,
     /// The task that reads the open project's index; `opened` replaces it.
     _index: Index,
     /// The UI's one engine: the models below are its cells and lists, and `App` is their one writer.
@@ -218,8 +218,9 @@ pub struct App {
     pub(crate) palette: crate::palette::Models,
     /// Quick open's request and answer: [`crate::quick`] writes it.
     pub(crate) quick: crate::quick::Quick,
-    /// Where the pointer is, per window: a wheel step says no place of its own.
-    pub(crate) pointer: BTreeMap<u64, kvardi::WindowPos>,
+    /// The window that has the pointer, and where it is there: a wheel step says no place of its own, and the shape of
+    /// the pointer is what is there ([`App::pointer_shape`]).
+    pub(crate) pointer: Option<(u64, kvardi::WindowPos)>,
     /// The modifier keys that are held, as the shell said last: a press of the pointer says none of its own.
     pub(crate) mods: u32,
     /// The block the primary button went down on, and its window: a release elsewhere is no click.
@@ -247,13 +248,15 @@ pub struct App {
     /// What the user was told of files that changed on disk (`app::strip`).
     pub(crate) changed: crate::strip::Told,
     /// Per window what its last key or command could not do; the next one takes it away ([`App::hush`]).
-    pub(crate) said: BTreeMap<u64, &'static str>,
+    pub(crate) said: BTreeMap<u64, String>,
+    /// The history of files (`app::history`); none in a test with no state folder.
+    pub(crate) history: Option<skra::history::History>,
     /// The texts that the open list of kept texts shows (`app::kept`).
     pub(crate) kept: crate::kept::Kept,
     /// The files whose journals wait for the hub's word what they may keep (`app::private`).
     pub(crate) private: crate::private::Private,
-    /// The window and the view whose paste is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
-    pub(crate) paste: Option<(u64, tafl::Obj<mynd::view::ViewModel>)>,
+    /// The paste that is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
+    pub(crate) paste: Option<crate::paste::AskPaste>,
     /// The pastes whose text another program has not given yet (`app::paste`).
     pub(crate) pastes: crate::paste::Pastes,
     /// The keys that wait for a paste before them (`app::held`).
@@ -266,6 +269,10 @@ pub struct App {
     pub(crate) clip: crate::clipboard::view::Views,
     /// How copies and kills reach the pieces, and what the next paste takes (`app::clipboard::copies`).
     pub(crate) copies: crate::clipboard::copies::Copies,
+    /// The pages that delete a text (`app::forget`).
+    pub(crate) forgets: crate::forget::Forgets,
+    /// The History views (`app::history::view`).
+    pub(crate) past: crate::history::view::Pasts,
     /// The Agents panel of each window, and the hub's agents that they all show (`app::agents`).
     pub(crate) team: crate::agents::Team,
 }
@@ -370,6 +377,11 @@ impl App {
             files.pieces.clone(),
         )?;
         app.keep_texts_in(&files.streams);
+        app.forgets.backups.clone_from(&files.backups);
+        // the pieces and the history are in one folder of the state
+        if let Some(dir) = files.pieces.as_deref().and_then(std::path::Path::parent) {
+            app.keep_history(b, dir, &files.streams)?;
+        }
         Ok(app)
     }
 
@@ -489,7 +501,7 @@ impl App {
             welcome,
             palette,
             quick: Default::default(),
-            pointer: BTreeMap::new(),
+            pointer: None,
             mods: 0,
             pressed: None,
             embedder: None,
@@ -525,6 +537,7 @@ impl App {
             panes: crate::pane::Panes::new(),
             unsaved: Default::default(),
             said: Default::default(),
+            history: None,
             changed: Default::default(),
             kept: Default::default(),
             private: Default::default(),
@@ -535,6 +548,8 @@ impl App {
             pieces,
             clip: Default::default(),
             copies: Default::default(),
+            forgets: Default::default(),
+            past: Default::default(),
             team: Default::default(),
         };
         app.check_recent();
@@ -911,6 +926,8 @@ impl App {
                     self.quick_hub();
                     self.ask_private();
                     self.ask_copies();
+                    self.forget_typing();
+                    self.past.hub_changed();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -1120,9 +1137,12 @@ impl App {
         self.end_open(id);
         self.end_composition(id);
         self.close_clipboards(id);
+        self.close_forgets(id);
+        self.close_pasts(id);
         self.unbind_agents(id);
         self.end_view_drag(id);
         self.presses.remove(&id);
+        self.pointer = self.pointer.filter(|(os, _)| *os != id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
@@ -1209,13 +1229,13 @@ impl App {
             // wheel says none of its own.
             ShellEvent::PointerEnter(p) | ShellEvent::PointerMotion(p) => {
                 let at = self.window_pos(ev.window, p.at());
-                self.pointer.insert(ev.window, at);
+                self.pointer = Some((ev.window, at));
                 let got = self.pointer_move(ev.window, at);
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Button(p) => {
                 let at = self.window_pos(ev.window, p.at());
-                self.pointer.insert(ev.window, at);
+                self.pointer = Some((ev.window, at));
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
                     // a press ends what the status bar said of the last key
                     let scaled = if self.hush(ev.window) {
@@ -1308,6 +1328,7 @@ impl App {
             ShellEvent::PointerLeave(_) => {
                 let gone = self.docs.documents().hover(ev.window, None);
                 w.dirty |= gone;
+                self.pointer = self.pointer.filter(|(os, _)| *os != ev.window);
                 self.end_view_drag(ev.window);
                 gone
             }
@@ -1384,9 +1405,10 @@ impl App {
 
     /// The wheel turned over window OS: the list under the pointer moves. A wheel's notch is three rows.
     fn scroll(&mut self, os: u64, s: &skel::event::ScrollEv) -> Changed {
-        let Some(at) = self.pointer.get(&os).map(|p| self.lp_at(os, *p)) else {
+        let Some((_, at)) = self.pointer.filter(|(over, _)| *over == os) else {
             return Changed::Nothing;
         };
+        let at = self.lp_at(os, at);
         let by = if s.v120y != 0 {
             mynd::Wheel::Rows(s.v120y as f32 / 120.0 * 3.0)
         } else {
@@ -1433,15 +1455,17 @@ impl App {
     }
 
     /// Window ID showed its frame SHOWN: what it asked before that frame and has no answer yet is said now ("Opening",
-    /// "Waiting for"). A fast answer is never preceded by the words. Whether anything is said now.
+    /// "Waiting for"). A fast answer is never preceded by the words. A question of the History stands at its place from
+    /// that frame on. Whether anything is said now.
     fn say_waits(&mut self, id: u64, shown: u64) -> bool {
         let opens = self.opens.say(id, shown);
         let tabs = self.say_tabs(id, shown);
-        if opens || tabs {
+        let asks = self.follow_questions(id);
+        if opens || tabs || asks {
             self.sync_chrome();
             self.all_dirty();
         }
-        opens || tabs
+        opens || tabs || asks
     }
 
     /// Window ID has a frame that is not committed, or one whose frame callback has not come ([`App::committed`] and

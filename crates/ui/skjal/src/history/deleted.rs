@@ -6,7 +6,9 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::path::Path;
 
+use skra::history::Entry;
 use skra::{EventId, Made, Step};
 use vefr::Buffer;
 
@@ -28,6 +30,37 @@ pub struct Deletion<'a> {
     pub replaced: bool,
     /// What went at each cursor, in the order of the text.
     pub parts: Vec<Cow<'a, str>>,
+}
+
+impl Deletion<'_> {
+    fn owned(self) -> Deletion<'static> {
+        let part = |p: Cow<'_, str>| Cow::Owned(p.into_owned());
+        Deletion {
+            id: self.id,
+            time_ms: self.time_ms,
+            line: self.line,
+            replaced: self.replaced,
+            parts: self.parts.into_iter().map(part).collect(),
+        }
+    }
+}
+
+/// What the user deleted in the file `path`, which is not open, the newest first: what an open of the file would show.
+/// It reads the disk.
+pub fn deletions_of(
+    b: &saman::Blocking,
+    history: &skra::history::History,
+    path: &Path,
+) -> villa::Result<Vec<Deletion<'static>>> {
+    let (entries, gone) = history.read(b, path)?;
+    let text = entries.iter().rev().find_map(|e| match e {
+        Entry::Saved { hash, .. } | Entry::Moved { hash, .. } | Entry::Base { hash, .. } => {
+            Some(*hash)
+        }
+        _ => None,
+    });
+    let steps = History::older(&entries, gone, text.unwrap_or_default(), None);
+    Ok(steps.deletions().map(Deletion::owned).collect())
 }
 
 /// What an undo step says of the text that it took away; the text itself is in its way back.

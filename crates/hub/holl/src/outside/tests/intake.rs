@@ -321,3 +321,84 @@ fn a_steps_tree_holds_no_copy_of_a_file_that_the_deny_list_keeps_out() {
         w.f.end_now().await;
     });
 }
+
+/// Typing that the hub did not take yet is found, what an open file has stays, and the typing of one run goes by its
+/// writer once the file does not have it. An agent cannot ask.
+#[test]
+fn typing_goes_by_its_writer_and_an_agent_cannot_ask() {
+    use laekr::streams::forget::forget_text;
+    use runstav::methods::history::ForgetTextParams;
+    const KEY: &str = "demo-key-4711";
+    let ask = |text: &str| ForgetTextParams {
+        text: hulda::Secret::new(text.to_owned()),
+        writer: None,
+        from_seq: None,
+        delete: false,
+        files: Vec::new(),
+        paths: Vec::new(),
+    };
+    let by = |class| Caller {
+        class,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    assert!(!format!("{:?}", ask(KEY)).contains(KEY), "no log has it");
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let svc = streams_as_the_hub_has_them(&w).await;
+        let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
+        let path = w.root.join("mine.rs");
+        typed_by(&svc, path.clone(), 7, KEY).await;
+        let user = by(Class::User);
+        let found = forget_text(&*w.f, &user, ask(KEY)).await.unwrap();
+        assert_eq!(found.files.len(), 1, "{found:?}");
+        assert!(found.files[0].live, "the editor's text has it");
+
+        // the user lets the text go: the typing is taken back, and then it goes
+        let journals = svc.journals();
+        crate::clock::blocking(move |b| {
+            let doc = skra::doc_id_of(&path);
+            let id = |seq| skra::EventId {
+                writer: skra::WriterId([7; 16]),
+                seq,
+            };
+            let j = skra::Journal::open(b, &journals, doc).unwrap();
+            let undone = skra::Event {
+                id: id(1),
+                parents: skra::Version::of(vec![id(0)]),
+                task: None,
+                time_ms: 2,
+                op: skra::Op::Delete {
+                    doc,
+                    pos: 3,
+                    len: KEY.len(),
+                    text: KEY.into(),
+                },
+            };
+            j.append(b, &undone).unwrap();
+            j.sync(b).unwrap();
+        })
+        .await
+        .unwrap();
+        let typed = ForgetTextParams {
+            writer: Some("07".repeat(16)),
+            from_seq: Some(0),
+            delete: true,
+            ..ask("")
+        };
+        let did = forget_text(&*w.f, &user, typed).await.unwrap();
+        assert!(did.clean && !did.files.is_empty(), "{did:?}");
+        let events = svc
+            .call(move |b, st| st.events(b, trunk, None, &skra::Version::default()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!events.is_empty());
+        assert!(!format!("{events:?}").contains(KEY));
+        let agent = by(Class::Agent);
+        let refused = forget_text(&*w.f, &agent, ask(KEY)).await;
+        refused.expect_err("an agent cannot ask");
+        w.f.end_now().await;
+    });
+}

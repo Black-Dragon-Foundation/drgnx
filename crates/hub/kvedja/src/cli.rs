@@ -73,6 +73,8 @@ pub const USAGE: &str = "usage: drgnx [PATH] [--wait]   (open the editor; it ret
     \x20      drgnx settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
     \x20      drgnx trust add PATH | remove PATH | list   [--json]   (the folders you trust: a chat's git reads count as reads only there)\n\
     \x20      drgnx transcripts clean [--apply --count N] [--json]   (take the text of private files out of old saved conversations; without --apply only count)\n\
+    \x20      drgnx servers [list] | allow [--yes] | start ROOT SERVER | stop ROOT SERVER | limit SERVER MIB   [--json]\n\
+    \x20          (the language servers: which run, what each needs, whether they may run here)\n\
     \x20      drgnx card list [--open] | settle CARD CHOICE   (answer what agents ask: work op=ask, escalate, access, changes)\n\
     \x20      drgnx message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
     \x20      drgnx task list|ready|show ...   (read the tracker's tasks)\n\
@@ -202,6 +204,7 @@ pub enum Command {
     /// `transcripts clean`: the private text taken out of old saved conversations, a client of the running hub
     /// (`crate::transcripts_cli`).
     Transcripts(crate::transcripts_cli::TranscriptsCommand),
+    Servers(crate::servers_cli::ServersCommand),
     /// `card|message|task|plan …`: the user's doors to cards, messages and task or plan status
     /// (`crate::door_cli`).
     Door(crate::door_cli::DoorCommand),
@@ -612,6 +615,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "transcripts" => {
             crate::transcripts_cli::parse(p.raw_args().map_err(e)?).map(Command::Transcripts)
         }
+        "servers" => crate::servers_cli::parse(p.raw_args().map_err(e)?).map(Command::Servers),
         group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
         | "decision" | "memory") => {
             crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door)

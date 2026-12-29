@@ -57,3 +57,12 @@ request = "launch"
 program = "${file}"
 console = "integratedTerminal"
 cwd = "${workspaceFolder}"
+
+[[servers]]
+id = "pyright"
+languages = ["python"]
+command = ["pyright-langserver", "--stdio"]
+find = { path = "pyright-langserver" }
+ready = { rule = "initialized" }
+project_code = "nothing"
+memory = 768

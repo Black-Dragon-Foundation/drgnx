@@ -479,8 +479,8 @@ of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identi
   the row and then that view in the same call, so a role change is seen at once, with no rotation to carry it. The
   unit test
   `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
-  `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six
-  tools and the conflict tools (`OUTSIDE_FULL_TOOLS`). The debugger's six (`OUTSIDE_DEBUG_TOOLS`) follow the hub
+  `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's seven
+  tools and the conflict tools (`OUTSIDE_FULL_TOOLS`). The debugger's seven (`OUTSIDE_DEBUG_TOOLS`) follow the hub
   sessions' rule: a `full` bridge gets them only when `Sessions::debug_wanted` holds for its home folder
   (`verk::outside_tools_at(tier, debug)`). What a caller is served has one owner, `verk::surface`:
   `Surface::of(&Caller)` is a pure function of the caller's state (kind, tier, role, tracker, debug, loaded rare tools)

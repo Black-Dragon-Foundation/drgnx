@@ -82,6 +82,8 @@ struct Open {
     notices: InstanceId,
     /// The palette, while it is open over the window (the top document).
     palette: Option<InstanceId>,
+    /// The small list of the clipboard, while it is open, and where it was put.
+    small: Option<(InstanceId, LpRect)>,
     /// The drawer of the folded right side, while it is open. The palette and it are never open together.
     drawer: Option<InstanceId>,
 }
@@ -619,6 +621,7 @@ impl ChromeDocs {
                 window,
                 notices,
                 palette: None,
+                small: None,
                 drawer: None,
             },
         );
@@ -689,6 +692,39 @@ impl ChromeDocs {
         self.open.get(&w).and_then(|o| o.palette)
     }
 
+    /// The document DOC opens at RECT over window W, as its small list; KEYS: the pointer and the keys stay in it.
+    pub(crate) fn open_small(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        doc: &str,
+        rect: LpRect,
+        keys: bool,
+    ) -> villa::Result<()> {
+        self.close_small(e, w);
+        let at = Placement { window: w, rect };
+        let i = self.docs.open(e, doc, Args::new(), at)?;
+        if keys {
+            self.docs.open_overlay(w, i);
+        }
+        if let Some(o) = self.open.get_mut(&w) {
+            o.small = Some((i, rect));
+        }
+        Ok(())
+    }
+
+    /// The small list over window W closes.
+    pub(crate) fn close_small(&mut self, e: &mut Engine, w: u64) {
+        if let Some((i, _)) = self.open.get_mut(&w).and_then(|o| o.small.take()) {
+            self.docs.close(e, i);
+        }
+    }
+
+    /// The small list over window W, and where it is.
+    pub(crate) fn small(&self, w: u64) -> Option<(InstanceId, LpRect)> {
+        self.open.get(&w).and_then(|o| o.small)
+    }
+
     /// Document DOC opens in the drawer over window W (SIZE: the window's, logical px). A drawer that is open stays.
     pub(crate) fn open_drawer(
         &mut self,
@@ -733,10 +769,14 @@ impl ChromeDocs {
     /// its editor.
     pub fn place(&mut self, w: u64, size: (f32, f32), toasts: f32, right: f32) {
         let Some(o) = self.open.get(&w) else { return };
-        let (win, not, pal, drawer) = (o.window, o.notices, o.palette, o.drawer);
+        let (win, not, pal) = (o.window, o.notices, o.palette);
+        let (small, drawer) = (o.small, o.drawer);
         let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
         if let Some(p) = pal {
             places.push((p, palette_rect(size)));
+        }
+        if let Some((s, rect)) = small {
+            places.push((s, inside(rect, size)));
         }
         if let Some(d) = drawer {
             places.push((d, drawer_rect(size)));
@@ -748,14 +788,15 @@ impl ChromeDocs {
         }
     }
 
-    /// The instances of window W, bottom first: its `window`, its notices, the drawer and the palette (on top, while it
-    /// is open).
+    /// The instances of window W, bottom first: its `window`, its notices, the drawer, the small list of the clipboard and
+    /// the palette (on top, while they are open).
     pub fn roots(&self, w: u64) -> Vec<InstanceId> {
         self.open
             .get(&w)
             .map(|o| {
                 let mut v = vec![o.window, o.notices];
                 v.extend(o.drawer);
+                v.extend(o.small.map(|s| s.0));
                 v.extend(o.palette);
                 v
             })
@@ -772,7 +813,8 @@ impl ChromeDocs {
         if let Some(o) = self.open.remove(&w) {
             self.docs.close(e, o.window);
             self.docs.close(e, o.notices);
-            for over in o.palette.into_iter().chain(o.drawer) {
+            let small = o.small.map(|s| s.0);
+            for over in o.palette.into_iter().chain(small).chain(o.drawer) {
                 self.docs.close(e, over);
             }
         }
@@ -808,6 +850,17 @@ impl ChromeDocs {
 /// The window's whole area: the `window` document fills it.
 fn whole(size: (f32, f32)) -> LpRect {
     LpRect::new(Lp(0.0), Lp(0.0), Lp(size.0), Lp(size.1))
+}
+
+/// RECT moved into a window of SIZE, and as small as it.
+fn inside(rect: LpRect, size: (f32, f32)) -> LpRect {
+    let (w, h) = (rect.w.0.min(size.0), rect.h.0.min(size.1));
+    LpRect::new(
+        Lp(rect.x.0.clamp(0.0, size.0 - w)),
+        Lp(rect.y.0.clamp(0.0, size.1 - h)),
+        Lp(w),
+        Lp(h),
+    )
 }
 
 /// The drawer's area: over the centre at the right edge, between the title row and the status bar.

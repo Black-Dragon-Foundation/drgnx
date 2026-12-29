@@ -46,7 +46,7 @@ some of them still describe that version's Emacs side, and they are revised as t
 
 The Agents panel, the hub's part and the editor's: [develop/agents-panel.md](develop/agents-panel.md).
 
-User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
+User guides: [debug on a runner](guide/debug-on-a-runner.md), [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
 codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [the agent workbench](guide/workbench.md) (one session for each outside agent process, joined to its hooks); [your agent's tools](guide/agents.md) (`drgnx agents setup`, and the hook that points an agent from
 grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (what each agent does and waits for, its questions, stop, take over and end); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
@@ -65,6 +65,8 @@ grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (what each ag
 [type in a file](guide/typing.md) (the keys, undo, save, what is not saved and how it is kept);
 [the Clipboard](guide/clipboard.md) (what you copied, cut and deleted: find it, paste it, delete it, pause it);
 [large files](guide/large-files.md) (what opens at once, what reads again);
+[the history of your files](guide/history.md) (delete a text at every place that has it; what to leave out of a backup);
+[how the history is kept](develop/history.md) (undo after a restart, what is kept and for how long);
 [the text pane](develop/text-pane.md) (what a file's tab shows: who reads the file, who owns what, colours);
 [customising the window](guide/customising.md) (the title row, tabs, status bar and notices as Luau parts you may override; `chrome.reset`, `--default-chrome`; how it works: [develop/workbench.md](develop/workbench.md));
 [drgnx's folders](guide/folders.md) (config, state, cache, data and runtime, the profile, and the GPU driver's cache).

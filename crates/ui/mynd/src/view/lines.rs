@@ -17,7 +17,7 @@ use crate::host::Documents;
 use crate::store::Typed;
 
 /// How many lines from the top are looked at to tell the indent.
-const LOOK: usize = 200;
+pub(super) const LOOK: usize = 200;
 
 /// How many chars of a line are read at once.
 const PIECE: usize = 64;
@@ -34,7 +34,7 @@ impl Indent {
     pub const NEW: Indent = Indent::Spaces(4);
 
     /// How many columns one level is.
-    fn level(self) -> usize {
+    pub(super) fn level(self) -> usize {
         match self {
             Indent::Tabs => TAB as usize,
             Indent::Spaces(n) => n,
@@ -146,7 +146,7 @@ impl LineOp {
 }
 
 /// The column after the blanks TEXT from column COL.
-fn blank_cols(text: &str, col: usize) -> usize {
+pub(super) fn blank_cols(text: &str, col: usize) -> usize {
     text.chars().fold(col, |c, ch| {
         if ch == '\t' {
             c + TAB as usize - c % TAB as usize
@@ -158,7 +158,7 @@ fn blank_cols(text: &str, col: usize) -> usize {
 
 impl Body<'_> {
     /// The first char from FROM, before END, that is no blank.
-    fn text_from(&self, from: usize, end: usize) -> usize {
+    pub(super) fn text_from(&self, from: usize, end: usize) -> usize {
         let mut at = from;
         while at < end {
             let piece = self.buf.slice(at..end.min(at + PIECE));
@@ -173,14 +173,14 @@ impl Body<'_> {
     }
 
     /// The blanks that LINE starts with, not past END.
-    fn lead(&self, line: usize, end: usize) -> String {
+    pub(super) fn lead(&self, line: usize, end: usize) -> String {
         let start = self.range(line).start;
         let end = end.min(self.end_of(line));
         self.buf.slice(start..self.text_from(start, end))
     }
 
     /// The text of LINE, without its end.
-    fn line_text(&self, line: usize) -> String {
+    pub(super) fn line_text(&self, line: usize) -> String {
         self.buf.slice(self.range(line).start..self.end_of(line))
     }
 

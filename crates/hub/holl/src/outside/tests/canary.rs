@@ -304,6 +304,10 @@ const WRITES_NOT_CALLED: &[(&str, &str)] = &[
         "a debugger session's program state and its ids, not records",
     ),
     (
+        "debug_start",
+        "a debugger session's program state and its ids, not records",
+    ),
+    (
         "job_start",
         "a runner job's state and output: no record, and the guide says that the list does not cover it",
     ),

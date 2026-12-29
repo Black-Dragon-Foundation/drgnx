@@ -206,6 +206,50 @@ fn an_agent_cannot_write_the_trusted_folders_file() {
     .unwrap();
 }
 
+/// The history of files has the text that the user had, also of files that a job never gets. It is in the state dir,
+/// which is closed: no spec reads it or writes it, by the file or by a folder over it.
+#[test]
+fn no_spec_reaches_the_history_of_files() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/drgnx")));
+        let folder = fx.p("home/.local/state/drgnx/text-history");
+        let pack = folder.join("files/0000000000000001/000001.pack");
+        eitri::fs::create_dir_all(b, pack.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &pack, "older text").unwrap();
+        let spec = |read: Vec<PathBuf>, write: Vec<PathBuf>| Spec {
+            read,
+            write,
+            hide: vec![],
+            sockets: vec![],
+            binds: vec![],
+            home: None,
+            run: None,
+            env: vec![],
+            chdir: fx.p("home/proj"),
+            net: Net::Shared,
+            tmp: None,
+            layers: Layers::for_target(Target::LinuxBwrap),
+            extra_tcp_ports: vec![],
+            rlimits: None,
+            trace: Default::default(),
+            browser: None,
+        };
+        for path in [pack.clone(), folder.clone(), fx.p("home/.local/state")] {
+            for spec in [
+                spec(vec![path.clone()], vec![]),
+                spec(vec![], vec![path.clone()]),
+            ] {
+                let r = validate(b, spec, &ctx, Target::LinuxBwrap).unwrap_err();
+                assert!(
+                    matches!(r.rule, Rule::Closed | Rule::ExposesUser),
+                    "{path:?}: {r:?}"
+                );
+            }
+        }
+    })
+    .unwrap();
+}
 /// Review M10: what an agent session is given is its session dir (`s/SID`, from `paths::make_session_dir`), which
 /// Gleipnir takes as a run source; another directory beside the hub's socket (an older hub's `hub-HASH.d/`, say) is
 /// never one, nor can any other source reach it.

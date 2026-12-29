@@ -39,6 +39,7 @@ impl App {
                 self.run_held(b),
                 // a click came before the keys of this turn
                 self.run_clipboard(b),
+                self.run_pasts(b),
                 self.run_keys(b)?,
                 self.run_palette(b),
                 self.run_start()?,
@@ -71,8 +72,8 @@ impl App {
             }
             // a paste takes the clipboard after what was copied before it, and its place before the keys after it
             let pasted = self.paste.take();
-            if let Some((window, view)) = pasted {
-                did.push(self.paste_newest(b, window, view, desk));
+            if let Some(ask) = pasted {
+                did.push(self.paste_newest(b, ask, desk));
             }
             for more in did {
                 if more != Changed::Nothing && out != Changed::Quit {
@@ -87,9 +88,9 @@ impl App {
             desk.choose(request);
         }
         self.read_offers(desk);
-        // the Clipboard shows what all of this left, and where a paste of it goes in
+        // the Clipboard and the History show what all of this left, and where a paste goes in
         self.note_targets();
-        if self.sync_clipboard(b) {
+        if self.sync_clipboard(b) | self.sync_forgets() | self.sync_pasts(b) {
             let drawn = self.all_dirty();
             if out == Changed::Nothing {
                 out = drawn;

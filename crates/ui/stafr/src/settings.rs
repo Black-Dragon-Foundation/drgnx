@@ -13,6 +13,8 @@ pub enum Role {
     Code,
     /// The code font in italic (a comment). It is made from [`Role::Code`] and has no settings of its own.
     CodeItalic,
+    /// The code font with weight 600 (a text as the title of a page). It is made from [`Role::Code`] too.
+    CodeStrong,
     SmallCode,
     /// Code in a list's row (12.5 px, as the row's other text).
     ListCode,
@@ -91,6 +93,7 @@ impl Role {
             Role::UiItalic => "ui-italic",
             Role::Code => "code",
             Role::CodeItalic => "code-italic",
+            Role::CodeStrong => "code-strong",
             Role::SmallCode => "small-code",
             Role::ListCode => "list-code",
             Role::ListCodeItalic => "list-code-italic",
@@ -153,7 +156,17 @@ pub struct FontSettings {
     roles: [RoleFont; Role::ALL.len()],
     /// [`Role::Code`] and [`Role::ListCode`] in italic, kept by [`FontSettings::set`].
     italics: [RoleFont; 2],
+    /// [`Role::CodeStrong`], kept by [`FontSettings::set`].
+    strong: RoleFont,
     quality: TextQuality,
+}
+
+/// The code font FONT with the weight of a title.
+fn strong(font: RoleFont) -> RoleFont {
+    RoleFont {
+        weight: 600,
+        ..font
+    }
 }
 
 impl Default for FontSettings {
@@ -168,6 +181,7 @@ impl Default for FontSettings {
         };
         FontSettings {
             italics: [italic(code(13.5, 21.0)), italic(code(12.5, 18.0))],
+            strong: strong(code(13.5, 21.0)),
             roles: [
                 ui(13.0, 400, 18.0),
                 ui(13.0, 600, 18.0),
@@ -207,6 +221,7 @@ impl FontSettings {
         match role {
             Role::CodeItalic => &self.italics[0],
             Role::ListCodeItalic => &self.italics[1],
+            Role::CodeStrong => &self.strong,
             Role::Digits => self.get(Role::Small),
             _ => &self.roles[role.index()],
         }
@@ -216,7 +231,7 @@ impl FontSettings {
         let of = match role {
             Role::Code => Some(0),
             Role::ListCode => Some(1),
-            Role::CodeItalic | Role::ListCodeItalic | Role::Digits => return,
+            Role::CodeItalic | Role::ListCodeItalic | Role::CodeStrong | Role::Digits => return,
             _ => None,
         };
         if let Some(i) = of {
@@ -224,6 +239,9 @@ impl FontSettings {
                 italic: true,
                 ..font.clone()
             };
+        }
+        if role == Role::Code {
+            self.strong = strong(font.clone());
         }
         self.roles[role.index()] = font;
     }

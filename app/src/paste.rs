@@ -55,11 +55,20 @@ enum Came {
 
 type ReadCame = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<Came> + Send>;
 
+/// A paste that a key asked for: it goes in at the cursors of view VIEW in window OS; FIT: with the indent of its place.
+#[derive(Clone, Copy)]
+pub(crate) struct AskPaste {
+    pub os: u64,
+    pub view: Obj<ViewModel>,
+    pub fit: bool,
+}
+
 /// A paste whose text has not come.
 struct Waiting {
     number: u64,
     os: u64,
     place: PastePlace,
+    fit: bool,
     got: mpsc::Receiver<villa::Result<Came>>,
     _stop: Box<dyn Any>,
 }
@@ -79,31 +88,30 @@ impl Pastes {
 }
 
 impl App {
-    /// GOT from the clipboard goes in at the cursors of view VIEW in window OS, as one step, or its place waits for it; a
-    /// clipboard with no text changes nothing. When the last kill is newer than what the clipboard has, the kill goes in.
+    /// GOT from the clipboard goes in where ASK says, as one step, or its place waits for it; a clipboard with no text
+    /// changes nothing. When the last kill is newer than what the clipboard has, the kill goes in.
     pub(crate) fn paste_from(
         &mut self,
         b: &saman::Blocking,
-        os: u64,
-        view: Obj<ViewModel>,
+        ask: AskPaste,
         got: villa::Result<Option<Pasted>>,
     ) -> Changed {
-        let done = got.and_then(|got| self.paste_got(b, os, view, got));
-        self.held_go_on(view);
+        let done = got.and_then(|got| self.paste_got(b, ask, got));
+        self.held_go_on(ask.view);
         done.unwrap_or_else(|e| self.command_failed("edit.paste", &e))
     }
 
     fn paste_got(
         &mut self,
         b: &saman::Blocking,
-        os: u64,
-        view: Obj<ViewModel>,
+        ask: AskPaste,
         got: Option<Pasted>,
     ) -> villa::Result<Changed> {
+        let view = ask.view;
         let kill = self.copies.last_kill();
         let Some(Pasted { clip, secret, ours }) = got else {
             return match kill {
-                Some((kill, _)) => self.put_kill(b, os, view, &kill),
+                Some((kill, _)) => self.put_kill(b, ask, &kill),
                 None => Ok(Changed::Nothing),
             };
         };
@@ -113,15 +121,15 @@ impl App {
                 if let Some((kill, before)) = &kill
                     && (ours || same(before))
                 {
-                    return self.put_kill(b, os, view, kill);
+                    return self.put_kill(b, ask, kill);
                 }
                 if text.is_empty() {
                     return Ok(Changed::Nothing);
                 }
-                if self.put_text(b, view, (&text, None))? && !ours {
+                if self.put_text(b, ask, (&text, None))? && !ours {
                     self.came_in(view, &text, secret, kill.as_ref().map(|k| &k.0));
                 }
-                Ok(self.edited(os, view))
+                Ok(self.edited(ask.os, view))
             }
             // the tab closes in this turn: nobody would see the text come
             Clip::Later { .. } if self.later.closes(view) => Ok(Changed::Nothing),
@@ -139,53 +147,56 @@ impl App {
                         },
                     })
                 };
-                self.wait_for_text(os, view, Box::new(read), stop)
+                self.wait_for_text(ask, Box::new(read), stop)
             }
         }
     }
 
-    /// The text of KILL goes in at the cursors of view VIEW in window OS.
+    /// The text of KILL goes in where ASK says.
     pub(crate) fn paste_kill(
         &mut self,
         b: &saman::Blocking,
-        os: u64,
-        view: Obj<ViewModel>,
+        ask: AskPaste,
         kill: &Taken,
     ) -> Changed {
-        let done = self.put_kill(b, os, view, kill);
-        self.held_go_on(view);
+        let done = self.put_kill(b, ask, kill);
+        self.held_go_on(ask.view);
         done.unwrap_or_else(|e| self.command_failed("edit.paste", &e))
     }
 
     fn put_kill(
         &mut self,
         b: &saman::Blocking,
-        os: u64,
-        view: Obj<ViewModel>,
+        ask: AskPaste,
         kill: &Taken,
     ) -> villa::Result<Changed> {
-        self.put_text(b, view, (&kill.text, kill.parts()))?;
-        Ok(self.edited(os, view))
+        self.put_text(b, ask, (&kill.text, kill.parts()))?;
+        Ok(self.edited(ask.os, ask.view))
     }
 
-    /// A text, with its parts when it is of several cursors, goes in at the cursors of view VIEW; whether it did.
+    /// A text, with its parts when it is of several cursors, goes in where ASK says; whether it did.
     fn put_text(
         &mut self,
         b: &saman::Blocking,
-        view: Obj<ViewModel>,
-        text: (&str, Option<&[String]>),
+        ask: AskPaste,
+        (text, parts): (&str, Option<&[String]>),
     ) -> villa::Result<bool> {
         let docs = self.docs.documents();
-        let place = docs.paste_place(view)?;
+        let place = docs.paste_place(ask.view)?;
+        let fitted = ask.fit.then(|| docs.fitted(&place, text, parts)).flatten();
+        let all = (text, fitted.as_deref().or(parts));
         let mut later = self.later.places();
-        docs.paste_parts(b, &mut self.engine, &place, text, &mut later)
+        let went = docs.paste_parts(b, &mut self.engine, &place, all, &mut later)?;
+        if went {
+            self.note_paste(ask.os, ask.view, hash(text), None);
+        }
+        Ok(went)
     }
 
-    /// What READ gives goes in later where the cursors of view VIEW in window OS are now ([`Msg::Pasted`]).
+    /// What READ gives goes in later where the cursors are now in the view of ASK ([`Msg::Pasted`]).
     fn wait_for_text(
         &mut self,
-        os: u64,
-        view: Obj<ViewModel>,
+        AskPaste { os, view, fit }: AskPaste,
         read: ReadCame,
         stop: Box<dyn Any>,
     ) -> villa::Result<Changed> {
@@ -209,6 +220,7 @@ impl App {
             number,
             os,
             place,
+            fit,
             got,
             _stop: stop,
         });
@@ -238,11 +250,15 @@ impl App {
                 let mut later: Vec<&mut PastePlace> =
                     waiting[i..].iter_mut().map(|w| &mut w.place).collect();
                 later.extend(self.later.places());
+                let same = hash(text.0);
+                let fitted = w.fit.then(|| docs.fitted(&w.place, text.0, text.1));
+                let fitted = fitted.flatten();
+                let text = (text.0, fitted.as_deref().or(text.1));
                 let done = docs.paste_parts(b, &mut self.engine, &w.place, text, &mut later)?;
-                Ok(done.then_some(came))
+                Ok(done.then_some((came, same)))
             });
             match went_in {
-                Ok(Some(came)) => {
+                Ok(Some((came, same))) => {
                     if let Came::Text {
                         text,
                         secret,
@@ -251,6 +267,7 @@ impl App {
                     {
                         self.came_in(view, &text, secret, older.as_ref());
                     }
+                    self.note_paste(w.os, view, same, None);
                     self.edited(w.os, view);
                 }
                 Ok(None) => {}

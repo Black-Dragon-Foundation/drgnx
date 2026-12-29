@@ -40,3 +40,12 @@ names = ["identifier", "shorthand_property_identifier"]
 
 [origin]
 decls = ["const {t} = $V", "let {t} = $V", "var {t} = $V"]
+
+[[servers]]
+id = "vtsls"
+languages = ["typescript", "tsx"]
+command = ["vtsls", "--stdio"]
+find = { path = "vtsls" }
+ready = { rule = "initialized" }
+project_code = "the TypeScript plugins that the project names"
+memory = 2048

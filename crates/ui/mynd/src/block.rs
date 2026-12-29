@@ -67,6 +67,8 @@ pub enum Style {
     Muted,
     Subtle,
     Code,
+    /// A text of a file as the title of a page (code font, 13.5 px, 600).
+    CodeStrong,
     /// A line of a compare view: the code font, 12.5 px.
     Compare,
     Heading,
@@ -88,6 +90,8 @@ pub enum Style {
     Section,
     /// A git letter (code font, 11 px, 600).
     Mark,
+    /// A small word or a number on a surface of its own (10.5 px, 600).
+    Tag,
     /// Code in a list's row (12.5 px).
     ListCode,
     /// Words in a row that a click runs something on (12.5 px, 500, the accent), and the smaller ones in a line of
@@ -288,6 +292,8 @@ pub(crate) struct Mods {
     pub role: Option<Role>,
     pub drop_order: Option<u32>,
     pub hint: Option<String>,
+    /// The hint stands at the end of the field.
+    pub hint_end: bool,
     pub label: Option<String>,
     pub gap: Option<Lp>,
     pub focused: bool,

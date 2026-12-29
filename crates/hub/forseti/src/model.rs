@@ -448,6 +448,17 @@ pub struct Derived {
     /// recomputes it from its slot and records only when the two are equal.
     #[serde(default)]
     pub listing_digest: Option<String>,
+    /// A debug job: after the stage's command, the job's container runs this debug adapter on its stdio, joined to the
+    /// hub. It runs only on the user's own runner that has the feature `debug-stream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debug: Option<DebugSpec>,
+}
+
+/// What a debug job starts ([`Derived::debug`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugSpec {
+    /// The adapter's command and arguments, as it speaks DAP on stdio.
+    pub adapter: Vec<String>,
 }
 
 /// What a fetch artifact's tree holds: only these files of the tree under test, nothing else. Globs, as the pack's

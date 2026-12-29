@@ -403,6 +403,16 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
     ("retention.step-days", D, "what the hub's stores keep"),
     ("retention.spend-days", D, "what the hub's stores keep"),
     ("retention.message-days", D, "what the hub's stores keep"),
+    ("servers.here", D, "starts programs on this machine"),
+    ("servers.idle-stop", D, "a resource limit of the machine"),
+    ("servers.restarts", D, "a resource limit of the machine"),
+    ("servers.wait", D, "a resource limit of the machine"),
+    ("servers.each", D, "names the program that a server is"),
+    (
+        "servers.project-code",
+        D,
+        "lets a server run the project's code",
+    ),
 ];
 
 /// The settings a repository's file may not set, or only to a path inside the project (`TRUST_KEYS`).

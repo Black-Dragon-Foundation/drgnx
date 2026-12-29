@@ -52,15 +52,21 @@ classic = "php-mode"
 
 [[servers]]
 id = "intelephense"
-modes = ["php-ts-mode", "php-mode"]
+languages = ["php"]
 command = ["intelephense", "--stdio"]
 find = { path = "intelephense" }
+ready = { rule = "initialized" }
+project_code = "nothing"
+memory = 1024
 
 [[servers]]
 id = "phpactor"
-modes = ["php-ts-mode", "php-mode"]
+languages = ["php"]
 command = ["phpactor", "language-server"]
 find = { path = "phpactor" }
+ready = { rule = "initialized" }
+project_code = "the composer autoloader of the project"
+memory = 512
 
 [format]
 config_files = [".php-cs-fixer.php"]

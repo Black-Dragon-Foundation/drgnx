@@ -700,6 +700,7 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) {
         st.telemetry.lost(runner);
+        self.debug.link_lost(runner);
         Self::holds_end(st, runner);
         Self::never_may_end(st, runner);
         Self::link_ended(st, runner);
@@ -1152,6 +1153,27 @@ impl Queue {
                 Self::put_attempts(st, &job);
                 if keyed && current {
                     self.started_keyed(b, st, &r, now, out);
+                }
+                // a debug job's stream is asked for once its job runs
+                if current
+                    && st
+                        .job(&r.job)
+                        .is_some_and(|j| j.spec.derived.debug.is_some())
+                    && let Some(rr) = st.runners.get(runner)
+                {
+                    self.debug.started(runner, rr.session.clone(), &r);
+                }
+                return;
+            }
+            Frame::StreamOpen { .. }
+            | Frame::StreamData { .. }
+            | Frame::StreamCredit { .. }
+            | Frame::StreamClose { .. } => {
+                if let Some(r) = f.job()
+                    && st.attempts.frame_ok(runner, r) == Some(false)
+                {
+                    let job = r.job.clone();
+                    self.debug.frame(&job, f);
                 }
                 return;
             }

@@ -192,9 +192,12 @@ pub fn advance(
 /// row of a list (the look's `.code`); the digits of a column have one width (its `tabular-nums`).
 fn features(r: Role) -> Vec<Feature> {
     let set: &[(&[u8; 4], u32)] = match r {
-        Role::Code | Role::CodeItalic | Role::ListCode | Role::ListCodeItalic | Role::Compare => {
-            &[(b"liga", 0), (b"calt", 0)]
-        }
+        Role::Code
+        | Role::CodeItalic
+        | Role::CodeStrong
+        | Role::ListCode
+        | Role::ListCodeItalic
+        | Role::Compare => &[(b"liga", 0), (b"calt", 0)],
         Role::Digits | Role::Time => &[(b"tnum", 1)],
         _ => &[],
     };

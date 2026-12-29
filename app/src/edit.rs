@@ -12,6 +12,52 @@ use smidja::Origin;
 use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
+use crate::paste::AskPaste;
+
+pub(crate) fn now_ms() -> u64 {
+    let since = stund::wall().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn clock(ms: u64) -> (i64, String) {
+    let at = stund::local(ms / 1000);
+    (
+        at.day,
+        format!("{:02}:{:02}", at.minute / 60, at.minute % 60),
+    )
+}
+
+/// What the status bar says of an undo (or a REDO) of a change that was MADE before this start.
+fn old_words(made: u64, redo: bool, now: u64) -> String {
+    let ((day, time), (today, _)) = (clock(made), clock(now));
+    let when = match today - day {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        _ => stund::day(made / 1000),
+    };
+    let did = if redo { "Redone" } else { "Undone" };
+    format!("{did}: your change of {when}, {time}")
+}
+
+/// Why an undo goes no further back.
+fn end_words(end: &skjal::history::End) -> String {
+    use skjal::history::End;
+    match end {
+        End::Branch(branch) => {
+            let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+            format!("Older changes are from branch {branch}. They are in History.")
+        }
+        End::Gap { from, to } => {
+            let ((_, from), (_, to)) = (clock(*from), clock(*to));
+            format!("Nothing was kept from {from} to {to}.")
+        }
+        End::Secret => "This change has a secret text that is not kept.".to_owned(),
+        End::TooLarge => "A change there was too large to keep.".to_owned(),
+        End::Aged(days) => format!("Older changes are gone: {days} days."),
+        End::Full => "Older changes are gone: the history is at its size limit.".to_owned(),
+        End::MoreOnDisk => "Older changes are in History.".to_owned(),
+    }
+}
 
 impl App {
     /// The view that an edit in window OS is for: the one that has the keys, also before a frame shows it.
@@ -80,6 +126,8 @@ impl App {
     ) -> villa::Result<Changed> {
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         match id {
+            "edit.undo-in-selection" => return self.undo_in_selection(os, view),
+            "edit.paste-deleted" => return self.paste_deleted(b, os, view),
             "edit.delete-backward" => docs.erase(b, e, view, Erase::Back)?,
             "edit.delete-forward" => docs.erase(b, e, view, Erase::Forward)?,
             "edit.delete-word-backward" => docs.erase(b, e, view, Erase::WordBack)?,
@@ -88,6 +136,7 @@ impl App {
             "edit.kill-word-backward" => self.kill_in(b, os, view, Erase::WordBack)?,
             "edit.kill-word-forward" => self.kill_in(b, os, view, Erase::WordForward)?,
             "edit.kill-to-line-end" => self.kill_in(b, os, view, Erase::LineEnd)?,
+            "edit.kill-line" => self.kill_in(b, os, view, Erase::Line)?,
             "edit.newline" => docs.new_line(b, e, view)?,
             "edit.cut" => {
                 if let Some(taken) = docs.cut_selection(b, e, view)? {
@@ -95,13 +144,23 @@ impl App {
                 }
             }
             // the turn asks the desktop for the text ([`App::turn`])
-            "edit.paste" => self.paste = Some((os, view)),
+            "edit.paste" | "edit.paste-indented" => {
+                let fit = id == "edit.paste-indented";
+                self.paste = Some(AskPaste { os, view, fit });
+            }
             "edit.undo" | "edit.redo" => {
                 let redo = id == "edit.redo";
                 match docs.undo_text(b, e, view, redo)? {
-                    skjal::Undone::Done(_) => {}
+                    skjal::Undone::Done(_) => {
+                        if let Some(made) = docs.undone_old(view)? {
+                            self.said.insert(os, old_words(made, redo, now_ms()));
+                        }
+                    }
                     skjal::Undone::Nothing => self.say_nothing(os, redo),
                     skjal::Undone::Gone => self.say_undo_gone(redo),
+                    skjal::Undone::End(end) => {
+                        self.said.insert(os, end_words(&end));
+                    }
                 }
             }
             _ => {
@@ -120,7 +179,7 @@ impl App {
         } else {
             "Nothing to undo"
         };
-        self.said.insert(os, words);
+        self.said.insert(os, words.to_owned());
     }
 
     /// A key or a command comes in window OS: what the status bar said of the last one goes. Whether it said something.
@@ -148,6 +207,9 @@ impl App {
     /// `file.save` in window OS: a refusal and a failure are notices of the save itself. It waits for the pastes before it.
     pub(crate) fn save_command(&mut self, os: u64) -> villa::Result<Changed> {
         let view = self.edited_view(os)?;
+        // over the text of a file its History shows: the text under it is saved
+        let under = self.tab_of_past(view).and_then(|t| self.view_of_tab(t));
+        let view = under.unwrap_or(view);
         if self.is_piece(view) {
             return Ok(Changed::Nothing);
         }
@@ -259,6 +321,16 @@ edit_command!(
     "Delete the selection; with nothing selected, the character before the cursor, or the end of the line before."
 );
 edit_command!(
+    "edit.undo-in-selection",
+    "Undo in the selection",
+    "Take your newest change in the selected text back, and leave all other text as it is. The same command again goes further back."
+);
+edit_command!(
+    "edit.paste-deleted",
+    "Paste the last deleted text",
+    "Put the text that you deleted last in at the cursor. It does not change the clipboard."
+);
+edit_command!(
     "edit.delete-forward",
     "Delete the character after the cursor",
     "Delete the selection; with nothing selected, the character after the cursor, or the end of its line."
@@ -297,6 +369,11 @@ edit_command!(
     "edit.kill-to-line-end",
     "Kill to the end of the line",
     "Delete as `edit.delete-to-line-end` does, and let the next paste put the text in again. The clipboard of the desktop does not change. Kills one after the other are one text."
+);
+edit_command!(
+    "edit.kill-line",
+    "Kill the line",
+    "Delete the whole line of the cursor, and let the next paste put it in again. The clipboard of the desktop does not change. Kills one after the other are one text."
 );
 edit_command!(
     "edit.tab",
@@ -377,4 +454,24 @@ edit_command!(
     "edit.paste",
     "Paste",
     "Put the text of the clipboard in the place of the selection, or at the cursor, as one step."
+);
+edit_command!(
+    "edit.paste-indented",
+    "Paste with the indent of this place",
+    "Paste as `edit.paste` does, and move the lines to the indent of the line at the cursor. The lines keep their steps to each other."
+);
+edit_command!(
+    "edit.paste-older",
+    "Paste an older piece",
+    "Open the list of what you copied, cut and deleted, over the text. The selected piece shows at the cursors, and Enter puts it in. In the open list it goes to the next older piece."
+);
+edit_command!(
+    "edit.yank-older",
+    "Paste an older piece in place of the last one",
+    "Directly after a paste, put the next older piece in its place. The next pastes put in that piece until you copy or kill. After anything else, open the list of the pieces."
+);
+edit_command!(
+    "edit.copy-append",
+    "Copy to the end of the newest piece",
+    "Put the selected text at the end of what you copied last. The clipboard and the list of the pieces have the two as one text."
 );

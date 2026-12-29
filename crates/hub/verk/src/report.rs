@@ -926,6 +926,11 @@ impl CoordTool for ReportTest {
 /// `report_test`, a report (`drgnx-coord-mcp--report-test`).
 async fn report_test(coord: &Coord, who: &Identity, args: ReportTestArgs) -> Result<String, Fail> {
     let me = who.me()?;
+    // the folder the tests ran in, for the marks of its files; a caller with no folder has none
+    let root = where_(coord, who, me)
+        .await
+        .ok()
+        .map(|(_, root)| path_text(&root));
     if let Some(held) = coord.held_report(me, who.job()).await {
         return Ok(held);
     }
@@ -960,6 +965,9 @@ async fn report_test(coord: &Coord, who: &Identity, args: ReportTestArgs) -> Res
         )
     });
     let mut data = json!({"command": command});
+    if let Some(root) = root {
+        data["root"] = json!(root);
+    }
     if let Some(p) = args.passed {
         data["passed"] = json!(p);
     }

@@ -119,11 +119,12 @@ A platform whose shell does not send this event must send it when its clipboard 
 **The text of another program** is read when the user pastes, when the Clipboard opens, and with the setting
 `clipboard.outside` at each new offer. A text with the mark of a secret is not read, except for a paste. A text that goes into
 a secret file makes no piece. A text that is pasted into a file has no word for the disk of its own: the hub is asked about
-that file, as for a copy from it, and the piece is in memory until the word comes. A text that is already in the list stays
-as it was. In the pause only a paste reads.
+that file, as for a copy from it, and the piece is in memory until the word comes. A text that was in the list before goes by
+that file too: after a paste into a private file it is no piece any more, and after one into a file that git ignores it is in
+memory only. One with a pin stays. In the pause only a paste reads.
 
 **What a text holds** is judged at the one door, `Pieces::take`: a text in which `stig::secret::content` finds a key or a
-token is `NotKept::Secret`, whatever its file, and a deletion with one is not taken from a closed text.
+token is `NotKept::Secret`, whatever its file.
 
 **A deleted piece** also leaves the clipboard, when this editor put its text there, and it is not the next kill any more.
 
@@ -139,18 +140,26 @@ own, with its own search and filter, over the one list of pieces. Its parts:
 | `view.rs` | `Views`: what the user chose in each view. `App::sync_clipboard` brings what is drawn to the pieces of now. |
 | `target.rs` | Where a paste goes: the text that had the keys last, one for each window. |
 | `act.rs` | The commands `clipboard.*` and `history.pause`, and the keys of the view. |
-| `copies.rs` | `Copies`: how copies, kills and the texts of other programs reach the pieces, and the last kill. |
+| `marks.rs` | The marks of a window, and `App::goes`: what a paste puts in. |
+| `change.rs` | A pin, a name and an edited text. |
+| `closed.rs` | The deletions of the files that are not open. |
+| `copies.rs` | `Copies`: how copies, kills and the texts of other programs reach the pieces, the last kill and the last paste. |
+| `small.rs`, `small_page.rs` | The small list over a text, and what it draws. |
 
 `App::sync_clipboard` runs at the end of each turn, and before each command of the view. It compares numbers (the revision
 of the pieces, of the deletions, of the words) and does nothing when none changed. There is no timer. A search through more
 than 256 KiB of text, and the text of a large piece, are made on a thread of their own; `Msg::Clipboard` says that one is
 ready, and an Enter waits for it.
 
-**Deletions** are read from the undo steps of the open texts (`Document::deletions`). They are not pieces: a delete never
-touches the clipboard. What came from the disk, and the choice "Keep mine", are no deletions of the user. When the undo
-steps of a file go (its last tab closes, or it is read anew), `App::leave_deletions` gives its deletions to `Pieces`
-(`Act::Left`): in memory only, within the limits of the pieces, and not in the pause. A file with a secret name or a private
-word of the hub leaves nothing, and when that word comes later, what the file left goes.
+**Deletions** are read, never handed over. Those of an open text are in its undo steps (`Document::deletions`); those of a
+closed file are in its history (`closed.rs`: `skjal::deletions_of`, on a thread of its own). All files are read when the first
+view opens. A file is read again when its text closes and when its history goes. With no view open nothing is kept. They are
+not pieces: a delete never touches the clipboard. What came from the disk, and the choice "Keep mine", are no deletions of
+the user. A text with a secret inside is no row, and a file with the name of a secret has none. When the hub says that a file
+is private, its history goes and so do its rows.
+
+A deletion is not deleted alone: it is a part of the history. The row says so, and the link `Delete it everywhere…` opens the
+page of [history.md](history.md) (`clipboard.delete-everywhere`).
 
 **The selection is an id, not a row number,** so a new piece does not move it. Only while the text of another program is
 still read after the open, and the user did nothing yet, the newest row is selected (`View::opened`).
@@ -171,6 +180,43 @@ came before a key is done before it.
 **Privacy.** No type of the page is exposed to Luau, no command of the view is one for agents, and the rows and the text of
 a piece are `user_only` in the agent API.
 
+## Marks, and changes of a piece (`marks.rs`, `change.rs`)
+
+**The marks** belong to the window (`Views::marks`), not to a view, so they stay when the Clipboard closes. They are ids of rows;
+a row that goes takes its mark with it. `App::goes` is the one answer to "what does a paste put in": the text that is edited,
+else the marked rows, else the selected one. The paste, the preview, the copy and the words of the button ask it. The small list
+pastes one marked row at a time and counts those that are done.
+
+**A pin or a name of a deletion** makes a piece of it first (`App::keep_piece`), because a deletion is only in the history of
+its file. The clipboard stays as it is.
+
+**An edit** is a document with no file and no journal (`View::edit`), so nothing of it is on the disk before it is a piece. While
+it has the keys, the keymap has the flag `clipboardEdit` in the place of `clipboard`: all keys are those of a text, but
+`Ctrl+Enter` and `Esc`. The edit ends with a paste, with Esc, when another row is selected, or with the view; only Esc drops a
+changed text. The disk may have the result only when it may have the piece that it was made of.
+
+## The small list (`app/src/clipboard/small.rs`, `small_page.rs`)
+
+`edit.paste-older` opens a Clipboard view over the text of a window. It is one of `Views` too, with the number `small_of(os)`
+in the place of a tab, so its rows, its search, its preview and its acts are the ones of the view. What is different:
+
+- It is a document of its own over the window (`ChromeDocs::open_small`), at the row of the cursor: above it, or in the lower
+  right corner of the pane when there is no room. It is an overlay, so the end of it gives the focus back.
+- Its rows are in the order of the time, with no headings, and it starts at the second one: the first one is what a paste
+  takes.
+- While the text of another program is on its way (`View::opened`), no row is final: it shows no preview, and an Enter waits.
+- Each command that is not one of the list closes it before it runs (`App::small_for`). It does not open over the palette.
+
+**The last paste** (`Copies::pasted`) is there until something else is done: any other command, or a change of the text or of
+its cursors. `clipboard.replace` and `edit.yank-older` undo it and paste, and do nothing when it does not stand any more.
+
+**`edit.yank-older`** is a command of its own, because a keymap does not know which profile it is. Directly after a paste it
+puts the next older piece in, and the list is passive: it has no keys, and goes at the next command, click or Esc
+(`App::end_yanks`). The piece is then what the next pastes take (`Copies::chosen`), until a copy, a kill or a new offer.
+
+**The indent of a place** (`mynd::Documents::fitted`): the lines after the first one move so that the piece stands at the
+indent of the line of each cursor. The preview, the paste and `edit.paste-indented` use the one function.
+
 **The scenes** (`drgnx scene`, `app/src/scene/clipboard.rs`) make the pieces by hand (`Pieces::hold_made`) and give the view
 real keys. The end of a name is the theme, and each scene can be drawn in each one. `clipboard-`, `-narrow-`, `-empty-` and
 `-deleted-` (the keys on a filter) are drawn by the tests in all three, the others in one:
@@ -184,3 +230,12 @@ project), `medium` (450 wide: two rows of choices), `low` (300 high, below the f
 preview at the lower edge of the file's pane), `long` (a piece of 24 lines, more than the list's text and the preview show),
 `rtl` (a line from right to left that is cut), `readonly` (the file takes no paste) and `name` (a long file name on the
 button).
+
+The scenes of the small list start with `small`: `small` (as the approved picture), `smalllines` (a piece of several lines),
+`smallreplace` (directly after a paste), `smallwait` (an Enter that waits for another program), `smalldeleted`, `smallpinned`,
+`smallasks`, `smallnohit`, `smallsearch`, `smallindent`, `smalllow` (no room over the row of the cursor), `smallfield` (over a
+field) and `smallyank` (`M-y` directly after a paste).
+
+Marks and changes: `marks` (three marks for three cursors, as the approved picture), `unequal` (two marks, one cursor),
+`pinned`, `naming` (the field for a name), `edit` and `narrowedit` (the text of a piece is edited), `smallmarks` (the small list
+starts at the first of three marks) and `smallnaming`.

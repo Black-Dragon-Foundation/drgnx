@@ -106,6 +106,7 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Muted => (TextRole::Ui, mot::Token::Muted),
         Style::Subtle => (TextRole::Caption, mot::Token::Subtle),
         Style::Code => (TextRole::Code, mot::Token::Fg),
+        Style::CodeStrong => (TextRole::CodeStrong, mot::Token::Fg),
         Style::Compare => (TextRole::Compare, mot::Token::Fg),
         Style::Heading => (TextRole::Heading, mot::Token::Fg),
         Style::Display => (TextRole::Display, mot::Token::Fg),
@@ -117,6 +118,7 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Digits => (TextRole::Digits, mot::Token::Muted),
         Style::Section => (TextRole::Section, mot::Token::Subtle),
         Style::Mark => (TextRole::Mark, mot::Token::Fg),
+        Style::Tag => (TextRole::Tag, mot::Token::Fg),
         Style::ListCode => (TextRole::ListCode, mot::Token::Fg),
         Style::Link => (TextRole::Button, mot::Token::Accent),
         Style::LinkSmall => (TextRole::ButtonSmall, mot::Token::Accent),
@@ -243,6 +245,7 @@ impl<'a> Pass<'a> {
                     Some(en) => {
                         en.content != content
                             || en.list != list
+                            || (list.is_some() && self.lay.shows.contains_key(&b))
                             || !en.kids.iter().map(|k| k.0).eq(self.laid(b))
                     }
                 };
@@ -1104,12 +1107,32 @@ impl<'a> Pass<'a> {
             };
             inside + est * (hi - lo - bhi.saturating_sub(blo).min(hi - lo)) as f32
         };
+        // a list that was given no height is only measured: its position stays
+        let bounded = c.h.is_some() || n.mods.max_rows.is_some() || n.mods.max_height.is_some();
+        let was = (a, off);
+        // a row that was asked for before the rows were there comes into view, whole, and only when it is out of it
+        if bounded && let Some(k) = self.lay.shows.get(&b).copied() {
+            let row = list.index_now(self.e, k);
+            if let Some(i) = row {
+                let top = if i >= a {
+                    off + sum(a, i)
+                } else {
+                    off - sum(i, a)
+                };
+                if top < 0.0 {
+                    (a, off) = (i, 0.0);
+                } else if top + h_of(i) > height {
+                    (a, off) = (i, (height - h_of(i)).max(0.0));
+                }
+            }
+            // until the row is built, its place is an estimate
+            if row.is_none() || built.contains(&k) {
+                self.lay.shows.remove(&b);
+            }
+        }
         // the one limit of a list's position, whatever moved it (a key, a filter, a resize, the wheel): no room is left
-        // above the first row, nor below the last while rows stand above the view. A list that was given no height is
-        // only measured: its position stays.
-        let bounded = n.mods.max_rows.is_some() || n.mods.max_height.is_some();
-        if len > 0 && (c.h.is_some() || bounded) {
-            let was = (a, off);
+        // above the first row, nor below the last while rows stand above the view
+        if len > 0 && bounded {
             let under = height - (off + sum(a, len));
             if under > 0.0 {
                 off += under;

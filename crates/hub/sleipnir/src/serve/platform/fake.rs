@@ -88,6 +88,8 @@ pub struct Calls {
     pub no_psi: bool,
     /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
     pub psi_trigger: bool,
+    /// The debug adapters that `serve` listened for, in order.
+    pub adapters: Vec<std::sync::Arc<super::fake_stream::Adapter>>,
     /// Each trigger `serve` armed: its file, its kind and its stall.
     pub armed: Vec<jord::linux::probe::Watch>,
     /// The counters the fake's pressure files hold, as a [`Platform::pressure_read`] gives them (a test moves them while
@@ -524,6 +526,15 @@ impl Platform for Fake {
     ) -> villa::Result<()> {
         self.at(b, "attempt-ended");
         Ok(())
+    }
+    fn stream_listen(
+        &self,
+        _b: &saman::Blocking,
+        _dir: &Path,
+    ) -> villa::Result<std::sync::Arc<dyn crate::serve::stream::Listener>> {
+        let (adapter, listener) = super::fake_stream::adapter();
+        saman::lock(&self.calls).adapters.push(adapter);
+        Ok(listener)
     }
     fn artifact_done(
         &self,

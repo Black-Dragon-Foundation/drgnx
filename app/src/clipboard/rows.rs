@@ -1,7 +1,7 @@
 //! The rows of the Clipboard view: what each says, their order, and the search. All of it is worked out from the pieces
 //! and the deletions; nothing here is kept.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -43,15 +43,19 @@ pub enum Filter {
     Copied,
     Deleted,
     Outside,
+    Pinned,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 4] = [
+    pub const ALL: [Filter; 5] = [
         Filter::All,
         Filter::Copied,
         Filter::Deleted,
         Filter::Outside,
+        Filter::Pinned,
     ];
+    /// Those of the small list.
+    pub const SMALL: [Filter; 3] = [Filter::All, Filter::Deleted, Filter::Pinned];
 }
 
 /// One row. It has no `Debug`: a text of the user must not get into a log.
@@ -155,8 +159,24 @@ impl Row {
         !matches!(self.kind, Kind::NotKept(_) | Kind::Gone)
     }
 
+    /// This row with TEXT in the place of its own; PARTS are the bytes that each cursor gets, when several get one.
+    pub fn with_text(&self, text: impl Into<Arc<str>>, parts: Vec<u64>) -> Row {
+        let text = text.into();
+        Row {
+            lines: count_lines(&text),
+            text,
+            parts,
+            ..self.clone()
+        }
+    }
+
     fn is_outside(&self) -> bool {
         matches!(self.origin, Some(Origin::Outside { .. }))
+    }
+
+    /// Whether the user made it of another piece.
+    fn is_edited(&self) -> bool {
+        matches!(self.origin, Some(Origin::Edited { .. }))
     }
 
     fn in_filter(&self, filter: Filter) -> bool {
@@ -165,6 +185,7 @@ impl Row {
             Filter::Copied => !self.is_outside() && self.kind != Kind::Deleted,
             Filter::Deleted => self.kind == Kind::Deleted,
             Filter::Outside => self.is_outside(),
+            Filter::Pinned => self.pinned,
         }
     }
 
@@ -191,23 +212,20 @@ impl Row {
     }
 }
 
-/// The rows of the view of window OS, the newest first: the pieces, those that this view deleted, the DELETIONS of the open
-/// texts, and the ones of closed texts. The pinned ones are not apart yet ([`Question::pick`]). OLD are the rows before
-/// these: a text that is still there is not read again.
-pub fn gather(pieces: &Pieces, os: u64, deletions: &[Row], old: &[Row]) -> Vec<Row> {
+/// The rows of the view with the number VIEW, the newest first: the pieces, those that this view deleted, and the DELETIONS
+/// of files. The pinned ones are not apart yet ([`Question::pick`]). OLD are the rows before these: a text that is still
+/// there is not read again.
+pub fn gather(pieces: &Pieces, view: u64, deletions: Vec<Row>, old: &[Row]) -> Vec<Row> {
     let known: HashMap<RowId, &Row> = old.iter().map(|r| (r.id, r)).collect();
     let kind = |p: &Piece| match p.used.how {
         How::Cut | How::Killed => Kind::Cut,
         How::Copied | How::Pasted | How::Edited => Kind::Copied,
     };
     let kept = pieces.rows();
-    // a text that is open again has its undo steps itself
-    let open: HashSet<RowId> = deletions.iter().map(|r| r.id).collect();
-    let left = pieces.left().iter().filter(|r| !open.contains(&r.id));
     let mut more: Vec<Row> = pieces
-        .deleted_in(os)
+        .deleted_in(view)
         .map(|p| Row::of(p, Kind::Gone, pieces, &known))
-        .chain(deletions.iter().chain(left).cloned())
+        .chain(deletions)
         .collect();
     more.sort_by_key(|r| std::cmp::Reverse(r.time_ms));
     let mut more = more.into_iter().peekable();
@@ -251,6 +269,8 @@ pub struct Question {
     pub filter: Filter,
     /// The project, for `This project`.
     pub project: Option<PathBuf>,
+    /// The pinned ones are not apart: the small list has the newest piece first, whatever it is.
+    pub by_time: bool,
 }
 
 impl Question {
@@ -277,8 +297,8 @@ impl Question {
         !words.is_empty() || !files.is_empty()
     }
 
-    /// The ROWS that the question has, in the order that the list shows: the pinned ones by name, then the others. None
-    /// when CANCEL came.
+    /// The ROWS that the question has, in the order that the list shows: the pinned ones by name, then the others, or all
+    /// by their time. None when CANCEL came.
     pub fn pick(&self, rows: &[Row], cancel: &Cancel) -> Option<Vec<Row>> {
         let (words, files) = self.parse();
         let search = !words.is_empty() || !files.is_empty();
@@ -296,6 +316,9 @@ impl Question {
             if here && row.in_filter(self.filter) && (!search || has(row, &words, &files)) {
                 out.push(row.clone());
             }
+        }
+        if self.by_time && self.filter != Filter::Pinned {
+            return Some(out);
         }
         // stable: the rest keep their order
         out.sort_by(|a, b| match (a.pinned, b.pinned) {
@@ -418,6 +441,7 @@ impl Here {
             Kind::NotKept(_) => return (self.words(row), String::new()),
             Kind::Deleted => "Deleted",
             Kind::Cut => "Cut",
+            Kind::Copied | Kind::Gone if row.is_edited() => "Edited",
             Kind::Copied | Kind::Gone => "Copied",
         };
         let what = match &row.origin {
@@ -443,13 +467,23 @@ impl Here {
         if row.pinned {
             return "Pinned".to_owned();
         }
+        let day = self.day_of(row);
+        if day.is_empty() {
+            "Today".to_owned()
+        } else {
+            day
+        }
+    }
+
+    /// The heading of the row in the small list, which has all rows in the order of their time: its day, and none for today.
+    pub fn day_of(&self, row: &Row) -> String {
         // the text that is not kept is on the clipboard now
         if matches!(row.kind, Kind::NotKept(_)) {
-            return "Today".to_owned();
+            return String::new();
         }
         let day = stund::local(row.time_ms / 1000).day;
         match self.day - day {
-            0 => "Today".to_owned(),
+            0 => String::new(),
             1 => "Yesterday".to_owned(),
             _ => date(day, self.day),
         }
@@ -478,6 +512,7 @@ impl Here {
             Kind::Gone => return "Deleted. Enter brings it back.".to_owned(),
             Kind::Deleted => "Deleted",
             Kind::Cut => "Cut",
+            Kind::Copied if row.is_edited() => "Edited",
             Kind::Copied => "Copied",
         };
         let lines = row.lines().map(|n| format!(", {n} lines"));
@@ -495,8 +530,10 @@ impl Here {
             lines.unwrap_or_default(),
             time(row)
         );
-        if let (true, Some(name)) = (row.pinned, &row.name) {
-            out.push_str(&format!(" Pinned, {name}."));
+        match &row.name {
+            Some(name) if row.pinned => out.push_str(&format!(" Pinned, {name}.")),
+            None if row.pinned => out.push_str(" Pinned."),
+            _ => {}
         }
         if let Some(why) = note(row) {
             out.push_str(&format!(" {why}."));
@@ -540,7 +577,7 @@ pub fn time(row: &Row) -> String {
 }
 
 /// The day DAY as `12 December`, with its year when TODAY is in another one.
-fn date(day: i64, today: i64) -> String {
+pub(crate) fn date(day: i64, today: i64) -> String {
     const MONTHS: [&str; 12] = [
         "January",
         "February",

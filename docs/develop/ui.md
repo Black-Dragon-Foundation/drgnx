@@ -96,8 +96,11 @@ and `ui.keycap`.
 | `.shrink()`, `.max_height(lp)`, `.reader()` on a list | | It is as high as its rows until its pane is full, or until LP; a reader has no selection, and the keys scroll it |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
-| `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command |
+| `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |
 | `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
+| `mark_box` | 14; a marked one 16 in the same place | The box of a row that can be marked: an empty ring, or the number of the mark on the accent. A click on it runs a command on the row |
+| `check_box` | 14 | The box of a row that is chosen or not: an empty ring, or a check on the accent |
+| `initial` | 16 | The sign of one of several writers: the first letter of its name in a round spot of its colour |
 | `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface, and the cap of a key in a button leaves the focus ring free |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
@@ -212,7 +215,9 @@ top. Rows below the anchor go down from it, and rows above it go up from it, so 
 change height do not move it. Without an anchor, row 0 is at offset 0. Built rows are measured; the others take
 `Heights`' estimate (the first row measured). When the rows in view are not the ones built, the list writes its new
 window (`set_window`), and the frame syncs and lays out again (at most 4 passes). Only the rows in view and one screen of
-overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b, key)` is a row's block.
+overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b, key)` is a row's block. A row that is
+revealed before the list has a layout (`Layout::shows`) comes into view at the first one, and a row that is in view
+there moves nothing.
 
 **Display items.** Each block's prims have stable ids, `BlockName::item(sub)`: the instance, the block's part number
 and a sub-part. A raised card is its shadow, its surface and its `sh-card-ring` ring; a text is one run; a button is its
@@ -225,7 +230,8 @@ surface and its label or icon; a field is its ring and its value or hint. A card
   the last. `split_scroll(b)` gives both offsets. Each side is clipped to its half.
 - `ui.stack(f)`: its blocks over each other at its top left. `ui.place(at, f)` in it puts F's blocks at the position
   AT computes, on a `Floating` layer of their own whose items are in the layer's own coordinates. A move is the layer's
-  `props.pos` only: no scene, no damage, nothing laid out.
+  `props.pos` only: no scene, no damage, nothing laid out. The raster keeps the layer's scene and paints it at its
+  position; the place that the layer left is painted again too.
 - `ui.canvas(label, draw)`: DRAW draws with a `Pen` (`line`, `rect`, `circle`; each shape takes `.style(token)` and
   `.present(obj)`). The label is required (an assistive technology's name; a canvas is a `Canvas` node). DRAW is a
   formula, so it runs again only when what it read changed. A rectangle and a circle are quads, a line is a
@@ -271,9 +277,11 @@ way. Code: `crates/ui/mynd/src/view/`.
   user's cursors, and changes nothing. Each frame draws it from a copy of the text with the change in it
   (`view/preview.rs`): the document, its journal, another view, a search and a screen reader never see it. The texts
   together take at most half of the view's rows; a longer one says how many lines are left out. The first row has the word
-  "Preview" at its right, and a longer text of that row ends in dots before it. A change of the text at
+  "Preview" at its right, and a longer text of that row ends in dots before it; `number_preview(v)` puts the number of
+  each text after the word, for several marked ones. A change of the text at
   another place moves it. After a change at its place `preview_touched` says so one time: the user looks again before the
-  text goes in. `end_preview` ends it.
+  text goes in. `end_preview` ends it. `fitted(place, text, parts)` gives the text of each cursor with the indent of its
+  line, for the preview and for the paste.
 - **Meaning.** A view is a `MultilineTextInput` node. Its children are `TextRun` nodes for 500 lines around the caret,
   each line split at 255 chars, with their character lengths and the text selection.
 - **Saving.** `file.save` (a `bod` command) saves the focused view's document with no file IO on the UI thread: the UI
@@ -588,6 +596,36 @@ Drags of tabs and dividers work in device px, on the card rectangles as they are
 by its painted place. A touchpad's distance is in window px; two presses are one gesture when they are at most 4 window
 px apart.
 
+### The shape of the pointer
+
+A view says nothing of the pointer's shape. `App::pointer_shape` (`app/src/pointer.rs`) is the one place that decides it,
+and it keeps nothing: the shape follows from what the last built frame has at the pointer. The first rule that fits wins:
+
+| What | Shape |
+|---|---|
+| A held divider, wherever the pointer is | resize, along its axis |
+| A held selection of text | text |
+| A held tab or scroll bar's thumb | default |
+| A divider between cards (`smidja`'s 2 px of slack too), when the palette is not over the window | resize, east-west or north-south |
+| The text of a file's view, or a field (`mynd::Under::Text`) | text |
+| Words with `Style::Link` or `Style::LinkSmall` and a `press` (`Under::Link`) | pointer |
+| All the rest: rows, buttons, tabs, line numbers, a scroll bar, text that is only shown, a disabled part | default |
+
+`Documents::under` reads the block tree, so a new view gets the right shape with no line of its own. A new kind of block
+that takes a text cursor is one line there.
+
+The run loop asks at two times. After the events of a step, when one of them was the pointer's, the shape goes out before
+the turn and before any frame. At the end of each step it is asked again: a scroll, a closed tab, the palette or a moved
+divider changes what is under a pointer that stays still. The shell drops a shape that the desktop shows already
+(`window_set_cursor` compares the enter serial, the shape and the scale), so a pointer that moves over one text sends
+nothing. There is no timer.
+
+A new enter has no shape on Wayland until the client says one: the desktop shows the shape of the surface before. The
+shell's reader thread therefore sends the default shape at the enter, with no wait for the UI thread, and the UI thread's
+shape follows it. A desktop without `wp_cursor_shape_v1` gets the UI thread's shape only, from the Xcursor theme.
+
+The edges of the window are the desktop's (it draws the frame and resizes), and so are their shapes. On macOS the shell's
+own band at the edges has its cursors (`crates/ui/skel/src/macos/resize.rs`).
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file

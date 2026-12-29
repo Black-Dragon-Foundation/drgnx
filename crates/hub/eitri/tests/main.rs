@@ -10,6 +10,7 @@ mod cow;
 mod create_new;
 mod exchange;
 mod in_place;
+mod kept_copies;
 mod open_files;
 mod open_lock;
 mod sockets;

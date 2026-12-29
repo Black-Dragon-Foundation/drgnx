@@ -6275,9 +6275,11 @@ dependencies = [
  "eitri",
  "saman",
  "sha2 0.11.1",
+ "stig",
  "stund",
  "vefr",
  "villa",
+ "zstd",
 ]
 
 [[package]]
@@ -7178,11 +7180,23 @@ name = "tulkr"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "draugr",
+ "dromi",
+ "eitri",
  "eykt",
+ "gleipnir",
+ "hattr",
+ "kanna",
  "saman",
+ "serde",
  "serde_json",
+ "skald",
+ "stig",
+ "straumr",
  "stund",
+ "styri",
  "tokio",
+ "toml",
  "tracing",
  "villa",
  "vor",

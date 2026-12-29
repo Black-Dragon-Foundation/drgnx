@@ -510,7 +510,7 @@ fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
 /// folder, `explorer-listing` waits for its first listing, `explorer-filter` filters by `rs`, `explorer-away` has a hub
 /// that gave up, `explorer-more` has a root with more entries than its window, `explorer-changed` shows the changed
 /// files only.
-fn explorer(app: &mut App, name: &str) {
+pub(super) fn explorer(app: &mut App, name: &str) {
     let root = PathBuf::from(ROOT);
     app.project = Some(Project::unread(root.clone()));
     let gave_up = erindi::State::GaveUp {

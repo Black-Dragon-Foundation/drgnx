@@ -1,0 +1,1055 @@
+//! The language servers of the hub (docs/develop/hub.md, "Language servers"): what refuses a server, how it starts,
+//! and how a question is asked of it. The core names no server: all that a server is comes from its pack's entry.
+
+use crate::answers::{self, Columns, Over};
+use crate::client::{Client, Limits, Owner, section};
+use crate::host::Host;
+use crate::notices::Notice;
+use crate::ready::Rule;
+use crate::server::actor::{Boxed, Running, World};
+use crate::server::memory;
+use crate::server::spawn::{self, Scope, Start};
+use crate::server::state::{Event, Phase, Refusal, Settings};
+use crate::server::table::{Handle, Place, ServerAt, Table};
+use crate::turn::{Caller, Turn, Turns};
+use crate::view::{self, Doc, Kind};
+use hattr::servers::Servers;
+use serde_json::{Map, Value, json};
+use skald::manifest::{Ready, Server};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use straumr::Delta;
+
+/// The bus store of the servers: an entry ([`entry_of`]) for each.
+pub const STORE: &str = "servers";
+/// The bus store of what servers say by themselves about files of the disk.
+pub const DIAGNOSTICS: &str = "diagnostics";
+
+// fixed: the window that `servers.restarts` counts in, as its documentation says
+const RESTART_WINDOW_MS: u64 = 10 * 60 * 1000;
+// fixed: protocol — how long a server has between `exit` and the kill
+const STOP_DEADLINE_MS: u64 = 5_000;
+// fixed: the cap of each list of an answer, as the wire's types declare it
+const LIST_MAX: usize = 256;
+
+/// What a question asks. Lines count from 0, columns are bytes of UTF-8.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    Definition(At),
+    References { at: At, declaration: bool },
+    Hover(At),
+    Completion(At),
+    Resolve(Value),
+    Signature(At),
+    Diagnostics,
+    Format { tab_size: u64, spaces: bool },
+    Actions { from: At, to: At },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct At {
+    pub line: u64,
+    pub column: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ask {
+    pub root: PathBuf,
+    /// The file that the question is about.
+    pub path: PathBuf,
+    /// The connection that asks: its holds, and the person whose unsaved text it sees.
+    pub conn: u64,
+    pub caller: Caller,
+    pub kind: Kind,
+    pub what: What,
+}
+
+/// The entry of a server in the store [`STORE`].
+pub fn entry_of(key: &ServerAt) -> String {
+    format!("{}\u{1f}{}", key.root.display(), key.server)
+}
+
+/// The language of PATH: the name of the pack whose files it is.
+pub fn language_of(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    skald::builtin::manifests().iter().find_map(|m| {
+        let is =
+            m.files.extensions.iter().any(|e| e == ext) || m.files.names.iter().any(|f| f == name);
+        is.then_some(m.pack.as_str())
+    })
+}
+
+/// The server that answers for LANGUAGE, from the first pack that names one.
+pub fn server_for(language: &str) -> Option<&'static Server> {
+    skald::builtin::manifests()
+        .iter()
+        .flat_map(|m| &m.servers)
+        .find(|s| s.languages.iter().any(|l| l == language))
+}
+
+/// The server ID, and the pack that names it.
+pub fn server(id: &str) -> Option<(&'static str, &'static Server)> {
+    skald::builtin::manifests()
+        .iter()
+        .flat_map(|m| m.servers.iter().map(|s| (m.pack.as_str(), s)))
+        .find(|(_, s)| s.id == id)
+}
+
+/// The settings `servers.*` as they are now.
+pub fn settings_of<H: Host>(host: &H) -> Servers {
+    let reads = host.reads();
+    let mut servers = Servers::default();
+    for name in [
+        "servers.here",
+        "servers.idle-stop",
+        "servers.restarts",
+        "servers.wait",
+        "servers.each",
+        "servers.project-code",
+    ] {
+        let read = reads
+            .read(name)
+            .map_err(|e| e.to_string())
+            .and_then(|v| hattr::servers::set(name, &v, &mut servers).map_err(|e| e.to_string()));
+        if let Err(e) = read {
+            tracing::warn!("{name}: {e}");
+        }
+    }
+    servers
+}
+
+/// OVER put on BASE: a table merges with a table, anything else replaces.
+fn merge(base: &mut Value, over: Value) {
+    match (base, over) {
+        (Value::Object(base), Value::Object(over)) => {
+            for (key, value) in over {
+                merge(base.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (base, over) => *base = over,
+    }
+}
+
+/// `{folder}` in the strings of V is the server's own folder.
+fn put_folder(v: &mut Value, folder: &str) {
+    match v {
+        Value::String(s) if s.contains("{folder}") => *s = s.replace("{folder}", folder),
+        Value::Array(all) => all.iter_mut().for_each(|v| put_folder(v, folder)),
+        Value::Object(all) => all.values_mut().for_each(|v| put_folder(v, folder)),
+        _ => {}
+    }
+}
+
+/// The server's settings, with those of the project's code when the user allows it.
+fn configuration(entry: &Server, project_code: bool, folder: &str) -> Value {
+    let table = |t| serde_json::to_value(t).unwrap_or_else(|_| Value::Object(Map::new()));
+    let mut settings = table(&entry.settings);
+    if project_code {
+        merge(&mut settings, table(&entry.settings_with_project_code));
+    }
+    put_folder(&mut settings, folder);
+    settings
+}
+
+/// The parameters of `initialize` for a server of ROOT.
+fn initialize(entry: &Server, root: &Path, settings: &Value) -> Value {
+    let uri = answers::uri_of(root);
+    let mut capabilities = json!({
+        "general": {"positionEncodings": ["utf-8", "utf-16"]},
+        "textDocument": {
+            "synchronization": {},
+            "definition": {"linkSupport": true},
+            "references": {},
+            "hover": {"contentFormat": ["markdown", "plaintext"]},
+            "completion": {"completionItem": {"snippetSupport": false}},
+            "signatureHelp": {},
+            "diagnostic": {},
+            "publishDiagnostics": {"versionSupport": true},
+            "formatting": {},
+            "codeAction": {"codeActionLiteralSupport": {
+                "codeActionKind": {"valueSet": ["quickfix", "refactor", "source"]},
+            }},
+        },
+        "workspace": {"configuration": true, "workspaceFolders": true},
+        "window": {"workDoneProgress": true},
+    });
+    if let Ok(over) = serde_json::to_value(&entry.initialize.capabilities) {
+        merge(&mut capabilities, over);
+    }
+    let options = entry
+        .initialize
+        .options_from
+        .as_deref()
+        .map(|key| section(settings, Some(key)));
+    json!({
+        "processId": null,
+        "rootUri": uri,
+        "workspaceFolders": [{"uri": uri, "name": root.file_name().map(|n| n.to_string_lossy())}],
+        "capabilities": capabilities,
+        "initializationOptions": options,
+    })
+}
+
+/// The folders of the home folder that the pack says the server reads.
+fn caches(entry: &Server, home: Option<&Path>) -> Vec<PathBuf> {
+    let Some(home) = home else { return Vec::new() };
+    entry
+        .read
+        .iter()
+        .filter_map(|p| p.strip_prefix("~/"))
+        .map(|p| home.join(p))
+        .collect()
+}
+
+/// The ready rule of the pack's entry.
+fn rule(ready: Option<&Ready>) -> Rule {
+    let json = |v: &[toml::Value]| {
+        v.iter()
+            .filter_map(|v| serde_json::to_value(v).ok())
+            .collect::<Vec<Value>>()
+    };
+    match ready {
+        None | Some(Ready::Initialized) => Rule::Initialized,
+        Some(Ready::Progress) => Rule::Progress,
+        Some(Ready::Notification {
+            method,
+            field,
+            values,
+            failed_field,
+            failed_values,
+        }) => Rule::Notification {
+            method: method.clone(),
+            field: field.clone(),
+            ready: json(values),
+            failed: failed_field
+                .clone()
+                .map(|field| (field, json(failed_values))),
+        },
+    }
+}
+
+/// The request of WHAT about PATH: its method and parameters.
+fn request_of(what: &What, path: &Path, over: &Over) -> villa::Result<(&'static str, Value)> {
+    let document = json!({"uri": answers::uri_of(path)});
+    let position = |at: At| {
+        over.position(path, at.line, at.column)
+            .ok_or_else(|| villa::Error::invalid("the file has no such line"))
+    };
+    let at = |at: At| -> villa::Result<Value> {
+        Ok(json!({"textDocument": document, "position": position(at)?}))
+    };
+    Ok(match what {
+        What::Definition(p) => ("textDocument/definition", at(*p)?),
+        What::References { at: p, declaration } => {
+            let mut params = at(*p)?;
+            params["context"] = json!({"includeDeclaration": declaration});
+            ("textDocument/references", params)
+        }
+        What::Hover(p) => ("textDocument/hover", at(*p)?),
+        What::Completion(p) => ("textDocument/completion", at(*p)?),
+        What::Resolve(item) => ("completionItem/resolve", item.clone()),
+        What::Signature(p) => ("textDocument/signatureHelp", at(*p)?),
+        What::Diagnostics => ("textDocument/diagnostic", json!({"textDocument": document})),
+        What::Format { tab_size, spaces } => (
+            "textDocument/formatting",
+            json!({
+                "textDocument": document,
+                "options": {"tabSize": tab_size, "insertSpaces": spaces},
+            }),
+        ),
+        What::Actions { from, to } => (
+            "textDocument/codeAction",
+            json!({
+                "textDocument": document,
+                "range": {"start": position(*from)?, "end": position(*to)?},
+                "context": {"diagnostics": []},
+            }),
+        ),
+    })
+}
+
+/// The server's RESULT of WHAT about PATH in our types.
+fn answer_of(what: &What, path: &Path, result: &Value, over: &Over) -> Value {
+    match what {
+        What::Definition(_) | What::References { .. } => {
+            json!({"places": answers::places(result, over)})
+        }
+        What::Hover(_) => json!({"text": answers::hover(result)}),
+        What::Completion(_) => json!({"items": answers::completions(result)}),
+        What::Resolve(_) => json!({"items": answers::completions(&json!([result]))}),
+        What::Signature(_) => answers::signature(result),
+        What::Diagnostics => {
+            json!({"problems": answers::problems(&result["items"], path, over)})
+        }
+        What::Format { .. } => json!({"edits": answers::edits(result, path, over)}),
+        What::Actions { .. } => json!({"actions": answers::actions(result, over)}),
+    }
+}
+
+/// What the service holds of one server besides its state.
+#[derive(Default)]
+struct Held {
+    /// How it counts columns, from its answer to `initialize`.
+    columns: Columns,
+    /// The documents it has, and the connection that has them.
+    documents: (usize, BTreeMap<PathBuf, Doc>),
+    /// What the files that make the server read the project again said when the server last heard of them.
+    reload: Option<u64>,
+    turns: Turns,
+}
+
+struct Live<H: Host> {
+    host: Arc<H>,
+    held: Mutex<HashMap<ServerAt, Held>>,
+    /// The peak memory that this hub saw of each server id, in MiB.
+    seen: Mutex<HashMap<String, u64>>,
+    /// The scope of the newest run of each server.
+    units: Mutex<HashMap<ServerAt, String>>,
+    runs: AtomicU64,
+    /// What the servers said by themselves, by the entry of the store [`DIAGNOSTICS`].
+    problems: Mutex<BTreeMap<String, Value>>,
+    /// The owners of the two bus stores.
+    servers: straumr::Volatile,
+    diagnostics: straumr::Volatile,
+}
+
+impl<H: Host> Live<H> {
+    fn entry_for(&self, key: &ServerAt) -> Option<(&'static str, &'static Server)> {
+        server(&key.server)
+    }
+
+    /// What the server needs now, in MiB.
+    fn need(&self, key: &ServerAt, servers: &Servers, total: u64) -> u64 {
+        memory::need(
+            servers.each.get(&key.server).and_then(|e| e.memory),
+            saman::lock(&self.seen).get(&key.server).copied(),
+            self.entry_for(key).and_then(|(_, s)| s.memory),
+            total,
+        )
+    }
+
+    fn project_code(servers: &Servers, root: &Path) -> bool {
+        servers.project_code.iter().any(|p| Path::new(p) == root)
+    }
+
+    async fn refused(&self, key: &ServerAt) -> Option<Refusal> {
+        let servers = settings_of(&*self.host);
+        if !servers.here {
+            return Some(Refusal::NotAllowedHere);
+        }
+        let each = servers.each.get(&key.server).cloned().unwrap_or_default();
+        if !each.on {
+            return Some(Refusal::TurnedOff);
+        }
+        let Some((pack, entry)) = self.entry_for(key) else {
+            return Some(Refusal::NoServer);
+        };
+        // no pack installs a server yet: the user names the program. A program of `PATH` never starts by itself.
+        if each.command.is_empty() {
+            return Some(Refusal::NotInstalled {
+                pack: pack.to_string(),
+                server: key.server.clone(),
+            });
+        }
+        match self.host.refusals(vec![key.root.clone()]).await {
+            Err(e) => {
+                return Some(Refusal::DenyListBroken { why: e.to_string() });
+            }
+            Ok(refusals) => {
+                if let Some(why) = refusals.into_iter().flatten().next() {
+                    return Some(Refusal::Failed { why });
+                }
+            }
+        }
+        if !self.host.trusted(&key.root).await {
+            return Some(Refusal::NotTrusted);
+        }
+        if entry.needs_project_code && !Self::project_code(&servers, &key.root) {
+            return Some(Refusal::NeedsProjectCode);
+        }
+        None
+    }
+
+    async fn started(&self, key: &ServerAt) -> Result<Running, Refusal> {
+        let failed = |why: String| Refusal::Failed { why };
+        if let Some(refusal) = self.refused(key).await {
+            return Err(refusal);
+        }
+        let servers = settings_of(&*self.host);
+        let (_, entry) = self.entry_for(key).ok_or(Refusal::NoServer)?;
+        let command = servers
+            .each
+            .get(&key.server)
+            .map(|e| e.command.clone())
+            .unwrap_or_default();
+        let room = self.host.memory().await;
+        let need = self.need(key, &servers, room.total);
+        if need > room.free {
+            return Err(Refusal::NoRoom {
+                need,
+                free: room.free,
+            });
+        }
+        let sandboxing = self
+            .host
+            .sandbox()
+            .await
+            .map_err(|why| Refusal::NoSandbox { why })?;
+        let own = self
+            .host
+            .server_dir(&key.root, &key.server)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        let hidden = spawn::hidden(&*self.host, &key.root)
+            .await
+            .map_err(|e| Refusal::DenyListBroken { why: e.to_string() })?;
+        let start = Start {
+            command,
+            root: key.root.clone(),
+            own: own.clone(),
+            caches: caches(entry, self.host.home().as_deref()),
+            hidden,
+        };
+        let (spec, status, runner) = crate::clock::blocking(move |b| {
+            let (spec, status) = spawn::invocation(b, &sandboxing, &start)?;
+            // macOS has no scopes: there the need must fit, and there is no hard limit
+            let runner = cfg!(target_os = "linux")
+                .then(|| draugr::places::trusted_program(b, "systemd-run"))
+                .transpose()
+                .map_err(|e| villa::Error::unavailable(e.to_string()))?;
+            villa::Result::Ok((spec, status, runner))
+        })
+        .await
+        .and_then(|made| made)
+        .map_err(|e| failed(e.to_string()))?;
+        let scope = runner.map(|runner| Scope {
+            runner,
+            unit: format!(
+                "drgnx-server-{}-{}",
+                std::process::id(),
+                self.runs.fetch_add(1, Ordering::Relaxed)
+            ),
+            limit: memory::limit(need, room.total),
+        });
+        if let Some(scope) = &scope {
+            saman::lock(&self.units).insert(key.clone(), scope.unit.clone());
+        }
+        let process = spawn::run(spec, scope, status)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        let project_code = Self::project_code(&servers, &key.root);
+        let settings = configuration(entry, project_code, &own.display().to_string());
+        let initialize = initialize(entry, &key.root, &settings);
+        Ok(Running {
+            reader: process.reader,
+            writer: process.writer,
+            owner: Owner {
+                rule: rule(entry.ready.as_ref()),
+                settings: Box::new(move |_, wanted| section(&settings, wanted)),
+                limits: Limits::default(),
+            },
+            initialize,
+            control: process.control,
+            events: process.events,
+        })
+    }
+
+    /// The entry ENTRY of the store STORE changed.
+    fn changed(&self, store: &str, entry: String) {
+        let ids = BTreeSet::from([entry]);
+        if store == STORE {
+            self.servers.transition(Delta::Servers { ids });
+        } else {
+            self.diagnostics.transition(Delta::Diagnostics { ids });
+        }
+    }
+}
+
+impl<H: Host> World for Live<H> {
+    fn refusal<'a>(&'a self, key: &'a ServerAt) -> Boxed<'a, Option<Refusal>> {
+        Box::pin(self.refused(key))
+    }
+
+    fn settings(&self) -> Settings {
+        let servers = settings_of(&*self.host);
+        Settings {
+            idle_ms: servers.idle_stop.saturating_mul(60_000),
+            restarts: u32::try_from(servers.restarts).unwrap_or(u32::MAX),
+            window_ms: RESTART_WINDOW_MS,
+            stop_deadline_ms: STOP_DEADLINE_MS,
+        }
+    }
+
+    fn start<'a>(&'a self, key: &'a ServerAt) -> Boxed<'a, Result<Running, Refusal>> {
+        Box::pin(self.started(key))
+    }
+
+    fn initialized(&self, key: &ServerAt, result: &Value) {
+        let columns = match result["capabilities"]["positionEncoding"].as_str() {
+            Some("utf-8") => Columns::Utf8,
+            _ => Columns::Utf16,
+        };
+        saman::lock(&self.held)
+            .entry(key.clone())
+            .or_default()
+            .columns = columns;
+    }
+
+    fn notice(&self, key: &ServerAt, notice: Notice) {
+        if notice.method != "textDocument/publishDiagnostics" {
+            return;
+        }
+        let Some(path) = notice.params["uri"].as_str().and_then(answers::path_of) else {
+            return;
+        };
+        let (columns, document) = {
+            let held = saman::lock(&self.held);
+            let Some(held) = held.get(key) else { return };
+            (held.columns, held.documents.1.get(&path).cloned())
+        };
+        // kept only for the version that they name: else they are of another text
+        let Some(document) = document.filter(|d| notice.params["version"] == json!(d.version))
+        else {
+            return;
+        };
+        let text = |_: &Path| Some(document.text.clone());
+        let over = Over {
+            columns,
+            text: &text,
+        };
+        let problems = answers::problems(&notice.params["diagnostics"], &path, &over);
+        let entry = format!("{}\u{1f}{}", entry_of(key), path.display());
+        saman::lock(&self.problems).insert(
+            entry.clone(),
+            json!({"root": key.root, "server": key.server, "path": path, "problems": problems}),
+        );
+        self.changed(DIAGNOSTICS, entry);
+    }
+}
+
+pub struct Service<H: Host> {
+    live: Arc<Live<H>>,
+    table: Table<Live<H>>,
+}
+
+impl<H: Host> Service<H> {
+    /// The service of HOST. It starts no server: the first question does.
+    pub fn new(host: Arc<H>) -> Arc<Service<H>> {
+        let instance = format!(
+            "{}-{}",
+            std::process::id(),
+            crate::clock::wall_secs().to_bits()
+        );
+        let [servers, diagnostics] = [STORE, DIAGNOSTICS]
+            .map(|store| straumr::Volatile::new(host.bus(), store, instance.clone()));
+        let live = Arc::new(Live {
+            host,
+            held: Mutex::default(),
+            seen: Mutex::default(),
+            units: Mutex::default(),
+            runs: AtomicU64::new(1),
+            problems: Mutex::default(),
+            servers,
+            diagnostics,
+        });
+        let service = Arc::new(Service {
+            table: Table::new(live.clone()),
+            live,
+        });
+        service.follow_facts();
+        service
+    }
+
+    pub fn host(&self) -> &H {
+        &self.live.host
+    }
+
+    /// The settings and the deny list announce their changes: each server hears what refuses it then. A changed deny
+    /// list ends every running server first: what it had in its sandbox is not what it may see now.
+    fn follow_facts(self: &Arc<Self>) {
+        let mut settings = self.live.host.settings().view_changes();
+        let weak = Arc::downgrade(self);
+        crate::clock::spawn("servers:settings", async move {
+            while settings.changed().await.is_ok() {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                service.table.facts_changed().await;
+            }
+        });
+        if let Some(mut denied) = self.live.host.deny_changes() {
+            let weak = Arc::downgrade(self);
+            crate::clock::spawn("servers:deny", async move {
+                while denied.changed().await.is_ok() {
+                    let Some(service) = weak.upgrade() else {
+                        return;
+                    };
+                    // the refusal ends each running server; the facts after it let the next one start
+                    service.table.tell_all(&Event::Facts(Some(Refusal::Failed {
+                        why: "the deny list changed".to_string(),
+                    })));
+                    service.table.facts_changed().await;
+                }
+            });
+        }
+    }
+
+    /// The owner of KEY; its changes of state go to the bus.
+    fn owner(&self, key: &ServerAt) -> Handle {
+        let known = self.table.all().iter().any(|(k, _)| k == key);
+        let handle = self.table.owner(key);
+        if !known {
+            let (mut phase, live, entry) =
+                (handle.watch(), Arc::downgrade(&self.live), entry_of(key));
+            crate::clock::spawn("servers:shown", async move {
+                while phase.changed().await.is_ok() {
+                    let Some(live) = live.upgrade() else { return };
+                    live.changed(STORE, entry.clone());
+                }
+            });
+        }
+        handle
+    }
+
+    fn key_of(&self, root: &Path, path: &Path) -> villa::Result<ServerAt> {
+        let server = language_of(path)
+            .and_then(server_for)
+            .ok_or_else(|| villa::Error::unavailable(Refusal::NoServer.words()))?;
+        Ok(ServerAt {
+            root: root.to_path_buf(),
+            server: server.id.clone(),
+            place: Place::Here,
+        })
+    }
+
+    /// The answer of the server of ASK's file. It waits up to `servers.wait` for one that starts; an error says why
+    /// there is no answer.
+    pub async fn ask(&self, ask: Ask) -> villa::Result<Value> {
+        let unavailable = |why: String| villa::Error::unavailable(why);
+        if !ask.path.starts_with(&ask.root) {
+            return Err(villa::Error::invalid("the file is not in the folder"));
+        }
+        let key = self.key_of(&ask.root, &ask.path)?;
+        let handle = self.owner(&key);
+        let wait = Duration::from_secs(settings_of(&*self.live.host).wait);
+        match handle.ready(wait).await {
+            Some(Ok(Phase::Ready { .. } | Phase::Turn { .. })) => {}
+            Some(Ok(Phase::Refused(refusal))) => return Err(unavailable(refusal.words())),
+            Some(Ok(phase)) => {
+                return Err(unavailable(format!("the server is {}", phase.name())));
+            }
+            Some(Err(_)) => {
+                return Err(villa::Error::new(
+                    villa::Kind::Timeout,
+                    format!(
+                        "the server is {}: it was not ready within {} s",
+                        handle.phase().name(),
+                        wait.as_secs()
+                    ),
+                ));
+            }
+            None => return Err(unavailable("the hub ends".into())),
+        }
+        let turns = saman::lock(&self.live.held)
+            .entry(key.clone())
+            .or_default()
+            .turns
+            .clone();
+        loop {
+            let turn = turns
+                .take(ask.caller)
+                .await
+                .ok_or_else(|| unavailable("the hub ends".into()))?;
+            let client = handle
+                .client()
+                .await
+                .ok_or_else(|| unavailable("the server ended".into()))?;
+            let answered = self
+                .in_turn(&key, &handle, &client, &ask, &turn, wait)
+                .await;
+            handle.tell(Event::TurnEnded);
+            // an agent's turn that a person stopped starts again
+            if let Some(answer) = answered? {
+                self.measure(&key).await;
+                return Ok(answer);
+            }
+        }
+    }
+
+    /// One turn: the server gets the view, then the question. `None`: a person waits, and this agent's turn ended.
+    async fn in_turn(
+        &self,
+        key: &ServerAt,
+        handle: &Handle,
+        client: &Arc<Client>,
+        ask: &Ask,
+        turn: &Turn,
+        wait: Duration,
+    ) -> villa::Result<Option<Value>> {
+        let failed = |e: crate::client::Failure| villa::Error::unavailable(e.to_string());
+        let lies = self.live.host.texts(&ask.root, ask.conn, ask.kind).await?;
+        let (want, unknown) = (lies.texts, lies.unknown);
+        if unknown.contains(&ask.path) {
+            return Err(villa::Error::unavailable(
+                "the editor's text of this file is not known",
+            ));
+        }
+        let number = view::hash(ask.kind, &want);
+        let reload = self
+            .live
+            .entry_for(key)
+            .and_then(|(_, entry)| entry.reload.clone());
+        let (mut open, columns, heard) = {
+            let mut held = saman::lock(&self.live.held);
+            let held = held.entry(key.clone()).or_default();
+            let connection = Arc::as_ptr(client) as usize;
+            // a server that started again has no document
+            if held.documents.0 != connection {
+                held.documents = (connection, BTreeMap::new());
+                held.reload = None;
+            }
+            (held.documents.1.clone(), held.columns, held.reload)
+        };
+        let asked = vec![ask.path.clone()];
+        let files: Vec<PathBuf> = reload
+            .iter()
+            .flat_map(|r| r.files.iter().map(|f| ask.root.join(f)))
+            .collect();
+        let (steps, mut unseen, open, now) = crate::clock::blocking(move |b| {
+            let disk = |path: &Path| eitri::fs::read_to_string(b, path).ok();
+            // the server is told of a change in the files of the project when the next question comes
+            let now: BTreeMap<PathBuf, String> = files
+                .into_iter()
+                .filter_map(|f| {
+                    let text = want.get(&f).cloned().or_else(|| disk(&f))?;
+                    Some((f, text))
+                })
+                .collect();
+            let (steps, unseen) = view::steps(&mut open, &want, &asked, disk);
+            (steps, unseen, open, view::hash(Kind::Reads, &now))
+        })
+        .await?;
+        if unseen.contains(&ask.path) {
+            return Err(villa::Error::unavailable(
+                "the server cannot see that the file is gone",
+            ));
+        }
+        unseen.extend(unknown);
+        handle.tell(Event::TurnBegan(number));
+        // the documents and the steps that say them are not stopped half way: what is held is what the server got
+        {
+            let mut held = saman::lock(&self.live.held);
+            let held = held.entry(key.clone()).or_default();
+            held.documents.1.clone_from(&open);
+            held.reload = Some(now);
+        }
+        for step in steps {
+            let (method, params) = match step {
+                view::Send::Open {
+                    path,
+                    version,
+                    text,
+                } => (
+                    "textDocument/didOpen",
+                    json!({"textDocument": {
+                        "uri": answers::uri_of(&path),
+                        "languageId": language_of(&path).unwrap_or_default(),
+                        "version": version,
+                        "text": text,
+                    }}),
+                ),
+                view::Send::Change {
+                    path,
+                    version,
+                    text,
+                } => (
+                    "textDocument/didChange",
+                    json!({
+                        "textDocument": {"uri": answers::uri_of(&path), "version": version},
+                        "contentChanges": [{"text": text}],
+                    }),
+                ),
+            };
+            client.notify(method, params, wait).await.map_err(failed)?;
+        }
+        if let Some(reload) = reload
+            && heard.is_some_and(|heard| heard != now)
+        {
+            client
+                .request(&reload.method, Value::Null, wait)
+                .await
+                .map_err(failed)?;
+        }
+        let (method, params) = {
+            let text = |path: &Path| open.get(path).map(|d| d.text.clone());
+            let over = Over {
+                columns,
+                text: &text,
+            };
+            request_of(&ask.what, &ask.path, &over)?
+        };
+        let result = if ask.caller == Caller::Person {
+            client.request(method, params, wait).await
+        } else {
+            // a dropped request is taken back from the server
+            tokio::select! {
+                result = client.request(method, params, wait) => result,
+                () = turn.stopped() => return Ok(None),
+            }
+        }
+        .map_err(failed)?;
+        let (what, path, root) = (ask.what.clone(), ask.path.clone(), ask.root.clone());
+        let mut readable = self
+            .live
+            .entry_for(key)
+            .map(|(_, entry)| caches(entry, self.live.host.home().as_deref()))
+            .unwrap_or_default();
+        readable.extend([root, PathBuf::from("/usr")]);
+        let mut answer = crate::clock::blocking(move |b| {
+            // a server can name a file that it has no document of; it is read once, and only where the server reads
+            let read: RefCell<HashMap<PathBuf, Option<String>>> = RefCell::default();
+            let text = |path: &Path| {
+                if let Some(doc) = open.get(path) {
+                    return Some(doc.text.clone());
+                }
+                if !readable.iter().any(|r| path.starts_with(r)) {
+                    return None;
+                }
+                read.borrow_mut()
+                    .entry(path.to_path_buf())
+                    .or_insert_with(|| eitri::fs::read_to_string(b, path).ok())
+                    .clone()
+            };
+            let over = Over {
+                columns,
+                text: &text,
+            };
+            answer_of(&what, &path, &result, &over)
+        })
+        .await?;
+        // a file can be denied after the server's start: nothing of it leaves
+        self.drop_denied(&mut answer).await?;
+        let cut = cut_lists(&mut answer);
+        answer["server"] = json!(key.server);
+        answer["view"] = json!(number);
+        answer["not_seen"] = json!(unseen);
+        answer["cut"] = json!(cut);
+        Ok(Some(answer))
+    }
+
+    /// Takes out of ANSWER every place and edit of a file that the user keeps out.
+    async fn drop_denied(&self, answer: &mut Value) -> villa::Result<()> {
+        let mut paths = Vec::new();
+        each_path(answer, &mut |p| paths.push(p.to_path_buf()));
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let refusals = self.live.host.refusals(paths.clone()).await?;
+        let denied: Vec<PathBuf> = paths
+            .into_iter()
+            .zip(refusals)
+            .filter_map(|(p, r)| r.map(|_| p))
+            .collect();
+        if !denied.is_empty() {
+            drop_paths(answer, &denied);
+        }
+        Ok(())
+    }
+
+    /// Reads the peak of the server's scope: what the need of its next start is.
+    async fn measure(&self, key: &ServerAt) {
+        let Some(unit) = saman::lock(&self.live.units).get(key).cloned() else {
+            return;
+        };
+        let Some(peak) = kanna::scope_peak(&format!("{unit}.scope")).await else {
+            return;
+        };
+        let mut seen = saman::lock(&self.live.seen);
+        let seen = seen.entry(key.server.clone()).or_default();
+        *seen = (*seen).max(peak >> 20);
+    }
+
+    /// The connection CONN holds the server of PATH, or with ON false lets it go.
+    pub fn hold(&self, root: &Path, path: &Path, conn: u64, on: bool) -> villa::Result<()> {
+        let handle = self.owner(&self.key_of(root, path)?);
+        let (who, what) = (conn.to_string(), path.display().to_string());
+        handle.tell(if on {
+            Event::Hold(who, what)
+        } else {
+            Event::Release(who, what)
+        });
+        Ok(())
+    }
+
+    /// A connection ended: its holds go.
+    pub fn closed(&self, conn: u64) {
+        self.table.tell_all(&Event::Closed(conn.to_string()));
+    }
+
+    /// The user starts the server ID of ROOT.
+    pub async fn start(&self, root: &Path, id: &str) -> villa::Result<()> {
+        let key = self.key(root, id)?;
+        let refusal = self.live.refused(&key).await;
+        self.owner(&key).tell(Event::UserStart(refusal.clone()));
+        match refusal {
+            Some(refusal) => Err(villa::Error::unavailable(refusal.words())),
+            None => Ok(()),
+        }
+    }
+
+    /// The user stops the server ID of ROOT; no question starts it again.
+    pub fn stop(&self, root: &Path, id: &str) -> villa::Result<()> {
+        self.owner(&self.key(root, id)?).tell(Event::UserStop);
+        Ok(())
+    }
+
+    fn key(&self, root: &Path, id: &str) -> villa::Result<ServerAt> {
+        server(id)
+            .ok_or_else(|| villa::Error::invalid(format!("no pack names a server {id:?}")))?;
+        Ok(ServerAt {
+            root: root.to_path_buf(),
+            server: id.to_string(),
+            place: Place::Here,
+        })
+    }
+
+    /// What the servers said by themselves about the files of ROOT.
+    pub fn problems(&self, root: &Path) -> Vec<Value> {
+        saman::lock(&self.live.problems)
+            .values()
+            .filter(|v| v["root"].as_str().map(Path::new) == Some(root))
+            .cloned()
+            .collect()
+    }
+
+    /// Every server that was asked for, and every server that a pack names with what it needs.
+    pub async fn status(&self) -> Value {
+        let servers = settings_of(&*self.live.host);
+        let room = self.live.host.memory().await;
+        let running: Vec<Value> = self
+            .table
+            .all()
+            .into_iter()
+            .map(|(key, handle)| {
+                let phase = handle.phase();
+                let why = match &phase {
+                    Phase::Refused(refusal) => Some(refusal.words()),
+                    Phase::Loading(what) => Some(what.clone()),
+                    Phase::Crashed { log, .. } => Some(log.clone()),
+                    _ => None,
+                };
+                json!({"root": key.root, "server": key.server, "state": phase.name(), "why": why})
+            })
+            .collect();
+        let known: Vec<Value> = skald::builtin::manifests()
+            .iter()
+            .flat_map(|m| m.servers.iter().map(move |s| (&m.pack, s)))
+            .map(|(pack, s)| {
+                let each = servers.each.get(&s.id).cloned().unwrap_or_default();
+                let key = ServerAt {
+                    root: PathBuf::new(),
+                    server: s.id.clone(),
+                    place: Place::Here,
+                };
+                let need = self.live.need(&key, &servers, room.total);
+                json!({
+                    "server": s.id,
+                    "pack": pack,
+                    "languages": s.languages,
+                    "on": each.on,
+                    "command": each.command,
+                    "need": need,
+                    "limit": memory::limit(need, room.total),
+                    "fits": need <= room.free,
+                    "project_code": s.project_code,
+                })
+            })
+            .collect();
+        json!({
+            "here": servers.here,
+            "hard_limit": cfg!(target_os = "linux"),
+            "memory": {"total": room.total, "free": room.free},
+            "running": running,
+            "servers": known,
+        })
+    }
+}
+
+/// Ends every list of V at [`LIST_MAX`]; whether one was cut.
+fn cut_lists(v: &mut Value) -> bool {
+    match v {
+        // `|`, not `any`: every list is ended, also after the first one that was cut
+        Value::Object(all) => all.values_mut().fold(false, |cut, v| cut | cut_lists(v)),
+        Value::Array(all) => {
+            let long = all.len() > LIST_MAX;
+            all.truncate(LIST_MAX);
+            all.iter_mut().fold(long, |cut, v| cut | cut_lists(v))
+        }
+        _ => false,
+    }
+}
+
+/// F for each `path` of a place or an edit in V.
+fn each_path(v: &Value, f: &mut impl FnMut(&Path)) {
+    match v {
+        Value::Object(all) => {
+            if let Some(path) = all.get("path").and_then(Value::as_str) {
+                f(Path::new(path));
+            }
+            all.values().for_each(|v| each_path(v, f));
+        }
+        Value::Array(all) => all.iter().for_each(|v| each_path(v, f)),
+        _ => {}
+    }
+}
+
+/// V without the list entries whose `path` is one of DENIED.
+fn drop_paths(v: &mut Value, denied: &[PathBuf]) {
+    match v {
+        Value::Object(all) => all.values_mut().for_each(|v| drop_paths(v, denied)),
+        Value::Array(all) => {
+            all.retain(|v| {
+                let path = v.get("path").and_then(Value::as_str);
+                !path.is_some_and(|p| denied.iter().any(|d| d == Path::new(p)))
+            });
+            all.iter_mut().for_each(|v| drop_paths(v, denied));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_has_the_server_of_its_language() {
+        assert_eq!(language_of(Path::new("/w/a.rs")), Some("rust"));
+        assert!(server_for("rust").is_some());
+        assert_eq!(language_of(Path::new("/w/a.unknown")), None);
+    }
+
+    #[test]
+    fn the_folder_and_the_project_code_go_into_the_settings_only_as_the_user_allows() {
+        let entry = server_for("rust").expect("the pack");
+        let off = configuration(entry, false, "/own");
+        let on = configuration(entry, true, "/own");
+        assert_ne!(off, on);
+        assert!(!off.to_string().contains("{folder}"));
+    }
+
+    #[test]
+    fn a_denied_file_is_not_in_an_answer() {
+        let mut answer = json!({"places": [{"path": "/w/a"}, {"path": "/w/secret"}]});
+        drop_paths(&mut answer, &["/w/secret".into()]);
+        assert_eq!(answer, json!({"places": [{"path": "/w/a"}]}));
+    }
+}

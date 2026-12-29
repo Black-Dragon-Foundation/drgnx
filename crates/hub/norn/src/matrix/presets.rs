@@ -110,6 +110,9 @@ fn row(a: Action, p: Preset) -> [Cell; 3] {
         (DebugLiveEval | DebugDrive, Cautious) => [NEVER, NEVER, NEVER],
         (DebugLiveEval, _) | (DebugDrive, Balanced) => [ASK, ASK, ASK],
         (DebugDrive, Autonomous) => [ALLOW, ALLOW, ALLOW],
+        // a session in a job of its own on a runner: a card, but for a manager and a worker under Autonomous
+        (DebugRun, Autonomous) => [ALLOW, ALLOW, ASK],
+        (DebugRun, _) => [ASK, ASK, ASK],
         // acceptance (editing-model spec §4.3): a manager asks before a stream's events go onto a real branch, a
         // worker and a chat never accept; a level is the user's alone, so no column has it (`always_never`)
         (StreamAccept, _) => [ASK, NEVER, NEVER],

@@ -110,6 +110,47 @@ pub fn run_id_parts(id: &str) -> Option<(&str, u32)> {
     Some((job, n.parse().ok()?))
 }
 
+/// Why a debug stream ended (`stream-close`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum StreamEnd {
+    /// The adapter closed its connection: it ended.
+    AdapterEnded,
+    /// The attempt ended.
+    AttemptEnded,
+    /// The hub ended the debug session.
+    HubClosed,
+    /// The runner has no such attempt.
+    NoAttempt,
+    /// The attempt is not a debug job.
+    NotDebug,
+    /// The attempt has a stream already.
+    Busy,
+    /// A data frame was out of order, or came before the stream was joined.
+    Protocol { what: String },
+    /// A read or a write of one half failed.
+    Io { error: String },
+    /// A reason that a newer peer names.
+    #[serde(other)]
+    Unknown,
+}
+
+impl std::fmt::Display for StreamEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StreamEnd::AdapterEnded => f.write_str("the debug adapter ended"),
+            StreamEnd::AttemptEnded => f.write_str("the job ended"),
+            StreamEnd::HubClosed => f.write_str("the hub ended the debug session"),
+            StreamEnd::NoAttempt => f.write_str("the runner has no such attempt"),
+            StreamEnd::NotDebug => f.write_str("the job is not a debug job"),
+            StreamEnd::Busy => f.write_str("the job has a debug stream already"),
+            StreamEnd::Protocol { what } => write!(f, "a bad frame: {what}"),
+            StreamEnd::Io { error } => write!(f, "the stream failed: {error}"),
+            StreamEnd::Unknown => f.write_str("a reason this version does not know"),
+        }
+    }
+}
+
 /// An attempt as the runner finds it in its folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -726,6 +767,23 @@ pub enum Frame {
     /// flow control: the runner sends an attempt's log only while the bytes it sent past the last ack are under its
     /// window (`sleipnir::serve::outbox::CREDIT_WINDOW`), so a hub slow to read slows the logs and never its pings.
     Logged { r: JobRef, upto: u64 },
+    /// hub → runner: join the debug adapter of this attempt. The runner answers on the same frames: `stream-data` and
+    /// `stream-credit` when the adapter speaks or takes bytes, `stream-close` when there is none to join. One
+    /// attempt has at most one stream. Only a runner with the feature word `debug-stream` gets one.
+    StreamOpen { r: JobRef },
+    /// Both ways: bytes of the stream (they follow) at OFFSET of this direction. Each direction counts from 0.
+    StreamData {
+        r: JobRef,
+        offset: u64,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    /// Both ways: the receiver has passed on this direction's bytes up to UPTO. A sender has at most
+    /// `sleipnir::serve::outbox::CREDIT_WINDOW` bytes past the last credit, so a slow reader stops the writer and
+    /// never the link.
+    StreamCredit { r: JobRef, upto: u64 },
+    /// Both ways: the stream has ended. The receiver ends its halves and answers nothing.
+    StreamClose { r: JobRef, why: StreamEnd },
     /// runner → hub, before `finished`: a piece of what the attempt gives back (`what`: `patch` or `outputs`, see
     /// `sync::returned`) at OFFSET of TOTAL bytes (its bytes follow), each with the whole's hash; the first piece also
     /// lists what was left out of it (path, why). TOTAL 0: nothing of that kind. `kept`: the whole is over its limit
@@ -1141,6 +1199,10 @@ impl Frame {
             | Frame::UnitsPlan { r, .. }
             | Frame::Started { r, .. }
             | Frame::Log { r, .. }
+            | Frame::StreamOpen { r }
+            | Frame::StreamData { r, .. }
+            | Frame::StreamCredit { r, .. }
+            | Frame::StreamClose { r, .. }
             | Frame::Returned { r, .. }
             | Frame::Row { r, .. }
             | Frame::Tests { r, .. }
@@ -1165,6 +1227,7 @@ impl Frame {
     pub fn payload(&self) -> Option<&[u8]> {
         match self {
             Frame::Log { bytes, .. }
+            | Frame::StreamData { bytes, .. }
             | Frame::Returned { bytes, .. }
             | Frame::Blob { bytes, .. }
             | Frame::Bundle { bytes, .. }
@@ -1177,6 +1240,7 @@ impl Frame {
     pub(super) fn payload_mut(&mut self) -> Option<&mut Vec<u8>> {
         match self {
             Frame::Log { bytes, .. }
+            | Frame::StreamData { bytes, .. }
             | Frame::Returned { bytes, .. }
             | Frame::Blob { bytes, .. }
             | Frame::Bundle { bytes, .. }

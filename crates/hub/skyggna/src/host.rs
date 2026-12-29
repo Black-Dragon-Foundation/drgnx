@@ -60,6 +60,19 @@ pub trait History: Send + Sync {
     ) -> villa::Result<Vec<AgentStep>>;
 }
 
+/// A debug job's start ([`Host::debug_job`]).
+#[derive(Clone, Debug)]
+pub struct DebugJobAsk {
+    /// The worktree.
+    pub root: String,
+    /// The stage of its project file that builds what is debugged.
+    pub stage: String,
+    /// The adapter's command line inside the job.
+    pub adapter: Vec<String>,
+    /// The socket of the session, on which the hub listens.
+    pub socket: std::path::PathBuf,
+}
+
 /// What the debugger's handlers ask of the hub.
 pub trait Host: hattr::host::Base + 'static {
     /// The debug state of this hub.
@@ -95,6 +108,15 @@ pub trait Host: hattr::host::Base + 'static {
     fn sealed_start<'a>(&'a self, job: SealedSpec) -> Boxed<'a, villa::Result<SealedJob>>;
     /// Stop the job ID.
     fn job_stop<'a>(&'a self, id: &'a str) -> Boxed<'a, ()>;
+    /// Start the debug job of ASK for CALLER's session; answers the job. The job's stream comes to ASK's socket, on which
+    /// the caller listens already. A hub with no runners refuses.
+    fn debug_job<'a>(
+        &'a self,
+        _caller: &'a stofn::caller::Caller,
+        _ask: DebugJobAsk,
+    ) -> Boxed<'a, villa::Result<String>> {
+        Box::pin(async { Err(villa::Error::unavailable("this hub has no runners")) })
+    }
     /// The folder's branch and its agent steps.
     fn history(&self) -> Arc<dyn History>;
     /// The buffer positions of the lines of the file at PATH.
@@ -106,6 +128,13 @@ pub trait Host: hattr::host::Base + 'static {
 impl<H: Host + ?Sized> Host for Arc<H> {
     fn debug(&self) -> &wire::Hub {
         (**self).debug()
+    }
+    fn debug_job<'a>(
+        &'a self,
+        caller: &'a stofn::caller::Caller,
+        ask: DebugJobAsk,
+    ) -> Boxed<'a, villa::Result<String>> {
+        (**self).debug_job(caller, ask)
     }
     fn gate<'a>(
         &'a self,

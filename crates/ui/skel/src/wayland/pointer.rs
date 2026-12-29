@@ -11,7 +11,9 @@ use crate::wayland::serial::{Held, SerialKind};
 use wayland_client::protocol::wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::{Capability, WlSeat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
-use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    Shape, WpCursorShapeDeviceV1,
+};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 
 /// What the reader keeps of the pointer.
@@ -190,6 +192,12 @@ impl Dispatch<WlPointer, ()> for ReaderState {
                 surface_x,
                 surface_y,
             } => {
+                // an enter has no shape until the client says one, and the desktop shows the one of the surface before
+                // it. The default goes out here, with no wait for the UI thread. It goes before the serial is told: the
+                // UI thread can use this serial only after it, so the UI's own shape always comes second.
+                if let Some(device) = saman::lock(&state.shared.cursor_device).as_ref() {
+                    device.set_shape(serial, Shape::Default);
+                }
                 {
                     let mut serials = saman::lock(&state.shared.serials);
                     serials.update(SerialKind::MouseEnter, serial);

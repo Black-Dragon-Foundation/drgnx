@@ -8,7 +8,7 @@ use glitnir::prim::Prim;
 use kvardi::Lp;
 use mot::Token;
 use mynd::kit::{State, Tone, size};
-use mynd::{Args, BoxFact, Documents, Dot, Size};
+use mynd::{Args, BoxFact, Documents, Dot, Size, Style, Under};
 
 /// The boxes of a document that shows BUILD's parts.
 fn boxes(build: impl Fn(&mut mynd::Ui) + 'static) -> Vec<BoxFact> {
@@ -148,6 +148,48 @@ fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
         docs.click_focus(&mut e, 1, off);
         assert!(docs.focused(1).is_some());
         assert_eq!(docs.focus_press(1), None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn only_a_link_that_can_be_pressed_is_a_link_to_the_pointer() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", |ui, _| {
+            ui.list_row(|ui| {
+                ui.label("name");
+                ui.label("link").style(Style::Link).press("a.run", None);
+                ui.label("words").style(Style::Link);
+            })
+            .press("a.run", None);
+            ui.list_row(|ui| {
+                ui.label("off").style(Style::Link).press("a.run", None);
+            })
+            .disabled();
+            ui.label("shown");
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        for (word, under) in [
+            ("name", Under::Other),
+            ("link", Under::Link),
+            ("words", Under::Other),
+            ("off", Under::Other),
+            ("shown", Under::Other),
+        ] {
+            let r = text(&all, word).rect;
+            let middle = (Lp(r.x.0 + r.w.0 / 2.0), Lp(r.y.0 + r.h.0 / 2.0));
+            assert_eq!(docs.under(1, middle), under, "{word}");
+        }
+        assert_eq!(docs.under(1, (Lp(399.0), Lp(599.0))), Under::Other);
+        assert_eq!(docs.under(2, (Lp(1.0), Lp(1.0))), Under::Other);
     })
     .unwrap();
 }
@@ -853,6 +895,36 @@ fn the_key_of_a_main_button_is_as_strong_as_its_words() {
     }
 }
 
+// Proves: the key of a second button, of a flat one and of one that deletes can be read on each ground of a button.
+#[test]
+fn the_key_of_a_button_can_be_read_on_each_ground() {
+    for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+        for (flat, red) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (prims, _, t) = drawn_in(theme, move |ui| {
+                let mut b = ui.command_button("a.run");
+                b.words("Delete").key_hint("Shift Del");
+                if flat {
+                    b.flat();
+                }
+                if red {
+                    b.colour(Token::Error);
+                }
+            });
+            let key = runs(&prims)[1].2;
+            let c = |x: Token| t.colour(x).to_argb();
+            let grounds = if flat {
+                [Token::Editor, Token::Panel, Token::Raised].as_slice()
+            } else {
+                &[Token::Control]
+            };
+            for ground in grounds {
+                let got = contrast(key, c(*ground));
+                assert!(got >= least, "{theme} {flat} {red}: {got} on {ground:?}");
+            }
+        }
+    }
+}
+
 // Proves: a main button that is off has no surface, a quiet ring and words that can be read; a second button beside it
 // has its surface, so that the two are not one look.
 #[test]
@@ -940,6 +1012,40 @@ fn a_field_box_with_the_keys_has_a_soft_line_outside() {
     }
 }
 
+// Proves: the box of a marked row is a filled one with its number, a little larger than the empty one and in the same
+// place; the empty one has the strong ink on a selected row, and the number keeps its own.
+#[test]
+fn the_box_of_a_marked_row_is_filled_and_has_its_number() {
+    for theme in ["dark", "light", "high-contrast"] {
+        for selected in [false, true] {
+            let look = |number: Option<usize>| {
+                drawn_in(theme, move |ui| {
+                    let mut row = ui.list_row(move |ui| {
+                        ui.mark_box(number, "a.run", None);
+                    });
+                    if selected {
+                        row.shows(mynd::kit::State::Selected);
+                    }
+                })
+            };
+            let (empty, boxes, t) = look(None);
+            let c = |x: Token| t.colour(x).to_argb();
+            let ink = if selected { Token::Fg } else { Token::Subtle };
+            assert!(surfaces(&empty).1.contains(&(c(ink), 2)), "{theme}");
+            let side = |b: &&BoxFact| (b.rect.w.0, b.rect.h.0) == (size::MARK, size::MARK);
+            let at = boxes.iter().find(side).expect("the box").rect;
+            let (marked, _, _) = look(Some(2));
+            let fill = marked.iter().find_map(|p| match p {
+                Prim::Quad { rect, fill, .. } if *fill == c(Token::AccentFill) => Some(*rect),
+                _ => None,
+            });
+            let fill = fill.expect("a filled box");
+            assert_eq!((fill.w, fill.h), (16, 16), "{theme}");
+            assert_eq!(fill.x, at.x.0 as i32 - 1, "{theme}");
+            assert_eq!(runs(&marked)[0].2, c(Token::OnAccent), "{theme}");
+        }
+    }
+}
 // Proves: a row that flows puts what does not fit in the next line, with its gap between the lines too, and the lines of
 // a dialog's buttons stand at the end edge.
 #[test]

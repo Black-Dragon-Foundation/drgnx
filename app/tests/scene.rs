@@ -80,8 +80,15 @@ fn renders_at_s1_and_s2(n: usize) {
                 let narrow = ["unkept", "notsaved", "strip", "drawer"]
                     .iter()
                     .any(|s| name.contains(&format!("-{s}-narrow")));
-                let wide = if narrow { 640 } else { 1440 };
-                assert_eq!(png_size(&png), (wide * m, 900 * m), "{name} at {m}");
+                // the question about a forgotten text has a small window in its picture
+                let (wide, high) = if narrow {
+                    (640, 900)
+                } else if name.starts_with("forget") {
+                    (900, 700)
+                } else {
+                    (1440, 900)
+                };
+                assert_eq!(png_size(&png), (wide * m, high * m), "{name} at {m}");
                 let facts: serde_json::Value = serde_json::from_slice(
                     &eitri::fs::read(b, out.join(format!("{name}-facts.json"))).unwrap(),
                 )
@@ -119,18 +126,27 @@ fn renders_at_s1_and_s2(n: usize) {
                     .any(|p| name.starts_with(p))
                 {
                     3
-                } else if name.starts_with("agents") {
+                } else if [
+                    "history-tile",
+                    "history-more",
+                    // the small list at the filter of the Explorer
+                    "clipboard-smallfield",
                     // the file and the panel
-                    2
-                } else if name.starts_with("clipboard")
-                    && ![
-                        "clipboard-empty",
-                        "clipboard-on",
-                        "clipboard-alone",
-                        "clipboard-low",
-                    ]
-                    .iter()
-                    .any(|p| name.starts_with(p))
+                    "agents",
+                ]
+                .iter()
+                .any(|p| name.starts_with(p))
+                    || name.starts_with("clipboard")
+                        && ![
+                            "clipboard-empty",
+                            "clipboard-on",
+                            "clipboard-alone",
+                            "clipboard-low",
+                            // the small list is over the file, and is no card
+                            "clipboard-small",
+                        ]
+                        .iter()
+                        .any(|p| name.starts_with(p))
                 {
                     2
                 } else {
@@ -139,19 +155,22 @@ fn renders_at_s1_and_s2(n: usize) {
                 // the cards sit in a row below the title row, a gap apart
                 let m = i64::from(m);
                 let g = 6 * m;
+                assert!(cards.len() >= shown, "{name} has {} cards", cards.len());
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
-                assert_eq!(at(0, "x"), g);
+                assert_eq!(at(0, "x"), g, "{name}");
                 if shown > 2 {
-                    assert_eq!(at(0, "w"), 248 * m);
+                    assert_eq!(at(0, "w"), 248 * m, "{name}");
                 }
                 for i in 1..shown {
-                    assert_eq!(at(i, "x"), at(i - 1, "x") + at(i - 1, "w") + g);
+                    assert_eq!(at(i, "x"), at(i - 1, "x") + at(i - 1, "w") + g, "{name}");
                 }
-                assert_eq!(at(shown - 1, "x") + at(shown - 1, "w") + g, 1440 * m);
-                assert_eq!(at(0, "y"), 38 * m, "below the title row");
+                let right = at(shown - 1, "x") + at(shown - 1, "w") + g;
+                assert_eq!(right, i64::from(wide) * m, "{name}");
+                assert_eq!(at(0, "y"), 38 * m, "{name}: below the title row");
                 // the low Clipboard is below the file
                 let low = usize::from(name.starts_with("clipboard-low"));
-                assert_eq!(at(low, "y") + at(low, "h"), (900 - 24) * m);
+                let bottom = at(low, "y") + at(low, "h");
+                assert_eq!(bottom, (i64::from(high) - 24) * m, "{name}");
             }
         }
     })
@@ -594,9 +613,9 @@ fn the_clipboard_has_its_parts_where_the_picture_has_them() {
         near("the tile's left edge", x, 702.0);
         near("the tile's width", w, 732.0);
         let all = boxes(b, name);
-        // the words, or the button that has them
+        // the words, or the button that has them; a heading comes after the filter with its name
         let of = |words: &str| {
-            let found = all.iter().find(|x| x.text == words);
+            let found = all.iter().rfind(|x| x.text == words);
             found.unwrap_or_else(|| panic!("no {words}"))
         };
         // the middle of a line of text
@@ -626,6 +645,69 @@ fn the_clipboard_has_its_parts_where_the_picture_has_them() {
         assert_eq!((of("Pinned").h, of("Today").h), (16.0, 16.0));
         let time = of("14:36");
         near("the time's right edge", time.x + time.w, 1420.0);
+    })
+    .unwrap();
+}
+
+/// The small list over the row of the cursor: each part where the approved picture (`p6b`) has it.
+#[test]
+fn the_small_list_stands_over_the_row_of_the_cursor() {
+    saman::entry(|b| {
+        let facts = render(b, "clipboard-small-dark", 1, None).unwrap().facts;
+        let all = facts["small"].as_array().expect("the boxes of the list");
+        let n = |k: &str| all[0][k].as_f64().expect(k);
+        let of = |words: &str| {
+            let found = all.iter().find(|x| x["text"] == words);
+            let x = found.unwrap_or_else(|| panic!("no {words}"));
+            let at = |k: &str| x[k].as_f64().expect(k);
+            (at("x") - n("x"), at("y") - n("y") + at("h") / 2.0, at("w"))
+        };
+        near("the width of the list", n("w"), 420.0);
+        near("its height with 8 rows", n("h"), 284.0);
+        // from its left upper corner, as the picture has them
+        for (words, left, middle) in [
+            ("All", 18.0, 18.0),
+            ("Deleted", 51.0, 18.0),
+            ("store_path", 36.0, 74.0),
+            ("9 lines", 234.0, 100.0),
+            ("Paste", 14.0, 266.0),
+        ] {
+            near(words, of(words).0, left);
+            near(words, of(words).1, middle);
+        }
+        let time = of("14:36");
+        near("the time's right edge", time.0 + time.2, 406.0);
+    })
+    .unwrap();
+}
+
+/// Each state of the small list has its scene, and the scene shows the state.
+#[test]
+fn the_scenes_of_the_small_list_show_their_states() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("clipboard-small-light", "Indent as copied"),
+            ("clipboard-small-hc", "ledger.rs:14"),
+            ("clipboard-smalllines-dark", "9 lines"),
+            ("clipboard-smallreplace-dark", "Replace the last paste"),
+            ("clipboard-smallwait-dark", "Pasting from another program"),
+            ("clipboard-smalldeleted-dark", "gateway.rs:120"),
+            ("clipboard-smallpinned-dark", "licence header"),
+            ("clipboard-smallasks-dark", "Keep it"),
+            (
+                "clipboard-smallnohit-dark",
+                "No piece has \u{201c}ledgr\u{201d}.",
+            ),
+            ("clipboard-smallsearch-light", "retry_after"),
+            ("clipboard-smallindent-dark", "Indent as here"),
+            ("clipboard-smalllow-dark", "store_path"),
+            ("clipboard-smallfield-dark", "store_path"),
+            ("clipboard-smallyank-dark", "Older"),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            let all = facts["small"].to_string();
+            assert!(all.contains(said), "{name}: {all}");
+        }
     })
     .unwrap();
 }
@@ -674,14 +756,14 @@ fn the_scenes_of_the_clipboard_show_their_states() {
             ("clipboard-medium-dark", "This project"),
             (
                 "clipboard-deletednohit-dark",
-                "Deletions below 20 characters are not in this list.",
+                "Deletions below 20 characters are only in History.",
             ),
             ("clipboard-nocopied-dark", "Nothing copied yet."),
             ("clipboard-nooutside-dark", "Nothing from outside yet."),
             ("clipboard-nohere-dark", "Nothing from this project yet."),
             (
                 "clipboard-undo-dark",
-                "Not deleted: this text is still in the undo steps of gateway.rs.",
+                "It is still in the history of gateway.rs.",
             ),
             // the time of the picture, not of now
             ("clipboard-undo-dark", "today 14:40"),
@@ -752,6 +834,88 @@ fn the_scenes_of_the_clipboard_show_their_states() {
                 .any(|rows| rows.iter().all(|row| row[x] == ink))
         };
         assert!((0..card[0].len()).any(line), "no cursor");
+    })
+    .unwrap();
+}
+
+/// Each state of the History has its scene, and the scene shows the state.
+#[test]
+fn the_scenes_of_the_history_show_their_states() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("history-back-dark", "as it was before 14:31"),
+            ("history-back-dark", "11 lines in 2 places"),
+            ("history-back-dark", "213 tests green"),
+            ("history-back-dark", "commit 7310cfb"),
+            ("history-back-light", "Go back to before this change"),
+            ("history-back-hc", "undone: you typed 3 lines"),
+            (
+                "history-out-light",
+                "without Claude\u{2019}s change of 14:05",
+            ),
+            ("history-out-dark", "was changed again at 14:22, by you."),
+            ("history-out-hc", "Leave this place"),
+            ("history-tile-dark", "you deleted 9 lines"),
+            ("history-more-dark", "Take out"),
+            ("history-compare-dark", "from before 14:31 to now"),
+            ("history-selection-dark", "Claude changed 6 lines"),
+            ("history-gap-dark", "Nothing was kept from 14:12 to 14:16."),
+            ("history-gone-dark", "Older changes are gone: 90 days."),
+            ("history-gone-dark", "2 of 213 tests failed"),
+            ("history-search-dark", "you deleted 9 lines"),
+            ("history-nohit-dark", "No change has this text."),
+            ("history-empty-dark", "No change is kept for this file yet."),
+            ("history-project-dark", "retry.rs \u{b7} deleted"),
+            ("history-deleted-dark", "Make retry.rs again"),
+            ("history-asks-dark", "Delete the history of gateway.rs?"),
+            ("history-again-dark", "The text changed here. Look again."),
+            (
+                "history-secret-dark",
+                "This change has a secret text that is not kept.",
+            ),
+            ("history-undone-dark", "This change is undone already."),
+            ("clipboard-nohit-dark", "Look in History"),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            let text = facts["text"].as_str().expect("the text");
+            assert!(text.contains(said), "{name} has no {said}: {text}");
+        }
+    })
+    .unwrap();
+}
+
+/// The History beside the text: each part where the approved picture (`p7`) has it, in a window of 1440 by 900.
+#[test]
+fn the_history_has_its_parts_where_the_picture_has_them() {
+    saman::entry(|b| {
+        let all = boxes(b, "history-back-dark");
+        let of = |words: &str| {
+            let found = all.iter().find(|x| x.text == words);
+            found.unwrap_or_else(|| panic!("no {words}"))
+        };
+        for (words, middle) in [
+            ("File", 94.0),
+            ("14:39", 163.0),
+            ("14:31", 189.0),
+            ("13:40", 371.0),
+            ("Yesterday", 397.0),
+            ("16:45", 425.0),
+            ("Compare", 853.0),
+        ] {
+            let line = of(words);
+            near(words, line.y + line.h / 2.0, middle);
+        }
+        for (words, left) in [
+            ("14:39", 1129.0),
+            ("you deleted 9 lines", 1193.0),
+            ("commit 7310cfb", 1193.0),
+            ("Yesterday", 1129.0),
+            ("13:58", 1145.0),
+            ("undone: you typed 3 lines", 1209.0),
+            ("Compare", 176.0),
+        ] {
+            near(words, of(words).x, left);
+        }
     })
     .unwrap();
 }
