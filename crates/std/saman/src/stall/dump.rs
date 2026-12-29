@@ -5,14 +5,20 @@
 //! diagnosis of a stall was a stall. This dump stops nobody:
 //!
 //! 1. Each [`super::Named`] task has an [`Entry`] here, with the waker of its last poll.
-//! 2. The dump puts its question into each entry and wakes the task once.
-//! 3. At that poll the task first runs its future under tokio's `trace_with`: each of tokio's waits that the future reaches
+//! 2. The dump has the unwind tables read into memory by a thread of its own ([`Tables`]).
+//! 3. The dump puts its question into each entry and wakes the task once.
+//! 4. At that poll the task first runs its future under tokio's `trace_with`: each of tokio's waits that the future reaches
 //!    calls [`walk`]'s closure, which stores raw return addresses. Then it runs the future again, for real.
-//! 4. The dump's own threads turn the addresses into names.
+//! 5. The dump's own threads turn the addresses into names.
 //!
 //! **No lock that another thread can hold for long is taken on a worker.** The walk is `trace_unsynchronized`, which takes
 //! none ([`walks_without_a_lock`]). A worker takes the lock of the task's own entry, and the lock of the list when a named
 //! task is made or dropped; the dump holds each of them only to copy a few pointers.
+//!
+//! **No worker waits for the disk to read the unwind tables.** A walk looks each frame up in them, and they are pages of
+//! the program's file: a page that is not in memory makes the thread that walks wait for the disk, and on a loaded disk each
+//! worker stood still for seconds. So a task walks only when the tables were just read. When they do not come in time, the
+//! task says only that it was polled. With no dump nothing is read.
 //!
 //! **Why the traced run has a waker that wakes nobody.** Under `trace_with` a wait of tokio's answers "pending" before it
 //! keeps the waker, and tokio wakes the waker it was given so that the task runs again. The real run follows at once in the
@@ -26,7 +32,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -39,6 +45,8 @@ type Trace = Vec<usize>;
 enum Said {
     /// It polled: each wait of tokio's that the poll reached.
     Waits(Vec<Trace>),
+    /// It polled, and the dump asked for no walk.
+    Polled,
     /// It ended before it could say.
     Ended,
 }
@@ -46,6 +54,8 @@ enum Said {
 /// A dump's question to one task. Dropped with no answer, it says that the task ended.
 pub(super) struct Asked {
     task: usize,
+    /// Whether the task may walk its stack: the unwind tables are in memory.
+    walk: bool,
     to: Option<Sender<(usize, Said)>>,
 }
 
@@ -171,12 +181,20 @@ impl Entry {
     }
 }
 
-/// One poll of FUT with CX that answers ASKED: the traced run, then the real one (see the module).
+/// One poll of FUT with CX that answers ASKED: the traced run, then the real one (see the module). With no walk asked, the
+/// real one alone.
 pub(super) fn traced_poll<F: Future>(
     mut fut: Pin<&mut F>,
     mut asked: Asked,
     cx: &mut Context<'_>,
 ) -> Poll<F::Output> {
+    if !asked.walk {
+        let polled = fut.poll(cx);
+        if polled.is_pending() {
+            asked.tell(Said::Polled);
+        }
+        return polled;
+    }
     let (first, waits) = {
         let _tracing = Tracing::start();
         let mut nobody = Context::from_waker(Waker::noop());
@@ -204,10 +222,85 @@ fn poll_of_task<F: Future>(fut: Pin<&mut F>, cx: &mut Context<'_>) -> Poll<F::Ou
 /// How long a dump waits. Each bound only ends a wait for what does not come.
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds {
+    /// For the unwind tables, which are read from the disk. Without them the tasks say only that they were polled.
+    pub tables: Duration,
     /// For the tasks' answers. A task whose worker is held gives none.
     pub answers: Duration,
     /// For the names of the frames. The first name can take seconds: the debug information is read from the disk.
     pub names: Duration,
+}
+
+/// The reader of the unwind tables: one thread at most, started by a dump and never by anything else. Nothing keeps "they
+/// were read" for a later dump, because the kernel can drop the pages at any time: each dump has them read again, which
+/// takes no disk while they are in memory.
+struct Tables {
+    reads: Mutex<Reads>,
+    ended: Condvar,
+}
+
+struct Reads {
+    /// A reader is at work.
+    now: bool,
+    /// How many readers came to the end of the tables.
+    whole: u64,
+}
+
+static TABLES: Tables = Tables {
+    reads: Mutex::new(Reads {
+        now: false,
+        whole: 0,
+    }),
+    ended: Condvar::new(),
+};
+
+impl Tables {
+    /// The place of the one reader; none while another reader has it.
+    fn reader(&'static self) -> Option<Reader> {
+        let mut reads = crate::lock(&self.reads);
+        if reads.now {
+            return None;
+        }
+        reads.now = true;
+        Some(Reader(self))
+    }
+
+    /// Whether the tables were read to their end within BOUND, by a reader of this dump or by a late one of a dump before.
+    fn read(&'static self, _b: &Blocking, bound: Duration) -> bool {
+        let before = crate::lock(&self.reads).whole;
+        if let Some(reader) = self.reader() {
+            let started = crate::spawn_thread("hub-stacks-tables", move |_b| {
+                walk::read_tables();
+                reader.whole();
+            });
+            if let Err(e) = started {
+                tracing::debug!("no thread to read the unwind tables: {e}");
+                return false;
+            }
+        }
+        // the reader's end wakes this; timer: peer-may-vanish — the reader can wait for the disk
+        let (reads, _) = self
+            .ended
+            .wait_timeout_while(crate::lock(&self.reads), bound, |reads| reads.now)
+            .unwrap_or_else(PoisonError::into_inner);
+        reads.whole > before
+    }
+}
+
+/// The place of the one reader, free again when this is dropped (by a panic too, and when no thread could start).
+struct Reader(&'static Tables);
+
+impl Reader {
+    /// It came to the end of the tables.
+    fn whole(self) {
+        crate::lock(&self.0.reads).whole += 1;
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        crate::lock(&self.0.reads).now = false;
+        self.0.ended.notify_all();
+    }
 }
 
 /// What the text says on a build with no trace.
@@ -241,10 +334,9 @@ pub(crate) fn text(b: &Blocking, runtime: &tokio::runtime::Handle, bounds: Bound
             .to_owned();
     }
     let _turn = TURN.enter(b);
-    // the unwinder's one-time set-up runs here, not on a worker
-    walk::warm();
+    let walk = TABLES.read(b, bounds.tables);
     let tasks: Vec<Arc<Entry>> = crate::lock(&TASKS).values().cloned().collect();
-    let said = ask_all(b, &tasks, bounds.answers);
+    let said = ask_all(b, &tasks, walk, bounds.answers);
     let alive = runtime.metrics().num_alive_tasks();
 
     // the tasks of this runtime that are in the list; one that was never polled does not know its runtime yet
@@ -271,7 +363,7 @@ pub(crate) fn text(b: &Blocking, runtime: &tokio::runtime::Handle, bounds: Bound
         .flatten()
         .filter_map(|s| match s {
             Said::Waits(waits) => Some(waits),
-            Said::Ended => None,
+            Said::Polled | Said::Ended => None,
         })
         .flatten()
         .flatten()
@@ -287,6 +379,10 @@ pub(crate) fn text(b: &Blocking, runtime: &tokio::runtime::Handle, bounds: Bound
                 bounds.answers.as_millis()
             )),
             Some(Said::Ended) => out.push_str("ended during the dump\n"),
+            Some(Said::Polled) => out.push_str(&format!(
+                "polled; where it waits is not known (the unwind tables were not in memory after {} ms)\n",
+                bounds.tables.as_millis()
+            )),
             Some(Said::Waits(waits)) if waits.is_empty() => {
                 out.push_str("no frames (it waits on a future that tokio cannot see)\n");
             }
@@ -311,8 +407,8 @@ pub(crate) fn text(b: &Blocking, runtime: &tokio::runtime::Handle, bounds: Bound
     out
 }
 
-/// What each of TASKS says within BOUND, in their order; none for one that did not.
-fn ask_all(b: &Blocking, tasks: &[Arc<Entry>], bound: Duration) -> Vec<Option<Said>> {
+/// What each of TASKS says within BOUND, in their order; none for one that did not. With WALK each tells where it waits.
+fn ask_all(b: &Blocking, tasks: &[Arc<Entry>], walk: bool, bound: Duration) -> Vec<Option<Said>> {
     let (to, answers) = channel();
     let wakers: Vec<Waker> = tasks
         .iter()
@@ -320,6 +416,7 @@ fn ask_all(b: &Blocking, tasks: &[Arc<Entry>], bound: Duration) -> Vec<Option<Sa
         .filter_map(|(task, entry)| {
             entry.ask(Asked {
                 task,
+                walk,
                 to: Some(to.clone()),
             })
         })
@@ -404,12 +501,16 @@ fn place(ip: usize, maps: &[super::Mapping]) -> String {
 ))]
 mod walk {
     use super::Trace;
-    use std::ffi::c_void;
+    use std::ffi::{c_int, c_void};
+    use std::ops::Range;
 
     pub const BUILT_IN: bool = true;
 
     /// The most frames kept of one wait.
     const DEPTH: usize = 96;
+
+    /// No page of memory is smaller than this on the targets.
+    const PAGE: usize = 4096;
 
     /// POLL run under tokio's `trace_with`: its result, and the frames of each of tokio's waits that it reached, down to the
     /// function ROOT.
@@ -443,10 +544,69 @@ mod walk {
         out
     }
 
-    /// The unwinder's one-time set-up, done on the calling thread.
-    pub fn warm() {
+    /// The unwind tables read into memory, and the unwinder's one-time set-up, on the calling thread. It waits for the disk.
+    pub fn read_tables() {
+        // the two ends of each piece: no page has neither
+        for piece in tables().chunks(PAGE) {
+            std::hint::black_box((piece.first().copied(), piece.last().copied()));
+        }
         // SAFETY: as in `frames`.
         unsafe { backtrace::trace_unsynchronized(|_| false) };
+    }
+
+    /// The unwind tables of the module (the program, in each build of ours) that this code is in; empty when it has none.
+    pub fn tables() -> &'static [u8] {
+        let mut found: &'static [u8] = &[];
+        // SAFETY: the loader calls `look` on this thread, before it returns, with this pointer to `found`.
+        unsafe { libc::dl_iterate_phdr(Some(look), (&raw mut found).cast()) };
+        found
+    }
+
+    /// The loader's callback: FOUND gets the tables when the module of INFO is the one that this code is in.
+    unsafe extern "C" fn look(
+        info: *mut libc::dl_phdr_info,
+        _size: libc::size_t,
+        found: *mut c_void,
+    ) -> c_int {
+        // SAFETY: the loader gives a whole record, whose program headers are in memory while the call lasts.
+        let (base, headers) = unsafe {
+            let info = &*info;
+            if info.dlpi_phdr.is_null() {
+                return 0;
+            }
+            let count = usize::from(info.dlpi_phnum);
+            (
+                info.dlpi_addr,
+                std::slice::from_raw_parts(info.dlpi_phdr, count),
+            )
+        };
+        let here = (look as *const ()).addr() as u64;
+        let Some(at) = range(base, headers, here) else {
+            return 0;
+        };
+        let start = at.start as usize as *const u8;
+        let len = (at.end - at.start) as usize;
+        // SAFETY: FOUND is the slice of `tables`, which nothing else uses during the call. The bytes are of a segment that
+        // the loader mapped from the file to be read only, in the module that runs this code: it is never unloaded.
+        unsafe { *found.cast::<&'static [u8]>() = std::slice::from_raw_parts(start, len) };
+        1
+    }
+
+    /// Where the unwind tables are in a module loaded at BASE with these program HEADERS: from the start of the index
+    /// (`.eh_frame_hdr`) to the end of its segment, which holds the table (`.eh_frame`) after it. None for a module that has
+    /// no index, or that the address HERE is not in.
+    fn range(base: u64, headers: &[libc::Elf64_Phdr], here: u64) -> Option<Range<u64>> {
+        let segment = |at: u64| {
+            headers
+                .iter()
+                .filter(|h| h.p_type == libc::PT_LOAD)
+                .map(|h| h.p_vaddr..h.p_vaddr + h.p_filesz)
+                .find(|segment| segment.contains(&at))
+        };
+        segment(here.checked_sub(base)?)?;
+        let index = headers.iter().find(|h| h.p_type == libc::PT_GNU_EH_FRAME)?;
+        let end = segment(index.p_vaddr)?.end;
+        Some(base + index.p_vaddr..base + end)
     }
 
     /// The functions at the return address IP, the innermost first, each with its place in the source when that is known.
@@ -480,7 +640,7 @@ mod walk {
         (poll(), Vec::new())
     }
 
-    pub fn warm() {}
+    pub fn read_tables() {}
 
     pub fn names(_ip: usize) -> Vec<String> {
         Vec::new()
@@ -500,5 +660,75 @@ mod tests {
         );
         assert_eq!(place(0x5615_0012_3456, &maps), "drgnx+0x123456 (no name)");
         assert_eq!(place(0x1000, &maps), "a function with no name");
+    }
+
+    /// The range is the index of the unwinder (its first byte is the version, 1) and more than the index alone.
+    #[cfg(all(
+        tokio_unstable,
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn the_unwind_tables_of_this_program_are_found() {
+        let tables = walk::tables();
+        assert_eq!(tables.first(), Some(&1));
+        // the index has 8 bytes for each function, after a head of 12: the table that it points to is larger
+        let functions = u32::from_ne_bytes(tables[8..12].try_into().unwrap()) as usize;
+        assert!(functions > 0);
+        assert!(
+            tables.len() > 2 * (12 + 8 * functions),
+            "{} bytes for {functions} functions",
+            tables.len()
+        );
+    }
+
+    /// The stall of the workers during a dump: each walk waited for the disk to read the unwind tables. While their reader
+    /// is at work (the test has its place), a task is asked for no walk, and says that it was polled. A reader that ended
+    /// before the end of the tables does not count: the next dump reads them itself, and has the frames.
+    #[cfg(all(
+        tokio_unstable,
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn no_task_walks_its_stack_before_the_unwind_tables_are_read() {
+        /// Ends a failure only.
+        const WAIT: Duration = Duration::from_secs(20);
+        crate::entry(|b| {
+            let ex = crate::Executor::new(1).unwrap();
+            let (tx, rx) = channel();
+            let _task = ex.spawn(
+                "parked",
+                crate::stall::Named::new("parked".into(), async move {
+                    tx.send(()).unwrap_or_default();
+                    tokio::sync::Notify::new().notified().await;
+                }),
+            );
+            assert_eq!(crate::recv_timeout(b, &rx, WAIT), Ok(()));
+
+            let reader = TABLES.reader().expect("no reader is at work");
+            let unread = Bounds {
+                tables: Duration::ZERO,
+                answers: WAIT,
+                names: Duration::ZERO,
+            };
+            let text = ex.handle().task_dump(b, unread);
+            assert!(
+                text.contains("\ntask `parked`: polled; where it waits is not known"),
+                "{text}"
+            );
+
+            drop(reader);
+            let read = Bounds {
+                tables: WAIT,
+                ..unread
+            };
+            let text = ex.handle().task_dump(b, read);
+            assert!(text.contains("\ntask `parked`: waits: 1\n"), "{text}");
+            ex.shutdown_background();
+        })
+        .unwrap();
     }
 }

@@ -793,7 +793,10 @@ on Linux, so the pid cannot be another process by then). The hub handles the sig
 `vaka::stacks`) that reads a self-pipe, so the dump never waits for the socket, the accept loop or the runtime. The
 dump is one text file, `stacks-<time>.txt` in the hub's log folder, written atomically through `eitri`; the command
 waits 15 s for a new file and prints its path. Each part runs on a thread of its own with a shared 2 s limit: a part
-that does not answer is named ("no answer within N ms"), and the other parts are written. Parts:
+that does not answer is named ("no answer within N ms"), and the other parts are written. A part has one thread at most:
+when its thread from an earlier dump is still at work (a stall's dump, a moment before the user's), the dump asks the
+other parts first and then waits for that thread to end, inside the same 2 s. One that does not end is named ("its thread
+from an earlier dump has not ended"). Parts:
 - every thread of the process (`/proc/self/task`: name, state, kernel wait channel, and the system call it is in: its
   number and, for a file call, its name, never its arguments or an address);
 - the accept loops: the time of the last accept and the connections being served (both the main socket's loop and the
@@ -825,9 +828,18 @@ same lock for seconds, so the diagnosis of a stall was a stall. `saman::stall::d
   idle hub does nothing for the dump: no timer, no wake.
 - The worker takes no lock that another thread holds for long: the walk is `backtrace::trace_unsynchronized`, which takes
   none on glibc 2.35 and later (`dump::walks_without_a_lock`; on an older one the dump is not made and says so). The
-  names are read on the dump's own threads, for at most 750 ms. A frame with no name by then, or in a build with no
+  names are read on the dump's own threads, for at most 500 ms. A frame with no name by then, or in a build with no
   symbols (the installed one is stripped), is written as `FILE+0xOFFSET`: the same build with its symbols names it.
-- A task that is not polled within 750 ms is listed as `gave no answer`, with its name: its worker is held, or every worker
+- The worker does not wait for the disk to walk. A walk looks each frame up in the program's unwind tables
+  (`.eh_frame_hdr` and `.eh_frame`), which are pages of its file: when they were not in memory, each worker stood still
+  while the kernel read them. So each dump first has them read by a thread of its own (`hub-stacks-tables`), and asks the
+  tasks for a walk only when that ended within 500 ms. If not, a task is polled once with no walk and is listed as
+  `polled; where it waits is not known (…)`; the reader goes on, and the next dump finds the pages in memory. Nothing is
+  read while nobody asks for a dump (the user, or the stall check).
+- What the tables cost: about 25 MB in the installed build. They are clean pages of the program's file, so the hub, the
+  search and the runners' service share one copy, the kernel can drop it at any time, and no process's own memory (`debug
+  memory`) grows. Only the resident size of the process that made a dump shows them.
+- A task that is not polled within 500 ms is listed as `gave no answer`, with its name: its worker is held, or every worker
   is. So the dump is made during a stall too, and it names the tasks that hold the workers.
 - A task with no name is not in the list. The first line counts them (`tasks without a name: N`).
 - tokio gives a frame only where a poll reaches one of its own waits (its timers, sockets, channels and locks). A task that

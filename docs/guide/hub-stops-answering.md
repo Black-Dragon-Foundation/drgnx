@@ -93,4 +93,6 @@ requests in a row with no answer between them.
 - The file is in the hub's log folder. Old files stay until you remove them.
 - In the task list, `gave no answer` marks a task that did not run while the file was written. In a hub that stopped
   answering, the tasks that hold it are among them.
+- `polled; where it waits is not known` means that the task runs, and that the disk was too slow to give the hub the data
+  it needs to say where the task waits. Run `drgnx debug stacks` again: the second file usually has it.
 - On macOS the hub writes every part but the task list, which says `task dump: not built in`.

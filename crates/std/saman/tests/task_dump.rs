@@ -23,6 +23,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 /// Every task can answer: the dump waits for all of them. The names are not waited for.
 const ALL: Bounds = Bounds {
+    tables: WAIT,
     answers: WAIT,
     names: Duration::ZERO,
 };
@@ -120,6 +121,7 @@ fn a_waiting_task_names_the_line_that_waits() {
         let ex = Executor::new(1).unwrap();
         let _task = parked(&ex, "parked");
         let bounds = Bounds {
+            tables: WAIT,
             answers: WAIT,
             names: Duration::from_secs(60),
         };
@@ -153,6 +155,7 @@ fn a_task_that_is_not_polled_gave_no_answer() {
         );
         assert_eq!(said.recv_timeout(WAIT), Ok(()));
         let none = Bounds {
+            tables: WAIT,
             answers: Duration::ZERO,
             names: Duration::ZERO,
         };
