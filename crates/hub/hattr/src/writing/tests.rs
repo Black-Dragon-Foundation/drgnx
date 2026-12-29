@@ -132,25 +132,62 @@ fn a_read_beside_a_file_that_is_being_written_takes_the_others() {
     .unwrap();
 }
 
-/// The save begins and ends between the read's first byte and its last look: what was read is thrown away.
+/// The save begins and ends between the read's first byte and its last look: what was read is thrown away, and the same
+/// call reads the saved text.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_save_during_the_read_is_seen() {
     saman::entry(|b| {
         let r = Rig::new(b, "work.only-user-closes = true\n");
-        let w = r.settings.writing();
-        let got = w.whole(&r.file, || {
+        let mut reads = 0;
+        let got = r.settings.writing().whole(&r.file, || {
+            reads += 1;
+            if reads > 1 {
+                return load::read_checked(b, &r.file);
+            }
             let mut save = eitri::open_existing(b, &r.file).unwrap();
             save.set_len(0).unwrap();
             let half = load::read_checked(b, &r.file);
             save.write_all(b"a = 1\n").unwrap();
             half
         });
-        assert_eq!(got.unwrap_err().kind(), villa::Kind::Unavailable);
-        let again = w.whole(&r.file, || load::read_checked(b, &r.file));
-        assert_eq!(again.unwrap().unwrap(), b"a = 1\n");
+        assert_eq!(got.unwrap().unwrap(), b"a = 1\n");
+        assert_eq!(reads, 2);
     })
     .unwrap();
+}
+
+/// A watch that begins during the read (the hub's own, on a folder that it just made), or another file that takes the name:
+/// no program is writing, so the call reads again and does not refuse. A write that has not ended refuses.
+#[test]
+fn only_a_write_that_has_not_ended_refuses_a_read() {
+    let file = Path::new("/none/settings.toml");
+    let ev = |kinds| Event {
+        path: file.to_path_buf(),
+        kinds,
+        ..Event::default()
+    };
+    let reads_with = |during: &dyn Fn(&Writing)| {
+        let w = Writing::default();
+        let mut reads = 0;
+        let got = w.whole(file, || {
+            reads += 1;
+            if reads == 1 {
+                during(&w);
+            }
+            Ok(reads)
+        });
+        (got, reads)
+    };
+    let (got, reads) = reads_with(&|w| w.begins());
+    assert_eq!((got.unwrap(), reads), (2, 2), "a new watch");
+    let (got, reads) = reads_with(&|w| w.heard(&ev(Kinds::MOVED_IN)));
+    assert_eq!((got.unwrap(), reads), (2, 2), "another file has the name");
+    if Kinds::CLOSE_IS_TOLD {
+        let (got, reads) = reads_with(&|w| w.heard(&ev(Kinds::MODIFY)));
+        assert_eq!(got.unwrap_err().kind(), villa::Kind::Unavailable);
+        assert_eq!(reads, 1);
+    }
 }
 
 /// A new watch, or a loss of events: a close may have been missed, so nothing waits for it.
