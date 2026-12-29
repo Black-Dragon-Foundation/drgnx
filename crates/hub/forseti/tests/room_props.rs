@@ -194,11 +194,12 @@ impl World {
         }
     }
 
-    /// The most that runner I can have for jobs with none of ours there.
+    /// The most that runner I can have for jobs with none of ours there. A machine never has less than no memory free:
+    /// what the programs and jobs hold over its total is in swap.
     fn empty(&self, i: usize) -> i64 {
         let n = &self.nodes[i];
         let ours: u64 = n.in_place.iter().map(|p| p.job.need()).sum();
-        MEM_TOTAL as i64 - n.others as i64 - ours as i64 - RESERVE as i64
+        MEM_TOTAL.saturating_sub(n.others + ours) as i64 - RESERVE as i64
     }
 
     fn facts(&self, i: usize) -> Facts {
@@ -803,6 +804,27 @@ fn room_invariants_hold_over_random_traces() {
         r.kept_started > 0 && r.handover > 0 && r.passed > 0 && r.back > 0 && r.beside > 0,
         "a state was never reached: {r:?}"
     );
+}
+
+/// [D] A trace that the random ones found: the programs and the jobs that act in place hold 1 MiB more than the machine
+/// has. The runner reads no memory free then, not less, and "free when empty" stays at minus the reserve.
+#[test]
+fn more_than_the_machine_holds_leaves_no_memory_free_and_not_less() {
+    holds((|| {
+        let mut w = World::new(2);
+        w.nodes[1].measures = false;
+        let here = |p95| Op::Here { p95, server: true };
+        for o in [
+            here(3643),
+            here(5478),
+            Op::Others(0, 19_218),
+            here(4430),
+            Op::Window(30),
+        ] {
+            w.apply(&o)?;
+        }
+        w.settle()
+    })());
 }
 
 /// [D] The night of 28 December: two lower builds run, and an urgent build needs 21,238 MiB. Nothing is paused, the
