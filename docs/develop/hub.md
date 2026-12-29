@@ -747,19 +747,35 @@ place of that service, and `DRGNX_TEST_STORE_NUMBERS` gives the hub and the comm
 
 The control socket's method `memory` (`vaka::control`) answers what the process that is asked holds: `pid`,
 `private` (its anonymous memory in RAM and in swap), `swap`, `peak` (the most that was resident), `in_use` (what
-glibc's allocator has given out; null with another allocator), `owners` (the large owners by name, each with its bytes;
-null when the owner's lock was busy), `not_named` (`in_use` less the owners) and `outside` (`private` less `in_use`:
-what the allocator keeps free, the threads' stacks and the maps made without it). The allocator cannot say who asked
-for a byte, so what no owner names stays visible as `not_named`. The report holds names and sizes only, and it stays on
-the machine.
+glibc's allocator has given out; null with another allocator), `free` (what it holds free in its arenas), `owners`
+(the large owners by name, each with its bytes; null when the owner's lock was busy), `not_named` (`in_use` less the
+owners) and `outside` (`private` less `in_use`: what the allocator keeps free, the threads' stacks and the maps made
+without it). `free` is an upper bound of what could go back: a trim does not lower it. The allocator cannot say who
+asked for a byte, so what no owner names stays visible as `not_named`. The report holds names and sizes only, and it
+stays on the machine.
 
 Each process has one list of owners (`draugr::heap::Owners`, in the control plane's `Published`). An owner joins it
 with `owner(name, count)` and leaves it when the value drops. `count` runs only
-when somebody asks: nothing counts on a timer. The control plane names `sqlite` (SQLite's own number for all the
-connections of the process).
+when somebody asks: nothing counts on a timer. It adds up lengths, or reads a count that the holders of the bytes
+keep (`draugr::heap::Tally`). The names:
+
+| Process | Owner | What it holds |
+|---|---|---|
+| all | `sqlite` | SQLite's own number for all the connections of the process |
+| hub | `bus` | the changes that the bus keeps for late readers |
+| hub | `edit streams` | the events and engines of the streams in memory |
+| index | `search graph` | the cached graphs |
+| index | `search overlays` | unsaved texts and their vectors |
+| index | `search signs` | the sign bits of the vectors |
+| runners | `artifact lists` | the packed artifact lists of ended jobs |
+| runners | `job records` | the packed records of ended jobs |
 
 The method is counted on a thread of its own (`hub-memory`), one report at a time (a second one is refused as `busy`):
 it takes the lock of each arena, and an owner may wait for its own lock, so it must never hold the control thread.
+That lock holds every thread that needs memory while the allocator reads its free blocks, and with a heap in swap that
+can take a quarter of a second. So `memory-own` answers `pid`, `private`, `swap`, `peak` and `owners` without a
+question to the allocator; `drgnx doctor` asks it, and shows for each process its own memory, the part in swap and
+the three largest owners.
 
 `drgnx debug memory [--json]` asks the hub, the search process (`hub-HASH.index.ctl.sock`) and the jobs service
 (`hub-HASH.runners.ctl.sock`). A process that does not answer has its reason in its place, and the command exits with 1

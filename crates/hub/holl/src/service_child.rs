@@ -358,6 +358,7 @@ pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Res
         }
         let stop = Arc::new(vaka::control::Stop::new());
         let published = vaka::control::Published::new(crate::version::commit());
+        let _owners = owners(service, &published.memory);
         let asked = stop.clone();
         let control = crate::clock::blocking(move |b| {
             vaka::control::start(b, &socket, &dir, asked, published, true)
@@ -393,6 +394,26 @@ pub fn run(name: &str, dir: &Path, socket: &Path, stores: Numbers) -> villa::Res
             .map_err(|e| villa::Error::io(e.to_string()))?;
         served
     })
+}
+
+/// The names of SERVICE's own memory in its report (`drgnx debug memory`), while the list holds them (`sqlite` is the
+/// control plane's own).
+fn owners(service: Service, list: &draugr::heap::Owners) -> Vec<draugr::heap::Owner> {
+    let owner = |name, bytes: fn() -> u64| list.owner(name, move || Some(bytes()));
+    match service {
+        Service::Index => vec![
+            owner("search graph", hrafn::graph::kept_graph_bytes),
+            owner("search overlays", muninn::search::overlay_bytes),
+            owner("search signs", hrafn::kept_sign_bytes),
+        ],
+        Service::Runners => vec![
+            owner(
+                "artifact lists",
+                leidangr::runners::job::artifact_list_bytes,
+            ),
+            owner("job records", leidangr::runners::job::job_record_bytes),
+        ],
+    }
 }
 
 /// The handler of SERVICE, whose log folder is DIR, for the stores in the folders that NUMBERS says. A test build runs the

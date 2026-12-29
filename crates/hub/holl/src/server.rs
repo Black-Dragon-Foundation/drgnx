@@ -516,6 +516,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the graph writer: work.db made at schema 7, or a schema-6 file migrated, before anything is served
     // the hub's one change bus: work.db's writer publishes on it from its first commit, the front serves it
     let bus = straumr::Bus::new(straumr::Limits::default());
+    // the names of the hub's memory report (`sqlite` is the control plane's own)
+    let _bus_bytes = published.memory.owner("bus", {
+        let bus = bus.clone();
+        move || bus.held_bytes()
+    });
+    let _stream_bytes = published
+        .memory
+        .owner("edit streams", || Some(spor::held_bytes()));
     // work.db's group limit is a setting of the store's open (`store.work-db-group-limit`): the settings files read once
     // now, before the hub's settings open (a later change takes effect at the next start)
     let group = {

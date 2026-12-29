@@ -57,9 +57,16 @@ pub const ROWS: &[Row] = &[
     Row {
         name: "memory",
         kind: Kind::Method,
-        doc: "The memory of the process: what is its own, what its allocator has given out, and the large owners by name, with their sizes. One report at a time, counted on a thread of its own.",
+        doc: "The memory of the process: what is its own, what its allocator has given out and holds free, and the large owners by name, with their sizes. One report at a time, counted on a thread of its own.",
         params: "{}",
-        result: "{pid: integer, private: integer, swap: integer, peak: integer, in_use: integer|null, owners: {name: string, bytes: integer|null}[], not_named: integer|null, outside: integer|null}",
+        result: "{pid: integer, private: integer, swap: integer, peak: integer, in_use: integer|null, free: integer|null, owners: {name: string, bytes: integer|null}[], not_named: integer|null, outside: integer|null}",
+    },
+    Row {
+        name: "memory-own",
+        kind: Kind::Method,
+        doc: "The process's own memory and its large owners, with no question to the allocator, which can hold every thread for a moment when the heap is in swap.",
+        params: "{}",
+        result: "{pid: integer, private: integer, swap: integer, peak: integer, owners: {name: string, bytes: integer|null}[]}",
     },
     Row {
         name: "note",

@@ -24,6 +24,7 @@ pub mod inline_scan;
 pub mod live;
 pub mod map;
 mod memo;
+pub use memo::kept_sign_bytes;
 pub mod ngram;
 pub mod notebook;
 pub mod overlay;

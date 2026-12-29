@@ -61,8 +61,10 @@ pub struct Usage {
     pub swap: u64,
     /// The most that was resident at one time.
     pub peak: u64,
-    /// What the allocator has given out and not got back; none where the allocator cannot say.
+    /// What the allocator has given out and not got back; none where the allocator cannot say, or was not asked.
     pub in_use: Option<u64>,
+    /// What the allocator holds free in its arenas, at most what it could give back: a trim does not make it smaller.
+    pub free: Option<u64>,
 }
 
 /// The numbers of the status text of a process (`/proc/PID/status`); `in_use` is none.
@@ -81,30 +83,38 @@ fn of_status(status: &str) -> Usage {
         swap,
         peak: bytes("VmHWM"),
         in_use: None,
+        free: None,
     }
 }
 
-/// What the allocator has given out: the bytes in its arenas and the blocks it mapped alone.
+/// What the allocator has given out (the bytes in its arenas and the blocks it mapped alone), and what it holds free.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn in_use() -> Option<u64> {
+fn allocator() -> Option<(u64, u64)> {
     // SAFETY: it only reads the allocator's own numbers, under its own locks.
     let m = unsafe { libc::mallinfo2() };
-    Some((m.uordblks + m.hblkhd) as u64)
+    Some(((m.uordblks + m.hblkhd) as u64, m.fordblks as u64))
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn in_use() -> Option<u64> {
+fn allocator() -> Option<(u64, u64)> {
     None
 }
 
-/// The memory of this process now. It takes the lock of each arena, so call it on a thread that may block.
-pub fn usage(b: &saman::Blocking) -> villa::Result<Usage> {
+/// The memory of this process now, without a question to the allocator (`in_use` and `free` are none).
+pub fn own(b: &saman::Blocking) -> villa::Result<Usage> {
     // by the pid: `self` is a link, and `eitri` follows none
     let own = format!("/proc/{}/status", std::process::id());
     let status = eitri::read_string(b, std::path::Path::new(&own), 1 << 20)?;
+    Ok(of_status(&status))
+}
+
+/// [`own`] with what the allocator says. It takes the lock of each arena, so call it on a thread that may block.
+pub fn usage(b: &saman::Blocking) -> villa::Result<Usage> {
+    let said = allocator();
     Ok(Usage {
-        in_use: in_use(),
-        ..of_status(&status)
+        in_use: said.map(|(used, _)| used),
+        free: said.map(|(_, free)| free),
+        ..own(b)?
     })
 }
 

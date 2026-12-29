@@ -43,8 +43,13 @@ drgnx debug memory
 ```
 
 The command shows what the hub, the search process and the runners' service hold: the memory that is each one's own
-(with its part in swap and its peak), what its allocator has given out, and the large owners by name, with their sizes.
-`--json` gives the same as JSON. The report holds names and sizes only.
+(with its part in swap and its peak), what its allocator has given out, the large owners by name, with their sizes, and
+what the allocator holds free ("at most": not all of it can go back to the system). `--json` gives the same as JSON.
+The report holds names and sizes only. While the allocator is asked, a process whose memory is in swap can stop for a
+moment.
+
+`drgnx doctor` shows the same processes' own memory, the part in swap and the three largest owners. It does not ask the
+allocator, so it never stops a process.
 
 ## What the file holds
 

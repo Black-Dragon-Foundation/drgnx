@@ -94,11 +94,25 @@ pub(crate) struct Signs {
     pub mark: i64,
 }
 
+/// The bytes of the sign bits that the memos of this process keep (the memory's owner `search signs`).
+static SIGN_BYTES: draugr::heap::Tally = draugr::heap::Tally::new();
+
+/// The bytes of every kept sign table of this process.
+#[must_use]
+pub fn kept_sign_bytes() -> u64 {
+    SIGN_BYTES.bytes()
+}
+
 impl Signs {
+    /// The keys, the bits and the two key sets.
+    fn held_bytes(&self) -> usize {
+        (self.keys.len() + self.have.len() + self.ours.len()) * size_of::<[u8; 32]>()
+            + self.bits.len()
+    }
+
     pub fn get(&self, i: usize) -> &[u8] {
         &self.bits[i * self.bytes..(i + 1) * self.bytes]
     }
-
     /// KEY's sign bits (BITS, `bytes` of them) added at the end.
     pub fn push(&mut self, key: [u8; 32], bits: &[u8]) {
         if self.have.insert(key) {
@@ -136,6 +150,8 @@ pub(crate) struct Memo {
     counts: HashMap<(Option<String>, View), Kept<Counts>>,
     /// The sign bits, published as one value: who follows a change puts the next one in its place.
     signs: Option<Kept<Arc<Signs>>>,
+    /// What [`SIGN_BYTES`] counts of `signs`.
+    signs_counted: Option<draugr::heap::Held>,
     /// How often the sign bits were read whole (every vector of the cache): [`crate::query::sign_loads`].
     pub sign_loads: u64,
     pub graphs: crate::graph::Graphs,
@@ -184,6 +200,11 @@ impl Memo {
                 value: signs,
             },
         );
+        let bytes = self.signs.as_ref().map_or(0, |k| k.value.held_bytes());
+        match &mut self.signs_counted {
+            Some(held) => held.resize(bytes),
+            None => self.signs_counted = Some(SIGN_BYTES.hold(bytes)),
+        }
     }
 }
 
@@ -257,5 +278,33 @@ mod tests {
             cache: None,
         };
         assert_eq!(m.counts(&key, again), None);
+    }
+
+    // [D] pure: the sign bits say their bytes, and say none when the memo goes
+    #[test]
+    fn the_signs_say_their_bytes() {
+        let mut signs = Signs {
+            model: "m".to_owned(),
+            dims: 1024,
+            bytes: 128,
+            centre: 0,
+            keys: Vec::new(),
+            bits: Vec::new(),
+            ours: Arc::default(),
+            have: Keys::default(),
+            mark: 0,
+        };
+        for i in 0..1_000u32 {
+            let mut key = [0; 32];
+            key[..4].copy_from_slice(&i.to_le_bytes());
+            signs.push(key, &[0; 128]);
+        }
+        let before = kept_sign_bytes();
+        let mut m = Memo::default();
+        m.put_signs(at(5, None), Arc::new(signs));
+        // 128,000 bytes of bits, and the keys in their two lists
+        assert_eq!(kept_sign_bytes() - before, 128_000 + 2_000 * 32);
+        drop(m);
+        assert_eq!(kept_sign_bytes(), before);
     }
 }
