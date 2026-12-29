@@ -198,7 +198,7 @@ fn says(app: &App, os: u64, want: &str) -> bool {
 }
 
 /// What the notices of window 1 say.
-fn notices(app: &App) -> Vec<String> {
+fn notices(app: &mut App) -> Vec<String> {
     let words = app.notice_boxes(1).into_iter().map(|x| x.text);
     words.filter(|t| !t.is_empty()).collect()
 }
@@ -358,7 +358,7 @@ fn the_line_of_a_question_says_who_answered(b) {
         "code": "conflict", "message": "answered",
         "data": {"kind": "already-answered", "by": "rules", "what": "denied"}}}));
     t.says("Denied by the rules");
-    assert_eq!(notices(&t.app), Vec::<String>::new());
+    assert_eq!(notices(&mut t.app), Vec::<String>::new());
     t
 }
 
@@ -513,7 +513,7 @@ fn a_budget_is_raised_once_and_only_after_a_yes(b) {
     t.stub.push(&json!({"id": sent["id"], "error": {
         "code": "conflict", "message": "The limit changed."}}));
     t.says("Raise the budget\u{2026}");
-    assert!(!notices(&t.app).is_empty());
+    assert!(!notices(&mut t.app).is_empty());
     t
 }
 
