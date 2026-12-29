@@ -1068,6 +1068,57 @@ fn a_followed_check_ends_with_its_own_result_after_many_polls() {
     .unwrap();
 }
 
+/// [D] the order of dbg-test2 (2026-12-29: the tag was used again, the tree did not compile, and the first check's
+/// `nextest.log` was read as a second failure of a test that had been repaired): the logs and the summary of an earlier check
+/// in the same OUT are gone from the start of the next one, also for a stage that does not run or is not asked for; a file
+/// that no check made stays
+#[test]
+fn a_check_in_the_same_out_leaves_no_log_of_the_earlier_one() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        let log = d.path().join("job-log");
+        eitri::fs::write(b, &log, "the first check").unwrap();
+        let mut first = state(&[
+            ("clippy", "pass", Some("0")),
+            ("nextest", "fail", Some("100")),
+            ("deny", "pass", Some("0")),
+        ]);
+        for st in &mut first.stages {
+            st.log = Some(log.display().to_string());
+        }
+        let mut hub = FakeHub::new([first].into(), usize::MAX);
+        assert_eq!(follow_check(b, &mut hub, &started(), "t", &out).unwrap(), 1);
+        for name in ["clippy.log", "nextest.log", "deny.log", "summary.txt"] {
+            assert!(
+                eitri::fs::present(b, out.join(name)),
+                "{name}: the first check's"
+            );
+        }
+        eitri::fs::write(b, out.join("notes.log"), "the caller's own").unwrap();
+
+        let not_run = "stopped: not run: the tree does not compile (stage `clippy`)";
+        let mut second = state(&[("clippy", "fail", Some("1")), ("nextest", not_run, None)]);
+        eitri::fs::write(b, &log, "the second check").unwrap();
+        second.stages[0].log = Some(log.display().to_string());
+        let mut hub = FakeHub::new([second].into(), usize::MAX);
+        assert_eq!(follow_check(b, &mut hub, &started(), "t", &out).unwrap(), 1);
+        let clippy = eitri::fs::read_to_string(b, out.join("clippy.log")).unwrap();
+        assert_eq!(clippy, "the second check");
+        for name in ["nextest.log", "deny.log"] {
+            assert!(
+                !eitri::fs::present(b, out.join(name)),
+                "{name}: an old log stays"
+            );
+        }
+        assert!(
+            eitri::fs::present(b, out.join("notes.log")),
+            "no check made it"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] a hub that goes away while the check runs ends the follow as unavailable (never as a result), and the exit is
 /// 75 with the command that follows
 #[test]

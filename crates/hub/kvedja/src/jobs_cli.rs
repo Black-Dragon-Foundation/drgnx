@@ -1346,6 +1346,38 @@ pub fn render_why(w: &Why) -> String {
     out
 }
 
+/// What an earlier check left in OUT goes before the check of STAGES is followed: its `summary.txt`, and the log of each
+/// stage that its summary or this check names. A caller gives the same OUT (the same tag) again, and a stage that then does
+/// not run writes no log: the old one would be read as this check's. Nothing else in OUT is touched, as the folder can be
+/// the caller's own.
+fn clear_earlier(
+    b: &saman::Blocking,
+    stages: &[runstav::methods::runners::StageStarted],
+    out: &Path,
+) -> villa::Result<()> {
+    let gone = |path: PathBuf| match eitri::fs::remove_file(b, path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let summary = out.join("summary.txt");
+    let earlier = match eitri::fs::read_to_string(b, &summary) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        text => text.unwrap_or_default(),
+    };
+    let named = earlier
+        .lines()
+        .filter_map(|l| l.split_once(" rc="))
+        .map(|(stage, _)| stage)
+        // the words of a stage may hold `rc=` too: a stage's name is one word and no path
+        .filter(|stage| !stage.contains(['/', ' ', ':']));
+    for stage in named.chain(stages.iter().map(|s| s.stage.as_str())) {
+        gone(out.join(format!("{stage}.log")))?;
+    }
+    // last: a removal that was cut off finds the names again
+    gone(summary)?;
+    Ok(())
+}
+
 /// Each stage of STATE that has ended (no longer queued or running) and not yet in WRITTEN: its log copied to
 /// `OUT/<stage>.log` now, so a red stage's log is there while the check goes on (and if it is stopped), and the files its
 /// `outputs` made copied to `OUT/<stage>/`.
@@ -1890,6 +1922,7 @@ fn follow_check(
     let mut heard: Vec<(String, u64)> = vec![];
     // the stages whose logs are in OUT already
     let mut logs_written: Vec<String> = vec![];
+    clear_earlier(b, &started.stages, out)?;
     hub.follow()?;
     // the lines of a follow that ended because what is left waits for the user
     let mut user_lines: Vec<String> = vec![];
