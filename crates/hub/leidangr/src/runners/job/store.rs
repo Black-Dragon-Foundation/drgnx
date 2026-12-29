@@ -404,7 +404,7 @@ pub struct Store {
     /// Each runner's fitness ([`Fitness`]: its health, strikes and bench), as its `runner_health` row holds it.
     fitness: BTreeMap<String, Fitness>,
     /// The frozen file listings, plans and inputs of the live jobs.
-    pub(super) units: HashMap<String, Arc<Vec<forseti::passkey::TreeFile>>>,
+    pub(super) units: super::unit_files::UnitFiles,
     pub(super) plans: HashMap<String, Listed>,
     pub(super) frozen: HashMap<String, Arc<Frozen>>,
     /// The checks the file holds, and the ends not told yet.
@@ -1375,7 +1375,7 @@ impl Store {
     /// Job ID's frozen file listing (`(path, git blob id)`), when it is a unit-keyed stage's: what its units' keys are
     /// computed from ([`super::super::unitcache::UnitCache::files`]).
     pub fn unit_files(&self, id: &str) -> Option<Arc<Vec<forseti::passkey::TreeFile>>> {
-        self.units.get(id).cloned()
+        self.units.get(id)
     }
 
     /// Why job ID was set aside at the open: one of its rows cannot be read. None: it was not.

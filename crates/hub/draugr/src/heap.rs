@@ -28,12 +28,22 @@ pub fn limit_arenas() -> villa::Result<()> {
     }
 }
 
+/// The trims of this process so far.
+static TRIMS: AtomicU64 = AtomicU64::new(0);
+
+/// How many times this process gave its free pages back ([`trim`]).
+#[must_use]
+pub fn trims() -> u64 {
+    TRIMS.load(Ordering::Relaxed)
+}
+
 /// The free pages of every arena go back to the system. It holds each arena's lock in turn: about 10 ms at 150 MiB, so
 /// call it on a thread that may block.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn trim() -> villa::Result<()> {
     // SAFETY: it only gives free pages back.
     unsafe { libc::malloc_trim(0) };
+    TRIMS.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 

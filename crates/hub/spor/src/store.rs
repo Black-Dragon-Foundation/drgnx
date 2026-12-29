@@ -170,6 +170,8 @@ pub struct Store {
     crash: Option<Crash>,
     /// The notices [`Store::tell_once`] has put since the store opened.
     told: HashSet<String>,
+    /// The streams whose row the last job could not read: the log has each once, until its row reads again.
+    unread: HashSet<StreamId>,
 }
 
 /// The document an op is about, for the ops that name one.
@@ -452,6 +454,7 @@ impl Store {
             armed: None,
             crash: None,
             told: HashSet::new(),
+            unread: HashSet::new(),
         };
         st.restart()?;
         Ok(st)
@@ -486,9 +489,20 @@ impl Store {
             let staged = self.logs.get(&s).is_some_and(Log::staged);
             // a row that cannot be read keeps its stream: the next read of it says the error
             let ended = match read_stream(self.owned.conn(), s) {
-                Ok(Some(row)) => !matches!(row.state, StreamState::Open { .. }),
-                Ok(None) => true,
-                Err(_) => false,
+                Ok(row) => {
+                    self.unread.remove(&s);
+                    row.is_none_or(|row| !matches!(row.state, StreamState::Open { .. }))
+                }
+                Err(e) => {
+                    if self.unread.insert(s) {
+                        annall::log_error(&villa::Error::invalid(format!(
+                            "streams: the row of stream {} cannot be read, so its events stay in memory: {}",
+                            s.0,
+                            e.message()
+                        )));
+                    }
+                    false
+                }
             };
             if ended && !staged {
                 self.logs.remove(&s);

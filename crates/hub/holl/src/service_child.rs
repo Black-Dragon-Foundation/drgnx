@@ -405,12 +405,14 @@ fn owners(service: Service, list: &draugr::heap::Owners) -> Vec<draugr::heap::Ow
             owner("search graph", hrafn::graph::kept_graph_bytes),
             owner("search overlays", muninn::search::overlay_bytes),
             owner("search signs", hrafn::kept_sign_bytes),
+            owner("search snapshots", hrafn::kept_snapshot_bytes),
         ],
         Service::Runners => vec![
             owner(
                 "artifact lists",
                 leidangr::runners::job::artifact_list_bytes,
             ),
+            owner("job queue", leidangr::runners::job::job_queue_bytes),
             owner("job records", leidangr::runners::job::job_record_bytes),
         ],
     }

@@ -72,3 +72,53 @@ fn a_check_with_a_large_log_gives_its_memory_back() {
     })
     .unwrap();
 }
+
+// the names of the service's report: ended jobs raise `job records` and their prune lowers it; the file listing of the
+// jobs that have not ended is `job queue`, once for the jobs that share it
+#[test]
+fn the_queue_names_its_records() {
+    use super::{job_queue_bytes, job_record_bytes};
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        let (records, queue) = (job_record_bytes(), job_queue_bytes());
+        let files: Vec<_> = (0..1_000)
+            .map(|n| forseti::passkey::TreeFile::new(format!("u/f{n}"), 0o100_644, "b".repeat(40)))
+            .collect();
+        let files = std::sync::Arc::new(files);
+        let stop = |at| {
+            Event::Stop(Stop {
+                by: "you".into(),
+                at,
+            })
+        };
+        let mut one = 0;
+        for n in 0..1_000 {
+            let id = format!("x{n:05}");
+            let mut j = job(&id, &[]);
+            j.place.pack = Some(crate::runners::check::PackJob {
+                units: Some(crate::runners::unitcache::UnitCache {
+                    files: Some(files.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            s.enter(j, None, &ctx(100)).unwrap();
+            if n == 0 {
+                one = job_queue_bytes() - queue;
+            }
+        }
+        assert!(one >= 1_000 * 40, "a listing of 1,000 files: {one}");
+        assert_eq!(job_queue_bytes() - queue, one, "the jobs share one listing");
+        assert_eq!(job_record_bytes(), records, "no job has ended");
+        for n in 0..1_000 {
+            s.apply(&format!("x{n:05}"), stop(101), &ctx(101)).unwrap();
+        }
+        assert_eq!(job_queue_bytes(), queue, "every job has ended");
+        let ended = job_record_bytes() - records;
+        assert!(ended >= 1_000 * 100, "1,000 packed records: {ended}");
+        assert_eq!(s.prune(200).unwrap(), 1_000);
+        assert_eq!(job_record_bytes(), records, "the pruned jobs hold nothing");
+    })
+    .unwrap();
+}

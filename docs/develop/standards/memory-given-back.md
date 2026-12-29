@@ -38,6 +38,9 @@ work must pass.
 `match` that has no `_` arm, so a new service does not compile until it names its rows, and it fails when a named test
 does not exist.
 
+A row is about bytes, so give it few and large things. A debug build takes its time for each definition of a file: the row
+of the search process has definitions of about 2 KiB, not 70,000 short ones in each round.
+
 **A new binary that is not a service of the hub is not covered.** Add its rows here and in a test of its own.
 
 ## When a row fails

@@ -650,6 +650,13 @@ impl Project {
         }
     }
 
+    /// Test-hooks: how many times the index's merger gave the allocator's free pages back.
+    #[cfg(feature = "test-hooks")]
+    pub fn merge_trims(&self) -> u64 {
+        self.inner
+            .merge_trims
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
     /// Waits until no seed, check, re-check or sweep of the trees runs, and the merges they asked for are done.
     pub async fn settle_trees(&self) {
         loop {

@@ -48,11 +48,15 @@ impl Inner {
                         tracing::warn!("search: the index merge of {}: {e}", me.root.display())
                     }
                 }
-                me.merge_done.send_modify(|d| *d = (*d).max(asked));
-                // a merge that took steps has ended: what it freed goes back to the system
+                // a merge that took steps has ended: what it freed goes back to the system. Before the word, so that who
+                // waits for the merges finds it done
                 if merged {
                     give_back_free_pages().await;
+                    #[cfg(feature = "test-hooks")]
+                    me.merge_trims
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
+                me.merge_done.send_modify(|d| *d = (*d).max(asked));
             }
         });
         saman::lock(&self.owned).push(h);

@@ -16,6 +16,7 @@ fn owners() -> (draugr::heap::Owners, Vec<draugr::heap::Owner>) {
         owners.owner("search overlays", || Some(muninn::search::overlay_bytes())),
         owners.owner("search graph", || Some(hrafn::graph::kept_graph_bytes())),
         owners.owner("search signs", || Some(hrafn::kept_sign_bytes())),
+        owners.owner("search snapshots", || Some(hrafn::kept_snapshot_bytes())),
     ];
     (owners, held)
 }
@@ -136,7 +137,8 @@ fn take(b: &saman::Blocking, st: &mut spor::Store, s: StreamId, events: &[Event]
 const FILES: usize = 40;
 const FILE_BYTES: usize = 128 << 10;
 
-/// A repository at ROOT with [`FILES`] files of ROUND's own words.
+/// A repository at ROOT with [`FILES`] files of ROUND's own words. Each definition has a long text: the row is about bytes,
+/// and a debug build takes its time for each definition, not for each byte.
 fn repo(b: &saman::Blocking, root: &Path, round: usize) {
     eitri::fs::create_dir_all(b, root).expect("a folder");
     let git = |args: &[&str]| {
@@ -152,11 +154,12 @@ fn repo(b: &saman::Blocking, root: &Path, round: usize) {
     };
     git(&["init", "-q", "-b", "main"]);
     for f in 0..FILES {
+        let said = format!("The walrus of round {round} sleeps beside file {f}.\n  ").repeat(36);
         let mut text = String::new();
         let mut n = 0;
         while text.len() < FILE_BYTES {
             text.push_str(&format!(
-                "(defun r{round}-f{f}-{n} () \"The walrus of round {round}.\" {n})\n"
+                "(defun r{round}-f{f}-{n} ()\n  \"{said}\"\n  {n})\n"
             ));
             n += 1;
         }

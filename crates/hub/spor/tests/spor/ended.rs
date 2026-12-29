@@ -103,3 +103,44 @@ fn a_redaction_after_the_end_reaches_a_stream_that_left() {
     })
     .unwrap();
 }
+
+// a row that cannot be read keeps its stream in the memory, and the log says so once and not at each job
+#[test]
+fn a_stream_whose_row_cannot_be_read_stays_and_the_log_says_it_once() {
+    saman::entry(|b| {
+        let logs = annall::daily::capture();
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, dir.path(), &bus());
+        let (trunk, fork, _) = forked(b, &mut st);
+        let set = |state: &str| {
+            urdr::open_fixture(&dir.path().join("streams.db"))
+                .expect("the file")
+                .execute(
+                    "update streams set state_json = ?1 where id = ?2",
+                    (state, fork.0 as i64),
+                )
+                .expect("the row");
+        };
+        let said = || {
+            let text = String::from_utf8(saman::lock(&logs).clone()).expect("text");
+            text.matches(&format!("the row of stream {} cannot be read", fork.0))
+                .count()
+        };
+        // the event says its sentence in two fields: the message and the error's own
+        let (whole, broken) = (r#"{"s":"open","base":[]}"#, "{}");
+        set(broken);
+        st.run_job(|_| ());
+        let once = said();
+        assert!(once > 0, "nothing in the log");
+        assert_eq!(st.loaded_streams(), [trunk, fork], "it stays");
+        st.run_job(|_| ());
+        assert_eq!(said(), once, "said again at the next job");
+        set(whole);
+        st.run_job(|_| ());
+        assert_eq!(said(), once, "it reads again");
+        set(broken);
+        st.run_job(|_| ());
+        assert_eq!(said(), 2 * once, "a new failure is a new line");
+    })
+    .unwrap();
+}

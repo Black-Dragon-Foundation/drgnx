@@ -30,6 +30,7 @@ pub mod notebook;
 pub mod overlay;
 mod proc;
 mod published;
+pub use published::kept_snapshot_bytes;
 pub mod query;
 pub mod rank;
 mod reads;

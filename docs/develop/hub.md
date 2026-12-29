@@ -767,8 +767,12 @@ keep (`draugr::heap::Tally`). The names:
 | index | `search graph` | the cached graphs |
 | index | `search overlays` | unsaved texts and their vectors |
 | index | `search signs` | the sign bits of the vectors |
+| index | `search snapshots` | the file lists of the open projects and their worktrees |
 | runners | `artifact lists` | the packed artifact lists of ended jobs |
+| runners | `job queue` | the file listings of the unit jobs that have not ended |
 | runners | `job records` | the packed records of ended jobs |
+
+The grammars have no owner: a grammar is a library that the system maps from its file, so it is not in `in_use`.
 
 The method is counted on a thread of its own (`hub-memory`), one report at a time (a second one is refused as `busy`):
 it takes the lock of each arena, and an owner may wait for its own lock, so it must never hold the control thread.
@@ -7034,7 +7038,8 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   closed is in memory only while a job reads it: at the end of each job (`Store::run_job`) its log, prefix, engines and
   path index go, and the next question loads them from the disk again. The store's one thread runs one job at a time,
   so no reader can lose them in the middle. A late change (a redaction, a compaction) and a restart need nothing more:
-  the disk is the truth. The bytes held are the memory's owner `edit streams` (`spor::held_bytes`).
+  the disk is the truth. A stream whose row cannot be read stays in memory, and the log says why once, until the row
+  reads again. The bytes held are the memory's owner `edit streams` (`spor::held_bytes`).
 - **Methods.** `streams/open` makes the branch's trunk once and answers the bus cursor to follow; `streams/fork`,
   `merge`, `undo`, `resolve` and `settings-set` take a request key `req`, which the store keeps with the change, so a repeat
   of the same `(caller, req)` answers the first outcome and changes nothing. `streams/list`, `status`, `events`, `text`,

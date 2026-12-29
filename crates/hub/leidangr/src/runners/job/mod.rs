@@ -29,6 +29,8 @@ pub mod store;
 pub mod tables;
 pub(crate) mod testrows;
 pub mod transition;
+pub(crate) mod unit_files;
+pub use unit_files::job_queue_bytes;
 pub mod writer;
 
 pub use passes::{Evidence, Reused, RowCounts, StageRef, UnitResult};
