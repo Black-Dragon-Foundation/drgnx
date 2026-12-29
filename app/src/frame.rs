@@ -810,6 +810,7 @@ impl App {
                 Msg::Trouble => shown = true,
                 Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
                 Msg::Private(told) => self.private_told(told),
+                Msg::KeptBase(kept) => self.add_kept_base(kept),
                 Msg::Closed(path) => self.journals_left([path.clone()]),
                 Msg::Probed(doc, probe) => self.docs.documents().probed(*doc, *probe),
                 Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,

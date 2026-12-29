@@ -134,9 +134,8 @@ impl KeptHead {
 }
 
 impl KeptText {
-    /// Keeps the text beside the journals under `root`. It is on the disk when this returns: only then may its document let
-    /// go of it.
-    pub fn put(&self, b: &saman::Blocking, root: &Path) -> villa::Result<KeptId> {
+    /// What its file holds.
+    fn bytes(&self) -> Vec<u8> {
         let mut head = Vec::new();
         self.what.put(&mut head);
         let mut texts = Vec::new();
@@ -149,7 +148,33 @@ impl KeptText {
         let mut out = Vec::new();
         crate::frame(&head, &mut out);
         crate::frame(&texts, &mut out);
+        out
+    }
 
+    /// The kept text `id`, which was put without the text of the file that it was made on, gets that text. One that went
+    /// back into its document meanwhile stays as it is.
+    pub fn add_base(
+        b: &saman::Blocking,
+        root: &Path,
+        id: &KeptId,
+        text: Vec<u8>,
+    ) -> villa::Result<()> {
+        let path = file(root, id, KEPT);
+        if !eitri::fs::present(b, &path) {
+            return Ok(());
+        }
+        let mut kept = Self::read(b, root, id)?;
+        if let Some(base) = &mut kept.base {
+            base.text = text;
+            eitri::replace_file_mode(b, &path, &kept.bytes(), 0o600)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the text beside the journals under `root`. It is on the disk when this returns: only then may its document let
+    /// go of it.
+    pub fn put(&self, b: &saman::Blocking, root: &Path) -> villa::Result<KeptId> {
+        let out = self.bytes();
         eitri::fs::create_dir_all(b, folder(root))?;
         eitri::sync::dir(b, root)?;
         let doc = crate::doc_id_of(&self.what.path);

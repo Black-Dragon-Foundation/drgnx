@@ -29,6 +29,8 @@ pub enum Msg {
     },
     /// The hub said which files are private (`app::private`): their journals keep nothing of what is saved.
     Private(Box<crate::private::Answered>),
+    /// The hub said that the file of the kept text is a normal one: it gets the file's own text (`app::private`).
+    KeptBase(Box<(skra::KeptId, Vec<u8>)>),
     /// The file PATH is closed, and its journal, which has more than it needs, is let go.
     Closed(std::path::PathBuf),
     /// The journal of an open text was cleaned (`app::private`), and this is what its folder has now.

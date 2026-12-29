@@ -434,6 +434,23 @@ fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
     });
 }
 
+/// A read of the editor's texts that does not end holds `change` and `tx` no longer than the limit of a search, and then
+/// the call fails: it never goes on as if the editor had nothing.
+#[test]
+fn a_call_that_writes_waits_for_the_editors_texts_no_longer_than_a_query() {
+    crate::clock::on_virtual(async {
+        let asked = crate::clock::spawn("test:editor", async {
+            serve::unsaved_within(std::future::pending()).await.is_err()
+        });
+        let limit = muninn::host::EDITOR_WAIT;
+        crate::clock::advance(limit - std::time::Duration::from_millis(1)).await;
+        assert!(!asked.is_finished(), "the limit is not over");
+        crate::clock::advance(std::time::Duration::from_millis(1)).await;
+        assert!(asked.is_finished(), "the limit is over");
+        assert!(asked.await.unwrap(), "an error");
+    });
+}
+
 /// While a commit writes, a change of the same session is refused and says why; a hub that starts again finds the overlay
 /// open, so a new check reads the disk.
 #[test]

@@ -456,16 +456,23 @@ impl App {
         let work = move |b: &saman::Blocking| {
             // the jobs run one after the other: an earlier choice was the answer
             if ask_of(&store.doc_state(doc)?) != Some(ask) {
-                return Ok(false);
+                return Ok((false, None));
             }
+            let mut kept = None;
             match root.filter(|_| choice != Choice::Mine) {
-                Some(root) => drop(store.take_file(b, doc, &root, why)?),
+                Some(root) => kept = store.take_file(b, doc, &root, why)?,
                 None => store.keep_mine(b, doc)?,
             }
-            Ok(true)
+            Ok((true, kept))
         };
         let at = path.to_path_buf();
         self.work_then("app:choice", work, move |app, got| {
+            let got = got.map(|(chose, kept)| {
+                if let Some((id, base)) = kept.filter(|(_, base)| !base.is_empty()) {
+                    app.complete_kept(at.clone(), id, base);
+                }
+                chose
+            });
             app.text_chosen(&at, doc, (ask, choice), got);
         });
         Ok(())

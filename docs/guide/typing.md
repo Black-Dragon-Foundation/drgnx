@@ -189,3 +189,6 @@ long as a file asks: click the words to open the file, or the list when there ar
 `file.show-kept` lists the texts that you did not save and that left their window: the file, how many lines are different, why
 it was kept, and when. `enter` opens the file and compares the two. The key for a copy copies the text. drgnx never deletes a
 kept text. They are in the folder `kept` beside the safety copies ([drgnx's folders](folders.md)).
+
+For a private file (git ignores it, it is on your deny list, or it has the name of a secret file) a kept text holds your
+text, and no copy of the file as it was. When that file has changed meanwhile, drgnx cannot merge the two and asks you.

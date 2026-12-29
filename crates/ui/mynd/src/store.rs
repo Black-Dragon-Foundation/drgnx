@@ -630,15 +630,17 @@ impl DocStore {
     }
 
     /// The user takes the file's text for document DOC. Its own text is on the disk before it goes: it is kept under ROOT
-    /// for the reason WHY. What is typed while this runs is kept too. None: there was nothing to choose any more.
+    /// for the reason WHY. What is typed while this runs is kept too. None: there was nothing to choose any more. The kept
+    /// text is on the disk without the text of the file that it was made on, which comes with it here
+    /// ([`skjal::Keeping::run`]).
     pub fn take_file(
         &self,
         b: &saman::Blocking,
         doc: DocId,
         root: &Path,
         why: WhyKept,
-    ) -> villa::Result<Option<KeptId>> {
-        let mut kept: Option<KeptId> = None;
+    ) -> villa::Result<Option<(KeptId, Vec<u8>)>> {
+        let mut kept: Option<(KeptId, Vec<u8>)> = None;
         loop {
             let both = {
                 let s = self.state();
@@ -648,8 +650,8 @@ impl DocStore {
             let Some((merge, keeping)) = both else {
                 return Ok(kept);
             };
-            let id = keeping.run(b, root)?;
-            if let Some(old) = kept.replace(id) {
+            let made = keeping.run(b, root)?;
+            if let Some((old, _)) = kept.replace(made) {
                 // the text of now has all that this one has
                 KeptText::came_back(b, root, &old)?;
             }

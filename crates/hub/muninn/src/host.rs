@@ -27,6 +27,11 @@ pub struct VectorsProvider {
     pub trusted: bool,
 }
 
+/// How long a query, or a call that writes, waits for the unsaved text of the editor. The read is a look at a few
+/// journals; only with text to take it is a job of the stream store's writer too, which other work or a slow disk can
+/// hold.
+pub const EDITOR_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// What the user's editor holds and has not saved.
 #[derive(Clone, Debug, Default)]
 pub struct EditorTexts {

@@ -6,7 +6,6 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use hrafn::aside::{Asides, Body, Source};
 use hrafn::cache::VectorCache;
@@ -70,9 +69,7 @@ pub(super) fn lag_line(paths: &[String]) -> String {
     )
 }
 
-/// How long a query waits for the unsaved text of the editor. The read is a look at a few journals; only with text to take
-/// it is a job of the stream store's writer too, which other work or a slow disk can hold.
-pub(super) const EDITOR_WAIT: Duration = Duration::from_secs(1);
+pub(super) use crate::host::EDITOR_WAIT;
 
 /// What ASKED says that the editor holds; none when it fails or does not end within [`EDITOR_WAIT`]. Why goes to the log
 /// only: an error names its file, which the deny-list can keep out of an answer.
