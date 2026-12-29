@@ -2647,6 +2647,9 @@ prompt that reached no agent when a new process launches waits at the front of t
 
 What the core keeps:
 
+- The number of a turn goes up by one and is never given again to a turn that reached its agent: the row keeps the last
+  number (beside the queue, in the write that comes before the prompt), and a new cell counts on from it. So a stop that
+  names a turn from before a restart stops no later turn.
 - A turn starts only when none runs, with the queue's next prompt, and only when the queue is not held, no kill is
   under way and the hub is not ending.
 - The holds are one set, each a source's: a source that stops the turn running (a Stop at once, a pause after the

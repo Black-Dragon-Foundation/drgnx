@@ -2,11 +2,13 @@
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
-{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] }, marker = { command = [\"/bin/sh\", \"-c\", \"touch $ROOT/ran\"] } }\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] }, marker = { command = [\"/bin/sh\", \"-c\", \"touch $ROOT/ran\"] }, missing = { command = [\"$ROOT/no-such-program\"] } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/profiles", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"profiles": {"$contains": [{"name": "marker", "installed": true}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/profiles", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"profiles": {"$contains": [{"name": "missing", "installed": false}]}}}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $ROOT/ran"], "expect_code": 0}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "request": "r-1", "message": "hello"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}}

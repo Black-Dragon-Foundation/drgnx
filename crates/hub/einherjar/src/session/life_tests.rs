@@ -5,9 +5,9 @@
 //! `agents.after-exit`, bounded resumes, a send to a closed session, the restart of each state).
 
 use super::life::{
-    AfterExit, AgentExit, CloseWhy, Effect, EndReason, Event, Hold, How, LaunchFail, Life, Policy,
-    Refusal, ResumeCause, Row, Source, Stamp, SwapKind, Timer, TurnMark, UserWait, WaitsOn,
-    WheelHold, core_of, publication, restart, status_of, transition, waiting_on,
+    AfterExit, AgentExit, CloseWhy, Effect, EndReason, ErrorKind, Event, Hold, How, LaunchFail,
+    Life, Policy, Refusal, ResumeCause, Row, Source, Stamp, SwapKind, Timer, TurnMark, UserWait,
+    WaitsOn, WheelHold, core_of, publication, restart, status_of, transition, waiting_on,
 };
 use super::turn_core::{HoldSource, TurnCore, TurnEffect, TurnEvent};
 use crate::queue::{Origin, Out, Queued};
@@ -85,6 +85,44 @@ fn a_launch_that_lands_makes_the_session_live_and_installs_it() {
     );
     assert!(fx.contains(&Effect::Install { epoch: 1 }), "{fx:?}");
     assert!(r.rev > 0, "the transition moves the row's version");
+}
+
+/// The first message of a start that no process took is in the row with its reason, also when the session ended before
+/// it; a session that has it, or whose agent was told, keeps nothing more.
+#[test]
+fn a_first_message_that_was_not_sent_stays_in_the_row() {
+    let p = Policy::default();
+    let not_taken = || Event::NotTaken {
+        item: user("hello").requested_as(Some("start:r".into())),
+    };
+    let mut r = Row::new();
+    let mut core = core_of(&r);
+    step(&mut r, &mut core, Event::Kill, &p);
+    assert!(matches!(r.life, Life::Ended { .. }) && !r.told);
+    let rev = r.rev;
+    step(&mut r, &mut core, not_taken(), &p);
+    assert_eq!(r.queue.texts(), ["hello"]);
+    assert!(
+        r.holds.contains(&Hold::Error {
+            kind: ErrorKind::NotSent
+        }),
+        "{:?}",
+        r.holds
+    );
+    assert_eq!(r.rev, rev + 1, "the store takes it");
+    // the start asked again: it is there already, over a restart too
+    let mut core = core_of(&r);
+    step(&mut r, &mut core, not_taken(), &p);
+    assert_eq!((r.queue.len(), r.rev), (1, rev + 1));
+
+    let mut told = row(Life::Ended {
+        reason: EndReason::UserKill,
+        at: 1,
+    });
+    told.told = true;
+    let mut core = core_of(&told);
+    step(&mut told, &mut core, not_taken(), &p);
+    assert_eq!(told.queue.len(), 0, "its agent heard it before");
 }
 
 /// F1: two wakes and a send for a closed session launch one agent; the second resume joins the first.
