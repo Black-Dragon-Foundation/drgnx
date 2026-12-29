@@ -788,6 +788,57 @@ async fn failing(dir: &Path, fail: &Arc<std::sync::Mutex<Option<String>>>) -> Se
     svc
 }
 
+/// COMMIT dropped when STEPS are done. A commit that was refused at its start ends by itself: the steps go on to their end
+/// then, because a discard whose answer nobody hears is made all the same, and the list of the told lines would keep them.
+async fn dropped_after(commit: impl Future<Output = ()>, steps: impl Future<Output = ()>) {
+    let mut steps = std::pin::pin!(steps);
+    tokio::select! {
+        biased;
+        () = commit => steps.await,
+        () = &mut steps => {}
+    }
+}
+
+/// [D] (2026-12-29: `no_order_of_commit_settle_edit_and_discard_loses_a_told_line` said once that a line was lost) The
+/// commit ends by itself after the store made a discard and before the one who asked for it heard the answer: the discarded
+/// line is not a told line any more.
+#[test]
+fn a_discard_that_a_refused_commit_overtakes_is_in_the_list() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let fail = Arc::new(std::sync::Mutex::new(None));
+        let svc = failing(d.path(), &fail).await;
+        let root = d.path().join("w");
+        for path in FILES {
+            disk(&root, path, A).await;
+        }
+        let s = seat(&svc, &root, ONE).await;
+        let told = std::sync::Mutex::new(Told {
+            lines: Vec::new(),
+            saved: Vec::new(),
+            token: None,
+            next: 0,
+            fail,
+        });
+        take(&svc, &s, &Act::Edit(0), &told).await;
+        assert_eq!(saman::lock(&told).lines.len(), 1);
+        let commit = async {
+            // the steps are asked once: their discard is in the store's queue, and this job is behind it
+            tokio::task::yield_now().await;
+            let (ran, wait_ran) = std::sync::mpsc::channel::<()>();
+            let marker = svc.call(move |_, _| ran.send(()).unwrap());
+            // this thread waits for the job, so the steps do not hear their answer before this commit ends
+            let hold = async { saman::recv_held(&wait_ran) };
+            let (marked, waited) = tokio::join!(marker, hold);
+            marked.unwrap();
+            waited.unwrap();
+        };
+        dropped_after(commit, take(&svc, &s, &Act::Discard(None), &told)).await;
+        assert!(!read_of(&svc, &s, "a.rs").await.contains("w1w"));
+        assert!(saman::lock(&told).lines.is_empty(), "the discard was made");
+    });
+}
+
 /// Invariant A over orders of commit, settle, edit and discard, with saves of the user, failed writes, rebases, dropped
 /// calls and restarts: no told line leaves both the disk and the overlay, and no saved line leaves the disk.
 async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>, End)>) {
@@ -824,11 +875,7 @@ async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>, End)>) {
                 }
             };
             if matches!(end, End::Dropped) {
-                tokio::select! {
-                    // a commit that was refused at its start ends by itself
-                    done = commit => drop(done.unwrap()),
-                    () = steps => {}
-                }
+                dropped_after(async { drop(commit.await.unwrap()) }, steps).await;
             } else {
                 let steps = async {
                     steps.await;
