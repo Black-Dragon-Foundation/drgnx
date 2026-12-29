@@ -414,8 +414,9 @@ impl World {
                 .collect();
             let first = could
                 .into_iter()
-                .filter(|j| !elsewhere.contains(&j.id))
-                .find(|j| {
+                .find(|j| !elsewhere.contains(&j.id))
+                // a job that another runner could take may start or keep room there: it says nothing of this one
+                .filter(|j| {
                     j.on.iter().all(|i| {
                         let other = &name(*i);
                         other == runner || !seats.contains_key(other)
