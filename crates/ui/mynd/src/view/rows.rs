@@ -834,12 +834,6 @@ impl Emit<'_> {
                 left = shaped.columns.side(at.col, was, r.w, measure.caret());
             }
         }
-        // the first row of a preview ends in dots before the word on it
-        let first_row = through.as_ref().map(|t| {
-            let fonts = (self.fonts, &mut *self.cache, s);
-            let end = preview::first_row_end(b, fonts, whole) - r.x;
-            (t, end.clamp(0, r.w.max(0)))
-        });
         // the lines that came in from the disk and that the user has not been to: those that show. A preview moves those
         // after it down
         let rows_now = |rows: std::ops::Range<usize>| match &through {
@@ -873,8 +867,13 @@ impl Emit<'_> {
             // the rows that show, and one more on each side: a drag beyond the view goes there next
             let near = [line.row.saturating_sub(1), line.row, line.row + 1];
             if near.into_iter().any(shown) {
-                let end = first_row.filter(|(t, _)| t.starts_in(line.row));
-                let end = end.map(|(_, end)| end);
+                // the first row of a preview ends in dots before the word on it
+                let word = through.as_ref().and_then(|t| t.word_in(line.row));
+                let end = word.map(|word| {
+                    let fonts = (self.fonts, &mut *self.cache, s);
+                    let end = preview::first_row_end(b, fonts, whole, &word) - r.x;
+                    end.clamp(0, r.w.max(0))
+                });
                 let mut shaped = shape_row(
                     b,
                     (self.fonts, &mut *self.cache, s),

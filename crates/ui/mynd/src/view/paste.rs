@@ -78,8 +78,8 @@ impl PastePlace {
         self.doc
     }
 
-    /// How many cursors it has.
-    pub(super) fn len(&self) -> usize {
+    /// How many cursors it has, one at least.
+    pub fn cursors(&self) -> usize {
         self.at.len()
     }
 
@@ -255,8 +255,11 @@ impl Documents {
         }
         let n = place.at.len();
         let parts = self.split(text, parts, n);
-        let all = text.len().saturating_mul(n);
-        if parts.is_none() && all > PASTE_MAX {
+        let all = match &parts {
+            Some(parts) => parts.iter().map(String::len).sum(),
+            None => text.len().saturating_mul(n),
+        };
+        if all > PASTE_MAX {
             return Err(villa::Error::refused(format!(
                 "The text at {n} cursors is {} MiB. A paste puts in at most {} MiB.",
                 all.div_ceil(1 << 20),

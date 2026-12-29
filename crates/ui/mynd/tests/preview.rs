@@ -236,6 +236,46 @@ fn each_cursor_that_shows_has_its_text_and_its_part() {
     .unwrap();
 }
 
+// Proves: the word on each of several marked texts has its number, also when one of them is out of sight.
+#[test]
+fn the_words_on_marked_texts_have_their_numbers() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let parts = (&mut docs, &mut e, &mut w);
+        let (_, i, v) = opened(b2, &sb, parts, &lines(100), &[(0, 0), (2, 0)]);
+        let texts = ["A", "B"].map(str::to_owned);
+        let fg = w.theme.colour(mot::Token::Fg).to_argb();
+        let mut words = |docs: &mut Documents, e: &mut Engine| -> Vec<Vec<usize>> {
+            let prims = common::content_prims(&frame(b2, docs, e, &mut w, 1.0, &[i]));
+            // the word is the last text that is drawn in its row
+            let runs = prims.iter().filter_map(|p| match p {
+                glitnir::prim::Prim::Text { run, .. } if run.color == fg => Some(run),
+                _ => None,
+            });
+            let clusters =
+                |r: &glitnir::text::TextRun| r.glyphs.iter().map(|g| g.cluster as usize).collect();
+            runs.map(clusters)
+                .filter(|g: &Vec<usize>| g.len() >= 7)
+                .collect()
+        };
+        docs.show_preview(&mut e, v, ("A\nB", Some(&texts)), "text")
+            .expect("the preview");
+        let ends = |words: Vec<Vec<usize>>| -> Vec<usize> {
+            words
+                .iter()
+                .filter_map(|g| g.iter().max().copied())
+                .collect()
+        };
+        assert_eq!(ends(words(&mut docs, &mut e)), [6, 6]);
+        docs.show_preview(&mut e, v, ("A\nB", Some(&texts)), "text")
+            .expect("the preview");
+        docs.number_preview(v);
+        assert_eq!(ends(words(&mut docs, &mut e)), [8, 8]);
+    })
+    .unwrap();
+}
 #[test]
 fn a_preview_takes_the_place_of_a_selection() {
     saman::entry(|b2| {

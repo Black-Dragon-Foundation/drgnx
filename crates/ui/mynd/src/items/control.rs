@@ -99,6 +99,25 @@ impl Emit<'_> {
                     self.edge(name.item(10), r, round, 2 * line, Token::Focus);
                 }
             }
+            Control::Mark(on) => {
+                let round = Lp(size::MARK_ROUND).to_px_f32(s);
+                if on {
+                    // a mark is a little larger than its empty box, in the same place
+                    let more = Lp(size::MARK_MORE).to_px(s).0;
+                    let (x, y) = (Px(r.x - more), Px(r.y - more));
+                    let rect = Rect::new(x, y, Px(r.w + 2 * more), Px(r.h + 2 * more));
+                    self.surface(name.item(3), rect, round, Token::AccentFill);
+                } else {
+                    let ink = if self.selected_under(b) || hovered {
+                        Token::Fg
+                    } else {
+                        Token::Subtle
+                    };
+                    let wide = Lp(size::SWITCH_RING).to_px(s).0.max(1);
+                    let wide = u32::try_from(wide).unwrap_or(1);
+                    self.edge(name.item(4), r, round, wide, ink);
+                }
+            }
         }
     }
 

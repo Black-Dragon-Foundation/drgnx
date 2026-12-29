@@ -72,6 +72,10 @@ pub mod size {
     pub const KNOB: f32 = 10.0;
     pub const KNOB_ROOM: f32 = 4.0;
     pub const SWITCH_RING: f32 = 1.5;
+    /// The box of a row that can be marked, how much a marked one is larger at each side, and its corner.
+    pub const MARK: f32 = 14.0;
+    pub const MARK_MORE: f32 = 1.0;
+    pub const MARK_ROUND: f32 = 4.0;
     /// The room between the words of a button and its key.
     pub const BUTTON_KEY_GAP: f32 = 10.0;
 }

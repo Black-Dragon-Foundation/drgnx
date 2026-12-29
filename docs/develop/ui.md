@@ -81,6 +81,7 @@ and `ui.keycap`.
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command |
 | `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
+| `mark_box` | 14; a marked one 16 in the same place | The box of a row that can be marked: an empty ring, or the number of the mark on the accent. A click on it runs a command on the row |
 | `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface, and the cap of a key in a button leaves the focus ring free |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
@@ -89,7 +90,7 @@ group of rows), `tag` (10.5 px 600: the word on a tag in a text), `state` (14 px
 to show), `ui-medium` (13 px 500: the words of a setting in a page), `mark` (the code font, 11 px 600) and `list-code`
 (the code font, 12.5 px: code in the row of a list, and the text of a view with `line_numbers_from`, on the lines of a
 file). `small-code` is the code font at 12 px, and `compare` the code font at 12.5 px on 21 px lines, for a compare view.
-file). `digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
+`digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
 code it has no setting of its own. `Style::Link` and `Style::LinkSmall` are words in a row that a click runs something on:
 the `button` roles in the accent.
 
@@ -253,7 +254,8 @@ way. Code: `crates/ui/mynd/src/view/`.
   user's cursors, and changes nothing. Each frame draws it from a copy of the text with the change in it
   (`view/preview.rs`): the document, its journal, another view, a search and a screen reader never see it. The texts
   together take at most half of the view's rows; a longer one says how many lines are left out. The first row has the word
-  "Preview" at its right, and a longer text of that row ends in dots before it. A change of the text at
+  "Preview" at its right, and a longer text of that row ends in dots before it; `number_preview(v)` puts the number of
+  each text after the word, for several marked ones. A change of the text at
   another place moves it. After a change at its place `preview_touched` says so one time: the user looks again before the
   text goes in. `end_preview` ends it. `fitted(place, text, parts)` gives the text of each cursor with the indent of its
   line, for the preview and for the paste.

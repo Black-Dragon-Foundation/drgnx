@@ -357,6 +357,8 @@ impl Emit<'_> {
         // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
             _ if off => Token::Disabled,
+            // it stands on a surface of its own, also in a row that is selected
+            Token::OnAccent => Token::OnAccent,
             _ if selected && (hc || n.mods.strong_selected) => Token::Fg,
             Token::Subtle if selected && matches!(n.kind, Kind::Text { .. }) => Token::Muted,
             c => c,

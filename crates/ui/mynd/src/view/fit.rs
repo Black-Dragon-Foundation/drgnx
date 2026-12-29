@@ -197,7 +197,7 @@ impl Documents {
         if !self.paste_open(place) {
             return None;
         }
-        let parts = self.split(text, parts, place.len());
+        let parts = self.split(text, parts, place.cursors());
         let st = self.text.store.state();
         let doc = st.docs.get(place.doc()).ok()?;
         let body = Body::of(doc);

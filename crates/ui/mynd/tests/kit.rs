@@ -939,3 +939,38 @@ fn a_field_box_with_the_keys_has_a_soft_line_outside() {
         }
     }
 }
+
+// Proves: the box of a marked row is a filled one with its number, a little larger than the empty one and in the same
+// place; the empty one has the strong ink on a selected row, and the number keeps its own.
+#[test]
+fn the_box_of_a_marked_row_is_filled_and_has_its_number() {
+    for theme in ["dark", "light", "high-contrast"] {
+        for selected in [false, true] {
+            let look = |number: Option<usize>| {
+                drawn_in(theme, move |ui| {
+                    let mut row = ui.list_row(move |ui| {
+                        ui.mark_box(number, "a.run", None);
+                    });
+                    if selected {
+                        row.shows(mynd::kit::State::Selected);
+                    }
+                })
+            };
+            let (empty, boxes, t) = look(None);
+            let c = |x: Token| t.colour(x).to_argb();
+            let ink = if selected { Token::Fg } else { Token::Subtle };
+            assert!(surfaces(&empty).1.contains(&(c(ink), 2)), "{theme}");
+            let side = |b: &&BoxFact| (b.rect.w.0, b.rect.h.0) == (size::MARK, size::MARK);
+            let at = boxes.iter().find(side).expect("the box").rect;
+            let (marked, _, _) = look(Some(2));
+            let fill = marked.iter().find_map(|p| match p {
+                Prim::Quad { rect, fill, .. } if *fill == c(Token::AccentFill) => Some(*rect),
+                _ => None,
+            });
+            let fill = fill.expect("a filled box");
+            assert_eq!((fill.w, fill.h), (16, 16), "{theme}");
+            assert_eq!(fill.x, at.x.0 as i32 - 1, "{theme}");
+            assert_eq!(runs(&marked)[0].2, c(Token::OnAccent), "{theme}");
+        }
+    }
+}

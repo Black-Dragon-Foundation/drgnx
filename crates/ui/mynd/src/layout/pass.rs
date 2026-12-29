@@ -115,6 +115,7 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Digits => (TextRole::Digits, mot::Token::Muted),
         Style::Section => (TextRole::Section, mot::Token::Subtle),
         Style::Mark => (TextRole::Mark, mot::Token::Fg),
+        Style::Tag => (TextRole::Tag, mot::Token::Fg),
         Style::ListCode => (TextRole::ListCode, mot::Token::Fg),
         Style::Link => (TextRole::Button, mot::Token::Accent),
         Style::LinkSmall => (TextRole::ButtonSmall, mot::Token::Accent),

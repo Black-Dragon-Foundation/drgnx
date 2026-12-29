@@ -21,6 +21,8 @@ pub(crate) enum Control {
     Part(bool),
     /// A switch, and whether it is on.
     Switch(bool),
+    /// The box of a row, and whether the row is marked.
+    Mark(bool),
 }
 
 /// The measures of the parts of a choice: the room at the sides of the words, the height, and the letters.
@@ -100,6 +102,33 @@ impl Ui<'_> {
                 .press(&cmd, None)
                 .control(Control::Switch(*on));
         });
+    }
+
+    /// The box of a row that can be marked; a click on it runs CMD on ARG. A marked one has its NUMBER in the order of the
+    /// marks, from 1.
+    pub fn mark_box(
+        &mut self,
+        number: Option<usize>,
+        cmd: &str,
+        arg: Option<AnyObj>,
+    ) -> BlockRef<'_> {
+        let name = number.map_or_else(|| "Not marked".to_owned(), |n| format!("Mark {n}"));
+        let mut b = self.row(|ui| {
+            if let Some(n) = number {
+                ui.spacer();
+                ui.label(&n.to_string())
+                    .style(Style::Tag)
+                    .colour(Token::OnAccent);
+                ui.spacer();
+            }
+        });
+        b.width(Lp(size::MARK))
+            .height(Lp(size::MARK))
+            .centre()
+            .label(&name)
+            .press(cmd, arg)
+            .control(Control::Mark(number.is_some()));
+        b
     }
 }
 

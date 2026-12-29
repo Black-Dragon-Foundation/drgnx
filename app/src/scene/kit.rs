@@ -165,6 +165,13 @@ fn controls(ui: &mut Ui) {
             ui.toggle("On", "kit.switch", |_| true);
         })
         .gap(kvardi::Lp(size::S4));
+        ui.section_title("Box of a row: empty, marked");
+        ui.row(|ui| {
+            for number in [None, Some(1), Some(12)] {
+                ui.mark_box(number, "kit.mark", None);
+            }
+        })
+        .gap(kvardi::Lp(size::S4));
         ui.section_title("Buttons with a key: flat, default, primary");
         ui.row(|ui| {
             ui.command_button("kit.delete")

@@ -150,6 +150,8 @@ pub(crate) struct Preview {
     colours: Option<Highlighter>,
     /// The text changed at a place of the preview since it was last asked.
     touched: bool,
+    /// The word on each text says which one it is.
+    numbered: bool,
 }
 
 /// The text of one cursor in the copy.
@@ -168,6 +170,8 @@ struct Put {
     last: usize,
     /// It starts at the start of a line, and its last line has no text: it is whole lines before that line.
     above: bool,
+    /// Which of several marked texts it is, from 1.
+    number: Option<usize>,
 }
 
 /// The text as a view shows it with its preview: a copy of the text, and the display map of the copy.
@@ -184,8 +188,8 @@ pub(super) struct Band {
     right: Option<i32>,
     /// The whole text is in this row.
     alone: bool,
-    /// It is the first row, and where the text of that row ends.
-    first: Option<i32>,
+    /// It is the first row: where the text of that row ends, and which of several texts it is.
+    first: Option<(i32, Option<usize>)>,
 }
 
 impl Preview {
@@ -251,6 +255,7 @@ impl Preview {
                 more: cut.more.map(|m| at + m.start..at + m.end),
                 last: head.last_from,
                 above: line.start == was.start && cut.text.ends_with('\n'),
+                number: self.numbered.then_some(place + 1),
             });
             end = was.end;
             gone += was.len();
@@ -339,10 +344,10 @@ impl Through {
         own
     }
 
-    /// Whether a text starts in row ROW: the word on it is there.
-    pub fn starts_in(&self, row: u64) -> bool {
-        let mut starts = self.puts.iter().map(|p| p.now.start);
-        starts.any(|c| self.map.to_display(&self.buf, c).row == row)
+    /// The word on the text that starts in row ROW; none when no text does.
+    pub fn word_in(&self, row: u64) -> Option<String> {
+        let starts = |p: &&Put| self.map.to_display(&self.buf, p.now.start).row == row;
+        self.puts.iter().find(starts).map(|p| word_of(p.number))
     }
 
     /// The room that the rows of the copy have between their letters: at which column of row ROW, and how much, logical px.
@@ -384,7 +389,7 @@ impl Through {
                     left: (starts && (alone || a.col > 0)).then(|| x_of(row, a.col)),
                     right: (ends && (alone || to < end_of(row))).then_some(to),
                     alone,
-                    first: starts.then(|| end_of(row)),
+                    first: starts.then(|| (end_of(row), p.number)),
                 });
             }
         }
@@ -494,13 +499,19 @@ fn word_at(whole: Rect, run: i32, s: &Scale) -> (i32, i32) {
     (whole.x + whole.w - px(CHIP_RIGHT) - w, w)
 }
 
-/// Where the text of the first row of a preview ends in the view WHOLE: before the word on it, with room between them.
+/// The word on the text NUMBER of a preview.
+fn word_of(number: Option<usize>) -> String {
+    number.map_or_else(|| WORD.to_owned(), |n| format!("{WORD} {n}"))
+}
+
+/// Where the text of the first row of a preview ends in the view WHOLE: before WORD on it, with room between them.
 pub(super) fn first_row_end(
     b: &saman::Blocking,
     (fonts, cache, s): (&Fonts, &mut LineCache, &Scale),
     whole: Rect,
+    word: &str,
 ) -> i32 {
-    let run = cache.get(b, fonts, Role::Tag, WORD, None, s).width();
+    let run = cache.get(b, fonts, Role::Tag, word, None, s).width();
     word_at(whole, run, s).0 - Lp(CHIP_AFTER).to_px(s).0
 }
 
@@ -588,10 +599,11 @@ impl Emit<'_> {
         let px = |lp: f32| Lp(lp).to_px(s).0;
         let radius = Lp(CHIP_RADIUS).to_px_f32(s);
         for band in bands {
-            let Some(text_end) = band.first else {
+            let Some((text_end, number)) = band.first else {
                 continue;
             };
-            let run = self.cache.get(b, self.fonts, Role::Tag, WORD, None, s);
+            let word = word_of(number);
+            let run = self.cache.get(b, self.fonts, Role::Tag, &word, None, s);
             let (last, w) = word_at(rows.whole, run.width(), s);
             let after = rows.x + text_end + px(ROOM_AFTER + CHIP_AFTER);
             let x = if band.alone { last.min(after) } else { last };
@@ -642,7 +654,7 @@ impl Documents {
         let place = self.paste_place(v)?;
         let mut code = (String::new(), 0);
         let mut head = |t: &str| Head::of(t, (&mut code.0, &mut code.1));
-        let heads = match self.split(text, parts, place.len()) {
+        let heads = match self.split(text, parts, place.cursors()) {
             Some(parts) => parts.iter().map(|t| head(t)).collect(),
             None => vec![head(text)],
         };
@@ -662,12 +674,21 @@ impl Documents {
             code,
             colours,
             touched: false,
+            numbered: false,
         };
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.preview = Some(preview);
         }
         e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
         Ok(())
+    }
+
+    /// The word on each text of the preview of view V says which one it is, from 1: the texts are several marked ones.
+    pub fn number_preview(&mut self, v: Obj<ViewModel>) {
+        let pane = self.text.panes.get_mut(&v.key());
+        if let Some(preview) = pane.and_then(|p| p.preview.as_mut()) {
+            preview.numbered = true;
+        }
     }
 
     /// View V shows its text as it is.
@@ -739,6 +760,7 @@ mod tests {
             more: None,
             last: 0,
             above,
+            number: None,
         }
     }
 
