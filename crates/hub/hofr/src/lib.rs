@@ -15,10 +15,14 @@ mod testprogress;
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
     AttemptInfo, AttemptState, Facts, Frame, FrozenInfo, Held, JobRef, Key, KeyValue,
-    ManifestEntry, Missing, Nonce, OutputSpec, ProgramDigest, Sha256, SlowCall, Then, UnitsPhase,
-    run_id_parts,
+    ManifestEntry, Missing, Nonce, OutputSpec, ProgramDigest, Sha256, SlowCall, StreamEnd, Then,
+    UnitsPhase, run_id_parts,
 };
 pub use testprogress::{RunningTest, TestProgress};
+
+/// The feature word of a runner that serves a debug stream (`stream-open` and its answers). A hub sends none of them
+/// to a runner without it, and gives it no debug job.
+pub const FEATURE_DEBUG_STREAM: &str = "debug-stream";
 
 /// The protocol's version. A hub and a runner of different versions don't talk: the hub copies its own bundle to
 /// the runner first, and the old binaries stay while their attempts run. 2: `inventory` and `committed` name each
@@ -297,6 +301,19 @@ mod tests {
                 attempts: vec![r()],
             },
             Frame::Logged { r: r(), upto: 8192 },
+            Frame::StreamOpen { r: r() },
+            Frame::StreamData {
+                r: r(),
+                offset: 3,
+                bytes: b"Content-Length: 2\r\n\r\n{}".to_vec(),
+            },
+            Frame::StreamCredit { r: r(), upto: 24 },
+            Frame::StreamClose {
+                r: r(),
+                why: crate::StreamEnd::Protocol {
+                    what: "offset 9, not 3".into(),
+                },
+            },
             Frame::HelloOk {
                 version: PROTO_VERSION,
                 bundle: "0.1.0".into(),
